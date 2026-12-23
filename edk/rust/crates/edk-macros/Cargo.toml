@@ -1,0 +1,12 @@
+[package]
+name = "edk-macros"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Proc-macro crate providing #[edk_cmd(...)] for the Rust Easy Language SDK (edk-rs)."
+
+[lib]
+proc-macro = true
+
+[dependencies]

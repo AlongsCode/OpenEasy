@@ -1,0 +1,54 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	农历转公历	cncalendar_fn_Global_FromLunarDate	cncalendar_fn_Global_FromLunarDate	commands/fn_Global_FromLunarDate.cpp
+1	公历转农历	cncalendar_fn_Global_ToLunarDate	cncalendar_fn_Global_ToLunarDate	commands/fn_Global_ToLunarDate.cpp
+2	取农历月总天数	cncalendar_fn_Global_GetLunarDateMonthDays	cncalendar_fn_Global_GetLunarDateMonthDays	commands/fn_Global_GetLunarDateMonthDays.cpp
+3	取农历年总天数	cncalendar_fn_Global_GetLunarDateYearDays	cncalendar_fn_Global_GetLunarDateYearDays	commands/fn_Global_GetLunarDateYearDays.cpp
+4	取农历闰月	cncalendar_fn_Global_GetLunarLeapMonth	cncalendar_fn_Global_GetLunarLeapMonth	commands/fn_Global_GetLunarLeapMonth.cpp
+5	取农历节气	cncalendar_fn_Global_GetLunarJieqi	cncalendar_fn_Global_GetLunarJieqi	commands/fn_Global_GetLunarJieqi.cpp
+6	取年属相	cncalendar_fn_Global_GetShuxiang	cncalendar_fn_Global_GetShuxiang	commands/fn_Global_GetShuxiang.cpp
+7	取天干地支	cncalendar_fn_Global_GetTianganDizhi	cncalendar_fn_Global_GetTianganDizhi	commands/fn_Global_GetTianganDizhi.cpp
+8	取六十甲子	cncalendar_fn_Global_Get60Huajia	cncalendar_fn_Global_Get60Huajia	commands/fn_Global_Get60Huajia.cpp
+9	取四柱	cncalendar_fn_Global_GetDateTimeZhu	cncalendar_fn_Global_GetDateTimeZhu	commands/fn_Global_GetDateTimeZhu.cpp
+10	取四柱序号	cncalendar_fn_Global_GetDateTimeZhuX	cncalendar_fn_Global_GetDateTimeZhuX	commands/fn_Global_GetDateTimeZhuX.cpp
+11	取六十甲子纳音	cncalendar_fn_Global_Get60JiaziNayin	cncalendar_fn_Global_Get60JiaziNayin	commands/fn_Global_Get60JiaziNayin.cpp
+12	格式化日期	cncalendar_fn_Global_FormatDate	cncalendar_fn_Global_FormatDate	commands/fn_Global_FormatDate.cpp
+13	取交节气时刻	cncalendar_fn_Global_GetJieqiDatetime	cncalendar_fn_Global_GetJieqiDatetime	commands/fn_Global_GetJieqiDatetime.cpp
+14	取属相	cncalendar_fn_Global_GetShuxiangX	cncalendar_fn_Global_GetShuxiangX	commands/fn_Global_GetShuxiangX.cpp
+15				commands/reserved_15.cpp
+16				commands/reserved_16.cpp
+17				commands/reserved_17.cpp
+18				commands/reserved_18.cpp
+19				commands/reserved_19.cpp
+20				commands/reserved_20.cpp
+21				commands/reserved_21.cpp
+22				commands/reserved_22.cpp
+23				commands/reserved_23.cpp
+24				commands/reserved_24.cpp
+25				commands/reserved_25.cpp
+26				commands/reserved_26.cpp
+27				commands/reserved_27.cpp
+28				commands/reserved_28.cpp
+29				commands/reserved_29.cpp
+30	置农历日期	cncalendar_CnCalendar_SetLunarDate	cncalendar_CnCalendar_SetLunarDate	commands/CnCalendar_SetLunarDate.cpp
+31	增减日期	cncalendar_CnCalendar_IncreaseDate	cncalendar_CnCalendar_IncreaseDate	commands/CnCalendar_IncreaseDate.cpp
+32	打开选择窗口	cncalendar_CnCalendar_OpenDateWindow	cncalendar_CnCalendar_OpenDateWindow	commands/CnCalendar_OpenDateWindow.cpp
+33	关闭选择窗口	cncalendar_CnCalendar_CloseDateWindow	cncalendar_CnCalendar_CloseDateWindow	commands/CnCalendar_CloseDateWindow.cpp
+34	置公历日期	cncalendar_CnCalendar_SetDate	cncalendar_CnCalendar_SetDate	commands/CnCalendar_SetDate.cpp
+35				commands/reserved_35.cpp
+36				commands/reserved_36.cpp
+37				commands/reserved_37.cpp
+38				commands/reserved_38.cpp
+39				commands/reserved_39.cpp
+40				commands/reserved_40.cpp
+41				commands/reserved_41.cpp
+42				commands/reserved_42.cpp
+43				commands/reserved_43.cpp
+44				commands/reserved_44.cpp
+45				commands/reserved_45.cpp
+46				commands/reserved_46.cpp
+47				commands/reserved_47.cpp
+48				commands/reserved_48.cpp
+49				commands/reserved_49.cpp
+50	置农历日期	cncalendar_CnMonthCalendar_SetLunarDate	cncalendar_CnMonthCalendar_SetLunarDate	commands/CnMonthCalendar_SetLunarDate.cpp
+51	置公历日期	cncalendar_CnMonthCalendar_SetDate	cncalendar_CnMonthCalendar_SetDate	commands/CnMonthCalendar_SetDate.cpp
+52	增减日期	cncalendar_CnMonthCalendar_IncreaseDate	cncalendar_CnMonthCalendar_IncreaseDate	commands/CnMonthCalendar_IncreaseDate.cpp

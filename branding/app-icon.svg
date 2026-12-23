@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <title>易码灵枢 EasyMaxCore App Icon</title>
+  <defs>
+    <linearGradient id="oe-bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F6FAF8"/>
+    </linearGradient>
+    <linearGradient id="oe-i-j0" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#0F7453"/>
+      <stop offset="100%" stop-color="#08523A"/>
+    </linearGradient>
+    <linearGradient id="oe-i-s0" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#043B29"/>
+      <stop offset="100%" stop-color="#074D36"/>
+    </linearGradient>
+    <linearGradient id="oe-i-j1" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#0B735E"/>
+      <stop offset="100%" stop-color="#075044"/>
+    </linearGradient>
+    <linearGradient id="oe-i-s1" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#033931"/>
+      <stop offset="100%" stop-color="#064A3F"/>
+    </linearGradient>
+    <linearGradient id="oe-i-j2" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#167D4E"/>
+      <stop offset="100%" stop-color="#0B5936"/>
+    </linearGradient>
+    <linearGradient id="oe-i-s2" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#053F25"/>
+      <stop offset="100%" stop-color="#095130"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="252" height="252" rx="56" fill="url(#oe-bg)" stroke="#0A543B" stroke-opacity="0.10" stroke-width="2"/>
+  <g transform="translate(128 128) scale(0.86) translate(-128 -128)">
+    <g>
+      <path d="M125.75 36.90Q128.00 33.00 130.25 36.90L180.59 124.09Q181.79 126.17 179.50 125.45C152.30 117.31 121.57 121.62 93.21 134.42Q91.22 135.34 90.32 133.41C82.27 116.15 81.21 114.04 93.38 92.96Z" fill="url(#oe-i-j0)"/>
+      <path d="M128.00 93.88L160.25 121.76C138.29 119.74 115.05 124.56 93.21 134.42Z" fill="url(#oe-i-s0)"/>
+    </g>
+    <g transform="rotate(120 128 156)">
+      <path d="M125.75 36.90Q128.00 33.00 130.25 36.90L180.59 124.09Q181.79 126.17 179.50 125.45C152.30 117.31 121.57 121.62 93.21 134.42Q91.22 135.34 90.32 133.41C82.27 116.15 81.21 114.04 93.38 92.96Z" fill="url(#oe-i-j1)"/>
+      <path d="M128.00 93.88L160.25 121.76C138.29 119.74 115.05 124.56 93.21 134.42Z" fill="url(#oe-i-s1)"/>
+    </g>
+    <g transform="rotate(240 128 156)">
+      <path d="M125.75 36.90Q128.00 33.00 130.25 36.90L180.59 124.09Q181.79 126.17 179.50 125.45C152.30 117.31 121.57 121.62 93.21 134.42Q91.22 135.34 90.32 133.41C82.27 116.15 81.21 114.04 93.38 92.96Z" fill="url(#oe-i-j2)"/>
+      <path d="M128.00 93.88L160.25 121.76C138.29 119.74 115.05 124.56 93.21 134.42Z" fill="url(#oe-i-s2)"/>
+    </g>
+  </g>
+</svg>

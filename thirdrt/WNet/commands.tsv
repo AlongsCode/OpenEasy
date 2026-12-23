@@ -1,0 +1,13 @@
+编号	命令名	原符号	生成符号	源文件
+0	构造函数	wnet_fnWNetConstructor	wnet_fnWNetConstructor	commands/fnWNetConstructor.cpp
+1	析构函数	wnet_fnWNetDesstructor	wnet_fnWNetDesstructor	commands/fnWNetDesstructor.cpp
+2	取共享资源	wnet_fnWNetGetSharedRes	wnet_fnWNetGetSharedRes	commands/fnWNetGetSharedRes.cpp
+3	取所有主机名	wnet_fnWNetGetServerName	wnet_fnWNetGetServerName	commands/fnWNetGetServerName.cpp
+4	取连接速度	wnet_fnWNetGetConnectionSpeed	wnet_fnWNetGetConnectionSpeed	commands/fnWNetGetConnectionSpeed.cpp
+5	映射资源	wnet_fnWNetMapRes	wnet_fnWNetMapRes	commands/fnWNetMapRes.cpp
+6	断开映射	wnet_fnWNetCancelResMap	wnet_fnWNetCancelResMap	commands/fnWNetCancelResMap.cpp
+7	打开映射对话框	wnet_fnWNetOpenMapDlg	wnet_fnWNetOpenMapDlg	commands/fnWNetOpenMapDlg.cpp
+8	打开中断对话框	wnet_fnWNetOpenCancelMapDlg	wnet_fnWNetOpenCancelMapDlg	commands/fnWNetOpenCancelMapDlg.cpp
+9	取对应资源	wnet_fnWNetGetResPath	wnet_fnWNetGetResPath	commands/fnWNetGetResPath.cpp
+10	取资源路径	wnet_fnWNetGetUNCPath	wnet_fnWNetGetUNCPath	commands/fnWNetGetUNCPath.cpp
+11	取错误信息	wnet_fnWNetGetLastError	wnet_fnWNetGetLastError	commands/fnWNetGetLastError.cpp

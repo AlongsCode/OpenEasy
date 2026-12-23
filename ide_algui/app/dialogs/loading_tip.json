@@ -1,0 +1,33 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "style": { "flex": "1", "align-items": "center", "gap": "16px" },
+          "children": [
+            { "type": "circle_progress", "id": "lt_ring", "class": "dlg-circle", "style": { "width": "58px", "height": "58px" } },
+            {
+              "type": "column",
+              "style": { "flex": "1", "height": "58px", "justify-content": "center", "gap": "6px" },
+              "children": [
+                { "type": "label", "id": "lt_title", "class": "dlg-label", "text": "正在安装支持库的帮助文件，请稍候...", "font-size": 13 },
+                { "type": "label", "id": "lt_sub", "class": "dlg-hint", "text": "正在建立离线命令原型索引 (68 / 100)..." }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "后台运行(&B)", "command": "cancel", "style": { "width": "106px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

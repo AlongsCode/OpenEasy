@@ -1,0 +1,22 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        { "type": "label", "id": "pg_msg", "class": "dlg-label", "text": "正在将《_启动窗口.e》源码排版并发送到打印队列，请稍候..." },
+        { "type": "progress_bar", "id": "pg_bar", "class": "dlg-progress", "value": 0.62 },
+        { "type": "label", "id": "pg_detail", "class": "dlg-hint", "text": "已完成第 3 页 / 共 5 页（A4 纵向 · 600 DPI）" },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "中止打印(&C)", "command": "cancel", "style": { "width": "104px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

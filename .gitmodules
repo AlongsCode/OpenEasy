@@ -1,0 +1,3 @@
+[submodule "ide_algui/algui"]
+	path = ide_algui/algui
+	url = https://github.com/AlongsCode/AlGUI.git

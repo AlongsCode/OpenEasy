@@ -1,0 +1,82 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "group_box",
+          "class": "dlg-group",
+          "text": "当前菜单项属性",
+          "style": { "height": "104px" },
+          "children": [
+            {
+              "type": "column",
+              "class": "dlg-group-inner",
+              "children": [
+                {
+                  "type": "row",
+                  "class": "dlg-row",
+                  "children": [
+                    { "type": "label", "class": "dlg-label", "text": "标题：", "style": { "width": "48px" } },
+                    { "type": "edit_box", "id": "me_caption", "class": "dlg-input", "style": { "flex": "1", "placeholder": "如：&F.文件 或 -" } },
+                    { "type": "label", "class": "dlg-label", "text": "名称：", "style": { "width": "48px" } },
+                    { "type": "edit_box", "id": "me_name", "class": "dlg-input", "style": { "flex": "1", "placeholder": "菜单项标识名" } }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "class": "dlg-row",
+                  "children": [
+                    { "type": "label", "class": "dlg-label", "text": "快捷键：", "style": { "width": "52px" } },
+                    {
+                      "type": "combo_box",
+                      "id": "me_shortcut",
+                      "class": "dlg-combo",
+                      "style": { "width": "132px" },
+                      "items": ["(无)", "Ctrl+N", "Ctrl+O", "Ctrl+S", "Ctrl+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+F", "F1", "F5", "Alt+F4"],
+                      "selected": 0
+                    },
+                    { "type": "check_box", "id": "me_checked", "class": "dlg-check", "text": "选中", "style": { "width": "64px" } },
+                    { "type": "check_box", "id": "me_enabled", "class": "dlg-check", "text": "允许操作", "checked": true, "style": { "width": "86px" } },
+                    { "type": "check_box", "id": "me_visible", "class": "dlg-check", "text": "可视", "checked": true, "style": { "width": "64px" } }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "button", "class": "dlg-btn-sm", "text": "← 左移", "command": "indent_left", "style": { "width": "64px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "→ 右移", "command": "indent_right", "style": { "width": "64px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "↑ 上移", "command": "move_up", "style": { "width": "64px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "↓ 下移", "command": "move_down", "style": { "width": "64px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "向前插入", "command": "insert_before", "style": { "width": "74px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "向后插入", "command": "insert_after", "style": { "width": "74px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "删除", "command": "delete_item", "style": { "width": "56px" } }
+          ]
+        },
+        {
+          "type": "list_view",
+          "id": "me_list",
+          "class": "dlg-list"
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "label", "id": "me_status", "class": "dlg-hint", "text": "提示：标题设为 \"-\" 表示分隔线；右移可创建子菜单。", "style": { "flex": "1", "height": "24px" } },
+            { "type": "button", "class": "dlg-btn", "text": "转到事件", "command": "gen_event", "style": { "width": "76px" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确定(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

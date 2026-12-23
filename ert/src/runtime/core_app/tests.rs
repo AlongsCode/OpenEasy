@@ -1,0 +1,509 @@
+use super::*;
+
+#[test]
+fn program_path_notifications_borrow_the_command_cache() {
+    let exe = std::env::current_exe().unwrap();
+    assert_eq!(run_directory(), exe.parent().unwrap().to_string_lossy());
+    assert_eq!(executable_name(), exe.file_name().unwrap().to_string_lossy());
+    for (msg, expected) in [
+        (NotifySys::NRS_GET_EXE_PATH_STR, run_directory()),
+        (NotifySys::NRS_GET_EXE_NAME, executable_name()),
+    ] {
+        let raw = unsafe { process_notify_sys(msg, 0, 0) } as *const c_char;
+        assert_eq!(raw.cast::<u8>(), expected.as_ptr());
+        assert_eq!(unsafe { CStr::from_ptr(raw) }.to_bytes(), expected.as_bytes());
+    }
+}
+
+#[test]
+fn debug_directory_only_overrides_the_user_path() {
+    use std::path::{Path, MAIN_SEPARATOR};
+    let paths = ProgramPaths::new(Path::new("stage/program.exe"));
+    let mut out = [0u8; 260];
+    let text = |out: &[u8]| CStr::from_bytes_until_nul(out).unwrap().to_str().unwrap().to_string();
+    assert_eq!(paths.run_dir().to_bytes(), b"stage");
+    paths.debug_dir.set(CString::new("源码 目录").unwrap()).unwrap();
+    paths.nas_path(NasPathKind::USER_EXE_DIR.raw(), &mut out);
+    assert_eq!(text(&out), format!("源码 目录{MAIN_SEPARATOR}"));
+    paths.nas_path(NasPathKind::SYSTEM_DIR.raw(), &mut out);
+    assert_eq!(text(&out), format!("stage{MAIN_SEPARATOR}"));
+    paths.nas_path(NasPathKind::USER_EXE_NAME.raw(), &mut out);
+    assert_eq!(text(&out), "program.exe");
+    let long = ProgramPaths::new(Path::new(&format!("{}/app", "中".repeat(100))));
+    long.nas_path(NasPathKind::USER_EXE_DIR.raw(), &mut out);
+    assert_eq!(text(&out), "中".repeat(86));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_batch_of_short_texts_reuses_distinct_process_heap_blocks() {
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    small_blocks::close();
+    small_blocks::open();
+    let original = [(); 100].map(|_| krnl_malloc(8));
+    for p in original {
+        assert!(!p.is_null());
+        krnl_free(p);
+    }
+    let mut nodes: [*mut u8; 100] = [ptr::null_mut(); 100];
+    unsafe { small_blocks::take_text_nodes(&["1234567"; 100], nodes.as_mut_ptr()) };
+    for (i, p) in nodes.into_iter().enumerate() {
+        assert!(original.contains(&p.cast()) && !nodes[..i].contains(&p));
+        krnl_free(p.cast());
+    }
+    small_blocks::close();
+}
+
+#[cfg(windows)]
+#[test]
+fn retained_blocks_support_both_initialized_and_uninitialized_allocations() {
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    small_blocks::close();
+    small_blocks::open();
+    let blocks = [(); 4].map(|_| krnl_malloc(65));
+    for &p in &blocks {
+        assert!(!p.is_null());
+        unsafe { p.cast::<u8>().write_bytes(0xa5, 65) };
+        krnl_free(p);
+    }
+    let reused = [(); 4].map(|_| alloc_block(65, false));
+    for (i, &p) in reused.iter().enumerate() {
+        assert!(blocks.contains(&p) && !reused[..i].contains(&p));
+        assert_eq!(unsafe { *p.cast::<u8>() }, 0xa5);
+    }
+    for p in reused { krnl_free(p); }
+    let p = krnl_malloc(65);
+    assert!(unsafe { core::slice::from_raw_parts(p.cast::<u8>(), 65) }.iter().all(|&b| b == 0));
+    krnl_free(p);
+    small_blocks::close();
+}
+
+#[cfg(windows)]
+#[test]
+fn notification_buffers_stay_zeroed_and_process_heap_compatible() {
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    small_blocks::open();
+    unsafe {
+        let heap = win_sys::GetProcessHeap();
+        let external = win_sys::HeapAlloc(heap, 0, 136).cast::<u8>();
+        assert!(!external.is_null());
+        external.write_bytes(0xff, 136);
+        process_notify_sys(NotifySys::NRS_MFREE, external as usize, 0);
+
+        let p = process_notify_sys(NotifySys::NRS_MALLOC, 136, 0) as *mut u8;
+        assert!(!p.is_null());
+        assert!(core::slice::from_raw_parts(p, 136).iter().all(|&v| v == 0));
+        p.write_bytes(0x55, 136);
+        let q = process_notify_sys(NotifySys::NRS_MREALLOC, p as usize, 512) as *mut u8;
+        assert!(!q.is_null());
+        let bytes = core::slice::from_raw_parts(q, 512);
+        assert!(bytes[..136].iter().all(|&v| v == 0x55));
+        assert!(bytes[136..].iter().all(|&v| v == 0));
+        assert_ne!(win_sys::HeapFree(heap, 0, q.cast()), 0);
+    }
+    small_blocks::close();
+    assert!(small_blocks::take(136).is_none());
+}
+
+#[test]
+fn core_app_heap_const_guard_and_notify_sys_basics() {
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let p = krnl_malloc(64);
+    assert!(!p.is_null());
+    unsafe {
+        *(p as *mut u32) = 0x1234_5678;
+    }
+    let p2 = krnl_realloc(p, 128);
+    assert!(!p2.is_null());
+    assert_eq!(unsafe { *(p2 as *const u32) }, 0x1234_5678);
+    krnl_free(p2);
+
+    // Verify NotifySys metadata queries directly
+    unsafe {
+        assert_eq!(
+            process_notify_sys(NotifySys::NAS_GET_LANG_ID, 0, 0),
+            Lang::UTF8.raw() as usize
+        );
+        assert_eq!(
+            process_notify_sys(NotifySys::NAS_GET_VER, 0, 0),
+            0x0007_0005
+        );
+        let ti = process_notify_sys(
+            NotifySys::NAS_GET_LIB_DATA_TYPE_INFO,
+            FORM_WINDOW_DATA_TYPE as usize,
+            0,
+        );
+        assert_ne!(ti, 0);
+        let kind = process_notify_sys(
+            NotifySys::NRS_GET_DATA_TYPE_KIND,
+            FORM_WINDOW_DATA_TYPE as usize,
+            0,
+        );
+        assert_eq!(kind, 1); // LDT_WIN_UNIT
+        let vt = process_notify_sys(NotifySys::NAS_GET_JSON_VTABLE, 0, 0);
+        assert_ne!(vt, 0);
+
+        // Open-file registry parity (2011..2013)
+        let fk = 0x1234_5678usize;
+        assert_eq!(
+            process_notify_sys(NotifySys::NRS_GET_FILE_OPEN_MODE, fk, 0),
+            (!0usize) as NotifyRet
+        );
+        process_notify_sys(NotifySys::NRS_REGISTER_OPEN_FILE, fk, 17);
+        process_notify_sys(NotifySys::NRS_REGISTER_OPEN_FILE, fk, 25); // no overwrite
+        assert_eq!(process_notify_sys(NotifySys::NRS_GET_FILE_OPEN_MODE, fk, 0), 17);
+        assert_eq!(process_notify_sys(NotifySys::NRS_UNREGISTER_OPEN_FILE, fk, 0), 1);
+        assert_eq!(process_notify_sys(NotifySys::NRS_UNREGISTER_OPEN_FILE, fk, 0), 0);
+
+        // Back-picture cache registry parity (2019..2021)
+        let bk = 0xCAFE_BABEusize;
+        assert_eq!(process_notify_sys(NotifySys::NRS_IS_BACKPIC_CACHE, bk, 0), 0);
+        process_notify_sys(NotifySys::NRS_REGISTER_BACKPIC_CACHE, bk, 0);
+        assert_eq!(process_notify_sys(NotifySys::NRS_IS_BACKPIC_CACHE, bk, 0), 1);
+        process_notify_sys(NotifySys::NRS_FREE_BACKPIC_CACHE, bk, 0);
+        assert_eq!(process_notify_sys(NotifySys::NRS_IS_BACKPIC_CACHE, bk, 0), 0);
+
+        // COM record fallback free (2035)
+        #[repr(C)]
+        struct RawComRec {
+            info: *mut c_void,
+            data: *mut c_void,
+        }
+        let mut rec = RawComRec {
+            info: ptr::null_mut(),
+            data: krnl_malloc(32),
+        };
+        assert!(!rec.data.is_null());
+        process_notify_sys(
+            NotifySys::NRS_FREE_COM_OBJECT,
+            &mut rec as *mut RawComRec as usize,
+            0,
+        );
+        assert!(rec.data.is_null());
+    }
+}
+
+fn sample_event_archive() -> Vec<u8> {
+    // Build a minimal valid serialized form archive matching SerializeForms layout:
+    // 1 form (id=0x5200_0001) with 1 window unit (id=0x0600_0001, dt=0x0001_0001, 1 event)
+    let mut unit_payload = Vec::new();
+    unit_payload.extend_from_slice(&FORM_WINDOW_DATA_TYPE.to_le_bytes()); // dataType
+    unit_payload.extend_from_slice(&0u32.to_le_bytes()); // cloneSourceUnitId
+    unit_payload.extend_from_slice(&[0u8; 16]); // reservedPrefix
+    unit_payload.extend_from_slice(b"win\0\0"); // name\0 remark\0
+    unit_payload.extend_from_slice(&0u32.to_le_bytes()); // runtimeWindowSlot
+    unit_payload.extend_from_slice(&10i32.to_le_bytes()); // left
+    unit_payload.extend_from_slice(&20i32.to_le_bytes()); // top
+    unit_payload.extend_from_slice(&320i32.to_le_bytes()); // width
+    unit_payload.extend_from_slice(&240i32.to_le_bytes()); // height
+    unit_payload.extend_from_slice(&0u32.to_le_bytes()); // cursorSlot
+    unit_payload.extend_from_slice(&0u32.to_le_bytes()); // parentId
+    unit_payload.extend_from_slice(&0u32.to_le_bytes()); // childCount
+    unit_payload.extend_from_slice(&0u32.to_le_bytes()); // cursorBytes
+    unit_payload.extend_from_slice(b"tag1\0"); // tag\0
+    unit_payload.extend_from_slice(&0u32.to_le_bytes()); // reservedTagWord
+    unit_payload.extend_from_slice(&UNIT_FLAG_VISIBLE.to_le_bytes()); // flags
+    unit_payload.extend_from_slice(&0i32.to_le_bytes()); // tabIndex
+    unit_payload.extend_from_slice(&1u32.to_le_bytes()); // eventCount = 1
+    unit_payload.extend_from_slice(&0i32.to_le_bytes()); // eventIndex = 0
+    unit_payload.extend_from_slice(&0x100u32.to_le_bytes()); // handlerOffset = +0x100
+    unit_payload.extend_from_slice(&[0u8; 20]); // reservedTail
+
+    let mut records = Vec::new();
+    records.extend_from_slice(&(unit_payload.len() as u32).to_le_bytes());
+    records.extend_from_slice(&unit_payload);
+
+    let mut archive = Vec::new();
+    archive.extend_from_slice(&8u32.to_le_bytes()); // 1 form * 8
+    archive.extend_from_slice(&0x5200_0001u32.to_le_bytes()); // form_id
+    archive.extend_from_slice(&0u32.to_le_bytes()); // placeholder
+    archive.extend_from_slice(&0u32.to_le_bytes()); // legacy_word0
+    archive.extend_from_slice(&0x1900_0001u32.to_le_bytes()); // assembly_id
+    archive.extend_from_slice(&0u32.to_le_bytes()); // reserved0
+    archive.extend_from_slice(&0u32.to_le_bytes()); // reserved1
+    archive.extend_from_slice(&1u32.to_le_bytes()); // unit_count
+    archive.extend_from_slice(&((records.len() + 8) as u32).to_le_bytes()); // data+table
+    archive.extend_from_slice(&0x0600_0001u32.to_le_bytes()); // unit_id
+    archive.extend_from_slice(&0u32.to_le_bytes()); // offset 0
+    archive.extend_from_slice(&records);
+    archive
+}
+
+#[test]
+fn live_tags_and_event_forwarding_are_scoped_to_a_form() {
+    let mut store = FormStore::default();
+    store.load_archive(&sample_event_archive(), 0x0040_0000).unwrap();
+    let f = store.find_form_mut(0x5200_0001).unwrap();
+    let mut source = f.units[0].clone();
+    source.id = 0x1601_0001;
+    source.hunit = 1;
+    source.handlers.clear();
+    source.set_tag_bytes(b"0019");
+    let mut target = source.clone();
+    target.id += 1;
+    target.handlers.push((0, 0x1234));
+    target.set_tag_bytes(b"");
+    let (a,b) = (source.id, target.id);
+    f.units.extend([source, target]);
+    assert_eq!(f.tagged_child(19).unwrap().id, a);
+    assert!(f.tagged_child(0).is_none());
+    f.units[1].set_tag_bytes(b"-7");
+    assert!(f.tagged_child(19).is_none());
+    assert_eq!(f.tagged_child(-7).unwrap().id, a);
+    assert!(!f.forward_events(a, Some(99)));
+    assert!(f.forward_events(a, Some(b)));
+    assert_eq!(f.find_event_handler(a, 0), Some(0x1234));
+    assert!(f.forward_events(a, None));
+    assert_eq!(f.find_event_handler(a, 0), None);
+    assert!(f.forward_events(a, Some(b)));
+    assert!(f.forward_events(0, None));
+    assert!(f.event_targets.is_empty());
+}
+
+#[test]
+fn form_archive_parse_and_relocation_roundtrip() {
+    let archive = sample_event_archive();
+    let mut store = FormStore::default();
+    let added = store.load_archive(&archive, 0x0040_0000).unwrap();
+    assert_eq!(added, 1);
+    let f = store.find_form(0x5200_0001).unwrap();
+    let u = f.find_unit(0x0600_0001).unwrap();
+    assert_eq!(u.rect(), (10, 20, 320, 240));
+    assert_eq!(u.tag_bytes(), b"tag1");
+    assert_eq!(u.find_handler(0), 0x0040_0100);
+    assert_eq!(f.find_event_handler(u.id, 0), Some(0x0040_0100));
+}
+
+#[test]
+fn typed_event_notifications_preserve_values_and_explicit_zero() {
+    const FORM: u32 = 0x5200_0001;
+    const UNIT: u32 = 0x0600_0001;
+    unsafe extern "C" fn adapter(argc: u32, args: *mut EventArgValue, result: *mut MDataInf) {
+        let result = &mut *result;
+        let slots = core::slice::from_raw_parts_mut(args, argc as usize);
+        match slots {
+            [a] if a.inf.dt_data_type == SDT_INT && a.inf.value.int_val == 13 => {
+                result.value.int_val = 0;
+                result.dt_data_type = SDT_INT;
+            }
+            [a, b] if a.inf.dt_data_type == SDT_DOUBLE && b.inf.dt_data_type == SDT_INT64 => {
+                result.value.double_val = a.inf.value.double_val + *b.inf.value.p_int64 as f64;
+                *b.inf.value.p_int64 += 1;
+                result.dt_data_type = SDT_DOUBLE;
+            }
+            _ => {}
+        }
+    }
+
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let archive = sample_event_archive();
+    let base = (adapter as *const () as usize).wrapping_sub(0x100);
+    let mut store = FormStore::default();
+    store.load_archive(&archive, base).unwrap();
+    let mut g = app_state().lock().unwrap_or_else(|e| e.into_inner());
+    let previous = core::mem::replace(&mut g.forms, store);
+    drop(g);
+
+    let mut v1 = EventNotify::new(FORM, UNIT, 0);
+    v1.arg_count = 1;
+    v1.arg_value[0] = 13;
+    assert_eq!(process_event1(&mut v1), 1);
+    assert_eq!((v1.has_ret_val, v1.ret_val), (1, 0));
+    v1.arg_value[0] = 65;
+    assert_eq!(process_event1(&mut v1), 1);
+    assert_eq!((v1.has_ret_val, v1.ret_val), (0, 0));
+
+    let mut wide = 0x1_0000_0000i64;
+    let mut v2 = EventNotify2::new(FORM, UNIT, 0);
+    v2.arg_count = 2;
+    v2.args[0].inf.dt_data_type = SDT_DOUBLE;
+    v2.args[0].inf.value.double_val = 0.25;
+    v2.args[1].inf.dt_data_type = SDT_INT64;
+    v2.args[1].state = edk::abi::EventArgValueFlag::IS_POINTER;
+    v2.args[1].inf.value.p_int64 = &mut wide;
+    assert_eq!(process_event2(&mut v2), 1);
+    assert_eq!(v2.has_ret_val, 1);
+    let (tag, value) = (v2.ret_data.dt_data_type, unsafe { v2.ret_data.value.double_val });
+    assert_eq!((tag, value, wide), (SDT_DOUBLE, 4294967296.25, 0x1_0000_0001));
+    v2.arg_count = 0;
+    assert_eq!(process_event2(&mut v2), 1);
+    assert_eq!(v2.has_ret_val, 0);
+    app_state().lock().unwrap_or_else(|e| e.into_inner()).forms = previous;
+}
+
+#[cfg(windows)]
+#[test]
+fn krnl_free_safe_ignores_static_stack_and_foreign_heap_pointers() {
+    extern "system" {
+        fn HeapCreate(fl_options: u32, dw_initial_size: usize, dw_maximum_size: usize) -> *mut c_void;
+        fn HeapDestroy(h_heap: *mut c_void) -> i32;
+    }
+
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    small_blocks::close();
+
+    // 1. Null pointer
+    assert!(!is_managed_heap_ptr(ptr::null()));
+    assert!(!krnl_free_safe(ptr::null_mut()));
+
+    // 2. Read-only static string literal (.rdata / MEM_IMAGE)
+    static LITERAL: &[u8] = b"static literal from fne\0";
+    let lit_ptr = LITERAL.as_ptr() as *mut c_void;
+    assert!(!is_managed_heap_ptr(lit_ptr));
+    assert!(!krnl_free_safe(lit_ptr));
+
+    // 3. Writable static buffer (.data / MEM_IMAGE)
+    static mut STATIC_BUF: [u8; 32] = [0x41; 32];
+    let static_ptr = ptr::addr_of_mut!(STATIC_BUF) as *mut c_void;
+    assert!(!is_managed_heap_ptr(static_ptr));
+    assert!(!krnl_free_safe(static_ptr));
+
+    // 4. Stack buffer (MEM_PRIVATE, not on process heap)
+    let mut stack_buf = [0x42u8; 64];
+    let stack_ptr = stack_buf.as_mut_ptr() as *mut c_void;
+    assert!(!is_managed_heap_ptr(stack_ptr));
+    assert!(!krnl_free_safe(stack_ptr));
+
+    // 5. Foreign private heap allocation (MEM_PRIVATE, different heap)
+    unsafe {
+        let foreign_heap = HeapCreate(0, 0, 0);
+        assert!(!foreign_heap.is_null());
+        let foreign_ptr = win_sys::HeapAlloc(foreign_heap, 0, 64);
+        assert!(!foreign_ptr.is_null());
+        assert!(!is_managed_heap_ptr(foreign_ptr));
+        assert!(!krnl_free_safe(foreign_ptr));
+        assert_ne!(HeapDestroy(foreign_heap), 0);
+    }
+
+    // 6. Valid process-heap allocations (small + large) and interior pointer rejection
+    let small = krnl_malloc(24);
+    assert!(!small.is_null());
+    let interior = unsafe { (small as *mut u8).add(7) as *mut c_void };
+    assert!(!is_managed_heap_ptr(interior));
+    assert!(!krnl_free_safe(interior));
+    assert!(is_managed_heap_ptr(small));
+    assert!(krnl_free_safe(small));
+
+    let large = krnl_malloc(4096);
+    assert!(!large.is_null());
+    assert!(is_managed_heap_ptr(large));
+    assert!(krnl_free_safe(large));
+
+    // 7. Small-block reuse cache (`small_blocks::open()`): live blocks are accepted,
+    //    interior pointers and already-cached blocks are safely rejected (no duplicate caching).
+    small_blocks::open();
+    for sz in [24u32, 128u32] {
+        let blk = krnl_malloc(sz);
+        assert!(!blk.is_null());
+        let mid = unsafe { (blk as *mut u8).add(7) as *mut c_void };
+        assert!(!is_managed_heap_ptr(mid));
+        assert!(!krnl_free_safe(mid));
+        assert!(is_managed_heap_ptr(blk));
+        assert!(krnl_free_safe(blk));
+        // Now retained in `small_blocks`: must be rejected on re-entry.
+        assert!(!is_managed_heap_ptr(blk));
+        assert!(!krnl_free_safe(blk));
+        // Re-allocating reuses the block and makes it live again.
+        let reused = krnl_malloc(sz);
+        assert_eq!(reused, blk);
+        assert!(is_managed_heap_ptr(reused));
+        assert!(krnl_free_safe(reused));
+    }
+    small_blocks::close();
+}
+
+#[cfg(windows)]
+#[test]
+fn krnl_free_safe_validates_mimalloc_notification_heap_end_to_end() {
+    struct HeapGuard(*mut mimalloc_sys::mi_heap_t, *mut mimalloc_sys::mi_heap_t);
+    impl Drop for HeapGuard {
+        fn drop(&mut self) {
+            notification_heap::swap_heap_for_test(self.0);
+            unsafe { mimalloc_sys::mi_heap_delete(self.1) };
+        }
+    }
+
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let test_heap = unsafe { mimalloc_sys::mi_heap_new() };
+    assert!(!test_heap.is_null());
+    let prev = notification_heap::swap_heap_for_test(test_heap);
+    let _guard = HeapGuard(prev, test_heap);
+    const ALIGNMENT: usize = 2 * size_of::<usize>();
+
+    unsafe {
+        let p = notification_heap::alloc(64, true).cast::<u8>();
+        assert!(!p.is_null());
+        assert!(is_managed_heap_ptr(p.cast()));
+
+        // Reject unaligned interior, aligned interior (even with forged header), raw base, and foreign mimalloc.
+        let base = p.sub(ALIGNMENT);
+        ptr::copy_nonoverlapping(base, p, ALIGNMENT);
+        for bad in [
+            p.add(1),
+            p.add(7),
+            p.add(ALIGNMENT),
+            base,
+        ] {
+            assert!(!is_managed_heap_ptr(bad.cast()));
+            assert!(!krnl_free_safe(bad.cast()));
+        }
+        let foreign = mimalloc_sys::mi_malloc(64);
+        assert!(!is_managed_heap_ptr(foreign));
+        assert!(!krnl_free_safe(foreign));
+        mimalloc_sys::mi_free(foreign);
+
+        // Live block is still intact and frees cleanly once; second call is safely ignored.
+        assert!(is_managed_heap_ptr(p.cast()));
+        assert!(krnl_free_safe(p.cast()));
+        assert!(!is_managed_heap_ptr(p.cast()));
+        assert!(!krnl_free_safe(p.cast()));
+
+        // Realloc through `krnl_realloc` keeps exact ownership accurate across relocation.
+        let p2 = notification_heap::alloc(16, true).cast::<u8>();
+        assert!(is_managed_heap_ptr(p2.cast()));
+        let q2 = krnl_realloc(p2.cast(), 65536).cast::<u8>();
+        assert!(!q2.is_null());
+        if q2 != p2 {
+            assert!(!is_managed_heap_ptr(p2.cast()));
+            assert!(!krnl_free_safe(p2.cast()));
+        }
+        assert!(is_managed_heap_ptr(q2.cast()));
+        assert!(krnl_free_safe(q2.cast()));
+        assert!(!is_managed_heap_ptr(q2.cast()));
+        assert!(!krnl_free_safe(q2.cast()));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn default_logfont_and_font_property_read_return_utf8() {
+    let lf = default_logfont_a();
+    let face_bytes = read_cstr_from_fixed(&lf.face_name);
+    assert!(!face_bytes.is_empty());
+    assert!(
+        core::str::from_utf8(face_bytes).is_ok(),
+        "default_logfont_a face_name must be valid UTF-8 even under non-UTF-8 CP_ACP"
+    );
+
+    // Simulate a legacy CP936 LOGFONTA containing GBK "宋体" (\xCB\xCE\xCC\xE5).
+    let mut gbk_lf = win_sys::LogFontA::default();
+    write_cstr_to_fixed(&mut gbk_lf.face_name, b"\xCB\xCE\xCC\xE5");
+    let mut val = UnitPropertyValue::zeroed();
+    val.data = UnitPropertyBinary {
+        data: (&mut gbk_lf as *mut win_sys::LogFontA).cast(),
+        data_size: size_of::<win_sys::LogFontA>() as i32,
+    };
+    let prop = UnitProperty {
+        name: ptr::null(),
+        eg_name: ptr::null(),
+        explain: ptr::null(),
+        kind: PropertyKind::FONT,
+        state: edk::abi::PropertyState::NONE,
+        pick_str: ptr::null(),
+    };
+    let raw_ptr = process_read_property_value(&prop, 6, val) as usize as *mut c_char;
+    assert!(!raw_ptr.is_null());
+    let got = unsafe { CStr::from_ptr(raw_ptr).to_str().expect("must be valid UTF-8") }.to_owned();
+    krnl_free(raw_ptr.cast());
+    assert_eq!(got, "宋体");
+}

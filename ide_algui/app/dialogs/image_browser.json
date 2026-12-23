@@ -1,0 +1,24 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        { "type": "label", "class": "dlg-label", "text": "请从当前资源库的图片列表中选择要使用的图标或图片：" },
+        { "type": "list_view", "id": "ib_list", "class": "dlg-list-plain" },
+        { "type": "label", "id": "ib_sel", "class": "dlg-hint", "text": "已选：#0 指针图标 (16 × 16)" },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "不选择图片(&N)", "command": "none", "style": { "width": "124px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

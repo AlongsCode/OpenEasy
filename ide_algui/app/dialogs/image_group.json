@@ -1,0 +1,42 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        { "type": "label", "class": "dlg-hint", "text": "图片组可将一批同一尺寸的图片组织在一起，供工具条、列表框与树型框按索引复用。" },
+        {
+          "type": "row",
+          "style": { "flex": "1", "gap": "10px" },
+          "children": [
+            { "type": "list_view", "id": "ig_list", "class": "dlg-list-plain" },
+            {
+              "type": "column",
+              "style": { "width": "116px", "gap": "6px" },
+              "children": [
+                { "type": "button", "class": "dlg-btn", "text": "加入(&A)...", "command": "add_slice" },
+                { "type": "button", "class": "dlg-btn", "text": "插入(&I)...", "command": "insert_slice" },
+                { "type": "button", "class": "dlg-btn", "text": "删除(&D)", "command": "del_one" },
+                { "type": "button", "class": "dlg-btn", "text": "清除(&E)", "command": "clear_all" },
+                { "type": "box", "class": "dlg-sep" },
+                { "type": "button", "class": "dlg-btn", "text": "导出(&T)...", "command": "export_grp" },
+                { "type": "button", "class": "dlg-btn", "text": "导入(&M)...", "command": "import_grp" },
+                { "type": "button", "class": "dlg-btn", "text": "合并(&G)...", "command": "merge_grp" }
+              ]
+            }
+          ]
+        },
+        { "type": "label", "id": "ig_info", "class": "dlg-hint", "text": "当前图片组：共 12 帧，单帧尺寸 16 × 16 像素" },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

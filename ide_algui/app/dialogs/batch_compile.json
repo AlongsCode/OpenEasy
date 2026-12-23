@@ -1,0 +1,41 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "欲批量编译易程序目录：", "style": { "width": "146px" } },
+            { "type": "edit_box", "id": "bc_src_dir", "class": "dlg-input", "text": "projects/samples", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_src", "style": { "width": "34px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "编译结果输出目录：", "style": { "width": "146px" } },
+            { "type": "edit_box", "id": "bc_out_dir", "class": "dlg-input", "text": "build/batch_out", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_out", "style": { "width": "34px" } }
+          ]
+        },
+        { "type": "check_box", "id": "bc_static", "class": "dlg-check", "checked": true, "text": "统一采用静态编译模式（遇错继续编译下一工程）" },
+        { "type": "progress_bar", "id": "bc_prog", "class": "dlg-progress", "value": 0.0 },
+        { "type": "label", "id": "bc_status", "class": "dlg-hint", "text": "就绪：点击“开始编译”扫描目录内全部 .e 工程文件。", "style": { "height": "22px" } },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "开始编译", "command": "start_batch", "style": { "width": "92px" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

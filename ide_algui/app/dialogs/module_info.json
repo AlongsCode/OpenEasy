@@ -1,0 +1,36 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "当前易模块文件：", "style": { "width": "106px" } },
+            { "type": "edit_box", "id": "mi_path", "class": "dlg-input", "text": "modules/AlGUI_Helpers.ec", "style": { "flex": "1", "readonly": "1" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_mod", "style": { "width": "34px" } }
+          ]
+        },
+        { "type": "label", "class": "dlg-label", "text": "详细内容：" },
+        {
+          "type": "edit_box",
+          "id": "mi_detail",
+          "class": "dlg-memo",
+          "style": { "readonly": "1" }
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "浏览公开符号树(&T)...", "command": "open_tree", "style": { "width": "148px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

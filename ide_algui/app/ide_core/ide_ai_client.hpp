@@ -1,0 +1,151 @@
+#pragma once
+
+#include "ide_core/ide_settings.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace easycore_ide::core {
+
+enum class AiProtocol : uint8_t {
+    OpenAiCompat = 0, // POST .../chat/completions (SSE)
+    Anthropic    = 1, // POST .../messages (SSE)
+};
+
+AiProtocol parse_ai_protocol(std::string_view text) noexcept;
+const char* ai_protocol_name(AiProtocol protocol) noexcept;
+
+struct AiToolDefinition {
+    std::string name;
+    std::string description;
+    std::string parameters_json; // JSON Schema object string
+};
+
+struct AiToolCall {
+    std::string id;
+    std::string name;
+    std::string arguments_json;
+};
+
+enum class AiMessageRole : uint8_t {
+    System    = 0,
+    User      = 1,
+    Assistant = 2,
+    Tool      = 3,
+};
+
+struct AiChatMessage {
+    AiMessageRole           role = AiMessageRole::User;
+    std::string             content;
+    std::string             reasoning_content;
+    std::vector<AiToolCall> tool_calls;   // role == Assistant 时填充
+    std::string             tool_call_id; // role == Tool 时填充
+    std::string             tool_name;    // role == Tool 时可选记录工具名
+};
+
+struct AiCompletionRequest {
+    IdeAiSettings                 settings;
+    std::vector<AiChatMessage>    messages;
+    std::vector<AiToolDefinition> tools;
+    int32_t                       max_tokens = 4096;
+    bool                          stream = true;
+};
+
+struct AiStreamCallbacks {
+    std::function<void(std::string_view)> on_text_delta;
+    std::function<void(std::string_view)> on_reasoning_delta;
+};
+
+struct AiCompletionResponse {
+    bool                    ok = false;
+    bool                    cancelled = false;
+    int32_t                 http_status = 0;
+    std::string             text;
+    std::string             reasoning;
+    std::vector<AiToolCall> tool_calls;
+    std::string             finish_reason;
+    std::string             error;
+};
+
+struct AiParsedEndpoint {
+    bool        valid = false;
+    bool        is_https = false;
+    std::string host;
+    uint16_t    port = 443;
+    std::string path;
+    std::string full_url;
+    std::string display_url; // 剥离 ?query 与 #fragment 后的安全展示地址（用于 UI / 日志提示）
+    std::string error;
+};
+
+// 解析并校验 AI 服务地址（远端强制 HTTPS；仅 localhost / 127.0.0.1 / [::1] 允许 HTTP；自动补齐端点后缀）
+AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol protocol);
+
+// 构造 OpenAI-compat 或 Anthropic 协议 JSON 请求体（纯内存，离线可单测）
+std::string build_ai_request_body_json(const AiCompletionRequest& req, std::string* out_error = nullptr);
+
+// 从 HTTP 非 200 响应体提取简明中文/服务端错误摘要
+std::string extract_ai_error_summary(std::string_view response_body, int32_t http_status);
+
+// 跨分片 UTF-8 安全、支持 CRLF/LF 混用与非流式 JSON 兜底的双协议 SSE 流式解析器
+class AiSseStreamParser {
+public:
+    explicit AiSseStreamParser(AiProtocol protocol, AiStreamCallbacks callbacks = {});
+
+    void feed(std::string_view chunk);
+    bool finish(AiCompletionResponse& out_response);
+
+private:
+    void process_line(std::string_view line);
+    void flush_event();
+    void handle_openai_data(std::string_view payload);
+    void handle_anthropic_data(std::string_view event_name, std::string_view payload);
+    void emit_text(std::string_view chunk);
+    void emit_reasoning(std::string_view chunk);
+    void flush_utf8_carry();
+    bool try_parse_plain_json_fallback(AiCompletionResponse& out_response);
+
+    AiProtocol        protocol_ = AiProtocol::OpenAiCompat;
+    AiStreamCallbacks callbacks_;
+
+    std::string line_buf_;
+    std::string raw_capture_;
+    std::string current_event_;
+    std::string current_data_;
+    bool        saw_sse_data_ = false;
+    bool        saw_done_ = false;
+    bool        has_error_ = false;
+    std::string error_;
+
+    std::string utf8_text_carry_;
+    std::string utf8_reason_carry_;
+    std::string text_;
+    std::string reasoning_;
+    std::string finish_reason_;
+
+    struct PendingTool {
+        std::string id;
+        std::string name;
+        std::string arguments;
+        bool        has_delta_args = false;
+    };
+    std::map<int32_t, PendingTool> pending_tools_;
+    int32_t                        next_auto_tool_index_ = 0;
+};
+
+// 执行一次真实流式 HTTP 补全请求（Windows 基于 WinHTTP；POSIX 返回友好占位错误）
+AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
+                                          const AiStreamCallbacks& callbacks = {},
+                                          std::atomic<bool>* cancel = nullptr);
+
+// 轻量连通测试（验证地址、密钥、模型与流式响应）
+bool test_ai_connection(const IdeAiSettings& settings,
+                        std::string& out_message,
+                        std::atomic<bool>* cancel = nullptr);
+
+} // namespace easycore_ide::core

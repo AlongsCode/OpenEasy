@@ -1,0 +1,112 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	命令命令一	iext3_fnTestFuntion1	iext3_fnTestFuntion1	commands/fnTestFuntion1.cpp
+1	加入菜单	iext3_fn_NewWnd_AddFolder	iext3_fn_NewWnd_AddFolder	commands/fn_NewWnd_AddFolder.cpp
+2	加入项目	iext3_fn_NewWnd_InsertItem	iext3_fn_NewWnd_InsertItem	commands/fn_NewWnd_InsertItem.cpp
+3	删除菜单	iext3_fn_NewWnd_RemoveFolder	iext3_fn_NewWnd_RemoveFolder	commands/fn_NewWnd_RemoveFolder.cpp
+4	删除项目	iext3_fn_NewWnd_RemoveItem	iext3_fn_NewWnd_RemoveItem	commands/fn_NewWnd_RemoveItem.cpp
+5	取菜单数	iext3_fn_NewWnd_GetFolderCount	iext3_fn_NewWnd_GetFolderCount	commands/fn_NewWnd_GetFolderCount.cpp
+6	取项目数	iext3_fn_NewWnd_GetItemCount	iext3_fn_NewWnd_GetItemCount	commands/fn_NewWnd_GetItemCount.cpp
+7	取菜单名称	iext3_fn_NewWnd_GetFolderText	iext3_fn_NewWnd_GetFolderText	commands/fn_NewWnd_GetFolderText.cpp
+8	取项目名称	iext3_fn_NewWnd_GetItemText	iext3_fn_NewWnd_GetItemText	commands/fn_NewWnd_GetItemText.cpp
+9	置菜单名称	iext3_fn_NewWnd_SetFolderText	iext3_fn_NewWnd_SetFolderText	commands/fn_NewWnd_SetFolderText.cpp
+10	置项目名称	iext3_fn_NewWnd_SetItemText	iext3_fn_NewWnd_SetItemText	commands/fn_NewWnd_SetItemText.cpp
+11	取菜单数值	iext3_fn_NewWnd_GetFolderData	iext3_fn_NewWnd_GetFolderData	commands/fn_NewWnd_GetFolderData.cpp
+12	取项目数值	iext3_fn_NewWnd_GetItemData	iext3_fn_NewWnd_GetItemData	commands/fn_NewWnd_GetItemData.cpp
+13	置菜单数值	iext3_fn_NewWnd_SetFolderData	iext3_fn_NewWnd_SetFolderData	commands/fn_NewWnd_SetFolderData.cpp
+14	置项目数值	iext3_fn_NewWnd_SetItemData	iext3_fn_NewWnd_SetItemData	commands/fn_NewWnd_SetItemData.cpp
+15	取项目图片	iext3_fn_NewWnd_GetItemImage	iext3_fn_NewWnd_GetItemImage	commands/fn_NewWnd_GetItemImage.cpp
+16	置项目图片	iext3_fn_NewWnd_SetItemImage	iext3_fn_NewWnd_SetItemImage	commands/fn_NewWnd_SetItemImage.cpp
+17	清除	iext3_fn_NewWnd_RemoveAll	iext3_fn_NewWnd_RemoveAll	commands/fn_NewWnd_RemoveAll.cpp
+18	加入组件菜单	iext3_fn_NewWnd_AddCtrlFolder	iext3_fn_NewWnd_AddCtrlFolder	commands/fn_NewWnd_AddCtrlFolder.cpp
+19	置菜单图标	iext3_fn_NewWnd_SetFolderIcon	iext3_fn_NewWnd_SetFolderIcon	commands/fn_NewWnd_SetFolderIcon.cpp
+20	取菜单图标	iext3_fn_NewWnd_GetFolderIcon	iext3_fn_NewWnd_GetFolderIcon	commands/fn_NewWnd_GetFolderIcon.cpp
+21	置菜单底图	iext3_fn_NewWnd_SetFolderBackImage	iext3_fn_NewWnd_SetFolderBackImage	commands/fn_NewWnd_SetFolderBackImage.cpp
+22	取菜单底图	iext3_fn_NewWnd_GetFolderBackImage	iext3_fn_NewWnd_GetFolderBackImage	commands/fn_NewWnd_GetFolderBackImage.cpp
+23	菜单是否已禁止	iext3_fn_NewWnd_IsFolderDisabled	iext3_fn_NewWnd_IsFolderDisabled	commands/fn_NewWnd_IsFolderDisabled.cpp
+24	禁止菜单	iext3_fn_NewWnd_DisableFolder	iext3_fn_NewWnd_DisableFolder	commands/fn_NewWnd_DisableFolder.cpp
+25	项目是否已禁止	iext3_fn_NewWnd_IsItemDisabled	iext3_fn_NewWnd_IsItemDisabled	commands/fn_NewWnd_IsItemDisabled.cpp
+26	禁止项目	iext3_fn_NewWnd_DisableItem	iext3_fn_NewWnd_DisableItem	commands/fn_NewWnd_DisableItem.cpp
+27	菜单是否已隐藏	iext3_fn_NewWnd_IsFolderHided	iext3_fn_NewWnd_IsFolderHided	commands/fn_NewWnd_IsFolderHided.cpp
+28	隐藏菜单	iext3_fn_NewWnd_HideFolder	iext3_fn_NewWnd_HideFolder	commands/fn_NewWnd_HideFolder.cpp
+29	项目是否已隐藏	iext3_fn_NewWnd_IsItemHided	iext3_fn_NewWnd_IsItemHided	commands/fn_NewWnd_IsItemHided.cpp
+30	隐藏项目	iext3_fn_NewWnd_HideItem	iext3_fn_NewWnd_HideItem	commands/fn_NewWnd_HideItem.cpp
+31	加入子夹	iext3_fn_PageCtrl_AddPage	iext3_fn_PageCtrl_AddPage	commands/fn_PageCtrl_AddPage.cpp
+32	删除子夹	iext3_fn_PageCtrl_DeletePage	iext3_fn_PageCtrl_DeletePage	commands/fn_PageCtrl_DeletePage.cpp
+33	加入组件	iext3_fn_PageCtrl_AddChild	iext3_fn_PageCtrl_AddChild	commands/fn_PageCtrl_AddChild.cpp
+34	???		edk_iext3_cmd_34	commands/edk_iext3_cmd_34.cpp
+35	???		edk_iext3_cmd_35	commands/edk_iext3_cmd_35.cpp
+36	???		edk_iext3_cmd_36	commands/edk_iext3_cmd_36.cpp
+37	???		edk_iext3_cmd_37	commands/edk_iext3_cmd_37.cpp
+38	???		edk_iext3_cmd_38	commands/edk_iext3_cmd_38.cpp
+39	取子夹数目	iext3_fn_PageCtrl_GetPageCount	iext3_fn_PageCtrl_GetPageCount	commands/fn_PageCtrl_GetPageCount.cpp
+40	取子夹名称	iext3_fn_PageCtrl_GetPageCaption	iext3_fn_PageCtrl_GetPageCaption	commands/fn_PageCtrl_GetPageCaption.cpp
+41	置子夹名称	iext3_fn_PageCtrl_SetPageCaption	iext3_fn_PageCtrl_SetPageCaption	commands/fn_PageCtrl_SetPageCaption.cpp
+42	取子夹图标	iext3_fn_PageCtrl_GetPageIcons	iext3_fn_PageCtrl_GetPageIcons	commands/fn_PageCtrl_GetPageIcons.cpp
+43	置子夹图标	iext3_fn_PageCtrl_SetPageIcons	iext3_fn_PageCtrl_SetPageIcons	commands/fn_PageCtrl_SetPageIcons.cpp
+44	取子夹数值	iext3_fn_PageCtrl_GetPageDatas	iext3_fn_PageCtrl_GetPageDatas	commands/fn_PageCtrl_GetPageDatas.cpp
+45	置子夹数值	iext3_fn_PageCtrl_SetPageDatas	iext3_fn_PageCtrl_SetPageDatas	commands/fn_PageCtrl_SetPageDatas.cpp
+46	取子夹头底色	iext3_fn_PageCtrl_GetTabBackColors	iext3_fn_PageCtrl_GetTabBackColors	commands/fn_PageCtrl_GetTabBackColors.cpp
+47	置子夹头底色	iext3_fn_PageCtrl_SetTabBackColors	iext3_fn_PageCtrl_SetTabBackColors	commands/fn_PageCtrl_SetTabBackColors.cpp
+48	取子夹头底图	iext3_fn_PageCtrl_GetTabBackImage	iext3_fn_PageCtrl_GetTabBackImage	commands/fn_PageCtrl_GetTabBackImage.cpp
+49	置子夹头底图	iext3_fn_PageCtrl_SetTabBackImage	iext3_fn_PageCtrl_SetTabBackImage	commands/fn_PageCtrl_SetTabBackImage.cpp
+50	取子夹提示文本	iext3_fn_PageCtrl_GetPageTipText	iext3_fn_PageCtrl_GetPageTipText	commands/fn_PageCtrl_GetPageTipText.cpp
+51	置子夹提示文本	iext3_fn_PageCtrl_SetPageTipText	iext3_fn_PageCtrl_SetPageTipText	commands/fn_PageCtrl_SetPageTipText.cpp
+52	???		edk_iext3_cmd_52	commands/edk_iext3_cmd_52.cpp
+53	???		edk_iext3_cmd_53	commands/edk_iext3_cmd_53.cpp
+54	???		edk_iext3_cmd_54	commands/edk_iext3_cmd_54.cpp
+55	???		edk_iext3_cmd_55	commands/edk_iext3_cmd_55.cpp
+56	???		edk_iext3_cmd_56	commands/edk_iext3_cmd_56.cpp
+57	???		edk_iext3_cmd_57	commands/edk_iext3_cmd_57.cpp
+58	???		edk_iext3_cmd_58	commands/edk_iext3_cmd_58.cpp
+59	???		edk_iext3_cmd_59	commands/edk_iext3_cmd_59.cpp
+60	取子夹头区域	iext3_fn_PageCtrl_GetTabRect	iext3_fn_PageCtrl_GetTabRect	commands/fn_PageCtrl_GetTabRect.cpp
+61	取子夹句柄	iext3_fn_PageCtrl_GetPageHwnd	iext3_fn_PageCtrl_GetPageHwnd	commands/fn_PageCtrl_GetPageHwnd.cpp
+62	???		edk_iext3_cmd_62	commands/edk_iext3_cmd_62.cpp
+63	???		edk_iext3_cmd_63	commands/edk_iext3_cmd_63.cpp
+64	???		edk_iext3_cmd_64	commands/edk_iext3_cmd_64.cpp
+65	???		edk_iext3_cmd_65	commands/edk_iext3_cmd_65.cpp
+66	???		edk_iext3_cmd_66	commands/edk_iext3_cmd_66.cpp
+67	禁止子夹	iext3_fn_PageCtrl_DisablePage	iext3_fn_PageCtrl_DisablePage	commands/fn_PageCtrl_DisablePage.cpp
+68	子夹是否被禁止	iext3_fn_PageCtrl_IsPageDisabled	iext3_fn_PageCtrl_IsPageDisabled	commands/fn_PageCtrl_IsPageDisabled.cpp
+69	隐藏子夹	iext3_fn_PageCtrl_HidePage	iext3_fn_PageCtrl_HidePage	commands/fn_PageCtrl_HidePage.cpp
+70	子夹是否被隐藏	iext3_fn_PageCtrl_IsPageHidden	iext3_fn_PageCtrl_IsPageHidden	commands/fn_PageCtrl_IsPageHidden.cpp
+71	强制刷新	iext3_fn_PageCtrl_ForceRedraw	iext3_fn_PageCtrl_ForceRedraw	commands/fn_PageCtrl_ForceRedraw.cpp
+72	???		edk_iext3_cmd_72	commands/edk_iext3_cmd_72.cpp
+73	???		edk_iext3_cmd_73	commands/edk_iext3_cmd_73.cpp
+74	???		edk_iext3_cmd_74	commands/edk_iext3_cmd_74.cpp
+75	???		edk_iext3_cmd_75	commands/edk_iext3_cmd_75.cpp
+76	???		edk_iext3_cmd_76	commands/edk_iext3_cmd_76.cpp
+77	???		edk_iext3_cmd_77	commands/edk_iext3_cmd_77.cpp
+78	???		edk_iext3_cmd_78	commands/edk_iext3_cmd_78.cpp
+79	???		edk_iext3_cmd_79	commands/edk_iext3_cmd_79.cpp
+80	???		edk_iext3_cmd_80	commands/edk_iext3_cmd_80.cpp
+81	???		edk_iext3_cmd_81	commands/edk_iext3_cmd_81.cpp
+82	???		edk_iext3_cmd_82	commands/edk_iext3_cmd_82.cpp
+83	???		edk_iext3_cmd_83	commands/edk_iext3_cmd_83.cpp
+84	???		edk_iext3_cmd_84	commands/edk_iext3_cmd_84.cpp
+85	???		edk_iext3_cmd_85	commands/edk_iext3_cmd_85.cpp
+86	???		edk_iext3_cmd_86	commands/edk_iext3_cmd_86.cpp
+87	???		edk_iext3_cmd_87	commands/edk_iext3_cmd_87.cpp
+88	???		edk_iext3_cmd_88	commands/edk_iext3_cmd_88.cpp
+89	???		edk_iext3_cmd_89	commands/edk_iext3_cmd_89.cpp
+90	???		edk_iext3_cmd_90	commands/edk_iext3_cmd_90.cpp
+91	取菜单提示文本	iext3_fn_NewWnd_GetFolderTipText	iext3_fn_NewWnd_GetFolderTipText	commands/fn_NewWnd_GetFolderTipText.cpp
+92	置菜单提示文本	iext3_fn_NewWnd_SetFolderTipText	iext3_fn_NewWnd_SetFolderTipText	commands/fn_NewWnd_SetFolderTipText.cpp
+93	取项目提示文本	iext3_fn_NewWnd_GetItemTipText	iext3_fn_NewWnd_GetItemTipText	commands/fn_NewWnd_GetItemTipText.cpp
+94	置项目提示文本	iext3_fn_NewWnd_SetItemTipText	iext3_fn_NewWnd_SetItemTipText	commands/fn_NewWnd_SetItemTipText.cpp
+95	???		edk_iext3_cmd_95	commands/edk_iext3_cmd_95.cpp
+96	???		edk_iext3_cmd_96	commands/edk_iext3_cmd_96.cpp
+97	???		edk_iext3_cmd_97	commands/edk_iext3_cmd_97.cpp
+98	???		edk_iext3_cmd_98	commands/edk_iext3_cmd_98.cpp
+99	???		edk_iext3_cmd_99	commands/edk_iext3_cmd_99.cpp
+100	???		edk_iext3_cmd_100	commands/edk_iext3_cmd_100.cpp
+101	???		edk_iext3_cmd_101	commands/edk_iext3_cmd_101.cpp
+102	???		edk_iext3_cmd_102	commands/edk_iext3_cmd_102.cpp
+103	???		edk_iext3_cmd_103	commands/edk_iext3_cmd_103.cpp
+104	???		edk_iext3_cmd_104	commands/edk_iext3_cmd_104.cpp
+105	???		edk_iext3_cmd_105	commands/edk_iext3_cmd_105.cpp
+106	???		edk_iext3_cmd_106	commands/edk_iext3_cmd_106.cpp
+107	???		edk_iext3_cmd_107	commands/edk_iext3_cmd_107.cpp
+108	???		edk_iext3_cmd_108	commands/edk_iext3_cmd_108.cpp
+109	???		edk_iext3_cmd_109	commands/edk_iext3_cmd_109.cpp
+110	???		edk_iext3_cmd_110	commands/edk_iext3_cmd_110.cpp

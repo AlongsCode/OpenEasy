@@ -1,0 +1,617 @@
+#include "ide_core_selftest_common.hpp"
+#include "ec_core/ec_formatter.h"
+#include "ide_core/ide_build_service.hpp"
+#include "ide_core/ide_color_share.hpp"
+#include "ide_core/ide_designer_ops.hpp"
+#include "ide_core/ide_resource_utils.hpp"
+#include "ide_core/ide_settings.hpp"
+#include "ide_core/ide_universal_symbols.hpp"
+#include "eobjparse/crypto/wtle.hpp"
+#include "eobjparse/program/statement.hpp"
+#include "eobjparse/text.hpp"
+#include "platform/ec_platform_cpp.h"
+
+#include <span>
+
+namespace easycore_ide::core_selftest {
+
+void run_core_tests_project_io(CoreTestContext& ctx) {
+    namespace fs = std::filesystem;
+    using namespace easycore_ide::core;
+    auto req = [&](bool cond, const char* what) { ctx.req(cond, what); };
+    const fs::path& tmp = ctx.tmp;
+    const SdkMetadataIndex& sdk = ctx.sdk;
+    std::error_code ec;
+
+    // 5 类非窗口工程往返（常量/全局/类型/程序集）+ 结构成员与常量拼音补全
+    {
+        struct Case { ProjectTemplateKind kind; eobjparse::sections::CompileTarget target; const char* file; };
+        const Case cases[] = {
+            {ProjectTemplateKind::WinConsole,   eobjparse::sections::CompileTarget::WindowsConsole, "win_con.e"},
+            {ProjectTemplateKind::WinDll,       eobjparse::sections::CompileTarget::WindowsDll,     "win_dll.e"},
+            {ProjectTemplateKind::WinModule,    eobjparse::sections::CompileTarget::WindowsModule,  "win_mod.e"},
+            {ProjectTemplateKind::LinuxConsole, eobjparse::sections::CompileTarget::LinuxConsole,   "linux_con.e"},
+            {ProjectTemplateKind::LinuxModule,  eobjparse::sections::CompileTarget::LinuxModule,    "linux_mod.e"},
+        };
+        bool all_ok = true;
+        for (const auto& c : cases) {
+            IdeProjectDoc doc, reloaded;
+            std::string err;
+            CodeCommitResult c1, c2, c3, c4;
+            bool ok = create_new_project(c.kind, "非窗自检", {}, doc) &&
+                commit_constants_source(doc.raw, edk::ids::ResourceKind::Constant, ".版本 2\n.常量 偏移, 5, 公开\n", c1) &&
+                commit_globals_source(doc.raw, ".版本 2\n.全局变量 步长, 整数型, 公开\n", sdk, c2) &&
+                commit_datatypes_source(doc.raw, ".版本 2\n.数据类型 统计包, 公开\n    .成员 总和, 整数型\n    .成员 计数, 整数型\n", sdk, c3) &&
+                commit_assembly_source(doc.raw, 0,
+                    ".程序集 程序集1\n\n.子程序 _启动子程序, 整数型\n.局部变量 包, 统计包\n.局部变量 计数, 整数型\n\n"
+                    "步长 ＝ 2\n.计次循环首 (5, 计数)\n    包.总和 ＝ 包.总和 ＋ 计数\n"
+                    "    标准输出 (1, 到文本 (包.总和 ＋ #偏移))\n.计次循环尾 ()\n返回 (0)\n\n"
+                    ".子程序 公开接口, 整数型, 公开\n.参数 甲, 整数型\n返回 (甲 × 步长 ＋ #偏移)\n", sdk, c4);
+            const std::string p = fs_path_to_utf8(tmp / c.file);
+            ok = ok && save_project_to_file(doc, p, err) && load_project_from_file(p, "", reloaded, err) &&
+                reloaded.raw.systemInfo.target == c.target && reloaded.raw.resource.forms.empty() &&
+                reloaded.raw.program.handlers.size() == 2 && reloaded.raw.program.dataTypes.size() == 1 &&
+                reloaded.raw.program.globals.size() == 1 && reloaded.raw.resource.constants.size() == 1;
+            const std::string fmt = ec::core::format_assembly_source(reloaded.raw, 0, &sdk);
+            CompletionRequest qm;
+            qm.project = &reloaded.raw; qm.assembly = &reloaded.raw.program.assemblies[0];
+            qm.handler = &reloaded.raw.program.handlers[0]; qm.sdk = &sdk; qm.line_utf8 = "包.zh";
+            const auto mres = collect_ide_completions(qm);
+            qm.line_utf8 = "#py";
+            const auto cres = collect_ide_completions(qm);
+            ok = ok && fmt.contains("标准输出") && fmt.contains("包.总和") &&
+                !mres.items.empty() && mres.items[0].label == "总和" && mres.items[0].kind_tag == "结构成员" &&
+                !cres.items.empty() && cres.items[0].label == "#偏移";
+            all_ok = all_ok && ok;
+        }
+        req(all_ok, "5 类非窗口工程保存重载与成员/常量补全");
+    }
+
+    // 编辑器 settings.json 读写保留外部节 + 配色主题导入导出防泄本地路径与嵌入图
+    {
+        const fs::path cfg = tmp / "settings.json";
+        write_test_file(cfg, "{\"compiler\":{\"noiseLevel\":5},\"designer\":{\"gridWidth\":12}}\n");
+        const std::string cfg_u8 = fs_path_to_utf8(cfg);
+        IdeEditorSettings custom = load_ide_editor_settings(cfg_u8);
+        const bool def_ok = custom.font_family == default_ide_code_font_family() &&
+                            custom.font_size == default_ide_code_font_size() && custom.scroll_beyond_last_line;
+        custom.font_family = "Microsoft YaHei UI"; custom.font_size = 15;
+        custom.show_line_numbers = false; custom.scroll_beyond_last_line = false;
+        std::string serr;
+        const bool saved = save_ide_editor_settings(custom, &serr, cfg_u8);
+        const IdeEditorSettings round = load_ide_editor_settings(cfg_u8);
+        std::ifstream ifs(cfg, std::ios::binary);
+        const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+        req(def_ok && saved && round.font_family == "Microsoft YaHei UI" && round.font_size == 15 &&
+                !round.show_line_numbers && !round.scroll_beyond_last_line &&
+                raw.contains("\"noiseLevel\": 5") && raw.contains("\"gridWidth\": 12"),
+            "编辑器配置往返并保留未知节");
+
+        const auto active = resolve_effective_code_colors({}, false);
+        const fs::path share = tmp / "theme.json";
+        const std::string path = fs_path_to_utf8(share);
+        IdeCodeProfile theme{"夜读", "classic_dark", active, {"D:/private-background.png", 23, 1}};
+        const bool exp_ok = export_code_theme(path, theme).has_value();
+        std::ifstream tin(share, std::ios::binary);
+        const std::string tjson((std::istreambuf_iterator<char>(tin)), {});
+        const std::string existing_names[] = {"夜读", "夜读 (2)"};
+        auto plain = import_code_theme(path, existing_names);
+        const bool colors_ok = plain && plain->name == "夜读 (3)" && plain->backdrop.path.empty() &&
+            plain->backdrop.mode == 1 && plain->backdrop.opacity == 23 &&
+            std::all_of(std::begin(kIdeCodeColorFields), std::end(kIdeCodeColorFields),
+                [&](auto f) { return plain->colors.*f.member == active.*f.member; });
+        write_test_file(share, R"({"format":"OpenEasy.CodeTheme","version":1,"name":"x","base":"classic_dark","colors":{"text":"#123456"},"backdrop":{"imageBase64":"AQID"}})");
+        const bool rej_b64 = !import_code_theme(path, {});
+        write_test_file(share, R"({"format":"OpenEasy.CodeTheme","version":1,"name":"x","base":"classic_dark","colors":{"text":"#123456"},"backdrop":{"path":"../local"}})");
+        req(exp_ok && !tjson.contains("private-background") && !tjson.contains("imageBase64") &&
+                colors_ok && rej_b64 && !import_code_theme(path, {}),
+            "配色主题导入导出往返并拒绝嵌入图片与本地路径");
+    }
+
+    // 窗口延迟程序集、锁定标志 0x10、原子保存/.bak/外部修改防覆盖、pending 语句、选择夹分页符、UTF-8 升级、语句索引修复、WTLE 加密
+    {
+        IdeProjectDoc fdoc;
+        std::string fn1, fn2, ferr;
+        size_t fi1 = 0, ai1 = 0, fi2 = 0, ai2 = 0, lazy0 = 0, lazy1 = 0, lazy1b = 0;
+        bool c0 = false, c1 = false, c1b = false;
+        req(create_new_project(ProjectTemplateKind::WinForm, "多窗保存", {}, fdoc) &&
+                fdoc.raw.resource.forms.size() == 1u && fdoc.raw.program.assemblies.empty() &&
+                insert_new_form(fdoc.raw, fn1, fi1, ai1) && fn1 == "窗口1" && ai1 == std::string::npos &&
+                insert_new_form(fdoc.raw, fn2, fi2, ai2) && fn2 == "窗口2" && fdoc.raw.program.assemblies.empty() &&
+                ensure_form_assembly(fdoc.raw, 0, lazy0, &c0) && c0 && fdoc.raw.program.assemblies[lazy0].name == "窗口程序集_启动窗口" &&
+                ensure_form_assembly(fdoc.raw, fi1, lazy1, &c1) && c1 && fdoc.raw.program.assemblies[lazy1].name == "窗口程序集_窗口1" &&
+                ensure_form_assembly(fdoc.raw, fi1, lazy1b, &c1b) && !c1b && lazy1b == lazy1,
+            "多窗口延迟创建窗口程序集且幂等关联");
+
+        std::vector<FormUnitSnapshot> snaps;
+        FormUnitSnapshot root{};
+        root.id = fdoc.raw.resource.forms[0].units[0].id; root.data_type = 0x00020001u;
+        root.name = "_启动窗口"; root.width = 400; root.height = 300;
+        snaps.push_back(root);
+        FormUnitSnapshot btn{};
+        btn.id = 0x16010088u; btn.data_type = 0x0002000Bu; btn.parent_id = root.id;
+        btn.name = "锁定按钮"; btn.left = 24; btn.top = 32; btn.width = 88; btn.height = 30; btn.locked = true;
+        snaps.push_back(btn);
+
+        eobjparse::sections::LibraryDescriptor extra_lib;
+        extra_lib.file = "spec"; extra_lib.guid = "a512548e76954b6e92c21055517615b0";
+        extra_lib.major = 3; extra_lib.name = "特殊功能支持库"; extra_lib.wellFormed = true;
+        extra_lib.raw = eobjparse::sections::FormatLibraryDescriptor(extra_lib);
+        fdoc.raw.program.libraries.push_back(extra_lib);
+
+        const std::string fpath_u8 = fs_path_to_utf8(tmp / "multi_form_save.e");
+        SaveProjectOptions sopt; sopt.create_backup = true; sopt.verify_roundtrip = true;
+        SaveProjectStats st1, st2;
+        IdeProjectDoc freloaded;
+        LoadProjectInfo finfo;
+        req(sync_form_units_to_project(fdoc, 0, snaps, ferr) &&
+                save_project_to_file(fdoc, fpath_u8, ferr, sopt, &st1) &&
+                !st1.backup_written && st1.forms == 3 && st1.units == 4 && fdoc.raw.program.libraryRequirements.size() == 3 &&
+                (fdoc.raw.userInfo.programName = "多窗保存_v2", save_project_to_file(fdoc, fpath_u8, ferr, sopt, &st2)) &&
+                st2.backup_written && fs::is_regular_file(utf8_to_fs_path(st2.backup_path_utf8), ec) &&
+                load_project_from_file(fpath_u8, "", freloaded, ferr, &finfo) && !finfo.was_encrypted &&
+                freloaded.raw.resource.forms.size() == 3 && (freloaded.raw.resource.forms[0].units[1].flags & 0x10u) != 0u &&
+                freloaded.raw.program.libraryRequirements.size() == 3,
+            "锁定标志 0x10、支持库需求表同步与 .bak 备份往返");
+
+        // 原子保存与外部修改防覆盖（原 ide_project_save_tests.inc）
+        {
+            IdeProjectDoc edited = fdoc;
+            const fs::path guarded = tmp / "save_guard.e", backup = tmp / "save_guard.bak", copy = tmp / "save_as.e";
+            const std::string gpath = fs_path_to_utf8(guarded), cpath = fs_path_to_utf8(copy);
+            SaveProjectStats st;
+            bool ok = save_project_to_file(edited, gpath, ferr, sopt) && !edited.file_sha256.empty();
+            const std::string orig = edited.file_sha256;
+            edited.raw.userInfo.programName = "仅编辑器修改";
+            edited.dirty = true;
+            ok = ok && fs::create_directory(backup, ec) &&
+                !save_project_to_file(edited, gpath, ferr, sopt, &st) && !st.backup_written &&
+                edited.dirty && ec::platform::sha256_file_hex(gpath) == orig;
+            fs::remove(backup, ec);
+            auto no_bak = sopt; no_bak.create_backup = false;
+#ifdef _WIN32
+            {
+                std::ifstream held(guarded, std::ios::binary);
+                ok = ok && held && !save_project_to_file(edited, gpath, ferr, no_bak) &&
+                    edited.dirty && ec::platform::sha256_file_hex(gpath) == orig;
+            }
+#endif
+            for (const auto& entry : fs::directory_iterator(tmp)) {
+                if (fs_path_to_utf8(entry.path().filename()).starts_with("save_guard.e.tmp.")) ok = false;
+            }
+            write_test_file(guarded, "external edit");
+            const std::string ext_hash = ec::platform::sha256_file_hex(gpath);
+            ok = ok && !ext_hash.empty() && ext_hash != orig &&
+                !save_project_to_file(edited, gpath, ferr, sopt) && !fs::exists(backup) &&
+                !save_project_to_file(edited, fs_path_to_utf8(tmp / "." / guarded.filename()), ferr, no_bak) &&
+                ec::platform::sha256_file_hex(gpath) == ext_hash;
+            write_test_file(copy, "previous save-as target");
+            const std::string old_copy = ec::platform::sha256_file_hex(cpath);
+            ok = ok && save_project_to_file(edited, cpath, ferr, sopt, &st) && st.backup_written &&
+                ec::platform::sha256_file_hex(st.backup_path_utf8) == old_copy && !edited.dirty &&
+                ec::platform::sha256_file_hex(gpath) == ext_hash;
+            edited.dirty = true;
+            ok = ok && fs::remove(copy, ec) && !save_project_to_file(edited, cpath, ferr, no_bak) && !fs::exists(copy);
+            req(ok, "保存失败回滚、锁定防截断、临时文件清理与外部修改防覆盖");
+        }
+
+        // 未完成语句 PreservePending 往返与修正清理
+        {
+            IdeProjectDoc draft;
+            const std::string path = fs_path_to_utf8(tmp / "pending_source.e");
+            const std::string hdr = ".程序集 程序集1\n\n.子程序 _启动子程序, 整数型\n\n";
+            const std::string src = hdr +
+                "' 保留注释\n.如果 (编辑框1.内容 ＝ “txt”)\n    未完成调用 (“中文🙂”\n.否则\n    返回 (1)\n.如果结束\n"
+                ".判断开始 (尚未声明)\n    返回 (2)\n.判断结束\n返回 (0)\n";
+            CodeCommitResult cr;
+            auto pending = [](const IdeProjectDoc& d) {
+                return d.raw.program.handlers.size() == 1 ? count_pending_statements(d.raw.program.handlers[0]) : size_t{};
+            };
+            auto roundtrip = [&](std::string_view code) {
+                IdeProjectDoc opened;
+                if (!commit_assembly_source(draft.raw, 0, code, sdk, cr, StatementPolicy::PreservePending) ||
+                    !save_project_to_file(draft, path, ferr, sopt) ||
+                    !load_project_from_file(path, "", opened, ferr)) return false;
+                draft = std::move(opened);
+                return true;
+            };
+            bool ok = create_new_project(ProjectTemplateKind::WinConsole, "未完成语句", {}, draft) &&
+                !commit_assembly_source(draft.raw, 0, src, sdk, cr) &&
+                roundtrip(src) && pending(draft) == 3;
+            const std::string fmt = ec::core::format_assembly_source(draft.raw, 0, &sdk);
+            ok = ok && fmt.contains("未完成调用 (“中文🙂”") && fmt.contains(".判断开始 (尚未声明)") &&
+                roundtrip(fmt) && pending(draft) == 3 &&
+                !commit_assembly_source(draft.raw, 0, fmt, sdk, cr) &&
+                roundtrip(hdr + ".如果真 (真)\n    返回 (1)\n") && pending(draft) == 2 &&
+                !ec::core::format_assembly_source(draft.raw, 0, &sdk).contains("如果真结束") &&
+                !commit_assembly_source(draft.raw, 0, hdr + ".局部变量 临时, 无此类型\n", sdk, cr, StatementPolicy::PreservePending) &&
+                roundtrip(hdr + "返回 (0)\n") && pending(draft) == 0;
+            req(ok, "未完成语句保留、二次往返、声明校验与修正清除");
+        }
+
+        // 选择夹（0x00020015）子组件列表中的 0 分页分隔符在同步与保存重载后保持不变
+        {
+            IdeProjectDoc tdoc = fdoc;
+            auto& form = tdoc.raw.resource.forms[0];
+            constexpr uint32_t kTab = 0x16010010u, kC1 = 0x16010011u, kC2 = 0x16010012u, kC3 = 0x16010013u, kC4 = 0x16010014u;
+            eobjparse::sections::FormUnit tab{};
+            tab.id = kTab; tab.dataType = 0x00020015u; tab.name = "选择夹1"; tab.parent = form.units[0].id;
+            tab.width = 200; tab.height = 160; tab.flags = 1u; tab.complete = true;
+            tab.childIds = {kC1, 0u, kC2, 0u, kC3};
+            form.units.push_back(tab);
+            for (auto [id, nm] : std::initializer_list<std::pair<uint32_t, const char*>>{{kC1, "页0"}, {kC2, "页1"}, {kC3, "页2"}}) {
+                eobjparse::sections::FormUnit cu{};
+                cu.id = id; cu.dataType = 0x00020004u; cu.name = nm; cu.parent = kTab;
+                cu.width = 80; cu.height = 24; cu.flags = 1u; cu.complete = true;
+                form.units.push_back(cu);
+            }
+            std::vector<FormUnitSnapshot> ts;
+            for (const auto& u : form.units) {
+                if (u.id == kC2) continue;
+                ts.push_back({u.id, u.dataType, u.parent, u.name, u.left, u.top, u.width, u.height});
+            }
+            ts.push_back({kC4, 0x00020004u, kTab, "页2新增", 0, 0, 80, 24});
+            const std::string tpath = fs_path_to_utf8(tmp / "tab_sep.e");
+            IdeProjectDoc re;
+            std::vector<uint32_t> got;
+            const bool ok = sync_form_units_to_project(tdoc, 0, ts, ferr) &&
+                save_project_to_file(tdoc, tpath, ferr, sopt) && load_project_from_file(tpath, "", re, ferr);
+            for (const auto& u : re.raw.resource.forms[0].units) {
+                if (u.id == kTab) { got = u.childIds; break; }
+            }
+            req(ok && got == std::vector<uint32_t>{kC1, 0u, 0u, kC3, kC4}, "选择夹分页分隔符 0 同步与保存重载保留");
+        }
+
+        // GBK/UTF-8 升级、损坏字面量拒绝、升级前原件备份保护
+        {
+            freloaded.raw.userInfo.programName = "升级UTF8工程🚀";
+            const std::string u8_path = fs_path_to_utf8(tmp / "upgraded_utf8.e");
+            SaveProjectOptions uopt; uopt.upgrade_to_utf8 = true; uopt.verify_roundtrip = true;
+            IdeProjectDoc u8_re;
+            bool ok = utf8_lossless_in_gbk("纯中文GBK_123") && !utf8_lossless_in_gbk("非GBK🚀𠮷") &&
+                project_has_non_gbk_text(freloaded.raw) &&
+                save_project_to_file(freloaded, u8_path, ferr, uopt) &&
+                load_project_from_file(u8_path, "", u8_re, ferr) &&
+                u8_re.raw.Charset() == eobjparse::text::Charset::Utf8 &&
+                u8_re.raw.userInfo.programName == "升级UTF8工程🚀";
+
+            auto broken = fdoc.raw;
+            broken.systemInfo.charset = eobjparse::text::Charset::Gbk;
+            auto& bh = broken.program.handlers.emplace_back();
+            bh.name = "损坏子程序";
+            const auto trunc_tok = static_cast<eobjparse::u8>(eobjparse::program::Token::TextLiteral);
+            bh.code.statements.append(&trunc_tok, 1);
+            std::string terr;
+            ok = ok && !eobjparse::UpgradeProjectToUtf8(broken, &terr) &&
+                broken.Charset() == eobjparse::text::Charset::Gbk && terr.contains("损坏子程序");
+
+            const fs::path leg = tmp / "legacy_encoding.e", leg_bak = tmp / "legacy_encoding.e.before-utf8.bak";
+            const std::string leg_u8 = fs_path_to_utf8(leg);
+            eobjparse::WriteProjectOptions lw; lw.targetCharset = eobjparse::text::Charset::Gbk;
+            const auto lbytes = eobjparse::WriteProjectBytes(fdoc.raw, lw);
+            write_test_file(leg, {reinterpret_cast<const char*>(lbytes.data()), lbytes.size()});
+            write_test_file(leg_bak, "earlier backup");
+            const std::string lhash = ec::platform::sha256_file_hex(leg_u8);
+            IdeProjectDoc ldoc; LoadProjectInfo linfo;
+            uopt.original_backup_suffix = ".before-utf8.bak";
+            ok = ok && load_project_from_file(leg_u8, "", ldoc, ferr, &linfo) && linfo.upgraded_from_gbk &&
+                !save_project_to_file(ldoc, leg_u8, ferr, uopt) && ec::platform::sha256_file_hex(leg_u8) == lhash;
+            fs::remove(leg_bak, ec);
+            ok = ok && save_project_to_file(ldoc, leg_u8, ferr, uopt) &&
+                load_project_from_file(leg_u8, "", ldoc, ferr, &linfo) && !linfo.upgraded_from_gbk &&
+                ec::platform::sha256_file_hex(fs_path_to_utf8(leg_bak)) == lhash;
+            req(ok, "UTF-8 升级、损坏字面量拦截与原件备份保护");
+        }
+
+        // 语句索引缺失检测与确认修复（保持原编码与语句字节不变）
+        {
+            IdeProjectDoc rfix;
+            bool ok = create_new_project(ProjectTemplateKind::WinConsole, "索引修复", {}, rfix);
+            rfix.raw.systemInfo.charset = eobjparse::text::Charset::Gbk;
+            auto& code = rfix.raw.program.handlers[0].code;
+            const auto orig_stmts = code.statements;
+            code.statementOffsets.clear();
+            const fs::path rpath = tmp / "repair_idx.e";
+            const std::string ru8 = fs_path_to_utf8(rpath);
+            const auto raw = eobjparse::WriteProjectBytes(rfix.raw);
+            write_test_file(rpath, {reinterpret_cast<const char*>(raw.data()), raw.size()});
+            const std::string hash = ec::platform::sha256_file_hex(ru8);
+            IdeProjectDoc rdoc; SaveProjectStats rst;
+            ok = ok && load_project_from_file(ru8, "", rdoc, ferr) && rdoc.source_statement_issues.size() == 1 &&
+                ec::platform::sha256_file_hex(ru8) == hash &&
+                repair_and_save_source_statement_indices(rdoc, ferr, rst) &&
+                rdoc.source_statement_issues.empty() && rst.backup_written &&
+                ec::platform::sha256_file_hex(rst.backup_path_utf8) == hash;
+            const auto rep = eobjparse::LoadProjectFile(rpath);
+            req(ok && rep && rep->Charset() == eobjparse::text::Charset::Gbk &&
+                    eobjparse::sections::CheckSourceStatementIndices(rep->program).empty() &&
+                    std::ranges::equal(rep->program.handlers[0].code.statements, orig_stmts),
+                "语句索引修复保留原编码、语句字节与精确备份");
+        }
+
+        // WTLE 加密 .e 解锁、错误密码检测与修改回存保持加密
+        {
+            IdeProjectDoc enc_doc, dec1, dec2;
+            bool ok = create_new_project(ProjectTemplateKind::WinConsole, "加密测试", {}, enc_doc);
+            const auto plain = eobjparse::WriteProjectBytes(enc_doc.raw);
+            const std::string pw_u8 = "秘钥123", pw_gbk = eobjparse::text::Utf8ToGbk(pw_u8);
+            const auto enc = eobjparse::crypto::ProtectSource(
+                plain, std::span<const eobjparse::u8>(reinterpret_cast<const eobjparse::u8*>(pw_gbk.data()), pw_gbk.size()));
+            const std::string ep = fs_path_to_utf8(tmp / "protected_src.e");
+            write_test_file(tmp / "protected_src.e", {reinterpret_cast<const char*>(enc.data()), enc.size()});
+            LoadProjectInfo i_empty, i_bad, i_ok, i_re;
+            ok = ok && !load_project_from_file(ep, "", dec1, ferr, &i_empty) && i_empty.needs_password && i_empty.was_encrypted &&
+                !load_project_from_file(ep, "wrong", dec1, ferr, &i_bad) && i_bad.wrong_password &&
+                load_project_from_file(ep, pw_u8, dec1, ferr, &i_ok) && dec1.source_password == pw_u8;
+            dec1.raw.userInfo.programName = "加密测试_改";
+            ok = ok && save_project_to_file(dec1, ep, ferr, sopt) &&
+                !load_project_from_file(ep, "", dec2, ferr, &i_re) && i_re.needs_password &&
+                load_project_from_file(ep, pw_u8, dec2, ferr, &i_ok) && dec2.raw.userInfo.programName == "加密测试_改";
+            req(ok, "WTLE 加密 .e 密码校验与修改回存保持加密");
+        }
+    }
+
+    // 工程树重命名/删除 + 真实 .ec 模块发布/检查/引用/重定位/移除/继续公开/刷新 + 图片声音二进制资源
+    {
+        IdeProjectDoc tdoc, tre;
+        std::string terr, nf;
+        size_t f0a = 0, nfi = 0, nai = 0; bool f0c = false, f1c = false;
+        bool ok = create_new_project(ProjectTemplateKind::WinForm, "树结构", {}, tdoc) &&
+            !delete_form(tdoc.raw, 0, terr) &&
+            ensure_form_assembly(tdoc.raw, 0, f0a, &f0c) && f0c &&
+            insert_new_form(tdoc.raw, nf, nfi, nai) && nfi == 1 && nai == std::string::npos;
+        (void)insert_new_assembly(tdoc.raw, false, "业务程序集");
+        (void)insert_new_assembly(tdoc.raw, true, "数据模型");
+        ok = ok && rename_form(tdoc.raw, 0, "主登录窗", terr) && tdoc.raw.program.assemblies[0].name == "窗口程序集_主登录窗" &&
+            rename_form(tdoc.raw, 1, "临时窗口", terr) && tdoc.raw.resource.forms[1].record.assemblyId == 0u &&
+            ensure_form_assembly(tdoc.raw, 1, nai, &f1c) && tdoc.raw.program.assemblies[nai].name == "窗口程序集_临时窗口" &&
+            insert_new_subprogram(tdoc.raw, nai, "_临时窗口_创建完毕") != 0u &&
+            rename_form(tdoc.raw, 1, "关于窗口", terr) && tdoc.raw.program.assemblies[nai].name == "窗口程序集_关于窗口";
+        const size_t h_before = tdoc.raw.program.handlers.size();
+        const std::string tp = fs_path_to_utf8(tmp / "tree_mutated.e");
+        ok = ok && delete_form(tdoc.raw, 1, terr) && tdoc.raw.resource.forms.size() == 1u &&
+            tdoc.raw.program.handlers.size() < h_before &&
+            save_project_to_file(tdoc, tp, terr) && load_project_from_file(tp, "", tre, terr) &&
+            tre.raw.resource.forms[0].name == "主登录窗";
+        req(ok, "窗口与程序集重命名、删除联动与唯一窗口保护");
+
+        // .ec 模块发布（明文 + 加密）、符号检查、引用/去重/重定位/移除
+        IdeProjectDoc mod;
+        CodeCommitResult mc1, mc2, mc3, mc4;
+        bool mok = create_new_project(ProjectTemplateKind::WinModule, "核心工具模块", {}, mod);
+        mod.raw.userInfo.major = 2; mod.raw.userInfo.minor = 3; mod.raw.userInfo.author = "自检作者";
+        mok = mok &&
+            commit_constants_source(mod.raw, edk::ids::ResourceKind::Constant, ".版本 2\n.常量 模块圆周率, 3.14, 公开\n.常量 私有常量, 1\n", mc1) &&
+            commit_datatypes_source(mod.raw, ".版本 2\n.数据类型 二维点, 公开\n    .成员 X, 整数型\n.数据类型 私有结构\n    .成员 M, 整数型\n", sdk, mc2) &&
+            commit_assembly_source(mod.raw, 0, ".版本 2\n.程序集 工具集\n.子程序 模块求距, 整数型, 公开\n.参数 甲, 整数型\n返回 (甲)\n.子程序 内部, 整数型\n返回 (0)\n", sdk, mc3);
+        const size_t ci = insert_new_assembly(mod.raw, true, "几何器");
+        mok = mok && commit_assembly_source(mod.raw, ci, ".版本 2\n.类 几何器, , 公开\n.子程序 面积, 整数型, 公开\n返回 (1)\n", sdk, mc4);
+        eobjparse::PublishModuleOptions po, eo;
+        po.stripUserInfoAuthor = eo.stripUserInfoAuthor = false;
+        eo.protectWithPassword = true; eo.passwordUtf8 = "ec_pass_99"; eo.hintUtf8 = "测试提示";
+        auto pb = eobjparse::PublishModuleArchive(mod.raw, po);
+        auto eb = eobjparse::PublishModuleArchive(mod.raw, eo);
+        const fs::path p_ec = tmp / "core_tools.ec", e_ec = tmp / "core_tools_enc.ec", m_ec = tmp / "core_tools_moved.ec";
+        if (pb && eb) {
+            write_test_file(p_ec, {reinterpret_cast<const char*>(pb->data()), pb->size()});
+            write_test_file(e_ec, {reinterpret_cast<const char*>(eb->data()), eb->size()});
+            fs::copy_file(p_ec, m_ec, fs::copy_options::overwrite_existing, ec);
+        }
+        const std::string pu8 = fs_path_to_utf8(p_ec), eu8 = fs_path_to_utf8(e_ec), mu8 = fs_path_to_utf8(m_ec);
+        EcModuleSummary s_miss, s_pl, s_np, s_bp, s_ok;
+        std::string merr;
+        mok = mok && pb && eb &&
+            !inspect_ec_module_file(fs_path_to_utf8(tmp / "absent.ec"), "", s_miss, merr) && !s_miss.file_exists &&
+            inspect_ec_module_file(pu8, "", s_pl, merr) && s_pl.name == "核心工具模块" && s_pl.version == "2.3" &&
+            s_pl.public_subs.size() == 1 && s_pl.public_classes.size() == 1 && s_pl.public_types.size() == 1 && s_pl.public_consts.size() == 1 &&
+            !inspect_ec_module_file(eu8, "", s_np, merr) && s_np.needs_password && s_np.password_hint == "测试提示" &&
+            !inspect_ec_module_file(eu8, "bad", s_bp, merr) && s_bp.wrong_password &&
+            inspect_ec_module_file(eu8, "ec_pass_99", s_ok, merr) && s_ok.loaded;
+
+        IdeProjectDoc h0, h1, h2, h3, h4;
+        const std::string he = fs_path_to_utf8(tmp / "mod_host.e");
+        mok = mok && create_new_project(ProjectTemplateKind::WinConsole, "模块宿主", {}, h0) &&
+            save_project_to_file(h0, he, merr) && load_project_from_file(he, "", h1, merr) &&
+            add_module_reference(h1.raw, pu8, "", merr) && !add_module_reference(h1.raw, pu8, "", merr) &&
+            save_project_to_file(h1, he, merr) && load_project_from_file(he, "", h2, merr) &&
+            h2.raw.moduleRecords.modules.size() == 1 && h2.raw.moduleRecords2.countMatchesPrimary &&
+            !relocate_module_reference(h2.raw, 0, fs_path_to_utf8(tmp / "nope.ec"), merr) &&
+            relocate_module_reference(h2.raw, 0, mu8, merr) &&
+            save_project_to_file(h2, he, merr) && load_project_from_file(he, "", h3, merr) &&
+            h3.raw.moduleRecords.modules[0].path == mu8 &&
+            remove_module_reference(h3.raw, 0, merr) && save_project_to_file(h3, he, merr) &&
+            load_project_from_file(he, "", h4, merr) && h4.raw.moduleRecords.modules.empty();
+        req(mok, "真实 .ec 模块发布、加密检查、引用去重、重定位与移除往返");
+
+        // 图片与声音二进制资源格式探测与 CRUD 往返
+        static constexpr uint8_t kPng[]  = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 1};
+        static constexpr uint8_t kJpg[]  = {0xFF, 0xD8, 0xFF, 0xE0, 0};
+        static constexpr uint8_t kWebp[] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'};
+        static constexpr uint8_t kWav[]  = {'R', 'I', 'F', 'F', 0x24, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' '};
+        static constexpr uint8_t kMp3[]  = {'I', 'D', '3', 3, 0};
+        IdeProjectDoc rdoc, r1, r2;
+        uint32_t pid = 0, sid = 0, did = 0, pid2 = 0;
+        std::string rerr;
+        BinaryResourceItem pic{0, edk::ids::ResourceKind::Picture, "应用图标", "PNG图", true, {kPng, kPng + sizeof(kPng)}};
+        BinaryResourceItem snd{0, edk::ids::ResourceKind::Sound, "按键音", "WAV音", false, {kWav, kWav + sizeof(kWav)}};
+        const std::string rp = fs_path_to_utf8(tmp / "binary_res.e");
+        bool rok = std::strcmp(detect_binary_resource_format(kPng, sizeof(kPng), edk::ids::ResourceKind::Picture), "PNG") == 0 &&
+            std::strcmp(detect_binary_resource_format(kJpg, sizeof(kJpg), edk::ids::ResourceKind::Picture), "JPEG") == 0 &&
+            std::strcmp(detect_binary_resource_format(kWebp, sizeof(kWebp), edk::ids::ResourceKind::Picture), "WEBP") == 0 &&
+            std::strcmp(detect_binary_resource_format(kWav, sizeof(kWav), edk::ids::ResourceKind::Sound), "WAV") == 0 &&
+            std::strcmp(detect_binary_resource_format(kMp3, sizeof(kMp3), edk::ids::ResourceKind::Sound), "MP3") == 0 &&
+            create_new_project(ProjectTemplateKind::WinForm, "资源自检", {}, rdoc) &&
+            upsert_binary_resource(rdoc.raw, pic, pid, rerr) && !upsert_binary_resource(rdoc.raw, pic, did, rerr) &&
+            upsert_binary_resource(rdoc.raw, snd, sid, rerr) && pid != sid;
+        pic.id = pid; pic.data.push_back(0xABu); pic.remark = "更新";
+        rok = rok && upsert_binary_resource(rdoc.raw, pic, pid2, rerr) && pid2 == pid &&
+            save_project_to_file(rdoc, rp, rerr) && load_project_from_file(rp, "", r1, rerr);
+        const auto pics = list_binary_resources(r1.raw, edk::ids::ResourceKind::Picture);
+        const auto snds = list_binary_resources(r1.raw, edk::ids::ResourceKind::Sound);
+        rok = rok && pics.size() == 1 && pics[0].data == pic.data && pics[0].remark == "更新" &&
+            snds.size() == 1 && snds[0].data == snd.data &&
+            delete_binary_resource(r1.raw, pid, rerr) && !delete_binary_resource(r1.raw, pid, rerr) &&
+            save_project_to_file(r1, rp, rerr) && load_project_from_file(rp, "", r2, rerr) &&
+            list_binary_resources(r2.raw, edk::ids::ResourceKind::Picture).empty() &&
+            list_binary_resources(r2.raw, edk::ids::ResourceKind::Sound).size() == 1;
+        req(rok, "图片/声音资源魔数探测与增删改往返");
+    }
+
+    // UniversalApp 常量编辑破坏布局/删样式返回 E6005 且不污染工程，且不隐式解析 Win32 窗口方法
+    {
+        CoreLibraryMeta rt; rt.guid = edk::abi::kErtLibraryGuid; rt.major_ver = 1;
+        IdeProjectDoc udoc;
+        bool ok = create_new_project(ProjectTemplateKind::UniversalApp, "全平台校验", rt, udoc) &&
+            udoc.raw.resource.constants.size() == 2u;
+        udoc.raw.resource.constants[0].decodedValue.text =
+            R"({"version":1,"window":{"title":"主界面","width":480,"height":320,"children":[{"type":"button","name":"按钮1","rect":[12,12,96,32]}]}})";
+        udoc.raw.resource.constants[0].rawValue = eobjparse::sections::EncodeConstantValue(
+            udoc.raw.resource.constants[0].decodedValue, udoc.raw.Charset());
+        ok = ok && sync_universal_form(udoc.raw, 0, sdk) && udoc.raw.resource.forms[0].units.size() == 2u;
+        const std::string c0 = udoc.raw.resource.constants[0].name, c1 = udoc.raw.resource.constants[1].name;
+        const std::string orig_layout = udoc.raw.resource.constants[0].decodedValue.text;
+        const uint32_t orig_alloc = udoc.raw.program.allocatedId;
+
+        CodeCommitResult cr1, cr2, cr3, cr4;
+        const std::string bad_json = ".版本 2\n.常量 " + c0 + ", \"{bad\"\n.常量 " + c1 + ", \"\"\n";
+        ok = ok && !commit_constants_source(udoc.raw, edk::ids::ResourceKind::Constant, bad_json, cr1, &sdk) &&
+            !cr1.ok && has_commit_error_code(cr1, "E6005") &&
+            udoc.raw.program.allocatedId == orig_alloc && udoc.raw.resource.constants[0].decodedValue.text == orig_layout;
+
+        const std::string valid_fmt = ec::core::format_constants_source(udoc.raw, edk::ids::ResourceKind::Constant);
+        std::string no_style;
+        for (size_t s = 0; s <= valid_fmt.size(); ) {
+            const size_t nl = valid_fmt.find('\n', s);
+            const std::string_view ln = nl == std::string::npos ? std::string_view(valid_fmt).substr(s)
+                                                                : std::string_view(valid_fmt).substr(s, nl - s);
+            if (!ln.contains(c1)) { no_style.append(ln); if (nl != std::string::npos) no_style.push_back('\n'); }
+            if (nl == std::string::npos) break;
+            s = nl + 1;
+        }
+        ok = ok && !commit_constants_source(udoc.raw, edk::ids::ResourceKind::Constant, no_style, cr2, &sdk) &&
+            has_commit_error_code(cr2, "E6005") && udoc.raw.resource.constants.size() == 2u &&
+            commit_constants_source(udoc.raw, edk::ids::ResourceKind::Constant, valid_fmt + ".常量 业务配置, 99, 公开\n", cr3, &sdk) &&
+            cr3.ok && udoc.raw.resource.constants.size() == 3u &&
+            !commit_assembly_source(udoc.raw, 0, ".程序集 窗口程序集_主界面\n.子程序 _主界面_创建完毕\n取窗口句柄 ()\n", sdk, cr4);
+        req(ok, "UniversalApp 常量回滚(E6005)与禁用隐式 Win32 方法");
+    }
+
+    // 程序树程序集可见性：保留用户无基类类模块，隐藏模块声明桩、__HIDDEN_TEMP_MOD__ 与隐藏类壳
+    {
+        IdeProjectDoc pdoc;
+        (void)create_new_project(ProjectTemplateKind::WinConsole, "可见性", {}, pdoc);
+        const size_t u_cls = insert_new_assembly(pdoc.raw, true, "用户类");
+        auto push = [&](uint32_t id, const char* nm, uint32_t base, uint32_t cf) {
+            eobjparse::sections::Assembly a; a.id = id; a.name = nm; a.baseClass = base; a.classFlags = cf;
+            pdoc.raw.program.assemblies.push_back(a);
+            return pdoc.raw.program.assemblies.size() - 1;
+        };
+        const size_t u_ff  = push(allocate_project_id(pdoc.raw, 0x49000000u), "用户公开类", 0xFFFFFFFFu, 1u);
+        const size_t h_tmp = push(allocate_project_id(pdoc.raw, edk::ids::kKindAssembly), "__HIDDEN_TEMP_MOD__", 0u, 0u);
+        const size_t h_sh  = push(allocate_project_id(pdoc.raw, 0x49000000u), "隐藏类壳", 0u, 2u);
+        const size_t m_cls = push(0x49020100u, "模块类", pdoc.raw.program.assemblies[u_cls].id, 0u);
+        const size_t m_a   = push(0x09020200u, "模块集1", 0u, 0u);
+        const size_t m_b   = push(0x09030555u, "模块集2", 0u, 0u);
+        eobjparse::sections::ModuleRecord mr; mr.name = "示例模块";
+        mr.ranges.push_back({0x49020100u, 1u}); mr.ranges.push_back({0x09020200u, 2u});
+        pdoc.raw.moduleRecords.present = true; pdoc.raw.moduleRecords.modules.push_back(mr);
+        const auto vis = compute_program_tree_assembly_visibility(pdoc.raw);
+        req(vis.size() == pdoc.raw.program.assemblies.size() &&
+                vis[0] == 1 && vis[u_cls] == 1 && vis[u_ff] == 1 &&
+                vis[h_tmp] == 0 && vis[h_sh] == 0 && vis[m_cls] == 0 && vis[m_a] == 0 && vis[m_b] == 0,
+            "程序树可见性保留用户类并隐藏模块桩与隐藏类壳");
+    }
+
+    // 程序配置元数据（ICO/备注/调试参数/插件/AuxInfo3/UTF-8 加密 .ec）+ 模块密码/继续公开/磁盘刷新
+    {
+        std::vector<uint8_t> ico(62u, 0u);
+        ico[2] = 1; ico[4] = 1; ico[6] = 16; ico[7] = 16; ico[14] = 40; ico[18] = 22; ico[22] = 40;
+        const fs::path ico_p = tmp / "pc_icon.ico";
+        write_test_file(ico_p, {reinterpret_cast<const char*>(ico.data()), ico.size()});
+
+        IdeProjectDoc pdoc, pre;
+        eobjparse::bytes loaded_ico;
+        std::string err, desc, rem;
+        bool ok = create_new_project(ProjectTemplateKind::WinDll, "程序配置", {}, pdoc) &&
+            load_project_icon_from_file(fs_path_to_utf8(ico_p), loaded_ico, err) &&
+            format_project_icon_summary(loaded_ico).contains("1 帧");
+        pdoc.raw.userInfo.programDescription = join_program_description_and_remark("主描述", "DLL备注");
+        pdoc.raw.userInfo.compilerPlugin = "myplugin";
+        pdoc.raw.userInfo.exportPublicClassMethods = true; pdoc.raw.userInfo.exportPublicClassMethodsRaw = 1;
+        pdoc.raw.program.programIcon = loaded_ico; pdoc.raw.program.debugCommand = "--port=8080";
+        const std::string pp = fs_path_to_utf8(tmp / "pc_meta.e");
+        ok = ok && save_project_to_file(pdoc, pp, err) && load_project_from_file(pp, "", pre, err);
+        split_program_description_and_remark(pre.raw.userInfo.programDescription, desc, rem);
+        req(ok && desc == "主描述" && rem == "DLL备注" &&
+                pre.raw.program.programIcon.size() == loaded_ico.size() &&
+                std::memcmp(pre.raw.program.programIcon.data(), loaded_ico.data(), loaded_ico.size()) == 0 &&
+                pre.raw.program.debugCommand == "--port=8080" && pre.raw.userInfo.compilerPlugin == "myplugin" &&
+                pre.raw.userInfo.exportPublicClassMethods,
+            "程序配置图标、备注、调试参数、插件与导出选项往返");
+
+        // AuxInfo3 编译密码 + UTF-8 受保护 .ec 中文密码/提示无乱码
+        IdeProjectDoc mdoc, mre, uec, uec_re;
+        LoadProjectInfo einfo{};
+        const std::string mp = fs_path_to_utf8(tmp / "mod_aux3.e"), up = fs_path_to_utf8(tmp / "utf8_mod.ec");
+        bool aok = create_new_project(ProjectTemplateKind::WinModule, "模块加密", {}, mdoc) &&
+            apply_module_protection_change(mdoc.raw, "", "ModKey", "ModKey", true, "密码提示", err) &&
+            save_project_to_file(mdoc, mp, err) && load_project_from_file(mp, "", mre, err) &&
+            mre.raw.auxInfo3.password == "ModKey" && mre.raw.auxInfo3.hint == "密码提示" &&
+            create_new_project(ProjectTemplateKind::WinModule, "UTF8模块", {}, uec);
+        uec.raw.systemInfo.charset = eobjparse::text::Charset::Utf8;
+        uec.raw.protectedModule = uec.raw.wasEncrypted = true;
+        uec.source_password = "模块中文密钥"; uec.raw.modulePasswordHint = "中文提示";
+        aok = aok && save_project_to_file(uec, up, err) &&
+            load_project_from_file(up, "模块中文密钥", uec_re, err, &einfo) &&
+            einfo.was_encrypted && einfo.password_hint == "中文提示";
+        req(aok, "AuxInfo3 编译密码与 UTF-8 加密 .ec 中文密码提示往返");
+
+        // 会话密码优先级 + ModuleRecord::flags&1 继续公开往返 + refresh_module_reference 磁盘变更
+        IdeProjectDoc mod, host, rt1, rt2;
+        const std::string ec_p = fs_path_to_utf8(tmp / "ab_enc_mod.ec"), h_p = fs_path_to_utf8(tmp / "ab_host.e");
+        bool ab = create_new_project(ProjectTemplateKind::WinModule, "加密模块V1", {}, mod);
+        mod.raw.systemInfo.fileType = eobjparse::sections::FileType::Module;
+        mod.raw.systemInfo.charset = eobjparse::text::Charset::Utf8;
+        mod.raw.protectedModule = mod.raw.wasEncrypted = true;
+        mod.source_password = "EcSecret";
+        ab = ab && save_project_to_file(mod, ec_p, err) &&
+            create_new_project(ProjectTemplateKind::WinConsole, "宿主", {}, host) &&
+            add_module_reference(host.raw, ec_p, "EcSecret", err) &&
+            resolve_build_password(host).empty();
+        host.source_password = "SrcPw";
+        ab = ab && resolve_build_password(host) == "SrcPw";
+        remember_module_password(host, ec_p, "EcSecret");
+        std::string slash = ec_p; std::replace(slash.begin(), slash.end(), '\\', '/');
+        ab = ab && lookup_module_password(host, slash) == "EcSecret" && resolve_build_password(host) == "EcSecret";
+        host.module_passwords.clear(); host.module_passwords["other_mod"] = "Stale";
+        ab = ab && resolve_build_password(host) == "SrcPw";
+        host.module_passwords.clear(); host.module_passwords["ab_enc_mod"] = "StemPw";
+        ab = ab && resolve_build_password(host) == "StemPw";
+
+        host.source_password.clear(); host.module_passwords.clear();
+        remember_module_password(host, ec_p, "EcSecret");
+        ab = ab && save_project_to_file(host, h_p, err) && !set_module_reexport(host, 99u, true, &err) &&
+            set_module_reexport(host, 0u, true, &err) && (host.raw.moduleRecords.modules[0].flags & 1u) != 0u &&
+            save_project_to_file(host, h_p, err) && load_project_from_file(h_p, "", rt1, err) &&
+            (rt1.raw.moduleRecords.modules[0].flags & 1u) != 0u &&
+            set_module_reexport(rt1, 0u, false, &err) &&
+            save_project_to_file(rt1, h_p, err) && load_project_from_file(h_p, "", rt2, err) &&
+            (rt2.raw.moduleRecords.modules[0].flags & 1u) == 0u;
+        IdeProjectDoc leg = rt2; leg.raw.moduleRecords.modules[0].legacy = true;
+        ab = ab && !set_module_reexport(leg, 0u, true, &err);
+
+        remember_module_password(rt2, ec_p, "EcSecret"); rt2.dirty = false;
+        ModuleRefreshResult r_same, r_stale, r_new;
+        ab = ab && refresh_module_reference(rt2, 0u, "", r_same, err) && !r_same.changed && !rt2.dirty;
+        mod.raw.userInfo.programName = "加密模块V2"; mod.source_password = "EcNewPw";
+        ab = ab && save_project_to_file(mod, ec_p, err) &&
+            !refresh_module_reference(rt2, 0u, "", r_stale, err) && r_stale.wrong_password &&
+            lookup_module_password(rt2, ec_p).empty() &&
+            refresh_module_reference(rt2, 0u, "EcNewPw", r_new, err) && r_new.changed &&
+            rt2.raw.moduleRecords.modules[0].name == "加密模块V2" &&
+            lookup_module_password(rt2, ec_p) == "EcNewPw";
+        req(ab, "加密模块密码优先级、继续公开标志往返与磁盘刷新");
+    }
+}
+
+} // namespace easycore_ide::core_selftest

@@ -1,0 +1,34 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "条件名称：", "style": { "width": "76px" } },
+            { "type": "edit_box", "id": "cc_name", "class": "dlg-input", "style": { "flex": "1", "placeholder": "如：Debug_Win64 / Release_Pro" } }
+          ]
+        },
+        { "type": "label", "id": "cc_hint", "class": "dlg-label", "text": "自定义宏用英文逗号分隔。Windows、Linux、x64 等由编译器提供。" },
+        {
+          "type": "edit_box",
+          "id": "cc_macros",
+          "class": "dlg-memo",
+          "style": { "placeholder": "PRO, ENABLE_LOG" }
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	复制程序	ewizard_fnCopyProgram	ewizard_fnCopyProgram	src/commands/fn_copy_program.rs
+1	复制程序段	ewizard_fnCopyCode	ewizard_fnCopyCode	src/commands/fn_copy_code.rs
+2	删除程序	ewizard_fnRemoveProgram	ewizard_fnRemoveProgram	src/commands/fn_remove_program.rs
+3	删除程序段	ewizard_fnRemoveCode	ewizard_fnRemoveCode	src/commands/fn_remove_code.rs
+4	删除标记程序	ewizard_fnRemoveMarkedItem	ewizard_fnRemoveMarkedItem	src/commands/fn_remove_marked_item.rs
+5	修改程序	ewizard_fnModiProgram	ewizard_fnModiProgram	src/commands/fn_modi_program.rs
+6	置组件属性	ewizard_fnSetCtrlProperty	ewizard_fnSetCtrlProperty	src/commands/fn_set_ctrl_property.rs
+7	置语句备注	ewizard_fnSetStatmentRemark	ewizard_fnSetStatmentRemark	src/commands/fn_set_statment_remark.rs
+8	置程序信息	ewizard_fnSetProgramInfo	ewizard_fnSetProgramInfo	src/commands/fn_set_program_info.rs
+9	置作者信息	ewizard_fnSetAuthorInfo	ewizard_fnSetAuthorInfo	src/commands/fn_set_author_info.rs
+10	定义模板变量		ewizard_SetTemplateVar	src/commands/set_template_var.rs
+11	删除模板变量	ewizard_fnRemoveTemplateVar	ewizard_fnRemoveTemplateVar	src/commands/fn_remove_template_var.rs
+12	清除修改记录	ewizard_fnClearModiRec	ewizard_fnClearModiRec	src/commands/fn_clear_modi_rec.rs
+13	写出程序	ewizard_fnWritePrg	ewizard_fnWritePrg	src/commands/fn_write_prg.rs
+14	添加模块引用	ewizard_fnAddEComRef	ewizard_fnAddEComRef	src/commands/fn_add_e_com_ref.rs
+15	删除模块引用	ewizard_fnRemoveEComRef	ewizard_fnRemoveEComRef	src/commands/fn_remove_e_com_ref.rs

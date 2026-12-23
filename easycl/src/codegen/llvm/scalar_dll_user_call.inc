@@ -1,0 +1,846 @@
+// ScalarMethod slice: DLL boundary marshaling/call and user subprogram calls.
+    string dllBinaryPayload(const string &value) {
+        auto empty = w.value("icmp eq ptr " + value + ", null");
+        auto data = w.value("getelementptr i8, ptr " + value + ", i32 8");
+        return w.value("select i1 " + empty + ", ptr null, ptr " + data);
+    }
+    string encodeBoundaryText(const string &srcPtr, const string &minCapIr,
+                              edk::attrs::BoundaryEncoding enc) {
+        records.usedBoundaryEncoding = true;
+        if (enc == edk::attrs::BoundaryEncoding::Utf16)
+            return w.value("call ptr @easy_dll_utf8_to_utf16(ptr " + srcPtr + ", i32 " + minCapIr + ")");
+        const char *cp = (enc == edk::attrs::BoundaryEncoding::Gbk) ? "936" : "0";
+        return w.value("call ptr @easy_dll_utf8_to_cp(ptr " + srcPtr + ", i32 " + cp + ", i32 " + minCapIr + ")");
+    }
+    string decodeBoundaryText(const string &nativePtr, edk::attrs::BoundaryEncoding enc) {
+        records.usedBoundaryEncoding = true;
+        if (enc == edk::attrs::BoundaryEncoding::Utf16)
+            return w.value("call ptr @easy_dll_utf16_to_utf8(ptr " + nativePtr + ")");
+        const char *cp = (enc == edk::attrs::BoundaryEncoding::Gbk) ? "936" : "0";
+        return w.value("call ptr @easy_dll_cp_to_utf8(ptr " + nativePtr + ", i32 " + cp + ")");
+    }
+    void ensureDllScratch(string &scratch) {
+        if (scratch.empty()) {
+            scratch = "%" + fresh("dll_scratch");
+            entry << "  " << scratch << " = alloca ptr\n  store ptr null, ptr " << scratch << "\n";
+        }
+    }
+    void trackDllScratch(string &scratch, const string &bufPtr) {
+        ensureDllScratch(scratch);
+        w.line("call void @easy_dll_scratch_track(ptr " + scratch + ", ptr " + bufPtr + ")");
+    }
+    void dllElement(const program::Variable &f, const string &m, const string &n, bool unpack, string &scratch,
+                    edk::attrs::BoundaryEncoding enc = edk::attrs::BoundaryEncoding::Utf8) {
+        if (f.type == abi::sdt_text && enc != edk::attrs::BoundaryEncoding::Utf8) {
+            if (!unpack) {
+                auto cur = w.value("load ptr, ptr " + m + ", align 1");
+                auto minCap = w.value("call i32 @easy_dll_text_min_cap(ptr " + cur + ")");
+                auto nativeBuf = encodeBoundaryText(cur, minCap, enc);
+                trackDllScratch(scratch, nativeBuf);
+                w.line("store ptr " + nativeBuf + ", ptr " + n + ", align 1");
+            } else {
+                auto old = w.value("load ptr, ptr " + m + ", align 1");
+                auto nativeVal = w.value("load ptr, ptr " + n + ", align 1");
+                auto utf8New = decodeBoundaryText(nativeVal, enc);
+                w.line("call void @easy_boundary_free_text(ptr " + old + ")");
+                w.line("store ptr " + utf8New + ", ptr " + m + ", align 1");
+            }
+            return;
+        }
+        if (f.flags & 2) {
+            if (recordType(f.type)) {
+                if (enc != edk::attrs::BoundaryEncoding::Utf8 && edk::ids::KindByte(f.type) == 0x41u &&
+                    records.recordContainsText(f.type)) {
+                    auto childObj = w.value("load ptr, ptr " + m + ", align 1");
+                    if (!unpack) {
+                        auto isNull = w.value("icmp eq ptr " + childObj + ", null");
+                        auto doNull = fresh("dll_ptr_rec_null"), doLive = fresh("dll_ptr_rec_live"),
+                             done = fresh("dll_ptr_rec_done");
+                        w.line("br i1 " + isNull + ", label %" + doNull + ", label %" + doLive);
+                        label(doNull);
+                        w.line("store ptr null, ptr " + n + ", align 1");
+                        w.line("br label %" + done);
+                        label(doLive);
+                        ensureDllScratch(scratch);
+                        std::set<u32> parents;
+                        auto packed = nativeDllType(f.type, parents);
+                        auto end = w.value("getelementptr " + packed + ", ptr null, i32 1");
+                        auto bytes = w.value("ptrtoint ptr " + end + " to i32");
+                        auto buf = w.value("call ptr @easy_dll_scratch(ptr " + scratch + ", i32 " + bytes + ")");
+                        dllFields(f.type, childObj, buf, false, scratch, enc);
+                        w.line("store ptr " + buf + ", ptr " + n + ", align 1");
+                        w.line("br label %" + done);
+                        label(done);
+                    } else {
+                        auto childBuf = w.value("load ptr, ptr " + n + ", align 1");
+                        auto ok1 = w.value("icmp ne ptr " + childObj + ", null");
+                        auto ok2 = w.value("icmp ne ptr " + childBuf + ", null");
+                        auto both = w.value("and i1 " + ok1 + ", " + ok2);
+                        auto doUnpack = fresh("dll_ptr_rec_up"), done = fresh("dll_ptr_rec_up_done");
+                        w.line("br i1 " + both + ", label %" + doUnpack + ", label %" + done);
+                        label(doUnpack);
+                        dllFields(f.type, childObj, childBuf, true, scratch, enc);
+                        w.line("br label %" + done);
+                        label(done);
+                    }
+                    return;
+                }
+                if (!unpack) {
+                    auto ptr = w.value("load ptr, ptr " + m + ", align 1");
+                    w.line("store ptr " + ptr + ", ptr " + n + ", align 1");
+                }
+            } else if (f.type == abi::sdt_text) {
+                if (!unpack) {
+                    auto ptr = w.value("load ptr, ptr " + m + ", align 1");
+                    w.line("store ptr " + ptr + ", ptr " + n + ", align 1");
+                }
+            } else if (!unpack) w.line("store ptr " + m + ", ptr " + n + ", align 1");
+        } else if (recordType(f.type)) {
+            auto object = w.value("load ptr, ptr " + m + ", align 1");
+            dllFields(f.type, object, n, unpack, scratch, enc);
+        } else if (f.type == abi::sdt_bin) {
+            if (!unpack) {
+                auto bin = w.value("load ptr, ptr " + m + ", align 1");
+                w.line("store ptr " + dllBinaryPayload(bin) + ", ptr " + n + ", align 1");
+            }
+        } else if (f.type == abi::sdt_text && unpack) {
+            auto old = w.value("load ptr, ptr " + m + ", align 1");
+            auto value = w.value("load ptr, ptr " + n + ", align 1");
+            auto changed = w.value("icmp ne ptr " + old + ", " + value);
+            auto copy = fresh("replace_text"), done = fresh("text_done");
+            w.line("br i1 " + changed + ", label %" + copy + ", label %" + done);
+            label(copy);
+            auto replacement = copyValue({u32(abi::sdt_text), value});
+            w.line("call void @krnl_MFree(ptr " + old + ")");
+            w.line("store ptr " + replacement + ", ptr " + m + ", align 1");
+            w.line("br label %" + done);
+            label(done);
+        } else {
+            const string ir = scalarType(f.type);
+            auto value = w.value("load " + ir + ", ptr " + (unpack ? n : m) + ", align 1");
+            w.line("store " + ir + " " + value + ", ptr " + (unpack ? m : n) + ", align 1");
+        }
+    }
+    std::set<u32> activeDllLayouts;
+    void dllFields(u32 type, const string &managed, const string &native, bool unpack, string &scratch,
+                   edk::attrs::BoundaryEncoding enc = edk::attrs::BoundaryEncoding::Utf8) {
+        std::set<u32> parents;
+        auto packed = nativeDllType(type, parents);
+        if (!activeDllLayouts.insert(type).second) throw Incomplete{};
+        const auto &fields = records.layout(type).fields;
+        for (size_t i = 0; i < fields.size(); ++i) {
+            const auto &f = fields[i];
+            auto m = w.value("getelementptr " + recordName(type) + ", ptr " + managed + ", i32 0, i32 " + to_string(i));
+            auto n = w.value("getelementptr " + packed + ", ptr " + native + ", i32 0, i32 " + to_string(i));
+            if (!f.dimensions) { dllElement(f, m, n, unpack, scratch, enc); continue; }
+            auto count = fixedArray(f.type, f.arrayBounds, f.dimensions).count;
+            auto a = w.value("load ptr, ptr " + m + ", align 1");
+            auto data = w.value("getelementptr i32, ptr " + a + ", i32 " + to_string(1 + f.dimensions));
+            if (f.flags & 2) {
+                if (!recordType(f.type)) {
+                    if (f.type == abi::sdt_text && enc != edk::attrs::BoundaryEncoding::Utf8) {
+                        string buf;
+                        string skipDone;
+                        if (!unpack) {
+                            ensureDllScratch(scratch);
+                            auto end = w.value("getelementptr ptr, ptr null, i32 " + to_string(count));
+                            auto bytes = w.value("ptrtoint ptr " + end + " to i32");
+                            buf = w.value("call ptr @easy_dll_scratch(ptr " + scratch + ", i32 " + bytes + ")");
+                            w.line("store ptr " + buf + ", ptr " + n + ", align 1");
+                        } else {
+                            buf = w.value("load ptr, ptr " + n + ", align 1");
+                            auto isNull = w.value("icmp eq ptr " + buf + ", null");
+                            auto go = fresh("dll_tarr_up");
+                            skipDone = fresh("dll_tarr_up_done");
+                            w.line("br i1 " + isNull + ", label %" + skipDone + ", label %" + go);
+                            label(go);
+                        }
+                        string from = block, test = fresh("dll_tarr"), body = fresh("dll_tarr_body"),
+                               step = fresh("dll_tarr_next"), end = fresh("dll_tarr_done");
+                        auto next = "%" + fresh("idx");
+                        w.line("br label %" + test);
+                        label(test);
+                        auto index = w.value("phi i32 [0, %" + from + "], [" + next + ", %" + step + "]");
+                        auto valid = w.value("icmp ult i32 " + index + ", " + to_string(count));
+                        w.line("br i1 " + valid + ", label %" + body + ", label %" + end);
+                        label(body);
+                        auto src = w.value("getelementptr ptr, ptr " + data + ", i32 " + index);
+                        auto dst = w.value("getelementptr ptr, ptr " + buf + ", i32 " + index);
+                        dllElement(f, src, dst, unpack, scratch, enc);
+                        w.line("br label %" + step);
+                        label(step);
+                        w.line(next + " = add i32 " + index + ", 1");
+                        w.line("br label %" + test);
+                        label(end);
+                        if (!skipDone.empty()) {
+                            w.line("br label %" + skipDone);
+                            label(skipDone);
+                        }
+                        continue;
+                    }
+                    if (!unpack) w.line("store ptr " + data + ", ptr " + n + ", align 1");
+                    continue;
+                }
+                if (!unpack) {
+                    ensureDllScratch(scratch);
+                    auto end = w.value("getelementptr " + nativeDllType(f.type, parents) + ", ptr null, i32 " + to_string(count));
+                    auto bytes = w.value("ptrtoint ptr " + end + " to i32");
+                    auto buf = w.value("call ptr @easy_dll_scratch(ptr " + scratch + ", i32 " + bytes + ")");
+                    w.line("store ptr " + buf + ", ptr " + n + ", align 1");
+                }
+                auto buf = w.value("load ptr, ptr " + n + ", align 1");
+                dllRecordArray(f.type, data, buf, to_string(count), unpack, scratch, enc);
+                continue;
+            }
+            string from = block, test = fresh("dll_array"), body = fresh("dll_field"), step = fresh("dll_next"), end = fresh("dll_done");
+            auto next = "%" + fresh("idx");
+            w.line("br label %" + test);
+            label(test);
+            auto index = w.value("phi i32 [0, %" + from + "], [" + next + ", %" + step + "]");
+            auto valid = w.value("icmp ult i32 " + index + ", " + to_string(count));
+            w.line("br i1 " + valid + ", label %" + body + ", label %" + end);
+            label(body);
+            auto src = w.value("getelementptr " + string(scalarType(f.type)) + ", ptr " + data + ", i32 " + index);
+            auto dst = w.value("getelementptr " + nativeDllType(f.type, parents) + ", ptr " + n + ", i32 " + index);
+            dllElement(f, src, dst, unpack, scratch, enc);
+            w.line("br label %" + step);
+            label(step);
+            w.line(next + " = add i32 " + index + ", 1");
+            w.line("br label %" + test);
+            label(end);
+        }
+        activeDllLayouts.erase(type);
+    }
+    void dllRecordArray(u32 type, const string &managed, const string &native, const string &count, bool unpack, string &scratch,
+                        edk::attrs::BoundaryEncoding enc = edk::attrs::BoundaryEncoding::Utf8) {
+        std::set<u32> parents;
+        auto packed = nativeDllType(type, parents);
+        auto from = block, test = fresh("dll_records"), body = fresh("dll_record"), step = fresh("dll_step"), end = fresh("dll_done");
+        auto next = "%" + fresh("idx");
+        w.line("br label %" + test);
+        label(test);
+        auto index = w.value("phi i32 [0, %" + from + "], [" + next + ", %" + step + "]");
+        auto more = w.value("icmp ult i32 " + index + ", " + count);
+        w.line("br i1 " + more + ", label %" + body + ", label %" + end);
+        label(body);
+        auto slot = w.value("getelementptr ptr, ptr " + managed + ", i32 " + index);
+        auto object = w.value("load ptr, ptr " + slot + ", align 1");
+        auto element = w.value("getelementptr " + packed + ", ptr " + native + ", i32 " + index);
+        dllFields(type, object, element, unpack, scratch, enc);
+        w.line("br label %" + step);
+        label(step);
+        w.line(next + " = add i32 " + index + ", 1");
+        w.line("br label %" + test);
+        label(end);
+    }
+    ScalarValue dllCall(u32 id, const std::vector<Argument> &arguments) {
+        const auto decl = std::ranges::find(model.dllCommands, id, &program::DllCommand::id);
+        if (decl == model.dllCommands.end() || decl->parameterCount != arguments.size())
+            throw Incomplete{};
+        if (decl->returnType && (!(decl->returnType & 0x80000000u) || decl->returnType == abi::sdt_bin))
+            throw std::runtime_error("错误(10016): Dll命令的返回值不能设定为非系统基本数据类型或字节集型。");
+        const auto &libName = decl->library;
+        const auto suffix = libName.size() >= 4 ? libName.c_str() + libName.size() - 4 : "";
+        const bool staticExternal = !_stricmp(suffix, ".lib") || !_stricmp(suffix, ".obj");
+        const auto declarations = program::ReadDeclarations(decl->parametersRaw, decl->parameterCount, decl->name);
+        if (!declarations) throw Incomplete{};
+        auto resolveBoundaryEncoding = [&](u32 targetId, u32 ownerId,
+                                           edk::attrs::BoundaryEncoding fallback) -> edk::attrs::BoundaryEncoding {
+            if (!input.extendedAttributes) return fallback;
+            for (const auto *ea : input.extendedAttributes->FindForTarget(targetId, ownerId)) {
+                if (edk::attrs::matches_attr_name("边界编码", "boundary_encoding", ea->name)) {
+                    if (const auto enc = edk::attrs::try_parse_boundary_encoding(
+                            ea->value, edk::attrs::BoundaryEncoding::Utf8))
+                        return *enc;
+                }
+            }
+            return fallback;
+        };
+        const auto cmdEnc = resolveBoundaryEncoding(id, 0u, edk::attrs::BoundaryEncoding::Utf8);
+        std::vector<string> values(arguments.size());
+        struct Converted {
+            u32 type;
+            string managed, native, count;
+            edk::attrs::BoundaryEncoding encoding = edk::attrs::BoundaryEncoding::Utf8;
+        };
+        struct TextWriteBack { string slotPtr, nativeBuf; edk::attrs::BoundaryEncoding encoding; };
+        struct TextArrayWriteBack { string easyArr, flatNative; edk::attrs::BoundaryEncoding encoding; };
+        std::vector<Converted> converted;
+        std::vector<TextWriteBack> textWriteBacks;
+        std::vector<TextArrayWriteBack> textArrayWriteBacks;
+        std::vector<string> nativeBuffers;
+        string scratch;
+        for (size_t i = arguments.size(); i-- > 0;) {
+            const u32 paramId = (*declarations)[i].id;
+            const auto paramEnc = resolveBoundaryEncoding(paramId, id, cmdEnc);
+            const auto &body = (*declarations)[i].body;
+            if (body.size() < 7 || body[6]) throw Incomplete{};
+            const auto declaredType = ReadU32At(body, 0);
+            const auto type = declaredType ? declaredType : u32(abi::sdt_int);
+            const auto flags = ReadU16At(body, 4);
+            if (flags & ~10u) throw Incomplete{};
+            const auto &arg = arguments[i];
+            if (!flags && (type == abi::sdt_int || type == abi::sdt_all ||
+                           type == platformInt || type == platformUInt) &&
+                arg.kind == Argument::Kind::Call &&
+                keyword(arg,ReservedCode::ClassSelf) && arg.args.empty() && arg.accessors.empty() && arg.receiver.empty()) {
+                if (!model.FindAssembly(method.assembly)->IsClass()) throw Incomplete{};
+                values[i] = "ptr %self";
+                continue;
+            }
+            if (flags & 8) {
+                if (arg.token == TokenByte(Token::ArrayLiteralBegin) && !recordType(type)) {
+                    const u32 element = type == abi::sdt_all ? literalArrayType(arg) : type;
+                    const string ty = scalarType(element);
+                    auto tmp = "%" + fresh("dll_array");
+                    entry << "  " << tmp << " = alloca " << ty << ", i32 " << arg.args.size() << ", align " << stackAlign() << "\n";
+                    for (size_t j = 0; j < arg.args.size(); ++j) {
+                        auto value = cast(expr(arg.args[j]), element);
+                        if (element == abi::sdt_text && paramEnc != edk::attrs::BoundaryEncoding::Utf8) {
+                            auto nativeBuf = encodeBoundaryText(value.ir, "0", paramEnc);
+                            nativeBuffers.push_back(nativeBuf);
+                            value.ir = nativeBuf;
+                        } else if (ownedType(element)) {
+                            // A DLL can change either the payload or the temporary pointer table.
+                            value.ir = copyValue(value);
+                            temporaries.push_back(value.ir);
+                            if (element == abi::sdt_bin) value.ir = dllBinaryPayload(value.ir);
+                        }
+                        auto cell = w.value("getelementptr " + ty + ", ptr " + tmp + ", i32 " + to_string(j));
+                        w.line("store " + ty + " " + value.ir + ", ptr " + cell + ", align 1");
+                    }
+                    values[i] = "ptr " + tmp;
+                    continue;
+                }
+                const auto slot = address(arguments[i]);
+                if (!slot.isArray() || (type != abi::sdt_all && type != slot.type)) throw Incomplete{};
+                auto array = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                if (slot.type == abi::sdt_bin) {
+                    auto data = w.value("call ptr @easy_dll_binary_array(ptr " + array + ")");
+                    values[i] = "ptr " + data;
+                    nativeBuffers.push_back(data);
+                    continue;
+                }
+                if (slot.type == abi::sdt_text && paramEnc != edk::attrs::BoundaryEncoding::Utf8) {
+                    records.usedBoundaryEncoding = true;
+                    const u32 cp = boundaryEncodingCp(paramEnc);
+                    auto flat = w.value("call ptr @easy_dll_text_array_utf8_to_native(ptr " + array + ", i32 " + to_string(cp) + ")");
+                    values[i] = "ptr " + flat;
+                    textArrayWriteBacks.push_back({array, flat, paramEnc});
+                    continue;
+                }
+                auto rank = w.value("load i32, ptr " + array + ", align 1");
+                auto offset = w.value("add i32 " + rank + ", 1");
+                auto elements = w.value("getelementptr i32, ptr " + array + ", i32 " + offset);
+                if (!recordType(slot.type)) values[i] = "ptr " + elements;
+                else {
+                    std::set<u32> parents;
+                    auto packed = nativeDllType(slot.type, parents);
+                    auto count = w.value("call i32 @easy_array_length(ptr " + array + ")");
+                    auto extent = w.value("getelementptr " + packed + ", ptr null, i32 " + count);
+                    auto size = w.value("ptrtoint ptr " + extent + " to i32");
+                    auto buffer = w.value("call ptr @krnl_MMalloc(i32 " + size + ")");
+                    dllRecordArray(slot.type, elements, buffer, count, false, scratch, paramEnc);
+                    converted.push_back({slot.type, elements, buffer, count, paramEnc});
+                    values[i] = "ptr " + buffer;
+                }
+                continue;
+            }
+            auto marshalUserRecord = [&](u32 recType, const string &managedPtr,
+                                         edk::attrs::BoundaryEncoding enc) -> string {
+                records.require(recType);
+                const auto &fields = records.layout(recType).fields;
+                const bool needTextEnc =
+                    enc != edk::attrs::BoundaryEncoding::Utf8 && records.recordContainsText(recType);
+                const bool convert = target.is64Bit() || needTextEnc || std::ranges::any_of(fields, [this](const auto &f) {
+                    return f.dimensions || (f.flags & 2) || recordType(f.type) || f.type == abi::sdt_bin ||
+                           f.type == abi::sdt_byte || f.type == abi::sdt_short || f.type == abi::sdt_uint16;
+                });
+                if (convert) {
+                    std::set<u32> parents;
+                    auto packed = nativeDllType(recType, parents);
+                    auto tmp = "%" + fresh("dll_record");
+                    entry << "  " << tmp << " = alloca " << packed << (target.is64Bit() ? "\n" : ", align 4\n");
+                    dllFields(recType, managedPtr, tmp, false, scratch, enc);
+                    converted.push_back({recType, managedPtr, tmp, {}, enc});
+                    return tmp;
+                }
+                return managedPtr;
+            };
+            if (type == abi::sdt_all) {
+                if (arguments[i].kind == Argument::Kind::Variable && !unitProperty(arguments[i])) {
+                    auto slot = address(arguments[i]);
+                    if (slot.isArray()) {
+                        auto array = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                        if (slot.type == abi::sdt_text && paramEnc != edk::attrs::BoundaryEncoding::Utf8) {
+                            records.usedBoundaryEncoding = true;
+                            const u32 cp = boundaryEncodingCp(paramEnc);
+                            auto flat = w.value("call ptr @easy_dll_text_array_utf8_to_native(ptr " + array + ", i32 " + to_string(cp) + ")");
+                            values[i] = "ptr " + flat;
+                            textArrayWriteBacks.push_back({array, flat, paramEnc});
+                            continue;
+                        }
+                        if (edk::ids::KindByte(slot.type) == 0x41u &&
+                            paramEnc != edk::attrs::BoundaryEncoding::Utf8 &&
+                            records.recordContainsText(slot.type)) {
+                            std::set<u32> parents;
+                            auto packed = nativeDllType(slot.type, parents);
+                            auto rank = w.value("load i32, ptr " + array + ", align 1");
+                            auto header = w.value("add i32 " + rank + ", 1");
+                            auto elements = w.value("getelementptr i32, ptr " + array + ", i32 " + header);
+                            auto count = w.value("call i32 @easy_array_length(ptr " + array + ")");
+                            auto extent = w.value("getelementptr " + packed + ", ptr null, i32 " + count);
+                            auto size = w.value("ptrtoint ptr " + extent + " to i32");
+                            auto buffer = w.value("call ptr @krnl_MMalloc(i32 " + size + ")");
+                            dllRecordArray(slot.type, elements, buffer, count, false, scratch, paramEnc);
+                            converted.push_back({slot.type, elements, buffer, count, paramEnc});
+                            values[i] = "ptr " + buffer;
+                            continue;
+                        }
+                        auto rank = w.value("load i32, ptr " + array + ", align 1");
+                        auto header = w.value("add i32 " + rank + ", 1");
+                        values[i] = "ptr " + w.value("getelementptr i32, ptr " + array + ", i32 " + header);
+                        continue;
+                    }
+                    if ((flags & 2) && slot.type == abi::sdt_text &&
+                        paramEnc != edk::attrs::BoundaryEncoding::Utf8) {
+                        auto cur = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                        auto minCap = w.value("call i32 @easy_dll_text_min_cap(ptr " + cur + ")");
+                        auto nativeBuf = encodeBoundaryText(cur, minCap, paramEnc);
+                        values[i] = "ptr " + nativeBuf;
+                        textWriteBacks.push_back({slot.ptr, nativeBuf, paramEnc});
+                        continue;
+                    }
+                    if ((flags & 2) && slot.type != abi::sdt_text) {
+                        if (recordType(slot.type)) {
+                            auto object = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                            values[i] = "ptr " + (edk::ids::KindByte(slot.type) == 0x41
+                                                      ? marshalUserRecord(slot.type, object, paramEnc)
+                                                      : object);
+                        } else {
+                            values[i] = "ptr " + slot.ptr;
+                        }
+                        continue;
+                    }
+                }
+                auto v = expr(arguments[i]);
+                if ((flags & 2) && v.type != abi::sdt_text) {
+                    if (recordType(v.type)) {
+                        values[i] = "ptr " + (edk::ids::KindByte(v.type) == 0x41
+                                                  ? marshalUserRecord(v.type, v.ir, paramEnc)
+                                                  : v.ir);
+                        continue;
+                    }
+                    throw Incomplete{};
+                }
+                if (v.type == abi::sdt_text && paramEnc != edk::attrs::BoundaryEncoding::Utf8) {
+                    auto nativeBuf = encodeBoundaryText(v.ir, "0", paramEnc);
+                    nativeBuffers.push_back(nativeBuf);
+                    values[i] = "ptr " + nativeBuf;
+                    continue;
+                }
+                if (edk::ids::KindByte(v.type) == 0x41u &&
+                    paramEnc != edk::attrs::BoundaryEncoding::Utf8 &&
+                    records.recordContainsText(v.type)) {
+                    values[i] = "ptr " + marshalUserRecord(v.type, v.ir, paramEnc);
+                    continue;
+                }
+                values[i] = string(scalarType(v.type)) + " " + v.ir;
+                continue;
+            }
+            if (type == abi::sdt_bin) {
+                auto value = cast(expr(arguments[i]), type);
+                values[i] = "ptr " + dllBinaryPayload(value.ir);
+                continue;
+            }
+            if (edk::ids::KindByte(type) == 0x41) {
+                auto value = cast(expr(arguments[i]), type);
+                values[i] = "ptr " + marshalUserRecord(type, value.ir, paramEnc);
+                continue;
+            }
+            if (type == abi::sdt_text && paramEnc != edk::attrs::BoundaryEncoding::Utf8) {
+                if ((flags & 2) && arguments[i].kind == Argument::Kind::Variable && !unitProperty(arguments[i])) {
+                    const auto slot = address(arguments[i]);
+                    if (!slot.isArray() && slot.type == abi::sdt_text) {
+                        auto cur = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                        auto minCap = w.value("call i32 @easy_dll_text_min_cap(ptr " + cur + ")");
+                        auto nativeBuf = encodeBoundaryText(cur, minCap, paramEnc);
+                        values[i] = "ptr " + nativeBuf;
+                        textWriteBacks.push_back({slot.ptr, nativeBuf, paramEnc});
+                        continue;
+                    }
+                }
+                auto value = cast(expr(arguments[i]), type);
+                auto nativeBuf = encodeBoundaryText(value.ir, "0", paramEnc);
+                nativeBuffers.push_back(nativeBuf);
+                values[i] = "ptr " + nativeBuf;
+                continue;
+            }
+            if ((flags & 2) && type != abi::sdt_text) {
+                if (arguments[i].kind != Argument::Kind::Variable || unitProperty(arguments[i])) {
+                    auto value = cast(expr(arguments[i]), type);
+                    if (recordType(type)) {
+                        values[i] = "ptr " + value.ir;
+                        continue;
+                    }
+                    auto tmp = "%" + fresh("dll_reference");
+                    entry << "  " << tmp << " = alloca " << scalarType(type) << ", align " << stackAlign() << "\n";
+                    w.line("store " + string(scalarType(type)) + " " + value.ir + ", ptr " + tmp + ", align 1");
+                    values[i] = "ptr " + tmp;
+                    continue;
+                }
+                const auto slot = address(arguments[i]);
+                if (slot.isArray()) throw Incomplete{};
+                if (slot.type == type) {
+                    if (recordType(type)) {
+                        // A managed record is stored behind a pointer slot.  A
+                        // native reference parameter (e.g. CreateStreamOnHGlobal's
+                        // IStream** argument) wants the record itself — the same
+                        // address the Easy original calls m_pCompoundData — not
+                        // the address of our pointer slot.  Passing slot.ptr made
+                        // the API overwrite the slot with IStream*, after which
+                        // 对象.清除 released the interface vtable as a COM object.
+                        auto object = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                        values[i] = "ptr " + object;
+                    } else values[i] = "ptr " + slot.ptr;
+                }
+                else {
+                    auto actual = w.value("load " + string(scalarType(slot.type)) + ", ptr " + slot.ptr + ", align 1");
+                    auto v = cast({slot.type,actual},type);
+                    if (recordType(type)) {
+                        values[i] = "ptr " + v.ir;
+                    } else {
+                        auto tmp = "%" + fresh("dll_coerced");
+                        entry << "  " << tmp << " = alloca " << scalarType(type) << ", align " << stackAlign() << "\n";
+                        w.line("store " + string(scalarType(type)) + " " + v.ir + ", ptr " + tmp + ", align 1");
+                        values[i] = "ptr " + tmp;
+                    }
+                }
+            } else {
+                auto value = cast(expr(arguments[i]), type);
+                values[i] = string(scalarType(type)) + " " + value.ir;
+            }
+        }
+        string fn, args;
+        const string convention = !target.usesX86Stdcall() || decl->api.starts_with('@') ? "" : "x86_stdcallcc ";
+        for (const auto &v : values) args += (args.empty() ? "" : ", ") + v;
+        if (staticExternal) {
+            auto symbol = text::Utf8ToGbk(decl->api.empty() ? decl->name : decl->api);
+            if (symbol.starts_with('@')) symbol.erase(0,1);
+            if (symbol.empty()) throw Incomplete{};
+            // The project supplied the COFF spelling, including any x86 decoration.
+            fn = "@\"" + llvmBytes("\x01" + symbol) + "\"";
+            string types;
+            for (const auto &v : values) types += (types.empty() ? "" : ", ") + v.substr(0,v.find(' '));
+            auto signature = "declare " + convention + scalarType(decl->returnType) + " " + fn + "(" + types + ")";
+            auto [it, inserted] = externalDeclarations.emplace(fn,signature);
+            if (!inserted && it->second != signature) throw Incomplete{};
+            if (std::ranges::find(staticLibraryLists,libName) == staticLibraryLists.end())
+                staticLibraryLists.push_back(libName);
+        } else {
+            auto it = std::ranges::find(dllIds, id);
+            size_t index = it - dllIds.begin();
+            if (it == dllIds.end()) dllIds.push_back(id);
+            const char *resolver = target.is64Bit() ? "krnl_ResolveDllCommand" : "_GetDllCmdAdr";
+            fn = w.value("call ptr @" + string(resolver) + "(i32 " + to_string(index) + ")");
+        }
+        string call = "call " + convention + scalarType(decl->returnType) + " " + fn + "(" + args + ")";
+        string result;
+        if (decl->returnType) result = w.value(call);
+        else w.line(call);
+        captureSourceType();
+        for (const auto &c : converted) {
+            if (c.count.empty()) dllFields(c.type, c.managed, c.native, true, scratch, c.encoding);
+            else {
+                dllRecordArray(c.type, c.managed, c.native, c.count, true, scratch, c.encoding);
+                w.line("call void @krnl_MFree(ptr " + c.native + ")");
+            }
+        }
+        if (!scratch.empty()) w.line("call void @easy_free_dll_scratch(ptr " + scratch + ")");
+        for (const auto &wb : textWriteBacks) {
+            auto isNull = w.value("icmp eq ptr " + wb.nativeBuf + ", null");
+            auto doWb = fresh("dll_text_wb"), doneWb = fresh("dll_text_wb_done");
+            w.line("br i1 " + isNull + ", label %" + doneWb + ", label %" + doWb);
+            label(doWb);
+            auto utf8New = decodeBoundaryText(wb.nativeBuf, wb.encoding);
+            auto oldVal = w.value("load ptr, ptr " + wb.slotPtr + ", align 1");
+            w.line("call void @easy_boundary_free_text(ptr " + oldVal + ")");
+            w.line("store ptr " + utf8New + ", ptr " + wb.slotPtr + ", align 1");
+            w.line("call void @easy_boundary_free_text(ptr " + wb.nativeBuf + ")");
+            w.line("br label %" + doneWb);
+            label(doneWb);
+        }
+        for (const auto &wb : textArrayWriteBacks) {
+            const u32 cp = boundaryEncodingCp(wb.encoding);
+            w.line("call void @easy_dll_text_array_writeback_and_free(ptr " + wb.easyArr + ", ptr " + wb.flatNative +
+                   ", i32 " + to_string(cp) + ")");
+        }
+        for (const auto &buffer : nativeBuffers) w.line("call void @krnl_MFree(ptr " + buffer + ")");
+        if (!decl->returnType) return {0, {}};
+        ScalarValue value{decl->returnType, result};
+        if (value.type == abi::sdt_text) {
+            value.ir = (cmdEnc == edk::attrs::BoundaryEncoding::Utf8)
+                ? copyValue(value)
+                : decodeBoundaryText(value.ir, cmdEnc);
+            temporaries.push_back(value.ir);
+        }
+        return value;
+    }
+    string sourceArgumentWord(const Argument &arg) {
+        if (arg.kind == Argument::Kind::Variable && arg.accessors.empty()) {
+            auto it = locals.find(arg.id);
+            if (it != locals.end() && it->second.type == abi::sdt_all && !it->second.isArray() && it->second.borrowed)
+                return w.value("load i32, ptr " + it->second.ptr + ", align 1");
+        }
+        auto value = expr(arg);
+        if (scalarType(value.type) == std::string_view("ptr"))
+            return w.value("ptrtoint ptr " + value.ir + " to i32");
+        return w.value("extractvalue %easy_any " + cast(value,abi::sdt_all).ir + ", 0");
+    }
+    ScalarValue userCall(u32 id, const std::vector<Argument> &arguments, const Argument *receiver, u16 flags) {
+        const auto *calleeHandler = model.FindHandler(id);
+        if (!calleeHandler) throw Incomplete{};
+        if (target.supportsInlineX86Asm() && records.hasMachineCode(*calleeHandler))
+            callsMachineCode = true;
+        for (size_t i = calleeHandler->argumentVariables.size(); i < arguments.size(); ++i)
+            if (!absentArgument(arguments[i])) throw Incomplete{};
+        records.requireMethod(id);
+        const bool classMethod = records.classes.Find(calleeHandler->assembly) && edk::ids::AssemblyKindOf(calleeHandler->assembly) == edk::ids::AssemblyKind::Class;
+        const bool virtualCall = classMethod &&
+                                 (receiver || (!(flags & 0x10) && method.assembly == calleeHandler->assembly));
+        const bool raw = !virtualCall && records.rawAnyParameters(*calleeHandler);
+        const auto &formals = calleeHandler->argumentVariables;
+        std::vector<string> values(formals.size());
+        const size_t firstArgument = pendingArguments.size();
+        for (size_t i = formals.size(); i-- > 0;) {
+            const auto &param = formals[i];
+            bool absent = i >= arguments.size() || absentArgument(arguments[i]);
+            const bool indirect = indirectParam(param);
+            if (absent && !(param.flags & 4) && !param.name.empty()) throw Incomplete{};
+            size_t unitNext = 0;
+            const auto *directUnit = !absent ? unitReference(arguments[i], unitNext) : nullptr;
+            const bool isDirectUnitRef = directUnit && unitNext == arguments[i].accessors.size();
+            std::optional<Local> reference;
+            if (indirect && !absent && arguments[i].kind == Argument::Kind::Variable &&
+                !units.contains(arguments[i].id) && !unitProperty(arguments[i]))
+                reference = address(arguments[i]);
+            const bool coercedReference = reference && param.type != abi::sdt_all &&
+                reference->type != param.type && !records.derives(reference->type, param.type);
+            if (reference && (reference->isArray() != bool(param.flags & 8) ||
+                              (reference->isArray() && coercedReference)))
+                throw Incomplete{};
+            if (indirect && (!reference || coercedReference)) {
+                // 原版 e.exe (0x433373–0x4333B6)：严格传址模式下允许把同类型资源常量（#常量）
+                // 直接以静态持久槽地址传给“参考”形参（如 SetType(#文本常量) 后 _取指针文本）。
+                const bool projectConstantByRef = !coercedReference && !absent && (param.flags & 2) &&
+                    !(param.flags & 8) && param.type != abi::sdt_all &&
+                    arguments[i].kind == Argument::Kind::Constant &&
+                    arguments[i].token == TokenByte(Token::ProjectConstant) &&
+                    arguments[i].accessors.empty();
+                if (projectConstantByRef) {
+                    const auto actual = expr(arguments[i]);
+                    if (actual.type == param.type) {
+                        const string slot = "@easy_const_byref_" + to_string(addressConstants.size());
+                        addressConstants.push_back(slot + " = internal global " +
+                                                   string(scalarType(actual.type)) + " " + actual.ir + ", align 4\n");
+                        values[i] = "ptr " + slot;
+                        if (param.flags & 4) values[i] += ", i32 1";
+                        continue;
+                    }
+                }
+                // 原版 e.exe 允许把窗口/窗口组件直接传给对应窗口组件类型的“参考”形参（底层以 8 字节句柄槽传递）。
+                const bool windowUnitByRef = !coercedReference && isDirectUnitRef && (param.flags & 2) &&
+                    !(param.flags & 8) &&
+                    (param.type == directUnit->type ||
+                     (param.type == 0x10003 && windowUnitType(directUnit->type)) ||
+                     param.type == abi::sdt_all);
+                // 原版 e.exe 允许把字面量/右值传给非数组“通用型, 参考”形参（如 STDCALL_1_STR(fn, "ucrtbase.dll")、
+                // 白银::取文本长度s("abc")），按实参类型物化临时槽并传槽地址；显式强类型“参考”形参仍执行 10165 检查。
+                const bool anyScalarByRef = !coercedReference && !absent && (param.flags & 2) &&
+                    !(param.flags & 8) && param.type == abi::sdt_all;
+                // A temporary has no caller variable to receive the callee's write-back.
+                if ((param.flags & 2) && !absent && !windowUnitByRef && !anyScalarByRef && input.settings.rawByRefPassing == 0)
+                    throw std::runtime_error(std::format(
+                        "错误(10165): 所指定参数需要以“参考”方式传递，但是此处无法将所提供参数的地址传递过去。 {}",
+                        statementLocation(currentRow ? currentRow->offset : runtimeOffset)));
+                if (param.flags & 8) {
+                    auto tmp = arrayArgument(param.type,absent ? nullptr : &arguments[i]);
+                    pendingArguments.push_back({param.type, tmp, true});
+                    values[i] = "ptr " + tmp;
+                    if (param.flags & 4) values[i] += absent ? ", i32 0" : ", i32 1";
+                    continue;
+                }
+                auto tmp = "%" + fresh("arg_slot");
+                ScalarValue actual{};
+                if (coercedReference) {
+                    // A coercion passes a temporary slot, so the callee cannot write back.
+                    actual = {reference->type, w.value("load " + string(scalarType(reference->type)) +
+                                                       ", ptr " + reference->ptr + ", align 1")};
+                } else if (!absent) {
+                    actual = expr(arguments[i]);
+                }
+                const u32 type = param.type == abi::sdt_all && !absent ? actual.type : param.type;
+                const u32 slotAlign = irBytes(scalarType(type)) >= 8 ? 8u : 4u;
+                entry << "  " << tmp << " = alloca " << scalarType(type) << ", align " << slotAlign << "\n";
+                if (absent && recordType(type)) {
+                    records.require(type);
+                    w.line("call void @" + recordOp("new", type) + "(ptr " + tmp + ")");
+                } else {
+                    auto converted = absent ? ScalarValue{} : cast(actual, type);
+                    const bool canSteal = !absent && (recordType(type) || ownedType(type));
+                    const string value = absent ? "zeroinitializer"
+                                                : (canSteal ? takeOrCopyValue(converted) : copyValue(converted));
+                    w.line("store " + string(scalarType(type)) + " " + value + ", ptr " + tmp + ", align 1");
+                }
+                if (recordType(type) || ownedType(type) || type == abi::sdt_all)
+                    pendingArguments.push_back({type, tmp, false});
+                values[i] = "ptr " + tmp;
+            } else if (raw && param.type == abi::sdt_all && !indirect) {
+                if ((param.flags & 4) && !absent && records.rawAnyOptional8Byte(*calleeHandler)) {
+                    // Original e.exe passes 8-byte scalars (int64/uint64/double/DateTime) across
+                    // BOTH DWORD slots of an optional by-value 通用型 parameter in native-asm
+                    // helpers without 是否为空 (e.g. 取高位_8字节 / 取低位_8字节: [esp+4]=lo32,
+                    // [esp+8]=hi32, ret 8), while 4-byte/pointer/windowUnit/borrowed-any values
+                    // pass [word0, present=1].
+                    if (arguments[i].kind == Argument::Kind::Variable && arguments[i].accessors.empty()) {
+                        auto it = locals.find(arguments[i].id);
+                        if (it != locals.end() && it->second.type == abi::sdt_all && !it->second.isArray() && it->second.borrowed) {
+                            const string word0 = w.value("load i32, ptr " + it->second.ptr + ", align 1");
+                            values[i] = "i32 " + word0 + ", i32 1";
+                            continue;
+                        }
+                    }
+                    auto value = expr(arguments[i]);
+                    const bool is8Scalar =
+                        value.type == abi::sdt_int64 || value.type == abi::sdt_uint64 ||
+                        value.type == abi::sdt_double || value.type == abi::sdt_date_time;
+                    if (is8Scalar) {
+                        const std::string_view ty = scalarType(value.type);
+                        const string bits = (ty == "double")
+                            ? w.value("bitcast double " + value.ir + " to i64") : value.ir;
+                        const string lo = w.value("trunc i64 " + bits + " to i32");
+                        const string shifted = w.value("lshr i64 " + bits + ", 32");
+                        const string hi = w.value("trunc i64 " + shifted + " to i32");
+                        values[i] = "i32 " + lo + ", i32 " + hi;
+                        continue;
+                    }
+                    if (value.type == abi::sdt_all) {
+                        const string lo = w.value("extractvalue %easy_any " + value.ir + ", 0");
+                        const string hi = w.value("extractvalue %easy_any " + value.ir + ", 1");
+                        const string tag = w.value("extractvalue %easy_any " + value.ir + ", 2");
+                        const string isI64 = w.value("icmp eq i32 " + tag + ", " + to_string(static_cast<i32>(abi::sdt_int64)));
+                        const string isU64 = w.value("icmp eq i32 " + tag + ", " + to_string(static_cast<i32>(abi::sdt_uint64)));
+                        const string isDbl = w.value("icmp eq i32 " + tag + ", " + to_string(static_cast<i32>(abi::sdt_double)));
+                        const string isDt  = w.value("icmp eq i32 " + tag + ", " + to_string(static_cast<i32>(abi::sdt_date_time)));
+                        const string m1 = w.value("or i1 " + isI64 + ", " + isU64);
+                        const string m2 = w.value("or i1 " + isDbl + ", " + isDt);
+                        const string is8 = w.value("or i1 " + m1 + ", " + m2);
+                        const string word1 = w.value("select i1 " + is8 + ", i32 " + hi + ", i32 1");
+                        values[i] = "i32 " + lo + ", i32 " + word1;
+                        continue;
+                    }
+                    const std::string_view ty = scalarType(value.type);
+                    const string word0 = (ty == "ptr")
+                        ? w.value("ptrtoint ptr " + value.ir + " to i32")
+                        : w.value("extractvalue %easy_any " + cast(value, abi::sdt_all).ir + ", 0");
+                    values[i] = "i32 " + word0 + ", i32 1";
+                    continue;
+                }
+                values[i] = "i32 " + (absent ? string("0") : sourceArgumentWord(arguments[i]));
+            } else if (absent) {
+                values[i] = string(indirect ? "ptr" : scalarType(param.type)) + " zeroinitializer";
+            } else if (indirect) {
+                values[i] = "ptr " + reference->ptr;
+            } else {
+                auto v = implicitIntegerCast(expr(arguments[i]),param.type,currentRow ? currentRow->offset : runtimeOffset);
+                values[i] = string(scalarType(param.type)) + " " + v.ir;
+            }
+            if (param.flags & 4) values[i] += absent ? ", i32 0" : ", i32 1";
+        }
+        string args, callee = "@" + scalarName(id);
+        if (classMethod) {
+            Local slot{method.assembly, 0, "%self", true};
+            if (receiver && receiver->kind == Argument::Kind::Call && receiver->accessors.empty()) {
+                auto value = expr(*receiver);
+                if (!recordType(value.type)) throw Incomplete{};
+                auto tmp = "%" + fresh("receiver");
+                entry << "  " << tmp << " = alloca ptr, align 4\n";
+                w.line("store ptr " + value.ir + ", ptr " + tmp + ", align 1");
+                slot = {value.type,0,tmp,true};
+            } else if (receiver) slot = address(*receiver);
+            if (!records.derives(slot.type, calleeHandler->assembly)) throw Incomplete{};
+            args = "ptr " + slot.ptr;
+            // NativeEmitInternalCall dispatches explicit receivers virtually, but calls an implicit base directly.
+            if (virtualCall) {
+                for (auto implementation : records.classes.VirtualTargets(slot.type, id))
+                    records.requireMethod(implementation);
+                auto object = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                auto table = w.value("load ptr, ptr " + object + ", align 1");
+                auto index = records.virtualSlot(calleeHandler->assembly, id);
+                auto cell = w.value("getelementptr ptr, ptr " + table + ", i32 " + to_string(index));
+                callee = w.value("load ptr, ptr " + cell + ", align 1");
+            }
+        } else if (receiver) throw Incomplete{};
+        for (const auto &v : values) args += (args.empty() ? "" : ", ") + v;
+        const bool calleeAsync = !virtualCall && isAsyncHandler(*calleeHandler, input);
+        const bool calleeFallible = !virtualCall && isFallibleHandler(*calleeHandler, input);
+        string callErrSlot;
+        if (!calleeAsync && calleeFallible) {
+            const string ety = errorRecordTy();
+            callErrSlot = "%" + fresh("call_err");
+            entry << "  " << callErrSlot << " = alloca " << ety << ", align " << stackAlign() << "\n";
+            w.line("store " + ety + " zeroinitializer, ptr " + callErrSlot + ", align 1");
+            if (!args.empty()) args += ", ";
+            args += "ptr " + callErrSlot;
+        }
+        const u32 effectiveRetType = calleeAsync ? u32(abi::sdt_int64) : calleeHandler->resultType;
+        const string callRetTy = calleeAsync ? string("i64") : string(userReturnType(effectiveRetType));
+        // x86 置入代码里的通用指针调用器（如 `leave; pop eax; xchg [esp], eax; jmp eax`）可能按目标真实
+        // 实参个数 pop 栈，少于声明形参字节数；调用前后用内联汇编保存并复位 ESP，防止 LLVM -O2 删掉复位指令导致返回踩坏栈帧。
+        const bool guardNativeSp = target.supportsInlineX86Asm() && !virtualCall &&
+                                   records.hasMachineCode(*calleeHandler);
+        string savedSp;
+        if (guardNativeSp)
+            savedSp = w.value("call i32 asm sideeffect \"movl %esp, $0\", \"=r\"()");
+        const string call = string("call ") + userCallingConvention() + callRetTy + " " + callee + "(" + args + ")";
+        string result;
+        if (effectiveRetType) {
+            result = w.value(call);
+            if (!calleeAsync && x86RegisterFloatReturn(effectiveRetType))
+                result = w.value("bitcast " + callRetTy + " " + result + " to " + scalarType(effectiveRetType));
+        } else {
+            w.line(call);
+        }
+        captureSourceType();
+        if (guardNativeSp)
+            w.line("call void asm sideeffect \"movl $0, %esp\", \"r,~{memory}\"(i32 " + savedSp + ")");
+        emitReleaseArguments(firstArgument);
+        pendingArguments.resize(firstArgument);
+        if (calleeAsync) {
+            if (suppressAutoAwait) {
+                return {abi::sdt_int64, result};
+            }
+            return awaitTaskHandle(result, calleeHandler->resultType, calleeFallible);
+        }
+        if (calleeFallible) {
+            auto ecode = w.value("load i32, ptr " + callErrSlot + ", align 1");
+            auto failed = w.value("icmp ne i32 " + ecode + ", 0");
+            const auto lblErr = fresh("fallible_err");
+            const auto lblOk = fresh("fallible_ok");
+            w.line("br i1 " + failed + ", label %" + lblErr + ", label %" + lblOk);
+            label(lblErr);
+            emitPropagateOrCatchError(callErrSlot);
+            label(lblOk);
+        }
+        if (effectiveRetType == abi::sdt_all) trackAnyTemporary(result);
+        if (ownedType(effectiveRetType)) temporaries.push_back(result);
+        if (recordType(effectiveRetType)) {
+            records.require(effectiveRetType);
+            auto tmp = "%" + fresh("returned_record");
+            entry << "  " << tmp << " = alloca ptr, align 4\n";
+            w.line("store ptr " + result + ", ptr " + tmp + ", align 1");
+            recordTemporaries.push_back({effectiveRetType, tmp, result});
+        }
+        guardHostCall();
+        return {effectiveRetType, result};
+    }

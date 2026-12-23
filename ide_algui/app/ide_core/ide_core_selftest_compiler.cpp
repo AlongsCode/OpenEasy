@@ -1,0 +1,455 @@
+#include "ide_core_selftest_common.hpp"
+#include "ec_core/ec_formatter.h"
+#include "ide_core/ide_build_service.hpp"
+#include "ide_core/ide_debug_values.hpp"
+#include "ide_core/ide_settings.hpp"
+#include "ide_core/ide_smart_var.hpp"
+#include "ide_core/ide_universal_symbols.hpp"
+#include "eobjparse/text.hpp"
+
+namespace easycore_ide::core_selftest {
+
+void run_core_tests_compiler(CoreTestContext& ctx) {
+    namespace fs = std::filesystem;
+    using namespace easycore_ide::core;
+    auto req = [&](bool cond, const char* what) { ctx.req(cond, what); };
+    const fs::path& tmp = ctx.tmp;
+    const SdkMetadataIndex& sdk = ctx.sdk;
+
+    // JSON 类型解析/无离线兜底/链式下标往返/隐藏方法过滤/引号链补全与签名
+    {
+        IdeProjectDoc doc;
+        req(create_new_project(ProjectTemplateKind::WinConsole, "JSON自检", {}, doc), "创建 JSON 测试工程");
+        req(resolve_type_name(doc.raw, sdk, "JSON") == edk::abi::kJsonDataType &&
+            resolve_type_name(doc.raw, sdk, "Json") == edk::abi::kJsonDataType &&
+            ec::core::type_name(doc.raw, edk::abi::kJsonDataType, &sdk) == "JSON" &&
+            ec::core::type_name(doc.raw, edk::abi::kJsonDataType, nullptr) == "类型_10034" &&
+            format_debug_type_name(edk::abi::kJsonDataType) == "JSON",
+            "JSON 类型解析与无 SDK 不伪造离线名");
+
+        // 模拟旧版 51 类型 krnln 替换槽位 0：不伪造 JSON 或离线槽位 0 命令
+        {
+            SdkMetadataIndex legacy;
+            std::vector<SdkCommandMeta> lcmds(694u);
+            for (uint32_t i = 0; i < 694u; ++i) {
+                lcmds[i].command_id = i;
+                lcmds[i].category = 1;
+                if (i) lcmds[i].name = "cmd_" + std::to_string(i);
+            }
+            std::vector<SdkTypeMeta> ltypes(51u);
+            for (uint32_t i = 1; i <= 51u; ++i) {
+                ltypes[i - 1].type_id = 0x00010000u | i;
+                ltypes[i - 1].name = "legacy_" + std::to_string(i);
+            }
+            SdkLibraryInfo lli;
+            lli.slot = 0; lli.file_stem = "krnln"; lli.name = "系统核心支持库";
+            legacy.replace_library_metadata(0, std::move(lcmds), std::move(ltypes), {}, std::move(lli));
+            req(!legacy.find_type_by_id(edk::abi::kJsonDataType) && !legacy.find_method(edk::abi::kJsonDataType, "解析") &&
+                legacy.find_command_by_id(0, 0) && legacy.find_command_by_id(0, 0)->name.empty(),
+                "旧版 krnln 槽位 0 替换不复活离线元信息");
+        }
+
+        const char* dt_src = ".版本 2\n.数据类型 请求上下文, 公开\n    .成员 载荷, JSON\n";
+        const char* asm_src =
+            ".程序集 程序集1\n"
+            ".子程序 _启动子程序, 整数型\n"
+            ".局部变量 j, JSON\n.局部变量 ctx, 请求上下文\n.局部变量 arr, JSON, , \"2\"\n"
+            ".局部变量 s, 文本型\n.局部变量 n, 整数型\n"
+            "j.解析 (“{\"user\":{\"role\":\"admin\"},\"nums\":[1,2,3]}”)\n"
+            "j [\"user\"] [\"role\"] ＝ \"root\"\n"
+            "j [\"nums\"] [-1] ＝ 42\n"
+            "s ＝ j.取 (\"user\") [\"role\"]\n"
+            "s ＝ j [\"user\"].取文本 (\"role\", \"guest\")\n"
+            "ctx.载荷 [\"ok\"] ＝ 真\narr [1] [\"k\"] ＝ \"v\"\n"
+            "返回 (0)\n";
+        CodeCommitResult cr;
+        req(commit_globals_source(doc.raw, ".版本 2\n.全局变量 全局配置, JSON, 公开\n", sdk, cr) && cr.ok &&
+            commit_datatypes_source(doc.raw, dt_src, sdk, cr) && cr.ok &&
+            commit_assembly_source(doc.raw, 0, asm_src, sdk, cr) && cr.ok,
+            "编译 JSON 声明、链式/负下标、方法后下标与结构体/数组成员");
+
+        std::string err;
+        const std::string jpath = fs_path_to_utf8(tmp / "json_rt.e");
+        IdeProjectDoc rel;
+        req(save_project_to_file(doc, jpath, err) && load_project_from_file(jpath, "", rel, err), "JSON 工程保存重载");
+        const std::string jfmt = ec::core::format_assembly_source(rel.raw, 0, &sdk);
+        const std::string jfmt_raw = ec::core::format_assembly_source(rel.raw, 0, nullptr);
+        req(jfmt.find("j [\"user\"] [\"role\"] ＝ \"root\"") != std::string::npos &&
+            jfmt.find("j [\"nums\"] [-1] ＝ 42") != std::string::npos &&
+            jfmt.find("j.取 (\"user\") [\"role\"]") != std::string::npos &&
+            jfmt.find("类型_10034") == std::string::npos &&
+            jfmt_raw.find("类型_10034") != std::string::npos &&
+            commit_assembly_source(rel.raw, 0, jfmt, sdk, cr) && cr.ok,
+            "JSON 反编译与二次重编译无损往返");
+
+        auto make_req = [&](std::string_view line, CompletionCellRole role = CompletionCellRole::Statement) {
+            CompletionRequest r;
+            r.project = &rel.raw; r.sdk = &sdk;
+            r.assembly = &rel.raw.program.assemblies[0];
+            r.handler = &rel.raw.program.handlers[0];
+            r.live_active_source = asm_src; r.live_active_sub = "_启动子程序";
+            r.live_extra_sources = {dt_src};
+            r.line_utf8 = line; r.caret_byte = line.size(); r.role = role;
+            return r;
+        };
+        const auto rt = collect_ide_completions(make_req("js", CompletionCellRole::TypeDecl));
+        const auto rd = collect_ide_completions(make_req("j."));
+        const auto rq1 = collect_ide_completions(make_req("j[\"a]b[c\"]."));
+        const auto rq2 = collect_ide_completions(make_req("j[“a.b”].取(“x.y”)[“z”]."));
+        const auto rq3 = collect_ide_completions(make_req("ctx.载荷[\"meta.v1\"]."));
+        const auto sig = resolve_signature_help(make_req("j[\"a.b\"].置 (\"k\", "));
+        req(!rt.items.empty() && rt.items[0].label == "JSON" &&
+            !has_completion_label(collect_ide_completions(make_req("", CompletionCellRole::TypeDecl)), "无法载入的窗口组件") &&
+            has_completion_label(rd, "解析") && !has_completion_label(rd, "构造") && !has_completion_label(rd, "_链式取值") &&
+            has_completion_label(rq1, "到文本") && has_completion_label(rq2, "取路径") && has_completion_label(rq3, "置") &&
+            sig.active && sig.callee_name == "JSON.置" && sig.active_param == 1,
+            "JSON 隐藏方法过滤、含引号/括号接收者链补全与签名");
+    }
+
+    // easycl 结构化诊断解析（错误/警告/各类声明定位标签/忽略汇总行）
+    {
+        IdeProjectDoc ddoc;
+        ddoc.loaded = true;
+        eobjparse::sections::Assembly a0; a0.id = 0x01010001u; a0.name = "程序集_导出"; a0.members.push_back(0x04010006u);
+        eobjparse::sections::Handler h0; h0.id = 0x04010006u; h0.assembly = a0.id; h0.name = "导出函数";
+        eobjparse::sections::DataType dt0; dt0.id = 0x05010002u; dt0.name = "学生信息";
+        eobjparse::sections::DllCommand dll0; dll0.id = 0x08010003u; dll0.name = "MessageBoxW";
+        ddoc.raw.program.assemblies.push_back(a0);
+        ddoc.raw.program.handlers.push_back(h0);
+        ddoc.raw.program.dataTypes.push_back(dt0);
+        ddoc.raw.program.dllCommands.push_back(dll0);
+
+        struct DiagCase {
+            const char* line; int kind; const char* code; BuildDiagTargetKind tk;
+            uint32_t id; int idx; uint32_t off;
+        };
+        const DiagCase cases[] = {
+            {"错误(10062): 子程序“导出函数”不能返回字节集 (0x04010006 @sub)", 0, "10062", BuildDiagTargetKind::Subroutine, 0x04010006u, -1, 0},
+            {"错误(10061): 参数 2 不能可空 (0x04010006 @param:1)", 0, "10061", BuildDiagTargetKind::Parameter, 0x04010006u, 1, 0},
+            {"[警告！！] 变量 \"a\" 未指定类型 (0x04010006 @local:0)", 1, "D1007", BuildDiagTargetKind::LocalVariable, 0x04010006u, 0, 0},
+            {"!!! 警告：局部变量“x”与程序集变量重名 (0x04010006 @local:1)", 1, "D1008", BuildDiagTargetKind::LocalVariable, 0x04010006u, 1, 0},
+            {"警告(D1008): 遮蔽全局变量 (0x01010001 @asmvar:0)", 1, "D1008", BuildDiagTargetKind::AssemblyVariable, 0x01010001u, 0, 0},
+            {"警告(D1007): 全局变量未指定类型 (@global:3)", 1, "D1007", BuildDiagTargetKind::GlobalVariable, 0u, 3, 0},
+            {"警告(D1007): 成员未指定类型 (0x05010002 @member:0)", 1, "D1007", BuildDiagTargetKind::DataTypeMember, 0x05010002u, 0, 0},
+            {"警告(D1007): DLL 参数未指定类型 (0x08010003 @dllparam:1)", 1, "D1007", BuildDiagTargetKind::DllParameter, 0x08010003u, 1, 0},
+            {"!!! 警告：隐式整数窄化 (子程序 导出函数，0x04010006 +0x0)", 1, "ECW", BuildDiagTargetKind::Statement, 0x04010006u, -1, 0},
+            {"error: [A0001] 找不到子程序 (0x04010006 +0x18)", 0, "A0001", BuildDiagTargetKind::Statement, 0x04010006u, -1, 0x18u},
+        };
+        bool all_ok = true;
+        for (const auto& c : cases) {
+            BuildDiagnostic d; std::string clean;
+            const bool p = parse_easycl_diagnostic_line(c.line, ddoc, d, clean);
+            const uint32_t actual_id = (c.tk == BuildDiagTargetKind::AssemblyVariable ||
+                                        c.tk == BuildDiagTargetKind::DataTypeMember ||
+                                        c.tk == BuildDiagTargetKind::DllParameter) ? d.owner_id : d.handler_id;
+            if (!p || d.kind != c.kind || d.code != c.code || d.target_kind != c.tk ||
+                (c.id && actual_id != c.id) || (c.idx >= 0 && d.item_index != c.idx) ||
+                (c.off && d.stmt_offset != c.off) || clean.find("@") != std::string::npos) {
+                all_ok = false;
+            }
+        }
+        BuildDiagnostic d; std::string clean;
+        req(all_ok &&
+            !parse_easycl_diagnostic_line("语义：程序集 1 / 子程序 7 / 语句 58 / 错误 0 / 警告 0", ddoc, d, clean) &&
+            !parse_easycl_diagnostic_line("共 2 条错误，已显示 2 条。", ddoc, d, clean),
+            "easycl 诊断行解析（声明标签/偏移/汇总行过滤）");
+    }
+
+    // 0x0D PackageInfo1（易包）往返与清除
+    {
+        IdeProjectDoc doc, rel;
+        create_new_project(ProjectTemplateKind::WinConsole, "易包往返", {}, doc);
+        const char* src =
+            ".版本 2\n.程序集 程序集1\n"
+            ".子程序 _启动子程序, 整数型, , 普通备注\n返回 (0)\n"
+            ".子程序 导出加法, 整数型, 公开, 数学易包, 两数相加\n返回 (1)\n";
+        CodeCommitResult cr;
+        std::string err;
+        const std::string p = fs_path_to_utf8(tmp / "epk_rt.e");
+        req(commit_assembly_source(doc.raw, 0, src, sdk, cr) && cr.ok &&
+            save_project_to_file(doc, p, err) && load_project_from_file(p, "", rel, err) &&
+            rel.raw.packageInfo.present && rel.raw.packageInfo.packageNames.size() == 2 &&
+            rel.raw.packageInfo.packageNames[1] == "数学易包" &&
+            ec::core::format_assembly_source(rel.raw, 0, &sdk).find(".子程序 导出加法, 整数型, 公开, 数学易包, 两数相加") != std::string::npos,
+            "0x0D PackageInfo1 易包保存重载与反编译往返");
+
+        const char* cleared =
+            ".版本 2\n.程序集 程序集1\n.子程序 _启动子程序, 整数型, , 普通备注\n返回 (0)\n"
+            ".子程序 导出加法, 整数型, 公开, , 两数相加\n返回 (1)\n";
+        req(commit_assembly_source(rel.raw, 0, cleared, sdk, cr) && cr.ok &&
+            !rel.raw.packageInfo.present && rel.raw.program.handlers[1].remark == "两数相加",
+            "清空易包后移除 PackageInfo1 且保留备注");
+    }
+
+    // JSON 字面量 / 数字分隔符 / 64 位精确整数 / 全角运算符 / ≈ 与 ?=
+    if (sdk.find_command_by_id(0, 750u) && sdk.find_command_by_id(0, 751u)) {
+        IdeProjectDoc doc;
+        create_new_project(ProjectTemplateKind::WinConsole, "字面量与运算符", {}, doc);
+        CodeCommitResult cr;
+        commit_datatypes_source(doc.raw, ".版本 2\n.数据类型 用户结构\n    .成员 姓名, 文本型\n", sdk, cr);
+        const char* jlit =
+            ".版本 2\n.程序集 程序集1\n.子程序 _启动子程序, 整数型\n"
+            ".局部变量 空对象, JSON\n.局部变量 空字节, 字节集\n.局部变量 完整, JSON\n"
+            "空对象 ＝ {}\n空字节 ＝ {}\n"
+            "完整 ＝ { \"id\": 1, name: \"易\", \"empty\": 空, \"tags\": [1, 2], \"sub\": { \"x\": 3.5 } }\n"
+            "返回 (0)\n";
+        req(commit_assembly_source(doc.raw, 0, jlit, sdk, cr) && cr.ok, "JSON 字面量与 {} 歧义消解编译");
+        const std::string jfmt = ec::core::format_assembly_source(doc.raw, 0, &sdk);
+        req(jfmt.find("空对象 ＝ {}") != std::string::npos &&
+            jfmt.find("空字节 ＝ {  }") != std::string::npos &&
+            jfmt.find("\"name\": \"易\"") != std::string::npos,
+            "JSON 对象/数组字面量反向格式化");
+
+        req(!commit_assembly_source(doc.raw, 0,
+                ".版本 2\n.程序集 程序集1\n.子程序 _启动子程序, 整数型\n.局部变量 u, 用户结构\n.局部变量 j, JSON\nj ＝ { \"u\": u }\n返回 (0)\n",
+                sdk, cr) &&
+            !commit_assembly_source(doc.raw, 0,
+                ".版本 2\n.程序集 程序集1\n.子程序 辅, 整数型\n返回 (1)\n.子程序 _启动子程序, 整数型\n.局部变量 j, JSON\nj ＝ [&辅]\n返回 (0)\n",
+                sdk, cr),
+            "JSON 字面量严格拒绝自定义结构体与子程序指针");
+
+        auto compile_num = [&](std::string_view lit) {
+            CodeCommitResult r;
+            const std::string s = ".版本 2\n.程序集 程序集1\n.子程序 _启动子程序, 整数型\n返回 (" + std::string(lit) + ")\n";
+            return commit_assembly_source(doc.raw, 0, s, sdk, r) && r.ok && r.diagnostics.empty();
+        };
+        req(compile_num("1_024 + 0xAB_CD + 1.2_5e0_2") && !compile_num("1__2") && !compile_num("0x_FF") &&
+            compile_num("0xFFFF_FFFF_FFFF_FFFE") &&
+            ec::core::format_assembly_source(doc.raw, 0, &sdk).find("18446744073709551614") != std::string::npos &&
+            compile_num("-9223372036854775808") &&
+            ec::core::format_assembly_source(doc.raw, 0, &sdk).find("-9223372036854775808") != std::string::npos,
+            "数字分隔符与 64 位整数不经 binary64 舍入往返");
+
+        const char* fw =
+            ".版本 2\n.程序集 程序集1\n.子程序 _启动子程序, 整数型\n"
+            ".局部变量 甲, 整数型\n.局部变量 乙, 整数型\n.局部变量 标志, 逻辑型\n"
+            ".局部变量 矩阵, 整数型, , \"2, 3\"\n"
+            "甲 ＝ (80 － 3) × 3 ％ 256\n乙 ＝ 100×2＋10÷2＋17＼5＋17％5\n"
+            "标志 ＝ 甲 ＝ 231 且 (“Hello”≈“He”) 且 取反 (“He”?=“Hello”)\n返回 (甲 ＋ 乙)\n";
+        req(commit_assembly_source(doc.raw, 0, fw, sdk, cr) && cr.ok && cr.diagnostics.empty() &&
+            doc.raw.program.handlers[0].localVariables[3].arrayBounds == std::vector<uint32_t>({2u, 3u}),
+            "紧贴全角运算符、右值等号、多维数组与 ≈/?= 编译");
+    }
+
+    // 空声明表不产出占位项 + 长文本常量 <文本长度: N> 重命名无损保留
+    {
+        IdeProjectDoc doc;
+        create_new_project(ProjectTemplateKind::WinConsole, "声明表与长文本", {}, doc);
+        req(ec::core::format_globals_source(doc.raw, &sdk) == ".版本 2\n\n" &&
+            ec::core::format_datatypes_source(doc.raw, &sdk) == ".版本 2\n\n" &&
+            ec::core::format_constants_source(doc.raw, edk::ids::ResourceKind::Constant) == ".版本 2\n\n",
+            "空声明表不生成示例占位行");
+
+        const std::string json_val = "{\n  \"title\": \"日和咖啡\",\n  \"items\": [\"拿铁\"]\n}";
+        eobjparse::sections::ResourceConstant rc;
+        rc.id = 0x18000011u; rc.kind = edk::ids::ResourceKind::Constant; rc.name = "主界面布局";
+        rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
+        rc.decodedValue.text = json_val; rc.decodedValue.textHasNul = true;
+        rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, doc.raw.Charset());
+        doc.raw.resource.constants.push_back(rc);
+
+        std::string fmt = ec::core::format_constants_source(doc.raw, edk::ids::ResourceKind::Constant);
+        const std::string ph = "<文本长度: " + std::to_string(json_val.size()) + ">";
+        req(fmt.find(".常量 主界面布局, " + ph) != std::string::npos, "多行含引号常量折叠为 <文本长度: N>");
+        fmt.replace(fmt.find("主界面布局"), std::string("主界面布局").size(), "主界面布局_改名");
+        CodeCommitResult cr;
+        req(commit_constants_source(doc.raw, edk::ids::ResourceKind::Constant, fmt + ".常量 额外, 42\n", cr) &&
+            doc.raw.resource.constants.size() == 2 &&
+            doc.raw.resource.constants[0].name == "主界面布局_改名" &&
+            doc.raw.resource.constants[0].decodedValue.text == json_val,
+            "长文本常量表内重命名无损保留原文");
+    }
+
+    // 智能未定义变量类型推导（表驱动覆盖核心推导、下标、成员、前缀路由、×/÷、&&/|| vs &sub）
+    {
+        IdeProjectDoc doc;
+        create_new_project(ProjectTemplateKind::WinForm, "智能变量推导", {}, doc);
+        eobjparse::sections::ResourceConstant rc;
+        rc.id = 0x18000001u; rc.name = "应用标题"; rc.kind = edk::ids::ResourceKind::Constant;
+        rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text; rc.decodedValue.text = "Easy";
+        doc.raw.resource.constants.push_back(rc);
+        if (!doc.raw.resource.forms.empty()) {
+            eobjparse::sections::FormUnit u; u.id = 0x16000010u; u.name = "编辑框1";
+            if (const auto* tm = sdk.find_type_by_name("编辑框")) u.dataType = tm->type_id;
+            doc.raw.resource.forms[0].units.push_back(u);
+        }
+        const std::string sv_src =
+            ".版本 2\n.数据类型 人员\n    .成员 姓名, 文本型\n"
+            ".程序集 窗口程序集_启动窗口\n.程序集变量 已定义集, 文本型\n"
+            ".子程序 算价, 双精度小数型\n返回 (1)\n"
+            ".子程序 取标题, 文本型\n.局部变量 已定义局, 整数型\n.局部变量 员, 人员\n返回 (\"\")\n";
+        IdeGeneralSettings set;
+        auto run = [&](std::string_view stmt, const IdeGeneralSettings* sp = nullptr) {
+            SmartVarRequest r;
+            r.statement_utf8 = stmt; r.assembly_source_utf8 = sv_src; r.sub_name_hint = "取标题";
+            r.project = &doc.raw; r.sdk = &sdk; r.settings = sp ? sp : &set;
+            return analyze_undefined_variables(r);
+        };
+        struct SvCase { const char* stmt; const char* name; const char* type; bool arr; SmartVarScope scope; };
+        const SvCase cases[] = {
+            {"s ＝ “中文”", "s", "文本型", false, SmartVarScope::Local},
+            {"n ＝ 1_000", "n", "整数型", false, SmartVarScope::Local},
+            {"f ＝ 1_234.5_6", "f", "双精度小数型", false, SmartVarScope::Local},
+            {"raw ＝ { 1, 2 }", "raw", "字节集", false, SmartVarScope::Local},
+            {"分段 ＝ 分割文本 (\"a,b\", \",\")", "分段", "文本型", true, SmartVarScope::Local},
+            {"总计 ＝ 算价 ()", "总计", "双精度小数型", false, SmartVarScope::Local},
+            {"返回 (待返)", "待返", "文本型", false, SmartVarScope::Local},
+            {"数据组 [1] ＝ \"abc\"", "数据组", "文本型", true, SmartVarScope::Local},
+            {"加入成员 (文本组, \"hi\")", "文本组", "文本型", true, SmartVarScope::Local},
+            {"窗标题 ＝ 编辑框1.内容", "窗标题", "文本型", false, SmartVarScope::Local},
+            {"名值 ＝ 员.姓名", "名值", "文本型", false, SmartVarScope::Local},
+            {"常值 ＝ #应用标题", "常值", "文本型", false, SmartVarScope::Local},
+            {"g_计数 ＝ 1", "g_计数", "整数型", false, SmartVarScope::Global},
+            {"m_状态 ＝ 真", "m_状态", "逻辑型", false, SmartVarScope::Assembly},
+            {"g_ ＝ 1", "g_", "整数型", false, SmartVarScope::Local},
+            {"回调 ＝ &算价", "回调", "子程序指针", false, SmartVarScope::Local},
+        };
+        bool sv_ok = true;
+        for (const auto& c : cases) {
+            const auto v = run(c.stmt);
+            if (v.size() != 1 || v[0].name != c.name || v[0].inferred_type != c.type ||
+                v[0].inferred_array != c.arr || v[0].default_scope != c.scope) sv_ok = false;
+        }
+        const auto c_mul = run("总额 ＝ 单价×数量");
+        const auto c_div = run("比率 ＝ 分子÷分母");
+        const auto c_mix = run("复合 ＝ (左真&&右真) && (回调 ＝ &算价)");
+        const auto c_like = run("命中 ＝ 原文≈“Hi”");
+        const auto c_dup = run("甲 ＝ 甲 ＋ 1");
+        const auto c_skip = run("如果真 (已定义局 ＝ 1 且 已定义集 ≠ \"\") ' 注释里未定义");
+        req(sv_ok &&
+            c_mul.size() == 3 && c_mul[0].inferred_type == "整数型" &&
+            c_div.size() == 3 && c_div[0].inferred_type == "双精度小数型" &&
+            c_mix.size() == 4 && c_mix[0].inferred_type == "逻辑型" && c_mix[3].inferred_type == "子程序指针" &&
+            c_like.size() == 2 && c_like[0].inferred_type == "逻辑型" && c_like[1].inferred_type == "文本型" &&
+            c_dup.size() == 1 && c_skip.empty(),
+            "智能未定义变量推导（字面量/下标/成员/前缀路由/×÷/&& vs &子程序/去重）");
+    }
+
+    // @定时执行 与跨平台 定时器 类型编译
+    {
+        const auto* st = sdk.find_attr_schema("定时执行");
+        IdeProjectDoc tdoc;
+        create_new_project(ProjectTemplateKind::WinConsole, "定时器自检", {}, tdoc);
+        CodeCommitResult tr;
+        const char* tsrc =
+            ".版本 2\n.程序集 程序集1\n.程序集变量 定时, 定时器\n"
+            ".子程序 _启动子程序, 整数型\n定时.启动 (100, &滴答)\n定时.停止 ()\n停止定时任务 (&心跳)\n返回 (0)\n"
+            ".子程序 滴答\n返回 ()\n"
+            ".子程序 心跳, 逻辑型\n.属性 定时执行, 100\n返回 (假)\n";
+        req(st && sdk.find_attr_schema("interval") == st &&
+            resolve_type_name(tdoc.raw, sdk, "EasyTimer") == edk::abi::kTimerDataType &&
+            commit_assembly_source(tdoc.raw, 0, tsrc, sdk, tr) && tr.ok,
+            "@定时执行 Schema 与 定时器 跨平台类型编译");
+    }
+
+    // 窗口成员访问（同窗/跨窗控件、菜单、程序集变量）+ 隐式根窗口属性/方法 W2001 + 非窗口拒绝 + GBK source_charset
+    {
+        IdeProjectDoc fdoc;
+        create_new_project(ProjectTemplateKind::WinForm, "窗口成员自检", {}, fdoc);
+        size_t main_asm = 0, f2_idx = 0, f2_asm = 0;
+        ensure_form_assembly(fdoc.raw, 0, main_asm);
+        const auto* btn_meta = sdk.find_type_by_name("按钮");
+        {
+            auto& f0 = fdoc.raw.resource.forms[0];
+            eobjparse::sections::FormUnit ch;
+            ch.id = 0x16010010u; ch.dataType = btn_meta ? btn_meta->type_id : 0x0002000Bu;
+            ch.name = "目录_命令列表"; ch.parent = f0.units.front().id;
+            f0.units.push_back(std::move(ch));
+            eobjparse::sections::FormMenu m;
+            m.id = 0x26010020u; m.dataType = edk::ids::kFormMenuDataType; m.name = "菜单_管理"; m.caption = "管理";
+            f0.menus.push_back(std::move(m));
+        }
+        std::string f2_name, rn_err;
+        insert_new_form(fdoc.raw, f2_name, f2_idx, f2_asm, false);
+        rename_form(fdoc.raw, f2_idx, "_分类窗口", rn_err);
+        ensure_form_assembly(fdoc.raw, f2_idx, f2_asm);
+        {
+            auto& f2 = fdoc.raw.resource.forms[f2_idx];
+            eobjparse::sections::FormUnit ch2;
+            ch2.id = 0x16010030u; ch2.dataType = btn_meta ? btn_meta->type_id : 0x0002000Bu;
+            ch2.name = "按钮_确定"; ch2.parent = f2.units.front().id;
+            f2.units.push_back(std::move(ch2));
+        }
+        CodeCommitResult cr;
+        commit_datatypes_source(fdoc.raw, ".版本 2\n.数据类型 范围结构\n    .成员 上限, 整数型\n", sdk, cr);
+        const size_t cls_idx = insert_new_assembly(fdoc.raw, true);
+        fdoc.raw.program.assemblies[cls_idx].name = "表格类";
+        commit_assembly_source(fdoc.raw, cls_idx, ".版本 2\n.程序集 表格类\n.子程序 加入, 整数型, 公开\n返回 (1)\n", sdk, cr);
+        commit_assembly_source(fdoc.raw, f2_asm,
+            ".版本 2\n.程序集 " + fdoc.raw.program.assemblies[f2_asm].name +
+            "\n.程序集变量 集_范围, 范围结构\n.子程序 窗口初始化\n集_范围.上限 ＝ 1\n.子程序 _共用事件\n返回 ()\n", sdk, cr);
+
+        const std::string win_src =
+            ".版本 2\n.程序集 " + fdoc.raw.program.assemblies[main_asm].name + "\n"
+            ".程序集变量 , 整数型\n.程序集变量 集_表, 表格类\n"
+            ".子程序 _共用事件\n可视 ＝ 真\n"
+            ".子程序 测成员, 整数型\n.局部变量 计, 整数型\n"
+            "窗口初始化 ()\n_启动窗口.目录_命令列表.标题 ＝ “条”\n菜单_管理.禁止 ＝ 假\n"
+            "_分类窗口.按钮_确定.标题 ＝ “定”\n计 ＝ _启动窗口.集_表.加入 ()\n"
+            "_分类窗口.集_范围.上限 ＝ 10\n宽度 ＝ 宽度 ＋ 10\n移动 (0, 0, 400, 300)\n返回 (计 ＋ 取窗口句柄 ())\n";
+        CodeCommitResult cr_main;
+        const bool ok_m = commit_assembly_source(fdoc.raw, main_asm, win_src, sdk, cr_main);
+        const auto err_cnt = [&](const CodeCommitResult& r) {
+            return std::count_if(r.diagnostics.begin(), r.diagnostics.end(), [](const auto& d) { return d.kind == 0; });
+        };
+        const auto has_w2001 = [&](const CodeCommitResult& r, std::string_view s) {
+            return std::any_of(r.diagnostics.begin(), r.diagnostics.end(), [&](const auto& d) {
+                return d.kind == 1 && d.code == "W2001" && d.message.find(s) != std::string::npos;
+            });
+        };
+        req(ok_m && cr_main.ok && err_cnt(cr_main) == 0 &&
+            fdoc.raw.program.assemblies[main_asm].variableList.size() == 1 &&
+            has_w2001(cr_main, "_启动窗口.宽度") && has_w2001(cr_main, "_启动窗口.移动 ()") &&
+            has_w2001(cr_main, "_启动窗口.取窗口句柄 ()"),
+            "同/跨窗成员、空变量行跳过与隐式根属性/方法非阻塞 W2001");
+
+        // 显式窗口对象访问零警告；原版空根单元名下裸属性往返
+        {
+            eobjparse::Project copy = fdoc.raw;
+            CodeCommitResult cr_ex;
+            const std::string ex_src =
+                ".版本 2\n.程序集 " + copy.program.assemblies[main_asm].name +
+                "\n.子程序 显式, 整数型\n_启动窗口.宽度 ＝ _启动窗口.宽度 ＋ 10\n_启动窗口.移动 (0, 0, 100, 100)\n返回 (_启动窗口.取窗口句柄 ())\n";
+            req(commit_assembly_source(copy, main_asm, ex_src, sdk, cr_ex) && cr_ex.ok && cr_ex.diagnostics.empty(),
+                "显式窗口对象访问零 W2001 警告");
+        }
+        fdoc.raw.resource.forms[0].units[0].name.clear();
+        const std::string fmt_classic = ec::core::format_assembly_source(fdoc.raw, main_asm, &sdk);
+        CodeCommitResult cr_rt;
+        req(fmt_classic.find("宽度 ＝ 宽度 ＋ 10") != std::string::npos &&
+            fmt_classic.find("_启动窗口.集_表.加入") != std::string::npos &&
+            fmt_classic.find("成员_") == std::string::npos &&
+            commit_assembly_source(fdoc.raw, main_asm, fmt_classic, sdk, cr_rt) && cr_rt.ok && err_cnt(cr_rt) == 0,
+            "空根单元名隐式根属性与窗口成员链式反编译往返");
+
+        // 普通程序集：唯一非公开窗口子程序可裸调，多窗口重名按歧义拒绝；非窗口程序集拒绝裸 宽度
+        const size_t ord_idx = insert_new_assembly(fdoc.raw, false);
+        fdoc.raw.program.assemblies[ord_idx].name = "普通集";
+        CodeCommitResult cr_ok, cr_amb, cr_bad1, cr_bad2;
+        IdeProjectDoc uni_doc;
+        create_new_project(ProjectTemplateKind::UniversalApp, "UniNoImplicit", {}, uni_doc);
+        req(commit_assembly_source(fdoc.raw, ord_idx, ".版本 2\n.程序集 普通集\n.子程序 A\n窗口初始化 ()\n", sdk, cr_ok) && cr_ok.ok &&
+            !commit_assembly_source(fdoc.raw, ord_idx, ".版本 2\n.程序集 普通集\n.子程序 B\n_共用事件 ()\n", sdk, cr_amb) &&
+            !commit_assembly_source(fdoc.raw, cls_idx, ".版本 2\n.程序集 表格类\n.子程序 C\n宽度 ＝ 10\n", sdk, cr_bad1) &&
+            !commit_assembly_source(uni_doc.raw, 0,
+                ".版本 2\n.程序集 " + uni_doc.raw.program.assemblies[0].name + "\n.子程序 D\n宽度 ＝ 10\n", sdk, cr_bad2),
+            "跨窗非公开子程序唯一/歧义解析及非 Win32 窗口拒绝裸根属性");
+
+        // GBK 原件加载升级内存 UTF-8 后保留 source_charset=Gbk
+        IdeProjectDoc gbk_src, loaded_gbk;
+        create_new_project(ProjectTemplateKind::WinConsole, "GbkTrust", {}, gbk_src);
+        gbk_src.raw.systemInfo.charset = eobjparse::text::Charset::Gbk;
+        eobjparse::WriteProjectOptions wopt; wopt.targetCharset = eobjparse::text::Charset::Gbk;
+        const auto gbk_bytes = eobjparse::WriteProjectBytes(gbk_src.raw, wopt);
+        const fs::path gp = tmp / "legacy_gbk_trust.e";
+        std::ofstream(gp, std::ios::binary).write(reinterpret_cast<const char*>(gbk_bytes.data()),
+                                                  static_cast<std::streamsize>(gbk_bytes.size()));
+        LoadProjectInfo linfo; std::string lerr;
+        req(load_project_from_file(fs_path_to_utf8(gp), "", loaded_gbk, lerr, &linfo) &&
+            linfo.upgraded_from_gbk && loaded_gbk.raw.Charset() == eobjparse::text::Charset::Utf8 &&
+            loaded_gbk.source_charset == eobjparse::text::Charset::Gbk,
+            "GBK 工程升级 UTF-8 后保留原始 source_charset=Gbk");
+    }
+}
+
+} // namespace easycore_ide::core_selftest

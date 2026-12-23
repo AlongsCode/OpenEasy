@@ -1,0 +1,61 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "column",
+          "class": "dlg-card",
+          "style": { "height": "66px", "gap": "4px" },
+          "children": [
+            {
+              "type": "row",
+              "style": { "height": "22px", "align-items": "center", "gap": "6px" },
+              "children": [
+                { "type": "label", "class": "dlg-hint", "text": "当前声音类型：", "style": { "width": "106px" } },
+                { "type": "label", "id": "srp_type", "class": "dlg-label", "text": "WAVE PCM 音频 (44.1 kHz, 16-bit)", "style": { "flex": "1" } }
+              ]
+            },
+            {
+              "type": "row",
+              "style": { "height": "22px", "align-items": "center", "gap": "6px" },
+              "children": [
+                { "type": "label", "class": "dlg-hint", "text": "声音资源尺寸：", "style": { "width": "106px" } },
+                { "type": "label", "id": "srp_bytes", "class": "dlg-label", "text": "64,512 字节 (约 0.73 秒)", "style": { "flex": "1" } }
+              ]
+            }
+          ]
+        },
+        { "type": "progress_bar", "id": "srp_prog", "class": "dlg-progress", "value": 0.35 },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "演播现行声音(&P)", "command": "play", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "停止演播(&S)", "command": "stop", "style": { "flex": "1" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "导入新声音(&I)...", "command": "import_snd", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "输出到文件(&T)...", "command": "export_snd", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "清除声音(&E)", "command": "clear_snd", "style": { "flex": "1" } }
+          ]
+        },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "加入/修改到程序并关闭(&A)", "command": "ok", "style": { "width": "196px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	执行	script_fnExecute	script_fnExecute	commands/fnExecute.cpp
+1	计算表达式	script_fnCalculateExp	script_fnCalculateExp	commands/fnCalculateExp.cpp
+2	清除	script_fnReset	script_fnReset	commands/fnReset.cpp
+3	运行	script_fnRun	script_fnRun	commands/fnRun.cpp

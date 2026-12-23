@@ -1,0 +1,63 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "找不到指定的变量名称：", "style": { "width": "148px" } },
+            { "type": "edit_box", "id": "mv_name", "class": "dlg-input", "text": "临时计数", "style": { "flex": "1" } }
+          ]
+        },
+        {
+          "type": "group_box",
+          "class": "dlg-group",
+          "text": "新增为",
+          "style": { "height": "60px" },
+          "children": [
+            {
+              "type": "row",
+              "class": "dlg-group-inner",
+              "style": { "align-items": "center", "gap": "14px" },
+              "children": [
+                { "type": "radio", "id": "mv_global", "class": "dlg-radio", "group": 1, "text": "全局变量(&G)", "style": { "width": "116px" } },
+                { "type": "radio", "id": "mv_asm", "class": "dlg-radio", "group": 1, "text": "程序集变量(&M)", "style": { "width": "134px" } },
+                { "type": "radio", "id": "mv_local", "class": "dlg-radio", "group": 1, "checked": true, "text": "局部变量(&L)", "style": { "width": "116px" } }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "数据类型：", "style": { "width": "74px" } },
+            {
+              "type": "combo_box",
+              "id": "mv_type",
+              "class": "dlg-combo",
+              "editable": true,
+              "items": ["整数型", "文本型", "逻辑型", "字节集", "小数型", "双精度小数型", "日期时间型", "长整数型"],
+              "selected": 0,
+              "style": { "flex": "1" }
+            },
+            { "type": "check_box", "id": "mv_static", "class": "dlg-check", "text": "静态", "style": { "width": "60px" } }
+          ]
+        },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

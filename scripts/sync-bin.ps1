@@ -1,0 +1,508 @@
+﻿<#
+.SYNOPSIS
+    同步 ERT 工具链、支持库、示例和许可证，并校验发行清单。
+.DESCRIPTION
+    所有支持库按单一目录打包于 libs/<名称>/（含 lib.meta.json、native/<目标>/ 与 android/），
+    Linux 工具链 sysroot（CRT/glibc/libstdc++/X11/source_debug）位于 sysroot/linux-x64-glibc/。
+    ToBeDel 只分发 easy_migrate.exe 需要的 x86 krnln.fne。
+    迁移原有双运行时目录前请另行备份，选择空目录进行第一次同步。
+.PARAMETER WithoutMigration
+    在独立目录生成不包含转换器和历史库的发行版。
+.PARAMETER BuildAndroidLibraries
+    按清单重建 Android 两种 ABI 的通用扩展库，使用 -Ndk 或 ANDROID_NDK_HOME。
+.PARAMETER BuildJavaEdk
+    重建 Java EDK、元数据代理和 Java/Kotlin 示例库。需要 JDK 17、Android SDK 和 KOTLIN_HOME。
+.PARAMETER BuildRuntime
+    构建 ERT、Win32 和可选的 x86 转换库。Android 需要 NDK。
+.EXAMPLE
+    .\scripts\sync-bin.ps1
+    .\scripts\sync-bin.ps1 -BinDir D:\OpenEasy-clean -WithoutMigration
+#>
+[CmdletBinding()]
+param(
+    [string]$BinDir = "",
+    [string]$RuntimeStage = "$PSScriptRoot\..\ert\out\ert",
+    [string]$LegacyCore = "$PSScriptRoot\..\ert\out\stage\win32\krnln.fne",
+    [string]$IdeStage = "",
+    [string]$ThirdrtStage = "",
+    [string]$ThirdrtRoot = "",
+    [string]$GlibcSysrootDir = "",
+    [switch]$BuildIde,
+    [switch]$BuildEasycl,
+    [switch]$BuildRuntime,
+    [switch]$BuildJavaEdk,
+    [switch]$BuildThirdrt,
+    [switch]$BuildAndroidLibraries,
+    [string]$Ndk,
+    [switch]$BuildLinuxIde,
+    [switch]$WithoutLinuxIde,
+    [switch]$ValidateRelease = $true,
+    [switch]$WithoutMigration,
+    [string]$LinuxIdeStage = "",
+    [string]$LlvmBin = "",
+    [string]$ScaffoldX86 = "",
+    [string]$ScaffoldX64 = ""
+)
+
+$ErrorActionPreference = 'Stop'
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+$repoRoot = Split-Path -Parent $scriptDir
+if (-not $ThirdrtRoot) { $ThirdrtRoot = Join-Path $repoRoot 'thirdrt' }
+if ([string]::IsNullOrWhiteSpace($GlibcSysrootDir)) {
+    if ($env:EASYCL_GLIBC_SYSROOT -and (Test-Path -LiteralPath $env:EASYCL_GLIBC_SYSROOT)) {
+        $GlibcSysrootDir = $env:EASYCL_GLIBC_SYSROOT
+    } else {
+        $GlibcSysrootDir = Join-Path $repoRoot 'tools\linux-x64-glibc-sysroot'
+    }
+}
+$GlibcSysrootDir = (Resolve-Path -LiteralPath $GlibcSysrootDir).Path
+
+if ([string]::IsNullOrWhiteSpace($BinDir)) {
+    $BinDir = Join-Path $repoRoot 'bin'
+}
+$BinDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir)
+if ($ThirdrtStage) { $ThirdrtStage = (Resolve-Path -LiteralPath $ThirdrtStage).Path }
+if ($BuildIde -and $IdeStage) { throw "Choose either -BuildIde or -IdeStage" }
+if (($BuildThirdrt -or $BuildAndroidLibraries) -and $ThirdrtStage) { throw "Choose either local library builds or -ThirdrtStage" }
+if ($BuildLinuxIde -and $LinuxIdeStage) { throw "Choose either -BuildLinuxIde or -LinuxIdeStage" }
+if ($WithoutLinuxIde -and ($BuildLinuxIde -or $LinuxIdeStage)) { throw "Cannot combine -WithoutLinuxIde with -BuildLinuxIde or -LinuxIdeStage" }
+$localLinuxIde = Join-Path $repoRoot 'ide_algui\out\linux-x64-glibc'
+if (!$WithoutLinuxIde -and !$BuildLinuxIde -and !$LinuxIdeStage -and (Test-Path -LiteralPath $localLinuxIde)) {
+    $LinuxIdeStage = $localLinuxIde
+}
+$thirdrt = Get-Content "$scriptDir\thirdrt.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($BuildRuntime -and ($PSBoundParameters.ContainsKey('RuntimeStage') -or $PSBoundParameters.ContainsKey('LegacyCore'))) {
+    throw "Choose either -BuildRuntime or prebuilt runtime paths"
+}
+# 旧目录可能含用户的工程、私有 FNE 或备份，不能递归清空。
+$obsolete = @('ert','easycl.exe','static_lib','lib\x64','lib_x64','lib\win64','lib\android',
+              'static_lib_x64','static_lib_linux_x64','sysroot\linux-x64-glibc\libc.a',
+              'sysroot\linux-x64-glibc\libkrnln_static.a','lib\win32\krnln.fne','libs\krnln')
+if ($WithoutMigration) { $obsolete += 'ToBeDel','easy_migrate.exe' }
+if ($WithoutLinuxIde) { $obsolete += 'EasyLens','libalgui.so' }
+if (!$WithoutMigration -and (Test-Path -LiteralPath "$BinDir\ToBeDel")) {
+    $other = Get-ChildItem -LiteralPath "$BinDir\ToBeDel" -Force | Where-Object Name -ne 'krnln.fne'
+    if ($other) { throw 'ToBeDel 只需要 krnln.fne。请将其他旧文件移出发行目录后再同步。' }
+}
+foreach ($path in $obsolete) {
+    if (Test-Path -LiteralPath "$BinDir\$path") {
+        throw "目标目录含旧文件或不同发行配置 $path，请备份后使用空目录。"
+    }
+}
+if ($LinuxIdeStage) {
+    foreach ($file in 'EasyLens','libalgui.so') {
+        if (!(Test-Path -LiteralPath (Join-Path $LinuxIdeStage $file) -PathType Leaf)) {
+            throw "Linux IDE 暂存目录缺少 $file"
+        }
+    }
+}
+
+function Find-VsInstall {
+    if ($env:VSINSTALLDIR -and (Test-Path (Join-Path $env:VSINSTALLDIR 'Common7\Tools\VsDevCmd.bat'))) { return $env:VSINSTALLDIR }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path $vswhere) {
+        $vs = & $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($vs) { return $vs }
+    }
+    throw '请安装 Visual Studio C++ 桌面开发工具，或从 VS 开发者命令行运行。'
+}
+
+function Build-CMakeTarget($project, $directory, $arch, $target) {
+    $env:EASY_BUILD_VS = Join-Path (Find-VsInstall) 'Common7\Tools\VsDevCmd.bat'
+    $env:EASY_BUILD_SOURCE = if ([IO.Path]::IsPathRooted($project)) { $project } else { Join-Path $repoRoot $project }
+    $env:EASY_BUILD_DIR = Join-Path $env:EASY_BUILD_SOURCE $directory
+    cmd /d /c "call `"%EASY_BUILD_VS%`" -arch=$arch >nul && chcp 65001 >nul && cmake -S `"%EASY_BUILD_SOURCE%`" -B `"%EASY_BUILD_DIR%`" -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build `"%EASY_BUILD_DIR%`" --target $target --parallel 6"
+    if ($LASTEXITCODE -ne 0) { throw "$target 构建失败" }
+}
+
+function Copy-Artifact([string]$Source, [string]$Relative) {
+    if (!(Test-Path -LiteralPath $Source -PathType Leaf)) { throw "Missing release input: $Source" }
+    $dest = Join-Path $BinDir $Relative
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+    [IO.File]::Copy((Resolve-Path -LiteralPath $Source).Path, $dest, $true)
+}
+
+# ---- 可选构建步骤 ----
+$javaEdk = "$repoRoot\edk\java"
+$androidTool = "$repoRoot\tools\easy_android"
+$manager = "$repoRoot\out\setup\easy_toolchain.exe"
+$pkgTool = "$repoRoot\out\setup\easy_pkg.exe"
+if ($BuildIde -or !(Test-Path -LiteralPath $manager)) {
+    Build-CMakeTarget 'tools\setup' '..\..\out\setup' 'amd64' 'easy_toolchain'
+}
+if ($BuildIde -or !(Test-Path -LiteralPath $pkgTool)) {
+    Build-CMakeTarget 'tools\setup' '..\..\out\setup' 'amd64' 'easy_pkg'
+}
+$javaDemo = "$ThirdrtRoot\android_demo"
+$javaQr = "$ThirdrtRoot\android_qr"
+$javaMedia = "$ThirdrtRoot\android_media"
+$javaProto = "$ThirdrtRoot\android_proto"
+if ($BuildJavaEdk -or $BuildIde -or !(Test-Path "$androidTool\out\win64\easy_android.exe") -or !(Test-Path "$androidTool\out\win64\easy_java_edk.exe") -or !(Test-Path "$androidTool\out\linux-x64-glibc\easy_android") -or !(Test-Path "$androidTool\out\linux-x64-glibc\easy_java_edk")) {
+    & "$androidTool\build.ps1" -SkipTests
+    if ($LASTEXITCODE) { throw 'Native Android tools build failed' }
+}
+if ($BuildJavaEdk -or !(Test-Path "$javaEdk\out\openeasy-scan.jar") -or !(Test-Path "$javaEdk\out\openeasy-edk.jar")) {
+    & python -X utf8 "$javaEdk\build.py"
+    if ($LASTEXITCODE) { throw 'Java EDK build failed' }
+}
+if ($BuildJavaEdk -or !(Test-Path "$javaEdk\proxy\out\win32\java_proxy.fne") -or !(Test-Path "$javaEdk\proxy\out\win64\java_proxy.fne")) {
+    & "$javaEdk\proxy\build.ps1"
+    if ($LASTEXITCODE) { throw 'Java FNE proxy build failed' }
+}
+if ($BuildJavaEdk -or !(Test-Path "$javaDemo\out\android_memory.aar") -or !(Test-Path "$javaDemo\out\deps\kotlin-stdlib.jar")) {
+    & python -X utf8 "$javaDemo\build.py" --edk "$javaEdk\out\openeasy-edk.jar"
+    if ($LASTEXITCODE) { throw 'Kotlin example build failed, check KOTLIN_HOME and Android SDK' }
+}
+if ($BuildJavaEdk -or !(Test-Path "$javaQr\out\android_qr.aar")) {
+    & python -X utf8 "$javaQr\build.py" --edk "$javaEdk\out\openeasy-edk.jar"
+    if ($LASTEXITCODE) { throw 'Android QR example build failed' }
+}
+if ($BuildJavaEdk -or !(Test-Path "$javaProto\out\android_proto.jar")) {
+    & python -X utf8 "$javaProto\build.py" --edk "$javaEdk\out\openeasy-edk.jar"
+    if ($LASTEXITCODE) { throw 'Android Protobuf example build failed' }
+}
+if ($BuildEasycl) {
+    Build-CMakeTarget 'easycl' 'build-x86' 'x86' 'easycl'
+}
+
+if ($BuildIde) {
+    Build-CMakeTarget 'ide_algui' 'build-x86' 'x86' 'easy_fne_host32'
+    Build-CMakeTarget 'ide_algui' 'build-x64' 'amd64' 'easy_ide_algui easy_libview easy_fne_host64 easy_ide_core_test'
+    if (!$WithoutMigration) { Build-CMakeTarget 'tools\easy_migrate' 'build-x86' 'x86' 'easy_migrate' }
+}
+
+if ($BuildRuntime) {
+    foreach ($target in 'i686-pc-windows-msvc','x86_64-pc-windows-msvc') {
+        & "$repoRoot\ert\build.ps1" -Ert -Target $target
+        & "$ThirdrtRoot\win32\build.ps1" -Target $target
+    }
+    & "$repoRoot\ert\build.ps1" -Ert -Target x86_64-unknown-linux-gnu -GlibcSysrootDir $GlibcSysrootDir
+    foreach ($target in 'aarch64-linux-android','x86_64-linux-android') {
+        & "$repoRoot\ert\build.ps1" -Ert -Target $target
+    }
+    if (!$WithoutMigration) {
+        & "$repoRoot\ert\build.ps1" -Legacy -Target i686-pc-windows-msvc -OutDir (Split-Path -Parent $LegacyCore)
+    }
+}
+
+$ideOut = if ($IdeStage) { (Resolve-Path -LiteralPath $IdeStage).Path } else { "$repoRoot\ide_algui\build-x64" }
+foreach ($oldIde in 'easy_ide_algui.exe','easy_ide_algui') {
+    $staleIde = Join-Path $BinDir $oldIde
+    if (Test-Path -LiteralPath $staleIde -PathType Leaf) { Remove-Item -LiteralPath $staleIde -Force }
+}
+foreach ($file in 'EasyLens.exe','icudtl.dat','easy_fne_host64.exe') {
+    Copy-Artifact "$ideOut\$file" $file
+}
+$libViewSrc = if (Test-Path -LiteralPath "$ideOut\libview\EasyLibView.exe" -PathType Leaf) {
+    "$ideOut\libview\EasyLibView.exe"
+} else {
+    "$ideOut\EasyLibView.exe"
+}
+Copy-Artifact $libViewSrc 'EasyLibView.exe'
+$host32 = if ($IdeStage) { $ideOut } else { "$repoRoot\ide_algui\build-x86" }
+Copy-Artifact "$host32\easy_fne_host32.exe" 'easy_fne_host32.exe'
+if (!$WithoutMigration) {
+    $converter = if ($IdeStage) { $ideOut } else { "$repoRoot\tools\easy_migrate\build-x86" }
+    Copy-Artifact "$converter\easy_migrate.exe" 'easy_migrate.exe'
+    Copy-Artifact $LegacyCore 'ToBeDel\krnln.fne'
+}
+foreach ($file in 'easycl.exe','sdkprobe.exe','sdkprobe64.exe') {
+    Copy-Artifact "$repoRoot\easycl\build-x86\$file" "easycl\$file"
+}
+foreach ($bits in 'win32','win64') {
+    Copy-Artifact "$RuntimeStage\$bits\ert.fne" "libs\ert\native\$bits\ert.fne"
+    Copy-Artifact "$RuntimeStage\$bits\ert_static.lib" "libs\ert\native\$bits\ert_static.lib"
+}
+foreach ($platform in 'linux-x64-glibc','android-arm64-v8a','android-x86_64') {
+    Copy-Artifact "$RuntimeStage\$platform\libert_static.a" "libs\ert\native\$platform\libert_static.a"
+}
+
+Copy-Artifact "$RuntimeStage\linux-x64-glibc\libeasy_source_debug.a" 'sysroot\linux-x64-glibc\libeasy_source_debug.a'
+
+# Linux x64 glibc 2.28 CRT / libgcc / 共享库与便携 GNU ld 脚本
+$glibcCopies = @(
+    @{ Sub = 'usr\lib\x86_64-linux-gnu'; Files = @('crt1.o','Scrt1.o','crti.o','crtn.o','libc_nonshared.a') },
+    @{ Sub = 'usr\lib\gcc\x86_64-linux-gnu\8'; Files = @('crtbegin.o','crtbeginS.o','crtbeginT.o','crtend.o','crtendS.o','libgcc.a','libgcc_eh.a') },
+    @{ Sub = 'lib\x86_64-linux-gnu'; Files = @('ld-linux-x86-64.so.2','libc.so.6','libdl.so.2','libgcc_s.so.1','libm.so.6','libmvec.so.1','libpthread.so.0','librt.so.1','libutil.so.1') }
+)
+$dirSysrootGlibc = Join-Path $BinDir 'sysroot\linux-x64-glibc'
+foreach ($grp in $glibcCopies) {
+    foreach ($gf in $grp.Files) {
+        $src = Join-Path $GlibcSysrootDir (Join-Path $grp.Sub $gf)
+        Copy-Artifact $src "sysroot\linux-x64-glibc\$gf"
+    }
+}
+$ldScripts = @{
+    'libc.so'       = "/* GNU ld script (glibc 2.28 portable) */`nOUTPUT_FORMAT(elf64-x86-64)`nGROUP ( libc.so.6 libc_nonshared.a AS_NEEDED ( ld-linux-x86-64.so.2 ) )`n"
+    'libdl.so'      = "OUTPUT_FORMAT(elf64-x86-64)`nINPUT ( libdl.so.2 )`n"
+    'libgcc_s.so'   = "GROUP ( libgcc_s.so.1 -lgcc )`n"
+    'libm.so'       = "/* GNU ld script (glibc 2.28 portable) */`nOUTPUT_FORMAT(elf64-x86-64)`nGROUP ( libm.so.6 AS_NEEDED ( libmvec.so.1 ) )`n"
+    'libpthread.so' = "OUTPUT_FORMAT(elf64-x86-64)`nINPUT ( libpthread.so.0 )`n"
+    'librt.so'      = "OUTPUT_FORMAT(elf64-x86-64)`nINPUT ( librt.so.1 )`n"
+}
+$utf8NoBom = New-Object Text.UTF8Encoding $false
+foreach ($kv in $ldScripts.GetEnumerator()) {
+    [IO.File]::WriteAllText((Join-Path $dirSysrootGlibc $kv.Key), $kv.Value, $utf8NoBom)
+}
+
+if ($BuildLinuxIde) {
+    $LinuxIdeStage = Join-Path $repoRoot 'ide_algui\out\linux-x64-glibc'
+    $buildScript = wsl.exe --exec wslpath -a "$scriptDir\build-linux-ide.sh"
+    $out = wsl.exe --exec wslpath -a "$LinuxIdeStage"
+    $lib = wsl.exe --exec wslpath -a "$dirSysrootGlibc"
+    $ertStatic = wsl.exe --exec wslpath -a (Join-Path $BinDir 'libs\ert\native\linux-x64-glibc\libert_static.a')
+    if (!$buildScript -or !$out -or !$lib -or !$ertStatic) { throw 'WSL path translation failed' }
+    & wsl.exe --exec env "EASY_IDE_ERT_STATIC=$ertStatic" bash $buildScript $out $lib
+    if ($LASTEXITCODE) { throw "Linux IDE build failed" }
+}
+
+# 可选 Linux 桌面 IDE
+if ($LinuxIdeStage -and (Test-Path -LiteralPath $LinuxIdeStage)) {
+    foreach ($lf in 'EasyLens', 'libalgui.so') {
+        Copy-Artifact "$LinuxIdeStage\$lf" $lf
+    }
+}
+
+# 可选构建支持库
+if ($BuildThirdrt) {
+    $env:EASY_BUILD_VS = Join-Path (Find-VsInstall) 'Common7\Tools\VsDevCmd.bat'
+    foreach ($bits in 'x86','x64') {
+        $arch = if ($bits -eq 'x86') { 'x86' } else { 'amd64' }
+        foreach ($provider in 'algui','algui_gauge') {
+            Build-CMakeTarget "$ThirdrtRoot\$provider" "build-$bits" $arch "${provider}_static ${provider}_fne"
+        }
+    }
+    $env:EASY_THIRD_SCRIPT = Join-Path $scriptDir 'build-thirdrt.ps1'
+    $env:EASY_THIRD_ROOT = $ThirdrtRoot
+    $env:EASY_THIRD_CRT = $dirSysrootGlibc
+    foreach ($platform in 'win32','win64','linux-x64-glibc') {
+        $arch = if ($platform -eq 'win32') { 'x86' } else { 'amd64' }
+        cmd /d /c "call `"%EASY_BUILD_VS%`" -arch=$arch >nul && chcp 65001 >nul && powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%EASY_THIRD_SCRIPT%`" -Platform $platform -Root `"%EASY_THIRD_ROOT%`" -LinuxLibDir `"%EASY_THIRD_CRT%`""
+        if ($LASTEXITCODE) { throw "thirdrt build failed ($platform)" }
+    }
+}
+
+if ($BuildThirdrt -or $BuildAndroidLibraries) {
+    & "$scriptDir\build-thirdrt.ps1" -Platform android -Root $ThirdrtRoot -Ndk $Ndk
+}
+
+# Stage 库按发行清单选取，不能遍历复制目录里的旧核心、测试器或导入库。
+foreach ($bits in 'win32','win64') {
+    $build = if ($bits -eq 'win32') { 'build-x86' } else { 'build-x64' }
+    foreach ($lib in @('win32','algui','algui_gauge') + $thirdrt.windows) {
+        if ($ThirdrtStage) {
+            $canonicalNative = "$ThirdrtStage\libs\$lib\native\$bits"
+            if (Test-Path -LiteralPath $canonicalNative -PathType Container) {
+                $fne = $canonicalNative
+                $static = $canonicalNative
+            } else {
+                $fne = "$ThirdrtStage\lib\$bits"
+                $static = "$ThirdrtStage\static_lib\$bits"
+            }
+        } else {
+            $fne = if ($lib -in 'algui','algui_gauge') {
+                "$ThirdrtRoot\$lib\$build"
+            } elseif ($lib -in $thirdrt.ert_windows_extensions) {
+                "$ThirdrtRoot\$lib\out\ert\$bits"
+            } else { "$ThirdrtRoot\$lib\out\$bits" }
+            $static = $fne
+        }
+        Copy-Artifact "$fne\$lib.fne" "libs\$lib\native\$bits\$lib.fne"
+        Copy-Artifact "$static\${lib}_static.lib" "libs\$lib\native\$bits\${lib}_static.lib"
+        if ($lib -eq 'win32') {
+            Copy-Artifact "$static\win32_static.res" "libs\win32\native\$bits\win32_static.res"
+        }
+    }
+}
+foreach ($platform in 'linux-x64-glibc','android-arm64-v8a','android-x86_64') {
+    $libraries = if ($platform -eq 'linux-x64-glibc') { $thirdrt.linux } else { $thirdrt.android }
+    foreach ($lib in @('algui') + $libraries) {
+        if ($ThirdrtStage) {
+            $canonicalNative = "$ThirdrtStage\libs\$lib\native\$platform"
+            $source = if (Test-Path -LiteralPath $canonicalNative -PathType Container) {
+                $canonicalNative
+            } else {
+                "$ThirdrtStage\static_lib\$platform"
+            }
+        } else {
+            $source = "$ThirdrtRoot\$lib\out\$platform"
+        }
+        Copy-Artifact "$source\lib${lib}_static.a" "libs\$lib\native\$platform\lib${lib}_static.a"
+    }
+}
+if ($ThirdrtStage) {
+    $canonicalSysroot = "$ThirdrtStage\sysroot\linux-x64-glibc"
+    $guiLinux = if (Test-Path -LiteralPath $canonicalSysroot -PathType Container) {
+        $canonicalSysroot
+    } else {
+        "$ThirdrtStage\static_lib\linux-x64-glibc"
+    }
+} else {
+    $guiLinux = "$ThirdrtRoot\algui\out\linux-x64-glibc"
+}
+foreach ($file in 'libstdc++.a','libX11.so','libxcb.so','libfontconfig.so','libfreetype.so') {
+    Copy-Artifact "$guiLinux\$file" "sysroot\linux-x64-glibc\$file"
+}
+# Native libraries use the same content-addressed dependency record as Java EDK.
+# Only referenced libraries contribute permissions, without loading a Java bridge.
+foreach ($lib in $thirdrt.android) {
+    $permissions = @($thirdrt.android_permissions.PSObject.Properties |
+        Where-Object { $lib -in $_.Value } | ForEach-Object { $_.Name } | Sort-Object)
+    if (!$permissions.Count) { continue }
+    if ($lib -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { throw "Invalid Android provider: $lib" }
+    $dir = "$BinDir\libs\$lib\android"
+    if (Test-Path -LiteralPath "$dir\library.jar") { throw "Android library name conflict: $lib" }
+    [void][IO.Directory]::CreateDirectory($dir)
+    $data = [ordered]@{ format = 1; id = $lib; permissions = $permissions; files = @{} }
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText("$dir\manifest.json", ($data | ConvertTo-Json -Compress), $utf8)
+    $hash = (Get-FileHash -LiteralPath "$dir\manifest.json").Hash.ToLowerInvariant()
+    $record = '__attribute__((used,retain,section(".openeasy.java"),aligned(1)))' +
+        ' static const char package_identity[] = "' + $lib + ':' + $hash + '";'
+    [IO.File]::WriteAllText("$dir\native.cpp", $record, $utf8)
+}
+
+$exampleNames = @{}
+foreach ($sample in $thirdrt.examples.PSObject.Properties) {
+    $name = $sample.Value
+    if (!$name -or [IO.Path]::GetFileName($name) -ne $name -or $exampleNames.ContainsKey($name)) {
+        throw "Invalid or duplicate example filename: $name"
+    }
+    $exampleNames[$name] = $true
+    Copy-Artifact "$repoRoot\$($sample.Name)" "examples\$name"
+}
+
+$gui = Join-Path $repoRoot 'ide_algui\algui'
+Copy-Artifact "$repoRoot\docs\ERT.md" 'ERT.md'
+# 易镜内置 AI Agent 知识规范层（AGENTS.md 与 4 套权威 SKILL.md，随易镜 IDE 内置分发）
+Copy-Artifact "$repoRoot\tools\ai\AGENTS.md" 'ai\AGENTS.md'
+foreach ($skill in 'algui-ui-design','win32-classic-ui','ert-core-api','compile-self-fix') {
+    Copy-Artifact "$repoRoot\tools\ai\skills\$skill\SKILL.md" "ai\skills\$skill\SKILL.md"
+}
+# 清理早期随包分发的 Python 脚本，统一替换为原生 Windows EXE 与 Linux x64 ELF（无 Python 依赖）。
+foreach ($oldPy in 'tools\package-android.py','tools\java_libraries.py','tools\android_aar.py',
+                   'tools\android_gradle.py','tools\android_project.py','tools\android_adb.py',
+                   'tools\android-host\package_apk.py','tools\java-edk\install.py',
+                   'tools\java-edk\bridge\generate.py','tools\java-edk\maven\resolve.py',
+                   'tools\java-edk\example\build.py','tools\java-edk\qr-example\build.py',
+                   'tools\java-edk\proto-example\build.py') {
+    $stale = Join-Path $BinDir $oldPy
+    if (Test-Path -LiteralPath $stale -PathType Leaf) { Remove-Item -LiteralPath $stale -Force }
+}
+Copy-Artifact $manager 'tools\easy_toolchain.exe'
+Copy-Artifact $pkgTool 'tools\easy_pkg.exe'
+$llvmOut = Join-Path $BinDir 'tools\llvm\bin'
+$llvmParams = @{ OutDir = $llvmOut }
+if (![string]::IsNullOrWhiteSpace($LlvmBin)) { $llvmParams['LlvmBin'] = $LlvmBin }
+& "$scriptDir\pack-slim-llvm.ps1" @llvmParams
+foreach ($dupLlvm in 'clang-cl.exe','clang++.exe','lld-link.exe','ld.lld.exe') {
+    $stale = Join-Path $llvmOut $dupLlvm
+    if (Test-Path -LiteralPath $stale -PathType Leaf) { Remove-Item -LiteralPath $stale -Force }
+}
+Copy-Artifact "$androidTool\out\win64\easy_android.exe" 'tools\easy_android.exe'
+Copy-Artifact "$androidTool\out\linux-x64-glibc\easy_android" 'tools\easy_android'
+Copy-Artifact "$repoRoot\ert\source_debug\runtime.cpp" 'tools\source_debug\runtime.cpp'
+foreach ($header in 'source_debug_wire.hpp','source_debug_values.hpp') {
+    Copy-Artifact "$repoRoot\edk\include\edk\$header" "tools\source_debug\$header"
+}
+foreach ($file in 'gradle\build.gradle','gradle\gradle-wrapper.jar','gradle\gradle-wrapper.properties') {
+    Copy-Artifact "$scriptDir\$file" "tools\$file"
+}
+Copy-Artifact "$repoRoot\edk\include\edk\abi.hpp" 'tools\java-edk\include\edk\abi.hpp'
+& python -X utf8 "$javaEdk\prepare_tools.py" "$BinDir\tools\java-edk"
+if ($LASTEXITCODE) { throw 'Maven or Android Manifest Merger setup failed' }
+Copy-Artifact "$androidTool\out\win64\easy_java_edk.exe" 'tools\java-edk\easy_java_edk.exe'
+Copy-Artifact "$androidTool\out\linux-x64-glibc\easy_java_edk" 'tools\java-edk\easy_java_edk'
+foreach ($file in 'build-library.ps1','README.md','JAR导入.md','导出AAR.md','bridge\aar.hpp','bridge\bridge.cpp','bridge\bridge.hpp','bridge\EasyAndroid.java',
+                  'maven\Resolver.java','merger\MergeManifest.java','merger\licenses\Apache-2.0.txt',
+                  'merger\licenses\Kotlin-NOTICE.txt','merger\licenses\README.md') {
+    Copy-Artifact "$javaEdk\$file" "tools\java-edk\$file"
+}
+foreach ($file in 'AndroidManifest.xml','res\values\strings.xml',
+                  'src\org\alongscode\example\MemoryMonitor.java','src\org\alongscode\example\MemoryReader.kt') {
+    Copy-Artifact "$javaDemo\$file" "tools\java-edk\example\$file"
+}
+foreach ($file in 'AndroidManifest.xml','maven.txt','maven.lock.json','src\org\alongscode\example\QrCode.java') {
+    Copy-Artifact "$javaQr\$file" "tools\java-edk\qr-example\$file"
+}
+foreach ($file in 'AndroidManifest.xml','build.ps1','src\org\alongscode\media\CameraActivity.java',
+                  'src\org\alongscode\media\Media.java','src\org\alongscode\media\Photo.java') {
+    Copy-Artifact "$javaMedia\$file" "tools\java-edk\media-example\$file"
+}
+foreach ($file in 'protobuf.gradle','gradle-src\proto\contact.proto','src\org\alongscode\example\ContactCardStore.java','licenses\protobuf\LICENSE') {
+    Copy-Artifact "$javaProto\$file" "tools\java-edk\proto-example\$file"
+}
+foreach ($file in 'openeasy-edk.jar','openeasy-scan.jar') {
+    Copy-Artifact "$javaEdk\out\$file" "tools\java-edk\$file"
+}
+foreach ($bits in 'win32','win64') {
+    Copy-Artifact "$javaEdk\proxy\out\$bits\java_proxy.fne" "tools\java-edk\proxy\$bits\java_proxy.fne"
+}
+& "$BinDir\tools\java-edk\easy_java_edk.exe" "$javaDemo\out\android_memory.aar" --toolchain $BinDir --dep "$javaDemo\out\deps\kotlin-stdlib.jar" --licenses "$javaDemo\out\licenses"
+if ($LASTEXITCODE) { throw 'Failed to install the Java/Kotlin example' }
+$qrDependency = (Get-Content -LiteralPath "$javaQr\maven.txt" -Encoding UTF8 -Raw).Trim()
+& "$BinDir\tools\java-edk\easy_java_edk.exe" "$javaQr\out\android_qr.aar" --toolchain $BinDir --maven $qrDependency --maven-lock "$javaQr\maven.lock.json" --licenses "$javaQr\licenses"
+if ($LASTEXITCODE) { throw 'Failed to install the Maven QR example' }
+# Build after resolving the shared, pinned ZXing dependencies.
+if ($BuildJavaEdk -or !(Test-Path "$javaMedia\out\android_media.aar")) {
+    & "$javaMedia\build.ps1"
+    if ($LASTEXITCODE) { throw 'Android media example build failed' }
+}
+& "$BinDir\tools\java-edk\easy_java_edk.exe" "$javaMedia\out\android_media.aar" --toolchain $BinDir --maven $qrDependency --maven-lock "$javaQr\maven.lock.json" --licenses "$javaQr\licenses"
+if ($LASTEXITCODE) { throw 'Failed to install the Android media example' }
+& "$BinDir\tools\java-edk\easy_java_edk.exe" "$javaProto\out\android_proto.jar" --toolchain $BinDir --licenses "$javaProto\licenses" --gradle-script "$javaProto\protobuf.gradle" --gradle-sources "$javaProto\gradle-src"
+if ($LASTEXITCODE) { throw 'Failed to install the Protobuf example' }
+foreach ($name in $thirdrt.android_java) {
+    $src = "$ThirdrtRoot\$name"
+    Copy-Artifact "$src\README.md" "tools\java-edk\libraries\$name.md"
+    $aar = "$src\out\$name.aar"
+    $inputs = @(Get-Item -LiteralPath "$src\AndroidManifest.xml","$javaEdk\build-library.ps1","$javaEdk\bridge\EasyAndroid.java","$javaEdk\out\openeasy-edk.jar")
+    $inputs += Get-ChildItem -LiteralPath "$src\src" -File -Filter *.java -Recurse
+    if ($BuildJavaEdk -or !(Test-Path -LiteralPath $aar) -or
+        ($inputs | Where-Object { $_.LastWriteTimeUtc -gt (Get-Item -LiteralPath $aar).LastWriteTimeUtc })) {
+        & "$javaEdk\build-library.ps1" -Source $src -Name $name -MinCompileSdk 35
+    }
+    & "$BinDir\tools\java-edk\easy_java_edk.exe" $aar --toolchain $BinDir
+    if ($LASTEXITCODE) { throw "Failed to install $name" }
+}
+foreach ($file in 'AndroidManifest.xml','MainActivity.java') {
+    Copy-Artifact "$gui\examples\mobile\android\$file" "tools\android-host\$file"
+}
+Copy-Artifact "$RuntimeStage\win32\LICENSE-yyjson.txt" 'licenses\LICENSE-yyjson.txt'
+Copy-Artifact "$ThirdrtRoot\iconv\vendor\libiconv\COPYING.LIB" 'licenses\LICENSE-libiconv.txt'
+foreach ($dep in 'libtorrent','openssl','boost') {
+    Copy-Artifact "$ThirdrtRoot\btdownload\licenses\$dep.txt" "licenses\LICENSE-$dep.txt"
+}
+Copy-Artifact "$repoRoot\CHANGELOG.md" 'CHANGELOG.md'
+Copy-Artifact "$repoRoot\tools\toolchain\LICENSE-llvm.txt" 'licenses\LICENSE-llvm.txt'
+Copy-Artifact "$gui\LICENSE" 'licenses\AlGUI\LICENSE'
+$notices = "$gui\third_party\NOTICES.md"
+Copy-Artifact $notices 'licenses\AlGUI\third_party\NOTICES.md'
+$links = [regex]::Matches([IO.File]::ReadAllText($notices), '\]\(([^)]+)\)')
+foreach ($link in ($links | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)) {
+    if ($link.Contains(':')) { continue }
+    if ($link -match '(^/|\\|\.\.)') { throw "Invalid notice path: $link" }
+    Copy-Artifact "$gui\third_party\$link" "licenses\AlGUI\third_party\$link"
+}
+
+# 生成所有支持库的 EDK v2 离线元数据清单 libs/<name>/lib.meta.json
+if ([string]::IsNullOrWhiteSpace($ScaffoldX86)) {
+    $ScaffoldX86 = Join-Path $repoRoot 'edk\tools\fne-scaffold\build-x86\fne-scaffold.exe'
+}
+if ([string]::IsNullOrWhiteSpace($ScaffoldX64)) {
+    $ScaffoldX64 = Join-Path $repoRoot 'edk\tools\fne-scaffold\build-x64\fne-scaffold.exe'
+}
+if ((Test-Path -LiteralPath $ScaffoldX86 -PathType Leaf) -and (Test-Path -LiteralPath $ScaffoldX64 -PathType Leaf)) {
+    & python -X utf8 "$scriptDir\export_lib_meta.py" $BinDir --scaffold-x86 $ScaffoldX86 --scaffold-x64 $ScaffoldX64
+    if ($LASTEXITCODE) { throw "lib.meta.json export failed" }
+} else {
+    Write-Warning "fne-scaffold.exe not found at $ScaffoldX86 / $ScaffoldX64; skipping lib.meta.json export"
+}
+
+if ($ValidateRelease) {
+    $options = @('--write-manifest')
+    if ($WithoutMigration) { $options += '--without-migration' }
+    & python -X utf8 "$scriptDir\verify_release.py" $BinDir @options
+    if ($LASTEXITCODE) { throw "Release verification failed" }
+}
+Write-Host "ERT 已同步至 $BinDir"

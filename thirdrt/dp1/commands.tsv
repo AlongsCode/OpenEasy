@@ -1,0 +1,8 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	压缩数据	dp1_fnCompress	dp1_fnCompress	commands/fnCompress.cpp
+1	解压数据	dp1_fnUncompress	dp1_fnUncompress	commands/fnUncompress.cpp
+2	取数据摘要	dp1_fnGetMD5	dp1_fnGetMD5	commands/fnGetMD5.cpp
+3	加密数据	dp1_fnEncrypt	dp1_fnEncrypt	commands/fnEncrypt.cpp
+4	解密数据	dp1_fnDecrypt	dp1_fnDecrypt	commands/fnDecrypt.cpp
+5	数字签名	dp1_fnRSAEncrypt	dp1_fnRSAEncrypt	commands/fnRSAEncrypt.cpp
+6	签名验证	dp1_fnRSACheck	dp1_fnRSACheck	commands/fnRSACheck.cpp

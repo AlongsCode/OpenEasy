@@ -1,0 +1,14 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	执行命令	htmlview_fnExecute	htmlview_fnExecute	commands/fnExecute.cpp
+1	跳转	htmlview_fnNavigate	htmlview_fnNavigate	commands/fnNavigate.cpp
+2	取文档类型	htmlview_fnGetType	htmlview_fnGetType	commands/fnGetType.cpp
+3	是否正在下载	htmlview_fnGetBusy	htmlview_fnGetBusy	commands/fnGetBusy.cpp
+4	是否就绪	htmlview_fnIsReady	htmlview_fnIsReady	commands/fnIsReady.cpp
+5		NULL	NULL	commands/reserved_05.cpp
+6		NULL	NULL	commands/reserved_06.cpp
+7		NULL	NULL	commands/reserved_07.cpp
+8	提交数据	htmlview_fnHttpPost	htmlview_fnHttpPost	commands/fnHttpPost.cpp
+9		NULL	NULL	commands/reserved_09.cpp
+10		NULL	NULL	commands/reserved_10.cpp
+11	取浏览器对象	htmlview_fnGetBrowser	htmlview_fnGetBrowser	commands/fnGetBrowser.cpp
+12	取文档对象	htmlview_fnGetDocument	htmlview_fnGetDocument	commands/fnGetDocument.cpp

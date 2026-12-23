@@ -1,0 +1,231 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	全局命令一	sqlite3_fn_Global_function1	sqlite3_fn_Global_function1	commands/fn_Global_function1.cpp
+1	???		edk_sqlite3_cmd_1	commands/edk_sqlite3_cmd_1.cpp
+2	???		edk_sqlite3_cmd_2	commands/edk_sqlite3_cmd_2.cpp
+3	???		edk_sqlite3_cmd_3	commands/edk_sqlite3_cmd_3.cpp
+4	???		edk_sqlite3_cmd_4	commands/edk_sqlite3_cmd_4.cpp
+5	???		edk_sqlite3_cmd_5	commands/edk_sqlite3_cmd_5.cpp
+6	???		edk_sqlite3_cmd_6	commands/edk_sqlite3_cmd_6.cpp
+7	???		edk_sqlite3_cmd_7	commands/edk_sqlite3_cmd_7.cpp
+8	???		edk_sqlite3_cmd_8	commands/edk_sqlite3_cmd_8.cpp
+9	???		edk_sqlite3_cmd_9	commands/edk_sqlite3_cmd_9.cpp
+10	???		edk_sqlite3_cmd_10	commands/edk_sqlite3_cmd_10.cpp
+11	???		edk_sqlite3_cmd_11	commands/edk_sqlite3_cmd_11.cpp
+12	???		edk_sqlite3_cmd_12	commands/edk_sqlite3_cmd_12.cpp
+13	???		edk_sqlite3_cmd_13	commands/edk_sqlite3_cmd_13.cpp
+14	???		edk_sqlite3_cmd_14	commands/edk_sqlite3_cmd_14.cpp
+15	???		edk_sqlite3_cmd_15	commands/edk_sqlite3_cmd_15.cpp
+16	???		edk_sqlite3_cmd_16	commands/edk_sqlite3_cmd_16.cpp
+17	???		edk_sqlite3_cmd_17	commands/edk_sqlite3_cmd_17.cpp
+18	???		edk_sqlite3_cmd_18	commands/edk_sqlite3_cmd_18.cpp
+19	???		edk_sqlite3_cmd_19	commands/edk_sqlite3_cmd_19.cpp
+20	构造函数	sqlite3_fn_Database_Constructor	sqlite3_fn_Database_Constructor	commands/fn_Database_Constructor.cpp
+21	复制构造函数	sqlite3_fn_Database_CopyConstructor	sqlite3_fn_Database_CopyConstructor	commands/fn_Database_CopyConstructor.cpp
+22	析构函数	sqlite3_fn_Database_Destructor	sqlite3_fn_Database_Destructor	commands/fn_Database_Destructor.cpp
+23	???		edk_sqlite3_cmd_23	commands/edk_sqlite3_cmd_23.cpp
+24	???		edk_sqlite3_cmd_24	commands/edk_sqlite3_cmd_24.cpp
+25	???		edk_sqlite3_cmd_25	commands/edk_sqlite3_cmd_25.cpp
+26	???		edk_sqlite3_cmd_26	commands/edk_sqlite3_cmd_26.cpp
+27	???		edk_sqlite3_cmd_27	commands/edk_sqlite3_cmd_27.cpp
+28	???		edk_sqlite3_cmd_28	commands/edk_sqlite3_cmd_28.cpp
+29	是否已打开	sqlite3_fn_Database_IsOpen	sqlite3_fn_Database_IsOpen	commands/fn_Database_IsOpen.cpp
+30	打开	sqlite3_fn_Database_Open	sqlite3_fn_Database_Open	commands/fn_Database_Open.cpp
+31	关闭	sqlite3_fn_Database_Close	sqlite3_fn_Database_Close	commands/fn_Database_Close.cpp
+32	执行SQL语句	sqlite3_fn_Database_Exec	sqlite3_fn_Database_Exec	commands/fn_Database_Exec.cpp
+33	取记录集	sqlite3_fn_Database_Prepare	sqlite3_fn_Database_Prepare	commands/fn_Database_Prepare.cpp
+34	???		edk_sqlite3_cmd_34	commands/edk_sqlite3_cmd_34.cpp
+35	???		edk_sqlite3_cmd_35	commands/edk_sqlite3_cmd_35.cpp
+36	置最大等待时间	sqlite3_fn_Database_BusyTimeout	sqlite3_fn_Database_BusyTimeout	commands/fn_Database_BusyTimeout.cpp
+37	取错误码	sqlite3_fn_Database_errcode	sqlite3_fn_Database_errcode	commands/fn_Database_errcode.cpp
+38	取错误文本	sqlite3_fn_Database_errmsg	sqlite3_fn_Database_errmsg	commands/fn_Database_errmsg.cpp
+39	取最新插入ID	sqlite3_fn_Database_LastInsertRowId	sqlite3_fn_Database_LastInsertRowId	commands/fn_Database_LastInsertRowId.cpp
+40	创建SQL函数todo	sqlite3_fn_Database_CreateFunction	sqlite3_fn_Database_CreateFunction	commands/fn_Database_CreateFunction.cpp
+41	???		edk_sqlite3_cmd_41	commands/edk_sqlite3_cmd_41.cpp
+42	???		edk_sqlite3_cmd_42	commands/edk_sqlite3_cmd_42.cpp
+43	???		edk_sqlite3_cmd_43	commands/edk_sqlite3_cmd_43.cpp
+44	开始事务	sqlite3_fn_Database_BeginTransaction	sqlite3_fn_Database_BeginTransaction	commands/fn_Database_BeginTransaction.cpp
+45	提交事务	sqlite3_fn_Database_CommitTransaction	sqlite3_fn_Database_CommitTransaction	commands/fn_Database_CommitTransaction.cpp
+46	回滚事务	sqlite3_fn_Database_RollbackTransaction	sqlite3_fn_Database_RollbackTransaction	commands/fn_Database_RollbackTransaction.cpp
+47	结束事务	sqlite3_fn_Database_EndTransaction	sqlite3_fn_Database_EndTransaction	commands/fn_Database_EndTransaction.cpp
+48	???		edk_sqlite3_cmd_48	commands/edk_sqlite3_cmd_48.cpp
+49	???		edk_sqlite3_cmd_49	commands/edk_sqlite3_cmd_49.cpp
+50	表是否存在	sqlite3_fn_Database_IsTableExist	sqlite3_fn_Database_IsTableExist	commands/fn_Database_IsTableExist.cpp
+51	取所有表	sqlite3_fn_Database_GetTables	sqlite3_fn_Database_GetTables	commands/fn_Database_GetTables.cpp
+52	取表内容	sqlite3_fn_Database_GetTableContent	sqlite3_fn_Database_GetTableContent	commands/fn_Database_GetTableContent.cpp
+53	取表定义	sqlite3_fn_Database_GetTableSql	sqlite3_fn_Database_GetTableSql	commands/fn_Database_GetTableSql.cpp
+54	读字段值	sqlite3_fn_Database_GetFieldValue	sqlite3_fn_Database_GetFieldValue	commands/fn_Database_GetFieldValue.cpp
+55	???		edk_sqlite3_cmd_55	commands/edk_sqlite3_cmd_55.cpp
+56	???		edk_sqlite3_cmd_56	commands/edk_sqlite3_cmd_56.cpp
+57	???		edk_sqlite3_cmd_57	commands/edk_sqlite3_cmd_57.cpp
+58	???		edk_sqlite3_cmd_58	commands/edk_sqlite3_cmd_58.cpp
+59	???		edk_sqlite3_cmd_59	commands/edk_sqlite3_cmd_59.cpp
+60	???		edk_sqlite3_cmd_60	commands/edk_sqlite3_cmd_60.cpp
+61	创建表	sqlite3_fn_Database_CreateTable	sqlite3_fn_Database_CreateTable	commands/fn_Database_CreateTable.cpp
+62	修改表(暂时不提供本函数)	sqlite3_fn_Database_AlterTable	sqlite3_fn_Database_AlterTable	commands/fn_Database_AlterTable.cpp
+63	删除表	sqlite3_fn_Database_DropTable	sqlite3_fn_Database_DropTable	commands/fn_Database_DropTable.cpp
+64	清空表	sqlite3_fn_Database_ClearTable	sqlite3_fn_Database_ClearTable	commands/fn_Database_ClearTable.cpp
+65	???		edk_sqlite3_cmd_65	commands/edk_sqlite3_cmd_65.cpp
+66	???		edk_sqlite3_cmd_66	commands/edk_sqlite3_cmd_66.cpp
+67	???		edk_sqlite3_cmd_67	commands/edk_sqlite3_cmd_67.cpp
+68	???		edk_sqlite3_cmd_68	commands/edk_sqlite3_cmd_68.cpp
+69	???		edk_sqlite3_cmd_69	commands/edk_sqlite3_cmd_69.cpp
+70	???		edk_sqlite3_cmd_70	commands/edk_sqlite3_cmd_70.cpp
+71	???		edk_sqlite3_cmd_71	commands/edk_sqlite3_cmd_71.cpp
+72	???		edk_sqlite3_cmd_72	commands/edk_sqlite3_cmd_72.cpp
+73	???		edk_sqlite3_cmd_73	commands/edk_sqlite3_cmd_73.cpp
+74	???		edk_sqlite3_cmd_74	commands/edk_sqlite3_cmd_74.cpp
+75	???		edk_sqlite3_cmd_75	commands/edk_sqlite3_cmd_75.cpp
+76	???		edk_sqlite3_cmd_76	commands/edk_sqlite3_cmd_76.cpp
+77	???		edk_sqlite3_cmd_77	commands/edk_sqlite3_cmd_77.cpp
+78	???		edk_sqlite3_cmd_78	commands/edk_sqlite3_cmd_78.cpp
+79	???		edk_sqlite3_cmd_79	commands/edk_sqlite3_cmd_79.cpp
+80	收缩数据库	sqlite3_fn_Database_ShrinkDB	sqlite3_fn_Database_ShrinkDB	commands/fn_Database_ShrinkDB.cpp
+81	???		edk_sqlite3_cmd_81	commands/edk_sqlite3_cmd_81.cpp
+82	???		edk_sqlite3_cmd_82	commands/edk_sqlite3_cmd_82.cpp
+83	???		edk_sqlite3_cmd_83	commands/edk_sqlite3_cmd_83.cpp
+84	???		edk_sqlite3_cmd_84	commands/edk_sqlite3_cmd_84.cpp
+85	???		edk_sqlite3_cmd_85	commands/edk_sqlite3_cmd_85.cpp
+86	???		edk_sqlite3_cmd_86	commands/edk_sqlite3_cmd_86.cpp
+87	???		edk_sqlite3_cmd_87	commands/edk_sqlite3_cmd_87.cpp
+88	???		edk_sqlite3_cmd_88	commands/edk_sqlite3_cmd_88.cpp
+89	???		edk_sqlite3_cmd_89	commands/edk_sqlite3_cmd_89.cpp
+90	???		edk_sqlite3_cmd_90	commands/edk_sqlite3_cmd_90.cpp
+91	???		edk_sqlite3_cmd_91	commands/edk_sqlite3_cmd_91.cpp
+92	???		edk_sqlite3_cmd_92	commands/edk_sqlite3_cmd_92.cpp
+93	???		edk_sqlite3_cmd_93	commands/edk_sqlite3_cmd_93.cpp
+94	???		edk_sqlite3_cmd_94	commands/edk_sqlite3_cmd_94.cpp
+95	???		edk_sqlite3_cmd_95	commands/edk_sqlite3_cmd_95.cpp
+96	???		edk_sqlite3_cmd_96	commands/edk_sqlite3_cmd_96.cpp
+97	???		edk_sqlite3_cmd_97	commands/edk_sqlite3_cmd_97.cpp
+98	???		edk_sqlite3_cmd_98	commands/edk_sqlite3_cmd_98.cpp
+99	???		edk_sqlite3_cmd_99	commands/edk_sqlite3_cmd_99.cpp
+100	构造函数	sqlite3_fn_Table_Constructor	sqlite3_fn_Table_Constructor	commands/fn_Table_Constructor.cpp
+101	复制构造函数	sqlite3_fn_Table_CopyConstructor	sqlite3_fn_Table_CopyConstructor	commands/fn_Table_CopyConstructor.cpp
+102	析构函数	sqlite3_fn_Table_Destructor	sqlite3_fn_Table_Destructor	commands/fn_Table_Destructor.cpp
+103	???		edk_sqlite3_cmd_103	commands/edk_sqlite3_cmd_103.cpp
+104	是否已打开	sqlite3_fn_Table_IsOpen	sqlite3_fn_Table_IsOpen	commands/fn_Table_IsOpen.cpp
+105	打开	sqlite3_fn_Table_Open	sqlite3_fn_Table_Open	commands/fn_Table_Open.cpp
+106	关闭	sqlite3_fn_Table_Close	sqlite3_fn_Table_Close	commands/fn_Table_Close.cpp
+107	到首记录	sqlite3_fn_Table_First	sqlite3_fn_Table_First	commands/fn_Table_First.cpp
+108	到尾记录	sqlite3_fn_Table_Last	sqlite3_fn_Table_Last	commands/fn_Table_Last.cpp
+109	到下一记录	sqlite3_fn_Table_Next	sqlite3_fn_Table_Next	commands/fn_Table_Next.cpp
+110	到上一记录	sqlite3_fn_Table_Prior	sqlite3_fn_Table_Prior	commands/fn_Table_Prior.cpp
+111	跳过	sqlite3_fn_Table_Skip	sqlite3_fn_Table_Skip	commands/fn_Table_Skip.cpp
+112	跳到	sqlite3_fn_Table_Goto	sqlite3_fn_Table_Goto	commands/fn_Table_Goto.cpp
+113	首记录前	sqlite3_fn_Table_Bof	sqlite3_fn_Table_Bof	commands/fn_Table_Bof.cpp
+114	尾记录后	sqlite3_fn_Table_Eof	sqlite3_fn_Table_Eof	commands/fn_Table_Eof.cpp
+115	???		edk_sqlite3_cmd_115	commands/edk_sqlite3_cmd_115.cpp
+116	???		edk_sqlite3_cmd_116	commands/edk_sqlite3_cmd_116.cpp
+117	???		edk_sqlite3_cmd_117	commands/edk_sqlite3_cmd_117.cpp
+118	???		edk_sqlite3_cmd_118	commands/edk_sqlite3_cmd_118.cpp
+119	???		edk_sqlite3_cmd_119	commands/edk_sqlite3_cmd_119.cpp
+120	编辑	sqlite3_fn_Table_Edit	sqlite3_fn_Table_Edit	commands/fn_Table_Edit.cpp
+121	插入	sqlite3_fn_Table_Insert	sqlite3_fn_Table_Insert	commands/fn_Table_Insert.cpp
+122	删除	sqlite3_fn_Table_Delete	sqlite3_fn_Table_Delete	commands/fn_Table_Delete.cpp
+123	提交	sqlite3_fn_Table_Post	sqlite3_fn_Table_Post	commands/fn_Table_Post.cpp
+124	取消	sqlite3_fn_Table_Cancel	sqlite3_fn_Table_Cancel	commands/fn_Table_Cancel.cpp
+125	刷新	sqlite3_fn_Table_Refresh	sqlite3_fn_Table_Refresh	commands/fn_Table_Refresh.cpp
+126	查找	sqlite3_fn_Table_Locate	sqlite3_fn_Table_Locate	commands/fn_Table_Locate.cpp
+127	???		edk_sqlite3_cmd_127	commands/edk_sqlite3_cmd_127.cpp
+128	???		edk_sqlite3_cmd_128	commands/edk_sqlite3_cmd_128.cpp
+129	???		edk_sqlite3_cmd_129	commands/edk_sqlite3_cmd_129.cpp
+130	???		edk_sqlite3_cmd_130	commands/edk_sqlite3_cmd_130.cpp
+131	???		edk_sqlite3_cmd_131	commands/edk_sqlite3_cmd_131.cpp
+132	???		edk_sqlite3_cmd_132	commands/edk_sqlite3_cmd_132.cpp
+133	???		edk_sqlite3_cmd_133	commands/edk_sqlite3_cmd_133.cpp
+134	???		edk_sqlite3_cmd_134	commands/edk_sqlite3_cmd_134.cpp
+135	读字段值	sqlite3_fn_Table_GetFieldValue	sqlite3_fn_Table_GetFieldValue	commands/fn_Table_GetFieldValue.cpp
+136	写字段值	sqlite3_fn_Table_SetFieldValue	sqlite3_fn_Table_SetFieldValue	commands/fn_Table_SetFieldValue.cpp
+137	读字段文本值	sqlite3_fn_Table_GetFieldTextValue	sqlite3_fn_Table_GetFieldTextValue	commands/fn_Table_GetFieldTextValue.cpp
+138	读字段整数值	sqlite3_fn_Table_GetFieldIntValue	sqlite3_fn_Table_GetFieldIntValue	commands/fn_Table_GetFieldIntValue.cpp
+139	读字段小数值	sqlite3_fn_Table_GetFieldFloatValue	sqlite3_fn_Table_GetFieldFloatValue	commands/fn_Table_GetFieldFloatValue.cpp
+140	读字段双精度小数值	sqlite3_fn_Table_GetFieldDoubleValue	sqlite3_fn_Table_GetFieldDoubleValue	commands/fn_Table_GetFieldDoubleValue.cpp
+141	读字段字节集值	sqlite3_fn_Table_GetFieldBinValue	sqlite3_fn_Table_GetFieldBinValue	commands/fn_Table_GetFieldBinValue.cpp
+142	读字段逻辑值	sqlite3_fn_Table_GetFieldBoolValue	sqlite3_fn_Table_GetFieldBoolValue	commands/fn_Table_GetFieldBoolValue.cpp
+143	读字段日期时间值	sqlite3_fn_Table_GetFieldDatetimeValue	sqlite3_fn_Table_GetFieldDatetimeValue	commands/fn_Table_GetFieldDatetimeValue.cpp
+144	读字段长整数值	sqlite3_fn_Table_GetFieldInt64Value	sqlite3_fn_Table_GetFieldInt64Value	commands/fn_Table_GetFieldInt64Value.cpp
+145	读字段短整数值	sqlite3_fn_Table_GetFieldShortValue	sqlite3_fn_Table_GetFieldShortValue	commands/fn_Table_GetFieldShortValue.cpp
+146	读字段字节值	sqlite3_fn_Table_GetFieldByteValue	sqlite3_fn_Table_GetFieldByteValue	commands/fn_Table_GetFieldByteValue.cpp
+147	???		edk_sqlite3_cmd_147	commands/edk_sqlite3_cmd_147.cpp
+148	取表名	sqlite3_fn_Table_GetTableName	sqlite3_fn_Table_GetTableName	commands/fn_Table_GetTableName.cpp
+149	取记录号	sqlite3_fn_Table_GetRecordNO	sqlite3_fn_Table_GetRecordNO	commands/fn_Table_GetRecordNO.cpp
+150	取记录个数	sqlite3_fn_Table_GetRecordCount	sqlite3_fn_Table_GetRecordCount	commands/fn_Table_GetRecordCount.cpp
+151	取所有记录	sqlite3_fn_Table_GetContent	sqlite3_fn_Table_GetContent	commands/fn_Table_GetContent.cpp
+152	取字段个数	sqlite3_fn_Table_GetFieldCount	sqlite3_fn_Table_GetFieldCount	commands/fn_Table_GetFieldCount.cpp
+153	取所有字段	sqlite3_fn_Table_GetFields	sqlite3_fn_Table_GetFields	commands/fn_Table_GetFields.cpp
+154	???		edk_sqlite3_cmd_154	commands/edk_sqlite3_cmd_154.cpp
+155	???		edk_sqlite3_cmd_155	commands/edk_sqlite3_cmd_155.cpp
+156	???		edk_sqlite3_cmd_156	commands/edk_sqlite3_cmd_156.cpp
+157	???		edk_sqlite3_cmd_157	commands/edk_sqlite3_cmd_157.cpp
+158	???		edk_sqlite3_cmd_158	commands/edk_sqlite3_cmd_158.cpp
+159	???		edk_sqlite3_cmd_159	commands/edk_sqlite3_cmd_159.cpp
+160	???		edk_sqlite3_cmd_160	commands/edk_sqlite3_cmd_160.cpp
+161	???		edk_sqlite3_cmd_161	commands/edk_sqlite3_cmd_161.cpp
+162	???		edk_sqlite3_cmd_162	commands/edk_sqlite3_cmd_162.cpp
+163	???		edk_sqlite3_cmd_163	commands/edk_sqlite3_cmd_163.cpp
+164	???		edk_sqlite3_cmd_164	commands/edk_sqlite3_cmd_164.cpp
+165	???		edk_sqlite3_cmd_165	commands/edk_sqlite3_cmd_165.cpp
+166	???		edk_sqlite3_cmd_166	commands/edk_sqlite3_cmd_166.cpp
+167	???		edk_sqlite3_cmd_167	commands/edk_sqlite3_cmd_167.cpp
+168	???		edk_sqlite3_cmd_168	commands/edk_sqlite3_cmd_168.cpp
+169	???		edk_sqlite3_cmd_169	commands/edk_sqlite3_cmd_169.cpp
+170	???		edk_sqlite3_cmd_170	commands/edk_sqlite3_cmd_170.cpp
+171	???		edk_sqlite3_cmd_171	commands/edk_sqlite3_cmd_171.cpp
+172	???		edk_sqlite3_cmd_172	commands/edk_sqlite3_cmd_172.cpp
+173	???		edk_sqlite3_cmd_173	commands/edk_sqlite3_cmd_173.cpp
+174	???		edk_sqlite3_cmd_174	commands/edk_sqlite3_cmd_174.cpp
+175	???		edk_sqlite3_cmd_175	commands/edk_sqlite3_cmd_175.cpp
+176	???		edk_sqlite3_cmd_176	commands/edk_sqlite3_cmd_176.cpp
+177	???		edk_sqlite3_cmd_177	commands/edk_sqlite3_cmd_177.cpp
+178	???		edk_sqlite3_cmd_178	commands/edk_sqlite3_cmd_178.cpp
+179	???		edk_sqlite3_cmd_179	commands/edk_sqlite3_cmd_179.cpp
+180	构造函数	sqlite3_fn_Query_Constructor	sqlite3_fn_Query_Constructor	commands/fn_Query_Constructor.cpp
+181	复制构造函数	sqlite3_fn_Query_CopyConstructor	sqlite3_fn_Query_CopyConstructor	commands/fn_Query_CopyConstructor.cpp
+182	析构函数	sqlite3_fn_Query_Destructor	sqlite3_fn_Query_Destructor	commands/fn_Query_Destructor.cpp
+183	???		edk_sqlite3_cmd_183	commands/edk_sqlite3_cmd_183.cpp
+184	置SQL语句	sqlite3_fn_Query_SetQuerySQL	sqlite3_fn_Query_SetQuerySQL	commands/fn_Query_SetQuerySQL.cpp
+185	取参数个数	sqlite3_fn_Query_GetParamCount	sqlite3_fn_Query_GetParamCount	commands/fn_Query_GetParamCount.cpp
+186	取所有参数	sqlite3_fn_Query_GetParams	sqlite3_fn_Query_GetParams	commands/fn_Query_GetParams.cpp
+187	绑定参数	sqlite3_fn_Query_BindParam	sqlite3_fn_Query_BindParam	commands/fn_Query_BindParam.cpp
+188	???		edk_sqlite3_cmd_188	commands/edk_sqlite3_cmd_188.cpp
+189	是否已打开	sqlite3_fn_Query_IsOpen	sqlite3_fn_Query_IsOpen	commands/fn_Query_IsOpen.cpp
+190	打开	sqlite3_fn_Query_Open	sqlite3_fn_Query_Open	commands/fn_Query_Open.cpp
+191	关闭	sqlite3_fn_Query_Close	sqlite3_fn_Query_Close	commands/fn_Query_Close.cpp
+192	读字段值	sqlite3_fn_Query_GetFieldValue	sqlite3_fn_Query_GetFieldValue	commands/fn_Query_GetFieldValue.cpp
+193	???		edk_sqlite3_cmd_193	commands/edk_sqlite3_cmd_193.cpp
+194	???		edk_sqlite3_cmd_194	commands/edk_sqlite3_cmd_194.cpp
+195	???		edk_sqlite3_cmd_195	commands/edk_sqlite3_cmd_195.cpp
+196	???		edk_sqlite3_cmd_196	commands/edk_sqlite3_cmd_196.cpp
+197	???		edk_sqlite3_cmd_197	commands/edk_sqlite3_cmd_197.cpp
+198	到下一记录	sqlite3_fn_Query_Next	sqlite3_fn_Query_Next	commands/fn_Query_Next.cpp
+199	???		edk_sqlite3_cmd_199	commands/edk_sqlite3_cmd_199.cpp
+200	首记录前	sqlite3_fn_Query_Bof	sqlite3_fn_Query_Bof	commands/fn_Query_Bof.cpp
+201	尾记录后	sqlite3_fn_Query_Eof	sqlite3_fn_Query_Eof	commands/fn_Query_Eof.cpp
+202	???		edk_sqlite3_cmd_202	commands/edk_sqlite3_cmd_202.cpp
+203	???		edk_sqlite3_cmd_203	commands/edk_sqlite3_cmd_203.cpp
+204	???		edk_sqlite3_cmd_204	commands/edk_sqlite3_cmd_204.cpp
+205	???		edk_sqlite3_cmd_205	commands/edk_sqlite3_cmd_205.cpp
+206	???		edk_sqlite3_cmd_206	commands/edk_sqlite3_cmd_206.cpp
+207	???		edk_sqlite3_cmd_207	commands/edk_sqlite3_cmd_207.cpp
+208	取记录个数	sqlite3_fn_Query_GetRecordCount	sqlite3_fn_Query_GetRecordCount	commands/fn_Query_GetRecordCount.cpp
+209	取所有记录	sqlite3_fn_Query_GetContent	sqlite3_fn_Query_GetContent	commands/fn_Query_GetContent.cpp
+210	取字段个数	sqlite3_fn_Query_GetFieldCount	sqlite3_fn_Query_GetFieldCount	commands/fn_Query_GetFieldCount.cpp
+211	取所有字段	sqlite3_fn_Query_GetFields	sqlite3_fn_Query_GetFields	commands/fn_Query_GetFields.cpp
+212	???		edk_sqlite3_cmd_212	commands/edk_sqlite3_cmd_212.cpp
+213	???		edk_sqlite3_cmd_213	commands/edk_sqlite3_cmd_213.cpp
+214	???		edk_sqlite3_cmd_214	commands/edk_sqlite3_cmd_214.cpp
+215	读字段文本值	sqlite3_fn_Query_GetFieldTextValue	sqlite3_fn_Query_GetFieldTextValue	commands/fn_Query_GetFieldTextValue.cpp
+216	读字段整数值	sqlite3_fn_Query_GetFieldIntValue	sqlite3_fn_Query_GetFieldIntValue	commands/fn_Query_GetFieldIntValue.cpp
+217	读字段小数值	sqlite3_fn_Query_GetFieldFloatValue	sqlite3_fn_Query_GetFieldFloatValue	commands/fn_Query_GetFieldFloatValue.cpp
+218	读字段双精度小数值	sqlite3_fn_Query_GetFieldDoubleValue	sqlite3_fn_Query_GetFieldDoubleValue	commands/fn_Query_GetFieldDoubleValue.cpp
+219	读字段字节集值	sqlite3_fn_Query_GetFieldBinValue	sqlite3_fn_Query_GetFieldBinValue	commands/fn_Query_GetFieldBinValue.cpp
+220	读字段逻辑值	sqlite3_fn_Query_GetFieldBoolValue	sqlite3_fn_Query_GetFieldBoolValue	commands/fn_Query_GetFieldBoolValue.cpp
+221	读字段日期时间值	sqlite3_fn_Query_GetFieldDatetimeValue	sqlite3_fn_Query_GetFieldDatetimeValue	commands/fn_Query_GetFieldDatetimeValue.cpp
+222	读字段长整数值	sqlite3_fn_Query_GetFieldInt64Value	sqlite3_fn_Query_GetFieldInt64Value	commands/fn_Query_GetFieldInt64Value.cpp
+223	读字段短整数值	sqlite3_fn_Query_GetFieldShortValue	sqlite3_fn_Query_GetFieldShortValue	commands/fn_Query_GetFieldShortValue.cpp
+224	读字段字节值	sqlite3_fn_Query_GetFieldByteValue	sqlite3_fn_Query_GetFieldByteValue	commands/fn_Query_GetFieldByteValue.cpp
+225	???		edk_sqlite3_cmd_225	commands/edk_sqlite3_cmd_225.cpp
+226	???		edk_sqlite3_cmd_226	commands/edk_sqlite3_cmd_226.cpp
+227	???		edk_sqlite3_cmd_227	commands/edk_sqlite3_cmd_227.cpp
+228	???		edk_sqlite3_cmd_228	commands/edk_sqlite3_cmd_228.cpp
+229	???		edk_sqlite3_cmd_229	commands/edk_sqlite3_cmd_229.cpp

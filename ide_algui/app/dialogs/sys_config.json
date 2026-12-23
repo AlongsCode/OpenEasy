@@ -1,0 +1,542 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "tab",
+          "id": "sc_tabs",
+          "class": "dlg-tab",
+          "selected": 0,
+          "pages": [
+            {
+              "title": "基本",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "children": [
+                    {
+                      "type": "group_box",
+                      "class": "dlg-group",
+                      "text": "Windows 窗口程序启动方式",
+                      "style": { "height": "82px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "children": [
+                            { "type": "radio", "id": "sc_boot_form", "class": "dlg-radio", "group": 1, "checked": true, "text": "通过名称为“_启动窗口”的窗口启动" },
+                            { "type": "radio", "id": "sc_boot_sub", "class": "dlg-radio", "group": 1, "text": "通过名称为“_启动子程序”的子程序启动" }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "系统自动保存编辑现场间隔（分钟，0 为禁止）：", "style": { "flex": "1" } },
+                        { "type": "number_box", "id": "sc_autosave", "class": "dlg-num", "min": 0, "max": 120, "step": 1, "value": 5, "style": { "width": "88px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "支持撤消功能时可用内存尺寸（KB，0 不限制）：", "style": { "flex": "1" } },
+                        { "type": "number_box", "id": "sc_undo_kb", "class": "dlg-num", "min": 0, "max": 65536, "step": 256, "value": 4096, "style": { "width": "88px" } }
+                      ]
+                    },
+                    { "type": "check_box", "id": "sc_bak", "class": "dlg-check", "checked": true, "text": "程序存盘时保存 .BAK 备份文件" },
+                    { "type": "check_box", "id": "sc_author", "class": "dlg-check", "checked": true, "text": "编译发布版本时保存入作者信息" },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "调试输出文件名：", "style": { "width": "106px" } },
+                        { "type": "edit_box", "id": "sc_dbg_out", "class": "dlg-input", "style": { "flex": "1", "placeholder": "留空表示使用系统默认文件名" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_dbg_out", "style": { "width": "34px" } }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "输入与编辑",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "padding": "10px 12px", "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "group_box",
+                      "class": "dlg-group",
+                      "text": "默认输入法（补全拼音模式）",
+                      "style": { "height": "54px" },
+                      "children": [
+                        {
+                          "type": "row",
+                          "class": "dlg-group-inner",
+                          "style": { "align-items": "center", "gap": "18px" },
+                          "children": [
+                            { "type": "radio", "id": "sc_ime_full", "class": "dlg-radio", "group": 2, "checked": true, "text": "首拼及全拼", "style": { "width": "104px" } },
+                            { "type": "radio", "id": "sc_ime_double", "class": "dlg-radio", "group": 2, "text": "双拼", "style": { "width": "72px" } },
+                            { "type": "radio", "id": "sc_ime_en", "class": "dlg-radio", "group": 2, "text": "英文（关拼音）", "style": { "width": "116px" } }
+                          ]
+                        }
+                      ]
+                    },
+                    { "type": "check_box", "id": "sc_autoclose", "class": "dlg-check", "checked": true, "text": "自动补全括号、引号与控制块首尾" },
+                    { "type": "check_box", "id": "sc_autocomplete", "class": "dlg-check", "checked": true, "text": "输入命令或变量名时自动弹出提示列表" },
+                    { "type": "check_box", "id": "sc_autoformat", "class": "dlg-check", "checked": true, "text": "回车确认行后自动整理缩进与类型标色" },
+                    { "type": "check_box", "id": "sc_decl_defaults", "class": "dlg-check", "checked": false, "text": "新建声明行自动填充默认名与类型（关闭则按原版留空）" },
+                    {
+                      "type": "group_box",
+                      "class": "dlg-group",
+                      "text": "未定义变量提示与智能前缀归属",
+                      "style": { "height": "160px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "style": { "padding": "16px 12px 8px 12px", "gap": "5px" },
+                          "children": [
+                            { "type": "check_box", "id": "sc_precompile_prompt_var", "class": "dlg-check", "checked": true, "text": "回车预编译遇到未定义变量时提示新建", "style": { "height": "22px" } },
+                            { "type": "check_box", "id": "sc_auto_infer_var", "class": "dlg-check", "checked": true, "text": "未定义变量新建时默认启用自动推导类型", "style": { "height": "22px" } },
+                            { "type": "check_box", "id": "sc_smart_var_prefix", "class": "dlg-check", "checked": true, "text": "按变量名前缀自动归属全局/程序集变量", "style": { "height": "22px" } },
+                            { "type": "check_box", "id": "sc_smart_var_strip", "class": "dlg-check", "checked": false, "text": "前缀路由创建后去除该前缀（默认关闭）", "style": { "height": "22px" } },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "26px", "gap": "8px" },
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "全局前缀：", "style": { "width": "64px" } },
+                                { "type": "edit_box", "id": "sc_smart_var_global_pfx", "class": "dlg-input", "style": { "flex": "1", "placeholder": "全_,g_" } },
+                                { "type": "label", "class": "dlg-label", "text": "程序集前缀：", "style": { "width": "76px" } },
+                                { "type": "edit_box", "id": "sc_smart_var_asm_pfx", "class": "dlg-input", "style": { "flex": "1", "placeholder": "集_,程序集_,m_,c_" } }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "style": { "margin-top": "2px" },
+                      "children": [
+                        { "type": "button", "class": "dlg-btn", "text": "编辑名称输入词组(&E)...", "command": "edit_phrases", "style": { "width": "164px" } }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "显示与设计",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "padding": "10px 14px", "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "代码配色方案：", "style": { "width": "124px" } },
+                        {
+                          "type": "combo_box",
+                          "id": "sc_scheme",
+                          "class": "dlg-combo",
+                          "style": { "flex": "1" }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "代码编辑器字体：", "style": { "width": "124px" } },
+                        { "type": "label", "id": "sc_font_label", "class": "dlg-label", "text": "SimSun, 12px", "style": { "flex": "1" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "选择字体(&F)...", "command": "pick_code_font", "style": { "width": "104px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "代码编辑器字号 (px)：", "style": { "width": "124px" } },
+                        { "type": "number_box", "id": "sc_font_size", "class": "dlg-num", "min": 9, "max": 36, "step": 1, "value": 12, "style": { "width": "84px" } },
+                        { "type": "box", "style": { "width": "16px" } },
+                        { "type": "label", "class": "dlg-label", "text": "语句行间距 (px)：", "style": { "width": "104px" } },
+                        { "type": "number_box", "id": "sc_stmt_lead", "class": "dlg-num", "min": 0, "max": 32, "step": 1, "value": 4, "style": { "width": "84px" } }
+                      ]
+                    },
+                    {
+                      "type": "group_box",
+                      "class": "dlg-group",
+                      "text": "代码编辑器显示与引导线",
+                      "style": { "height": "142px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "style": { "padding": "16px 12px 8px 12px", "gap": "4px" },
+                          "children": [
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "24px", "gap": "12px" },
+                              "children": [
+                                { "type": "check_box", "id": "sc_linenum", "class": "dlg-check", "checked": true, "text": "显示行号栏", "style": { "flex": "1" } },
+                                { "type": "check_box", "id": "sc_code_grid", "class": "dlg-check", "checked": false, "text": "显示易语言表格辅助线", "style": { "flex": "1" } }
+                              ]
+                            },
+                            { "type": "check_box", "id": "sc_scroll_beyond", "class": "dlg-check", "checked": true, "text": "允许滚动超过最后一行（底部保留空白画布）" },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "24px", "gap": "12px" },
+                              "children": [
+                                { "type": "check_box", "id": "sc_block_lines", "class": "dlg-check", "checked": true, "text": "显示流程块连接线", "style": { "flex": "1" } },
+                                { "type": "check_box", "id": "sc_dotted_branch", "class": "dlg-check", "checked": true, "text": "分支流程线使用虚线", "style": { "flex": "1" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "24px", "gap": "12px" },
+                              "children": [
+                                { "type": "check_box", "id": "sc_arg_lines", "class": "dlg-check", "checked": true, "text": "展开参数表显示连接线与格线", "style": { "flex": "1" } },
+                                { "type": "check_box", "id": "sc_arg_names", "class": "dlg-check", "checked": false, "text": "语句行尾显示参数名提示", "style": { "flex": "1" } }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "group_box",
+                      "class": "dlg-group",
+                      "text": "窗口设计器点阵与吸附",
+                      "style": { "height": "92px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "style": { "padding": "16px 12px 8px 12px", "gap": "6px" },
+                          "children": [
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "24px", "gap": "12px" },
+                              "children": [
+                                { "type": "check_box", "id": "sc_design_grid", "class": "dlg-check", "checked": true, "text": "显示对齐点阵网格", "style": { "flex": "1" } },
+                                { "type": "check_box", "id": "sc_snap_grid", "class": "dlg-check", "checked": true, "text": "拖动/缩放组件时吸附网格", "style": { "flex": "1" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "28px", "gap": "8px" },
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "点阵横向间距 (px)：", "style": { "width": "120px" } },
+                                { "type": "number_box", "id": "sc_grid_w", "class": "dlg-num", "min": 2, "max": 64, "step": 1, "value": 8, "style": { "width": "76px" } },
+                                { "type": "box", "style": { "width": "18px" } },
+                                { "type": "label", "class": "dlg-label", "text": "点阵纵向间距 (px)：", "style": { "width": "120px" } },
+                                { "type": "number_box", "id": "sc_grid_h", "class": "dlg-num", "min": 2, "max": 64, "step": 1, "value": 8, "style": { "width": "76px" } }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "语法配色",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "配色方案", "style": { "width": "66px" } },
+                        {
+                          "type": "combo_box",
+                          "id": "sc_syntax_scheme",
+                          "class": "dlg-combo",
+                          "style": { "flex": "1" }
+                        },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "保存方案…", "command": "save_scheme", "style": { "width": "88px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "id": "sc_rename", "text": "改名", "command": "rename_scheme", "style": { "width": "56px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "id": "sc_delete", "text": "删除", "command": "delete_scheme", "style": { "width": "56px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "重置颜色", "command": "reset_colors", "style": { "width": "78px" } }
+                      ]
+                    },
+                    {
+                      "type": "column",
+                      "id": "sc_color_grid",
+                      "style": { "flex": "1", "gap": "9px" }
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "背景图片", "style": { "width": "66px" } },
+                        { "type": "edit_box", "class": "dlg-input", "id": "sc_image_path", "style": { "flex": "1", "placeholder": "留空使用纯色背景" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "浏览…", "command": "browse_image", "style": { "width": "74px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "清除", "command": "clear_image", "style": { "width": "56px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "显示方式", "style": { "width": "66px" } },
+                        { "type": "combo_box", "class": "dlg-combo", "id": "sc_image_mode", "style": { "width": "160px" }, "items": ["铺满裁切", "完整显示", "拉伸", "原图居中"], "selected": 0 },
+                        { "type": "label", "class": "dlg-label", "text": "图片不透明度", "style": { "width": "98px" } },
+                        { "type": "slider", "id": "sc_image_slider", "min": 0, "max": 100, "value": 18, "style": { "flex": "1", "height": "20px" } },
+                        { "type": "number_box", "class": "dlg-num", "id": "sc_image_opacity", "min": 0, "max": 100, "step": 1, "value": 18, "style": { "width": "80px" } },
+                        { "type": "label", "class": "dlg-label", "text": "%", "style": { "width": "18px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "分享方案", "style": { "width": "66px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "id": "sc_import", "text": "导入 JSON…", "command": "import_scheme", "style": { "width": "106px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "id": "sc_export", "text": "导出 JSON…", "command": "export_scheme", "style": { "width": "106px" } },
+                        { "type": "label", "class": "dlg-hint", "text": "JSON 不包含图片和本机路径", "style": { "flex": "1", "height": "20px" } }
+                      ]
+                    },
+                    {
+                      "type": "label",
+                      "id": "sc_color_hint",
+                      "class": "dlg-hint",
+                      "text": "点击色块或输入 #RRGGBB / #RRGGBBAA，在当前代码页实时预览。取消可还原。",
+                      "style": { "height": "18px" }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "编译与目录",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "padding": "10px 14px", "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "编译目标架构：", "style": { "width": "122px" } },
+                        {
+                          "type": "combo_box",
+                          "id": "sc_target_arch",
+                          "class": "dlg-combo",
+                          "style": { "flex": "1" },
+                          "items": ["Win32 (x86 32位)", "Win64 (x64 静态链接)", "Linux x64 (glibc 2.28 交叉编译)", "Android x86_64", "Android ARM64"],
+                          "selected": 0
+                        }
+                      ]
+                    },
+                    {
+                      "type": "label",
+                      "class": "dlg-hint",
+                      "text": "Win64 用 --static --x64；Linux x64 用 --static --linux-x64 链接 linux-x64-glibc。",
+                      "style": { "height": "18px" }
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "默认编译输出目录：", "style": { "width": "122px" } },
+                        { "type": "edit_box", "id": "sc_out_dir", "class": "dlg-input", "style": { "flex": "1", "placeholder": "默认输出到源程序同目录" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_out_dir", "style": { "width": "34px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "支持库元数据目录：", "style": { "width": "122px" } },
+                        { "type": "edit_box", "id": "sc_lib_dir", "class": "dlg-input", "style": { "flex": "1", "placeholder": "留空自动查找" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "模块搜索目录：", "style": { "width": "122px" } },
+                        { "type": "edit_box", "id": "sc_mod_dirs", "class": "dlg-input", "style": { "flex": "1", "placeholder": "多个目录用分号分隔（同步至 paths.moduleDirs）" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_mod_dir", "style": { "width": "34px" } }
+                      ]
+                    },
+                    {
+                      "type": "group_box",
+                      "class": "dlg-group",
+                      "text": "编译期运行检查开关 (easycl)",
+                      "style": { "height": "114px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "style": { "padding": "16px 12px 8px 12px", "gap": "4px" },
+                          "children": [
+                            { "type": "check_box", "id": "sc_fast_array", "class": "dlg-check", "checked": false, "text": "快速数组访问方式（关闭数组越界检查 --no-bounds-check）" },
+                            { "type": "check_box", "id": "sc_dll_stack", "class": "dlg-check", "checked": true, "text": "DLL 堆栈检查（调用外部 DLL 后校验栈平衡 --dll-stack-check）" },
+                            { "type": "check_box", "id": "sc_check_byref", "class": "dlg-check", "checked": true, "text": "严格参数参考传递检查（校验传址实参兼容性 --check-byref）" }
+                          ]
+                        }
+                      ]
+                    },
+                    { "type": "check_box", "id": "sc_ask_deps", "class": "dlg-check", "checked": true, "text": "非独立编译后询问写出相关库" },
+                    { "type": "check_box", "id": "sc_save_before_build", "class": "dlg-check", "checked": true, "text": "运行或编译前自动保存当前工程" }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "安全与存根",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "padding": "12px 14px", "gap": "10px" },
+                  "children": [
+                    {
+                      "type": "group_box",
+                      "class": "dlg-group",
+                      "text": "可执行程序清单 / 存根 (Manifest)",
+                      "style": { "height": "154px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "style": { "padding": "16px 12px 10px 12px", "gap": "6px" },
+                          "children": [
+                            { "type": "radio", "id": "sc_manifest_default", "class": "dlg-radio", "group": 3, "checked": true, "text": "默认清单（自动嵌入 ComCtl 6.0 视觉样式清单）" },
+                            { "type": "radio", "id": "sc_manifest_none", "class": "dlg-radio", "group": 3, "text": "不写入程序清单（--no-manifest）" },
+                            { "type": "radio", "id": "sc_manifest_custom", "class": "dlg-radio", "group": 3, "text": "自定义外部清单文件（--manifest <路径>）" },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "清单文件路径：", "style": { "width": "94px" } },
+                                { "type": "edit_box", "id": "sc_manifest_path", "class": "dlg-input", "style": { "flex": "1", "placeholder": "选择 .manifest 文件（自定义清单模式生效）" } },
+                                { "type": "button", "id": "sc_manifest_browse", "class": "dlg-btn-sm", "text": "...", "command": "browse_manifest", "style": { "width": "34px" } }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "group_box",
+                      "class": "dlg-group",
+                      "text": "编译安全与花指令混淆",
+                      "style": { "height": "96px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "style": { "padding": "16px 12px 10px 12px", "gap": "6px" },
+                          "children": [
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "花指令插入级别（0 为关闭，范围 0..10）：", "style": { "flex": "1" } },
+                                { "type": "number_box", "id": "sc_noise_level", "class": "dlg-num", "min": 0, "max": 10, "step": 1, "value": 0, "style": { "width": "88px" } }
+                              ]
+                            },
+                            {
+                              "type": "label",
+                              "class": "dlg-hint",
+                              "text": "说明：easycl 当前已解析并保留 --noise-level 级别参数，待后续 LLVM/OLLVM 混淆 Pass 接入生效。",
+                              "style": { "height": "20px" }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "编译事件",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "padding": "10px 12px", "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "style": { "gap": "6px" },
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "编译前动作（调用 easycl 之前按顺序执行）：", "style": { "flex": "1" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "+ 添加", "command": "pre_add", "style": { "width": "62px", "padding-x": "6px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "编辑", "command": "pre_edit", "style": { "width": "48px", "padding-x": "6px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "删除", "command": "pre_del", "style": { "width": "48px", "padding-x": "6px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "上移", "command": "pre_up", "style": { "width": "48px", "padding-x": "6px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "下移", "command": "pre_down", "style": { "width": "48px", "padding-x": "6px" } }
+                      ]
+                    },
+                    { "type": "list_view", "id": "sc_pre_list", "class": "dlg-list", "style": { "flex": "1", "min-height": "116px" } },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "style": { "gap": "6px" },
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "编译后动作（产物落地后按顺序执行，可自由增删改排序）：", "style": { "flex": "1" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "+ 添加", "command": "post_add", "style": { "width": "62px", "padding-x": "6px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "编辑", "command": "post_edit", "style": { "width": "48px", "padding-x": "6px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "删除", "command": "post_del", "style": { "width": "48px", "padding-x": "6px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "上移", "command": "post_up", "style": { "width": "48px", "padding-x": "6px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "下移", "command": "post_down", "style": { "width": "48px", "padding-x": "6px" } }
+                      ]
+                    },
+                    { "type": "list_view", "id": "sc_post_list", "class": "dlg-list", "style": { "flex": "1", "min-height": "124px" } },
+                    { "type": "check_box", "id": "sc_events_on_debug", "class": "dlg-check", "checked": false, "text": "调试运行 (F5) 时也执行编译前/后动作（默认仅在编译 / 静态编译 / 易包编译时执行）" },
+                    { "type": "label", "class": "dlg-hint", "text": "提示：命令以 '-' 开头表示失败时忽略继续；支持 $(TargetPath) 等宏与内置 @hash，双击列表行可直接编辑。" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "恢复默认", "command": "reset_defaults", "style": { "width": "86px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确定(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "应用(&A)", "command": "apply", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

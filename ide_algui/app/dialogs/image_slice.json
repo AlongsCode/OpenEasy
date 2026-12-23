@@ -1,0 +1,64 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "图片文件名：", "style": { "width": "98px" } },
+            { "type": "edit_box", "id": "is_path", "class": "dlg-input", "text": "assets/toolbar_icons.png", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_img", "style": { "width": "34px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "单图宽度 (px)：", "style": { "width": "98px" } },
+            { "type": "number_box", "id": "is_w", "class": "dlg-num", "min": 1, "max": 512, "value": 16, "style": { "width": "92px" } },
+            { "type": "box", "style": { "width": "18px" } },
+            { "type": "label", "class": "dlg-label", "text": "单图高度 (px)：", "style": { "width": "98px" } },
+            { "type": "number_box", "id": "is_h", "class": "dlg-num", "min": 1, "max": 512, "value": 16, "style": { "width": "92px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "背景透明色：", "style": { "width": "98px" } },
+            { "type": "color_picker", "id": "is_trans", "class": "dlg-color", "style": { "width": "92px" } },
+            { "type": "check_box", "id": "is_use_trans", "class": "dlg-check", "checked": true, "text": "将此颜色设为透明底色", "style": { "flex": "1" } }
+          ]
+        },
+        {
+          "type": "column",
+          "class": "dlg-card",
+          "style": { "height": "66px" },
+          "children": [
+            {
+              "type": "label",
+              "class": "dlg-hint",
+              "text": "所选图片将按单图宽度与高度水平等分切为若干同尺寸帧加入当前图片组。注：若当前图片组不为空，切片尺寸将锁定为已有单帧尺寸。",
+              "wrap": true,
+              "valign": "top",
+              "style": { "flex": "1" }
+            }
+          ]
+        },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

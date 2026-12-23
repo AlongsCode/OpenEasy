@@ -1,0 +1,2 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	XP风格	xplib_fnSetXP	xplib_fnSetXP	src/commands/fn_set_xp.rs

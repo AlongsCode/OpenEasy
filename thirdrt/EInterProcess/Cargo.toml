@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "e_inter_process"
+version = "2.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "e_inter_process"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../edk/rust/crates/edk" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+    "Win32_System_IO", "Win32_System_Mailslots", "Win32_System_Memory",
+    "Win32_System_Pipes",
+] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+libc = "0.2"
+memmap2 = "0.9"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

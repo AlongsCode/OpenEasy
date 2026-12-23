@@ -1,0 +1,36 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "支持库文件：", "style": { "width": "82px" } },
+            { "type": "edit_box", "id": "il_path", "class": "dlg-input", "text": "", "style": { "flex": "1", "placeholder": "请选择 .fne / .fnr / .npk / .opk 支持库文件..." } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_fne", "style": { "width": "34px" } }
+          ]
+        },
+        { "type": "progress_bar", "id": "il_prog", "class": "dlg-progress", "value": 0.0 },
+        {
+          "type": "edit_box",
+          "id": "il_log",
+          "class": "dlg-memo",
+          "text": "请选择要安装的支持库文件（*.fne / *.fnr / *.npk / *.opk），点击「开始安装(&I)」将执行：\n1. 计算文件 SHA-256 指纹并复制到当前支持库目录（若同目录存在配套 .fnr 也会自动一并复制）；\n2. 刷新本地支持库清单并在 32 位独立沙盒中安全探测元数据（中文名、版本、GUID、命令/类型/组件数）；\n3. 写入本地 SHA-256 元数据缓存并实时刷新支持库配置与左侧支持库树。",
+          "style": { "readonly": 1 }
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "开始安装(&I)", "command": "install", "style": { "width": "108px" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

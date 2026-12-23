@@ -1,0 +1,4 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	打印	echartbar_fnBarPrint	echartbar_fnBarPrint	commands/fnBarPrint.cpp
+1	打印	echartbar_fnPiePrint	echartbar_fnPiePrint	commands/fnPiePrint.cpp
+2	打印	echartbar_fnLinePrint	echartbar_fnLinePrint	commands/fnLinePrint.cpp

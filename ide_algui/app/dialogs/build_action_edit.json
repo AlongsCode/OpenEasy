@@ -1,0 +1,67 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "style": { "gap": "8px" },
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "动作名称：", "style": { "width": "76px" } },
+            { "type": "edit_box", "id": "bae_name", "class": "dlg-input", "style": { "flex": "1", "placeholder": "可选，如：计算产物哈希 / UPX 压缩 / 代码签名（留空按命令显示）" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "命令行：", "style": { "width": "76px" } },
+            { "type": "edit_box", "id": "bae_cmd", "class": "dlg-input", "style": { "flex": "1", "placeholder": "如：@hash md5,sha256 \"$(TargetPath)\" 或 -md5.exe \"$(TargetPath)\"" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_exe", "style": { "width": "34px", "padding-x": "0px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "插入宏：", "style": { "width": "76px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "$(TargetPath)", "command": "ins_target_path", "style": { "width": "96px", "padding-x": "4px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "$(TargetDir)", "command": "ins_target_dir", "style": { "width": "88px", "padding-x": "4px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "$(TargetName)", "command": "ins_target_name", "style": { "width": "98px", "padding-x": "4px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "$(ProjectDir)", "command": "ins_project_dir", "style": { "width": "90px", "padding-x": "4px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "$(Arch)", "command": "ins_arch", "style": { "width": "60px", "padding-x": "4px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "快捷填充：", "style": { "width": "76px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "MD5 + SHA-256", "command": "tpl_hash_both", "style": { "width": "108px", "padding-x": "6px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "仅 MD5", "command": "tpl_hash_md5", "style": { "width": "68px", "padding-x": "6px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "仅 SHA-256", "command": "tpl_hash_sha256", "style": { "width": "86px", "padding-x": "6px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "$(Mode)", "command": "ins_mode", "style": { "width": "68px", "padding-x": "4px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "$(TargetExt)", "command": "ins_target_ext", "style": { "width": "92px", "padding-x": "4px" } }
+          ]
+        },
+        { "type": "check_box", "id": "bae_enabled", "class": "dlg-check", "checked": true, "text": "启用此编译动作" },
+        { "type": "check_box", "id": "bae_ignore_fail", "class": "dlg-check", "checked": false, "text": "执行失败时仅提示警告并继续（等效于命令行前加 '-' 前缀）" },
+        { "type": "label", "id": "bae_hint", "class": "dlg-hint", "text": "内置 @hash 零外部依赖且跨平台；外部命令支持 PATH 工具、脚本与任意参数。" },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "确定(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

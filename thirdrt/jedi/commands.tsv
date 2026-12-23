@@ -1,0 +1,10 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	开始		jedi_Start	commands/Start.cpp
+1	结束		jedi_End	commands/End.cpp
+2	跟踪		jedi_Trail	commands/Trail.cpp
+3	按下		jedi_DoClick	commands/DoClick.cpp
+4	按下		jedi_DoClick_2	commands/DoClick_4.cpp
+5	载入文件		jedi_LoadFromFile	commands/LoadFromFile.cpp
+6	存入文件		jedi_SaveToFile	commands/SaveToFile.cpp
+7	打开		jedi_Execute	commands/Execute.cpp
+8	按下		jedi_DoClick_3	commands/DoClick_8.cpp

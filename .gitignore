@@ -1,0 +1,75 @@
+# ---- Build outputs ----
+/bin/
+/dist/
+build/
+build-*/
+out/
+out_*/
+target/
+Debug/
+Release/
+x64/
+Win32/
+!/ide_algui/algui/src/backend/win32/
+!/ide_algui/app/platform/win32/
+!/edk/include/edk/os/win32/
+obj-*/
+.vs/
+.vscode/
+
+# ---- Compiler / linker intermediates ----
+*.obj
+*.pch
+*.pdb
+*.ipdb
+*.iobj
+*.ilk
+*.tlog
+*.idb
+*.exp
+*.res
+*.aps
+*.rlib
+*.rmeta
+
+# ---- Binaries (produced by the build, never committed) ----
+*.exe
+*.dll
+*.fne
+*.fnr
+*.lib
+/tools/linux-x64-glibc-sysroot/
+
+# ---- Misc ----
+*.log
+*.bak
+*.user
+*.suo
+*.sdf
+*.opensdf
+*.db
+temp_*
+_commit_msg.txt
+__pycache__/
+*.pyc
+
+# Local reverse-engineering material; never publish.
+/dm_re/
+
+# Local automation notes: do not publish per-checkout instructions or logs.
+AGENTS.md
+HANDOFF.md
+AI_README.md
+CLAUDE.md
+.codex/
+.claude/
+.cursor/
+
+# easycl test fixtures and resources are binary on purpose
+!easycl/resources/*.bin
+!easycl/resources/*.ico
+!easycl/resources/*.manifest
+!easycl/tests/data/*.bin
+
+# Win32 support library source is distinct from MSBuild output directories.
+!/thirdrt/win32/

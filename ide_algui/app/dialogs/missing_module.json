@@ -1,0 +1,29 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "label",
+          "class": "dlg-hint",
+          "text": "程序中引入的以下易模块文件已经无法找到，请选中并浏览指定其实际存在位置：",
+          "wrap": true,
+          "style": { "height": "26px" }
+        },
+        { "type": "list_view", "id": "mmod_list", "class": "dlg-list" },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "浏览(&V)...", "command": "browse_missing", "style": { "width": "94px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

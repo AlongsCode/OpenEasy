@@ -1,0 +1,61 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	全局命令一	iext5_fn_Global_function1	iext5_fn_Global_function1	commands/fn_Global_function1.cpp
+1	???		edk_iext5_cmd_1	commands/edk_iext5_cmd_1.cpp
+2	???		edk_iext5_cmd_2	commands/edk_iext5_cmd_2.cpp
+3	???		edk_iext5_cmd_3	commands/edk_iext5_cmd_3.cpp
+4	???		edk_iext5_cmd_4	commands/edk_iext5_cmd_4.cpp
+5	???		edk_iext5_cmd_5	commands/edk_iext5_cmd_5.cpp
+6	???		edk_iext5_cmd_6	commands/edk_iext5_cmd_6.cpp
+7	???		edk_iext5_cmd_7	commands/edk_iext5_cmd_7.cpp
+8	???		edk_iext5_cmd_8	commands/edk_iext5_cmd_8.cpp
+9	???		edk_iext5_cmd_9	commands/edk_iext5_cmd_9.cpp
+10	???		edk_iext5_cmd_10	commands/edk_iext5_cmd_10.cpp
+11	???		edk_iext5_cmd_11	commands/edk_iext5_cmd_11.cpp
+12	???		edk_iext5_cmd_12	commands/edk_iext5_cmd_12.cpp
+13	???		edk_iext5_cmd_13	commands/edk_iext5_cmd_13.cpp
+14	???		edk_iext5_cmd_14	commands/edk_iext5_cmd_14.cpp
+15	???		edk_iext5_cmd_15	commands/edk_iext5_cmd_15.cpp
+16	???		edk_iext5_cmd_16	commands/edk_iext5_cmd_16.cpp
+17	???		edk_iext5_cmd_17	commands/edk_iext5_cmd_17.cpp
+18	???		edk_iext5_cmd_18	commands/edk_iext5_cmd_18.cpp
+19	???		edk_iext5_cmd_19	commands/edk_iext5_cmd_19.cpp
+20	关联组件	iext5_fn_QTip_AddTip	iext5_fn_QTip_AddTip	commands/fn_QTip_AddTip.cpp
+21	关联工具条	iext5_fn_QTip_AddToolBar	iext5_fn_QTip_AddToolBar	commands/fn_QTip_AddToolBar.cpp
+22	???		edk_iext5_cmd_22	commands/edk_iext5_cmd_22.cpp
+23	???		edk_iext5_cmd_23	commands/edk_iext5_cmd_23.cpp
+24	批量关联组件	iext5_fn_QTip_AddTips	iext5_fn_QTip_AddTips	commands/fn_QTip_AddTips.cpp
+25	???		edk_iext5_cmd_25	commands/edk_iext5_cmd_25.cpp
+26	弹出提示框	iext5_fn_QTip_ShowHelpTooltip	iext5_fn_QTip_ShowHelpTooltip	commands/fn_QTip_ShowHelpTooltip.cpp
+27	???		edk_iext5_cmd_27	commands/edk_iext5_cmd_27.cpp
+28	???		edk_iext5_cmd_28	commands/edk_iext5_cmd_28.cpp
+29	???		edk_iext5_cmd_29	commands/edk_iext5_cmd_29.cpp
+30	???		edk_iext5_cmd_30	commands/edk_iext5_cmd_30.cpp
+31	???		edk_iext5_cmd_31	commands/edk_iext5_cmd_31.cpp
+32	???		edk_iext5_cmd_32	commands/edk_iext5_cmd_32.cpp
+33	???		edk_iext5_cmd_33	commands/edk_iext5_cmd_33.cpp
+34	???		edk_iext5_cmd_34	commands/edk_iext5_cmd_34.cpp
+35	???		edk_iext5_cmd_35	commands/edk_iext5_cmd_35.cpp
+36	???		edk_iext5_cmd_36	commands/edk_iext5_cmd_36.cpp
+37	???		edk_iext5_cmd_37	commands/edk_iext5_cmd_37.cpp
+38	???		edk_iext5_cmd_38	commands/edk_iext5_cmd_38.cpp
+39	???		edk_iext5_cmd_39	commands/edk_iext5_cmd_39.cpp
+40	???		edk_iext5_cmd_40	commands/edk_iext5_cmd_40.cpp
+41	???		edk_iext5_cmd_41	commands/edk_iext5_cmd_41.cpp
+42	???		edk_iext5_cmd_42	commands/edk_iext5_cmd_42.cpp
+43	???		edk_iext5_cmd_43	commands/edk_iext5_cmd_43.cpp
+44	???		edk_iext5_cmd_44	commands/edk_iext5_cmd_44.cpp
+45	???		edk_iext5_cmd_45	commands/edk_iext5_cmd_45.cpp
+46	???		edk_iext5_cmd_46	commands/edk_iext5_cmd_46.cpp
+47	???		edk_iext5_cmd_47	commands/edk_iext5_cmd_47.cpp
+48	???		edk_iext5_cmd_48	commands/edk_iext5_cmd_48.cpp
+49	???		edk_iext5_cmd_49	commands/edk_iext5_cmd_49.cpp
+50	???		edk_iext5_cmd_50	commands/edk_iext5_cmd_50.cpp
+51	???		edk_iext5_cmd_51	commands/edk_iext5_cmd_51.cpp
+52	???		edk_iext5_cmd_52	commands/edk_iext5_cmd_52.cpp
+53	???		edk_iext5_cmd_53	commands/edk_iext5_cmd_53.cpp
+54	???		edk_iext5_cmd_54	commands/edk_iext5_cmd_54.cpp
+55	???		edk_iext5_cmd_55	commands/edk_iext5_cmd_55.cpp
+56	???		edk_iext5_cmd_56	commands/edk_iext5_cmd_56.cpp
+57	???		edk_iext5_cmd_57	commands/edk_iext5_cmd_57.cpp
+58	???		edk_iext5_cmd_58	commands/edk_iext5_cmd_58.cpp
+59	???		edk_iext5_cmd_59	commands/edk_iext5_cmd_59.cpp

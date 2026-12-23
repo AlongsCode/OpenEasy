@@ -1,0 +1,32 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "label",
+          "class": "dlg-hint",
+          "text": "每行一条词组（格式：词组=拼音简码），在代码区输入简码即可快速补全：",
+          "style": { "height": "22px" }
+        },
+        {
+          "type": "edit_box",
+          "id": "pe_text",
+          "class": "dlg-memo"
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "自动整理(&A)", "command": "sort_dedup", "style": { "width": "98px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+[package]
+name = "easy_android"
+version = "1.0.0"
+edition = "2021"
+description = "OpenEasy native Android packager, ADB debugger bridge, and Java/Kotlin EDK installer"
+
+[lib]
+name = "easy_android"
+path = "src/lib.rs"
+
+[[bin]]
+name = "easy_android"
+path = "src/bin/easy_android.rs"
+
+[[bin]]
+name = "easy_java_edk"
+path = "src/bin/easy_java_edk.rs"
+
+[dependencies]
+percent-encoding = "2.3.2"
+regex = "1.13.2"
+serde_json = "1.0.157"
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+url = "2.5.9"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,1199 @@
+//! 互联网支持库入口与元数据注册（槽位 0..=24 对齐原版，25..=293 为扩展能力）。
+
+pub mod attr_schema;
+pub mod cache;
+pub mod commands;
+pub mod constants;
+pub mod cron_sched;
+pub mod crypto;
+pub mod ftp_client;
+pub mod ftp_server;
+pub mod html_parser;
+pub mod http_client;
+pub mod http_server;
+pub mod legacy;
+pub mod runtime;
+pub mod smtp_client;
+pub mod types;
+pub mod ws_client;
+pub mod ws_server;
+
+fn internet_on_notify(
+    msg: edk::abi::NotifyLib,
+    _p1: edk::abi::NotifyParam,
+    _p2: edk::abi::NotifyParam,
+) -> edk::abi::NotifyRet {
+    if msg == edk::abi::NotifyLib::NAS_GET_ATTR_SCHEMA {
+        return edk::abi::notify_ptr(attr_schema::attr_schema_table());
+    }
+    if msg == edk::abi::NotifyLib::FREE_LIB_DATA {
+        legacy::shutdown();
+        runtime::mark_shutdown();
+        return edk::abi::notify_result::OK;
+    }
+    edk::abi::notify_result::ERR
+}
+
+const EXPORTED_COMMANDS: [edk::CmdEntry; commands::COMMANDS.len()] =
+    edk::library::with_android_commands(commands::COMMANDS);
+static EXPORTED_TYPES: [edk::abi::LibDataTypeInfo; types::TYPES.len()] =
+    edk::library::with_android_types(types::TYPES);
+
+edk::edk_scaffold_library! {
+    notify_name: "internet_ProcessNotifyLib",
+    guid: "707ca37322474f6ca841f0e224f4b620",
+    name: "互联网支持库",
+    version: (3, 0, 0),
+    rq_sys_ver: (6, 0),
+    rq_krnl_ver: (6, 0),
+    explain: "跨平台互联网支持库（v3.0）：完整保留原版互联网支持库 25 个 SMTP/HTTP/FTP/拨号命令槽位，并升级内置现代全栈 HTTP/1.1+HTTP/2+HTTPS 服务器与客户端、SSE 流式推送、静态文件（ETag/Range）、CORS/Session/Gzip/限流、WebSocket 服务端与客户端（ws/wss）、无锁内存缓存、Cron 定时任务、现代密码学（AES-GCM/RSA/JWT）、HTML5 CSS3 解析器，深度集成属性路由（@GET/@POST/@中间件）与核心库 @异步/@可错误 协程运行时。",
+    state: edk::abi::LibState(edk::abi::LibState::OS_WIN.raw() | edk::abi::LibState::OS_LINUX.raw() | edk::abi::LibState::OS_ANDROID.raw()),
+    author: "大有吴涛易语言软件公司",
+    zip_code: "116001",
+    address: "辽宁省大连市中山区人民路55号亚太国际金融中心",
+    photo: "+86(0411)39895831",
+    fax: "+86(0411)39895834",
+    email: "service@dywt.com.cn",
+    home_page: "http://www.eyuyan.com",
+    other: "祝您一帆风顺，心想事成！",
+    depend_libs: ["user32.lib", "gdi32.lib", "comctl32.lib", "ws2_32.lib", "userenv.lib", "bcrypt.lib", "ntdll.lib", "synchronization.lib", "advapi32.lib", "crypt32.lib", "iphlpapi.lib", "rasapi32.lib"],
+    categories: (3, "0000邮件发送\00000HTTP及FTP操作\00000拨号上网\0"),
+    commands: EXPORTED_COMMANDS,
+    constants: constants::CONSTANTS,
+    data_types: EXPORTED_TYPES,
+    on_notify: internet_on_notify,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::ffi::{c_char, c_void, CStr};
+    use std::alloc::{alloc_zeroed, dealloc, Layout};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
+
+    use edk::abi::*;
+
+    static MOCK_HEAP: OnceLock<Mutex<HashMap<usize, Layout>>> = OnceLock::new();
+
+    struct MockTask {
+        done: bool,
+        text: Option<String>,
+        bin: Option<Vec<u8>>,
+        i64_val: Option<i64>,
+        cbs: Vec<(PfnTaskCompleteCb, usize)>,
+    }
+
+    static MOCK_TASKS: OnceLock<Mutex<HashMap<i64, MockTask>>> = OnceLock::new();
+    static MOCK_TASK_COND: OnceLock<Condvar> = OnceLock::new();
+    static MOCK_NEXT_TID: AtomicI64 = AtomicI64::new(100);
+
+    unsafe extern "C" fn mock_create_task() -> i64 {
+        let tid = MOCK_NEXT_TID.fetch_add(1, Ordering::Relaxed);
+        MOCK_TASKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .insert(
+                tid,
+                MockTask {
+                    done: false,
+                    text: None,
+                    bin: None,
+                    i64_val: None,
+                    cbs: Vec::new(),
+                },
+            );
+        tid
+    }
+
+    unsafe extern "C" fn mock_retain_task(_tid: i64) {}
+    unsafe extern "C" fn mock_cancel_task(_tid: i64) {}
+    unsafe extern "C" fn mock_is_done(tid: i64) -> Bool {
+        let map = MOCK_TASKS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+        if map.get(&tid).map(|t| t.done).unwrap_or(false) { 1 } else { 0 }
+    }
+    unsafe extern "C" fn mock_complete_mdata(_tid: i64, _val: *const MDataInf) {}
+
+    fn finish_mock_task(tid: i64, f: impl FnOnce(&mut MockTask)) {
+        let cbs = {
+            let mut map = MOCK_TASKS
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap();
+            if let Some(t) = map.get_mut(&tid) {
+                t.done = true;
+                f(t);
+                core::mem::take(&mut t.cbs)
+            } else {
+                Vec::new()
+            }
+        };
+        MOCK_TASK_COND.get_or_init(Condvar::new).notify_all();
+        for (cb, u) in cbs {
+            unsafe { cb(tid, u as *mut c_void) };
+        }
+    }
+
+    unsafe extern "C" fn mock_complete_text(tid: i64, utf8: *const u8, len: usize) {
+        let s = if utf8.is_null() {
+            String::new()
+        } else {
+            let slice = core::slice::from_raw_parts(utf8, len);
+            String::from_utf8_lossy(slice).into_owned()
+        };
+        finish_mock_task(tid, |t| t.text = Some(s));
+    }
+
+    unsafe extern "C" fn mock_complete_bin(tid: i64, d: *const u8, l: usize) {
+        let v = if d.is_null() || l == 0 {
+            Vec::new()
+        } else {
+            core::slice::from_raw_parts(d, l).to_vec()
+        };
+        finish_mock_task(tid, |t| t.bin = Some(v));
+    }
+
+    unsafe extern "C" fn mock_complete_i64(tid: i64, v: i64) {
+        finish_mock_task(tid, |t| t.i64_val = Some(v));
+    }
+
+    unsafe extern "C" fn mock_try_poll_coro(
+        _tid: i64,
+        _r: PfnCoroResume,
+        _h: *mut c_void,
+        _o: *mut MDataInf,
+    ) -> Bool {
+        0
+    }
+
+    unsafe extern "C" fn mock_take_result(tid: i64, out: *mut MDataInf) -> Bool {
+        let map = MOCK_TASKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap();
+        let Some(t) = map.get(&tid) else {
+            return 0;
+        };
+        if !t.done {
+            return 0;
+        }
+        if !out.is_null() {
+            if let Some(s) = &t.text {
+                (*out).dt_data_type = SDT_TEXT;
+                (*out).value.text_ptr = edk::host::clone_text(s);
+            } else if let Some(b) = &t.bin {
+                (*out).dt_data_type = SDT_BIN;
+                (*out).value.bin_ptr = edk::host::clone_bin(b);
+            } else if let Some(n) = t.i64_val {
+                (*out).dt_data_type = SDT_INT64;
+                (*out).value.int64_val = n;
+            }
+        }
+        1
+    }
+    unsafe extern "C" fn mock_block_on(_tid: i64, _o: *mut MDataInf) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_spawn_coro(_r: PfnCoroResume, _h: *mut c_void) {}
+    unsafe extern "C" fn mock_spawn_blocking(_r: PfnBlockingThunk, _e: *mut c_void) -> i64 {
+        0
+    }
+    unsafe extern "C" fn mock_sleep_ms(_ms: i32) -> i64 {
+        0
+    }
+    unsafe extern "C" fn mock_join_all(_ids: *const i64, _n: i32) -> i64 {
+        0
+    }
+    unsafe extern "C" fn mock_on_complete(
+        tid: i64,
+        cb: PfnTaskCompleteCb,
+        user: *mut c_void,
+    ) -> Bool {
+        let mut map = MOCK_TASKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap();
+        let Some(t) = map.get_mut(&tid) else {
+            return 1;
+        };
+        if t.done {
+            1
+        } else {
+            t.cbs.push((cb, user as usize));
+            0
+        }
+    }
+    unsafe extern "C" fn mock_release_task(tid: i64) {
+        let _ = MOCK_TASKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .remove(&tid);
+    }
+
+    unsafe extern "C" fn mock_complete_error(
+        _tid: i64,
+        _code: i32,
+        _msg_ptr: *const u8,
+        _msg_len: usize,
+        _src_ptr: *const u8,
+        _src_len: usize,
+    ) {}
+    unsafe extern "C" fn mock_complete_error_trace(
+        _tid: i64,
+        _code: i32,
+        _msg_ptr: *const u8,
+        _msg_len: usize,
+        _src_ptr: *const u8,
+        _src_len: usize,
+        _trace_ptr: *const u8,
+        _trace_len: usize,
+    ) {}
+    unsafe extern "C" fn mock_take_error(_tid: i64, _out_err: *mut edk::abi::ErrorInfoData) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_join_all_timeout(_ids: *const i64, _c: i32, _t: i32) -> i64 {
+        0
+    }
+    unsafe extern "C" fn mock_spawn_blocking_fallible(
+        _f: edk::abi::PfnBlockingFallibleThunk,
+        _e: *mut c_void,
+    ) -> i64 {
+        0
+    }
+
+    static MOCK_ASYNC_VTABLE: AsyncVTable = AsyncVTable {
+        abi_version: ASYNC_ABI_VERSION,
+        struct_size: core::mem::size_of::<AsyncVTable>() as u32,
+        create_task: mock_create_task,
+        retain_task: mock_retain_task,
+        release_task: mock_release_task,
+        cancel_task: mock_cancel_task,
+        is_done: mock_is_done,
+        complete_mdata: mock_complete_mdata,
+        complete_text_utf8: mock_complete_text,
+        complete_bin: mock_complete_bin,
+        complete_i64: mock_complete_i64,
+        try_poll_coro: mock_try_poll_coro,
+        take_result: mock_take_result,
+        block_on: mock_block_on,
+        on_complete: mock_on_complete,
+        spawn_coro: mock_spawn_coro,
+        spawn_blocking: mock_spawn_blocking,
+        sleep_ms: mock_sleep_ms,
+        join_all: mock_join_all,
+        complete_error: mock_complete_error,
+        take_error: mock_take_error,
+        join_all_timeout: mock_join_all_timeout,
+        spawn_blocking_fallible: mock_spawn_blocking_fallible,
+        complete_error_trace: mock_complete_error_trace,
+    };
+
+    unsafe extern "system" fn mock_notify_sys(
+        msg: NotifySys,
+        p1: NotifyParam,
+        _p2: NotifyParam,
+    ) -> NotifyRet {
+        if msg == NotifySys::NAS_GET_ASYNC_VTABLE {
+            return notify_ptr(&MOCK_ASYNC_VTABLE);
+        }
+        let heap = MOCK_HEAP.get_or_init(|| Mutex::new(HashMap::new()));
+        if msg == NotifySys::NRS_MALLOC {
+            let sz = p1.max(1);
+            let layout = Layout::from_size_align(sz, 8).unwrap();
+            let ptr = alloc_zeroed(layout);
+            if !ptr.is_null() {
+                heap.lock().unwrap().insert(ptr as usize, layout);
+            }
+            return ptr as NotifyRet;
+        }
+        if msg == NotifySys::NRS_MFREE {
+            if let Some(layout) = heap.lock().unwrap().remove(&p1) {
+                dealloc(p1 as *mut u8, layout);
+            }
+            return 1;
+        }
+        0
+    }
+
+    fn wait_mock_task_text(tid: i64) -> String {
+        let map = MOCK_TASKS.get().unwrap();
+        let cond = MOCK_TASK_COND.get_or_init(Condvar::new);
+        let mut g = map.lock().unwrap();
+        while !g.get(&tid).map(|t| t.done).unwrap_or(true) {
+            g = cond.wait(g).unwrap();
+        }
+        g.get(&tid).and_then(|t| t.text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn verify_commands_tsv_and_abi_metadata() {
+        let info = unsafe { &*edk_lib_info() };
+        let guid = unsafe { CStr::from_ptr(info.guid).to_str().unwrap() };
+        assert_eq!(guid, "707ca37322474f6ca841f0e224f4b620");
+        assert_eq!(info.data_type_count, 13);
+        assert_eq!(info.cmd_count, 294);
+        assert_eq!(info.cmd_count, commands::COMMANDS.len() as i32);
+
+        // Verify original internet.fne slots 0 and 24 are untouched
+        let sym0 = unsafe { CStr::from_ptr(commands::COMMANDS[0].symbol).to_str().unwrap() };
+        assert_eq!(sym0, "internet_fnConnectSmtpServer");
+        let sym24 = unsafe { CStr::from_ptr(commands::COMMANDS[24].symbol).to_str().unwrap() };
+        assert_eq!(sym24, "internet_fnRasHangUp");
+
+        // Verify slot 92 (25 + 67) is `_路由运行` (compiler ABI invariant!)
+        let sym92 = unsafe { CStr::from_ptr(commands::COMMANDS[92].symbol).to_str().unwrap() };
+        assert_eq!(sym92, "internet_fnRouteOp");
+
+        // Verify every data type's cmds_index stays within 25..294 and starts with ctor/dtor/copy
+        for dt in &types::TYPES {
+            let slice = unsafe { core::slice::from_raw_parts(dt.cmds_index, dt.cmd_count as usize) };
+            assert!(slice.len() >= 3);
+            for &idx in slice {
+                assert!((25..294).contains(&idx), "invalid member slot {idx}");
+            }
+        }
+
+        // Verify `commands.tsv` matches every single command symbol 1-to-1 for staticlib isolation!
+        let tsv_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("commands.tsv");
+        let tsv = std::fs::read_to_string(&tsv_path).expect("read commands.tsv");
+        let rows: Vec<Vec<&str>> = tsv
+            .lines()
+            .skip(1)
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.split('\t').collect())
+            .collect();
+        assert_eq!(
+            rows.len(),
+            commands::COMMANDS.len(),
+            "commands.tsv row count mismatch"
+        );
+        for (idx, cmd) in commands::COMMANDS.iter().enumerate() {
+            let expected_sym = unsafe { CStr::from_ptr(cmd.symbol).to_str().unwrap() };
+            assert_eq!(rows[idx][0], idx.to_string(), "slot mismatch at {idx}");
+            assert_eq!(rows[idx][3], expected_sym, "symbol mismatch at slot {idx}");
+        }
+    }
+
+    #[test]
+    fn http_v2_full_stack_https_h2_cors_gzip_session_multipart_static_sse_middleware() {
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+        runtime::clear_auto_routes_for_test();
+
+        // 1. Register auto-middleware blocking /api/secret without X-Auth: pass
+        extern "C" fn auth_mw_thunk(ctx_id: i64) -> i64 {
+            if let Some((req, resp)) = runtime::get_http_ctx(ctx_id) {
+                if req.get_header("X-Auth") != "pass" {
+                    resp.state.lock().unwrap().status = 401;
+                    resp.write_json("{\"code\":401,\"msg\":\"unauthorized\"}");
+                    resp.mark_aborted();
+                }
+            }
+            0
+        }
+        runtime::register_auto_middleware("/api/secret", auth_mw_thunk, false, "api");
+
+        // 2. Async route handler
+        extern "C" fn async_user_thunk(ctx_id: i64) -> i64 {
+            let (req, _resp) = runtime::get_http_ctx(ctx_id).unwrap();
+            let id = req.path_params.get("id").cloned().unwrap_or_default();
+            let detail = req.query_params.get("detail").cloned().unwrap_or_default();
+            let token = req.get_header("X-Token");
+            let tid = unsafe { mock_create_task() };
+            runtime::tokio_rt().spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                let payload = format!("{{\"id\":\"{id}\",\"detail\":\"{detail}\",\"token\":\"{token}\"}}");
+                unsafe { mock_complete_text(tid, payload.as_ptr(), payload.len()) };
+            });
+            tid
+        }
+        runtime::register_auto_route("GET", "/api/user/:id", async_user_thunk, true, "api");
+        runtime::register_auto_route("POST", "/api/user/:id", async_user_thunk, true, "api");
+
+        extern "C" fn secret_ok_thunk(ctx_id: i64) -> i64 {
+            if let Some((req, resp)) = runtime::get_http_ctx(ctx_id) {
+                resp.write_json(&format!("{{\"proto\":\"{}\",\"ok\":true}}", req.version));
+            }
+            0
+        }
+        runtime::register_auto_route("GET", "/api/secret/data", secret_ok_thunk, false, "api");
+
+        // 3. Session route
+        extern "C" fn sess_set_thunk(ctx_id: i64) -> i64 {
+            if let Some((req, resp)) = runtime::get_http_ctx(ctx_id) {
+                let u = req.query_params.get("u").cloned().unwrap_or_default();
+                req.set_session("user", &u);
+                resp.write_text("saved", "");
+            }
+            0
+        }
+        extern "C" fn sess_get_thunk(ctx_id: i64) -> i64 {
+            if let Some((req, resp)) = runtime::get_http_ctx(ctx_id) {
+                let u = req.get_session("user").unwrap_or_default();
+                resp.write_text(&u, "");
+            }
+            0
+        }
+        runtime::register_auto_route("GET", "/sess/set", sess_set_thunk, false, "api");
+        runtime::register_auto_route("GET", "/sess/get", sess_get_thunk, false, "api");
+
+        // 4. Multipart upload route
+        extern "C" fn upload_thunk(ctx_id: i64) -> i64 {
+            if let Some((req, resp)) = runtime::get_http_ctx(ctx_id) {
+                let note = req.form_params.get("note").cloned().unwrap_or_default();
+                let f = &req.files[0];
+                let content = String::from_utf8_lossy(&f.data);
+                resp.write_text(&format!("{}|{}|{}", f.file_name, note, content), "");
+            }
+            0
+        }
+        runtime::register_auto_route("POST", "/upload", upload_thunk, false, "api");
+
+        // 5. Large Gzip route
+        extern "C" fn big_thunk(ctx_id: i64) -> i64 {
+            if let Some((_, resp)) = runtime::get_http_ctx(ctx_id) {
+                let big = "OpenEasyCore-enet-v2-".repeat(200);
+                resp.write_text(&big, "text/plain; charset=utf-8");
+            }
+            0
+        }
+        runtime::register_auto_route("GET", "/big", big_thunk, false, "api");
+
+        // 6. Live SSE route
+        extern "C" fn sse_thunk(ctx_id: i64) -> i64 {
+            if let Some((_, resp)) = runtime::get_http_ctx(ctx_id) {
+                resp.start_sse();
+                resp.send_sse_event("chunk-1", "token", "1");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                resp.send_sse_event("chunk-2", "token", "2");
+                resp.end_sse();
+            }
+            0
+        }
+        runtime::register_auto_route("GET", "/sse", sse_thunk, false, "api");
+
+        // Prepare temp directory for static files, cert PEM, and upload test
+        let tmp_dir = std::env::temp_dir().join(format!("enet_v2_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let static_file = tmp_dir.join("hello.txt");
+        std::fs::write(&static_file, "0123456789ABCDEF").unwrap();
+        let cert_path = tmp_dir.join("cert.pem");
+        let key_path = tmp_dir.join("key.pem");
+        http_server::generate_self_signed_cert(
+            "localhost,127.0.0.1",
+            cert_path.to_str().unwrap(),
+            key_path.to_str().unwrap(),
+        )
+        .expect("gen self-signed cert");
+
+        // Start HTTPS (TLS 1.3 + HTTP/2 ALPN!) server with CORS + Session + Gzip + StaticDir!
+        let srv = Arc::new(http_server::HttpServerInner::new());
+        srv.enable_cors("*", "", "", false);
+        srv.enable_session("ESID", 3600);
+        srv.enable_gzip(true, 128);
+        assert!(srv.mount_static_dir("/static", tmp_dir.to_str().unwrap(), "index.html"));
+        assert!(srv.start_https(
+            0,
+            cert_path.to_str().unwrap(),
+            key_path.to_str().unwrap(),
+            "127.0.0.1",
+            true
+        ));
+        let port = srv.port();
+        let base = format!("https://127.0.0.1:{port}");
+
+        let cli = Arc::new(http_client::HttpClientInner::new());
+        cli.set_insecure_tls(true);
+
+        // A. Async route over HTTPS + HTTP/2!
+        let body = cli.request_sync("GET", &format!("{base}/api/user/42?detail=true"), "", "", "X-Token: t99");
+        assert_eq!(cli.last_status(), 200);
+        assert_eq!(cli.last_protocol(), "HTTP/2.0");
+        assert_eq!(cli.last_header("access-control-allow-origin"), "*");
+        assert_eq!(body, "{\"id\":\"42\",\"detail\":\"true\",\"token\":\"t99\"}");
+
+        // B. Async non-blocking client call
+        let tid = cli.request_async("POST", &format!("{base}/api/user/7?detail=1"), "", "", "X-Token: a7");
+        assert_eq!(wait_mock_task_text(tid), "{\"id\":\"7\",\"detail\":\"1\",\"token\":\"a7\"}");
+
+        // C. Auto-Middleware blocking & passing
+        let denied = cli.request_sync("GET", &format!("{base}/api/secret/data"), "", "", "");
+        assert_eq!(cli.last_status(), 401);
+        assert!(denied.contains("unauthorized"));
+        let allowed = cli.request_sync("GET", &format!("{base}/api/secret/data"), "", "", "X-Auth: pass");
+        assert_eq!(cli.last_status(), 200);
+        assert!(allowed.contains("\"proto\":\"HTTP/2.0\""));
+
+        // D. Server Session + Client CookieJar roundtrip
+        assert_eq!(cli.request_sync("GET", &format!("{base}/sess/set?u=alice"), "", "", ""), "saved");
+        assert_eq!(cli.request_sync("GET", &format!("{base}/sess/get"), "", "", ""), "alice");
+
+        // E. Multipart file upload + server multer parse
+        let up_resp = cli.upload_file_sync(
+            &format!("{base}/upload"),
+            "file",
+            static_file.to_str().unwrap(),
+            "{\"note\":\"demo\"}",
+            "",
+        );
+        assert_eq!(cli.last_status(), 200);
+        assert_eq!(up_resp, "hello.txt|demo|0123456789ABCDEF");
+
+        // F. Static directory + ETag 304 + Range 206 + streaming download
+        let full = cli.request_sync("GET", &format!("{base}/static/hello.txt"), "", "", "");
+        assert_eq!(cli.last_status(), 200);
+        assert_eq!(full, "0123456789ABCDEF");
+        let etag = cli.last_header("etag");
+        assert!(!etag.is_empty());
+        let _ = cli.request_sync("GET", &format!("{base}/static/hello.txt"), "", "", &format!("If-None-Match: {etag}"));
+        assert_eq!(cli.last_status(), 304);
+        let partial = cli.request_sync("GET", &format!("{base}/static/hello.txt"), "", "", "Range: bytes=4-9");
+        assert_eq!(cli.last_status(), 206);
+        assert_eq!(partial, "456789");
+
+        let dl_path = tmp_dir.join("downloaded.txt");
+        assert!(cli.download_file_sync(&format!("{base}/static/hello.txt"), dl_path.to_str().unwrap(), ""));
+        assert_eq!(std::fs::read_to_string(&dl_path).unwrap(), "0123456789ABCDEF");
+
+        // G. Gzip transparent compression + reqwest auto-decompression
+        let big = cli.request_sync("GET", &format!("{base}/big"), "", "", "");
+        assert_eq!(big, "OpenEasyCore-enet-v2-".repeat(200));
+
+        // H. Live SSE streaming
+        let sse = cli.request_sync("GET", &format!("{base}/sse"), "", "", "");
+        assert_eq!(cli.last_status(), 200);
+        assert!(sse.contains("id: 1\nevent: token\ndata: chunk-1\n\n"));
+        assert!(sse.contains("id: 2\nevent: token\ndata: chunk-2\n\n"));
+
+        // I. Per-IP Rate Limiter -> 429
+        srv.enable_rate_limit(1.0, 1.0);
+        let _ = cli.request_sync("GET", &format!("{base}/big"), "", "", "");
+        let _ = cli.request_sync("GET", &format!("{base}/big"), "", "", "");
+        assert_eq!(cli.last_status(), 429);
+
+        srv.graceful_stop(1000);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn ws_server_and_client_full_duplex_and_channels() {
+        assert_eq!(
+            ws_server::compute_ws_accept("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+
+        static LAST_CID: AtomicI64 = AtomicI64::new(0);
+        static LAST_SRV: OnceLock<Mutex<Option<Arc<ws_server::WsServerInner>>>> = OnceLock::new();
+
+        extern "system" fn ws_cb(kind: i32, cid: i64, text_slot: *const *const c_char) {
+            LAST_CID.store(cid, Ordering::SeqCst);
+            let msg = if text_slot.is_null() || unsafe { (*text_slot).is_null() } {
+                String::new()
+            } else {
+                unsafe { CStr::from_ptr(*text_slot).to_string_lossy().into_owned() }
+            };
+            if let Some(srv) = LAST_SRV.get().and_then(|m| m.lock().unwrap().clone()) {
+                if kind == 1 {
+                    srv.join_channel(cid, "room1");
+                } else if kind == 2 {
+                    srv.broadcast_channel("room1", &format!("echo:{msg}"));
+                }
+            }
+        }
+
+        let srv = Arc::new(ws_server::WsServerInner::new());
+        *LAST_SRV.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(Arc::clone(&srv));
+        assert!(srv.start(0, Some(ws_cb), "127.0.0.1"));
+        let port = srv.port();
+
+        let cli = Arc::new(ws_client::WsClientInner::new());
+        assert!(cli.connect_sync(&format!("ws://127.0.0.1:{port}"), "", 5000));
+        assert!(cli.is_connected());
+        assert!(cli.send_text("hello-ws"));
+        assert_eq!(cli.recv_text_sync(3000), "echo:hello-ws");
+        assert_eq!(srv.client_count(), 1);
+        assert_eq!(srv.channel_count("room1"), 1);
+
+        let cid = LAST_CID.load(Ordering::SeqCst);
+        assert!(srv.send_bin(cid, &[1, 2, 3, 4]));
+        assert_eq!(cli.recv_bin_sync(3000), vec![1, 2, 3, 4]);
+
+        cli.close();
+        srv.stop();
+    }
+
+    #[test]
+    fn cache_cron_crypto_html_end_to_end() {
+        // 1. MemoryCache
+        let cache = cache::MemoryCacheInner::new();
+        cache.set_text("k1", "v1", 60);
+        assert_eq!(cache.get_text("k1").as_deref(), Some("v1"));
+        assert_eq!(cache.incr("counter", 5, 60), 5);
+        assert_eq!(cache.incr("counter", 3, 60), 8);
+        assert!(cache.ttl("counter") > 0);
+        cache.set_json("j1", "{\"a\":1}", 60);
+        assert_eq!(cache.get_json("j1").as_deref(), Some("{\"a\":1}"));
+
+        // 2. CronScheduler (5-field + interval)
+        static CRON_HITS: AtomicI32 = AtomicI32::new(0);
+        extern "system" fn on_tick(_name_slot: *const *const c_char) {
+            CRON_HITS.fetch_add(1, Ordering::SeqCst);
+        }
+        let sched = Arc::new(cron_sched::CronSchedulerInner::new());
+        assert!(sched.add_cron_job("daily", "0 3 * * *", on_tick));
+        assert!(sched.add_interval_job("fast", 25, on_tick, true));
+        assert_eq!(sched.job_count(), 2);
+        assert!(sched.start());
+        for _ in 0..50 {
+            if CRON_HITS.load(Ordering::SeqCst) >= 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        sched.stop();
+        assert!(CRON_HITS.load(Ordering::SeqCst) >= 2);
+
+        // 3. NetCrypto (Hash + HMAC + AES-GCM + AES-CBC + RSA + JWT HS256/RS256 + Base64/URL/UUID)
+        let cr = crypto::NetCryptoInner::new();
+        assert_eq!(cr.md5(b"hello"), "5d41402abc4b2a76b9719d911017c592");
+        assert_eq!(
+            cr.sha256(b"hello"),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(cr.hmac_sha256(b"msg", b"key").len(), 64);
+
+        let gcm = cr.aes_gcm_encrypt(b"secret-payload", b"my-key", b"aad1");
+        assert_eq!(cr.aes_gcm_decrypt(&gcm, b"my-key", b"aad1").unwrap(), b"secret-payload");
+        assert!(cr.aes_gcm_decrypt(&gcm, b"wrong-key", b"aad1").is_none());
+
+        let cbc = cr.aes_cbc_encrypt(b"cbc-payload", b"my-key", b"");
+        assert_eq!(cr.aes_cbc_decrypt(&cbc, b"my-key", b"").unwrap(), b"cbc-payload");
+
+        let (pub_pem, priv_pem) = cr.generate_rsa_keypair(1024).unwrap();
+        let rsa_ct = cr.rsa_encrypt(b"rsa-msg", &pub_pem);
+        assert_eq!(cr.rsa_decrypt(&rsa_ct, &priv_pem).unwrap(), b"rsa-msg");
+        let sig = cr.rsa_sign(b"sign-me", &priv_pem);
+        assert!(cr.rsa_verify(b"sign-me", &sig, &pub_pem));
+        assert!(!cr.rsa_verify(b"tampered", &sig, &pub_pem));
+
+        let jwt_hs = cr.jwt_sign("{\"uid\":42,\"role\":\"admin\"}", "super-secret", 300, "HS256");
+        let claims_hs = cr.jwt_verify(&jwt_hs, "super-secret", "HS256").unwrap();
+        assert!(claims_hs.contains("\"uid\":42"));
+        assert!(cr.jwt_verify(&jwt_hs, "bad-secret", "HS256").is_none());
+
+        let jwt_rs = cr.jwt_sign("{\"uid\":99}", &priv_pem, 300, "RS256");
+        let claims_rs = cr.jwt_verify(&jwt_rs, &pub_pem, "RS256").unwrap();
+        assert!(claims_rs.contains("\"uid\":99"));
+
+        assert_eq!(cr.url_decode(&cr.url_encode("易语言/enet v2")), "易语言/enet v2");
+        assert_eq!(cr.uuid_v4().len(), 36);
+
+        // 4. HtmlParser (HTML5 + CSS3 + Regex)
+        let hp = html_parser::HtmlParserInner::new();
+        hp.parse("<html><body><h1 class='title'>你好世界</h1><ul><li><a href='/a'>A</a></li><li><a href='/b'>B</a></li></ul></body></html>");
+        assert_eq!(hp.select_text("h1.title"), "你好世界");
+        assert_eq!(hp.select_count("ul > li"), 2);
+        assert_eq!(hp.select_all_text_json("ul > li > a"), "[\"A\",\"B\"]");
+        assert_eq!(hp.select_all_attr_json("a", "href"), "[\"/a\",\"/b\"]");
+        assert_eq!(hp.regex_extract_json("href='([^']+)'", None), "[\"/a\",\"/b\"]");
+    }
+
+    #[test]
+    fn legacy_http_smtp_ftp_ras_end_to_end() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+
+        // 1. 原版 HTTP读文件 + 置代理服务器 (slots 6, 7)
+        let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = http_listener.accept() {
+                    let mut buf = [0u8; 512];
+                    let _ = s.read(&mut buf);
+                    let body = "你好 HTTP读文件".as_bytes();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                    let _ = s.write_all(body);
+                    let _ = s.flush();
+                }
+            }
+        });
+        legacy::set_proxy_name(None, None, None);
+        let b1 = legacy::get_http_file(&format!("http://127.0.0.1:{http_port}/hello.txt"));
+        assert_eq!(b1, "你好 HTTP读文件".as_bytes());
+        let b2 = legacy::get_http_file(&format!("127.0.0.1:{http_port}/no_scheme.txt"));
+        assert_eq!(b2, "你好 HTTP读文件".as_bytes());
+        let _ = http_thread.join();
+
+        // 2. 原版 SMTP 发信全链路 (slots 0..=5): AUTH LOGIN + 友好地址(全角〈〉) + 文件附件 + 数据附件
+        let smtp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let smtp_port = smtp_listener.local_addr().unwrap().port();
+        let smtp_captured = Arc::new(Mutex::new(Vec::<String>::new()));
+        let smtp_cap_clone = Arc::clone(&smtp_captured);
+        let smtp_thread = std::thread::spawn(move || {
+            let (stream, _) = smtp_listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            let _ = writer.write_all(b"220 mock-smtp ready\r\n");
+            let mut line = String::new();
+            let mut auth_step = 0u8;
+            let mut in_data = false;
+            let mut data_buf = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                if in_data {
+                    if trimmed == "." {
+                        in_data = false;
+                        smtp_cap_clone.lock().unwrap().push(format!("DATA_BODY:{data_buf}"));
+                        let _ = writer.write_all(b"250 OK queued\r\n");
+                    } else {
+                        data_buf.push_str(trimmed);
+                        data_buf.push('\n');
+                    }
+                    continue;
+                }
+                smtp_cap_clone.lock().unwrap().push(trimmed.to_string());
+                if auth_step == 1 {
+                    auth_step = 2;
+                    let _ = writer.write_all(b"334 UGFzc3dvcmQ6\r\n");
+                } else if auth_step == 2 {
+                    auth_step = 0;
+                    let _ = writer.write_all(b"235 Auth OK\r\n");
+                } else if trimmed.starts_with("EHLO") {
+                    let _ = writer.write_all(b"250-mock-smtp\r\n250 AUTH LOGIN PLAIN\r\n");
+                } else if trimmed == "AUTH LOGIN" {
+                    auth_step = 1;
+                    let _ = writer.write_all(b"334 VXNlcm5hbWU6\r\n");
+                } else if trimmed.starts_with("MAIL FROM:") || trimmed.starts_with("RCPT TO:") {
+                    let _ = writer.write_all(b"250 OK\r\n");
+                } else if trimmed == "DATA" {
+                    in_data = true;
+                    let _ = writer.write_all(b"354 End data with .\r\n");
+                } else if trimmed == "QUIT" {
+                    let _ = writer.write_all(b"221 Bye\r\n");
+                    break;
+                } else {
+                    let _ = writer.write_all(b"250 OK\r\n");
+                }
+            }
+        });
+
+        assert!(legacy::connect_smtp_server(
+            "127.0.0.1",
+            Some(smtp_port as i32),
+            Some("sender@test.local"),
+            Some("secret123"),
+            Some(5000),
+        ));
+        let tmp_att = std::env::temp_dir().join("internet_v3_smtp_att.txt");
+        std::fs::write(&tmp_att, b"file-attachment-body").unwrap();
+        assert!(legacy::attach_file(tmp_att.to_str().unwrap()));
+        assert!(legacy::attach_data(b"mem-attachment-body", "note.bin"));
+        let mail_err = legacy::send_mail(
+            "测试主题",
+            "你好，这是邮件正文",
+            "客服〈a@test.local〉;b@test.local",
+            Some("cc@test.local"),
+            Some("bcc@test.local"),
+            "发件人〈sender@test.local〉",
+            None,
+        );
+        assert_eq!(mail_err, "", "send_mail should succeed with empty error string");
+        legacy::empty_attachment();
+        legacy::disconnect_smtp_server();
+        let _ = std::fs::remove_file(&tmp_att);
+        let _ = smtp_thread.join();
+
+        let cap = smtp_captured.lock().unwrap();
+        assert!(cap.iter().any(|l| l == "MAIL FROM:<sender@test.local>"));
+        assert!(cap.iter().any(|l| l == "RCPT TO:<a@test.local>"));
+        assert!(cap.iter().any(|l| l == "RCPT TO:<b@test.local>"));
+        assert!(cap.iter().any(|l| l == "RCPT TO:<cc@test.local>"));
+        assert!(cap.iter().any(|l| l == "RCPT TO:<bcc@test.local>"));
+        let body_entry = cap.iter().find(|l| l.starts_with("DATA_BODY:")).unwrap();
+        assert!(body_entry.contains("multipart/mixed"));
+        assert!(body_entry.contains("note.bin"));
+        assert!(body_entry.contains("internet_v3_smtp_att.txt"));
+
+        // 3. 原版 FTP 全链路 (slots 8..=18): 连接/目录/上传/列表(4数组出参)/下载/改名/删文件/删目录/断开
+        let ftp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ftp_port = ftp_listener.local_addr().unwrap().port();
+        let ftp_thread = std::thread::spawn(move || {
+            let (stream, _) = ftp_listener.accept().unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            let mut reader = BufReader::new(stream);
+            let _ = writer.write_all(b"220 mock-ftp ready\r\n");
+            let mut cwd = "/".to_string();
+            let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+            let mut rename_from = String::new();
+            let mut data_listener: Option<TcpListener> = None;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                let (verb, arg) = match trimmed.split_once(' ') {
+                    Some((v, a)) => (v.to_ascii_uppercase(), a.trim().to_string()),
+                    None => (trimmed.to_ascii_uppercase(), String::new()),
+                };
+                match verb.as_str() {
+                    "USER" => {
+                        let _ = writer.write_all(b"331 Password required\r\n");
+                    }
+                    "PASS" => {
+                        let _ = writer.write_all(b"230 Logged in\r\n");
+                    }
+                    "TYPE" => {
+                        let _ = writer.write_all(b"200 Type set\r\n");
+                    }
+                    "PWD" => {
+                        let _ = writer.write_all(format!("257 \"{cwd}\" is current dir\r\n").as_bytes());
+                    }
+                    "MKD" => {
+                        let _ = writer.write_all(format!("257 \"{arg}\" created\r\n").as_bytes());
+                    }
+                    "CWD" => {
+                        cwd = if arg.starts_with('/') { arg } else { format!("/{arg}") };
+                        let _ = writer.write_all(b"250 CWD OK\r\n");
+                    }
+                    "RMD" => {
+                        let _ = writer.write_all(b"250 RMD OK\r\n");
+                    }
+                    "PASV" => {
+                        let dl = TcpListener::bind("127.0.0.1:0").unwrap();
+                        let p = dl.local_addr().unwrap().port();
+                        data_listener = Some(dl);
+                        let _ = writer.write_all(
+                            format!("227 Entering Passive Mode (127,0,0,1,{},{})\r\n", p >> 8, p & 0xFF)
+                                .as_bytes(),
+                        );
+                    }
+                    "STOR" => {
+                        let _ = writer.write_all(b"150 Opening data\r\n");
+                        if let Some(dl) = data_listener.take() {
+                            let (mut ds, _) = dl.accept().unwrap();
+                            let mut buf = Vec::new();
+                            let _ = ds.read_to_end(&mut buf);
+                            files.insert(arg, buf);
+                        }
+                        let _ = writer.write_all(b"226 Transfer complete\r\n");
+                    }
+                    "RETR" => {
+                        let _ = writer.write_all(b"150 Opening data\r\n");
+                        if let Some(dl) = data_listener.take() {
+                            let (mut ds, _) = dl.accept().unwrap();
+                            if let Some(data) = files.get(&arg) {
+                                let _ = ds.write_all(data);
+                            }
+                        }
+                        let _ = writer.write_all(b"226 Transfer complete\r\n");
+                    }
+                    "LIST" => {
+                        let _ = writer.write_all(b"150 Listing\r\n");
+                        if let Some(dl) = data_listener.take() {
+                            let (mut ds, _) = dl.accept().unwrap();
+                            let _ = ds.write_all(b"drwxr-xr-x 2 root root 4096 Dec 11 12:00 sub\r\n");
+                            for (name, data) in &files {
+                                let _ = ds.write_all(
+                                    format!("-rw-r--r-- 1 root root {} Dec 11 12:00 {}\r\n", data.len(), name)
+                                        .as_bytes(),
+                                );
+                            }
+                        }
+                        let _ = writer.write_all(b"226 List done\r\n");
+                    }
+                    "RNFR" => {
+                        rename_from = arg;
+                        let _ = writer.write_all(b"350 Ready for RNTO\r\n");
+                    }
+                    "RNTO" => {
+                        if let Some(v) = files.remove(&rename_from) {
+                            files.insert(arg, v);
+                        }
+                        let _ = writer.write_all(b"250 Renamed\r\n");
+                    }
+                    "DELE" => {
+                        files.remove(&arg);
+                        let _ = writer.write_all(b"250 Deleted\r\n");
+                    }
+                    "QUIT" => {
+                        let _ = writer.write_all(b"221 Bye\r\n");
+                        break;
+                    }
+                    _ => {
+                        let _ = writer.write_all(b"500 Unknown\r\n");
+                    }
+                }
+            }
+        });
+
+        assert!(legacy::connect_ftp_server(
+            "127.0.0.1",
+            Some("ftpuser"),
+            Some("ftppass"),
+            Some(ftp_port as i32),
+            Some(true),
+        ));
+        assert!(legacy::create_ftp_dir("work"));
+        assert!(legacy::set_current_ftp_dir("work"));
+        assert_eq!(legacy::get_current_ftp_dir(), "/work");
+
+        let up_local = std::env::temp_dir().join("internet_v3_ftp_up.bin");
+        let down_local = std::env::temp_dir().join("internet_v3_ftp_down.bin");
+        std::fs::write(&up_local, b"hello-ftp-payload-12345").unwrap();
+        assert!(legacy::put_ftp_file(up_local.to_str().unwrap(), "demo.bin", Some(false)));
+
+        // 通过原版原始 ABI 槽位 18 (FTP目录列表) 验证 4 个引用数组出参
+        unsafe {
+            let pat = b"*\0";
+            let mut a0 = MDataInf::zeroed();
+            a0.dt_data_type = SDT_TEXT;
+            a0.value.text_ptr = pat.as_ptr() as *mut c_char;
+            let mut a1 = MDataInf::zeroed();
+            a1.dt_data_type = SDT_INT;
+            a1.value.int_val = 0;
+
+            let mut names_ary: *mut c_void = core::ptr::null_mut();
+            let mut attrs_ary: *mut c_void = core::ptr::null_mut();
+            let mut sizes_ary: *mut c_void = core::ptr::null_mut();
+            let mut times_ary: *mut c_void = core::ptr::null_mut();
+
+            let mut a2 = MDataInf::zeroed();
+            a2.dt_data_type = DT_IS_VAR | DT_IS_ARY | SDT_TEXT;
+            a2.value.pp_ary_data = &mut names_ary;
+            let mut a3 = MDataInf::zeroed();
+            a3.dt_data_type = DT_IS_VAR | DT_IS_ARY | SDT_INT;
+            a3.value.pp_ary_data = &mut attrs_ary;
+            let mut a4 = MDataInf::zeroed();
+            a4.dt_data_type = DT_IS_VAR | DT_IS_ARY | SDT_INT;
+            a4.value.pp_ary_data = &mut sizes_ary;
+            let mut a5 = MDataInf::zeroed();
+            a5.dt_data_type = DT_IS_VAR | DT_IS_ARY | SDT_DATE_TIME;
+            a5.value.pp_ary_data = &mut times_ary;
+
+            let mut args = [a0, a1, a2, a3, a4, a5];
+            let mut ret = MDataInf::zeroed();
+            (commands::COMMANDS[18].func)(&mut ret, args.len() as i32, args.as_mut_ptr());
+            assert_eq!({ ret.value.int_val }, 2);
+            assert!(!names_ary.is_null() && !attrs_ary.is_null() && !sizes_ary.is_null() && !times_ary.is_null());
+
+            let cnt = i32::from_ne_bytes(core::ptr::read_unaligned((names_ary as *const u8).add(4) as *const [u8; 4]));
+            assert_eq!(cnt, 2);
+            let name_ptrs = (names_ary as *const u8).add(8) as *const *mut c_char;
+            let n0 = CStr::from_ptr(*name_ptrs).to_str().unwrap().to_string();
+            let n1 = CStr::from_ptr(*name_ptrs.add(1)).to_str().unwrap().to_string();
+            assert!(n0 == "sub" || n1 == "sub");
+            assert!(n0 == "demo.bin" || n1 == "demo.bin");
+
+            // 释放测试分配的数组
+            edk::host::free(*name_ptrs as *mut c_void);
+            edk::host::free(*name_ptrs.add(1) as *mut c_void);
+            edk::host::free(names_ary);
+            edk::host::free(attrs_ary);
+            edk::host::free(sizes_ary);
+            edk::host::free(times_ary);
+        }
+
+        assert!(legacy::get_ftp_file("demo.bin", down_local.to_str().unwrap(), Some(false)));
+        assert_eq!(std::fs::read(&down_local).unwrap(), b"hello-ftp-payload-12345");
+        assert!(legacy::rename_ftp_file("demo.bin", "demo2.bin"));
+        assert!(legacy::delete_ftp_file("demo2.bin"));
+        assert!(legacy::remove_ftp_dir("work"));
+        legacy::disconnect_ftp_server();
+        let _ = std::fs::remove_file(&up_local);
+        let _ = std::fs::remove_file(&down_local);
+        let _ = ftp_thread.join();
+
+        // 4. 原版 RAS 拨号与在线状态冒烟 (slots 19..=24)
+        let cnt = legacy::get_entries_count();
+        assert!(cnt >= 0);
+        let _ = legacy::get_entry_name(0);
+        let _ = legacy::get_user_name(0);
+        let _ = legacy::is_online();
+        legacy::ras_hang_up();
+    }
+
+    #[test]
+    fn modern_smtp_client_and_ftp_server_client_concurrent() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+
+        // 1. 嵌入式 FTP服务器 + 多实例 FTP客户端 并发操作 + 只读权限校验 + 沙箱防穿越
+        let sandbox = std::env::temp_dir().join(format!("easy_ftp_srv_test_{}", uuid::Uuid::new_v4().simple()));
+        let srv = Arc::new(ftp_server::FtpServerInner::new());
+        assert!(srv.set_root_dir(sandbox.to_str().unwrap()));
+        srv.add_user("alice", "pass123", "", true);
+        srv.add_user("bob", "readonly", "", false);
+        srv.set_allow_anonymous(false, false);
+        assert!(srv.start(0, "127.0.0.1"));
+        assert!(srv.is_running());
+        let port = srv.bound_port();
+        assert!(port > 0);
+
+        runtime::tokio_rt().block_on(async {
+            let c1 = Arc::new(ftp_client::FtpClientInner::new());
+            let c2 = Arc::new(ftp_client::FtpClientInner::new());
+            let c_ro = Arc::new(ftp_client::FtpClientInner::new());
+
+            // 两个读写客户端同时在各自目录并发操作（零全局状态冲突）
+            let (r1, r2, r3) = tokio::join!(
+                async {
+                    c1.connect_impl("127.0.0.1".into(), "alice".into(), "pass123".into(), port).await?;
+                    assert!(c1.is_connected());
+                    c1.simple_cmd_impl("MKD /dir_a".into(), &[257, 250]).await?;
+                    c1.simple_cmd_impl("CWD /dir_a".into(), &[250]).await?;
+                    assert_eq!(c1.pwd_impl().await?, "/dir_a");
+                    c1.upload_bytes_impl(b"payload-A-123".to_vec(), "a.bin".into(), false).await?;
+                    assert_eq!(c1.size_impl("a.bin".into()).await?, 13);
+                    let got = c1.download_bytes_impl("a.bin".into(), false).await?;
+                    assert_eq!(got, b"payload-A-123");
+                    let list = c1.list_json_impl("*.bin".into()).await?;
+                    assert_eq!(list.as_array().unwrap().len(), 1);
+                    assert_eq!(list[0]["name"], "a.bin");
+                    c1.rename_impl("a.bin".into(), "a2.bin".into()).await?;
+                    c1.simple_cmd_impl("DELE a2.bin".into(), &[250]).await?;
+                    c1.disconnect_impl().await;
+                    Ok::<(), (i32, String)>(())
+                },
+                async {
+                    c2.connect_impl("127.0.0.1".into(), "alice".into(), "pass123".into(), port).await?;
+                    c2.simple_cmd_impl("MKD /dir_b".into(), &[257, 250]).await?;
+                    c2.simple_cmd_impl("CWD /dir_b".into(), &[250]).await?;
+                    assert_eq!(c2.pwd_impl().await?, "/dir_b");
+                    // 尝试路径穿越 ../../ 应被钳制在沙箱根目录内
+                    c2.simple_cmd_impl("CWD /../../../../".into(), &[250]).await?;
+                    assert_eq!(c2.pwd_impl().await?, "/");
+                    c2.upload_bytes_impl(b"payload-B".to_vec(), "dir_b/b.txt".into(), false).await?;
+                    let got = c2.download_bytes_impl("dir_b/b.txt".into(), false).await?;
+                    assert_eq!(got, b"payload-B");
+                    c2.disconnect_impl().await;
+                    Ok::<(), (i32, String)>(())
+                },
+                async {
+                    c_ro.connect_impl("127.0.0.1".into(), "bob".into(), "readonly".into(), port).await?;
+                    // 只读账号写入必须被拒绝 (550)
+                    let wr_res = c_ro.upload_bytes_impl(b"hack".to_vec(), "nope.txt".into(), false).await;
+                    assert!(wr_res.is_err());
+                    assert_eq!(wr_res.unwrap_err().0, 550);
+                    c_ro.disconnect_impl().await;
+                    Ok::<(), (i32, String)>(())
+                }
+            );
+            r1.unwrap();
+            r2.unwrap();
+            r3.unwrap();
+        });
+
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&sandbox);
+
+        // 2. 多实例 邮件客户端 (SmtpClient) 并发隔离发信（含 HTML 与独立附件）
+        let smtp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let smtp_port = smtp_listener.local_addr().unwrap().port();
+        let received_mails = Arc::new(Mutex::new(Vec::<String>::new()));
+        let rec_clone = Arc::clone(&received_mails);
+        let smtp_srv = std::thread::spawn(move || {
+            let mut handles = Vec::new();
+            for _ in 0..2 {
+                if let Ok((stream, _)) = smtp_listener.accept() {
+                    let rec = Arc::clone(&rec_clone);
+                    handles.push(std::thread::spawn(move || {
+                        let mut writer = stream.try_clone().unwrap();
+                        let mut reader = BufReader::new(stream);
+                        let _ = writer.write_all(b"220 concurrent-smtp ready\r\n");
+                        let mut line = String::new();
+                        let mut in_data = false;
+                        let mut data_buf = String::new();
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                break;
+                            }
+                            let t = line.trim_end_matches(&['\r', '\n'][..]);
+                            if in_data {
+                                if t == "." {
+                                    in_data = false;
+                                    rec.lock().unwrap().push(data_buf.clone());
+                                    data_buf.clear();
+                                    let _ = writer.write_all(b"250 OK\r\n");
+                                } else {
+                                    data_buf.push_str(t);
+                                    data_buf.push('\n');
+                                }
+                                continue;
+                            }
+                            if t.starts_with("EHLO") {
+                                let _ = writer.write_all(b"250-concurrent-smtp\r\n250 SIZE 10485760\r\n");
+                            } else if t.starts_with("MAIL FROM:") || t.starts_with("RCPT TO:") {
+                                let _ = writer.write_all(b"250 OK\r\n");
+                            } else if t == "DATA" {
+                                in_data = true;
+                                let _ = writer.write_all(b"354 Go ahead\r\n");
+                            } else if t == "QUIT" {
+                                let _ = writer.write_all(b"221 Bye\r\n");
+                                break;
+                            } else {
+                                let _ = writer.write_all(b"250 OK\r\n");
+                            }
+                        }
+                    }));
+                }
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        });
+
+        runtime::tokio_rt().block_on(async {
+            let m1 = Arc::new(smtp_client::SmtpClientInner::new());
+            let m2 = Arc::new(smtp_client::SmtpClientInner::new());
+            m1.set_tls_mode(smtp_client::TLS_PLAIN);
+            m2.set_tls_mode(smtp_client::TLS_PLAIN);
+            assert!(m1.add_attachment_data(b"att-1", "report1.pdf"));
+            assert!(m2.add_attachment_data(b"att-2", "invoice2.csv"));
+
+            let (s1, s2) = tokio::join!(
+                async {
+                    m1.connect_impl("127.0.0.1".into(), smtp_port as i32, String::new(), String::new()).await?;
+                    m1.send_impl("报表1".into(), "<h1>HTML正文</h1>".into(), "u1@test.local".into(), "sys@test.local".into(), String::new(), String::new(), String::new(), true).await?;
+                    m1.disconnect_impl().await;
+                    Ok::<(), (i32, String)>(())
+                },
+                async {
+                    m2.connect_impl("127.0.0.1".into(), smtp_port as i32, String::new(), String::new()).await?;
+                    m2.send_impl("账单2".into(), "纯文本正文".into(), "u2@test.local".into(), "sys@test.local".into(), String::new(), String::new(), String::new(), false).await?;
+                    m2.disconnect_impl().await;
+                    Ok::<(), (i32, String)>(())
+                }
+            );
+            s1.unwrap();
+            s2.unwrap();
+        });
+
+        let _ = smtp_srv.join();
+        let mails = received_mails.lock().unwrap();
+        assert_eq!(mails.len(), 2);
+        let m_html = mails.iter().find(|m| m.contains("report1.pdf")).unwrap();
+        assert!(m_html.contains("text/html"));
+        assert!(!m_html.contains("invoice2.csv"), "attachments must be isolated per SmtpClient instance");
+        let m_txt = mails.iter().find(|m| m.contains("invoice2.csv")).unwrap();
+        assert!(m_txt.contains("text/plain"));
+        assert!(!m_txt.contains("report1.pdf"), "attachments must be isolated per SmtpClient instance");
+    }
+}

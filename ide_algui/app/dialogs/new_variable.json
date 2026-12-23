@@ -1,0 +1,99 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "style": { "padding": "11px 14px", "gap": "8px" },
+      "children": [
+        {
+          "type": "column",
+          "style": { "flex": "1", "gap": "6px" },
+          "children": [
+            {
+              "type": "column",
+              "class": "dlg-card",
+              "style": { "height": "60px", "padding": "7px 10px", "gap": "5px" },
+              "children": [
+                { "type": "label", "id": "nv_header", "class": "dlg-label", "text": "找不到指定的变量名称：", "style": { "height": "20px" } },
+                {
+                  "type": "row",
+                  "id": "nv_badge_box",
+                  "style": { "height": "21px", "align-items": "center", "padding": "0px 8px", "border-radius": "4px" },
+                  "children": [
+                    { "type": "label", "id": "nv_badge", "class": "dlg-hint", "text": "默认类型：整数型", "style": { "flex": "1", "height": "18px" } }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "group_box",
+              "class": "dlg-group",
+              "text": "新增为",
+              "style": { "height": "54px" },
+              "children": [
+                {
+                  "type": "row",
+                  "class": "dlg-group-inner",
+                  "style": { "padding": "15px 12px 5px 12px", "align-items": "center", "gap": "10px" },
+                  "children": [
+                    { "type": "radio", "id": "nv_scope_local", "class": "dlg-radio", "group": 1, "checked": true, "text": "局部变量(&L)", "style": { "width": "108px" } },
+                    { "type": "radio", "id": "nv_scope_asm", "class": "dlg-radio", "group": 1, "text": "程序集变量(&M)", "style": { "width": "124px" } },
+                    { "type": "radio", "id": "nv_scope_global", "class": "dlg-radio", "group": 1, "text": "全局变量(&G)", "style": { "width": "108px" } }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "class": "dlg-row",
+              "style": { "height": "28px", "gap": "8px" },
+              "children": [
+                { "type": "label", "class": "dlg-label", "text": "数据类型：", "style": { "width": "66px" } },
+                {
+                  "type": "combo_box",
+                  "id": "nv_type",
+                  "class": "dlg-combo",
+                  "editable": true,
+                  "items": [
+                    "整数型",
+                    "文本型",
+                    "逻辑型",
+                    "双精度小数型",
+                    "小数型",
+                    "长整数型",
+                    "短整数型",
+                    "字节型",
+                    "字节集",
+                    "日期时间型",
+                    "子程序指针",
+                    "通用型"
+                  ],
+                  "selected": 0,
+                  "style": { "flex": "1" }
+                },
+                { "type": "check_box", "id": "nv_array", "class": "dlg-check", "checked": false, "text": "数组", "style": { "width": "58px" } }
+              ]
+            },
+            {
+              "type": "check_box",
+              "id": "nv_auto_infer",
+              "class": "dlg-check",
+              "checked": true,
+              "text": "自动推导变量类型",
+              "style": { "height": "22px" }
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "id": "nv_ok", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "id": "nv_cancel", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

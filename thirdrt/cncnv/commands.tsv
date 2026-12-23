@@ -1,0 +1,2 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	内码转换	cncnv_fnCNCnv	cncnv_fnCNCnv	commands/fnCNCnv.cpp

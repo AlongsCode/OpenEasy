@@ -1,0 +1,37 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        { "type": "label", "class": "dlg-label", "text": "中断条件表达式（条件成立时暂停执行）：" },
+        {
+          "type": "edit_box",
+          "id": "cb_expr",
+          "class": "dlg-input",
+          "text": "计次 > 10",
+          "style": { "placeholder": "如 计次 > 10 且 状态 = 1" }
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "中断前跳过命中次数：", "style": { "flex": "1" } },
+            { "type": "number_box", "id": "cb_skip", "class": "dlg-num", "min": 0, "max": 100000, "step": 1, "value": 0, "style": { "width": "96px" } }
+          ]
+        },
+        { "type": "check_box", "id": "cb_enabled", "class": "dlg-check", "checked": true, "text": "启用此条件断点" },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

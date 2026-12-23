@@ -1,0 +1,10 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	创建快捷方式	shell_fnCreateShortCut	shell_fnCreateShortCut	src/commands/fn_create_short_cut.rs
+1	查询快捷方式	shell_fnGetShortCut	shell_fnGetShortCut	src/commands/fn_get_short_cut.rs
+2	浏览文件夹	shell_fnBrowseForFolder	shell_fnBrowseForFolder	src/commands/fn_browse_for_folder.rs
+3	删除到回收站	shell_fnDeleteIntoRecycleBin	shell_fnDeleteIntoRecycleBin	src/commands/fn_delete_into_recycle_bin.rs
+4	进度复制文件	shell_fnShellCopyFile	shell_fnShellCopyFile	src/commands/fn_shell_copy_file.rs
+5	进度移动文件	shell_fnShellMoveFile	shell_fnShellMoveFile	src/commands/fn_shell_move_file.rs
+6	执行	shell_fnShellExecute	shell_fnShellExecute	src/commands/fn_shell_execute.rs
+7	取特定目录	shell_fnGetSpecialFolderPath	shell_fnGetSpecialFolderPath	src/commands/fn_get_special_folder_path.rs
+8	关闭系统	shell_fnExitWindows	shell_fnExitWindows	src/commands/fn_exit_windows.rs

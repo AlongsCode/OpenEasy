@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.alongscode.system">
+    <uses-sdk android:minSdkVersion="28" />
+    <application>
+        <provider android:name="org.alongscode.system.ShareProvider"
+            android:authorities="${applicationId}.openeasy.share"
+            android:exported="false" android:grantUriPermissions="true" />
+        <receiver android:name="org.alongscode.system.AppBroadcast"
+            android:exported="false" />
+    </application>
+</manifest>

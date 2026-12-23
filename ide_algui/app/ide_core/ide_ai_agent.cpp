@@ -1,0 +1,3415 @@
+#include "ide_core/ide_ai_agent.hpp"
+
+#include "easy_lang/ui_dsl.hpp"
+#include "ec_core/ec_formatter.h"
+#include "ide_core/ide_designer_ops.hpp"
+#include "ide_core/ide_ez_project_io.hpp"
+#include "ide_core/ide_settings.hpp"
+#include "ide_core/ide_universal_symbols.hpp"
+#include "eobjparse/universal_events.hpp"
+#include "eobjparse/universal_layout.hpp"
+#include "platform/ec_platform_cpp.h"
+
+#include <yyjson.h>
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <system_error>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace easycore_ide::core {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+using DocPtr    = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
+using MutDocPtr = std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)>;
+
+std::string trim_copy(std::string_view sv) {
+    size_t b = 0, e = sv.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(sv[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(sv[e - 1]))) --e;
+    return std::string(sv.substr(b, e - b));
+}
+
+std::string lower_ascii(std::string_view sv) {
+    std::string out(sv);
+    for (char& ch : out) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+bool contains_ci(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) return true;
+    const std::string h = lower_ascii(haystack);
+    const std::string n = lower_ascii(needle);
+    return h.find(n) != std::string::npos;
+}
+
+bool is_safe_leaf_utf8(std::string_view name) noexcept {
+    if (name.empty() || name == "." || name == "..") return false;
+    for (unsigned char c : name) {
+        if (c == '/' || c == '\\' || c == ':' || c < 0x20u) return false;
+    }
+    return true;
+}
+
+std::string get_exe_dir_utf8() { return ec::platform::executable_dir(); }
+
+bool read_file_utf8_capped(const fs::path& p, size_t max_bytes, std::string& out) {
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec) || ec) return false;
+    const auto sz = fs::file_size(p, ec);
+    if (ec || sz > max_bytes) return false;
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs) return false;
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    out = ss.str();
+    if (out.size() >= 3 &&
+        static_cast<unsigned char>(out[0]) == 0xEF &&
+        static_cast<unsigned char>(out[1]) == 0xBB &&
+        static_cast<unsigned char>(out[2]) == 0xBF) {
+        out.erase(0, 3);
+    }
+    return true;
+}
+
+void parse_skill_frontmatter(std::string_view content, std::string& out_name, std::string& out_desc) {
+    size_t pos = 0;
+    auto next_line = [&](std::string_view& line) -> bool {
+        if (pos >= content.size()) return false;
+        size_t nl = content.find('\n', pos);
+        if (nl == std::string_view::npos) nl = content.size();
+        line = content.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        pos = (nl < content.size()) ? (nl + 1) : nl;
+        return true;
+    };
+    std::string_view first;
+    if (!next_line(first) || trim_copy(first) != "---") return;
+    std::string_view line;
+    while (next_line(line)) {
+        if (trim_copy(line) == "---") break;
+        const size_t colon = line.find(':');
+        if (colon == std::string_view::npos) continue;
+        const std::string key = lower_ascii(trim_copy(line.substr(0, colon)));
+        std::string val = trim_copy(line.substr(colon + 1));
+        if (val.size() >= 2 &&
+            ((val.front() == '"' && val.back() == '"') || (val.front() == '\'' && val.back() == '\''))) {
+            val = val.substr(1, val.size() - 2);
+        }
+        if (key == "name" && !val.empty()) out_name = val;
+        else if (key == "description" && !val.empty()) out_desc = val;
+    }
+}
+
+void scan_skills_dir(const fs::path& skills_dir,
+                     const std::string& source_label,
+                     std::map<std::string, AiSkillEntry>& by_name) {
+    std::error_code ec;
+    if (!fs::is_directory(skills_dir, ec) || ec) return;
+    for (fs::directory_iterator it(skills_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code iec;
+        if (it->is_symlink(iec) || iec) continue;
+        if (!it->is_directory(iec) || iec) continue;
+        const std::string dir_name = fs_path_to_utf8(it->path().filename());
+        if (!is_safe_leaf_utf8(dir_name)) continue;
+        const fs::path md = it->path() / "SKILL.md";
+        std::string text;
+        if (!read_file_utf8_capped(md, 256u * 1024u, text)) continue;
+        AiSkillEntry entry;
+        entry.name = dir_name;
+        parse_skill_frontmatter(text, entry.name, entry.description);
+        if (!is_safe_leaf_utf8(entry.name)) entry.name = dir_name;
+        entry.source = source_label;
+        entry.path_utf8 = fs_path_to_utf8(md.lexically_normal());
+        by_name[entry.name] = std::move(entry);
+    }
+}
+
+void add_str(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, std::string_view val) {
+    yyjson_mut_obj_add_strncpy(doc, obj, key, val.data(), val.size());
+}
+
+std::string dump_mut_doc(yyjson_mut_doc* doc) {
+    size_t len = 0;
+    char* raw = yyjson_mut_write_opts(doc, 0, nullptr, &len, nullptr);
+    if (!raw) return R"({"ok":false,"error":"JSON序列化失败"})";
+    std::string out(raw, len);
+    std::free(raw);
+    return out;
+}
+
+std::string make_error_json(std::string_view msg) {
+    MutDocPtr d(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* r = yyjson_mut_obj(d.get());
+    yyjson_mut_doc_set_root(d.get(), r);
+    yyjson_mut_obj_add_bool(d.get(), r, "ok", false);
+    add_str(d.get(), r, "error", msg);
+    return dump_mut_doc(d.get());
+}
+
+std::string get_arg_str(yyjson_val* args, const char* key, std::string_view fallback = {}) {
+    if (!args || !yyjson_is_obj(args)) return std::string(fallback);
+    yyjson_val* v = yyjson_obj_get(args, key);
+    if (v && yyjson_is_str(v)) return std::string(yyjson_get_str(v), yyjson_get_len(v));
+    return std::string(fallback);
+}
+
+bool has_arg(yyjson_val* args, const char* key) {
+    return args && yyjson_is_obj(args) && yyjson_obj_get(args, key) != nullptr;
+}
+
+std::optional<int64_t> get_arg_int(yyjson_val* args, const char* key) {
+    if (!args || !yyjson_is_obj(args)) return std::nullopt;
+    yyjson_val* v = yyjson_obj_get(args, key);
+    if (v && yyjson_is_int(v)) return yyjson_get_sint(v);
+    if (v && yyjson_is_num(v)) return static_cast<int64_t>(yyjson_get_num(v));
+    return std::nullopt;
+}
+
+std::optional<bool> get_arg_bool(yyjson_val* args, const char* key) {
+    if (!args || !yyjson_is_obj(args)) return std::nullopt;
+    yyjson_val* v = yyjson_obj_get(args, key);
+    if (v && yyjson_is_bool(v)) return yyjson_get_bool(v);
+    return std::nullopt;
+}
+
+void run_in_host(const AiHostHooks& hooks, std::function<void()> fn) {
+    if (hooks.run_on_ui_thread) {
+        hooks.run_on_ui_thread(std::move(fn));
+    } else {
+        fn();
+    }
+}
+
+const char* compile_target_name(eobjparse::sections::CompileTarget t) noexcept {
+    using CT = eobjparse::sections::CompileTarget;
+    switch (t) {
+        case CT::WindowsForm:    return "WinForm";
+        case CT::WindowsConsole: return "WinConsole";
+        case CT::WindowsDll:     return "WinDll";
+        case CT::WindowsModule:  return "WinModule";
+        case CT::LinuxConsole:   return "LinuxConsole";
+        case CT::LinuxModule:    return "LinuxModule";
+        case CT::UniversalApp:   return "UniversalApp";
+        default:                 return "Unknown";
+    }
+}
+
+bool parse_size_t_strict(std::string_view sv, size_t& out) noexcept {
+    if (sv.empty()) return false;
+    uint64_t val = 0;
+    const char* begin = sv.data();
+    const char* end = begin + sv.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, val);
+    if (ec != std::errc{} || ptr != end) return false;
+    if (val > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) return false;
+    out = static_cast<size_t>(val);
+    return true;
+}
+
+bool resolve_form_index(const eobjparse::Project& proj, yyjson_val* args, size_t& out_idx,
+                        bool allow_default_zero, std::string& out_err) {
+    if (proj.resource.forms.empty()) {
+        out_err = "当前工程没有任何窗口或页面。";
+        return false;
+    }
+    yyjson_val* fv = yyjson_obj_get(args, "form");
+    if (!fv) fv = yyjson_obj_get(args, "index");
+    if (!fv) fv = yyjson_obj_get(args, "name");
+    if (!fv) {
+        if (allow_default_zero) {
+            out_idx = 0;
+            return true;
+        }
+        out_err = "请提供窗口/页面名称或索引（form）。";
+        return false;
+    }
+    if (yyjson_is_int(fv)) {
+        const int64_t idx = yyjson_get_sint(fv);
+        if (idx < 0 || static_cast<size_t>(idx) >= proj.resource.forms.size()) {
+            out_err = "窗口/页面索引越界：" + std::to_string(idx);
+            return false;
+        }
+        out_idx = static_cast<size_t>(idx);
+        return true;
+    }
+    if (yyjson_is_str(fv)) {
+        const std::string name = trim_copy(std::string_view(yyjson_get_str(fv), yyjson_get_len(fv)));
+        for (size_t i = 0; i < proj.resource.forms.size(); ++i) {
+            if (proj.resource.forms[i].name == name) {
+                out_idx = i;
+                return true;
+            }
+        }
+        // 支持数字字符串索引（无异常解析，防止超长数字抛出 std::out_of_range）
+        size_t idx = 0;
+        if (parse_size_t_strict(name, idx) && idx < proj.resource.forms.size()) {
+            out_idx = idx;
+            return true;
+        }
+        out_err = "未找到名为“" + name + "”的窗口或页面。";
+        return false;
+    }
+    out_err = "参数 form 类型无效（应为名称字符串或整数索引）。";
+    return false;
+}
+
+bool resolve_assembly_index(const eobjparse::Project& proj, yyjson_val* args, size_t& out_idx,
+                            std::string& out_err) {
+    if (proj.program.assemblies.empty()) {
+        out_err = "当前工程没有任何程序集。";
+        return false;
+    }
+    yyjson_val* av = yyjson_obj_get(args, "assembly");
+    if (!av) av = yyjson_obj_get(args, "index");
+    if (!av) av = yyjson_obj_get(args, "name");
+    if (!av) {
+        out_err = "请提供程序集名称或索引（assembly）。";
+        return false;
+    }
+    if (yyjson_is_int(av)) {
+        const int64_t idx = yyjson_get_sint(av);
+        if (idx < 0 || static_cast<size_t>(idx) >= proj.program.assemblies.size()) {
+            out_err = "程序集索引越界：" + std::to_string(idx);
+            return false;
+        }
+        out_idx = static_cast<size_t>(idx);
+        return true;
+    }
+    if (yyjson_is_str(av)) {
+        const std::string name = trim_copy(std::string_view(yyjson_get_str(av), yyjson_get_len(av)));
+        for (size_t i = 0; i < proj.program.assemblies.size(); ++i) {
+            if (proj.program.assemblies[i].name == name) {
+                out_idx = i;
+                return true;
+            }
+        }
+        // 也允许直接传窗口/页面名以定位其配套窗口程序集
+        for (size_t fi = 0; fi < proj.resource.forms.size(); ++fi) {
+            if (proj.resource.forms[fi].name == name) {
+                const size_t ai = assembly_index_for_form(proj, proj.resource.forms[fi]);
+                if (ai != std::string::npos) {
+                    out_idx = ai;
+                    return true;
+                }
+            }
+        }
+        size_t idx = 0;
+        if (parse_size_t_strict(name, idx) && idx < proj.program.assemblies.size()) {
+            out_idx = idx;
+            return true;
+        }
+        out_err = "未找到名为“" + name + "”的程序集。";
+        return false;
+    }
+    out_err = "参数 assembly 类型无效（应为名称字符串或整数索引）。";
+    return false;
+}
+
+size_t find_form_matching_asm_name(const eobjparse::Project& proj, std::string_view want) {
+    if (want.empty()) return std::string::npos;
+    for (size_t fi = 0; fi < proj.resource.forms.size(); ++fi) {
+        const auto& fn = proj.resource.forms[fi].name;
+        if (fn.empty()) continue;
+        const std::string sep = (fn[0] == '_') ? "" : "_";
+        if (want == fn ||
+            want == ("窗口程序集" + sep + fn) ||
+            want == ("页面程序集" + sep + fn) ||
+            want == ("窗口程序集_" + fn) ||
+            want == ("页面程序集_" + fn)) {
+            return fi;
+        }
+    }
+    return std::string::npos;
+}
+
+bool validate_universal_layout_json(std::string_view json_text,
+                                    const eobjparse::Project& proj,
+                                    const std::string& owner_form_name,
+                                    std::string& out_err) {
+    constexpr yyjson_read_flag kJsoncReadFlags =
+        YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS;
+    yyjson_read_err rerr{};
+    DocPtr doc(yyjson_read_opts(const_cast<char*>(json_text.data()), json_text.size(),
+                                kJsoncReadFlags, nullptr, &rerr),
+               &yyjson_doc_free);
+    if (!doc) {
+        out_err = std::string("layout_json 语法错误（字节偏移 ") + std::to_string(rerr.pos) + "）：" +
+                  (rerr.msg ? rerr.msg : "无效 JSON");
+        return false;
+    }
+    yyjson_val* root = yyjson_doc_get_root(doc.get());
+    if (!yyjson_is_obj(root)) {
+        out_err = "layout_json 根节点必须是 JSON 对象。";
+        return false;
+    }
+    yyjson_val* win = yyjson_obj_get(root, "window");
+    if (!yyjson_is_obj(win)) {
+        out_err = "layout_json 缺少 \"window\" 对象。";
+        return false;
+    }
+
+    std::vector<std::string> new_initial_pages;
+    auto check_initial_page = [&](yyjson_val* obj) {
+        if (!yyjson_is_obj(obj)) return;
+        if (yyjson_val* ip = yyjson_obj_get(obj, "initialPage"); yyjson_is_str(ip)) {
+            std::string t = trim_copy(std::string_view(yyjson_get_str(ip), yyjson_get_len(ip)));
+            if (!t.empty()) new_initial_pages.push_back(std::move(t));
+        }
+        if (yyjson_val* props = yyjson_obj_get(obj, "props"); yyjson_is_obj(props)) {
+            if (yyjson_val* ip = yyjson_obj_get(props, "initialPage"); yyjson_is_str(ip)) {
+                std::string t = trim_copy(std::string_view(yyjson_get_str(ip), yyjson_get_len(ip)));
+                if (!t.empty()) new_initial_pages.push_back(std::move(t));
+            }
+        }
+    };
+    check_initial_page(win);
+
+    auto walk = [&](auto&& self, yyjson_val* children, unsigned depth) -> bool {
+        if (!children) return true;
+        if (depth > 64) {
+            out_err = "layout_json 嵌套层数超过上限 64。";
+            return false;
+        }
+        if (!yyjson_is_arr(children)) {
+            out_err = "layout_json 中 children 字段必须是数组。";
+            return false;
+        }
+        size_t i = 0, max = 0;
+        yyjson_val* node = nullptr;
+        yyjson_arr_foreach(children, i, max, node) {
+            if (!yyjson_is_obj(node)) {
+                out_err = "layout_json 子节点必须是对象。";
+                return false;
+            }
+            yyjson_val* tv = yyjson_obj_get(node, "type");
+            if (!yyjson_is_str(tv) || yyjson_get_len(tv) == 0) {
+                out_err = "layout_json 子节点缺少非空字符串字段 \"type\"。";
+                return false;
+            }
+            check_initial_page(node);
+            if (yyjson_val* sub = yyjson_obj_get(node, "children")) {
+                if (!self(self, sub, depth + 1)) return false;
+            }
+        }
+        return true;
+    };
+    if (!walk(walk, yyjson_obj_get(win, "children"), 0)) return false;
+
+    // 校验 initialPage 不形成页面循环引用
+    if (!new_initial_pages.empty()) {
+        eobjparse::universal::InitialPages graph;
+        auto collect_links = [&](const std::string& form_name, const std::string& text) {
+            DocPtr d(yyjson_read(text.data(), text.size(), kJsoncReadFlags), &yyjson_doc_free);
+            if (!d) return;
+            yyjson_val* w = yyjson_obj_get(yyjson_doc_get_root(d.get()), "window");
+            auto visit = [&](auto&& self, yyjson_val* obj, unsigned depth) -> void {
+                if (!yyjson_is_obj(obj) || depth > 64) return;
+                for (yyjson_val* holder : {obj, yyjson_obj_get(obj, "props")}) {
+                    if (yyjson_is_obj(holder)) {
+                        if (yyjson_val* ip = yyjson_obj_get(holder, "initialPage"); yyjson_is_str(ip)) {
+                            graph.link(form_name, std::string(yyjson_get_str(ip), yyjson_get_len(ip)));
+                        }
+                    }
+                }
+                if (yyjson_val* arr = yyjson_obj_get(obj, "children"); yyjson_is_arr(arr)) {
+                    size_t i = 0, m = 0;
+                    yyjson_val* ch = nullptr;
+                    yyjson_arr_foreach(arr, i, m, ch) self(self, ch, depth + 1);
+                }
+            };
+            visit(visit, w, 0);
+        };
+        for (const auto& f : proj.resource.forms) {
+            if (f.name == owner_form_name) continue;
+            if (const auto* lc = eobjparse::universal::layout(proj.resource, f)) {
+                collect_links(f.name, lc->decodedValue.text);
+            }
+        }
+        for (const auto& target : new_initial_pages) {
+            if (const std::string cyc = graph.cycle(owner_form_name, target); !cyc.empty()) {
+                out_err = cyc;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void collect_layout_summary(const std::string& json_text,
+                            int32_t& out_w,
+                            int32_t& out_h,
+                            size_t& out_node_count,
+                            std::string& out_initial_page) {
+    out_node_count = 0;
+    out_initial_page.clear();
+    constexpr yyjson_read_flag kJsoncReadFlags =
+        YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS;
+    DocPtr d(yyjson_read(json_text.data(), json_text.size(), kJsoncReadFlags), &yyjson_doc_free);
+    if (!d) return;
+    yyjson_val* w = yyjson_obj_get(yyjson_doc_get_root(d.get()), "window");
+    if (!yyjson_is_obj(w)) return;
+    if (yyjson_val* wv = yyjson_obj_get(w, "width"); yyjson_is_num(wv)) out_w = static_cast<int32_t>(yyjson_get_num(wv));
+    if (yyjson_val* hv = yyjson_obj_get(w, "height"); yyjson_is_num(hv)) out_h = static_cast<int32_t>(yyjson_get_num(hv));
+    auto visit = [&](auto&& self, yyjson_val* obj, unsigned depth) -> void {
+        if (!yyjson_is_obj(obj) || depth > 64) return;
+        if (out_initial_page.empty()) {
+            for (yyjson_val* holder : {obj, yyjson_obj_get(obj, "props")}) {
+                if (yyjson_is_obj(holder)) {
+                    if (yyjson_val* ip = yyjson_obj_get(holder, "initialPage"); yyjson_is_str(ip)) {
+                        out_initial_page.assign(yyjson_get_str(ip), yyjson_get_len(ip));
+                    }
+                }
+            }
+        }
+        if (yyjson_val* arr = yyjson_obj_get(obj, "children"); yyjson_is_arr(arr)) {
+            size_t i = 0, m = 0;
+            yyjson_val* ch = nullptr;
+            yyjson_arr_foreach(arr, i, m, ch) {
+                ++out_node_count;
+                self(self, ch, depth + 1);
+            }
+        }
+    };
+    visit(visit, w, 0);
+}
+
+bool apply_universal_ui_internal(IdeProjectDoc& doc,
+                                 size_t form_idx,
+                                 const SdkMetadataIndex& sdk,
+                                 const AiHostHooks& hooks,
+                                 const std::string& layout_json,
+                                 const std::string* style_css,
+                                 const char* desc,
+                                 std::string& out_err) {
+    if (hooks.commit_universal_ui) {
+        if (!hooks.commit_universal_ui(form_idx, layout_json, style_css, desc, out_err)) {
+            if (out_err.empty()) out_err = "宿主提交全平台界面失败。";
+            return false;
+        }
+        return true;
+    }
+    auto& form = doc.raw.resource.forms[form_idx];
+    auto* lc = eobjparse::universal::layout(doc.raw.resource, form);
+    if (!lc) {
+        out_err = "未找到全平台布局资源常量。";
+        return false;
+    }
+    lc->decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
+    lc->decodedValue.text = layout_json;
+    lc->complete = true;
+    if (style_css != nullptr) {
+        auto* sc = eobjparse::universal::style(doc.raw.resource, form);
+        if (sc) {
+            sc->decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
+            sc->decodedValue.text = *style_css;
+            sc->complete = true;
+        }
+    }
+    if (!sync_universal_form(doc.raw, form_idx, sdk)) {
+        out_err = "同步全平台组件节点到工程失败（请检查 layout_json 结构）。";
+        return false;
+    }
+    doc.dirty = true;
+    return true;
+}
+
+struct SubprogramBlock {
+    std::string name;
+    std::string text;
+    int32_t     start_line = 1;
+};
+
+bool parse_subprogram_header_name(std::string_view line, std::string& out_name) {
+    std::string_view sv = line;
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+    constexpr std::string_view kPrefix = ".子程序";
+    if (!sv.starts_with(kPrefix)) return false;
+    sv.remove_prefix(kPrefix.size());
+    if (sv.empty() || (sv.front() != ' ' && sv.front() != '\t')) return false;
+    while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+    size_t end = sv.find_first_of(",，\t \r\n");
+    out_name = trim_copy(end == std::string_view::npos ? sv : sv.substr(0, end));
+    return !out_name.empty();
+}
+
+void split_assembly_blocks(std::string_view source,
+                           std::string& out_header,
+                           std::vector<SubprogramBlock>& out_blocks) {
+    out_header.clear();
+    out_blocks.clear();
+
+    size_t pos = 0;
+    int32_t line_no = 1;
+    bool in_sub = false;
+    while (pos <= source.size()) {
+        const size_t nl = source.find('\n', pos);
+        const bool has_nl = (nl != std::string_view::npos);
+        const size_t end = has_nl ? nl : source.size();
+        std::string_view line = source.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+
+        std::string sub_name;
+        if (parse_subprogram_header_name(line, sub_name)) {
+            in_sub = true;
+            SubprogramBlock blk;
+            blk.name = std::move(sub_name);
+            blk.start_line = line_no;
+            blk.text.append(line.data(), line.size());
+            blk.text.push_back('\n');
+            out_blocks.push_back(std::move(blk));
+        } else if (!in_sub) {
+            out_header.append(line.data(), line.size());
+            out_header.push_back('\n');
+        } else {
+            out_blocks.back().text.append(line.data(), line.size());
+            out_blocks.back().text.push_back('\n');
+        }
+
+        if (!has_nl) break;
+        pos = nl + 1;
+        ++line_no;
+    }
+    while (!out_header.empty() && out_header.back() == '\n') out_header.pop_back();
+    if (!out_header.empty()) out_header.push_back('\n');
+}
+
+std::string number_source_lines(std::string_view text, int32_t first_line = 1) {
+    std::string out;
+    size_t pos = 0;
+    int32_t ln = first_line;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        const bool has_nl = (nl != std::string_view::npos);
+        if (!has_nl) nl = text.size();
+        std::string_view line = text.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        char prefix[24]{};
+        std::snprintf(prefix, sizeof(prefix), "L%03d: ", ln);
+        out += prefix;
+        out.append(line.data(), line.size());
+        out.push_back('\n');
+        if (!has_nl) break;
+        pos = nl + 1;
+        ++ln;
+    }
+    return out;
+}
+
+std::string strip_version_header(std::string_view src) {
+    std::string out;
+    size_t pos = 0;
+    bool skipped_version = false;
+    while (pos < src.size()) {
+        size_t nl = src.find('\n', pos);
+        const bool has_nl = (nl != std::string_view::npos);
+        if (!has_nl) nl = src.size();
+        std::string_view line = src.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        const std::string t = trim_copy(line);
+        if (!skipped_version && t.starts_with(".版本")) {
+            skipped_version = true;
+        } else {
+            out.append(line.data(), line.size());
+            out.push_back('\n');
+        }
+        if (!has_nl) break;
+        pos = nl + 1;
+    }
+    return out;
+}
+
+void append_commit_diagnostics_json(yyjson_mut_doc* doc,
+                                    yyjson_mut_val* arr,
+                                    const std::vector<CodeCompileDiagnostic>& diags,
+                                    int32_t only_kind = -1) {
+    for (const auto& d : diags) {
+        if (only_kind >= 0 && d.kind != only_kind) continue;
+        yyjson_mut_val* o = yyjson_mut_arr_add_obj(doc, arr);
+        yyjson_mut_obj_add_int(doc, o, "line", d.line);
+        add_str(doc, o, "code", d.code);
+        add_str(doc, o, "kind", d.kind == 0 ? "error" : "warning");
+        add_str(doc, o, "subprogram", d.sub_name);
+        add_str(doc, o, "message", d.message);
+    }
+}
+
+// 16 项内置工具实现
+
+AiToolExecutionResult tool_get_project_overview(IdeProjectDoc& doc, const SdkMetadataIndex& sdk) {
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+
+    const auto& proj = doc.raw;
+    const bool is_uni = proj.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp;
+    const bool is_e26 = (doc.project_format == ProjectFormat::EzDir) || is_ez_project_path_utf8(doc.path_utf8);
+    add_str(m.get(), root, "projectName", proj.userInfo.programName);
+    add_str(m.get(), root, "projectFormat", is_e26 ? "e26" : "e");
+    add_str(m.get(), root, "path", doc.path_utf8);
+    add_str(m.get(), root, "target", compile_target_name(proj.systemInfo.target));
+    yyjson_mut_obj_add_bool(m.get(), root, "isUniversal", is_uni);
+    add_str(m.get(), root, "charset", proj.Charset() == eobjparse::text::Charset::Utf8 ? "utf-8" : "gbk");
+    yyjson_mut_obj_add_bool(m.get(), root, "dirty", doc.dirty);
+
+    yyjson_mut_val* forms_arr = yyjson_mut_obj_add_arr(m.get(), root, "forms");
+    for (size_t i = 0; i < proj.resource.forms.size(); ++i) {
+        const auto& f = proj.resource.forms[i];
+        const auto uinfo = eobjparse::universal::describe(f);
+        const bool uni_form = uinfo.id != 0;
+        int32_t w = f.units.empty() ? 0 : f.units.front().width;
+        int32_t h = f.units.empty() ? 0 : f.units.front().height;
+        size_t node_count = f.units.size() > 0 ? f.units.size() - 1 : 0;
+        std::string init_page;
+        if (uni_form) {
+            if (const auto* lc = eobjparse::universal::layout(proj.resource, f)) {
+                collect_layout_summary(lc->decodedValue.text, w, h, node_count, init_page);
+            }
+        }
+        const size_t asm_idx = assembly_index_for_form(proj, f);
+        yyjson_mut_val* fo = yyjson_mut_arr_add_obj(m.get(), forms_arr);
+        yyjson_mut_obj_add_uint(m.get(), fo, "index", i);
+        yyjson_mut_obj_add_uint(m.get(), fo, "id", f.id);
+        add_str(m.get(), fo, "name", f.name);
+        yyjson_mut_obj_add_bool(m.get(), fo, "isUniversal", uni_form);
+        yyjson_mut_obj_add_bool(m.get(), fo, "isPage", uinfo.page);
+        yyjson_mut_obj_add_int(m.get(), fo, "width", w);
+        yyjson_mut_obj_add_int(m.get(), fo, "height", h);
+        yyjson_mut_obj_add_uint(m.get(), fo, "controlCount", node_count);
+        if (!init_page.empty()) add_str(m.get(), fo, "initialPage", init_page);
+        if (asm_idx != std::string::npos) {
+            yyjson_mut_obj_add_uint(m.get(), fo, "assemblyIndex", asm_idx);
+            add_str(m.get(), fo, "assemblyName", proj.program.assemblies[asm_idx].name);
+        }
+    }
+
+    const auto visible = compute_program_tree_assembly_visibility(proj);
+    yyjson_mut_val* asms_arr = yyjson_mut_obj_add_arr(m.get(), root, "assemblies");
+    for (size_t i = 0; i < proj.program.assemblies.size(); ++i) {
+        if (i < visible.size() && !visible[i]) continue;
+        const auto& a = proj.program.assemblies[i];
+        yyjson_mut_val* ao = yyjson_mut_arr_add_obj(m.get(), asms_arr);
+        yyjson_mut_obj_add_uint(m.get(), ao, "index", i);
+        yyjson_mut_obj_add_uint(m.get(), ao, "id", a.id);
+        add_str(m.get(), ao, "name", a.name);
+        add_str(m.get(), ao, "kind", a.IsWindow() ? "window" : a.IsClass() ? "class" : "normal");
+        yyjson_mut_val* subs = yyjson_mut_obj_add_arr(m.get(), ao, "subprograms");
+        for (uint32_t hid : a.members) {
+            if (const auto* h = proj.program.FindHandler(hid)) {
+                yyjson_mut_arr_add_strncpy(m.get(), subs, h->name.data(), h->name.size());
+            }
+        }
+    }
+
+    size_t const_cnt = 0, pic_cnt = 0, snd_cnt = 0;
+    for (const auto& c : proj.resource.constants) {
+        if (c.hidden) continue;
+        if (c.kind == edk::ids::ResourceKind::Picture) ++pic_cnt;
+        else if (c.kind == edk::ids::ResourceKind::Sound) ++snd_cnt;
+        else ++const_cnt;
+    }
+    yyjson_mut_val* counts = yyjson_mut_obj_add_obj(m.get(), root, "counts");
+    yyjson_mut_obj_add_uint(m.get(), counts, "globals", proj.program.globals.size());
+    yyjson_mut_obj_add_uint(m.get(), counts, "dataTypes", proj.program.dataTypes.size());
+    yyjson_mut_obj_add_uint(m.get(), counts, "dllCommands", proj.program.dllCommands.size());
+    yyjson_mut_obj_add_uint(m.get(), counts, "constants", const_cnt);
+    yyjson_mut_obj_add_uint(m.get(), counts, "pictures", pic_cnt);
+    yyjson_mut_obj_add_uint(m.get(), counts, "sounds", snd_cnt);
+
+    yyjson_mut_val* libs_arr = yyjson_mut_obj_add_arr(m.get(), root, "libraries");
+    for (size_t i = 0; i < proj.program.libraries.size(); ++i) {
+        const auto& l = proj.program.libraries[i];
+        yyjson_mut_val* lo = yyjson_mut_arr_add_obj(m.get(), libs_arr);
+        yyjson_mut_obj_add_uint(m.get(), lo, "slot", i);
+        add_str(m.get(), lo, "file", l.file);
+        add_str(m.get(), lo, "name", l.name);
+        add_str(m.get(), lo, "guid", l.guid);
+        if (const auto* li = sdk.find_library_info(static_cast<uint16_t>(i))) {
+            add_str(m.get(), lo, "loadedStem", li->file_stem);
+        }
+    }
+
+    yyjson_mut_val* mods_arr = yyjson_mut_obj_add_arr(m.get(), root, "modules");
+    for (size_t i = 0; i < proj.moduleRecords.modules.size(); ++i) {
+        const auto& mr = proj.moduleRecords.modules[i];
+        yyjson_mut_val* mo = yyjson_mut_arr_add_obj(m.get(), mods_arr);
+        yyjson_mut_obj_add_uint(m.get(), mo, "index", i);
+        add_str(m.get(), mo, "name", mr.name);
+        add_str(m.get(), mo, "path", mr.path);
+        const std::string resolved = resolve_module_reference_path(mr.path, doc.path_utf8);
+        if (!resolved.empty()) add_str(m.get(), mo, "resolvedPath", resolved);
+    }
+
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_read_assembly(IdeProjectDoc& doc, const SdkMetadataIndex& sdk, yyjson_val* args) {
+    size_t asm_idx = 0;
+    std::string err;
+    if (!resolve_assembly_index(doc.raw, args, asm_idx, err)) {
+        const std::string want_asm = trim_copy(get_arg_str(args, "assembly"));
+        const size_t fi = find_form_matching_asm_name(doc.raw, want_asm);
+        if (fi != std::string::npos) {
+            const auto& fn = doc.raw.resource.forms[fi].name;
+            const std::string canonical =
+                (eobjparse::universal::is_page(doc.raw.resource.forms[fi]) ? "页面程序集" : "窗口程序集") +
+                std::string((!fn.empty() && fn[0] == '_') ? "" : "_") + fn;
+            MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+            yyjson_mut_val* root = yyjson_mut_obj(m.get());
+            yyjson_mut_doc_set_root(m.get(), root);
+            yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+            add_str(m.get(), root, "assemblyName", canonical);
+            add_str(m.get(), root, "source", ".版本 2\n\n.程序集 " + canonical + "\n");
+            add_str(m.get(), root, "note", "窗体配套程序集尚未创建，调用 bind_event 或 edit_assembly 会自动绑定创建，无需手动新建。");
+            return {true, false, dump_mut_doc(m.get())};
+        }
+        return {false, false, make_error_json(err)};
+    }
+
+    const std::string full = ec::core::format_assembly_source(doc.raw, asm_idx, &sdk);
+    const std::string want_sub = trim_copy(get_arg_str(args, "subprogram"));
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "assemblyIndex", asm_idx);
+    add_str(m.get(), root, "assemblyName", doc.raw.program.assemblies[asm_idx].name);
+
+    if (!want_sub.empty()) {
+        std::string header;
+        std::vector<SubprogramBlock> blocks;
+        split_assembly_blocks(full, header, blocks);
+        const auto it = std::find_if(blocks.begin(), blocks.end(),
+                                     [&](const SubprogramBlock& b) { return b.name == want_sub; });
+        if (it == blocks.end()) {
+            return {false, false, make_error_json("程序集“" + doc.raw.program.assemblies[asm_idx].name +
+                                                  "”中未找到子程序“" + want_sub + "”。")};
+        }
+        add_str(m.get(), root, "subprogram", it->name);
+        yyjson_mut_obj_add_int(m.get(), root, "startLine", it->start_line);
+        const std::string numbered = number_source_lines(it->text, it->start_line);
+        add_str(m.get(), root, "source", numbered);
+    } else {
+        const std::string numbered = number_source_lines(full, 1);
+        add_str(m.get(), root, "source", numbered);
+    }
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_read_form_ui(IdeProjectDoc& doc, const SdkMetadataIndex& sdk,
+                                        const AiHostHooks& hooks, yyjson_val* args) {
+    size_t form_idx = 0;
+    std::string err;
+    if (!resolve_form_index(doc.raw, args, form_idx, true, err)) return {false, false, make_error_json(err)};
+
+    const auto& form = doc.raw.resource.forms[form_idx];
+    const auto uinfo = eobjparse::universal::describe(form);
+    const bool is_uni = uinfo.id != 0;
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "formIndex", form_idx);
+    add_str(m.get(), root, "name", form.name);
+    yyjson_mut_obj_add_bool(m.get(), root, "isUniversal", is_uni);
+    yyjson_mut_obj_add_bool(m.get(), root, "isPage", uinfo.page);
+
+    if (is_uni) {
+        const auto* lc = eobjparse::universal::layout(doc.raw.resource, form);
+        const auto* sc = eobjparse::universal::style(doc.raw.resource, form);
+        const std::string layout_txt = lc ? lc->decodedValue.text : "";
+        const std::string style_txt = sc ? sc->decodedValue.text : "";
+        int32_t w = form.units.empty() ? 400 : form.units.front().width;
+        int32_t h = form.units.empty() ? 280 : form.units.front().height;
+        size_t node_count = 0;
+        std::string init_page;
+        collect_layout_summary(layout_txt, w, h, node_count, init_page);
+        yyjson_mut_obj_add_int(m.get(), root, "width", w);
+        yyjson_mut_obj_add_int(m.get(), root, "height", h);
+        add_str(m.get(), root, "layout_json", layout_txt);
+        add_str(m.get(), root, "style_css", style_txt);
+    } else {
+        int32_t w = form.units.empty() ? 0 : form.units.front().width;
+        int32_t h = form.units.empty() ? 0 : form.units.front().height;
+        yyjson_mut_obj_add_int(m.get(), root, "width", w);
+        yyjson_mut_obj_add_int(m.get(), root, "height", h);
+        std::vector<Win32UnitPropList> live_props;
+        const bool has_live = hooks.read_win32_properties && hooks.read_win32_properties(form_idx, live_props);
+        std::string dsl_text, dsl_err;
+        if (format_win32_form_to_ui_dsl(form, sdk, dsl_text, dsl_err, has_live ? &live_props : nullptr) &&
+            !dsl_text.empty()) {
+            add_str(m.get(), root, "ui_dsl", dsl_text);
+        }
+        yyjson_mut_val* units = yyjson_mut_obj_add_arr(m.get(), root, "units");
+        for (size_t ui = 0; ui < form.units.size(); ++ui) {
+            const auto& u = form.units[ui];
+            yyjson_mut_val* uo = yyjson_mut_arr_add_obj(m.get(), units);
+            yyjson_mut_obj_add_uint(m.get(), uo, "id", u.id);
+            add_str(m.get(), uo, "name", u.name);
+            yyjson_mut_obj_add_uint(m.get(), uo, "typeId", u.dataType);
+            add_str(m.get(), uo, "type", ec::core::type_name(doc.raw, u.dataType, &sdk));
+            yyjson_mut_obj_add_uint(m.get(), uo, "parentId", u.parent);
+            yyjson_mut_val* rect = yyjson_mut_obj_add_arr(m.get(), uo, "rect");
+            yyjson_mut_arr_add_int(m.get(), rect, u.left);
+            yyjson_mut_arr_add_int(m.get(), rect, u.top);
+            yyjson_mut_arr_add_int(m.get(), rect, u.width);
+            yyjson_mut_arr_add_int(m.get(), rect, u.height);
+            yyjson_mut_obj_add_bool(m.get(), uo, "visible",
+                                    (u.flags & static_cast<uint32_t>(edk::form::UnitFlag::Visible)) != 0);
+            yyjson_mut_obj_add_bool(m.get(), uo, "disabled",
+                                    (u.flags & static_cast<uint32_t>(edk::form::UnitFlag::Disabled)) != 0);
+            yyjson_mut_obj_add_bool(m.get(), uo, "locked", (u.flags & 0x10u) != 0);
+            add_str(m.get(), uo, "tag", u.tag);
+            if (has_live && ui < live_props.size() && !live_props[ui].empty()) {
+                yyjson_mut_val* po = yyjson_mut_obj_add_obj(m.get(), uo, "properties");
+                for (const auto& [pk, pv] : live_props[ui]) {
+                    yyjson_mut_val* kv = yyjson_mut_strncpy(m.get(), pk.data(), pk.size());
+                    yyjson_mut_val* vv = yyjson_mut_strncpy(m.get(), pv.data(), pv.size());
+                    if (kv && vv) yyjson_mut_obj_add(po, kv, vv);
+                }
+            }
+        }
+    }
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_search_sdk(IdeProjectDoc& doc, const SdkMetadataIndex& sdk, yyjson_val* args) {
+    const std::string query = trim_copy(get_arg_str(args, "query"));
+    const std::string kind = lower_ascii(trim_copy(get_arg_str(args, "kind", "all")));
+    const std::string lib_filter = lower_ascii(trim_copy(get_arg_str(args, "library")));
+    const int64_t raw_limit = get_arg_int(args, "limit").value_or(25);
+    const size_t limit = static_cast<size_t>(std::clamp<int64_t>(raw_limit, 1, 60));
+
+    const edk::abi::OsFlag target_os = project_target_os(doc.raw);
+
+    auto lib_label_for_slot = [&](uint16_t slot) -> std::string {
+        if (const auto* li = sdk.find_library_info(slot)) {
+            if (!li->file_stem.empty()) return li->file_stem;
+            if (!li->name.empty()) return li->name;
+        }
+        if (slot < doc.raw.program.libraries.size()) {
+            const auto& l = doc.raw.program.libraries[slot];
+            if (!l.file.empty()) return l.file;
+            if (!l.name.empty()) return l.name;
+        }
+        return slot == 0 ? "ert" : ("lib#" + std::to_string(slot));
+    };
+
+    auto lib_matches = [&](uint16_t slot, std::string_view extra_name = {}) -> bool {
+        if (lib_filter.empty()) return true;
+        if (!extra_name.empty() && contains_ci(extra_name, lib_filter)) return true;
+        if (sdk.matches_library(slot, lib_filter)) return true;
+        if (const auto* li = sdk.find_library_info(slot)) {
+            if (contains_ci(li->file_stem, lib_filter) || contains_ci(li->name, lib_filter)) return true;
+        }
+        if (slot < doc.raw.program.libraries.size()) {
+            const auto& l = doc.raw.program.libraries[slot];
+            if (contains_ci(l.file, lib_filter) || contains_ci(l.name, lib_filter)) return true;
+        }
+        return false;
+    };
+
+    std::vector<std::string> query_tokens;
+    {
+        const std::string q_low = lower_ascii(query);
+        std::vector<std::string> raw_tokens;
+        size_t pos = 0;
+        while (pos < q_low.size()) {
+            while (pos < q_low.size() && (q_low[pos] == ' ' || q_low[pos] == '\t' || q_low[pos] == '.')) ++pos;
+            const size_t start = pos;
+            while (pos < q_low.size() && q_low[pos] != ' ' && q_low[pos] != '\t' && q_low[pos] != '.') ++pos;
+            if (pos > start) raw_tokens.push_back(q_low.substr(start, pos - start));
+        }
+        auto is_noise = [](std::string_view tok) {
+            return tok == "属性" || tok == "方法" || tok == "事件" || tok == "列表";
+        };
+        for (const auto& t : raw_tokens) {
+            if (!is_noise(t)) query_tokens.push_back(t);
+        }
+        if (query_tokens.empty()) query_tokens = std::move(raw_tokens);
+    }
+    const std::string effective_q = (query_tokens.size() == 1) ? query_tokens.front() : lower_ascii(query);
+
+    bool or_fallback = false;
+    auto score_match = [&](std::string_view primary, std::string_view secondary,
+                           std::string_view tertiary) -> int32_t {
+        if (query_tokens.empty()) return 10;
+        const std::string& q = effective_q;
+        const std::string p = lower_ascii(primary);
+        const std::string s = lower_ascii(secondary);
+        if (!or_fallback) {
+            if (p == q || (!s.empty() && s == q)) return 100;
+            if (p.starts_with(q) || (!s.empty() && s.starts_with(q))) return 70;
+            if (p.find(q) != std::string::npos || s.find(q) != std::string::npos) return 40;
+            if (contains_ci(tertiary, q)) return 15;
+            if (query_tokens.size() >= 2) {
+                const std::string t = lower_ascii(tertiary);
+                bool all_in_ps = true;
+                bool all_in_pst = true;
+                for (const auto& tok : query_tokens) {
+                    const bool in_ps = (p.find(tok) != std::string::npos) || (!s.empty() && s.find(tok) != std::string::npos);
+                    if (!in_ps) all_in_ps = false;
+                    if (!in_ps && t.find(tok) == std::string::npos) {
+                        all_in_pst = false;
+                        break;
+                    }
+                }
+                if (all_in_ps) return 85;
+                if (all_in_pst) return 50;
+            }
+            return 0;
+        }
+        // 多词严格 AND 无命中时的 OR 兜底：比如一次搜 "读入文件 写到文件" 或 "取现行时间 取启动时间"
+        const std::string t = lower_ascii(tertiary);
+        int32_t total = 0;
+        for (const auto& tok : query_tokens) {
+            if (p == tok || (!s.empty() && s == tok)) total += 65;
+            else if (p.starts_with(tok) || (!s.empty() && s.starts_with(tok))) total += 40;
+            else if (p.find(tok) != std::string::npos || (!s.empty() && s.find(tok) != std::string::npos)) total += 24;
+            else if (t.find(tok) != std::string::npos) total += 8;
+        }
+        return total;
+    };
+
+    struct ScoredHit {
+        int32_t     score = 0;
+        std::string kind;
+        std::string sort_name;
+        std::function<void(yyjson_mut_doc*, yyjson_mut_val*)> writer;
+    };
+    std::vector<ScoredHit> hits;
+
+    const bool want_all    = (kind.empty() || kind == "all");
+    const bool want_cmd    = want_all || kind == "command";
+    const bool want_method = want_all || kind == "method" || kind == "command";
+    const bool want_type   = want_all || kind == "type";
+    const bool want_ctrl   = want_all || kind == "control";
+    const bool want_prop   = want_all || kind == "property";
+    const bool want_event  = want_all || kind == "event";
+    const bool want_const  = want_all || kind == "constant";
+    const bool want_mod    = want_all || kind == "module";
+
+    auto collect_hits = [&]() {
+    if (want_cmd) {
+        for (const auto& cmd : sdk.commands()) {
+            if (cmd.hidden || !sdk.command_available(cmd, target_os)) continue;
+            if (!lib_matches(cmd.library_slot)) continue;
+            const int32_t sc = score_match(cmd.name, cmd.english, cmd.explain);
+            if (sc <= 0) continue;
+            const std::string lib_name = lib_label_for_slot(cmd.library_slot);
+            const SdkCommandMeta* ptr = &cmd;
+            hits.push_back({sc + 5, "command", cmd.name, [&, ptr, lib_name](yyjson_mut_doc* d, yyjson_mut_val* o) {
+                add_str(d, o, "kind", "command");
+                add_str(d, o, "library", lib_name);
+                add_str(d, o, "name", ptr->name);
+                if (!ptr->english.empty()) add_str(d, o, "english", ptr->english);
+                add_str(d, o, "returnType", ec::core::type_name(doc.raw, ptr->return_type, &sdk));
+                yyjson_mut_val* args_arr = yyjson_mut_obj_add_arr(d, o, "args");
+                for (const auto& a : ptr->args) {
+                    yyjson_mut_val* ao = yyjson_mut_arr_add_obj(d, args_arr);
+                    add_str(d, ao, "name", a.name);
+                    add_str(d, ao, "type", ec::core::type_name(doc.raw, a.type, &sdk));
+                    yyjson_mut_obj_add_bool(d, ao, "optional", (a.state & 0x02u) != 0);
+                    yyjson_mut_obj_add_bool(d, ao, "byRef", (a.state & 0x01u) != 0);
+                    if (!a.explain.empty()) add_str(d, ao, "explain", a.explain);
+                }
+                if (!ptr->explain.empty()) add_str(d, o, "explain", ptr->explain);
+            }});
+        }
+    }
+
+    if (want_type || want_ctrl || want_method || want_prop || want_event) {
+        for (const auto& t : sdk.types()) {
+            if (t.hidden || !sdk.type_available(t, target_os)) continue;
+            if (!lib_matches(t.library_slot)) continue;
+            const std::string lib_name = lib_label_for_slot(t.library_slot);
+            const SdkTypeMeta* tptr = &t;
+
+            if ((t.is_window_unit && want_ctrl) || (!t.is_window_unit && want_type) ||
+                (t.is_window_unit && want_type && kind == "type")) {
+                const int32_t sc = score_match(t.name, t.english, t.explain);
+                if (sc > 0) {
+                    const char* klabel = t.is_window_unit ? "control" : "type";
+                    hits.push_back({sc + 10, klabel, t.name, [&, tptr, lib_name, klabel](yyjson_mut_doc* d, yyjson_mut_val* o) {
+                        add_str(d, o, "kind", klabel);
+                        add_str(d, o, "library", lib_name);
+                        add_str(d, o, "name", tptr->name);
+                        if (!tptr->english.empty()) add_str(d, o, "english", tptr->english);
+                        yyjson_mut_obj_add_bool(d, o, "isWindowUnit", tptr->is_window_unit);
+                        yyjson_mut_obj_add_bool(d, o, "isEnum", tptr->is_enum);
+                        yyjson_mut_obj_add_uint(d, o, "propertyCount", tptr->properties.size());
+                        yyjson_mut_obj_add_uint(d, o, "methodCount", tptr->method_cmd_ids.size());
+                        yyjson_mut_obj_add_uint(d, o, "eventCount", tptr->events.size());
+                        if (!tptr->method_cmd_ids.empty()) {
+                            yyjson_mut_val* marr = yyjson_mut_obj_add_arr(d, o, "methods");
+                            size_t added = 0;
+                            for (uint32_t cid : tptr->method_cmd_ids) {
+                                const auto* mc = sdk.find_command_by_id(tptr->library_slot, cid);
+                                if (!mc || mc->name.empty() || mc->ui_unavailable ||
+                                    !sdk.command_available(*mc, target_os)) continue;
+                                yyjson_mut_arr_add_strncpy(d, marr, mc->name.data(), mc->name.size());
+                                if (++added >= 24) break;
+                            }
+                        }
+                        if (!tptr->events.empty()) {
+                            yyjson_mut_val* earr = yyjson_mut_obj_add_arr(d, o, "events");
+                            size_t added = 0;
+                            for (const auto& ev : tptr->events) {
+                                if (ev.name.empty()) continue;
+                                if (edk::abi::HasFlag(static_cast<edk::abi::EventState>(ev.state),
+                                                      edk::abi::EventState::Hidden)) continue;
+                                yyjson_mut_arr_add_strncpy(d, earr, ev.name.data(), ev.name.size());
+                                if (++added >= 16) break;
+                            }
+                        }
+                        if (!tptr->explain.empty()) add_str(d, o, "explain", tptr->explain);
+                    }});
+                }
+            }
+
+            if (want_method && !t.method_cmd_ids.empty()) {
+                for (uint32_t cid : t.method_cmd_ids) {
+                    const auto* mc = sdk.find_command_by_id(t.library_slot, cid);
+                    if (!mc || mc->name.empty() || mc->ui_unavailable ||
+                        !sdk.command_available(*mc, target_os)) continue;
+                    const std::string owner_combo = t.name + "." + mc->name;
+                    const std::string eng_combo =
+                        (!t.english.empty() && !mc->english.empty()) ? (t.english + "." + mc->english) : mc->english;
+                    const int32_t sc = std::max(score_match(mc->name, mc->english, mc->explain),
+                                                score_match(owner_combo, eng_combo, mc->explain));
+                    if (sc <= 0) continue;
+                    hits.push_back({sc + 8, "method", owner_combo, [&, tptr, mc, lib_name](yyjson_mut_doc* d, yyjson_mut_val* o) {
+                        add_str(d, o, "kind", "method");
+                        add_str(d, o, "library", lib_name);
+                        add_str(d, o, "owner", tptr->name);
+                        if (!tptr->english.empty()) add_str(d, o, "ownerTag", tptr->english);
+                        add_str(d, o, "name", mc->name);
+                        if (!mc->english.empty()) add_str(d, o, "english", mc->english);
+                        add_str(d, o, "returnType", ec::core::type_name(doc.raw, mc->return_type, &sdk));
+                        yyjson_mut_val* args_arr = yyjson_mut_obj_add_arr(d, o, "args");
+                        for (const auto& a : mc->args) {
+                            yyjson_mut_val* ao = yyjson_mut_arr_add_obj(d, args_arr);
+                            add_str(d, ao, "name", a.name);
+                            add_str(d, ao, "type", ec::core::type_name(doc.raw, a.type, &sdk));
+                            yyjson_mut_obj_add_bool(d, ao, "optional", (a.state & 0x02u) != 0);
+                            yyjson_mut_obj_add_bool(d, ao, "byRef", (a.state & 0x01u) != 0);
+                            if (!a.explain.empty()) add_str(d, ao, "explain", a.explain);
+                        }
+                        if (!mc->explain.empty()) add_str(d, o, "explain", mc->explain);
+                    }});
+                }
+            }
+
+            if (want_prop) {
+                for (const auto& p : t.properties) {
+                    if (p.name.empty()) continue;
+                    const std::string owner_combo = t.name + "." + p.name;
+                    const int32_t sc = std::max(score_match(p.name, p.english, p.explain),
+                                                score_match(owner_combo, t.english, p.explain));
+                    if (sc <= 0) continue;
+                    const SdkPropertyMeta* pptr = &p;
+                    hits.push_back({sc, "property", owner_combo, [&, tptr, pptr, lib_name](yyjson_mut_doc* d, yyjson_mut_val* o) {
+                        add_str(d, o, "kind", "property");
+                        add_str(d, o, "library", lib_name);
+                        add_str(d, o, "owner", tptr->name);
+                        if (!tptr->english.empty()) add_str(d, o, "ownerTag", tptr->english);
+                        add_str(d, o, "name", pptr->name);
+                        if (!pptr->english.empty()) add_str(d, o, "english", pptr->english);
+                        add_str(d, o, "valueType", ec::core::type_name(doc.raw, pptr->value_type, &sdk));
+                        if (!pptr->pick_options.empty()) {
+                            yyjson_mut_val* opts = yyjson_mut_obj_add_arr(d, o, "options");
+                            for (const auto& opt : pptr->pick_options) {
+                                yyjson_mut_arr_add_strncpy(d, opts, opt.data(), opt.size());
+                            }
+                        }
+                        if (!pptr->explain.empty()) add_str(d, o, "explain", pptr->explain);
+                    }});
+                }
+            }
+
+            if (want_event) {
+                for (const auto& ev : t.events) {
+                    if (ev.name.empty()) continue;
+                    if (edk::abi::HasFlag(static_cast<edk::abi::EventState>(ev.state), edk::abi::EventState::Hidden))
+                        continue;
+                    const std::string owner_combo = t.name + "." + ev.name;
+                    const int32_t sc = std::max(score_match(ev.name, ev.key, ev.explain),
+                                                score_match(owner_combo, t.english, ev.explain));
+                    if (sc <= 0) continue;
+                    const SdkEventMeta* eptr = &ev;
+                    hits.push_back({sc, "event", owner_combo, [&, tptr, eptr, lib_name](yyjson_mut_doc* d, yyjson_mut_val* o) {
+                        add_str(d, o, "kind", "event");
+                        add_str(d, o, "library", lib_name);
+                        add_str(d, o, "owner", tptr->name);
+                        if (!tptr->english.empty()) add_str(d, o, "ownerTag", tptr->english);
+                        add_str(d, o, "name", eptr->name);
+                        if (!eptr->key.empty()) add_str(d, o, "key", eptr->key);
+                        if (eptr->return_type) add_str(d, o, "returnType", ec::core::type_name(doc.raw, eptr->return_type, &sdk));
+                        yyjson_mut_val* args_arr = yyjson_mut_obj_add_arr(d, o, "args");
+                        for (const auto& a : eptr->args) {
+                            yyjson_mut_val* ao = yyjson_mut_arr_add_obj(d, args_arr);
+                            add_str(d, ao, "name", a.name);
+                            add_str(d, ao, "type", ec::core::type_name(doc.raw, a.type, &sdk));
+                            yyjson_mut_obj_add_bool(d, ao, "byRef", a.by_ref);
+                        }
+                        if (!eptr->explain.empty()) add_str(d, o, "explain", eptr->explain);
+                    }});
+                }
+            }
+        }
+    }
+
+    if (want_const) {
+        for (const auto& c : sdk.constants()) {
+            if (c.name.empty()) continue;
+            if (!lib_matches(c.library_slot)) continue;
+            const int32_t sc = score_match(c.name, c.english, c.explain);
+            if (sc <= 0) continue;
+            const std::string lib_name = lib_label_for_slot(c.library_slot);
+            const SdkConstMeta* cptr = &c;
+            hits.push_back({sc, "constant", c.name, [cptr, lib_name](yyjson_mut_doc* d, yyjson_mut_val* o) {
+                add_str(d, o, "kind", "constant");
+                add_str(d, o, "library", lib_name);
+                add_str(d, o, "name", cptr->name);
+                if (!cptr->english.empty()) add_str(d, o, "english", cptr->english);
+                if (cptr->const_type == 3) add_str(d, o, "value", cptr->text_value);
+                else if (cptr->const_type == 2) yyjson_mut_obj_add_bool(d, o, "value", cptr->num_value != 0.0);
+                else if (cptr->const_type == 1) yyjson_mut_obj_add_real(d, o, "value", cptr->num_value);
+                if (!cptr->explain.empty()) add_str(d, o, "explain", cptr->explain);
+            }});
+        }
+    }
+
+    if (want_mod) {
+        std::unordered_set<std::string> seen_mod_keys;
+        auto push_mod_sym = [&](std::string mod_name, const char* sym_kind,
+                                std::string sym_name, std::string sig, std::string remark) {
+            if (!lib_filter.empty() && !contains_ci(mod_name, lib_filter)) return;
+            const int32_t sc = score_match(sym_name, sig, remark);
+            if (sc <= 0) return;
+            const std::string dedup = mod_name + "\x1F" + sym_kind + "\x1F" + sym_name;
+            if (!seen_mod_keys.insert(dedup).second) return;
+            hits.push_back({sc, "module", sym_name,
+                            [mod_name = std::move(mod_name), sym_kind, sym_name = std::move(sym_name),
+                             sig = std::move(sig), remark = std::move(remark)](yyjson_mut_doc* d, yyjson_mut_val* o) {
+                add_str(d, o, "kind", "module");
+                add_str(d, o, "module", mod_name);
+                add_str(d, o, "symbolKind", sym_kind);
+                add_str(d, o, "name", sym_name);
+                if (!sig.empty()) add_str(d, o, "signature", sig);
+                if (!remark.empty()) add_str(d, o, "remark", remark);
+            }});
+        };
+
+        // 1) 从磁盘解析工程引用的全部 .ec 模块（公开子程序/类/数据类型/常量）
+        for (const auto& mr : doc.raw.moduleRecords.modules) {
+            const std::string resolved = resolve_module_reference_path(mr.path, doc.path_utf8);
+            if (resolved.empty()) continue;
+            EcModuleSummary summary;
+            std::string inspect_err;
+            const std::string pwd = lookup_module_password(doc, resolved, mr.name);
+            if (!inspect_ec_module_file(resolved, pwd, summary, inspect_err) || !summary.loaded) continue;
+            const std::string mname = !mr.name.empty() ? mr.name : summary.name;
+            for (const auto& s : summary.public_subs)    push_mod_sym(mname, "sub", s.name, s.signature, s.remark);
+            for (const auto& s : summary.public_classes) push_mod_sym(mname, "class", s.name, s.signature, s.remark);
+            for (const auto& s : summary.public_types)   push_mod_sym(mname, "type", s.name, s.signature, s.remark);
+            for (const auto& s : summary.public_consts)  push_mod_sym(mname, "const", s.name, s.signature, s.remark);
+        }
+
+        // 2) SdkMetadataIndex 已预加载的模块命令索引
+        for (const auto& mc : sdk.module_commands()) {
+            push_mod_sym(mc.source, "sub", mc.name, mc.signature, mc.remark);
+        }
+
+        // 3) 工程内嵌的导入模块子程序桩（即使 .ec 原文件不在磁盘也能检索）
+        for (const auto& h : doc.raw.program.handlers) {
+            const auto* owner = doc.raw.program.FindAssembly(h.assembly);
+            std::string_view mname;
+            if (!is_imported_module_handler(doc.raw, h, owner, &mname)) continue;
+            if (h.name.empty()) continue;
+            std::string sig = "(";
+            for (size_t pi = 0; pi < h.argumentVariables.size(); ++pi) {
+                if (pi > 0) sig += ", ";
+                sig += h.argumentVariables[pi].name + ": " +
+                       ec::core::type_name(doc.raw, h.argumentVariables[pi].type, &sdk);
+            }
+            sig += ")";
+            if (h.resultType) sig += " -> " + ec::core::type_name(doc.raw, h.resultType, &sdk);
+            push_mod_sym(mname.empty() ? "模块" : std::string(mname), "sub", h.name, sig, h.remark);
+        }
+    }
+    };
+
+    collect_hits();
+    if (hits.empty() && query_tokens.size() >= 2) {
+        or_fallback = true;
+        collect_hits();
+    }
+
+    std::stable_sort(hits.begin(), hits.end(), [](const ScoredHit& a, const ScoredHit& b) {
+        if (a.score != b.score) return a.score > b.score;
+        return a.sort_name < b.sort_name;
+    });
+
+    const size_t total_matches = hits.size();
+    if (hits.size() > limit) hits.resize(limit);
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "totalMatches", total_matches);
+    yyjson_mut_obj_add_uint(m.get(), root, "returned", hits.size());
+    if (hits.empty()) {
+        add_str(m.get(), root, "hint", "未找到对应符号；若已查过控件定义，请以该控件的 methods/events 列表为准，不要反复猜测不存在的事件或命令。");
+    }
+    yyjson_mut_val* items = yyjson_mut_obj_add_arr(m.get(), root, "items");
+    for (const auto& h : hits) {
+        yyjson_mut_val* o = yyjson_mut_arr_add_obj(m.get(), items);
+        h.writer(m.get(), o);
+    }
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_list_skills(const AiWorkspaceKnowledge& kb) {
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_val* arr = yyjson_mut_obj_add_arr(m.get(), root, "skills");
+    for (const auto& s : kb.skills) {
+        yyjson_mut_val* o = yyjson_mut_arr_add_obj(m.get(), arr);
+        add_str(m.get(), o, "name", s.name);
+        add_str(m.get(), o, "source", s.source);
+        add_str(m.get(), o, "description", s.description);
+    }
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_read_skill(const AiWorkspaceKnowledge& kb, yyjson_val* args) {
+    const std::string name = trim_copy(get_arg_str(args, "name"));
+    if (name.empty()) return {false, false, make_error_json("请提供技能名称（name）。")};
+    std::string content, err;
+    if (!read_ai_skill_content(kb, name, content, err)) {
+        return {false, false, make_error_json(err)};
+    }
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    add_str(m.get(), root, "name", name);
+    add_str(m.get(), root, "content", content);
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_create_page_or_form(IdeProjectDoc& doc,
+                                               const SdkMetadataIndex& sdk,
+                                               const AiHostHooks& hooks,
+                                               yyjson_val* args) {
+    const bool is_uni = doc.raw.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp;
+    const bool is_page = get_arg_bool(args, "is_page").value_or(false);
+    const std::string want_name = trim_copy(get_arg_str(args, "name"));
+    const int32_t width = static_cast<int32_t>(std::clamp<int64_t>(get_arg_int(args, "width").value_or(400), 80, 4096));
+    const int32_t height = static_cast<int32_t>(std::clamp<int64_t>(get_arg_int(args, "height").value_or(280), 60, 4096));
+    const bool has_layout = has_arg(args, "layout_json");
+    const std::string layout_json = get_arg_str(args, "layout_json");
+    const bool has_style = has_arg(args, "style_css");
+    const std::string style_css = get_arg_str(args, "style_css");
+    const bool set_initial_page = get_arg_bool(args, "set_initial_page").value_or(false);
+
+    if (is_page && !is_uni) {
+        return {false, false, make_error_json("仅全平台工程（UniversalApp）支持创建页面（is_page=true）。")};
+    }
+
+    const eobjparse::Project backup = doc.raw;
+    std::string created_name;
+    size_t form_idx = 0, asm_idx = std::string::npos;
+    if (!insert_new_form(doc.raw, created_name, form_idx, asm_idx, is_page)) {
+        doc.raw = backup;
+        return {false, false, make_error_json("新建窗口/页面失败（请检查工程类型与已有窗体）。")};
+    }
+
+    if (!want_name.empty() && want_name != created_name) {
+        std::string rerr;
+        if (!rename_form(doc.raw, form_idx, want_name, rerr)) {
+            doc.raw = backup;
+            return {false, false, make_error_json("重命名新建窗口/页面失败：" + rerr)};
+        }
+        created_name = want_name;
+        asm_idx = assembly_index_for_form(doc.raw, doc.raw.resource.forms[form_idx]);
+    }
+
+    if (is_uni) {
+        std::string final_layout = layout_json;
+        if (!has_layout || trim_copy(final_layout).empty()) {
+            MutDocPtr ld(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+            yyjson_mut_val* lr = yyjson_mut_obj(ld.get());
+            yyjson_mut_doc_set_root(ld.get(), lr);
+            yyjson_mut_obj_add_int(ld.get(), lr, "version", 1);
+            yyjson_mut_val* lw = yyjson_mut_obj_add_obj(ld.get(), lr, "window");
+            add_str(ld.get(), lw, "title", created_name);
+            yyjson_mut_obj_add_int(ld.get(), lw, "width", width);
+            yyjson_mut_obj_add_int(ld.get(), lw, "height", height);
+            yyjson_mut_obj_add_arr(ld.get(), lw, "children");
+            final_layout = dump_mut_doc(ld.get());
+        }
+        std::string verr;
+        if (!validate_universal_layout_json(final_layout, doc.raw, created_name, verr)) {
+            doc.raw = backup;
+            return {false, false, make_error_json(verr)};
+        }
+        std::string cerr;
+        if (!apply_universal_ui_internal(doc, form_idx, sdk, hooks, final_layout,
+                                         has_style ? &style_css : nullptr, "AI 新建全平台界面", cerr)) {
+            doc.raw = backup;
+            return {false, false, make_error_json(cerr)};
+        }
+
+        if (set_initial_page && is_page && form_idx > 0 && !doc.raw.resource.forms.empty()) {
+            auto& main_form = doc.raw.resource.forms[0];
+            if (auto* mlc = eobjparse::universal::layout(doc.raw.resource, main_form)) {
+                DocPtr md(yyjson_read(mlc->decodedValue.text.data(), mlc->decodedValue.text.size(), 0),
+                          &yyjson_doc_free);
+                if (md) {
+                    MutDocPtr mcopy(yyjson_doc_mut_copy(md.get(), nullptr), &yyjson_mut_doc_free);
+                    yyjson_mut_val* mw = yyjson_mut_obj_get(yyjson_mut_doc_get_root(mcopy.get()), "window");
+                    if (yyjson_mut_is_obj(mw)) {
+                        bool patched_host = false;
+                        auto find_host = [&](auto&& self, yyjson_mut_val* arr, unsigned depth) -> void {
+                            if (patched_host || !yyjson_mut_is_arr(arr) || depth > 64) return;
+                            size_t i = 0, mx = 0;
+                            yyjson_mut_val* nd = nullptr;
+                            yyjson_mut_arr_foreach(arr, i, mx, nd) {
+                                if (!yyjson_mut_is_obj(nd)) continue;
+                                const char* t = yyjson_mut_get_str(yyjson_mut_obj_get(nd, "type"));
+                                if (t && (std::string_view(t) == "page_host" || std::string_view(t) == "页面容器")) {
+                                    yyjson_mut_obj_remove_key(nd, "props");
+                                    yyjson_mut_obj_remove_key(nd, "initialPage");
+                                    add_str(mcopy.get(), nd, "initialPage", created_name);
+                                    patched_host = true;
+                                    return;
+                                }
+                                self(self, yyjson_mut_obj_get(nd, "children"), depth + 1);
+                            }
+                        };
+                        find_host(find_host, yyjson_mut_obj_get(mw, "children"), 0);
+                        if (!patched_host) {
+                            yyjson_mut_obj_remove_key(mw, "initialPage");
+                            add_str(mcopy.get(), mw, "initialPage", created_name);
+                        }
+                        const std::string updated_main = dump_mut_doc(mcopy.get());
+                        std::string cyc_err;
+                        if (!validate_universal_layout_json(updated_main, doc.raw, main_form.name, cyc_err)) {
+                            doc.raw = backup;
+                            return {false, false, make_error_json(cyc_err)};
+                        }
+                        std::string m_err;
+                        if (!apply_universal_ui_internal(doc, 0, sdk, hooks, updated_main, nullptr,
+                                                         "AI 设置初始页面", m_err)) {
+                            doc.raw = backup;
+                            return {false, false, make_error_json(m_err)};
+                        }
+                    }
+                }
+            }
+        }
+    } else if (!doc.raw.resource.forms[form_idx].units.empty()) {
+        doc.raw.resource.forms[form_idx].units.front().width = width;
+        doc.raw.resource.forms[form_idx].units.front().height = height;
+        std::string win_dsl = trim_copy(get_arg_str(args, "ui_dsl"));
+        if (win_dsl.empty() && has_layout && trim_copy(layout_json).find("@后端") != std::string::npos) {
+            win_dsl = layout_json;
+        }
+        if (!win_dsl.empty()) {
+            std::string derr;
+            std::vector<std::pair<std::string, Win32UnitPropList>> dsl_props;
+            if (!apply_win32_form_ui_dsl(doc, form_idx, win_dsl, sdk, derr, &dsl_props)) {
+                doc.raw = backup;
+                return {false, false, make_error_json("新建 Win32 窗体应用 .ui.ez 失败：" + derr)};
+            }
+            if (!dsl_props.empty() && hooks.apply_win32_properties) {
+                std::string perr;
+                (void)hooks.apply_win32_properties(form_idx, dsl_props, perr);
+            }
+        }
+    }
+
+    doc.dirty = true;
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "formIndex", form_idx);
+    add_str(m.get(), root, "formName", created_name);
+    yyjson_mut_obj_add_bool(m.get(), root, "isPage", is_page);
+    if (asm_idx != std::string::npos && asm_idx < doc.raw.program.assemblies.size()) {
+        yyjson_mut_obj_add_uint(m.get(), root, "assemblyIndex", asm_idx);
+        add_str(m.get(), root, "assemblyName", doc.raw.program.assemblies[asm_idx].name);
+    }
+    return {true, true, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_create_assembly(IdeProjectDoc& doc, const AiHostHooks& hooks, yyjson_val* args) {
+    const std::string want_name = trim_copy(get_arg_str(args, "name"));
+    const bool is_class = get_arg_bool(args, "is_class").value_or(false);
+
+    const eobjparse::Project backup = doc.raw;
+    size_t new_idx = std::string::npos;
+    // 若要创建的名称对应已有窗口/页面的配套窗口程序集，直接按绑定窗口程序集创建，避免后续 bind_event 撞名生成 "窗口程序集_启动窗口1"
+    if (!is_class) {
+        const size_t fi = find_form_matching_asm_name(doc.raw, want_name);
+        if (fi != std::string::npos) {
+            if (!ensure_form_assembly(doc.raw, fi, new_idx) || new_idx >= doc.raw.program.assemblies.size()) {
+                doc.raw = backup;
+                return {false, false, make_error_json("为窗体创建绑定窗口程序集失败。")};
+            }
+            doc.dirty = true;
+            if (hooks.on_project_mutated) hooks.on_project_mutated();
+            MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+            yyjson_mut_val* root = yyjson_mut_obj(m.get());
+            yyjson_mut_doc_set_root(m.get(), root);
+            yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+            yyjson_mut_obj_add_uint(m.get(), root, "assemblyIndex", new_idx);
+            add_str(m.get(), root, "assemblyName", doc.raw.program.assemblies[new_idx].name);
+            yyjson_mut_obj_add_bool(m.get(), root, "isClass", false);
+            add_str(m.get(), root, "boundForm", doc.raw.resource.forms[fi].name);
+            return {true, true, dump_mut_doc(m.get())};
+        }
+    }
+
+    new_idx = insert_new_assembly(doc.raw, is_class, want_name);
+    if (new_idx >= doc.raw.program.assemblies.size()) {
+        doc.raw = backup;
+        return {false, false, make_error_json("新建程序集失败。")};
+    }
+
+    if (!want_name.empty() && doc.raw.program.assemblies[new_idx].name != want_name) {
+        std::string rerr;
+        if (!rename_assembly(doc.raw, new_idx, want_name, rerr)) {
+            doc.raw = backup;
+            return {false, false, make_error_json("新建程序集命名冲突：" + rerr)};
+        }
+    }
+
+    doc.dirty = true;
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "assemblyIndex", new_idx);
+    add_str(m.get(), root, "assemblyName", doc.raw.program.assemblies[new_idx].name);
+    yyjson_mut_obj_add_bool(m.get(), root, "isClass", is_class);
+    return {true, true, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_update_universal_ui(IdeProjectDoc& doc,
+                                               const SdkMetadataIndex& sdk,
+                                               const AiHostHooks& hooks,
+                                               yyjson_val* args) {
+    if (doc.raw.systemInfo.target != eobjparse::sections::CompileTarget::UniversalApp) {
+        return {false, false, make_error_json("当前工程不是全平台程序（UniversalApp），请使用 edit_win32_units 编辑传统窗体。")};
+    }
+    size_t form_idx = 0;
+    std::string err;
+    if (!resolve_form_index(doc.raw, args, form_idx, true, err)) return {false, false, make_error_json(err)};
+
+    const auto& form = doc.raw.resource.forms[form_idx];
+    if (!eobjparse::universal::is_form(form)) {
+        return {false, false, make_error_json("目标窗体不是全平台 AlGUI 页面/窗口。")};
+    }
+    const bool has_layout = has_arg(args, "layout_json");
+    const bool has_style = has_arg(args, "style_css");
+    if (!has_layout && !has_style) {
+        return {false, false, make_error_json("请至少提供 layout_json 或 style_css 之一。")};
+    }
+
+    const auto* existing_lc = eobjparse::universal::layout(doc.raw.resource, form);
+    const std::string final_layout = has_layout ? get_arg_str(args, "layout_json")
+                                                : (existing_lc ? existing_lc->decodedValue.text : "");
+    const std::string style_css = get_arg_str(args, "style_css");
+    const std::string desc = trim_copy(get_arg_str(args, "description", "AI 更新全平台界面"));
+
+    std::string verr;
+    if (!validate_universal_layout_json(final_layout, doc.raw, form.name, verr)) {
+        return {false, false, make_error_json(verr)};
+    }
+
+    const eobjparse::Project backup = doc.raw;
+    std::string cerr;
+    if (!apply_universal_ui_internal(doc, form_idx, sdk, hooks, final_layout,
+                                     has_style ? &style_css : nullptr, desc.c_str(), cerr)) {
+        doc.raw = backup;
+        return {false, false, make_error_json(cerr)};
+    }
+    doc.dirty = true;
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "formIndex", form_idx);
+    add_str(m.get(), root, "formName", doc.raw.resource.forms[form_idx].name);
+    const auto ctrls = universal_controls(doc.raw, &sdk);
+    yyjson_mut_val* arr = yyjson_mut_obj_add_arr(m.get(), root, "controls");
+    size_t count = 0;
+    for (const auto& c : ctrls) {
+        if (c.window != doc.raw.resource.forms[form_idx].name) continue;
+        yyjson_mut_val* co = yyjson_mut_arr_add_obj(m.get(), arr);
+        add_str(m.get(), co, "name", c.name);
+        add_str(m.get(), co, "type", c.tag);
+        ++count;
+    }
+    yyjson_mut_obj_add_uint(m.get(), root, "controlCount", count);
+    return {true, true, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_edit_win32_units(IdeProjectDoc& doc,
+                                            const SdkMetadataIndex& sdk,
+                                            const AiHostHooks& hooks,
+                                            yyjson_val* args) {
+    if (doc.raw.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp) {
+        return {false, false, make_error_json("全平台程序请使用 update_universal_ui 编辑布局 JSON 与 CSS。")};
+    }
+    size_t form_idx = 0;
+    std::string err;
+    if (!resolve_form_index(doc.raw, args, form_idx, true, err)) return {false, false, make_error_json(err)};
+
+    const eobjparse::Project backup = doc.raw;
+    const std::string ui_dsl_arg = trim_copy(get_arg_str(args, "ui_dsl"));
+    if (!ui_dsl_arg.empty()) {
+        std::string derr;
+        std::vector<std::pair<std::string, Win32UnitPropList>> dsl_props;
+        if (!apply_win32_form_ui_dsl(doc, form_idx, ui_dsl_arg, sdk, derr, &dsl_props)) {
+            doc.raw = backup;
+            return {false, false, make_error_json("应用 .ui.ez 界面源码失败：" + derr)};
+        }
+        if (!dsl_props.empty() && hooks.apply_win32_properties) {
+            std::string perr;
+            (void)hooks.apply_win32_properties(form_idx, dsl_props, perr);
+        }
+        if (hooks.on_project_mutated) hooks.on_project_mutated();
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        yyjson_mut_obj_add_uint(m.get(), root, "formIndex", form_idx);
+        yyjson_mut_obj_add_uint(m.get(), root, "unitCount", doc.raw.resource.forms[form_idx].units.size());
+        if (!dsl_props.empty()) {
+            yyjson_mut_val* parr = yyjson_mut_obj_add_arr(m.get(), root, "appliedProperties");
+            for (const auto& [un, kvs] : dsl_props) {
+                for (const auto& [pk, pv] : kvs) {
+                    yyjson_mut_val* po = yyjson_mut_arr_add_obj(m.get(), parr);
+                    add_str(m.get(), po, "unit", un);
+                    add_str(m.get(), po, "name", pk);
+                    add_str(m.get(), po, "value", pv);
+                }
+            }
+        }
+        return {true, true, dump_mut_doc(m.get())};
+    }
+
+    yyjson_val* ops = yyjson_obj_get(args, "operations");
+    if (!yyjson_is_arr(ops) || yyjson_arr_size(ops) == 0) {
+        return {false, false, make_error_json("请提供非空的 operations 数组或 ui_dsl 字符串。")};
+    }
+
+    const auto& form = doc.raw.resource.forms[form_idx];
+    if (form.units.empty()) {
+        return {false, false, make_error_json("目标窗体缺少根单元。")};
+    }
+
+    std::vector<FormUnitSnapshot> snaps;
+    snaps.reserve(form.units.size());
+    for (const auto& u : form.units) {
+        FormUnitSnapshot s;
+        s.id = u.id;
+        s.data_type = u.dataType;
+        s.parent_id = u.parent;
+        s.name = u.name;
+        s.left = u.left;
+        s.top = u.top;
+        s.width = u.width;
+        s.height = u.height;
+        s.locked = (u.flags & 0x10u) != 0;
+        s.tag = u.tag;
+        s.visible = (u.flags & static_cast<uint32_t>(edk::form::UnitFlag::Visible)) != 0;
+        s.disabled = (u.flags & static_cast<uint32_t>(edk::form::UnitFlag::Disabled)) != 0;
+        s.cursor_data.assign(u.cursorData.begin(), u.cursorData.end());
+        s.properties.assign(u.properties.begin(), u.properties.end());
+        snaps.push_back(std::move(s));
+    }
+
+    using PropList = std::vector<std::pair<std::string, std::string>>;
+    std::vector<std::pair<std::string, PropList>> pending_props;
+    auto collect_op_props = [&](const std::string& target_name, yyjson_val* op) {
+        PropList pl;
+        auto push_val = [&](const std::string& k, yyjson_val* v) {
+            if (!v || k.empty()) return;
+            if (yyjson_is_str(v)) pl.emplace_back(k, yyjson_get_str(v));
+            else if (yyjson_is_bool(v)) pl.emplace_back(k, yyjson_get_bool(v) ? "真" : "假");
+            else if (yyjson_is_int(v)) pl.emplace_back(k, std::to_string(yyjson_get_sint(v)));
+            else if (yyjson_is_real(v)) pl.emplace_back(k, std::to_string(yyjson_get_real(v)));
+        };
+        if (yyjson_val* p = yyjson_obj_get(op, "caption")) push_val("标题", p);
+        if (yyjson_val* p = yyjson_obj_get(op, "title"))   push_val("标题", p);
+        if (yyjson_val* p = yyjson_obj_get(op, "标题"))    push_val("标题", p);
+        if (yyjson_val* p = yyjson_obj_get(op, "text"))    push_val("内容", p);
+        if (yyjson_val* p = yyjson_obj_get(op, "内容"))    push_val("内容", p);
+        if (yyjson_val* pm = yyjson_obj_get(op, "properties"); yyjson_is_obj(pm)) {
+            size_t pi = 0, pmx = 0;
+            yyjson_val *pk = nullptr, *pv = nullptr;
+            yyjson_obj_foreach(pm, pi, pmx, pk, pv) {
+                if (yyjson_is_str(pk)) push_val(yyjson_get_str(pk), pv);
+            }
+        }
+        if (!pl.empty()) pending_props.emplace_back(target_name, std::move(pl));
+    };
+    auto find_unit_idx = [&](const std::string& uname, std::optional<int64_t> uid) -> size_t {
+        if (uid.has_value() && *uid > 0) {
+            for (size_t i = 0; i < snaps.size(); ++i)
+                if (snaps[i].id == static_cast<uint32_t>(*uid)) return i;
+        }
+        if (!uname.empty()) {
+            for (size_t i = 0; i < snaps.size(); ++i)
+                if (snaps[i].name == uname) return i;
+        }
+        return std::string::npos;
+    };
+
+    size_t i = 0, max = 0;
+    yyjson_val* op = nullptr;
+    yyjson_arr_foreach(ops, i, max, op) {
+        if (!yyjson_is_obj(op)) {
+            doc.raw = backup;
+            return {false, false, make_error_json("operations 元素必须是 JSON 对象。")};
+        }
+        std::string action = lower_ascii(trim_copy(get_arg_str(op, "action")));
+        if (action.empty()) action = lower_ascii(trim_copy(get_arg_str(op, "op")));
+        const std::string uname = trim_copy(get_arg_str(op, "name"));
+        const auto uid = get_arg_int(op, "id");
+
+        if (action == "add") {
+            const std::string type_str = trim_copy(get_arg_str(op, "type"));
+            uint32_t dt = 0;
+            if (const auto* tm = sdk.find_type_by_name(type_str)) {
+                dt = tm->type_id;
+            } else if (auto tid = get_arg_int(op, "type_id"); tid && *tid > 0) {
+                dt = static_cast<uint32_t>(*tid);
+            }
+            if (dt == 0) {
+                doc.raw = backup;
+                return {false, false, make_error_json("未找到控件类型“" + type_str + "”（请先用 search_sdk 核对）。")};
+            }
+            std::string final_name = uname;
+            if (final_name.empty()) {
+                for (int seq = 1; seq < 10000; ++seq) {
+                    const std::string cand = type_str + std::to_string(seq);
+                    if (find_unit_idx(cand, std::nullopt) == std::string::npos) {
+                        final_name = cand;
+                        break;
+                    }
+                }
+            } else if (find_unit_idx(final_name, std::nullopt) != std::string::npos) {
+                doc.raw = backup;
+                return {false, false, make_error_json("控件名“" + final_name + "”已存在。")};
+            }
+            uint32_t parent_id = snaps.front().id;
+            if (const std::string pname = trim_copy(get_arg_str(op, "parent")); !pname.empty()) {
+                const size_t pidx = find_unit_idx(pname, std::nullopt);
+                if (pidx == std::string::npos) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("未找到父控件“" + pname + "”。")};
+                }
+                parent_id = snaps[pidx].id;
+            }
+            FormUnitSnapshot s;
+            s.id = allocate_project_id(doc.raw, edk::ids::kKindFormUnit);
+            s.data_type = dt;
+            s.parent_id = parent_id;
+            s.name = final_name;
+            s.left = static_cast<int32_t>(get_arg_int(op, "left").value_or(16));
+            s.top = static_cast<int32_t>(get_arg_int(op, "top").value_or(16));
+            s.width = static_cast<int32_t>(std::max<int64_t>(8, get_arg_int(op, "width").value_or(88)));
+            s.height = static_cast<int32_t>(std::max<int64_t>(8, get_arg_int(op, "height").value_or(32)));
+            s.visible = get_arg_bool(op, "visible").value_or(true);
+            s.disabled = get_arg_bool(op, "disabled").value_or(false);
+            s.locked = get_arg_bool(op, "locked").value_or(false);
+            s.tag = get_arg_str(op, "tag");
+            const std::string added_name = s.name;
+            snaps.push_back(std::move(s));
+            collect_op_props(added_name, op);
+        } else if (action == "update") {
+            const size_t idx = find_unit_idx(uname, uid);
+            if (idx == std::string::npos) {
+                doc.raw = backup;
+                return {false, false, make_error_json("未找到要修改的控件“" + uname + "”。")};
+            }
+            auto& s = snaps[idx];
+            if (const std::string nn = trim_copy(get_arg_str(op, "new_name")); !nn.empty() && nn != s.name) {
+                if (find_unit_idx(nn, std::nullopt) != std::string::npos) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("目标控件名“" + nn + "”已存在。")};
+                }
+                s.name = nn;
+            }
+            if (auto v = get_arg_int(op, "left")) s.left = static_cast<int32_t>(*v);
+            if (auto v = get_arg_int(op, "top")) s.top = static_cast<int32_t>(*v);
+            if (auto v = get_arg_int(op, "width")) s.width = static_cast<int32_t>(std::max<int64_t>(4, *v));
+            if (auto v = get_arg_int(op, "height")) s.height = static_cast<int32_t>(std::max<int64_t>(4, *v));
+            if (auto v = get_arg_bool(op, "visible")) s.visible = *v;
+            if (auto v = get_arg_bool(op, "disabled")) s.disabled = *v;
+            if (auto v = get_arg_bool(op, "locked")) s.locked = *v;
+            if (has_arg(op, "tag")) s.tag = get_arg_str(op, "tag");
+            if (idx > 0) {
+                if (const std::string pname = trim_copy(get_arg_str(op, "parent")); !pname.empty()) {
+                    const size_t pidx = find_unit_idx(pname, std::nullopt);
+                    if (pidx == std::string::npos || pidx == idx) {
+                        doc.raw = backup;
+                        return {false, false, make_error_json("父控件“" + pname + "”无效。")};
+                    }
+                    s.parent_id = snaps[pidx].id;
+                }
+            }
+            collect_op_props(s.name, op);
+        } else if (action == "delete") {
+            const size_t idx = find_unit_idx(uname, uid);
+            if (idx == std::string::npos) {
+                doc.raw = backup;
+                return {false, false, make_error_json("未找到要删除的控件“" + uname + "”。")};
+            }
+            if (idx == 0) {
+                doc.raw = backup;
+                return {false, false, make_error_json("不能删除窗体根单元。")};
+            }
+            std::unordered_set<uint32_t> to_remove{snaps[idx].id};
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (const auto& u : snaps) {
+                    if (to_remove.contains(u.parent_id) && to_remove.insert(u.id).second) changed = true;
+                }
+            }
+            std::erase_if(snaps, [&](const FormUnitSnapshot& u) { return to_remove.contains(u.id); });
+        } else {
+            doc.raw = backup;
+            return {false, false, make_error_json("不支持的控件操作：" + action + "（仅支持 add/update/delete）。")};
+        }
+    }
+
+    std::string serr;
+    if (!sync_form_units_to_project(doc, form_idx, snaps, serr)) {
+        doc.raw = backup;
+        return {false, false, make_error_json("同步 Win32 窗体控件失败：" + serr)};
+    }
+    doc.dirty = true;
+    std::string prop_warn;
+    if (!pending_props.empty() && hooks.apply_win32_properties) {
+        std::string perr;
+        if (!hooks.apply_win32_properties(form_idx, pending_props, perr) && !perr.empty()) {
+            prop_warn = perr;
+        }
+    }
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "formIndex", form_idx);
+    yyjson_mut_obj_add_uint(m.get(), root, "unitCount", doc.raw.resource.forms[form_idx].units.size());
+    if (!pending_props.empty()) {
+        yyjson_mut_val* parr = yyjson_mut_obj_add_arr(m.get(), root, "appliedProperties");
+        for (const auto& [un, kvs] : pending_props) {
+            for (const auto& [pk, pv] : kvs) {
+                yyjson_mut_val* po = yyjson_mut_arr_add_obj(m.get(), parr);
+                add_str(m.get(), po, "unit", un);
+                add_str(m.get(), po, "name", pk);
+                add_str(m.get(), po, "value", pv);
+            }
+        }
+    }
+    if (!prop_warn.empty()) add_str(m.get(), root, "propertyWarning", prop_warn);
+    return {true, true, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_edit_assembly(IdeProjectDoc& doc,
+                                         const SdkMetadataIndex& sdk,
+                                         const AiHostHooks& hooks,
+                                         yyjson_val* args) {
+    size_t asm_idx = 0;
+    std::string err;
+    if (!resolve_assembly_index(doc.raw, args, asm_idx, err)) {
+        const std::string want_asm = trim_copy(get_arg_str(args, "assembly"));
+        const size_t fi = find_form_matching_asm_name(doc.raw, want_asm);
+        if (fi == std::string::npos || !ensure_form_assembly(doc.raw, fi, asm_idx)) {
+            return {false, false, make_error_json(err)};
+        }
+    }
+
+    const std::string mode = lower_ascii(trim_copy(get_arg_str(args, "mode", "replace_all")));
+    const std::string src_arg = get_arg_str(args, "source");
+    const std::string sub_arg = trim_copy(get_arg_str(args, "subprogram"));
+
+    std::string final_source;
+    if (mode == "replace_all") {
+        if (trim_copy(src_arg).empty()) {
+            return {false, false, make_error_json("mode=replace_all 时必须提供非空 source。")};
+        }
+        final_source = src_arg;
+    } else if (mode == "upsert_subprogram") {
+        if (trim_copy(src_arg).empty()) {
+            return {false, false, make_error_json("mode=upsert_subprogram 时必须提供非空 source。")};
+        }
+        const std::string existing = ec::core::format_assembly_source(doc.raw, asm_idx, &sdk);
+        std::string header;
+        std::vector<SubprogramBlock> blocks;
+        split_assembly_blocks(existing, header, blocks);
+
+        std::string patch_header;
+        std::vector<SubprogramBlock> incoming;
+        split_assembly_blocks(src_arg, patch_header, incoming);
+        if (incoming.empty()) {
+            if (sub_arg.empty()) {
+                return {false, false, make_error_json("upsert_subprogram 的 source 必须包含 .子程序 声明行（或指定 subprogram）。")};
+            }
+            SubprogramBlock wrapped;
+            wrapped.name = sub_arg;
+            wrapped.text = ".子程序 " + sub_arg + "\n" + src_arg;
+            if (!wrapped.text.ends_with("\n")) wrapped.text.push_back('\n');
+            incoming.push_back(std::move(wrapped));
+        }
+        for (auto& nb : incoming) {
+            auto it = std::find_if(blocks.begin(), blocks.end(),
+                                   [&](const SubprogramBlock& b) { return b.name == nb.name; });
+            if (it != blocks.end()) {
+                it->text = std::move(nb.text);
+            } else {
+                blocks.push_back(std::move(nb));
+            }
+        }
+        final_source = header;
+        for (const auto& b : blocks) {
+            final_source += "\n";
+            final_source += b.text;
+        }
+    } else if (mode == "delete_subprogram") {
+        if (sub_arg.empty()) {
+            return {false, false, make_error_json("mode=delete_subprogram 时必须提供 subprogram 名称。")};
+        }
+        const std::string existing = ec::core::format_assembly_source(doc.raw, asm_idx, &sdk);
+        std::string header;
+        std::vector<SubprogramBlock> blocks;
+        split_assembly_blocks(existing, header, blocks);
+        const auto prev_n = blocks.size();
+        std::erase_if(blocks, [&](const SubprogramBlock& b) { return b.name == sub_arg; });
+        if (blocks.size() == prev_n) {
+            return {false, false, make_error_json("未找到要删除的子程序“" + sub_arg + "”。")};
+        }
+        final_source = header;
+        for (const auto& b : blocks) {
+            final_source += "\n";
+            final_source += b.text;
+        }
+    } else {
+        return {false, false, make_error_json("不支持的 mode：" + mode + "（仅支持 replace_all / upsert_subprogram / delete_subprogram）。")};
+    }
+
+    const eobjparse::Project backup = doc.raw;
+    CodeCommitResult cr;
+    const bool ok = commit_assembly_source(doc.raw, asm_idx, final_source, sdk, cr);
+    if (!ok) {
+        doc.raw = backup;
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", false);
+        yyjson_mut_obj_add_bool(m.get(), root, "rolledBack", true);
+        add_str(m.get(), root, "error", "程序集编译校验失败，已自动回滚，请根据 diagnostics 修正后重试。");
+        yyjson_mut_val* darr = yyjson_mut_obj_add_arr(m.get(), root, "diagnostics");
+        append_commit_diagnostics_json(m.get(), darr, cr.diagnostics);
+        return {false, false, dump_mut_doc(m.get())};
+    }
+
+    doc.dirty = true;
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "assemblyIndex", asm_idx);
+    add_str(m.get(), root, "assemblyName", doc.raw.program.assemblies[asm_idx].name);
+    yyjson_mut_obj_add_uint(m.get(), root, "handlersCompiled", cr.handlers_compiled);
+    yyjson_mut_obj_add_uint(m.get(), root, "statementsCompiled", cr.statements_compiled);
+    yyjson_mut_val* warr = yyjson_mut_obj_add_arr(m.get(), root, "warnings");
+    append_commit_diagnostics_json(m.get(), warr, cr.diagnostics, 1);
+    return {true, true, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_edit_declarations(IdeProjectDoc& doc,
+                                             const SdkMetadataIndex& sdk,
+                                             const AiHostHooks& hooks,
+                                             yyjson_val* args) {
+    const std::string kind = lower_ascii(trim_copy(get_arg_str(args, "kind")));
+    const std::string mode = lower_ascii(trim_copy(get_arg_str(args, "mode", "replace_all")));
+    const std::string src_arg = get_arg_str(args, "source");
+
+    if (kind != "globals" && kind != "datatypes" && kind != "dll" && kind != "constants") {
+        return {false, false, make_error_json("无效声明类型 kind（支持 globals / datatypes / dll / constants）。")};
+    }
+    if (mode != "replace_all" && mode != "append") {
+        return {false, false, make_error_json("无效 mode（支持 replace_all / append）。")};
+    }
+
+    std::string final_source = src_arg;
+    if (mode == "append") {
+        std::string existing;
+        if (kind == "globals")        existing = ec::core::format_globals_source(doc.raw, &sdk);
+        else if (kind == "datatypes") existing = ec::core::format_datatypes_source(doc.raw, &sdk);
+        else if (kind == "dll")       existing = ec::core::format_dll_commands_source(doc.raw, &sdk);
+        else                          existing = ec::core::format_constants_source(doc.raw, edk::ids::ResourceKind::Constant);
+        if (!existing.empty() && existing.back() != '\n') existing.push_back('\n');
+        final_source = existing + strip_version_header(src_arg);
+    }
+
+    const eobjparse::Project backup = doc.raw;
+    CodeCommitResult cr;
+    bool ok = false;
+    if (kind == "globals") {
+        ok = commit_globals_source(doc.raw, final_source, sdk, cr);
+    } else if (kind == "datatypes") {
+        ok = commit_datatypes_source(doc.raw, final_source, sdk, cr);
+    } else if (kind == "dll") {
+        ok = commit_dll_commands_source(doc.raw, final_source, sdk, cr);
+    } else {
+        ok = commit_constants_source(doc.raw, edk::ids::ResourceKind::Constant, final_source, cr, &sdk);
+    }
+
+    if (!ok) {
+        doc.raw = backup;
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", false);
+        yyjson_mut_obj_add_bool(m.get(), root, "rolledBack", true);
+        add_str(m.get(), root, "error", "声明表编译校验失败，已自动回滚。");
+        yyjson_mut_val* darr = yyjson_mut_obj_add_arr(m.get(), root, "diagnostics");
+        append_commit_diagnostics_json(m.get(), darr, cr.diagnostics);
+        return {false, false, dump_mut_doc(m.get())};
+    }
+
+    doc.dirty = true;
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    add_str(m.get(), root, "kind", kind);
+    yyjson_mut_val* warr = yyjson_mut_obj_add_arr(m.get(), root, "warnings");
+    append_commit_diagnostics_json(m.get(), warr, cr.diagnostics, 1);
+    return {true, true, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_bind_event(IdeProjectDoc& doc,
+                                      const SdkMetadataIndex& sdk,
+                                      const AiHostHooks& hooks,
+                                      yyjson_val* args) {
+    size_t form_idx = 0;
+    std::string err;
+    if (!resolve_form_index(doc.raw, args, form_idx, true, err)) return {false, false, make_error_json(err)};
+
+    const std::string component = trim_copy(get_arg_str(args, "component"));
+    const std::string event_req = trim_copy(get_arg_str(args, "event"));
+    if (event_req.empty()) {
+        return {false, false, make_error_json("请提供要绑定的事件名称（event，例如“被单击”或“创建完毕”）。")};
+    }
+
+    const eobjparse::Project backup = doc.raw;
+    const auto uinfo = eobjparse::universal::describe(doc.raw.resource.forms[form_idx]);
+    const bool is_uni = uinfo.id != 0;
+    if (is_uni) {
+        (void)sync_universal_form(doc.raw, form_idx, sdk);
+    }
+
+    size_t asm_idx = std::string::npos;
+    if (!ensure_form_assembly(doc.raw, form_idx, asm_idx) || asm_idx >= doc.raw.program.assemblies.size()) {
+        doc.raw = backup;
+        return {false, false, make_error_json("无法为目标窗体定位或创建配套窗口程序集。")};
+    }
+
+    const auto& form = doc.raw.resource.forms[form_idx];
+    const std::string asm_source = ec::core::format_assembly_source(doc.raw, asm_idx, &sdk);
+    const bool target_is_form = component.empty() || component == form.name;
+
+    std::string unit_name = target_is_form ? form.name : component;
+    UnitEventOption chosen;
+    bool found_event = false;
+
+    if (is_uni && target_is_form) {
+        for (const auto& fe : eobjparse::universal::form_events(uinfo.page)) {
+            if (fe.name == event_req || fe.key == event_req) {
+                chosen.name = std::string(fe.name);
+                chosen.return_type = fe.veto ? edk::abi::Raw(edk::abi::SystemDataType::Bool) : 0u;
+                found_event = true;
+                break;
+            }
+        }
+        if (!found_event) {
+            std::string avail;
+            for (const auto& fe : eobjparse::universal::form_events(uinfo.page)) {
+                if (!avail.empty()) avail += "、";
+                avail += fe.name;
+            }
+            doc.raw = backup;
+            return {false, false, make_error_json("该全平台" + std::string(uinfo.page ? "页面" : "窗口") +
+                                                  "不支持事件“" + event_req + "”（可选：" + avail + "）。")};
+        }
+    } else if (is_uni) {
+        const auto ctrls = universal_controls(doc.raw, &sdk);
+        uint32_t data_type = 0;
+        bool ctrl_found = false;
+        for (const auto& c : ctrls) {
+            if (c.window == form.name && (c.name == component || c.key == component)) {
+                unit_name = c.name;
+                data_type = c.type;
+                ctrl_found = true;
+                break;
+            }
+        }
+        if (!ctrl_found) {
+            // 回退检查 form.units
+            for (size_t ui = 1; ui < form.units.size(); ++ui) {
+                if (form.units[ui].name == component) {
+                    unit_name = form.units[ui].name;
+                    data_type = form.units[ui].dataType;
+                    ctrl_found = true;
+                    break;
+                }
+            }
+        }
+        if (!ctrl_found) {
+            doc.raw = backup;
+            return {false, false, make_error_json("在“" + form.name + "”中未找到名为“" + component + "”的组件。")};
+        }
+        const auto opts = collect_unit_events(sdk, data_type, unit_name, asm_source);
+        const auto* tm = sdk.find_type_by_id(data_type);
+        for (const auto& o : opts) {
+            if (o.is_separator) continue;
+            if (o.name == event_req) {
+                chosen = o;
+                found_event = true;
+                break;
+            }
+        }
+        if (!found_event && tm) {
+            // 也支持按 AlGUI 英文事件 key 匹配（例如 "click" -> "被单击"）
+            for (size_t ei = 0; ei < tm->events.size(); ++ei) {
+                if (!tm->events[ei].key.empty() && tm->events[ei].key == event_req) {
+                    for (const auto& o : opts) {
+                        if (!o.is_separator && o.name == tm->events[ei].name) {
+                            chosen = o;
+                            found_event = true;
+                            break;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        if (!found_event) {
+            if (tm && !opts.empty()) {
+                std::string avail;
+                for (const auto& o : opts) {
+                    if (o.is_separator) continue;
+                    if (!avail.empty()) avail += "、";
+                    avail += o.name;
+                }
+                doc.raw = backup;
+                return {false, false, make_error_json("组件“" + unit_name + "”不支持事件“" + event_req +
+                                                      "”（可选：" + avail + "）。")};
+            }
+            // 无完整元数据时的兜底（无参事件）
+            chosen.name = event_req;
+            found_event = true;
+        }
+    } else {
+        // Win32 传统窗体
+        const eobjparse::sections::FormUnit* unit = nullptr;
+        if (target_is_form && !form.units.empty()) {
+            unit = &form.units.front();
+            unit_name = form.name;
+        } else {
+            for (const auto& u : form.units) {
+                if (u.name == component) {
+                    unit = &u;
+                    unit_name = u.name;
+                    break;
+                }
+            }
+        }
+        if (!unit) {
+            doc.raw = backup;
+            return {false, false, make_error_json("在窗体“" + form.name + "”中未找到组件“" + component + "”。")};
+        }
+        const auto opts = collect_unit_events(sdk, unit->dataType, unit_name, asm_source);
+        for (const auto& o : opts) {
+            if (!o.is_separator && o.name == event_req) {
+                chosen = o;
+                found_event = true;
+                break;
+            }
+        }
+        if (!found_event) {
+            std::string avail;
+            for (const auto& o : opts) {
+                if (o.is_separator) continue;
+                if (!avail.empty()) avail += "、";
+                avail += o.name;
+            }
+            doc.raw = backup;
+            return {false, false, make_error_json("Win32 组件“" + unit_name + "”未匹配事件“" + event_req +
+                                                  "”（可选：" + avail + "）。")};
+        }
+    }
+
+    const std::string handler_name = event_handler_name(unit_name, chosen.name);
+    if (source_has_subprogram(asm_source, handler_name)) {
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        yyjson_mut_obj_add_bool(m.get(), root, "alreadyExists", true);
+        add_str(m.get(), root, "handlerName", handler_name);
+        yyjson_mut_obj_add_uint(m.get(), root, "assemblyIndex", asm_idx);
+        add_str(m.get(), root, "assemblyName", doc.raw.program.assemblies[asm_idx].name);
+        return {true, false, dump_mut_doc(m.get())};
+    }
+
+    const std::string stub = build_event_handler_sub_source(unit_name, chosen, sdk);
+    std::string updated_source = asm_source;
+    if (!updated_source.empty() && updated_source.back() != '\n') updated_source.push_back('\n');
+    updated_source += stub;
+
+    CodeCommitResult cr;
+    if (!commit_assembly_source(doc.raw, asm_idx, updated_source, sdk, cr)) {
+        doc.raw = backup;
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", false);
+        add_str(m.get(), root, "error", "生成事件子程序后提交编译失败。");
+        yyjson_mut_val* darr = yyjson_mut_obj_add_arr(m.get(), root, "diagnostics");
+        append_commit_diagnostics_json(m.get(), darr, cr.diagnostics);
+        return {false, false, dump_mut_doc(m.get())};
+    }
+
+    doc.dirty = true;
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_bool(m.get(), root, "created", true);
+    add_str(m.get(), root, "handlerName", handler_name);
+    yyjson_mut_obj_add_uint(m.get(), root, "assemblyIndex", asm_idx);
+    add_str(m.get(), root, "assemblyName", doc.raw.program.assemblies[asm_idx].name);
+    add_str(m.get(), root, "generatedStub", trim_copy(stub));
+    return {true, true, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_ensure_support_library(IdeProjectDoc& doc,
+                                                  const SdkMetadataIndex& sdk,
+                                                  const AiHostHooks& hooks,
+                                                  yyjson_val* args) {
+    std::string stem = trim_copy(get_arg_str(args, "library"));
+    if (stem.empty()) stem = trim_copy(get_arg_str(args, "stem"));
+    std::string action = lower_ascii(trim_copy(get_arg_str(args, "action")));
+    if (action.empty()) action = stem.empty() ? "list" : "enable";
+
+    if (action == "list") {
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+
+        yyjson_mut_val* enabled = yyjson_mut_obj_add_arr(m.get(), root, "enabled");
+        for (size_t i = 0; i < doc.raw.program.libraries.size(); ++i) {
+            const auto& l = doc.raw.program.libraries[i];
+            yyjson_mut_val* lo = yyjson_mut_arr_add_obj(m.get(), enabled);
+            yyjson_mut_obj_add_uint(m.get(), lo, "slot", i);
+            add_str(m.get(), lo, "file", l.file);
+            add_str(m.get(), lo, "name", l.name);
+        }
+        yyjson_mut_val* avail = yyjson_mut_obj_add_arr(m.get(), root, "available");
+        if (hooks.list_available_libraries) {
+            for (const auto& s : hooks.list_available_libraries()) {
+                yyjson_mut_arr_add_strncpy(m.get(), avail, s.data(), s.size());
+            }
+        }
+        return {true, false, dump_mut_doc(m.get())};
+    }
+
+    if (action == "enable") {
+        if (stem.empty()) return {false, false, make_error_json("请提供要启用的支持库短名（library）。")};
+        const std::string norm = normalize_core_aware_lib_stem(stem);
+        for (size_t i = 0; i < doc.raw.program.libraries.size(); ++i) {
+            if (normalize_core_aware_lib_stem(doc.raw.program.libraries[i].file) == norm ||
+                sdk.matches_library(static_cast<uint16_t>(i), norm)) {
+                MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+                yyjson_mut_val* root = yyjson_mut_obj(m.get());
+                yyjson_mut_doc_set_root(m.get(), root);
+                yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+                yyjson_mut_obj_add_bool(m.get(), root, "alreadyEnabled", true);
+                add_str(m.get(), root, "library", norm);
+                return {true, false, dump_mut_doc(m.get())};
+            }
+        }
+        if (!hooks.enable_library) {
+            return {false, false, make_error_json("当前宿主未挂载动态启用支持库回调，无法自动启用“" + norm + "”。")};
+        }
+        std::string err;
+        if (!hooks.enable_library(norm, err)) {
+            return {false, false, make_error_json(err.empty() ? ("启用支持库失败：" + norm) : err)};
+        }
+        doc.dirty = true;
+        if (hooks.on_project_mutated) hooks.on_project_mutated();
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        yyjson_mut_obj_add_bool(m.get(), root, "enabled", true);
+        add_str(m.get(), root, "library", norm);
+        return {true, true, dump_mut_doc(m.get())};
+    }
+
+    return {false, false, make_error_json("不支持的 action：" + action + "（仅支持 list / enable）。")};
+}
+
+AiToolExecutionResult tool_check_project(IdeProjectDoc& doc,
+                                         const SdkMetadataIndex& sdk,
+                                         const AiHostHooks& hooks,
+                                         yyjson_val* args) {
+    const bool run_ext = get_arg_bool(args, "run_external").value_or(true);
+
+    struct CheckIssue {
+        bool        is_error = true;
+        std::string file;
+        int32_t     line = 0;
+        std::string code;
+        std::string sub;
+        std::string message;
+    };
+    std::vector<CheckIssue> issues;
+    std::optional<IdeProjectDoc> doc_copy;
+
+    // 阶段 1：仅在宿主 UI 线程内完成快速内存校验与只读快照拷贝，不阻塞 UI 线程与停止按钮。
+    run_in_host(hooks, [&] {
+        eobjparse::Project scratch = doc.raw;
+        const auto visible = compute_program_tree_assembly_visibility(scratch);
+
+        auto push_issue = [&](bool is_error, std::string_view file, int32_t line,
+                              std::string_view code, std::string_view sub, std::string_view msg) {
+            issues.push_back({is_error, std::string(file), line, std::string(code),
+                              std::string(sub), std::string(msg)});
+        };
+
+        if (const std::string fterr = eobjparse::universal::form_target_error(scratch.resource, scratch.systemInfo.target);
+            !fterr.empty()) {
+            push_issue(true, "project", 0, "UI001", "", fterr);
+        }
+
+        for (size_t fi = 0; fi < scratch.resource.forms.size(); ++fi) {
+            const auto& f = scratch.resource.forms[fi];
+            if (!eobjparse::universal::is_form(f)) continue;
+            const auto* lc = eobjparse::universal::layout(scratch.resource, f);
+            if (!lc) {
+                push_issue(true, f.name, 0, "UI002", "", "全平台页面/窗口缺少布局资源。");
+                continue;
+            }
+            std::string verr;
+            if (!validate_universal_layout_json(lc->decodedValue.text, scratch, f.name, verr)) {
+                push_issue(true, f.name, 0, "UI003", "", verr);
+            }
+        }
+
+        for (size_t ai = 0; ai < scratch.program.assemblies.size(); ++ai) {
+            if (ai < visible.size() && !visible[ai]) continue;
+            const std::string asm_name = scratch.program.assemblies[ai].name;
+            const std::string src = ec::core::format_assembly_source(scratch, ai, &sdk);
+            CodeCommitResult cr;
+            (void)commit_assembly_source(scratch, ai, src, sdk, cr);
+            for (const auto& d : cr.diagnostics) {
+                push_issue(d.kind == 0, asm_name, d.line, d.code, d.sub_name, d.message);
+            }
+        }
+
+        if (run_ext && hooks.run_external_check) {
+            doc_copy = doc;
+        }
+    });
+
+    // 阶段 2：在 run_in_host 外部（工作线程）调用外部 easycl check，避免冻结 UI 线程。
+    std::string ext_summary;
+    if (run_ext && hooks.run_external_check && doc_copy.has_value()) {
+        std::vector<BuildDiagnostic> ext_diags;
+        hooks.run_external_check(*doc_copy, ext_diags, ext_summary);
+        for (const auto& d : ext_diags) {
+            if (d.kind == 0) {
+                issues.push_back({true, d.file, d.line, d.code, {}, d.message});
+            } else if (d.kind == 1) {
+                issues.push_back({false, d.file, d.line, d.code, {}, d.message});
+            }
+        }
+    }
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_val* err_arr = yyjson_mut_obj_add_arr(m.get(), root, "errors");
+    yyjson_mut_val* warn_arr = yyjson_mut_obj_add_arr(m.get(), root, "warnings");
+    size_t error_count = 0;
+    size_t warning_count = 0;
+    for (const auto& it : issues) {
+        yyjson_mut_val* o = yyjson_mut_arr_add_obj(m.get(), it.is_error ? err_arr : warn_arr);
+        add_str(m.get(), o, "file", it.file);
+        yyjson_mut_obj_add_int(m.get(), o, "line", it.line);
+        add_str(m.get(), o, "code", it.code);
+        if (!it.sub.empty()) add_str(m.get(), o, "subprogram", it.sub);
+        add_str(m.get(), o, "message", it.message);
+        if (it.is_error) ++error_count;
+        else ++warning_count;
+    }
+
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", error_count == 0);
+    yyjson_mut_obj_add_uint(m.get(), root, "errorCount", error_count);
+    yyjson_mut_obj_add_uint(m.get(), root, "warningCount", warning_count);
+    if (!ext_summary.empty()) add_str(m.get(), root, "externalSummary", ext_summary);
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_capture_designer_preview(IdeProjectDoc& doc,
+                                                    const AiHostHooks& hooks,
+                                                    yyjson_val* args) {
+    size_t form_idx = 0;
+    std::string err;
+    if (!resolve_form_index(doc.raw, args, form_idx, true, err)) return {false, false, make_error_json(err)};
+
+    if (!hooks.capture_designer_preview) {
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", false);
+        yyjson_mut_obj_add_bool(m.get(), root, "available", false);
+        add_str(m.get(), root, "message", "当前未开启可视化设计器宿主，无法截取预览图（可继续用 read_form_ui 与 check_project 验证）。");
+        return {false, false, dump_mut_doc(m.get())};
+    }
+
+    std::string png_path, cap_err;
+    int w = 0, h = 0;
+    if (!hooks.capture_designer_preview(form_idx, png_path, w, h, cap_err)) {
+        return {false, false, make_error_json(cap_err.empty() ? "截取设计器预览图失败。" : cap_err)};
+    }
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_obj_add_uint(m.get(), root, "formIndex", form_idx);
+    add_str(m.get(), root, "formName", doc.raw.resource.forms[form_idx].name);
+    add_str(m.get(), root, "pngPath", png_path);
+    yyjson_mut_obj_add_int(m.get(), root, "width", w);
+    yyjson_mut_obj_add_int(m.get(), root, "height", h);
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+fs::path resolve_ai_project_dir(const std::string& project_path_utf8) {
+    if (project_path_utf8.empty()) return {};
+    const fs::path pp = utf8_to_fs_path(project_path_utf8);
+    std::error_code ec;
+    if (fs::is_directory(pp, ec)) return pp;
+    if (fs::is_regular_file(pp, ec)) return pp.has_parent_path() ? pp.parent_path() : fs::path{};
+    if (pp.has_extension() && pp.has_parent_path()) return pp.parent_path();
+    return pp;
+}
+
+std::string normalize_rel_project_path(std::string_view raw) {
+    std::string p = trim_copy(raw);
+    for (char& ch : p) {
+        if (ch == '\\') ch = '/';
+    }
+    while (p.starts_with("./")) p.erase(0, 2);
+    return p;
+}
+
+std::string extract_declared_assembly_name(std::string_view src) {
+    size_t pos = 0;
+    while (pos < src.size()) {
+        size_t nl = src.find('\n', pos);
+        if (nl == std::string_view::npos) nl = src.size();
+        std::string line = trim_copy(src.substr(pos, nl - pos));
+        pos = (nl < src.size()) ? (nl + 1) : nl;
+        constexpr std::string_view kHdr = ".程序集";
+        if (line.starts_with(kHdr)) {
+            std::string rest = trim_copy(std::string_view(line).substr(kHdr.size()));
+            if (rest.empty() || rest.starts_with("变量")) continue;
+            const size_t comma = rest.find(',');
+            if (comma != std::string::npos) rest.resize(comma);
+            return trim_copy(rest);
+        }
+    }
+    return {};
+}
+
+bool format_universal_form_to_ui_dsl(const eobjparse::Project& proj, size_t form_idx,
+                                     std::string& out_dsl, std::string& out_err) {
+    if (form_idx >= proj.resource.forms.size()) return false;
+    const auto& form = proj.resource.forms[form_idx];
+    const auto* lc = eobjparse::universal::layout(proj.resource, form);
+    const auto* sc = eobjparse::universal::style(proj.resource, form);
+
+    MutDocPtr mdoc(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(mdoc.get());
+    yyjson_mut_doc_set_root(mdoc.get(), root);
+
+    int64_t ver = 1;
+    yyjson_mut_val* win_val = nullptr;
+    if (lc && !lc->decodedValue.text.empty()) {
+        constexpr yyjson_read_flag kJsonc = YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS;
+        DocPtr ld(yyjson_read_opts(const_cast<char*>(lc->decodedValue.text.data()),
+                                   lc->decodedValue.text.size(), kJsonc, nullptr, nullptr),
+                  &yyjson_doc_free);
+        if (ld && yyjson_is_obj(yyjson_doc_get_root(ld.get()))) {
+            yyjson_val* lr = yyjson_doc_get_root(ld.get());
+            if (yyjson_val* lv = yyjson_obj_get(lr, "version"); yyjson_is_int(lv)) ver = yyjson_get_sint(lv);
+            if (yyjson_val* lw = yyjson_obj_get(lr, "window"); yyjson_is_obj(lw)) {
+                win_val = yyjson_val_mut_copy(mdoc.get(), lw);
+            }
+        }
+    }
+    if (!win_val) {
+        win_val = yyjson_mut_obj(mdoc.get());
+        add_str(mdoc.get(), win_val, "title", form.name);
+        yyjson_mut_obj_add_int(mdoc.get(), win_val, "width", form.units.empty() ? 400 : form.units.front().width);
+        yyjson_mut_obj_add_int(mdoc.get(), win_val, "height", form.units.empty() ? 280 : form.units.front().height);
+        yyjson_mut_obj_add_arr(mdoc.get(), win_val, "children");
+    }
+    yyjson_mut_obj_add_int(mdoc.get(), root, "version", ver);
+    yyjson_mut_obj_add_str(mdoc.get(), root, "backend", "algui");
+    yyjson_mut_obj_add_str(mdoc.get(), root, "kind",
+                           eobjparse::universal::is_page(form) ? "algui_page" : "algui_window");
+    add_str(mdoc.get(), root, "name", form.name);
+    if (sc && !sc->decodedValue.text.empty()) {
+        add_str(mdoc.get(), root, "styleCss", sc->decodedValue.text);
+    }
+    yyjson_mut_obj_add_val(mdoc.get(), root, "window", win_val);
+
+    const std::string combined = dump_mut_doc(mdoc.get());
+    easy_lang::UiConvertOptions uopts;
+    uopts.pretty = true;
+    uopts.default_backend = "algui";
+    const auto conv = easy_lang::json_to_eui(combined, uopts);
+    if (!conv.ok) {
+        out_err = conv.error;
+        return false;
+    }
+    out_dsl = conv.output;
+    return true;
+}
+
+AiToolExecutionResult tool_list_project_files(const IdeProjectDoc& doc) {
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    yyjson_mut_val* files = yyjson_mut_obj_add_arr(m.get(), root, "files");
+
+    std::unordered_set<std::string> seen;
+    auto push_file = [&](const std::string& path, const char* kind, const std::string& label = {}) {
+        if (!seen.insert(path).second) return;
+        yyjson_mut_val* o = yyjson_mut_arr_add_obj(m.get(), files);
+        add_str(m.get(), o, "path", path);
+        add_str(m.get(), o, "kind", kind);
+        if (!label.empty()) add_str(m.get(), o, "name", label);
+    };
+
+    for (const auto& f : doc.raw.resource.forms) {
+        push_file("src/" + f.name + ".ui.ez",
+                  eobjparse::universal::is_form(f) ? "algui_ui" : "win32_ui", f.name);
+        push_file("src/" + f.name + ".win.ez", "window_assembly", f.name);
+    }
+    const auto vis = compute_program_tree_assembly_visibility(doc.raw);
+    for (size_t i = 0; i < doc.raw.program.assemblies.size(); ++i) {
+        if (i < vis.size() && vis[i] == 0u) continue;
+        const auto& a = doc.raw.program.assemblies[i];
+        if (a.IsWindow() || a.owner != 0u) {
+            std::string stem = a.name;
+            for (const auto& f : doc.raw.resource.forms) {
+                if (f.id == a.owner) { stem = f.name; break; }
+            }
+            push_file("src/" + stem + ".win.ez", "window_assembly", a.name);
+        } else if (a.IsClass()) {
+            push_file("src/" + a.name + ".cls.ez", "class_module", a.name);
+        } else {
+            push_file("src/" + a.name + ".ez", "assembly", a.name);
+        }
+    }
+    push_file("src/globals.global.ez", "globals");
+    push_file("src/types.type.ez", "datatypes");
+    push_file("src/extern.extern.ez", "dll");
+    push_file("src/consts.const.ez", "constants");
+
+    // 若工程已落盘，补充列出根目录可见文本文件（如 *.eproj / README.md）
+    const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
+    std::error_code ec;
+    if (!pdir.empty() && fs::is_directory(pdir, ec) && !ec) {
+        size_t extra = 0;
+        for (fs::directory_iterator it(pdir, ec), end; !ec && it != end && extra < 24; it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            const std::string fname = fs_path_to_utf8(it->path().filename());
+            const std::string low = lower_ascii(fname);
+            if (low.ends_with(".eproj") || low.ends_with(".md") || low.ends_with(".json") || low.ends_with(".txt")) {
+                push_file(fname, "disk_text");
+                ++extra;
+            }
+        }
+    }
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_read_project_file(IdeProjectDoc& doc, const SdkMetadataIndex& sdk,
+                                             const AiHostHooks& hooks, yyjson_val* args) {
+    const std::string rel = normalize_rel_project_path(get_arg_str(args, "path"));
+    if (rel.empty() || !easy_lang::is_safe_project_rel_path(rel)) {
+        return {false, false, make_error_json("无效或越界的工程相对路径。")};
+    }
+    const size_t slash = rel.rfind('/');
+    const std::string leaf = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+    const std::string low = lower_ascii(leaf);
+
+    std::string content;
+    if (low.ends_with(".global.ez")) {
+        content = ec::core::format_globals_source(doc.raw, &sdk);
+    } else if (low.ends_with(".type.ez")) {
+        content = ec::core::format_datatypes_source(doc.raw, &sdk);
+    } else if (low.ends_with(".extern.ez")) {
+        content = ec::core::format_dll_commands_source(doc.raw, &sdk);
+    } else if (low.ends_with(".const.ez")) {
+        content = ec::core::format_constants_source(doc.raw, edk::ids::ResourceKind::Constant);
+    } else if (low.ends_with(".ui.ez")) {
+        const std::string stem = leaf.substr(0, leaf.size() - 6);
+        size_t fi = std::string::npos;
+        for (size_t i = 0; i < doc.raw.resource.forms.size(); ++i) {
+            if (doc.raw.resource.forms[i].name == stem) { fi = i; break; }
+        }
+        if (fi == std::string::npos) return {false, false, make_error_json("未找到窗体：" + stem)};
+        std::string derr;
+        if (eobjparse::universal::is_form(doc.raw.resource.forms[fi])) {
+            if (!format_universal_form_to_ui_dsl(doc.raw, fi, content, derr)) {
+                return {false, false, make_error_json("导出全平台 .ui.ez 失败：" + derr)};
+            }
+        } else {
+            std::vector<Win32UnitPropList> live_props;
+            const bool has_live = hooks.read_win32_properties && hooks.read_win32_properties(fi, live_props);
+            if (!format_win32_form_to_ui_dsl(doc.raw.resource.forms[fi], sdk, content, derr,
+                                             has_live ? &live_props : nullptr)) {
+                return {false, false, make_error_json("导出 Win32 .ui.ez 失败：" + derr)};
+            }
+        }
+    } else if (low.ends_with(".win.ez") || low.ends_with(".cls.ez") || low.ends_with(".ez")) {
+        const size_t ext_len = (low.ends_with(".win.ez") || low.ends_with(".cls.ez")) ? 7u : 3u;
+        const std::string stem = leaf.substr(0, leaf.size() - ext_len);
+        size_t ai = std::string::npos;
+        const auto vis = compute_program_tree_assembly_visibility(doc.raw);
+        for (size_t i = 0; i < doc.raw.program.assemblies.size(); ++i) {
+            if (i < vis.size() && vis[i] == 0u) continue;
+            if (doc.raw.program.assemblies[i].name == stem) { ai = i; break; }
+        }
+        if (ai == std::string::npos) {
+            const size_t fi = find_form_matching_asm_name(doc.raw, stem);
+            if (fi != std::string::npos) {
+                ai = assembly_index_for_form(doc.raw, doc.raw.resource.forms[fi]);
+                if (ai == std::string::npos) {
+                    const auto& fn = doc.raw.resource.forms[fi].name;
+                    const std::string canonical =
+                        (eobjparse::universal::is_page(doc.raw.resource.forms[fi]) ? "页面程序集" : "窗口程序集") +
+                        std::string((!fn.empty() && fn[0] == '_') ? "" : "_") + fn;
+                    content = ".版本 2\n\n.程序集 " + canonical + "\n";
+                }
+            }
+        }
+        if (content.empty()) {
+            if (ai == std::string::npos) return {false, false, make_error_json("未找到代码文件：" + rel)};
+            content = ec::core::format_assembly_source(doc.raw, ai, &sdk);
+        }
+    } else {
+        const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
+        if (pdir.empty() || !read_file_utf8_capped(pdir / utf8_to_fs_path(rel), 256u * 1024u, content)) {
+            return {false, false, make_error_json("无法读取工程文件：" + rel)};
+        }
+    }
+
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+    add_str(m.get(), root, "path", rel);
+    add_str(m.get(), root, "content", number_source_lines(content, 1));
+    return {true, false, dump_mut_doc(m.get())};
+}
+
+AiToolExecutionResult tool_write_project_file(IdeProjectDoc& doc, const SdkMetadataIndex& sdk,
+                                              const AiHostHooks& hooks, yyjson_val* args) {
+    const std::string rel = normalize_rel_project_path(get_arg_str(args, "path"));
+    const std::string content = get_arg_str(args, "content");
+    if (rel.empty() || !easy_lang::is_safe_project_rel_path(rel)) {
+        return {false, false, make_error_json("无效或越界的工程相对路径。")};
+    }
+    const size_t slash = rel.rfind('/');
+    const std::string leaf = (slash == std::string::npos) ? rel : rel.substr(slash + 1);
+    const std::string low = lower_ascii(leaf);
+
+    const eobjparse::Project backup = doc.raw;
+    auto make_commit_fail = [&](const char* msg, const CodeCommitResult& cr) -> AiToolExecutionResult {
+        doc.raw = backup;
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", false);
+        yyjson_mut_obj_add_bool(m.get(), root, "rolledBack", true);
+        add_str(m.get(), root, "path", rel);
+        add_str(m.get(), root, "error", msg);
+        yyjson_mut_val* darr = yyjson_mut_obj_add_arr(m.get(), root, "diagnostics");
+        append_commit_diagnostics_json(m.get(), darr, cr.diagnostics);
+        return {false, false, dump_mut_doc(m.get())};
+    };
+
+    if (low.ends_with(".global.ez") || low.ends_with(".type.ez") ||
+        low.ends_with(".extern.ez") || low.ends_with(".const.ez")) {
+        CodeCommitResult cr;
+        bool ok = false;
+        if (low.ends_with(".global.ez"))      ok = commit_globals_source(doc.raw, content, sdk, cr);
+        else if (low.ends_with(".type.ez"))   ok = commit_datatypes_source(doc.raw, content, sdk, cr);
+        else if (low.ends_with(".extern.ez")) ok = commit_dll_commands_source(doc.raw, content, sdk, cr);
+        else                                  ok = commit_constants_source(doc.raw, edk::ids::ResourceKind::Constant, content, cr, &sdk);
+        if (!ok) return make_commit_fail("声明文件编译校验失败，已自动回滚。", cr);
+        doc.dirty = true;
+        if (hooks.on_project_mutated) hooks.on_project_mutated();
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        add_str(m.get(), root, "path", rel);
+        yyjson_mut_val* warr = yyjson_mut_obj_add_arr(m.get(), root, "warnings");
+        append_commit_diagnostics_json(m.get(), warr, cr.diagnostics, 1);
+        return {true, true, dump_mut_doc(m.get())};
+    }
+
+    if (low.ends_with(".ui.ez")) {
+        const std::string stem = leaf.substr(0, leaf.size() - 6);
+        const bool is_uni = doc.raw.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp;
+        size_t fi = std::string::npos;
+        for (size_t i = 0; i < doc.raw.resource.forms.size(); ++i) {
+            if (doc.raw.resource.forms[i].name == stem) { fi = i; break; }
+        }
+        if (is_uni) {
+            easy_lang::UiConvertOptions uopts;
+            uopts.default_backend = "algui";
+            const auto conv = easy_lang::eui_to_json(content, uopts);
+            if (!conv.ok) return {false, false, make_error_json("解析全平台 .ui.ez 失败：" + conv.error)};
+            DocPtr jd(yyjson_read(conv.output.data(), conv.output.size(), 0), &yyjson_doc_free);
+            if (!jd || !yyjson_is_obj(yyjson_doc_get_root(jd.get()))) {
+                return {false, false, make_error_json(".ui.ez 转换后的 JSON 无效。")};
+            }
+            yyjson_val* jr = yyjson_doc_get_root(jd.get());
+            yyjson_val* jw = yyjson_obj_get(jr, "window");
+            if (!yyjson_is_obj(jw)) return {false, false, make_error_json(".ui.ez 缺少窗口/页面根节点。")};
+            const bool is_page = get_arg_str(jr, "kind") == "algui_page";
+            if (fi == std::string::npos) {
+                std::string cname;
+                size_t asm_i = std::string::npos;
+                if (!insert_new_form(doc.raw, cname, fi, asm_i, is_page)) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("自动创建窗体/页面失败。")};
+                }
+                std::string rerr;
+                if (cname != stem && !rename_form(doc.raw, fi, stem, rerr)) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("重命名新建页面失败：" + rerr)};
+                }
+            }
+            MutDocPtr lm(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+            yyjson_mut_val* lr = yyjson_mut_obj(lm.get());
+            yyjson_mut_doc_set_root(lm.get(), lr);
+            yyjson_mut_obj_add_int(lm.get(), lr, "version", get_arg_int(jr, "version").value_or(1));
+            yyjson_mut_obj_add_val(lm.get(), lr, "window", yyjson_val_mut_copy(lm.get(), jw));
+            const std::string layout_json = dump_mut_doc(lm.get());
+            const bool has_css = has_arg(jr, "styleCss");
+            const std::string style_css = get_arg_str(jr, "styleCss");
+            std::string verr;
+            if (!validate_universal_layout_json(layout_json, doc.raw, doc.raw.resource.forms[fi].name, verr)) {
+                doc.raw = backup;
+                return {false, false, make_error_json(verr)};
+            }
+            std::string cerr;
+            if (!apply_universal_ui_internal(doc, fi, sdk, hooks, layout_json,
+                                             has_css ? &style_css : nullptr, "AI 写入 .ui.ez", cerr)) {
+                doc.raw = backup;
+                return {false, false, make_error_json(cerr)};
+            }
+        } else {
+            if (fi == std::string::npos) {
+                std::string cname;
+                size_t asm_i = std::string::npos;
+                if (!insert_new_form(doc.raw, cname, fi, asm_i, false)) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("自动创建 Win32 窗体失败。")};
+                }
+                std::string rerr;
+                if (cname != stem && !rename_form(doc.raw, fi, stem, rerr)) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("重命名新建 Win32 窗体失败：" + rerr)};
+                }
+            }
+            std::string derr;
+            std::vector<std::pair<std::string, Win32UnitPropList>> dsl_props;
+            if (!apply_win32_form_ui_dsl(doc, fi, content, sdk, derr, &dsl_props)) {
+                doc.raw = backup;
+                return {false, false, make_error_json("应用 Win32 .ui.ez 失败：" + derr)};
+            }
+            if (!dsl_props.empty() && hooks.apply_win32_properties) {
+                std::string perr;
+                (void)hooks.apply_win32_properties(fi, dsl_props, perr);
+            }
+        }
+        doc.dirty = true;
+        if (hooks.on_project_mutated) hooks.on_project_mutated();
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        add_str(m.get(), root, "path", rel);
+        yyjson_mut_obj_add_uint(m.get(), root, "formIndex", fi);
+        add_str(m.get(), root, "formName", doc.raw.resource.forms[fi].name);
+        return {true, true, dump_mut_doc(m.get())};
+    }
+
+    if (low.ends_with(".win.ez") || low.ends_with(".cls.ez") || low.ends_with(".ez")) {
+        const bool is_win = low.ends_with(".win.ez");
+        const bool is_cls = low.ends_with(".cls.ez");
+        const size_t ext_len = (is_win || is_cls) ? 7u : 3u;
+        const std::string stem = leaf.substr(0, leaf.size() - ext_len);
+        const std::string decl_name = extract_declared_assembly_name(content);
+        const std::string target_name = !decl_name.empty() ? decl_name : stem;
+
+        size_t asm_idx = std::string::npos;
+        const auto vis = compute_program_tree_assembly_visibility(doc.raw);
+        for (size_t i = 0; i < doc.raw.program.assemblies.size(); ++i) {
+            if (i < vis.size() && vis[i] == 0u) continue;
+            if (doc.raw.program.assemblies[i].name == target_name ||
+                doc.raw.program.assemblies[i].name == stem) {
+                asm_idx = i;
+                break;
+            }
+        }
+        if (asm_idx == std::string::npos) {
+            size_t fi = find_form_matching_asm_name(doc.raw, target_name);
+            if (fi == std::string::npos) fi = find_form_matching_asm_name(doc.raw, stem);
+            if (fi != std::string::npos) {
+                if (!ensure_form_assembly(doc.raw, fi, asm_idx)) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("绑定窗口程序集失败。")};
+                }
+            } else {
+                asm_idx = insert_new_assembly(doc.raw, is_cls, target_name);
+                if (asm_idx >= doc.raw.program.assemblies.size()) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("自动创建程序集/类模块失败。")};
+                }
+                if (!target_name.empty() && doc.raw.program.assemblies[asm_idx].name != target_name) {
+                    std::string rerr;
+                    if (!rename_assembly(doc.raw, asm_idx, target_name, rerr)) {
+                        doc.raw = backup;
+                        return {false, false, make_error_json("重命名程序集失败：" + rerr)};
+                    }
+                }
+            }
+        }
+
+        CodeCommitResult cr;
+        if (!commit_assembly_source(doc.raw, asm_idx, content, sdk, cr)) {
+            return make_commit_fail("程序集编译校验失败，已自动回滚。", cr);
+        }
+        doc.dirty = true;
+        if (hooks.on_project_mutated) hooks.on_project_mutated();
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        add_str(m.get(), root, "path", rel);
+        add_str(m.get(), root, "assemblyName", doc.raw.program.assemblies[asm_idx].name);
+        yyjson_mut_obj_add_uint(m.get(), root, "handlersCompiled", cr.handlers_compiled);
+        yyjson_mut_obj_add_uint(m.get(), root, "statementsCompiled", cr.statements_compiled);
+        yyjson_mut_val* warr = yyjson_mut_obj_add_arr(m.get(), root, "warnings");
+        append_commit_diagnostics_json(m.get(), warr, cr.diagnostics, 1);
+        return {true, true, dump_mut_doc(m.get())};
+    }
+
+    return {false, false, make_error_json("write_project_file 仅支持写入 .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez 工程源码文件。")};
+}
+
+} // namespace
+
+// 知识规范与技能加载器
+
+AiWorkspaceKnowledge load_ai_workspace_knowledge(const std::string& install_root_utf8,
+                                                 const std::string& config_dir_utf8,
+                                                 const std::string& project_dir_utf8) {
+    AiWorkspaceKnowledge out;
+    std::map<std::string, AiSkillEntry> skills_by_name;
+
+    auto find_builtin_ai_dir = [&]() -> fs::path {
+        std::vector<fs::path> roots;
+        if (!install_root_utf8.empty()) {
+            roots.push_back(utf8_to_fs_path(install_root_utf8));
+        } else if (const std::string exe_dir = get_exe_dir_utf8(); !exe_dir.empty()) {
+            fs::path cur = utf8_to_fs_path(exe_dir);
+            for (int i = 0; i < 5 && !cur.empty(); ++i) {
+                roots.push_back(cur);
+                if (!cur.has_parent_path() || cur == cur.parent_path()) break;
+                cur = cur.parent_path();
+            }
+        }
+        std::error_code ec;
+        for (const auto& r : roots) {
+            for (const char* sub : {"ai", "tools/ai"}) {
+                const fs::path cand = r / sub;
+                if (fs::is_regular_file(cand / "AGENTS.md", ec) || fs::is_directory(cand / "skills", ec)) {
+                    return cand;
+                }
+            }
+        }
+        return {};
+    };
+
+    const fs::path builtin_dir = find_builtin_ai_dir();
+    fs::path user_dir;
+    if (!config_dir_utf8.empty()) {
+        user_dir = utf8_to_fs_path(config_dir_utf8);
+    } else {
+        const fs::path sp = utf8_to_fs_path(resolve_ide_settings_path());
+        if (sp.has_parent_path()) user_dir = sp.parent_path();
+    }
+    const fs::path proj_dir = resolve_ai_project_dir(project_dir_utf8);
+
+    struct Layer {
+        const char* label;
+        const char* header;
+        fs::path    dir;
+    };
+    const Layer layers[3] = {
+        {"builtin", "## Built-in Workspace Rules (AGENTS.md)", builtin_dir},
+        {"user",    "## User Rules (AGENTS.md)",               user_dir},
+        {"project", "## Project Rules (AGENTS.md)",            proj_dir},
+    };
+
+    for (const auto& layer : layers) {
+        if (layer.dir.empty()) continue;
+        const fs::path agents_path = layer.dir / "AGENTS.md";
+        std::string text;
+        if (read_file_utf8_capped(agents_path, 128u * 1024u, text) && !trim_copy(text).empty()) {
+            if (!out.merged_agents_md.empty()) out.merged_agents_md += "\n\n";
+            out.merged_agents_md += layer.header;
+            out.merged_agents_md += "\n\n";
+            out.merged_agents_md += text;
+            out.agents_sources.push_back(fs_path_to_utf8(agents_path.lexically_normal()));
+        }
+        scan_skills_dir(layer.dir / "skills", layer.label, skills_by_name);
+    }
+
+    out.skills.reserve(skills_by_name.size());
+    for (auto& [_, entry] : skills_by_name) {
+        out.skills.push_back(std::move(entry));
+    }
+    return out;
+}
+
+bool read_ai_skill_content(const AiWorkspaceKnowledge& knowledge,
+                           std::string_view skill_name,
+                           std::string& out_content,
+                           std::string& out_error) {
+    const std::string name = trim_copy(skill_name);
+    if (!is_safe_leaf_utf8(name)) {
+        out_error = "技能名称包含非法路径字符。";
+        return false;
+    }
+    for (const auto& s : knowledge.skills) {
+        if (s.name == name) {
+            if (read_file_utf8_capped(utf8_to_fs_path(s.path_utf8), 256u * 1024u, out_content)) {
+                return true;
+            }
+            out_error = "无法读取技能文件：" + s.path_utf8;
+            return false;
+        }
+    }
+    out_error = "未找到名为“" + name + "”的技能（请先调用 list_skills 查看可用列表）。";
+    return false;
+}
+
+// 16 项内置工具定义与分发
+
+std::vector<AiToolDefinition> builtin_ai_tool_definitions() {
+    return {
+        {
+            "get_project_overview",
+            "获取当前易语言工程完整概览：工程类型(UniversalApp/WinForm等)、窗口/页面列表、程序集与子程序列表、声明计数、已加载支持库及.ec模块。",
+            R"({"type":"object","properties":{}})"
+        },
+        {
+            "read_assembly",
+            "读取指定程序集的带行号易语言UTF-8源码；可传 subprogram 仅读取单个子程序。",
+            R"({"type":"object","properties":{"assembly":{"description":"程序集名称或索引"},"subprogram":{"type":"string","description":"可选，仅读取指定子程序名"}},"required":["assembly"]})"
+        },
+        {
+            "read_form_ui",
+            "读取指定窗口/页面的界面定义：全平台返回完整 layout_json 与 style_css，传统 Win32 返回完整控件树。",
+            R"({"type":"object","properties":{"form":{"description":"窗口或页面名称或索引（默认 0）"}}})"
+        },
+        {
+            "search_sdk",
+            "全量检索已加载支持库命令、控件/对象成员方法、数据类型、属性/事件、常量，以及工程引用的 .ec 易模块公开符号（支持空格多词组合，如“通用对话框 打开”）。",
+            R"({"type":"object","properties":{"query":{"type":"string","description":"关键词（中文名、英文名、空格多词或说明片段）"},"kind":{"type":"string","enum":["all","command","method","type","control","property","event","constant","module"]},"library":{"type":"string","description":"可选，按支持库或模块名过滤"},"limit":{"type":"integer","minimum":1,"maximum":60}}})"
+        },
+        {
+            "list_skills",
+            "列出所有可用内置/用户/工程级技能名称与简介。",
+            R"({"type":"object","properties":{}})"
+        },
+        {
+            "read_skill",
+            "按技能名称按需读取完整 SKILL.md 规范文档。",
+            R"({"type":"object","properties":{"name":{"type":"string","description":"技能名称"}},"required":["name"]})"
+        },
+        {
+            "create_page_or_form",
+            "新建全平台页面(is_page=true)、全平台窗口(is_page=false)或传统 Win32 窗口，可选直接提供初始 layout_json/style_css 或 Win32 ui_dsl(.ui.ez) 并设为主界面初始页。",
+            R"({"type":"object","properties":{"name":{"type":"string"},"is_page":{"type":"boolean"},"width":{"type":"integer"},"height":{"type":"integer"},"layout_json":{"type":"string"},"style_css":{"type":"string"},"ui_dsl":{"type":"string","description":"可选：传统 Win32 窗体完整 .ui.ez 文本源码"},"set_initial_page":{"type":"boolean"}}})"
+        },
+        {
+            "create_assembly",
+            "新建普通程序集或类模块。",
+            R"({"type":"object","properties":{"name":{"type":"string"},"is_class":{"type":"boolean"}}})"
+        },
+        {
+            "update_universal_ui",
+            "写入全平台页面/窗口的 layout_json 和/或 style_css（自动校验 JSON 结构、同步组件节点并刷新设计器）。",
+            R"({"type":"object","properties":{"form":{"description":"窗口或页面名称或索引（默认 0）"},"layout_json":{"type":"string"},"style_css":{"type":"string"},"description":{"type":"string"}}})"
+        },
+        {
+            "edit_win32_units",
+            "编辑 Win32 窗体控件：支持 operations 增删改（可直接传 caption/标题/内容/properties 设置按钮标题、编辑框内容、颜色等任意控件属性），也可直接传整段 ui_dsl (.ui.ez) 覆盖布局。",
+            R"({"type":"object","properties":{"form":{"description":"窗体名称或索引（默认 0）"},"ui_dsl":{"type":"string","description":"可选：完整 .ui.ez 界面源码"},"operations":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string","enum":["add","update","delete"]},"name":{"type":"string"},"new_name":{"type":"string"},"type":{"type":"string"},"parent":{"type":"string"},"left":{"type":"integer"},"top":{"type":"integer"},"width":{"type":"integer"},"height":{"type":"integer"},"visible":{"type":"boolean"},"disabled":{"type":"boolean"},"locked":{"type":"boolean"},"tag":{"type":"string"},"caption":{"type":"string","description":"控件标题（如按钮文字、窗口标题）"},"text":{"type":"string","description":"控件内容（如编辑框文本）"},"properties":{"type":"object","description":"任意 Win32 控件中文属性键值对，如 {\"标题\":\"确定\",\"边框\":1}"}},"required":["action"]}}}})"
+        },
+        {
+            "edit_assembly",
+            "修改程序集源码并立即编译校验（失败自动回滚返回精确报错）：支持 replace_all / upsert_subprogram / delete_subprogram。",
+            R"({"type":"object","properties":{"assembly":{"description":"程序集名称或索引"},"mode":{"type":"string","enum":["replace_all","upsert_subprogram","delete_subprogram"]},"source":{"type":"string","description":"易语言 UTF-8 源码或单个 .子程序 块"},"subprogram":{"type":"string","description":"delete_subprogram 必填，upsert_subprogram 可选"}},"required":["assembly"]})"
+        },
+        {
+            "edit_declarations",
+            "编辑全局变量(globals)、自定义数据类型(datatypes)、DLL命令(dll)或常量(constants)，支持 replace_all / append 并编译校验。",
+            R"({"type":"object","properties":{"kind":{"type":"string","enum":["globals","datatypes","dll","constants"]},"mode":{"type":"string","enum":["replace_all","append"]},"source":{"type":"string"}},"required":["kind","source"]})"
+        },
+        {
+            "bind_event",
+            "为指定窗口/页面或其内部组件生成带准确参数与返回类型的事件处理子程序（如 _按钮1_被单击、_主界面_创建完毕）。",
+            R"({"type":"object","properties":{"form":{"description":"窗口或页面名称或索引（默认 0）"},"component":{"type":"string","description":"组件名；留空或等于窗口名表示窗口/页面自身事件"},"event":{"type":"string","description":"事件名（如 被单击 / 创建完毕 / 内容被改变）"}},"required":["event"]})"
+        },
+        {
+            "ensure_support_library",
+            "列出可用支持库(action=list)或按短名启用支持库(action=enable，如 algui / spec / ejson)。",
+            R"({"type":"object","properties":{"action":{"type":"string","enum":["list","enable"]},"library":{"type":"string","description":"支持库短名"}}})"
+        },
+        {
+            "check_project",
+            "对工程所有可见程序集和全平台布局做非破坏性编译校验（并可选执行外部 easycl check），返回结构化错误与警告列表。",
+            R"({"type":"object","properties":{"run_external":{"type":"boolean"}}})"
+        },
+        {
+            "capture_designer_preview",
+            "截取当前设计器画布预览图并返回 PNG 路径与尺寸（仅 UI 宿主挂载时可用）。",
+            R"({"type":"object","properties":{"form":{"description":"窗口或页面名称或索引（默认 0）"}}})"
+        },
+        {
+            "list_project_files",
+            "列出当前工程的全部文本源码文件（src/*.ez / *.win.ez / *.cls.ez / *.ui.ez / globals.global.ez / types.type.ez / extern.extern.ez / consts.const.ez 及工程目录文本文件）。",
+            R"({"type":"object","properties":{}})"
+        },
+        {
+            "read_project_file",
+            "直接按工程相对路径读取文本源码文件内容（支持 .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez 等）。",
+            R"({"type":"object","properties":{"path":{"type":"string","description":"如 src/extern.extern.ez 或 src/_启动窗口.ui.ez"}},"required":["path"]})"
+        },
+        {
+            "write_project_file",
+            "直接写入并编译校验工程文本源码文件（自动新建缺失程序集/类模块/窗体，编译失败自动回滚并实时同步设计器）：支持 .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez。",
+            R"({"type":"object","properties":{"path":{"type":"string","description":"如 src/extern.extern.ez、src/设置窗口.ui.ez、src/报告格式化器.cls.ez"},"content":{"type":"string","description":"完整的 UTF-8 易语言源码或 .ui.ez 文本"}},"required":["path","content"]})"
+        },
+    };
+}
+
+bool is_ai_write_tool(std::string_view name) noexcept {
+    return name == "create_page_or_form" ||
+           name == "create_assembly" ||
+           name == "update_universal_ui" ||
+           name == "edit_win32_units" ||
+           name == "edit_assembly" ||
+           name == "edit_declarations" ||
+           name == "bind_event" ||
+           name == "ensure_support_library" ||
+           name == "write_project_file";
+}
+
+AiToolExecutionResult execute_ai_tool(std::string_view tool_name,
+                                      std::string_view arguments_json,
+                                      IdeProjectDoc& doc,
+                                      const SdkMetadataIndex& sdk,
+                                      const AiWorkspaceKnowledge& knowledge,
+                                      const AiHostHooks& hooks) {
+    std::string raw_args = trim_copy(arguments_json);
+    if (raw_args.empty()) raw_args = "{}";
+    DocPtr adoc(yyjson_read(raw_args.data(), raw_args.size(), 0), &yyjson_doc_free);
+    if (!adoc || !yyjson_is_obj(yyjson_doc_get_root(adoc.get()))) {
+        return {false, false, make_error_json("工具参数必须是合法的 JSON 对象。")};
+    }
+    yyjson_val* args = yyjson_doc_get_root(adoc.get());
+
+    // check_project 内部自行拆分 UI 线程快照校验与工作线程外部 easycl check，不能整段包进 run_in_host。
+    if (tool_name == "check_project") {
+        return tool_check_project(doc, sdk, hooks, args);
+    }
+
+    AiToolExecutionResult result;
+    auto dispatch = [&]() {
+        if (tool_name == "get_project_overview") {
+            result = tool_get_project_overview(doc, sdk);
+        } else if (tool_name == "read_assembly") {
+            result = tool_read_assembly(doc, sdk, args);
+        } else if (tool_name == "read_form_ui") {
+            result = tool_read_form_ui(doc, sdk, hooks, args);
+        } else if (tool_name == "search_sdk") {
+            result = tool_search_sdk(doc, sdk, args);
+        } else if (tool_name == "list_skills") {
+            result = tool_list_skills(knowledge);
+        } else if (tool_name == "read_skill") {
+            result = tool_read_skill(knowledge, args);
+        } else if (tool_name == "create_page_or_form") {
+            result = tool_create_page_or_form(doc, sdk, hooks, args);
+        } else if (tool_name == "create_assembly") {
+            result = tool_create_assembly(doc, hooks, args);
+        } else if (tool_name == "update_universal_ui") {
+            result = tool_update_universal_ui(doc, sdk, hooks, args);
+        } else if (tool_name == "edit_win32_units") {
+            result = tool_edit_win32_units(doc, sdk, hooks, args);
+        } else if (tool_name == "edit_assembly") {
+            result = tool_edit_assembly(doc, sdk, hooks, args);
+        } else if (tool_name == "edit_declarations") {
+            result = tool_edit_declarations(doc, sdk, hooks, args);
+        } else if (tool_name == "bind_event") {
+            result = tool_bind_event(doc, sdk, hooks, args);
+        } else if (tool_name == "ensure_support_library") {
+            result = tool_ensure_support_library(doc, sdk, hooks, args);
+        } else if (tool_name == "capture_designer_preview") {
+            result = tool_capture_designer_preview(doc, hooks, args);
+        } else if (tool_name == "list_project_files") {
+            result = tool_list_project_files(doc);
+        } else if (tool_name == "read_project_file") {
+            result = tool_read_project_file(doc, sdk, hooks, args);
+        } else if (tool_name == "write_project_file") {
+            result = tool_write_project_file(doc, sdk, hooks, args);
+        } else {
+            result = {false, false, make_error_json("未知工具：" + std::string(tool_name))};
+        }
+    };
+
+    run_in_host(hooks, dispatch);
+    return result;
+}
+
+// AiAgentSession（ReAct 多轮循环 + 整轮原子撤销快照）
+
+AiAgentSession::AiAgentSession()
+    : completion_fn_([](const AiCompletionRequest& req, const AiStreamCallbacks& cbs, std::atomic<bool>* cancel) {
+          return stream_ai_completion(req, cbs, cancel);
+      }) {}
+
+void AiAgentSession::reset() {
+    history_.clear();
+    last_turn_snapshot_.reset();
+    last_turn_prev_dirty_ = false;
+}
+
+void AiAgentSession::set_completion_fn(AiCompletionFn fn) {
+    if (fn) {
+        completion_fn_ = std::move(fn);
+    } else {
+        completion_fn_ = [](const AiCompletionRequest& req, const AiStreamCallbacks& cbs, std::atomic<bool>* cancel) {
+            return stream_ai_completion(req, cbs, cancel);
+        };
+    }
+}
+
+void AiAgentSession::set_workspace_knowledge(AiWorkspaceKnowledge knowledge) {
+    knowledge_ = std::move(knowledge);
+    has_explicit_knowledge_ = true;
+}
+
+std::string AiAgentSession::build_system_prompt(const IdeProjectDoc& doc, const IdeAiSettings& settings) const {
+    std::string out;
+    if (!knowledge_.merged_agents_md.empty()) {
+        out += knowledge_.merged_agents_md;
+        out += "\n\n";
+    } else {
+        out += "你是易镜 IDE（EasyLens）内置 AI 编程助手。请严格遵循易语言 2.0 文本语法（.版本 2、.程序集、.子程序、.参数、.局部变量、全角“＝”与引号“”），"
+               "修改前先调用 get_project_overview 与 search_sdk 核对真实符号，严禁编造支持库命令或属性，修改完成后调用 check_project 确认 0 错误。\n\n";
+    }
+
+    if (!knowledge_.skills.empty()) {
+        out += "## 可用按需技能目录（调用 read_skill 按需读取完整文档）\n";
+        for (const auto& s : knowledge_.skills) {
+            out += "- `" + s.name + "` (" + s.source + ")";
+            if (!s.description.empty()) out += ": " + s.description;
+            out += "\n";
+        }
+        out += "\n";
+    }
+
+    out += "## 当前工程摘要\n";
+    out += "- 工程名：" + (doc.raw.userInfo.programName.empty() ? std::string("未命名") : doc.raw.userInfo.programName) + "\n";
+    out += "- 工程类型：" + std::string(compile_target_name(doc.raw.systemInfo.target)) + "\n";
+    out += "- 窗口/页面数：" + std::to_string(doc.raw.resource.forms.size()) +
+           "，程序集数：" + std::to_string(doc.raw.program.assemblies.size()) + "\n";
+    if (settings.auto_check) {
+        out += "- 自动编译校验已开启：完成任何界面或代码写入后，请务必调用 `check_project` 直到错误数为 0。\n";
+    }
+    return out;
+}
+
+AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
+                                           const IdeAiSettings& settings,
+                                           IdeProjectDoc& doc,
+                                           const SdkMetadataIndex& sdk,
+                                           const AiHostHooks& hooks,
+                                           const AiAgentCallbacks& callbacks,
+                                           std::atomic<bool>* cancel) {
+    AiAgentTurnResult res;
+    if (trim_copy(user_message).empty()) {
+        res.error = "用户输入为空。";
+        if (callbacks.on_error) callbacks.on_error(res.error);
+        return res;
+    }
+
+    if (!has_explicit_knowledge_) {
+        std::string doc_path_copy;
+        run_in_host(hooks, [&] { doc_path_copy = doc.path_utf8; });
+        std::string proj_dir;
+        if (!doc_path_copy.empty()) {
+            const fs::path resolved = resolve_ai_project_dir(doc_path_copy);
+            if (!resolved.empty()) proj_dir = fs_path_to_utf8(resolved);
+        }
+        knowledge_ = load_ai_workspace_knowledge({}, {}, proj_dir);
+    }
+
+    std::string sys_prompt;
+    run_in_host(hooks, [&] { sys_prompt = build_system_prompt(doc, settings); });
+
+    AiChatMessage user_msg;
+    user_msg.role = AiMessageRole::User;
+    user_msg.content = user_message;
+    history_.push_back(std::move(user_msg));
+
+    const auto tool_defs = builtin_ai_tool_definitions();
+    const int32_t max_steps = std::clamp(settings.max_turns, 1, 40);
+
+    bool turn_snapshot_taken = false;
+    std::optional<eobjparse::Project> pending_snapshot;
+    bool pending_prev_dirty = false;
+    bool turn_mutated = false;
+
+    auto commit_turn_snapshot_if_mutated = [&]() noexcept {
+        if (turn_mutated && pending_snapshot.has_value()) {
+            last_turn_snapshot_ = std::move(pending_snapshot);
+            last_turn_prev_dirty_ = pending_prev_dirty;
+            pending_snapshot.reset();
+        }
+    };
+    struct TurnSnapshotScopeGuard {
+        decltype(commit_turn_snapshot_if_mutated)& fn;
+        ~TurnSnapshotScopeGuard() { fn(); }
+    } snapshot_scope_guard{commit_turn_snapshot_if_mutated};
+
+    for (int32_t step = 0; step < max_steps; ++step) {
+        if (cancel && cancel->load()) {
+            commit_turn_snapshot_if_mutated();
+            res.cancelled = true;
+            res.project_modified = turn_mutated;
+            res.error = "已取消本轮 AI 任务。";
+            if (callbacks.on_error) callbacks.on_error(res.error);
+            return res;
+        }
+
+        res.steps_executed = step + 1;
+        if (callbacks.on_status) {
+            callbacks.on_status("正在思考（第 " + std::to_string(step + 1) + " 步）…");
+        }
+
+        AiCompletionRequest req;
+        req.settings = settings;
+        req.tools = tool_defs;
+        req.stream = true;
+        req.messages.reserve(history_.size() + 1);
+        AiChatMessage sys_msg;
+        sys_msg.role = AiMessageRole::System;
+        sys_msg.content = sys_prompt;
+        req.messages.push_back(std::move(sys_msg));
+        for (const auto& h : history_) req.messages.push_back(h);
+
+        AiStreamCallbacks stream_cbs;
+        stream_cbs.on_text_delta = callbacks.on_text_delta;
+        stream_cbs.on_reasoning_delta = callbacks.on_reasoning_delta;
+
+        const AiCompletionResponse resp = completion_fn_(req, stream_cbs, cancel);
+        if (resp.cancelled || (cancel && cancel->load())) {
+            commit_turn_snapshot_if_mutated();
+            res.cancelled = true;
+            res.project_modified = turn_mutated;
+            res.error = resp.error.empty() ? "已取消本轮 AI 任务。" : resp.error;
+            if (callbacks.on_error) callbacks.on_error(res.error);
+            return res;
+        }
+        if (!resp.ok) {
+            commit_turn_snapshot_if_mutated();
+            res.project_modified = turn_mutated;
+            res.error = resp.error.empty() ? "AI 模型调用失败。" : resp.error;
+            if (callbacks.on_error) callbacks.on_error(res.error);
+            return res;
+        }
+
+        AiChatMessage asst_msg;
+        asst_msg.role = AiMessageRole::Assistant;
+        asst_msg.content = resp.text;
+        asst_msg.reasoning_content = resp.reasoning;
+        asst_msg.tool_calls = resp.tool_calls;
+        history_.push_back(std::move(asst_msg));
+
+        if (resp.tool_calls.empty()) {
+            res.ok = true;
+            res.project_modified = turn_mutated;
+            res.final_text = resp.text;
+            commit_turn_snapshot_if_mutated();
+            if (callbacks.on_complete) callbacks.on_complete(res.final_text);
+            return res;
+        }
+
+        for (size_t ti = 0; ti < resp.tool_calls.size(); ++ti) {
+            const auto& tc = resp.tool_calls[ti];
+            if (cancel && cancel->load()) {
+                // 补齐未执行工具的已取消占位结果，保证后续续聊时消息历史仍严格符合 OpenAI/Anthropic 协议约束。
+                for (size_t rem = ti; rem < resp.tool_calls.size(); ++rem) {
+                    AiChatMessage cmsg;
+                    cmsg.role = AiMessageRole::Tool;
+                    cmsg.tool_call_id = resp.tool_calls[rem].id;
+                    cmsg.tool_name = resp.tool_calls[rem].name;
+                    cmsg.content = R"({"ok":false,"cancelled":true,"error":"用户已取消本轮任务"})";
+                    history_.push_back(std::move(cmsg));
+                }
+                commit_turn_snapshot_if_mutated();
+                res.cancelled = true;
+                res.project_modified = turn_mutated;
+                res.error = "已取消本轮 AI 任务。";
+                if (callbacks.on_error) callbacks.on_error(res.error);
+                return res;
+            }
+
+            if (callbacks.on_status) callbacks.on_status("正在执行工具：" + tc.name);
+            if (callbacks.on_tool_start) callbacks.on_tool_start(tc.id, tc.name, tc.arguments_json);
+
+            // 每轮首次写工具前，在宿主线程留存整轮原子工程快照，支持一键整轮撤销。
+            if (!turn_snapshot_taken && is_ai_write_tool(tc.name)) {
+                run_in_host(hooks, [&] {
+                    pending_snapshot = doc.raw;
+                    pending_prev_dirty = doc.dirty;
+                    turn_snapshot_taken = true;
+                });
+            }
+
+            const AiToolExecutionResult exec_res =
+                execute_ai_tool(tc.name, tc.arguments_json, doc, sdk, knowledge_, hooks);
+            ++res.tool_calls_executed;
+            if (exec_res.mutated_project) {
+                turn_mutated = true;
+                res.project_modified = true;
+            }
+
+            if (callbacks.on_tool_finish) {
+                callbacks.on_tool_finish(tc.id, tc.name, exec_res.ok, exec_res.result_json);
+            }
+
+            AiChatMessage tool_msg;
+            tool_msg.role = AiMessageRole::Tool;
+            tool_msg.tool_call_id = tc.id;
+            tool_msg.tool_name = tc.name;
+            tool_msg.content = exec_res.result_json;
+            history_.push_back(std::move(tool_msg));
+        }
+    }
+
+    commit_turn_snapshot_if_mutated();
+    res.project_modified = turn_mutated;
+    res.error = "已达到最大工具调用轮数上限（" + std::to_string(max_steps) + "），可点击下方「继续」接着执行。";
+    if (callbacks.on_error) callbacks.on_error(res.error);
+    return res;
+}
+
+bool AiAgentSession::undo_last_turn(IdeProjectDoc& doc,
+                                    const AiHostHooks& hooks,
+                                    std::string* out_error) {
+    if (!last_turn_snapshot_.has_value()) {
+        if (out_error) *out_error = "当前没有可撤销的 AI 本轮修改快照。";
+        return false;
+    }
+    eobjparse::Project restored = std::move(*last_turn_snapshot_);
+    const bool prev_dirty = last_turn_prev_dirty_;
+    last_turn_snapshot_.reset();
+    last_turn_prev_dirty_ = false;
+
+    run_in_host(hooks, [&] {
+        doc.raw = std::move(restored);
+        doc.dirty = prev_dirty;
+        if (hooks.on_project_mutated) hooks.on_project_mutated();
+    });
+    return true;
+}
+
+} // namespace easycore_ide::core

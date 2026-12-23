@@ -1,0 +1,49 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "打印(&P)...", "command": "print_now", "style": { "width": "88px" } },
+            { "type": "button", "class": "dlg-btn", "text": "前一页(&V)", "command": "prev_page", "style": { "width": "92px" } },
+            { "type": "button", "class": "dlg-btn", "text": "下一页(&N)", "command": "next_page", "style": { "width": "92px" } },
+            { "type": "button", "class": "dlg-btn", "text": "放大(&I)", "command": "zoom_in", "style": { "width": "74px" } },
+            { "type": "button", "class": "dlg-btn", "text": "缩小(&O)", "command": "zoom_out", "style": { "width": "74px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "label", "id": "pp_meta", "class": "dlg-hint", "text": "第 1/3 页 · 100%", "align": "right", "style": { "width": "116px" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "78px" } }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "column",
+          "class": "dlg-card",
+          "style": { "flex": "1", "padding": "14px", "background-color": "var(--dlg-img-bg)" },
+          "children": [
+            {
+              "type": "column",
+              "style": { "flex": "1", "background-color": "#F4F5F7", "border-radius": "3px", "padding": "18px 22px", "gap": "6px" },
+              "children": [
+                { "type": "label", "id": "pp_header", "text": "易镜 源码打印预览  —  _启动窗口.e  (第 1 页 / 共 3 页)", "style": { "color": "#555555", "font-size": "11px", "height": "20px" } },
+                { "type": "box", "style": { "height": "1px", "background-color": "#D4D7DD" } },
+                {
+                  "type": "label",
+                  "id": "pp_sheet",
+                  "text": ".版本 2\n.支持库 algui\n\n.程序集 窗口程序集_启动窗口\n\n.子程序 __启动窗口_创建完毕\n    .局部变量 标题文本, 文本型\n    标题文本 ＝ “易镜”\n    信息框 (标题文本, 0, , )",
+                  "wrap": true,
+                  "valign": "top",
+                  "style": { "flex": "1", "color": "#1E1E1E", "font-size": "12px" }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

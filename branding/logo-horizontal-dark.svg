@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="396" height="132" viewBox="0 0 396 132" fill="none">
+  <title>易码灵枢 EasyMaxCore (Dark)</title>
+  <defs>
+    <linearGradient id="oe-hd-j0" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#26D096"/>
+      <stop offset="100%" stop-color="#118F65"/>
+    </linearGradient>
+    <linearGradient id="oe-hd-s0" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#085B40"/>
+      <stop offset="100%" stop-color="#0C7654"/>
+    </linearGradient>
+    <linearGradient id="oe-hd-j1" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#1BCFA8"/>
+      <stop offset="100%" stop-color="#0E8E76"/>
+    </linearGradient>
+    <linearGradient id="oe-hd-s1" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#07594B"/>
+      <stop offset="100%" stop-color="#0B7361"/>
+    </linearGradient>
+    <linearGradient id="oe-hd-j2" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#36D68A"/>
+      <stop offset="100%" stop-color="#159557"/>
+    </linearGradient>
+    <linearGradient id="oe-hd-s2" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#0A5D36"/>
+      <stop offset="100%" stop-color="#0F7946"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(14 10) scale(0.44)">
+    <g>
+      <path d="M125.75 36.90Q128.00 33.00 130.25 36.90L180.59 124.09Q181.79 126.17 179.50 125.45C152.30 117.31 121.57 121.62 93.21 134.42Q91.22 135.34 90.32 133.41C82.27 116.15 81.21 114.04 93.38 92.96Z" fill="url(#oe-hd-j0)"/>
+      <path d="M128.00 93.88L160.25 121.76C138.29 119.74 115.05 124.56 93.21 134.42Z" fill="url(#oe-hd-s0)"/>
+    </g>
+    <g transform="rotate(120 128 156)">
+      <path d="M125.75 36.90Q128.00 33.00 130.25 36.90L180.59 124.09Q181.79 126.17 179.50 125.45C152.30 117.31 121.57 121.62 93.21 134.42Q91.22 135.34 90.32 133.41C82.27 116.15 81.21 114.04 93.38 92.96Z" fill="url(#oe-hd-j1)"/>
+      <path d="M128.00 93.88L160.25 121.76C138.29 119.74 115.05 124.56 93.21 134.42Z" fill="url(#oe-hd-s1)"/>
+    </g>
+    <g transform="rotate(240 128 156)">
+      <path d="M125.75 36.90Q128.00 33.00 130.25 36.90L180.59 124.09Q181.79 126.17 179.50 125.45C152.30 117.31 121.57 121.62 93.21 134.42Q91.22 135.34 90.32 133.41C82.27 116.15 81.21 114.04 93.38 92.96Z" fill="url(#oe-hd-j2)"/>
+      <path d="M128.00 93.88L160.25 121.76C138.29 119.74 115.05 124.56 93.21 134.42Z" fill="url(#oe-hd-s2)"/>
+    </g>
+  </g>
+  <text x="144" y="68" fill="#F2FBF7" font-family="'PingFang SC','Microsoft YaHei UI','Noto Sans CJK SC',sans-serif" font-size="48" font-weight="700" letter-spacing="4">易码灵枢</text>
+  <text x="147" y="102" fill="#22C58B" font-family="'Segoe UI','Inter','Helvetica Neue',Arial,sans-serif" font-size="20" font-weight="600" letter-spacing="4.6">EASYMAXCORE</text>
+</svg>

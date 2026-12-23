@@ -1,0 +1,46 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        { "type": "label", "class": "dlg-label", "text": "请输入欲计算表达式或变量名称：" },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "edit_box", "id": "ee_expr", "class": "dlg-input", "text": "标题文本", "style": { "flex": "1", "placeholder": "输入变量名或表达式" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "计算(&A)", "command": "eval", "style": { "width": "84px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "数据类型：", "style": { "width": "72px" } },
+            { "type": "label", "id": "ee_type", "class": "dlg-hint", "text": "文本型 (长度 24 字节)", "style": { "flex": "1", "height": "22px" } }
+          ]
+        },
+        { "type": "label", "class": "dlg-label", "text": "表达式/变量当前值：" },
+        {
+          "type": "edit_box",
+          "id": "ee_result",
+          "class": "dlg-memo",
+          "text": "\"易镜\"",
+          "style": { "readonly": "1" }
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "加入监视表(&W)", "command": "add_watch", "style": { "width": "112px" } },
+            { "type": "button", "class": "dlg-btn", "text": "写出到文件(&F)...", "command": "export_val", "style": { "width": "124px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

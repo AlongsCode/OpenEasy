@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package openeasy.card;
+option java_package = "org.alongscode.example.proto";
+option java_outer_classname = "CardSchema";
+
+message Contact {
+  string name = 1;
+  string organization = 2;
+  string email = 3;
+}

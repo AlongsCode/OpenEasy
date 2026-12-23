@@ -1,0 +1,24 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        { "type": "label", "class": "dlg-label", "text": "当前工程中的所有代码书签：" },
+        { "type": "list_view", "id": "bj_list", "class": "dlg-list" },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "删除(&R)", "command": "del_one", "style": { "width": "82px" } },
+            { "type": "button", "class": "dlg-btn", "text": "全部删除(&L)", "command": "del_all", "style": { "width": "98px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "跳转(&G)", "command": "ok", "style": { "width": "86px" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "82px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

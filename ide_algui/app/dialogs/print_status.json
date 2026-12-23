@@ -1,0 +1,34 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "style": { "flex": "1", "align-items": "center", "gap": "14px" },
+          "children": [
+            { "type": "circle_progress", "id": "ps_ring", "class": "dlg-circle", "style": { "width": "54px", "height": "54px" } },
+            {
+              "type": "column",
+              "style": { "flex": "1", "height": "76px", "justify-content": "center", "gap": "4px" },
+              "children": [
+                { "type": "label", "id": "ps_doc", "class": "dlg-label", "text": "正在打印：_启动窗口.e", "font-size": 13 },
+                { "type": "label", "id": "ps_printer", "class": "dlg-hint", "text": "在 Microsoft Print to PDF 上" },
+                { "type": "label", "id": "ps_page", "class": "dlg-hint", "text": "正在发送第 2 页，共 5 页..." }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

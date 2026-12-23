@@ -1,0 +1,44 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-body",
+          "children": [
+            {
+              "type": "column",
+              "class": "dlg-col",
+              "style": { "width": "224px" },
+              "children": [
+                { "type": "label", "class": "dlg-label", "text": "模块公开符号树：" },
+                { "type": "tree", "id": "mt_tree", "class": "dlg-tree" }
+              ]
+            },
+            {
+              "type": "column",
+              "class": "dlg-col",
+              "style": { "flex": "1" },
+              "children": [
+                { "type": "label", "class": "dlg-label", "text": "原型与备注文档：" },
+                { "type": "edit_box", "id": "mt_doc", "class": "dlg-memo", "style": { "readonly": "1" } }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "复制声明原型", "command": "copy_proto", "style": { "width": "104px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,141 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	???		edk_commobj_cmd_0	commands/edk_commobj_cmd_0.cpp
+1	???		edk_commobj_cmd_1	commands/edk_commobj_cmd_1.cpp
+2	???		edk_commobj_cmd_2	commands/edk_commobj_cmd_2.cpp
+3	???		edk_commobj_cmd_3	commands/edk_commobj_cmd_3.cpp
+4	???		edk_commobj_cmd_4	commands/edk_commobj_cmd_4.cpp
+5	???		edk_commobj_cmd_5	commands/edk_commobj_cmd_5.cpp
+6	???		edk_commobj_cmd_6	commands/edk_commobj_cmd_6.cpp
+7	???		edk_commobj_cmd_7	commands/edk_commobj_cmd_7.cpp
+8	???		edk_commobj_cmd_8	commands/edk_commobj_cmd_8.cpp
+9	???		edk_commobj_cmd_9	commands/edk_commobj_cmd_9.cpp
+10	???		edk_commobj_cmd_10	commands/edk_commobj_cmd_10.cpp
+11	???		edk_commobj_cmd_11	commands/edk_commobj_cmd_11.cpp
+12	???		edk_commobj_cmd_12	commands/edk_commobj_cmd_12.cpp
+13	???		edk_commobj_cmd_13	commands/edk_commobj_cmd_13.cpp
+14	???		edk_commobj_cmd_14	commands/edk_commobj_cmd_14.cpp
+15	???		edk_commobj_cmd_15	commands/edk_commobj_cmd_15.cpp
+16	???		edk_commobj_cmd_16	commands/edk_commobj_cmd_16.cpp
+17	???		edk_commobj_cmd_17	commands/edk_commobj_cmd_17.cpp
+18	???		edk_commobj_cmd_18	commands/edk_commobj_cmd_18.cpp
+19	???		edk_commobj_cmd_19	commands/edk_commobj_cmd_19.cpp
+20	构造函数	commobj_fn_StrObj_Constructor	commobj_fn_StrObj_Constructor	commands/fn_StrObj_Constructor.cpp
+21	复制构造函数	commobj_fn_StrObj_CopyConstructor	commobj_fn_StrObj_CopyConstructor	commands/fn_StrObj_CopyConstructor.cpp
+22	析构函数	commobj_fn_StrObj_Destructor	commobj_fn_StrObj_Destructor	commands/fn_StrObj_Destructor.cpp
+23	取长度	commobj_fn_StrObj_GetLength	commobj_fn_StrObj_GetLength	commands/fn_StrObj_GetLength.cpp
+24	取文本	commobj_fn_StrObj_GetText	commobj_fn_StrObj_GetText	commands/fn_StrObj_GetText.cpp
+25	置文本	commobj_fn_StrObj_SetText	commobj_fn_StrObj_SetText	commands/fn_StrObj_SetText.cpp
+26	清除文本	commobj_fn_StrObj_EmptyText	commobj_fn_StrObj_EmptyText	commands/fn_StrObj_EmptyText.cpp
+27	添加	commobj_fn_StrObj_AppendData	commobj_fn_StrObj_AppendData	commands/fn_StrObj_AppendData.cpp
+28	插入	commobj_fn_StrObj_InsertData	commobj_fn_StrObj_InsertData	commands/fn_StrObj_InsertData.cpp
+29	删除字符	commobj_fn_StrObj_DeleteChars	commobj_fn_StrObj_DeleteChars	commands/fn_StrObj_DeleteChars.cpp
+30	???		edk_commobj_cmd_30	commands/edk_commobj_cmd_30.cpp
+31	???		edk_commobj_cmd_31	commands/edk_commobj_cmd_31.cpp
+32	???		edk_commobj_cmd_32	commands/edk_commobj_cmd_32.cpp
+33	???		edk_commobj_cmd_33	commands/edk_commobj_cmd_33.cpp
+34	寻找文本	commobj_fn_StrObj_Find	commobj_fn_StrObj_Find	commands/fn_StrObj_Find.cpp
+35	倒找文本	commobj_fn_StrObj_FindReverse	commobj_fn_StrObj_FindReverse	commands/fn_StrObj_FindReverse.cpp
+36	替换文本	commobj_fn_StrObj_ReplaceText	commobj_fn_StrObj_ReplaceText	commands/fn_StrObj_ReplaceText.cpp
+37	替换子文本	commobj_fn_StrObj_ReplaceSubText	commobj_fn_StrObj_ReplaceSubText	commands/fn_StrObj_ReplaceSubText.cpp
+38	分割文本	commobj_fn_StrObj_SplitText	commobj_fn_StrObj_SplitText	commands/fn_StrObj_SplitText.cpp
+39	???		edk_commobj_cmd_39	commands/edk_commobj_cmd_39.cpp
+40	???		edk_commobj_cmd_40	commands/edk_commobj_cmd_40.cpp
+41	???		edk_commobj_cmd_41	commands/edk_commobj_cmd_41.cpp
+42	???		edk_commobj_cmd_42	commands/edk_commobj_cmd_42.cpp
+43	???		edk_commobj_cmd_43	commands/edk_commobj_cmd_43.cpp
+44	???		edk_commobj_cmd_44	commands/edk_commobj_cmd_44.cpp
+45	到大写	commobj_fn_StrObj_UpperCase	commobj_fn_StrObj_UpperCase	commands/fn_StrObj_UpperCase.cpp
+46	到小写	commobj_fn_StrObj_LowerCase	commobj_fn_StrObj_LowerCase	commands/fn_StrObj_LowerCase.cpp
+47	到全角	commobj_fn_StrObj_QJCase	commobj_fn_StrObj_QJCase	commands/fn_StrObj_QJCase.cpp
+48	到半角	commobj_fn_StrObj_BJCase	commobj_fn_StrObj_BJCase	commands/fn_StrObj_BJCase.cpp
+49	删首空	commobj_fn_StrObj_TrimLeft	commobj_fn_StrObj_TrimLeft	commands/fn_StrObj_TrimLeft.cpp
+50	删尾空	commobj_fn_StrObj_TrimRight	commobj_fn_StrObj_TrimRight	commands/fn_StrObj_TrimRight.cpp
+51	删首尾空	commobj_fn_StrObj_Trim	commobj_fn_StrObj_Trim	commands/fn_StrObj_Trim.cpp
+52	删全部空	commobj_fn_StrObj_TrimAll	commobj_fn_StrObj_TrimAll	commands/fn_StrObj_TrimAll.cpp
+53	???		edk_commobj_cmd_53	commands/edk_commobj_cmd_53.cpp
+54	???		edk_commobj_cmd_54	commands/edk_commobj_cmd_54.cpp
+55	???		edk_commobj_cmd_55	commands/edk_commobj_cmd_55.cpp
+56	???		edk_commobj_cmd_56	commands/edk_commobj_cmd_56.cpp
+57	???		edk_commobj_cmd_57	commands/edk_commobj_cmd_57.cpp
+58	???		edk_commobj_cmd_58	commands/edk_commobj_cmd_58.cpp
+59	???		edk_commobj_cmd_59	commands/edk_commobj_cmd_59.cpp
+60	???		edk_commobj_cmd_60	commands/edk_commobj_cmd_60.cpp
+61	???		edk_commobj_cmd_61	commands/edk_commobj_cmd_61.cpp
+62	???		edk_commobj_cmd_62	commands/edk_commobj_cmd_62.cpp
+63	???		edk_commobj_cmd_63	commands/edk_commobj_cmd_63.cpp
+64	???		edk_commobj_cmd_64	commands/edk_commobj_cmd_64.cpp
+65	???		edk_commobj_cmd_65	commands/edk_commobj_cmd_65.cpp
+66	从文件读	commobj_fn_StrObj_ReadFromFile	commobj_fn_StrObj_ReadFromFile	commands/fn_StrObj_ReadFromFile.cpp
+67	写到文件	commobj_fn_StrObj_WriteToFile	commobj_fn_StrObj_WriteToFile	commands/fn_StrObj_WriteToFile.cpp
+68	???		edk_commobj_cmd_68	commands/edk_commobj_cmd_68.cpp
+69	???		edk_commobj_cmd_69	commands/edk_commobj_cmd_69.cpp
+70	取缓冲区	commobj_fn_StrObj_GetBuffer	commobj_fn_StrObj_GetBuffer	commands/fn_StrObj_GetBuffer.cpp
+71	释放缓冲区	commobj_fn_StrObj_ReleaseBuffer	commobj_fn_StrObj_ReleaseBuffer	commands/fn_StrObj_ReleaseBuffer.cpp
+72	置可用内存	commobj_fn_StrObj_SetMemLength	commobj_fn_StrObj_SetMemLength	commands/fn_StrObj_SetMemLength.cpp
+73	置内存增量	commobj_fn_StrObj_SetMemGrowSize	commobj_fn_StrObj_SetMemGrowSize	commands/fn_StrObj_SetMemGrowSize.cpp
+74	???		edk_commobj_cmd_74	commands/edk_commobj_cmd_74.cpp
+75	???		edk_commobj_cmd_75	commands/edk_commobj_cmd_75.cpp
+76	???		edk_commobj_cmd_76	commands/edk_commobj_cmd_76.cpp
+77	???		edk_commobj_cmd_77	commands/edk_commobj_cmd_77.cpp
+78	???		edk_commobj_cmd_78	commands/edk_commobj_cmd_78.cpp
+79	???		edk_commobj_cmd_79	commands/edk_commobj_cmd_79.cpp
+80	构造函数	commobj_fn_BinObj_Constructor	commobj_fn_BinObj_Constructor	commands/fn_BinObj_Constructor.cpp
+81	复制构造函数	commobj_fn_BinObj_CopyConstructor	commobj_fn_BinObj_CopyConstructor	commands/fn_BinObj_CopyConstructor.cpp
+82	析构函数	commobj_fn_BinObj_Destructor	commobj_fn_BinObj_Destructor	commands/fn_BinObj_Destructor.cpp
+83	取长度	commobj_fn_BinObj_GetLength	commobj_fn_BinObj_GetLength	commands/fn_BinObj_GetLength.cpp
+84	取字节集	commobj_fn_BinObj_GetData	commobj_fn_BinObj_GetData	commands/fn_BinObj_GetData.cpp
+85	置字节集	commobj_fn_BinObj_SetData	commobj_fn_BinObj_SetData	commands/fn_BinObj_SetData.cpp
+86	清除字节集	commobj_fn_BinObj_Empty	commobj_fn_BinObj_Empty	commands/fn_BinObj_Empty.cpp
+87	添加	commobj_fn_BinObj_AppendData	commobj_fn_BinObj_AppendData	commands/fn_BinObj_AppendData.cpp
+88	插入	commobj_fn_BinObj_InsertData	commobj_fn_BinObj_InsertData	commands/fn_BinObj_InsertData.cpp
+89	删除字节	commobj_fn_BinObj_DeleteBytes	commobj_fn_BinObj_DeleteBytes	commands/fn_BinObj_DeleteBytes.cpp
+90	取字节	commobj_fn_BinObj_GetByte	commobj_fn_BinObj_GetByte	commands/fn_BinObj_GetByte.cpp
+91	???		edk_commobj_cmd_91	commands/edk_commobj_cmd_91.cpp
+92	???		edk_commobj_cmd_92	commands/edk_commobj_cmd_92.cpp
+93	???		edk_commobj_cmd_93	commands/edk_commobj_cmd_93.cpp
+94	寻找字节集	commobj_fn_BinObj_Find	commobj_fn_BinObj_Find	commands/fn_BinObj_Find.cpp
+95	倒找字节集	commobj_fn_BinObj_FindReverse	commobj_fn_BinObj_FindReverse	commands/fn_BinObj_FindReverse.cpp
+96	替换字节集	commobj_fn_BinObj_ReplaceBin	commobj_fn_BinObj_ReplaceBin	commands/fn_BinObj_ReplaceBin.cpp
+97	替换子字节集	commobj_fn_BinObj_ReplaceSubBin	commobj_fn_BinObj_ReplaceSubBin	commands/fn_BinObj_ReplaceSubBin.cpp
+98	分割字节集	commobj_fn_BinObj_SplitBin	commobj_fn_BinObj_SplitBin	commands/fn_BinObj_SplitBin.cpp
+99	???		edk_commobj_cmd_99	commands/edk_commobj_cmd_99.cpp
+100	???		edk_commobj_cmd_100	commands/edk_commobj_cmd_100.cpp
+101	???		edk_commobj_cmd_101	commands/edk_commobj_cmd_101.cpp
+102	???		edk_commobj_cmd_102	commands/edk_commobj_cmd_102.cpp
+103	???		edk_commobj_cmd_103	commands/edk_commobj_cmd_103.cpp
+104	???		edk_commobj_cmd_104	commands/edk_commobj_cmd_104.cpp
+105	???		edk_commobj_cmd_105	commands/edk_commobj_cmd_105.cpp
+106	???		edk_commobj_cmd_106	commands/edk_commobj_cmd_106.cpp
+107	???		edk_commobj_cmd_107	commands/edk_commobj_cmd_107.cpp
+108	???		edk_commobj_cmd_108	commands/edk_commobj_cmd_108.cpp
+109	???		edk_commobj_cmd_109	commands/edk_commobj_cmd_109.cpp
+110	???		edk_commobj_cmd_110	commands/edk_commobj_cmd_110.cpp
+111	???		edk_commobj_cmd_111	commands/edk_commobj_cmd_111.cpp
+112	???		edk_commobj_cmd_112	commands/edk_commobj_cmd_112.cpp
+113	???		edk_commobj_cmd_113	commands/edk_commobj_cmd_113.cpp
+114	???		edk_commobj_cmd_114	commands/edk_commobj_cmd_114.cpp
+115	???		edk_commobj_cmd_115	commands/edk_commobj_cmd_115.cpp
+116	???		edk_commobj_cmd_116	commands/edk_commobj_cmd_116.cpp
+117	???		edk_commobj_cmd_117	commands/edk_commobj_cmd_117.cpp
+118	???		edk_commobj_cmd_118	commands/edk_commobj_cmd_118.cpp
+119	???		edk_commobj_cmd_119	commands/edk_commobj_cmd_119.cpp
+120	???		edk_commobj_cmd_120	commands/edk_commobj_cmd_120.cpp
+121	???		edk_commobj_cmd_121	commands/edk_commobj_cmd_121.cpp
+122	???		edk_commobj_cmd_122	commands/edk_commobj_cmd_122.cpp
+123	???		edk_commobj_cmd_123	commands/edk_commobj_cmd_123.cpp
+124	???		edk_commobj_cmd_124	commands/edk_commobj_cmd_124.cpp
+125	???		edk_commobj_cmd_125	commands/edk_commobj_cmd_125.cpp
+126	从文件读	commobj_fn_BinObj_ReadFromFile	commobj_fn_BinObj_ReadFromFile	commands/fn_BinObj_ReadFromFile.cpp
+127	写到文件	commobj_fn_BinObj_WriteToFile	commobj_fn_BinObj_WriteToFile	commands/fn_BinObj_WriteToFile.cpp
+128	???		edk_commobj_cmd_128	commands/edk_commobj_cmd_128.cpp
+129	???		edk_commobj_cmd_129	commands/edk_commobj_cmd_129.cpp
+130	取缓冲区	commobj_fn_BinObj_GetBuffer	commobj_fn_BinObj_GetBuffer	commands/fn_BinObj_GetBuffer.cpp
+131	释放缓冲区	commobj_fn_BinObj_ReleaseBuffer	commobj_fn_BinObj_ReleaseBuffer	commands/fn_BinObj_ReleaseBuffer.cpp
+132	置可用内存	commobj_fn_BinObj_SetMemLength	commobj_fn_BinObj_SetMemLength	commands/fn_BinObj_SetMemLength.cpp
+133	置内存增量	commobj_fn_BinObj_SetMemGrowSize	commobj_fn_BinObj_SetMemGrowSize	commands/fn_BinObj_SetMemGrowSize.cpp
+134	???		edk_commobj_cmd_134	commands/edk_commobj_cmd_134.cpp
+135	???		edk_commobj_cmd_135	commands/edk_commobj_cmd_135.cpp
+136	???		edk_commobj_cmd_136	commands/edk_commobj_cmd_136.cpp
+137	???		edk_commobj_cmd_137	commands/edk_commobj_cmd_137.cpp
+138	???		edk_commobj_cmd_138	commands/edk_commobj_cmd_138.cpp
+139	???		edk_commobj_cmd_139	commands/edk_commobj_cmd_139.cpp

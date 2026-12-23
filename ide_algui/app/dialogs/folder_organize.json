@@ -1,0 +1,60 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "所处理程序数据类型：", "style": { "width": "138px" } },
+            {
+              "type": "combo_box",
+              "id": "fo_type",
+              "class": "dlg-combo",
+              "items": ["程序集与类模块", "窗口", "自定义数据类型", "全局变量", "动态库命令", "常量资源", "图片与声音资源"],
+              "selected": 0,
+              "style": { "width": "174px" }
+            },
+            { "type": "check_box", "id": "fo_hide", "class": "dlg-check", "text": "隐藏所有已有文件夹项目", "style": { "flex": "1" } }
+          ]
+        },
+        {
+          "type": "row",
+          "style": { "flex": "1", "gap": "10px" },
+          "children": [
+            {
+              "type": "column",
+              "style": { "flex": "1", "gap": "6px" },
+              "children": [
+                { "type": "label", "class": "dlg-hint", "text": "程序项目列表：" },
+                { "type": "list_view", "id": "fo_items", "class": "dlg-list" }
+              ]
+            },
+            {
+              "type": "column",
+              "style": { "width": "224px", "gap": "6px" },
+              "children": [
+                { "type": "label", "class": "dlg-hint", "text": "所对应目标文件夹：" },
+                { "type": "tree", "id": "fo_tree", "class": "dlg-tree" }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "移到所指定文件夹(&A)", "command": "move_item", "style": { "width": "154px" } },
+            { "type": "button", "class": "dlg-btn", "text": "新建文件夹(&N)...", "command": "new_folder", "style": { "width": "124px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

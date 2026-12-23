@@ -1,0 +1,12 @@
+LIBRARY msvcrt.dll
+EXPORTS
+    _control87
+    _fpreset
+    fmod
+    memchr
+    memcmp
+    memcpy
+    memmove
+    memset
+    strcmp
+    strlen

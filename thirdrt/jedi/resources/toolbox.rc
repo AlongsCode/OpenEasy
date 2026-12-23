@@ -1,0 +1,6 @@
+101 BITMAP "filename.bmp"
+102 BITMAP "directory.bmp"
+103 BITMAP "combo.bmp"
+105 BITMAP "tip.bmp"
+106 BITMAP "font.bmp"
+108 BITMAP "gesture.bmp"

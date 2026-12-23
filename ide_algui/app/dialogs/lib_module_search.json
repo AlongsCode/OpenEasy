@@ -1,0 +1,40 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "查找内容：", "style": { "width": "68px" } },
+            { "type": "edit_box", "id": "lms_query", "class": "dlg-input", "style": { "flex": "1", "placeholder": "命令名、数据类型、常量名或拼音简码" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "查找(&F)", "command": "search", "style": { "width": "78px" } },
+            { "type": "button", "class": "dlg-btn", "text": "停止(&S)", "command": "stop", "style": { "width": "74px" } }
+          ]
+        },
+        { "type": "check_box", "id": "lms_pinyin", "class": "dlg-check", "checked": true, "text": "支持输入拼音首字母查找发音（如输入 xxk 匹配 信息框）" },
+        { "type": "list_view", "id": "lms_list", "class": "dlg-list" },
+        {
+          "type": "column",
+          "class": "dlg-card",
+          "style": { "height": "66px" },
+          "children": [
+            { "type": "label", "id": "lms_detail", "class": "dlg-hint", "text": "选中下方结果项查看完整原型与所属支持库/模块说明。", "wrap": true, "valign": "top", "style": { "flex": "1" } }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "将当前项加入程序(&A)", "command": "insert_item", "style": { "width": "152px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

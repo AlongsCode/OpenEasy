@@ -1,0 +1,25 @@
+LIBRARY kernel32.dll
+EXPORTS
+    DeleteCriticalSection
+    EnterCriticalSection
+    ExitProcess
+    FreeLibrary
+    GetEnvironmentVariableW
+    GetLocaleInfoW
+    GetModuleFileNameW
+    GetModuleHandleW
+    GetProcAddress
+    GetProcessHeap
+    GetStdHandle
+    HeapAlloc
+    HeapFree
+    InitializeCriticalSection
+    IsDebuggerPresent
+    LeaveCriticalSection
+    LoadLibraryExW
+    LoadLibraryW
+    MultiByteToWideChar
+    RaiseException
+    ReadFile
+    WideCharToMultiByte
+    WriteFile

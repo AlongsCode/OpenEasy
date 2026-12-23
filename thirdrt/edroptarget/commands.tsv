@@ -1,0 +1,3 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	注册拖放控件	edroptarget_fnRegisterDropTarget	edroptarget_fnRegisterDropTarget	commands/fnRegisterDropTarget.cpp
+1	撤消拖放控件	edroptarget_fnUnRegisterDropTarget	edroptarget_fnUnRegisterDropTarget	commands/fnUnRegisterDropTarget.cpp

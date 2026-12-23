@@ -1,0 +1,13 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	构造	console_elib_CONSTRUCT	console_elib_CONSTRUCT	commands/elib_CONSTRUCT.cpp
+1	析构	console_elib_FREE	console_elib_FREE	commands/elib_FREE.cpp
+2	清屏	console_elib_Clear	console_elib_Clear	commands/elib_Clear.cpp
+3	输入	console_elib_InPut	console_elib_InPut	commands/elib_InPut.cpp
+4	输出	console_elib_OutPut	console_elib_OutPut	commands/elib_OutPut.cpp
+5	置光标位置	console_elib_SetCursorPosition	console_elib_SetCursorPosition	commands/elib_SetCursorPosition.cpp
+6	取光标位置	console_elib_GetCursorPosition	console_elib_GetCursorPosition	commands/elib_GetCursorPosition.cpp
+7	取显示区大小	console_elib_GetScreenSize	console_elib_GetScreenSize	commands/elib_GetScreenSize.cpp
+8	显示光标	console_elib_ShowCursor	console_elib_ShowCursor	commands/elib_ShowCursor.cpp
+9	隐藏光标	console_elib_HideCursor	console_elib_HideCursor	commands/elib_HideCursor.cpp
+10	填充背景颜色	console_elib_FillBackColor	console_elib_FillBackColor	commands/elib_FillBackColor.cpp
+11	填充字符	console_elib_FillChar	console_elib_FillChar	commands/elib_FillChar.cpp

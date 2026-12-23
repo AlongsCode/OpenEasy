@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["OpenEasyCore"]
+
+[package]
+name = "e_compress"
+version = "2.2.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "e_compress"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../edk/rust/crates/edk" }
+encoding_rs = "=0.8.44"
+tempfile = "=3.27.0"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

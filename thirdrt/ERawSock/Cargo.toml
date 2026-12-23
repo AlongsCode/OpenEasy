@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "e_raw_sock"
+version = "2.0.4"
+edition = "2021"
+publish = false
+
+[lib]
+name = "e_raw_sock"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../edk/rust/crates/edk" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

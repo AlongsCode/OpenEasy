@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "ess_layer"
+version = "2.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ess_layer"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../edk/rust/crates/edk" }
+md-5 = "0.10"
+num-bigint-dig = "0.8"
+rand = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

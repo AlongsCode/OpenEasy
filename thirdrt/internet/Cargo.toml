@@ -1,0 +1,82 @@
+[workspace]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["OpenEasyCore"]
+
+[package]
+name = "internet"
+version = "3.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "internet"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../edk/rust/crates/edk" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros", "fs"] }
+
+# HTTP/1.1 + HTTP/2 Server & TLS (Hyper 1.x + Rustls 0.23 + Ring)
+http = "1"
+hyper = { version = "1", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+http-body-util = "0.1"
+bytes = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+webpki-roots = "0.26"
+multer = "3"
+flate2 = "1"
+mime_guess = "2"
+rcgen = "0.13"
+
+# HTTP/1.1 + HTTP/2 + HTTPS + Proxy + CookieJar + Multipart + Auto-Decompress Client
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "gzip", "brotli", "deflate", "cookies", "socks", "multipart", "stream"] }
+
+# WebSocket Server & Client (ws:// & wss://)
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+
+# Concurrent Sharded Cache
+dashmap = "6"
+
+# Cron Scheduler & Date/Time
+cron = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+# Modern Cryptography, JWT, Encoding & UUID
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+aes = "0.8"
+aes-gcm = "0.10"
+cbc = "0.1"
+cipher = "0.4"
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+uuid = { version = "1", features = ["v4"] }
+urlencoding = "2"
+serde_json = "1"
+
+# HTML5 + CSS3 Selector Parser & Regex
+scraper = "0.23"
+regex = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

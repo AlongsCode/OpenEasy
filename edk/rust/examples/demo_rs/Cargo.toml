@@ -1,0 +1,19 @@
+[package]
+name = "demo_rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Dual-mode Rust Easy Language support library showcase (dynamic demo_rs.fne + static demo_rs_static.lib)."
+build = "build.rs"
+
+[lib]
+name = "demo_rs"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../crates/edk" }

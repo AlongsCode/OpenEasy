@@ -1,0 +1,1579 @@
+#include "ide_app.hpp"
+#include "ide_core/ide_resource_utils.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace easycore_ide {
+
+//  第 4 批业务对话框：资源管理 / 文件夹整理 / 通用输入 / 安装等待 / 打印预览 / 全部索引
+//  DLG 253, 254, 322, 561, 598, 605, 624, 625, 592, 600, 248, 546, 146/543,
+//      30722, 30723, 30771 + 全部对话框索引（共 17 个）
+
+
+/// DLG 561：加入图片切片参数（含颜色选择器透明底色，可从图片组二级弹出）
+std::unique_ptr<DialogSession> open_image_slice_dialog(
+    IdeApp& app, std::function<void(const std::string&, int32_t, int32_t)> on_ok,
+    bool show, bool* out_zero_diag, alg_window custom_owner) {
+    return open_json_dialog(
+        app.engine, custom_owner ? custom_owner : app.window, "image_slice", "指定图片与切片参数",
+        496, 294, false,
+        [](DialogSession& sess) {
+            if (auto cp = sess.find("is_trans")) {
+                algui_color_picker_set_allow_none(cp, 1);
+                algui_color_picker_set_color(cp, {255, 0, 255, 255});
+            }
+        },
+        [&app, on_ok](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "browse_img") == 0) {
+                alg_widget ed = sess.find("is_path");
+                open_ide_file_dialog(
+                    app, ALGUI_FILE_DLG_OPEN, "选择待切分的图片文件",
+                    "图片文件 (*.png;*.bmp;*.jpg)|*.png;*.bmp;*.jpg|所有文件|*.*",
+                    [ed](const std::string& p) { if (ed) alg_widget_set_text(ed, p.c_str()); },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "ok") == 0) {
+                const std::string path = sess.find("is_path") ? alg_widget_get_text(sess.find("is_path")) : "";
+                const int32_t w = sess.find("is_w") ? algui_number_box_get(sess.find("is_w")) : 16;
+                const int32_t h = sess.find("is_h") ? algui_number_box_get(sess.find("is_h")) : 16;
+                if (on_ok) on_ok(path, w, h);
+                log_out(app, ALG_CONSOLE_INFO,
+                        "图片切片参数确认: " + path + " (" + std::to_string(w) + "×" + std::to_string(h) + ")");
+                sess.request_close();
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 322：图片组设置（ICON 网格帧管理 + 二级弹出切片参数）
+std::unique_ptr<DialogSession> open_image_group_dialog(IdeApp& app, bool show,
+                                                              bool* out_zero_diag,
+                                                              alg_window custom_owner) {
+    struct Frame { std::string label; CompIcon icon; };
+    struct State {
+        IdeApp* app = nullptr;
+        std::vector<Frame> frames;
+        alg_widget list =  0;
+        alg_widget info =  0;
+    };
+    auto* st = new State{&app};
+    st->frames = {
+        {"[0] 指针", CompIcon::Pointer},     {"[1] 编辑框", CompIcon::EditBox},
+        {"[2] 图片框", CompIcon::PictureBox},{"[3] 外形框", CompIcon::Shape},
+        {"[4] 画板", CompIcon::Canvas},      {"[5] 分组框", CompIcon::GroupBox},
+        {"[6] 标签", CompIcon::Label},       {"[7] 按钮", CompIcon::Button},
+        {"[8] 选择框", CompIcon::CheckBox},  {"[9] 单选框", CompIcon::Radio},
+        {"[10] 组合框", CompIcon::ComboBox}, {"[11] 列表框", CompIcon::ListBox},
+    };
+    auto rebuild = [](State* s) {
+        if (!s || !s->list) return;
+        algui::ListView lv(s->list);
+        lv.clear_rows();
+        for (size_t i = 0; i < s->frames.size(); ++i) {
+            lv.add_item(s->frames[i].label.c_str(), s->app->icon(s->frames[i].icon), -1);
+        }
+        if (!s->frames.empty()) algui_list_view_set_selected(s->list, 0);
+        if (s->info) {
+            const std::string t = "当前图片组：共 " + std::to_string(s->frames.size()) + " 帧，单帧尺寸 16 × 16 像素";
+            alg_widget_set_text(s->info, t.c_str());
+        }
+    };
+    return open_json_dialog(
+        app.engine, custom_owner ? custom_owner : app.window, "image_group", "图片组设置",
+        620, 434, true,
+        [st, rebuild](DialogSession& sess) {
+            st->list = sess.find("ig_list");
+            st->info = sess.find("ig_info");
+            if (st->list) {
+                const float col_w[1] = {0.0f};
+                const char* col_t[1] = {"帧"};
+                algui::ListView(st->list)
+                    .columns(col_w, col_t, 1)
+                    .view_mode(ALG_LIST_VIEW_ICON)
+                    .tile_size(94.0f, 68.0f)
+                    .icon_size(24.0f)
+                    .item_gap(8.0f);
+                rebuild(st);
+            }
+            sess.cleanup = [st] { delete st; };
+        },
+        [st, rebuild](DialogSession& sess, const char* cmd, const char*) {
+            const int32_t sel = st->list ? algui_list_view_selected(st->list) : -1;
+            if (std::strcmp(cmd, "add_slice") == 0 || std::strcmp(cmd, "insert_slice") == 0) {
+                const bool ins = (std::strcmp(cmd, "insert_slice") == 0);
+                open_image_slice_dialog(
+                    *st->app,
+                    [st, rebuild, ins, sel](const std::string&, int32_t, int32_t) {
+                        const size_t idx = st->frames.size();
+                        Frame f{"[" + std::to_string(idx) + "] 切片帧", CompIcon::PictureBox};
+                        if (ins && sel >= 0 && sel <= static_cast<int32_t>(st->frames.size())) {
+                            st->frames.insert(st->frames.begin() + sel, f);
+                        } else {
+                            st->frames.push_back(f);
+                        }
+                        rebuild(st);
+                    },
+                    true, nullptr, sess.win);
+            } else if (std::strcmp(cmd, "del_one") == 0 && sel >= 0 && sel < static_cast<int32_t>(st->frames.size())) {
+                st->frames.erase(st->frames.begin() + sel);
+                rebuild(st);
+            } else if (std::strcmp(cmd, "clear_all") == 0) {
+                st->frames.clear();
+                rebuild(st);
+            } else if (std::strcmp(cmd, "export_grp") == 0 || std::strcmp(cmd, "import_grp") == 0 ||
+                       std::strcmp(cmd, "merge_grp") == 0) {
+                const bool is_exp = (std::strcmp(cmd, "export_grp") == 0);
+                open_ide_file_dialog(
+                    *st->app, is_exp ? ALGUI_FILE_DLG_SAVE : ALGUI_FILE_DLG_OPEN,
+                    is_exp ? "导出图片组文件" : "选择图片组文件", "图片组 (*.eil)|*.eil|PNG 图集 (*.png)|*.png",
+                    [st, is_exp](const std::string& p) {
+                        log_out(*st->app, ALG_CONSOLE_INFO, std::string(is_exp ? "已导出图片组: " : "已读取图片组: ") + p);
+                    },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "ok") == 0) {
+                log_out(*st->app, ALG_CONSOLE_INFO, "图片组设置已保存（共 " + std::to_string(st->frames.size()) + " 帧）");
+                sess.request_close();
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+
+/// DLG 253：图片或图片组资源属性（真 image_view 内存解码预览 + 二进制资源表读写持久化 + 磁盘导入导出）
+std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show,
+                                                                 bool* out_zero_diag,
+                                                                 uint32_t edit_res_id) {
+    if (app.debug_readonly) return {};
+    struct State {
+        IdeApp*               app = nullptr;
+        uint32_t              res_id = 0;
+        std::string           res_name;
+        std::string           res_remark;
+        bool                  res_public = false;
+        bool                  had_initial_resource = false;
+        std::vector<uint8_t>  raw_bytes;
+        alg_widget            preview = 0;
+        alg_widget            lb_type = 0;
+        alg_widget            lb_bytes = 0;
+        alg_widget            lb_dim = 0;
+        alg_image             owned_img = 0;
+        std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+        static void refresh_ui(State* s) {
+            if (!s) return;
+            if (s->preview) algui_image_view_set(s->preview, 0);
+            if (s->owned_img) {
+                alg_image_destroy(s->owned_img);
+                s->owned_img = 0;
+            }
+            if (s->raw_bytes.empty()) {
+                if (s->lb_type) alg_widget_set_text(s->lb_type, "(未导入)");
+                if (s->lb_bytes) alg_widget_set_text(s->lb_bytes, "0 字节");
+                if (s->lb_dim) alg_widget_set_text(s->lb_dim, "0 × 0 px");
+                return;
+            }
+            const char* fmt = core::detect_binary_resource_format(
+                s->raw_bytes.data(), s->raw_bytes.size(), edk::ids::ResourceKind::Picture);
+            if (s->lb_type) alg_widget_set_text(s->lb_type, fmt ? fmt : "二进制图像");
+            if (s->lb_bytes) {
+                const std::string btxt = detail::format_res_byte_size(s->raw_bytes.size(), false);
+                alg_widget_set_text(s->lb_bytes, btxt.c_str());
+            }
+            alg_image img = alg_image_load_memory(s->app->engine, s->raw_bytes.data(), s->raw_bytes.size());
+            if (img) {
+                s->owned_img = img;
+                if (s->preview) algui_image_view_set(s->preview, img);
+                if (s->lb_dim) {
+                    const alg_size sz = alg_image_size(img);
+                    const std::string d = std::to_string(static_cast<int>(sz.w)) + " × " +
+                                          std::to_string(static_cast<int>(sz.h)) + " px";
+                    alg_widget_set_text(s->lb_dim, d.c_str());
+                }
+            } else if (s->lb_dim) {
+                alg_widget_set_text(s->lb_dim, "未知尺寸");
+            }
+        }
+    };
+
+    auto* st = new State();
+    st->app = &app;
+    if (edit_res_id != 0u) {
+        const auto pics = core::list_binary_resources(app.project_doc.raw, edk::ids::ResourceKind::Picture);
+        for (const auto& item : pics) {
+            if (item.id == edit_res_id) {
+                st->res_id = item.id;
+                st->res_name = item.name;
+                st->res_remark = item.remark;
+                st->res_public = item.is_public;
+                st->raw_bytes = item.data;
+                st->had_initial_resource = true;
+                break;
+            }
+        }
+    }
+
+    const std::string dlg_title = st->had_initial_resource && !st->res_name.empty()
+        ? ("图片资源属性 - " + st->res_name)
+        : std::string("图片或图片组资源属性");
+
+    return open_json_dialog(
+        app.engine, app.window, "image_res_prop", dlg_title.c_str(), 536, 426, true,
+        [st](DialogSession& sess) {
+            st->preview = sess.find("irp_preview");
+            st->lb_type = sess.find("irp_type");
+            st->lb_bytes = sess.find("irp_bytes");
+            st->lb_dim = sess.find("irp_dim");
+            State::refresh_ui(st);
+            sess.cleanup = [st] {
+                *st->alive = false;
+                if (st->preview) algui_image_view_set(st->preview, 0);
+                if (st->owned_img) alg_image_destroy(st->owned_img);
+                delete st;
+            };
+        },
+        [st](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "import_img") == 0) {
+                open_ide_file_dialog(
+                    *st->app, ALGUI_FILE_DLG_OPEN, "导入图片资源",
+                    "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp|所有文件|*.*",
+                    [st, alive = st->alive](const std::string& p) {
+                        if (!alive || !*alive) return;
+                        std::vector<uint8_t> bytes;
+                        std::string err;
+                        if (!detail::read_binary_res_file(p, bytes, err)) {
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "导入图片资源失败: " + err);
+                            return;
+                        }
+                        if (bytes.empty()) {
+                            log_out(*st->app, ALG_CONSOLE_WARN, "所选图片文件为空，未导入: " + p);
+                            return;
+                        }
+                        st->raw_bytes = std::move(bytes);
+                        State::refresh_ui(st);
+                        const char* fmt = core::detect_binary_resource_format(
+                            st->raw_bytes.data(), st->raw_bytes.size(), edk::ids::ResourceKind::Picture);
+                        log_out(*st->app, ALG_CONSOLE_INFO,
+                                "已加载图片资源 (" + std::string(fmt ? fmt : "图像") + ", " +
+                                    std::to_string(st->raw_bytes.size()) + " 字节): " + p);
+                    },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "open_group") == 0) {
+                open_image_group_dialog(*st->app, true, nullptr, sess.win);
+            } else if (std::strcmp(cmd, "clear_img") == 0) {
+                st->raw_bytes.clear();
+                State::refresh_ui(st);
+            } else if (std::strcmp(cmd, "export_img") == 0) {
+                if (st->raw_bytes.empty()) {
+                    log_out(*st->app, ALG_CONSOLE_WARN, "当前没有可导出的图片数据，请先导入图片资源");
+                    return;
+                }
+                open_ide_file_dialog(
+                    *st->app, ALGUI_FILE_DLG_SAVE, "输出图片资源到文件",
+                    "图片文件 (*.png;*.jpg;*.bmp;*.gif;*.ico;*.webp)|*.png;*.jpg;*.bmp;*.gif;*.ico;*.webp|所有文件|*.*",
+                    [st, alive = st->alive](const std::string& p) {
+                        if (!alive || !*alive) return;
+                        std::string err;
+                        if (detail::write_binary_res_file(p, st->raw_bytes, err)) {
+                            log_out(*st->app, ALG_CONSOLE_INFO,
+                                    "已输出图片资源 (" + std::to_string(st->raw_bytes.size()) + " 字节) 到: " + p);
+                        } else {
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "输出图片资源失败: " + err);
+                        }
+                    },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "ok") == 0) {
+                if (st->raw_bytes.empty()) {
+                    if (st->had_initial_resource && st->res_id != 0u && ensure_project_doc_ready(*st->app)) {
+                        std::string err;
+                        if (core::delete_binary_resource(st->app->project_doc.raw, st->res_id, err)) {
+                            st->app->project_doc.dirty = true;
+                            populate_program_tree(*st->app);
+                            const std::string msg = "已删除图片资源: " + st->res_name;
+                            log_out(*st->app, ALG_CONSOLE_INFO, msg);
+                            sync_status_and_title(*st->app, msg.c_str());
+                        } else {
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "删除图片资源失败: " + err);
+                        }
+                    }
+                    sess.request_close();
+                    return;
+                }
+                if (!ensure_project_doc_ready(*st->app)) {
+                    log_out(*st->app, ALG_CONSOLE_ERROR, "当前工程尚未就绪，无法保存图片资源");
+                    return;
+                }
+                core::BinaryResourceItem item;
+                item.id = st->res_id;
+                item.kind = edk::ids::ResourceKind::Picture;
+                if (auto nm_w = sess.find("irp_name")) {
+                    const std::string custom_nm = alg_widget_get_text(nm_w);
+                    if (!custom_nm.empty()) st->res_name = custom_nm;
+                }
+                item.name = st->res_name.empty()
+                    ? detail::generate_unique_res_name(st->app->project_doc.raw, edk::ids::ResourceKind::Picture, "图片资源")
+                    : st->res_name;
+                item.remark = st->res_remark;
+                item.is_public = st->res_public;
+                item.data = st->raw_bytes;
+                uint32_t saved_id = 0u;
+                std::string err;
+                if (core::upsert_binary_resource(st->app->project_doc.raw, item, saved_id, err)) {
+                    st->res_id = saved_id;
+                    st->res_name = item.name;
+                    st->app->project_doc.dirty = true;
+                    populate_program_tree(*st->app);
+                    const std::string msg = "已保存图片资源「" + item.name + "」(" +
+                                            std::to_string(st->raw_bytes.size()) + " 字节)";
+                    log_out(*st->app, ALG_CONSOLE_INFO, msg);
+                    sync_status_and_title(*st->app, msg.c_str());
+                    sess.request_close();
+                } else {
+                    log_out(*st->app, ALG_CONSOLE_ERROR, "保存图片资源失败: " + err);
+                }
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 254：声音资源属性（真实二进制资源表读写持久化 + 磁盘导入导出 + 魔数/WAV 头解析）
+std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show,
+                                                                 bool* out_zero_diag,
+                                                                 uint32_t edit_res_id) {
+    if (app.debug_readonly) return {};
+    struct State {
+        IdeApp*               app = nullptr;
+        uint32_t              res_id = 0;
+        std::string           res_name;
+        std::string           res_remark;
+        bool                  res_public = false;
+        bool                  had_initial_resource = false;
+        std::vector<uint8_t>  raw_bytes;
+        alg_widget            lb_type = 0;
+        alg_widget            lb_bytes = 0;
+        alg_widget            prog = 0;
+        std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+        static void refresh_ui(State* s) {
+            if (!s) return;
+            const std::string fmt = detail::format_sound_format_label(s->raw_bytes.data(), s->raw_bytes.size());
+            const std::string sz = detail::format_sound_size_label(s->raw_bytes.data(), s->raw_bytes.size());
+            if (s->lb_type) alg_widget_set_text(s->lb_type, fmt.c_str());
+            if (s->lb_bytes) alg_widget_set_text(s->lb_bytes, sz.c_str());
+            if (s->prog) algui_progress_bar_set_progress(s->prog, 0.0f);
+        }
+    };
+
+    auto* st = new State();
+    st->app = &app;
+    if (edit_res_id != 0u) {
+        const auto snds = core::list_binary_resources(app.project_doc.raw, edk::ids::ResourceKind::Sound);
+        for (const auto& item : snds) {
+            if (item.id == edit_res_id) {
+                st->res_id = item.id;
+                st->res_name = item.name;
+                st->res_remark = item.remark;
+                st->res_public = item.is_public;
+                st->raw_bytes = item.data;
+                st->had_initial_resource = true;
+                break;
+            }
+        }
+    }
+
+    const std::string dlg_title = st->had_initial_resource && !st->res_name.empty()
+        ? ("声音资源属性 - " + st->res_name)
+        : std::string("声音资源属性");
+
+    return open_json_dialog(
+        app.engine, app.window, "sound_res_prop", dlg_title.c_str(), 464, 294, false,
+        [st](DialogSession& sess) {
+            st->lb_type = sess.find("srp_type");
+            st->lb_bytes = sess.find("srp_bytes");
+            st->prog = sess.find("srp_prog");
+            State::refresh_ui(st);
+            sess.cleanup = [st] {
+                *st->alive = false;
+                delete st;
+            };
+        },
+        [st](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "play") == 0) {
+                if (st->raw_bytes.empty()) {
+                    if (st->prog) algui_progress_bar_set_progress(st->prog, 0.0f);
+                    log_out(*st->app, ALG_CONSOLE_WARN, "当前没有可演播的声音资源，请先导入音频文件");
+                    return;
+                }
+                if (st->prog) algui_progress_bar_set_progress(st->prog, 1.0f);
+                const char* fmt = core::detect_binary_resource_format(
+                    st->raw_bytes.data(), st->raw_bytes.size(), edk::ids::ResourceKind::Sound);
+                log_out(*st->app, ALG_CONSOLE_INFO,
+                        "开始演播声音资源" + (st->res_name.empty() ? std::string{} : ("「" + st->res_name + "」")) +
+                            " (" + std::string(fmt ? fmt : "音频") + ", " +
+                            std::to_string(st->raw_bytes.size()) + " 字节)");
+            } else if (std::strcmp(cmd, "stop") == 0) {
+                if (st->prog) algui_progress_bar_set_progress(st->prog, 0.0f);
+                log_out(*st->app, ALG_CONSOLE_INFO, "已停止声音演播");
+            } else if (std::strcmp(cmd, "import_snd") == 0) {
+                open_ide_file_dialog(
+                    *st->app, ALGUI_FILE_DLG_OPEN, "导入声音资源",
+                    "音频文件 (*.wav;*.mp3;*.mid;*.midi;*.ogg;*.flac)|*.wav;*.mp3;*.mid;*.midi;*.ogg;*.flac|所有文件|*.*",
+                    [st, alive = st->alive](const std::string& p) {
+                        if (!alive || !*alive) return;
+                        std::vector<uint8_t> bytes;
+                        std::string err;
+                        if (!detail::read_binary_res_file(p, bytes, err)) {
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "导入声音资源失败: " + err);
+                            return;
+                        }
+                        if (bytes.empty()) {
+                            log_out(*st->app, ALG_CONSOLE_WARN, "所选音频文件为空，未导入: " + p);
+                            return;
+                        }
+                        st->raw_bytes = std::move(bytes);
+                        State::refresh_ui(st);
+                        const char* fmt = core::detect_binary_resource_format(
+                            st->raw_bytes.data(), st->raw_bytes.size(), edk::ids::ResourceKind::Sound);
+                        log_out(*st->app, ALG_CONSOLE_INFO,
+                                "已加载声音资源 (" + std::string(fmt ? fmt : "音频") + ", " +
+                                    std::to_string(st->raw_bytes.size()) + " 字节): " + p);
+                    },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "export_snd") == 0) {
+                if (st->raw_bytes.empty()) {
+                    log_out(*st->app, ALG_CONSOLE_WARN, "当前没有可导出的声音数据，请先导入音频文件");
+                    return;
+                }
+                open_ide_file_dialog(
+                    *st->app, ALGUI_FILE_DLG_SAVE, "输出声音资源到文件",
+                    "音频文件 (*.wav;*.mp3;*.mid;*.ogg;*.flac)|*.wav;*.mp3;*.mid;*.ogg;*.flac|所有文件|*.*",
+                    [st, alive = st->alive](const std::string& p) {
+                        if (!alive || !*alive) return;
+                        std::string err;
+                        if (detail::write_binary_res_file(p, st->raw_bytes, err)) {
+                            log_out(*st->app, ALG_CONSOLE_INFO,
+                                    "已输出声音资源 (" + std::to_string(st->raw_bytes.size()) + " 字节) 到: " + p);
+                        } else {
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "输出声音资源失败: " + err);
+                        }
+                    },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "clear_snd") == 0) {
+                st->raw_bytes.clear();
+                State::refresh_ui(st);
+            } else if (std::strcmp(cmd, "ok") == 0) {
+                if (st->raw_bytes.empty()) {
+                    if (st->had_initial_resource && st->res_id != 0u && ensure_project_doc_ready(*st->app)) {
+                        std::string err;
+                        if (core::delete_binary_resource(st->app->project_doc.raw, st->res_id, err)) {
+                            st->app->project_doc.dirty = true;
+                            populate_program_tree(*st->app);
+                            const std::string msg = "已删除声音资源: " + st->res_name;
+                            log_out(*st->app, ALG_CONSOLE_INFO, msg);
+                            sync_status_and_title(*st->app, msg.c_str());
+                        } else {
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "删除声音资源失败: " + err);
+                        }
+                    }
+                    sess.request_close();
+                    return;
+                }
+                if (!ensure_project_doc_ready(*st->app)) {
+                    log_out(*st->app, ALG_CONSOLE_ERROR, "当前工程尚未就绪，无法保存声音资源");
+                    return;
+                }
+                core::BinaryResourceItem item;
+                item.id = st->res_id;
+                item.kind = edk::ids::ResourceKind::Sound;
+                if (auto nm_w = sess.find("srp_name")) {
+                    const std::string custom_nm = alg_widget_get_text(nm_w);
+                    if (!custom_nm.empty()) st->res_name = custom_nm;
+                }
+                item.name = st->res_name.empty()
+                    ? detail::generate_unique_res_name(st->app->project_doc.raw, edk::ids::ResourceKind::Sound, "声音资源")
+                    : st->res_name;
+                item.remark = st->res_remark;
+                item.is_public = st->res_public;
+                item.data = st->raw_bytes;
+                uint32_t saved_id = 0u;
+                std::string err;
+                if (core::upsert_binary_resource(st->app->project_doc.raw, item, saved_id, err)) {
+                    st->res_id = saved_id;
+                    st->res_name = item.name;
+                    st->app->project_doc.dirty = true;
+                    populate_program_tree(*st->app);
+                    const std::string msg = "已保存声音资源「" + item.name + "」(" +
+                                            std::to_string(st->raw_bytes.size()) + " 字节)";
+                    log_out(*st->app, ALG_CONSOLE_INFO, msg);
+                    sync_status_and_title(*st->app, msg.c_str());
+                    sess.request_close();
+                } else {
+                    log_out(*st->app, ALG_CONSOLE_ERROR, "保存声音资源失败: " + err);
+                }
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 598：图片浏览选择（ICON 图标浏览网）
+std::unique_ptr<DialogSession> open_image_browser_dialog(IdeApp& app, bool show,
+                                                                bool* out_zero_diag) {
+    struct Entry { const char* name; CompIcon icon; };
+    static constexpr Entry kEntries[] = {
+        {"指针图标", CompIcon::Pointer},    {"编辑框图", CompIcon::EditBox},
+        {"图片框图", CompIcon::PictureBox}, {"画板图标", CompIcon::Canvas},
+        {"按钮图标", CompIcon::Button},     {"复选框图", CompIcon::CheckBox},
+        {"单选框图", CompIcon::Radio},      {"组合框图", CompIcon::ComboBox},
+        {"列表框图", CompIcon::ListBox},    {"进度条图", CompIcon::Progress},
+        {"滑块条图", CompIcon::Slider},     {"选项卡图", CompIcon::Tab},
+        {"日历图标", CompIcon::Calendar},   {"调色板图", CompIcon::ColorPicker},
+        {"目录图标", CompIcon::Folder},     {"窗体图标", CompIcon::FormFile},
+    };
+    struct State {
+        IdeApp* app = nullptr;
+        alg_widget list =  0;
+        alg_widget sel_lbl =  0;
+    };
+    auto* st = new State{&app};
+    return open_json_dialog(
+        app.engine, app.window, "image_browser", "图片浏览选择", 580, 412, true,
+        [st](DialogSession& sess) {
+            st->list = sess.find("ib_list");
+            st->sel_lbl = sess.find("ib_sel");
+            if (st->list) {
+                const float col_w[1] = {0.0f};
+                const char* col_t[1] = {"图片"};
+                algui::ListView lv(st->list);
+                lv.columns(col_w, col_t, 1)
+                  .view_mode(ALG_LIST_VIEW_ICON)
+                  .tile_size(104.0f, 70.0f)
+                  .icon_size(24.0f)
+                  .item_gap(8.0f);
+                for (const auto& e : kEntries) lv.add_item(e.name, st->app->icon(e.icon), -1);
+                algui_list_view_set_selected(st->list, 0);
+                algui_list_view_on_select(
+                    st->list,
+                    [](alg_widget, int32_t row, void* u) {
+                        auto* s = static_cast<State*>(u);
+                        if (s && s->sel_lbl && row >= 0 && row < static_cast<int32_t>(std::size(kEntries))) {
+                            const std::string t = "已选：#" + std::to_string(row) + " " +
+                                                  kEntries[row].name + " (16 × 16 px)";
+                            alg_widget_set_text(s->sel_lbl, t.c_str());
+                        }
+                    },
+                    st);
+            }
+            sess.cleanup = [st] { delete st; };
+        },
+        [st](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "none") == 0) {
+                log_out(*st->app, ALG_CONSOLE_INFO, "图片浏览选择：清除当前图片引用");
+                sess.request_close();
+            } else if (std::strcmp(cmd, "ok") == 0) {
+                const int32_t r = st->list ? algui_list_view_selected(st->list) : 0;
+                const char* nm = (r >= 0 && r < static_cast<int32_t>(std::size(kEntries))) ? kEntries[r].name : "图片";
+                log_out(*st->app, ALG_CONSOLE_INFO, std::string("已选择图片资源: ") + nm);
+                sess.request_close();
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 605：图片属性对话框
+std::unique_ptr<DialogSession> open_image_prop_dialog(IdeApp& app, bool show,
+                                                             bool* out_zero_diag) {
+    struct State {
+        IdeApp* app = nullptr;
+        alg_widget preview =  0;
+        alg_widget lb_bytes =  0;
+        alg_widget lb_dim =  0;
+        alg_image owned_img =  0;
+    };
+    auto* st = new State{&app};
+    return open_json_dialog(
+        app.engine, app.window, "image_prop", "图片属性", 488, 360, true,
+        [st](DialogSession& sess) {
+            st->preview = sess.find("ip_preview");
+            st->lb_bytes = sess.find("ip_bytes");
+            st->lb_dim = sess.find("ip_dim");
+            if (st->preview && st->app->toolbar_atlas) {
+                algui_image_view_set(st->preview, st->app->toolbar_atlas);
+                if (st->lb_dim) {
+                    const alg_size sz = alg_image_size(st->app->toolbar_atlas);
+                    const std::string d = std::to_string(static_cast<int>(sz.w)) + " × " +
+                                          std::to_string(static_cast<int>(sz.h)) + " px";
+                    alg_widget_set_text(st->lb_dim, d.c_str());
+                }
+            }
+            sess.cleanup = [st] {
+                if (st->preview) algui_image_view_set(st->preview, 0);
+                if (st->owned_img) alg_image_destroy(st->owned_img);
+                delete st;
+            };
+        },
+        [st](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "replace_img") == 0) {
+                open_ide_file_dialog(
+                    *st->app, ALGUI_FILE_DLG_OPEN, "更换图片", "图片 (*.png;*.jpg;*.bmp)|*.png;*.jpg;*.bmp",
+                    [st](const std::string& p) {
+                        alg_image img = alg_image_load(st->app->engine, p.c_str());
+                        if (img) {
+                            if (st->preview) algui_image_view_set(st->preview, img);
+                            if (st->owned_img) alg_image_destroy(st->owned_img);
+                            st->owned_img = img;
+                            if (st->lb_dim) {
+                                const alg_size sz = alg_image_size(img);
+                                const std::string d = std::to_string(static_cast<int>(sz.w)) + " × " +
+                                                      std::to_string(static_cast<int>(sz.h)) + " px";
+                                alg_widget_set_text(st->lb_dim, d.c_str());
+                            }
+                        }
+                    },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "clear_img") == 0) {
+                if (st->preview) algui_image_view_set(st->preview, 0);
+                if (st->lb_bytes) alg_widget_set_text(st->lb_bytes, "0 字节");
+                if (st->lb_dim) alg_widget_set_text(st->lb_dim, "0 × 0 px");
+            } else if (std::strcmp(cmd, "export_img") == 0) {
+                open_ide_file_dialog(
+                    *st->app, ALGUI_FILE_DLG_SAVE, "导出图片", "PNG 图像 (*.png)|*.png",
+                    [st](const std::string& p) { log_out(*st->app, ALG_CONSOLE_INFO, "图片已导出到: " + p); },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "ok") == 0) {
+                log_out(*st->app, ALG_CONSOLE_INFO, "图片属性已确认");
+                sess.request_close();
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 624：请输入文件夹名称
+std::unique_ptr<DialogSession> open_new_folder_dialog(
+    IdeApp& app, std::function<void(const std::string&)> on_ok, bool show,
+    bool* out_zero_diag, alg_window custom_owner) {
+    return open_json_dialog(
+        app.engine, custom_owner ? custom_owner : app.window, "new_folder", "新建文件夹", 388, 166,
+        false,
+        [](DialogSession& sess) {
+            if (alg_widget ed = sess.find("nf_name")) {
+                alg_widget_set_focus(ed);
+                algui_edit_box_select_all(ed);
+            }
+        },
+        [&app, on_ok](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "ok") == 0) {
+                const std::string nm = sess.find("nf_name") ? alg_widget_get_text(sess.find("nf_name")) : "";
+                if (!nm.empty()) {
+                    if (on_ok) {
+                        on_ok(nm);
+                    } else {
+                        std::string err;
+                        if (!apply_create_folder(app, 0u, nm, nullptr, &err) && !err.empty()) {
+                            log_out(app, ALG_CONSOLE_WARN, "新建文件夹失败: " + err);
+                        }
+                    }
+                }
+                sess.request_close();
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 625：文件夹整理（读写当前工程 EditFilter，按程序数据类型过滤 + 归类到右侧目录树 + 嵌套新建文件夹）
+std::unique_ptr<DialogSession> open_folder_organize_dialog(IdeApp& app, bool show,
+                                                                  bool* out_zero_diag) {
+    struct ProgItem {
+        int32_t     kind = 0;
+        uint32_t    id = 0;
+        std::string name;
+        uint32_t    folder_index = 0;
+    };
+    struct State {
+        IdeApp* app = nullptr;
+        std::vector<eobjparse::sections::FolderGroup> staged_groups;
+        std::vector<ProgItem> items;
+        std::vector<int32_t> visible;
+        TreeModelData tree_data;
+        int32_t root_id = 0;
+        alg_widget cmb_type =  0;
+        alg_widget chk_hide =  0;
+        alg_widget list =  0;
+        alg_widget tree =  0;
+
+        std::string folder_name(uint32_t fidx) const {
+            if (fidx == 0u) return "(未归类)";
+            for (const auto& g : staged_groups) {
+                if (g.index == fidx) return g.name.empty() ? ("文件夹" + std::to_string(g.index)) : g.name;
+            }
+            return "(未归类)";
+        }
+
+        uint32_t find_owner_folder(uint32_t member_id) const {
+            if (member_id == 0u) return 0u;
+            for (const auto& g : staged_groups) {
+                if (std::find(g.memberIds.begin(), g.memberIds.end(), member_id) != g.memberIds.end()) {
+                    return g.index;
+                }
+            }
+            return 0u;
+        }
+    };
+    auto* st = new State{&app};
+    if (app.has_loaded_project) {
+        const auto& raw = app.project_doc.raw;
+        st->staged_groups = raw.editFilter.groups;
+        for (size_t i = 0; i < raw.program.assemblies.size(); ++i) {
+            const auto& a = raw.program.assemblies[i];
+            std::string nm = a.name.empty() ? ("程序集" + std::to_string(i + 1)) : a.name;
+            if (a.IsClass()) nm += " (类)";
+            st->items.push_back({0, a.id, std::move(nm), st->find_owner_folder(a.id)});
+        }
+        for (size_t i = 0; i < raw.resource.forms.size(); ++i) {
+            const auto& f = raw.resource.forms[i];
+            const std::string nm = f.name.empty() ? "_启动窗口" : f.name;
+            st->items.push_back({1, f.id, nm, st->find_owner_folder(f.id)});
+        }
+        for (const auto& dt : raw.program.dataTypes) {
+            if (!dt.name.empty()) st->items.push_back({2, dt.id, dt.name, st->find_owner_folder(dt.id)});
+        }
+        for (const auto& gv : raw.program.globals) {
+            if (!gv.name.empty()) st->items.push_back({3, gv.id, gv.name, st->find_owner_folder(gv.id)});
+        }
+        for (const auto& dc : raw.program.dllCommands) {
+            if (!dc.name.empty()) st->items.push_back({4, dc.id, dc.name, st->find_owner_folder(dc.id)});
+        }
+        for (const auto& c : raw.resource.constants) {
+            if (edk::ids::ResourceKindOf(c.id) == edk::ids::ResourceKind::Constant && !c.name.empty()) {
+                st->items.push_back({5, c.id, c.name, st->find_owner_folder(c.id)});
+            }
+        }
+        for (const auto& pic : core::list_binary_resources(raw, edk::ids::ResourceKind::Picture)) {
+            st->items.push_back({6, pic.id, "图片: " + (pic.name.empty() ? "未命名图片" : pic.name),
+                                 st->find_owner_folder(pic.id)});
+        }
+        for (const auto& snd : core::list_binary_resources(raw, edk::ids::ResourceKind::Sound)) {
+            st->items.push_back({6, snd.id, "声音: " + (snd.name.empty() ? "未命名声音" : snd.name),
+                                 st->find_owner_folder(snd.id)});
+        }
+    }
+
+    auto rebuild_tree = [](State* s, uint32_t select_folder_idx = 0u) {
+        if (!s) return;
+        s->tree_data.nodes.clear();
+        s->root_id = s->tree_data.add(-1, "工程根目录（移出文件夹）", CompIcon::ProgRoot, -1, "", -1, "", "",
+                                      TreeNodeKind::Generic, -1, 0, -1, 0u, true);
+        std::unordered_set<uint32_t> valid_ids;
+        for (const auto& g : s->staged_groups) {
+            if (g.index != 0u) valid_ids.insert(g.index);
+        }
+        auto norm_parent = [&](const eobjparse::sections::FolderGroup& g) -> uint32_t {
+            return (g.parentIndex != 0u && g.parentIndex != g.index && valid_ids.contains(g.parentIndex))
+                       ? g.parentIndex
+                       : 0u;
+        };
+        std::unordered_set<uint32_t> visited;
+        int32_t selected_nid = s->root_id;
+        std::function<void(int32_t, uint32_t)> add_level = [&](int32_t parent_nid, uint32_t p_idx) {
+            for (const auto& g : s->staged_groups) {
+                if (g.index == 0u || norm_parent(g) != p_idx) continue;
+                if (!visited.insert(g.index).second) continue;
+                const std::string lbl = g.name.empty() ? ("文件夹" + std::to_string(g.index)) : g.name;
+                const int32_t nid = s->tree_data.add(parent_nid, lbl.c_str(), CompIcon::Folder, -1, "", -1, "", "",
+                                                     TreeNodeKind::Folder, -1, 0, -1, g.index, true);
+                if (select_folder_idx != 0u && g.index == select_folder_idx) selected_nid = nid;
+                add_level(nid, g.index);
+            }
+        };
+        add_level(s->root_id, 0u);
+        if (s->tree) {
+            bind_tree_model(s->tree, s->tree_data, *s->app, true);
+            if (selected_nid == s->root_id && s->tree_data.nodes.size() > 1u && select_folder_idx == 0u) {
+                selected_nid = 1;
+            }
+            algui_tree_set_selected(s->tree, selected_nid);
+        }
+    };
+
+    auto rebuild_items = [](State* s) {
+        if (!s || !s->list) return;
+        const int32_t kind = s->cmb_type ? std::max(0, algui_combo_box_selected(s->cmb_type)) : 0;
+        const bool hide_assigned = s->chk_hide && algui_check_box_is_checked(s->chk_hide) != 0;
+        s->visible.clear();
+        algui::ListView lv(s->list);
+        lv.clear_rows();
+        for (int32_t i = 0; i < static_cast<int32_t>(s->items.size()); ++i) {
+            const auto& it = s->items[static_cast<size_t>(i)];
+            if (it.kind != kind) continue;
+            if (hide_assigned && it.folder_index != 0u) continue;
+            s->visible.push_back(i);
+            const std::string fname = s->folder_name(it.folder_index);
+            const char* c[2] = {it.name.c_str(), fname.c_str()};
+            lv.add_row(c, 2);
+        }
+        if (!s->visible.empty()) algui_list_view_set_selected(s->list, 0);
+    };
+
+    return open_json_dialog(
+        app.engine, app.window, "folder_organize", "文件夹整理", 652, 444, true,
+        [st, rebuild_items, rebuild_tree](DialogSession& sess) {
+            st->cmb_type = sess.find("fo_type");
+            st->chk_hide = sess.find("fo_hide");
+            st->list = sess.find("fo_items");
+            st->tree = sess.find("fo_tree");
+            if (st->list) {
+                alg_list_column cols[2]{
+                    {"项目名称", 210.0f, 120.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                    {"当前文件夹", 0.0f, 96.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                };
+                algui_list_view_set_column_defs(st->list, cols, 2);
+                rebuild_items(st);
+            }
+            rebuild_tree(st, 0u);
+            if (st->cmb_type) {
+                algui_combo_box_on_change(
+                    st->cmb_type,
+                    [](alg_widget, int32_t, void* u) {
+                        auto* s = static_cast<State*>(u);
+                        if (!s || !s->list) return;
+                        const int32_t kind = s->cmb_type ? std::max(0, algui_combo_box_selected(s->cmb_type)) : 0;
+                        const bool hide_a = s->chk_hide && algui_check_box_is_checked(s->chk_hide) != 0;
+                        s->visible.clear();
+                        algui::ListView lv(s->list);
+                        lv.clear_rows();
+                        for (int32_t i = 0; i < static_cast<int32_t>(s->items.size()); ++i) {
+                            const auto& it = s->items[static_cast<size_t>(i)];
+                            if (it.kind != kind) continue;
+                            if (hide_a && it.folder_index != 0u) continue;
+                            s->visible.push_back(i);
+                            const std::string fname = s->folder_name(it.folder_index);
+                            const char* c[2] = {it.name.c_str(), fname.c_str()};
+                            lv.add_row(c, 2);
+                        }
+                        if (!s->visible.empty()) algui_list_view_set_selected(s->list, 0);
+                    },
+                    st);
+            }
+            if (st->chk_hide) {
+                alg_widget_on_click(
+                    st->chk_hide,
+                    [](alg_widget, void* u) {
+                        auto* s = static_cast<State*>(u);
+                        if (!s || !s->list) return;
+                        const int32_t kind = s->cmb_type ? std::max(0, algui_combo_box_selected(s->cmb_type)) : 0;
+                        const bool hide_a = s->chk_hide && algui_check_box_is_checked(s->chk_hide) != 0;
+                        s->visible.clear();
+                        algui::ListView lv(s->list);
+                        lv.clear_rows();
+                        for (int32_t i = 0; i < static_cast<int32_t>(s->items.size()); ++i) {
+                            const auto& it = s->items[static_cast<size_t>(i)];
+                            if (it.kind != kind) continue;
+                            if (hide_a && it.folder_index != 0u) continue;
+                            s->visible.push_back(i);
+                            const std::string fname = s->folder_name(it.folder_index);
+                            const char* c[2] = {it.name.c_str(), fname.c_str()};
+                            lv.add_row(c, 2);
+                        }
+                        if (!s->visible.empty()) algui_list_view_set_selected(s->list, 0);
+                    },
+                    st);
+            }
+            sess.cleanup = [st] {
+                if (st->tree) algui_tree_set_model(st->tree, nullptr);
+                delete st;
+            };
+        },
+        [st, rebuild_items, rebuild_tree](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "move_item") == 0) {
+                const int32_t row = st->list ? algui_list_view_selected(st->list) : -1;
+                const int32_t node = st->tree ? algui_tree_selected(st->tree) : -1;
+                if (row >= 0 && row < static_cast<int32_t>(st->visible.size()) &&
+                    node >= 0 && node < static_cast<int32_t>(st->tree_data.nodes.size())) {
+                    auto& it = st->items[static_cast<size_t>(st->visible[static_cast<size_t>(row)])];
+                    const uint32_t target_fidx = st->tree_data.nodes[static_cast<size_t>(node)].folder_index;
+                    for (auto& g : st->staged_groups) {
+                        auto rm = std::remove(g.memberIds.begin(), g.memberIds.end(), it.id);
+                        if (rm != g.memberIds.end()) g.memberIds.erase(rm, g.memberIds.end());
+                    }
+                    if (target_fidx != 0u && it.id != 0u) {
+                        for (auto& g : st->staged_groups) {
+                            if (g.index == target_fidx) {
+                                g.memberIds.push_back(it.id);
+                                g.SetExpanded(true);
+                                break;
+                            }
+                        }
+                    }
+                    it.folder_index = target_fidx;
+                    rebuild_items(st);
+                    log_out(*st->app, ALG_CONSOLE_INFO,
+                            "已归类项目 “" + it.name + "” → " + st->folder_name(target_fidx));
+                }
+            } else if (std::strcmp(cmd, "new_folder") == 0) {
+                uint32_t parent_idx = 0u;
+                const int32_t sel_node = st->tree ? algui_tree_selected(st->tree) : -1;
+                if (sel_node >= 0 && sel_node < static_cast<int32_t>(st->tree_data.nodes.size())) {
+                    parent_idx = st->tree_data.nodes[static_cast<size_t>(sel_node)].folder_index;
+                }
+                open_new_folder_dialog(
+                    *st->app,
+                    [st, rebuild_tree, parent_idx](const std::string& nm) {
+                        uint32_t max_idx = 0u;
+                        for (const auto& g : st->staged_groups) {
+                            if (g.index > max_idx) max_idx = g.index;
+                            if (g.parentIndex == parent_idx && g.name == nm) return;
+                        }
+                        eobjparse::sections::FolderGroup grp;
+                        grp.flags0 = eobjparse::sections::kFolderGroupFlagExpanded;
+                        grp.index = max_idx + 1u;
+                        grp.parentIndex = parent_idx;
+                        grp.name = nm;
+                        st->staged_groups.push_back(std::move(grp));
+                        rebuild_tree(st, max_idx + 1u);
+                    },
+                    true, nullptr, sess.win);
+            } else if (std::strcmp(cmd, "ok") == 0) {
+                if (st->app && st->app->has_loaded_project && !st->app->safe_view_only && !st->app->debug_readonly) {
+                    st->app->project_doc.raw.editFilter.groups = st->staged_groups;
+                    st->app->project_doc.raw.editFilter.present = !st->staged_groups.empty();
+                    st->app->project_doc.dirty = true;
+                    populate_program_tree(*st->app);
+                    sync_status_and_title(*st->app, "已应用文件夹整理方案");
+                    log_out(*st->app, ALG_CONSOLE_INFO, "文件夹整理方案已应用并更新程序树");
+                }
+                sess.request_close();
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 592：长文本输入对话框
+std::unique_ptr<DialogSession> open_long_text_dialog(IdeApp& app, bool show,
+                                                            bool* out_zero_diag) {
+    return open_json_dialog(
+        app.engine, app.window, "long_text", "请输入文本", 552, 384, true, nullptr,
+        [&app](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "import_txt") == 0) {
+                alg_widget memo = sess.find("lt_memo");
+                open_ide_file_dialog(
+                    app, ALGUI_FILE_DLG_OPEN, "导入文本文件", "文本文件 (*.txt;*.json;*.md)|*.txt;*.json;*.md|所有文件|*.*",
+                    [&app, memo](const std::string& p) {
+                        std::ifstream ifs(p, std::ios::binary);
+                        if (ifs && memo) {
+                            std::ostringstream oss;
+                            oss << ifs.rdbuf();
+                            alg_widget_set_text(memo, oss.str().c_str());
+                            log_out(app, ALG_CONSOLE_INFO, "已导入文本文件: " + p);
+                        }
+                    },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "ok") == 0) {
+                const std::string txt = sess.find("lt_memo") ? alg_widget_get_text(sess.find("lt_memo")) : "";
+                log_out(app, ALG_CONSOLE_INFO, "长文本编辑已提交（" + std::to_string(txt.size()) + " 字节）");
+                sess.request_close();
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 600：密码输入对话框（带掩码 edit_box，支持真实 WTLE 加密 .e/.ec 解锁回调）
+std::unique_ptr<DialogSession> open_password_input_dialog(
+    IdeApp& app, bool show, bool* out_zero_diag,
+    const std::string& hint_utf8,
+    std::function<void(const std::string&, bool)> on_submit,
+    alg_window custom_owner) {
+    struct State {
+        IdeApp* app = nullptr;
+        std::string hint;
+        std::function<void(const std::string&, bool)> on_submit;
+        bool has_custom_submit = false;
+    };
+    auto* st = new State{&app, hint_utf8, std::move(on_submit), false};
+    st->has_custom_submit = static_cast<bool>(st->on_submit);
+
+    auto do_submit = [](State* s, DialogSession& sess) {
+        if (!s) return;
+        const std::string pw = sess.find("pw_edit") ? alg_widget_get_text(sess.find("pw_edit")) : "";
+        const bool rem = sess.find("pw_remember") && algui_check_box_is_checked(sess.find("pw_remember")) != 0;
+        auto cb = s->on_submit;
+        IdeApp* a = s->app;
+        sess.request_close();
+        if (cb) {
+            cb(pw, rem);
+        } else if (a) {
+            log_out(*a, ALG_CONSOLE_INFO,
+                    std::string("密码校验已提交（长度=") + std::to_string(pw.size()) +
+                        (rem ? "，已勾选会话记忆" : "") + "）");
+        }
+    };
+
+    return open_json_dialog(
+        app.engine, custom_owner ? custom_owner : app.window, "password_input", "密码输入", 452, 276, false,
+        [st](DialogSession& sess) {
+            if (auto h = sess.find("pw_hint")) {
+                if (!st->hint.empty()) {
+                    alg_widget_set_text(h, st->hint.c_str());
+                } else if (st->has_custom_submit) {
+                    alg_widget_set_text(h, "该易语言工程或模块受 WTLE 密码保护，请输入访问密码解锁打开。");
+                }
+            }
+            if (auto ed = sess.find("pw_edit")) {
+                if (st->has_custom_submit) {
+                    alg_widget_set_text(ed, "");
+                }
+                alg_widget_set_focus(ed);
+                struct EnterCtx {
+                    State* st;
+                    DialogSession* sess;
+                    void (*submit_fn)(State*, DialogSession&);
+                };
+                auto* ectx = new EnterCtx{st, &sess, +[](State* s, DialogSession& ss) {
+                    if (!s) return;
+                    const std::string pw = ss.find("pw_edit") ? alg_widget_get_text(ss.find("pw_edit")) : "";
+                    const bool rem = ss.find("pw_remember") && algui_check_box_is_checked(ss.find("pw_remember")) != 0;
+                    auto cb = s->on_submit;
+                    IdeApp* a = s->app;
+                    ss.request_close();
+                    if (cb) cb(pw, rem);
+                    else if (a) {
+                        log_out(*a, ALG_CONSOLE_INFO,
+                                std::string("密码校验已提交（长度=") + std::to_string(pw.size()) +
+                                    (rem ? "，已勾选会话记忆" : "") + "）");
+                    }
+                }};
+                alg_widget_on_key(ed, [](alg_widget, int32_t key, int32_t, int32_t, int32_t, void* u) -> int32_t {
+                    auto* ec = static_cast<EnterCtx*>(u);
+                    if (ec && key == ALG_KEY_ENTER) {
+                        ec->submit_fn(ec->st, *ec->sess);
+                        return 1;
+                    }
+                    return 0;
+                }, ectx);
+                sess.cleanup = [st, ectx] {
+                    delete ectx;
+                    delete st;
+                };
+            } else {
+                sess.cleanup = [st] { delete st; };
+            }
+        },
+        [st, do_submit](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "ok") == 0) {
+                do_submit(st, sess);
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 248：通用列表选择对话框
+std::unique_ptr<DialogSession> open_list_select_dialog(IdeApp& app, bool show,
+                                                              bool* out_zero_diag) {
+    static constexpr const char* kChoices[][2] = {
+        {"_启动窗口", "主桌面窗体（Windows 窗口程序入口）"},
+        {"窗口_设置向导", "辅助参数配置子窗口"},
+        {"程序集_主逻辑", "核心事件调度与启动子程序"},
+        {"类_配置管理器", "持久化读写 JSON 工程配置"},
+        {"资源_工具条图标", "16×16 紫线框暗色矢量图集"},
+    };
+    return open_json_dialog(
+        app.engine, app.window, "list_select", "请选择", 464, 336, true,
+        [](DialogSession& sess) {
+            if (auto lv = sess.find("ls_list")) {
+                alg_list_column cols[2]{
+                    {"候选项目", 156.0f, 100.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                    {"说明", 0.0f, 120.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                };
+                algui_list_view_set_column_defs(lv, cols, 2);
+                algui::ListView wrap(lv);
+                for (const auto& c : kChoices) {
+                    const char* cells[2] = {c[0], c[1]};
+                    wrap.add_row(cells, 2);
+                }
+                algui_list_view_set_selected(lv, 0);
+            }
+        },
+        [&app](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "ok") == 0) {
+                const int32_t r = sess.find("ls_list") ? algui_list_view_selected(sess.find("ls_list")) : 0;
+                const char* nm = (r >= 0 && r < static_cast<int32_t>(std::size(kChoices))) ? kChoices[r][0] : "";
+                log_out(app, ALG_CONSOLE_INFO, std::string("列表选择结果: ") + nm);
+                sess.request_close();
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 546：正在安装支持库（真实校验/复制 .fne/.fnr 到 lib 目录 + 32位独立沙盒探测 + 刷新回调）
+std::unique_ptr<DialogSession> open_install_lib_dialog(
+    IdeApp& app, bool show, bool* out_zero_diag,
+    alg_window custom_owner, std::function<void()> on_installed) {
+    struct State {
+        IdeApp*               app = nullptr;
+        std::function<void()> on_installed;
+    };
+    auto* st = new State{&app, std::move(on_installed)};
+    return open_json_dialog(
+        app.engine, custom_owner ? custom_owner : app.window, "install_lib", "安装支持库", 560, 404, true,
+        [st](DialogSession& sess) {
+            if (auto logw = sess.find("il_log")) {
+                const std::string dir = st->app ? st->app->fne_host.lib_dir_utf8() : "";
+                std::string intro =
+                    "当前支持库目录：" + (dir.empty() ? std::string("（未检测到，请先在「支持库配置」中指定目录）") : dir) +
+                    "\n请选择要安装的支持库文件（*.fne / *.fnr / *.npk / *.opk），点击「开始安装(&I)」执行校验、复制与 32 位独立沙盒探测。";
+                alg_widget_set_text(logw, intro.c_str());
+            }
+            sess.cleanup = [st] { delete st; };
+        },
+        [st](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "browse_fne") == 0) {
+                alg_widget ed = sess.find("il_path");
+                open_ide_file_dialog(
+                    *st->app, ALGUI_FILE_DLG_OPEN, "选择易语言支持库文件",
+                    "易语言支持库 (*.fne;*.fnr;*.npk;*.opk)|*.fne;*.fnr;*.npk;*.opk|所有文件|*.*",
+                    [ed](const std::string& p) { if (ed) alg_widget_set_text(ed, p.c_str()); },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "install") == 0 && st->app) {
+                alg_widget bar  = sess.find("il_prog");
+                alg_widget logw = sess.find("il_log");
+                const std::string src_utf8 = sess.find("il_path") ? alg_widget_get_text(sess.find("il_path")) : "";
+                auto emit = [&](float prog, const std::string& msg) {
+                    if (bar) algui_progress_bar_set_progress(bar, prog);
+                    if (logw) alg_widget_set_text(logw, msg.c_str());
+                };
+                if (src_utf8.empty()) {
+                    emit(0.0f, "[错误] 请先选择待安装的 .fne / .fnr / .npk / .opk 支持库文件。");
+                    return;
+                }
+                std::error_code ec;
+                const std::filesystem::path src_p = core::utf8_to_fs_path(src_utf8);
+                if (!std::filesystem::is_regular_file(src_p, ec) || ec) {
+                    emit(0.0f, "[错误] 目标文件不存在或无法读取：\n  " + src_utf8);
+                    return;
+                }
+                std::string ext = core::fs_path_to_utf8(src_p.extension());
+                for (char& ch : ext) {
+                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                }
+                if (ext != ".fne" && ext != ".fnr" && ext != ".npk" && ext != ".opk") {
+                    emit(0.0f, "[错误] 不支持的文件扩展名（仅支持 .fne / .fnr / .npk / .opk）：\n  " + src_utf8);
+                    return;
+                }
+#ifdef _WIN32
+                if ((ext == ".fne" || ext == ".fnr") && !EdkFneHost::is_win32_fne(src_utf8)) {
+                    emit(0.0f, "[错误] Windows IDE 的元数据目录需要 x86 支持库。请安装该库的 Win32 版本。");
+                    return;
+                }
+#endif
+                const std::string lib_dir_utf8 = st->app->fne_host.lib_dir_utf8();
+                if (lib_dir_utf8.empty()) {
+                    emit(0.0f, "[错误] 当前未配置本地支持库目录，请先在「支持库配置」中点击「浏览...」指定 lib 目录。");
+                    return;
+                }
+                const std::filesystem::path dst_dir = core::utf8_to_fs_path(lib_dir_utf8);
+                if (!std::filesystem::is_directory(dst_dir, ec) || ec) {
+                    emit(0.0f, "[错误] 支持库目标目录不可用：\n  " + lib_dir_utf8);
+                    return;
+                }
+
+                std::string log_buf;
+                log_buf += "源文件：" + src_utf8 + "\n";
+                const std::string sha = ec::platform::sha256_file_hex(src_utf8);
+                if (!sha.empty()) log_buf += "SHA-256：" + sha + "\n";
+                emit(0.25f, log_buf + "正在复制到支持库目录...");
+
+                const std::filesystem::path dst_p = dst_dir / src_p.filename();
+                const bool same_file = std::filesystem::exists(dst_p, ec) && !ec &&
+                                       std::filesystem::equivalent(src_p, dst_p, ec) && !ec;
+                if (!same_file) {
+                    ec.clear();
+                    std::filesystem::copy_file(src_p, dst_p, std::filesystem::copy_options::overwrite_existing, ec);
+                    if (ec) {
+                        emit(0.25f, log_buf + "[错误] 复制失败：" + ec.message());
+                        return;
+                    }
+                    log_buf += "[OK] 已复制到：" + core::fs_path_to_utf8(dst_p) + "\n";
+                } else {
+                    log_buf += "[OK] 文件已位于当前支持库目录中，跳过重复复制。\n";
+                }
+
+                // 若安装 .fne 且同目录存在配套 .fnr 运行版，自动一并复制
+                if (ext == ".fne") {
+                    std::filesystem::path src_fnr = src_p;
+                    src_fnr.replace_extension(".fnr");
+                    std::error_code fec;
+                    if (std::filesystem::is_regular_file(src_fnr, fec) && !fec
+#ifdef _WIN32
+                        && EdkFneHost::is_win32_fne(core::fs_path_to_utf8(src_fnr))
+#endif
+                    ) {
+                        const std::filesystem::path dst_fnr = dst_dir / src_fnr.filename();
+                        const bool same_fnr = std::filesystem::exists(dst_fnr, fec) && !fec &&
+                                              std::filesystem::equivalent(src_fnr, dst_fnr, fec) && !fec;
+                        if (!same_fnr) {
+                            fec.clear();
+                            std::filesystem::copy_file(src_fnr, dst_fnr,
+                                                       std::filesystem::copy_options::overwrite_existing, fec);
+                            if (!fec) {
+                                log_buf += "[OK] 已同步复制配套运行库：" + core::fs_path_to_utf8(dst_fnr) + "\n";
+                            }
+                        }
+                    }
+                }
+                emit(0.60f, log_buf + "正在刷新目录并在 32 位独立沙盒探测支持库元数据...");
+
+                rescan_support_library_directory(*st->app, lib_dir_utf8);
+
+                const std::string fname_utf8 = core::fs_path_to_utf8(dst_p.filename());
+                if (ext == ".fne" || ext == ".fnl") {
+                    const size_t sidx = st->app->fne_host.find_scanned_index(fname_utf8);
+                    if (sidx != static_cast<size_t>(-1)) {
+                        std::string perr;
+                        if (probe_scanned_library_and_cache(*st->app, sidx, perr, /*persist_cache=*/true)) {
+                            const auto& s = st->app->fne_host.scanned_libraries()[sidx];
+                            const int32_t uc = std::max<int32_t>(s.win_unit_count, static_cast<int32_t>(s.win_units.size()));
+                            log_buf += "[OK] 沙盒探测成功：" + (s.name.empty() ? s.file_name : s.name) +
+                                       " v" + std::to_string(s.major_ver) + "." + std::to_string(s.minor_ver) + "\n";
+                            if (!s.guid.empty()) log_buf += "     数字签名 (GUID)：" + s.guid + "\n";
+                            log_buf += "     提供：" + std::to_string(s.cmd_count) + " 条命令 · " +
+                                       std::to_string(s.type_count) + " 种数据类型 · " +
+                                       std::to_string(s.const_count) + " 个常量 · " +
+                                       std::to_string(uc) + " 个窗口组件\n";
+                        } else {
+                            log_buf += "[警告] 已复制文件，但 32 位沙盒探测未通过：" + perr + "\n";
+                        }
+                    }
+                } else if (ext == ".npk" || ext == ".opk") {
+                    log_buf += "[OK] 已登记 COM 包装支持库（以 ★ 标记显示于支持库配置列表）。\n";
+                } else {
+                    log_buf += "[OK] 已安装运行版支持库文件（独立编译/运行时自动携带）。\n";
+                }
+
+                populate_library_tree(*st->app);
+                if (st->on_installed) st->on_installed();
+                log_buf += "\n安装完成！请在「工具 → 支持库配置」中勾选启用。";
+                emit(1.0f, log_buf);
+                log_out(*st->app, ALG_CONSOLE_INFO, "支持库安装完成: " + fname_utf8);
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 146 / 543：正在安装帮助/加载等待提示（环形进度指示）
+std::unique_ptr<DialogSession> open_loading_tip_dialog(IdeApp& app, bool show,
+                                                              bool* out_zero_diag) {
+    return open_json_dialog(
+        app.engine, app.window, "loading_tip", "请稍候", 424, 152, false,
+        [](DialogSession& sess) {
+            if (auto ring = sess.find("lt_ring")) {
+                algui_circle_progress_set_range(ring, 100.0f);
+                algui_circle_progress_set(ring, 68.0f);
+            }
+        },
+        [](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "cancel") == 0 || std::strcmp(cmd, "ok") == 0) sess.request_close();
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 30722：打印状态
+std::unique_ptr<DialogSession> open_print_status_dialog(IdeApp& app, bool show,
+                                                               bool* out_zero_diag) {
+    return open_json_dialog(
+        app.engine, app.window, "print_status", "打印状态", 384, 174, false,
+        [](DialogSession& sess) {
+            if (auto ring = sess.find("ps_ring")) {
+                algui_circle_progress_set_range(ring, 100.0f);
+                algui_circle_progress_set(ring, 40.0f);
+            }
+        },
+        [&app](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "cancel") == 0 || std::strcmp(cmd, "ok") == 0) {
+                log_out(app, ALG_CONSOLE_INFO, "已取消当前打印作业");
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 30771：正在进行打印（线性进度条 + 中止打印）
+std::unique_ptr<DialogSession> open_print_progress_dialog(IdeApp& app, bool show,
+                                                                 bool* out_zero_diag,
+                                                                 alg_window custom_owner) {
+    return open_json_dialog(
+        app.engine, custom_owner ? custom_owner : app.window, "print_progress", "正在进行打印，请稍候",
+        436, 172, false, nullptr,
+        [&app](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "cancel") == 0 || std::strcmp(cmd, "ok") == 0) {
+                log_out(app, ALG_CONSOLE_INFO, "已中止源码打印任务");
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// DLG 30723：打印预览（翻页 + 缩放 + 纸张排版预览 + 嵌套打印进度）
+std::unique_ptr<DialogSession> open_print_preview_bar_dialog(IdeApp& app, bool show,
+                                                                    bool* out_zero_diag) {
+    static constexpr const char* kPages[3] = {
+        ".版本 2\n.支持库 algui\n\n"
+        ".程序集 窗口程序集_启动窗口\n\n"
+        ".子程序 __启动窗口_创建完毕\n"
+        "    .局部变量 标题文本, 文本型\n"
+        "    标题文本 ＝ “易镜”\n"
+        "    信息框 (标题文本, 0, , )\n",
+        ".子程序 _按钮_构建_被单击\n"
+        "    .局部变量 耗时毫秒, 整数型\n"
+        "    耗时毫秒 ＝ 取启动时间 ()\n"
+        "    调试输出 (“开始静态编译 Release 目标...”)\n"
+        "    状态条1.置文本 (0, “构建完成：0 错误 0 警告”)\n",
+        ".子程序 刷新主题令牌, 逻辑型, 公开\n"
+        "    .参数 主题名, 文本型\n"
+        "    .如果真 (主题名 ＝ “VS2026_Dark”)\n"
+        "        返回 (真)\n"
+        "    .如果真结束\n"
+        "    返回 (假)\n",
+    };
+    struct State {
+        IdeApp* app = nullptr;
+        int32_t page = 0;
+        int32_t zoom = 100;
+        alg_widget meta =  0;
+        alg_widget hdr =  0;
+        alg_widget sheet =  0;
+    };
+    auto* st = new State{&app};
+    auto refresh = [](State* s) {
+        if (!s) return;
+        if (s->meta) {
+            const std::string m = "第 " + std::to_string(s->page + 1) + "/3 页 · " + std::to_string(s->zoom) + "%";
+            alg_widget_set_text(s->meta, m.c_str());
+        }
+        if (s->hdr) {
+            const std::string h = "易镜 源码打印预览  —  _启动窗口.e  (第 " +
+                                  std::to_string(s->page + 1) + " 页 / 共 3 页)";
+            alg_widget_set_text(s->hdr, h.c_str());
+        }
+        if (s->sheet) {
+            alg_widget_set_text(s->sheet, kPages[s->page]);
+            const float pt = std::clamp(12.0f * static_cast<float>(s->zoom) / 100.0f, 9.0f, 20.0f);
+            alg_widget_set_font_size(s->sheet, pt);
+            alg_widget_invalidate(s->sheet);
+        }
+    };
+    return open_json_dialog(
+        app.engine, app.window, "print_preview_bar", "打印预览", 724, 480, true,
+        [st, refresh](DialogSession& sess) {
+            st->meta = sess.find("pp_meta");
+            st->hdr = sess.find("pp_header");
+            st->sheet = sess.find("pp_sheet");
+            refresh(st);
+            sess.cleanup = [st] { delete st; };
+        },
+        [st, refresh](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "prev_page") == 0) {
+                st->page = std::max(0, st->page - 1);
+                refresh(st);
+            } else if (std::strcmp(cmd, "next_page") == 0) {
+                st->page = std::min(2, st->page + 1);
+                refresh(st);
+            } else if (std::strcmp(cmd, "zoom_in") == 0) {
+                st->zoom = std::min(160, st->zoom + 15);
+                refresh(st);
+            } else if (std::strcmp(cmd, "zoom_out") == 0) {
+                st->zoom = std::max(75, st->zoom - 15);
+                refresh(st);
+            } else if (std::strcmp(cmd, "print_now") == 0) {
+                open_print_progress_dialog(*st->app, true, nullptr, sess.win);
+            } else if (std::strcmp(cmd, "cancel") == 0 || std::strcmp(cmd, "ok") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// 全部对话框索引（一键筛选与启动全部 46 个 e.exe 对话框）
+std::unique_ptr<DialogSession> open_dialog_gallery_dialog(IdeApp& app, bool show,
+                                                                 bool* out_zero_diag) {
+    struct Entry {
+        const char* key;
+        const char* dlg_id;
+        const char* cat;
+        const char* title;
+        const char* impl;
+    };
+    static constexpr Entry kCatalog[] = {
+        {"file_open",          "标准",  "标准对话框", "打开易语言程序",        "AlGUI FileDialog"},
+        {"file_save",          "标准",  "标准对话框", "另存为",                "AlGUI FileDialog"},
+        {"find",               "284",   "标准对话框", "寻找",                  "AlGUI FindReplace"},
+        {"find_replace",       "578",   "标准对话框", "寻找替换",              "AlGUI FindReplace"},
+        {"font",               "标准",  "标准对话框", "字体选择",              "AlGUI FontDialog"},
+        {"about",              "标准",  "标准对话框", "关于 易镜",    "AlGUI MessageDialog"},
+        {"deps_ask",           "615",   "标准对话框", "写出依赖文件询问",      "AlGUI MessageDialog"},
+        {"new_project",        "287",   "工程与配置", "新建工程向导",          "JSON + CSS"},
+        {"menu_editor",        "272",   "工程与配置", "菜单编辑器",            "JSON + CSS"},
+        {"sys_config",         "282",   "工程与配置", "系统配置（7 页签）",    "JSON + CSS"},
+        {"program_config",     "281",   "工程与配置", "程序配置（3 页签）",    "JSON + CSS"},
+        {"compile_cond",       "635",   "工程与配置", "编译条件设置",          "JSON + CSS"},
+        {"phrase_editor",      "286",   "工程与配置", "名称词组编辑",          "JSON + CSS"},
+        {"lib_config",         "321",   "工程与配置", "支持库配置",            "JSON + CSS"},
+        {"global_search",      "30773", "搜索与导航", "整体搜寻",              "JSON + CSS"},
+        {"bookmark_jump",      "607",   "搜索与导航", "书签跳转",              "JSON + CSS"},
+        {"lib_module_search",  "633",   "搜索与导航", "模块与支持库内容查找",  "JSON + CSS"},
+        {"missing_var",        "242",   "调试与编译", "编译错误：找不到变量",  "JSON + CSS"},
+        {"new_variable",       "242*",  "调试与编译", "新建变量（智能推导）",  "JSON + CSS"},
+        {"missing_const",      "30774", "调试与编译", "编译错误：找不到常量",  "JSON + CSS"},
+        {"eval_expr",          "584",   "调试与编译", "查看表达式/变量",       "JSON + CSS"},
+        {"cond_breakpoint",    "588",   "调试与编译", "条件断点设置",          "JSON + CSS"},
+        {"runtime_error_loc",  "627",   "调试与编译", "跳到运行时错误位置",    "JSON + CSS"},
+        {"standalone_deps",    "301",   "打包与签名", "独立编译依赖文件选择",  "JSON + CSS"},
+        {"batch_compile",      "621",   "打包与签名", "批量编译",              "JSON + CSS"},
+        {"code_sign",          "628",   "打包与签名", "数字签名与验证",        "JSON + CSS"},
+        {"module_manager",     "294",   "易模块",     "易模块管理",            "JSON + CSS"},
+        {"module_info",        "602",   "易模块",     "易模块详细信息",        "JSON + CSS"},
+        {"module_tree_info",   "603",   "易模块",     "模块公开符号树",        "JSON + CSS"},
+        {"missing_module",     "604",   "易模块",     "缺失模块重定位",        "JSON + CSS"},
+        {"image_res_prop",     "253",   "资源管理",   "图片或图片组资源属性",  "JSON + CSS"},
+        {"sound_res_prop",     "254",   "资源管理",   "声音资源属性",          "JSON + CSS"},
+        {"image_group",        "322",   "资源管理",   "图片组设置",            "JSON + CSS"},
+        {"image_slice",        "561",   "资源管理",   "图片切片参数",          "JSON + CSS"},
+        {"image_browser",      "598",   "资源管理",   "图片浏览选择",          "JSON + CSS"},
+        {"image_prop",         "605",   "资源管理",   "图片属性",              "JSON + CSS"},
+        {"new_folder",         "624",   "组织与输入", "新建文件夹",            "JSON + CSS"},
+        {"folder_organize",    "625",   "组织与输入", "文件夹整理",            "JSON + CSS"},
+        {"long_text",          "592",   "组织与输入", "长文本输入",            "JSON + CSS"},
+        {"password_input",     "600",   "组织与输入", "密码输入",              "JSON + CSS"},
+        {"list_select",        "248",   "组织与输入", "通用列表选择",          "JSON + CSS"},
+        {"install_lib",        "546",   "安装与打印", "安装支持库",            "JSON + CSS"},
+        {"loading_tip",        "146/543","安装与打印","帮助安装与等待提示",    "JSON + CSS"},
+        {"print_status",       "30722", "安装与打印", "打印状态",              "JSON + CSS"},
+        {"print_preview_bar",  "30723", "安装与打印", "打印预览",              "JSON + CSS"},
+        {"print_progress",     "30771", "安装与打印", "正在进行打印",          "JSON + CSS"},
+    };
+    struct State {
+        IdeApp* app = nullptr;
+        std::vector<int32_t> visible;
+        alg_widget filter =  0;
+        alg_widget list =  0;
+        alg_widget count =  0;
+    };
+    auto* st = new State{&app};
+    auto rebuild = [](State* s) {
+        if (!s || !s->list) return;
+        const std::string q = s->filter ? alg_widget_get_text(s->filter) : "";
+        s->visible.clear();
+        algui::ListView lv(s->list);
+        lv.clear_rows();
+        for (int32_t i = 0; i < static_cast<int32_t>(std::size(kCatalog)); ++i) {
+            const auto& e = kCatalog[i];
+            if (!q.empty()) {
+                const bool m = (std::strstr(e.title, q.c_str()) != nullptr ||
+                                std::strstr(e.cat, q.c_str()) != nullptr ||
+                                std::strstr(e.dlg_id, q.c_str()) != nullptr ||
+                                std::strstr(e.key, q.c_str()) != nullptr);
+                if (!m) continue;
+            }
+            s->visible.push_back(i);
+            const char* c[4] = {e.dlg_id, e.cat, e.title, e.impl};
+            lv.add_row(c, 4);
+        }
+        if (!s->visible.empty()) algui_list_view_set_selected(s->list, 0);
+        if (s->count) {
+            const std::string cnt = "共 " + std::to_string(s->visible.size()) + " 项";
+            alg_widget_set_text(s->count, cnt.c_str());
+        }
+    };
+    return open_json_dialog(
+        app.engine, app.window, "dialog_gallery", "全部 IDE 对话框索引（共 47 个）", 688, 486, true,
+        [st, rebuild](DialogSession& sess) {
+            st->filter = sess.find("dg_filter");
+            st->list = sess.find("dg_list");
+            st->count = sess.find("dg_count");
+            if (st->list) {
+                alg_list_column cols[4]{
+                    {"DLG ID", 72.0f, 58.0f, ALG_ALIGN_CENTER, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                    {"分类", 104.0f, 80.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                    {"对话框名称", 232.0f, 140.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                    {"驱动方式", 0.0f, 110.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                };
+                algui_list_view_set_column_defs(st->list, cols, 4);
+                rebuild(st);
+            }
+            if (st->filter) {
+                algui_edit_box_on_change(
+                    st->filter,
+                    [](alg_widget, void* u) {
+                        auto* s = static_cast<State*>(u);
+                        if (!s || !s->list) return;
+                        const std::string q = s->filter ? alg_widget_get_text(s->filter) : "";
+                        s->visible.clear();
+                        algui::ListView lv(s->list);
+                        lv.clear_rows();
+                        for (int32_t i = 0; i < static_cast<int32_t>(std::size(kCatalog)); ++i) {
+                            const auto& e = kCatalog[i];
+                            if (!q.empty() &&
+                                !std::strstr(e.title, q.c_str()) &&
+                                !std::strstr(e.cat, q.c_str()) &&
+                                !std::strstr(e.dlg_id, q.c_str()) &&
+                                !std::strstr(e.key, q.c_str())) continue;
+                            s->visible.push_back(i);
+                            const char* c[4] = {e.dlg_id, e.cat, e.title, e.impl};
+                            lv.add_row(c, 4);
+                        }
+                        if (!s->visible.empty()) algui_list_view_set_selected(s->list, 0);
+                        if (s->count) {
+                            const std::string cnt = "共 " + std::to_string(s->visible.size()) + " 项";
+                            alg_widget_set_text(s->count, cnt.c_str());
+                        }
+                    },
+                    st);
+            }
+            sess.cleanup = [st] { delete st; };
+        },
+        [st](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "open_sel") == 0 || std::strcmp(cmd, "ok") == 0) {
+                const int32_t r = st->list ? algui_list_view_selected(st->list) : -1;
+                if (r >= 0 && r < static_cast<int32_t>(st->visible.size())) {
+                    const char* key = kCatalog[st->visible[static_cast<size_t>(r)]].key;
+                    IdeApp* a = st->app;
+                    sess.request_close();
+                    open_dialog_by_name(*a, key, true, nullptr);
+                }
+            } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+} // namespace easycore_ide

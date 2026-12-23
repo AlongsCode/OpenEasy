@@ -1,0 +1,78 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "支持库目录：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "lc_dir", "class": "dlg-input", "style": { "flex": "1", "readonly": 1, "placeholder": "未检测到本地支持库目录（可点击「浏览...」指定 lib 目录）" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "浏览...", "command": "browse_dir", "style": { "width": "68px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "刷新(&R)", "command": "refresh_dir", "style": { "width": "74px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "安装新库...", "command": "install_lib", "style": { "width": "86px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "查找：", "style": { "width": "44px" } },
+            { "type": "edit_box", "id": "lc_search", "class": "dlg-input", "style": { "flex": "1", "placeholder": "名称、文件名或拼音..." } },
+            {
+              "type": "combo_box",
+              "id": "lc_platform",
+              "class": "dlg-combo",
+              "style": { "width": "113px" },
+              "items": ["全部平台", "当前目标", "Windows", "Linux", "Android", "Unix", "HarmonyOS"],
+              "selected": 0
+            },
+            {
+              "type": "combo_box",
+              "id": "lc_filter",
+              "class": "dlg-combo",
+              "style": { "width": "110px" },
+              "items": ["全部支持库", "仅已勾选", "含窗口组件", "已探测/缓存"],
+              "selected": 0
+            },
+            { "type": "button", "class": "dlg-btn-sm", "text": "扫描全部(&S)", "command": "scan_all", "style": { "width": "94px" } },
+            { "type": "button", "id": "lc_probe", "class": "dlg-btn-sm", "text": "探测(&P)", "command": "probe_lib", "style": { "width": "74px" } }
+          ]
+        },
+        {
+          "type": "list_view",
+          "id": "lc_list",
+          "class": "dlg-list"
+        },
+        {
+          "type": "column",
+          "style": { "height": "124px" },
+          "children": [
+            {
+              "type": "edit_box",
+              "id": "lc_detail",
+              "class": "dlg-memo",
+              "text": "请勾选需要启用的支持库（以 ★ 开头为 COM 包装支持库；点击「扫描全部」可在 32 位独立沙盒中安全读取全部支持库中文名、版本、说明并写入本地 SHA-256 缓存）。",
+              "style": { "readonly": "1" }
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "label", "id": "lc_count", "class": "dlg-hint", "text": "已勾选 0 / 0 个支持库", "style": { "flex": "1", "height": "24px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "全选(&A)", "command": "check_all", "style": { "width": "74px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "全不选(&N)", "command": "uncheck_all", "style": { "width": "88px" } },
+            { "type": "button", "id": "lc_remove", "class": "dlg-btn-sm", "text": "移除(&D)", "command": "remove_lib", "style": { "width": "74px" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "82px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "74px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

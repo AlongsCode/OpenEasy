@@ -1,0 +1,50 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "查找：", "style": { "width": "44px" } },
+            { "type": "edit_box", "id": "mm_search", "class": "dlg-input", "style": { "flex": "1", "placeholder": "过滤当前工程与本地 ecom 目录中的易模块 (.ec)..." } },
+            { "type": "button", "id": "import_mod", "class": "dlg-btn-sm", "text": "导入模块(&I)...", "command": "import_mod", "style": { "width": "104px" } },
+            { "type": "button", "id": "enable_mod", "class": "dlg-btn-primary", "text": "引入所选(&E)", "command": "enable_mod", "style": { "width": "96px" } },
+            { "type": "button", "id": "upgrade_mod", "class": "dlg-btn-sm", "text": "升级旧模块(&U)", "command": "upgrade_mod", "style": { "width": "102px" } },
+            { "type": "button", "id": "refresh_mod", "class": "dlg-btn-sm", "text": "刷新(&R)", "command": "refresh_mod", "style": { "width": "72px" } },
+            { "type": "button", "id": "delete_mod", "class": "dlg-btn-sm", "text": "移除(&D)", "command": "delete_mod", "style": { "width": "72px" } }
+          ]
+        },
+        { "type": "list_view", "id": "mm_list", "class": "dlg-list" },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "check_box", "id": "mm_reexport", "class": "dlg-check", "checked": false, "text": "再次编译为易模块或易包时继续公开此模块内的公开接口", "style": { "flex": "1" } }
+          ]
+        },
+        {
+          "type": "column",
+          "class": "dlg-card",
+          "style": { "height": "70px" },
+          "children": [
+            { "type": "label", "id": "mm_detail", "class": "dlg-hint", "text": "选择一个易模块以查看版本、作者和公开接口信息；本地 ecom 目录模块可直接双击引入。", "wrap": true, "valign": "top", "style": { "flex": "1" } }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "打开 ecom 目录", "command": "open_ecom", "style": { "width": "116px" } },
+            { "type": "button", "class": "dlg-btn", "text": "模块详情...", "command": "view_info", "style": { "width": "92px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

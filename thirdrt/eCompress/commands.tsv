@@ -1,0 +1,14 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	压缩	ecompress_FolderToZip	ecompress_FolderToZip	src/commands/class_zip_folder_to_zip.rs
+1	字节集压缩	ecompress_BinToZip	ecompress_BinToZip	src/commands/class_zip_bin_to_zip.rs
+2	解压	ecompress_ZipToFolder	ecompress_ZipToFolder	src/commands/class_zip_zip_to_folder.rs
+3	取进度提示	ecompress_GetZipInfo	ecompress_GetZipInfo	src/commands/class_zip_get_zip_info.rs
+4	置压缩解压UTF8字符集	ecompress_fnSetAsUTF8	ecompress_fnSetAsUTF8	src/commands/fn_set_as_utf8.rs
+5	压缩		ecompress_ZipArchive_Pack	src/commands/zip_archive.rs
+6	字节集压缩		ecompress_ZipArchive_Bytes	src/commands/zip_archive.rs
+7	解压		ecompress_ZipArchive_Unpack	src/commands/zip_archive.rs
+8	取进度提示		ecompress_ZipArchive_Hint	src/commands/zip_archive.rs
+9	压缩_异步		ecompress_ZipArchive_PackAsync	src/commands/zip_archive.rs
+10	字节集压缩_异步		ecompress_ZipArchive_BytesAsync	src/commands/zip_archive.rs
+11	解压_异步		ecompress_ZipArchive_UnpackAsync	src/commands/zip_archive.rs
+12	取ZIP条目数		ecompress_ZipEntryCount	src/commands/zip_entry_count.rs

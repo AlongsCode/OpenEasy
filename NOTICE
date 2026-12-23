@@ -1,0 +1,25 @@
+OpenEasy (IDE: 易镜 / EasyLens)
+Copyright (c) 2026 Along (AlongsCode)
+
+This product includes software developed by Along (AlongsCode) for the
+OpenEasy / EasyLens project (https://github.com/AlongsCode/OpenEasy).
+
+------------------------------------------------------------------------------
+Third-Party Components & Upstream Attributions
+------------------------------------------------------------------------------
+
+1. AlGUI (https://github.com/AlongsCode/AlGUI)
+   License: MIT License (see ide_algui/algui/LICENSE)
+
+2. LLVM / Clang / LLD
+   License: Apache-2.0 WITH LLVM-exception (see tools/toolchain/LICENSE-llvm.txt)
+
+3. GNU C Library (glibc) / GNU libiconv
+   License: LGPL-2.1 (see bin/licenses/LICENSE-libiconv.txt)
+
+4. yyjson
+   License: MIT License
+
+5. libtorrent / Boost / OpenSSL / SQLite / Scintilla / stb / mimalloc / Tokio
+   Each component retains its original copyright notice and license terms as
+   recorded in the respective source directories and release licenses/ folder.

@@ -1,0 +1,1806 @@
+#include "ide_app.hpp"
+
+namespace easycore_ide {
+
+
+constexpr float kDesignerScrollBarThick = 14.0f;
+
+static void apply_designer_scrollbar_theme(const IdeApp& app, DesignerCanvasState* st) {
+    if (!st) return;
+    const alg_color track_c = app.light_theme ? alg_color{226, 228, 234, 255}
+                                              : alg_color{34, 34, 36, 255};
+    const alg_color thumb_c = app.light_theme ? alg_color{166, 174, 186, 230}
+                                              : alg_color{96, 102, 114, 230};
+    const alg_color thumb_h = app.light_theme ? alg_color{130, 140, 156, 255}
+                                              : alg_color{134, 142, 158, 255};
+    const alg_color arrow_c = app.light_theme ? alg_color{90, 98, 112, 255}
+                                              : alg_color{180, 186, 198, 255};
+    const alg_widget bars[2] = {st->hbar, st->vbar};
+    for (alg_widget bar : bars) {
+        if (!bar) continue;
+        alg_widget_set_style_number(bar, ALGUI_STYLE_SCROLLBAR_RADIUS, 2.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_color(bar, ALGUI_STYLE_SCROLLBAR_TRACK_COLOR, track_c, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_color(bar, ALGUI_STYLE_SCROLLBAR_THUMB_COLOR, thumb_c, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_color(bar, ALGUI_STYLE_SCROLLBAR_THUMB_COLOR, thumb_h, ALG_STATE_HOVER);
+        alg_widget_set_style_color(bar, ALGUI_STYLE_SCROLLBAR_THUMB_COLOR, thumb_h, ALG_STATE_PRESSED);
+        alg_widget_set_style_color(bar, ALGUI_STYLE_SCROLLBAR_ARROW_COLOR, arrow_c, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_color(bar, ALGUI_STYLE_SCROLLBAR_ARROW_BACKGROUND, track_c, ALG_STYLE_ANY_STATE);
+    }
+    st->theme_applied = true;
+    st->theme_light = app.light_theme;
+}
+
+static void on_designer_scrollbar_changed(alg_widget bar, float value, void* u) {
+    auto* st = static_cast<DesignerCanvasState*>(u);
+    if (!st || st->magic != kDesignerMagic || st->scroll_syncing || !st->app) return;
+    if (bar == st->hbar) {
+        st->scroll_x = std::clamp(value, 0.0f, st->max_scroll_x);
+    } else if (bar == st->vbar) {
+        st->scroll_y = std::clamp(value, 0.0f, st->max_scroll_y);
+    }
+    IdeApp& app = *st->app;
+    const alg_widget owner = alg_widget_parent(bar);
+    if (active_designer(app).kind() != DesignerKind::Universal && app.native_host &&
+        !app.fne_host.is_bridged() && !is_project_windowless(app) && owner) {
+        const alg_rect cb = alg_widget_get_bounds(owner);
+        const alg_rect host_r{cb.x + static_cast<float>(app.form_x) - st->scroll_x,
+                              cb.y + static_cast<float>(app.form_y) - st->scroll_y,
+                              static_cast<float>(app.form_w),
+                              static_cast<float>(app.form_h)};
+        alg_widget_set_bounds(app.native_host, &host_r);
+        if (app.window) alg_window_sync_native_hosts(app.window);
+    }
+    if (owner) alg_widget_invalidate(owner);
+}
+
+static void ensure_designer_scrollbars(alg_widget canvas, IdeApp& app, DesignerCanvasState* st) {
+    if (!canvas || !st || active_designer(app).kind() == DesignerKind::Universal ||
+        canvas == app.universal.overlay) return;
+    if (st->hbar && st->vbar) return;
+    const alg_rect zero{0.0f, 0.0f, 0.0f, 0.0f};
+    if (!st->hbar) {
+        st->hbar = alg_widget_create_ex(canvas, ALGUI_CLASS_SCROLLBAR, &zero);
+        if (st->hbar) {
+            algui_scrollbar_set_vertical(st->hbar, 0);
+            alg_widget_set_focusable(st->hbar, 0);
+            alg_widget_set_visible(st->hbar, 0);
+            algui_scrollbar_on_change(st->hbar, &on_designer_scrollbar_changed, st);
+        }
+    }
+    if (!st->vbar) {
+        st->vbar = alg_widget_create_ex(canvas, ALGUI_CLASS_SCROLLBAR, &zero);
+        if (st->vbar) {
+            algui_scrollbar_set_vertical(st->vbar, 1);
+            alg_widget_set_focusable(st->vbar, 0);
+            alg_widget_set_visible(st->vbar, 0);
+            algui_scrollbar_on_change(st->vbar, &on_designer_scrollbar_changed, st);
+        }
+    }
+    apply_designer_scrollbar_theme(app, st);
+}
+
+void sync_designer_scrollbars(alg_widget canvas) {
+    if (!canvas) return;
+    auto* raw = alg_widget_user_data(canvas);
+    auto* st = static_cast<DesignerCanvasState*>(raw);
+    if (!st || st->magic != kDesignerMagic || !st->app) return;
+    IdeApp& app = *st->app;
+    const alg_rect b = alg_widget_get_bounds(canvas);
+    if (active_designer(app).kind() == DesignerKind::Universal || canvas == app.universal.overlay) {
+        st->scroll_x = 0.0f;
+        st->scroll_y = 0.0f;
+        st->max_scroll_x = 0.0f;
+        st->max_scroll_y = 0.0f;
+        st->view_w = b.w;
+        st->view_h = b.h;
+        return;
+    }
+    ensure_designer_scrollbars(canvas, app, st);
+    if (!st->theme_applied || st->theme_light != app.light_theme) {
+        apply_designer_scrollbar_theme(app, st);
+    }
+
+    const float cw = is_project_windowless(app)
+                         ? 0.0f
+                         : std::max(0.0f, static_cast<float>(app.form_x + app.form_w) + 28.0f);
+    const float ch = is_project_windowless(app)
+                         ? 0.0f
+                         : std::max(0.0f, static_cast<float>(app.form_y + app.form_h) + 28.0f);
+
+    bool need_h = (b.w > 1.0f) && (cw > b.w + 0.5f);
+    bool need_v = (b.h > 1.0f) && (ch > b.h + 0.5f);
+    for (int pass = 0; pass < 2; ++pass) {
+        const float vw_p = std::max(1.0f, b.w - (need_v ? kDesignerScrollBarThick : 0.0f));
+        const float vh_p = std::max(1.0f, b.h - (need_h ? kDesignerScrollBarThick : 0.0f));
+        need_h = (b.w > 1.0f) && (cw > vw_p + 0.5f);
+        need_v = (b.h > 1.0f) && (ch > vh_p + 0.5f);
+    }
+    const float vw = std::max(1.0f, b.w - (need_v ? kDesignerScrollBarThick : 0.0f));
+    const float vh = std::max(1.0f, b.h - (need_h ? kDesignerScrollBarThick : 0.0f));
+    const float max_sx = need_h ? std::max(0.0f, cw - vw) : 0.0f;
+    const float max_sy = need_v ? std::max(0.0f, ch - vh) : 0.0f;
+
+    st->view_w = vw;
+    st->view_h = vh;
+    st->max_scroll_x = max_sx;
+    st->max_scroll_y = max_sy;
+    st->scroll_x = std::clamp(st->scroll_x, 0.0f, max_sx);
+    st->scroll_y = std::clamp(st->scroll_y, 0.0f, max_sy);
+
+    st->scroll_syncing = true;
+    if (st->vbar) {
+        if (need_v && b.w > kDesignerScrollBarThick && vh > 2.0f) {
+            const alg_rect vr{b.x + vw, b.y, kDesignerScrollBarThick, vh};
+            alg_widget_set_visible(st->vbar, 1);
+            alg_widget_set_bounds(st->vbar, &vr);
+            algui_scrollbar_set_range(st->vbar, max_sy, vh, 40.0f);
+            algui_scrollbar_set_value(st->vbar, st->scroll_y);
+        } else {
+            alg_widget_set_visible(st->vbar, 0);
+        }
+    }
+    if (st->hbar) {
+        if (need_h && b.h > kDesignerScrollBarThick && vw > 2.0f) {
+            const alg_rect hr{b.x, b.y + vh, vw, kDesignerScrollBarThick};
+            alg_widget_set_visible(st->hbar, 1);
+            alg_widget_set_bounds(st->hbar, &hr);
+            algui_scrollbar_set_range(st->hbar, max_sx, vw, 40.0f);
+            algui_scrollbar_set_value(st->hbar, st->scroll_x);
+        } else {
+            alg_widget_set_visible(st->hbar, 0);
+        }
+    }
+    st->scroll_syncing = false;
+}
+
+void reset_designer_scroll(alg_widget canvas) {
+    if (!canvas) return;
+    auto* st = static_cast<DesignerCanvasState*>(alg_widget_user_data(canvas));
+    if (!st || st->magic != kDesignerMagic) return;
+    st->scroll_x = 0.0f;
+    st->scroll_y = 0.0f;
+    sync_designer_scrollbars(canvas);
+}
+
+void designer_scroll_offset(alg_widget canvas, float& out_x, float& out_y) {
+    out_x = 0.0f;
+    out_y = 0.0f;
+    if (!canvas) return;
+    auto* st = static_cast<DesignerCanvasState*>(alg_widget_user_data(canvas));
+    if (!st || st->magic != kDesignerMagic) return;
+    out_x = st->scroll_x;
+    out_y = st->scroll_y;
+}
+
+void designer_handle_rects(const alg_rect& canvas_b, const IdeApp& app, alg_rect out[8],
+                           float scroll_x, float scroll_y) {
+    const alg_rect fr{canvas_b.x + static_cast<float>(app.form_x) - scroll_x,
+                      canvas_b.y + static_cast<float>(app.form_y) - scroll_y,
+                      static_cast<float>(app.form_w),
+                      static_cast<float>(app.form_h)};
+    tracker_handle_rects(fr, out);
+}
+
+
+int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
+                                      const alg_widget_event_info* info, void*) {
+    auto raw = alg_widget_user_data(self);
+    if (!raw) return 0;
+    if (event == ALG_WE_INIT) {
+        auto* st = new (raw) DesignerCanvasState();
+        st->magic = kDesignerMagic;
+        return 1;
+    }
+    auto* st = static_cast<DesignerCanvasState*>(raw);
+    if (event == ALG_WE_DESTROY) { st->~DesignerCanvasState(); return 0; }
+    if (st->magic != kDesignerMagic || !st->app) return 0;
+    IdeApp& app = *st->app;
+    auto& designer = active_designer(app);
+    const bool portable = (designer.kind() == DesignerKind::Universal);
+    const bool canvas_editable = designer.supports_preview(app);
+    const bool overlay = portable && self == app.universal.overlay;
+    if (portable && !overlay && self != app.universal.canvas) return 0;
+    if (portable && !overlay && event != ALG_WE_RESIZE && event != ALG_WE_PAINT) return 0;
+    const alg_rect b = alg_widget_get_bounds(self);
+    const float sx = (!portable && !overlay) ? st->scroll_x : 0.0f;
+    const float sy = (!portable && !overlay) ? st->scroll_y : 0.0f;
+    const alg_rect form_dst{b.x + static_cast<float>(app.form_x) - sx,
+                            b.y + static_cast<float>(app.form_y) - sy,
+                            static_cast<float>(app.form_w),
+                            static_cast<float>(app.form_h)};
+    const DesignerClientSize cli = designer.client_size(app);
+    const float cli_off_x = static_cast<float>(cli.offset_x);
+    const float cli_off_y = static_cast<float>(cli.offset_y);
+    const float cli_w = static_cast<float>(std::max<int32_t>(0, cli.width));
+    const float cli_h = static_cast<float>(std::max<int32_t>(0, cli.height));
+    const alg_rect form_client{form_dst.x + cli_off_x, form_dst.y + cli_off_y, cli_w, cli_h};
+
+    auto pt_in_rect = [](float px, float py, const alg_rect& r) -> bool {
+        return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+    };
+
+    auto hit_child_unit = [&](float wx, float wy) -> size_t {
+        const auto& units = designer.units(app);
+        if (!pt_in_rect(wx, wy, form_client) || units.size() <= 1) return 0;
+        if (portable) {
+            size_t best_idx = 0;
+            int best_depth = -1;
+            for (size_t i = units.size(); i-- > 1;) {
+                const alg_rect ur = unit_rect_in_canvas_coord(units, i, form_client);
+                const alg_rect clip = unit_parent_clip_in_canvas(units, i, form_client);
+                const alg_rect vis = intersect_rects(ur, clip);
+                if (vis.w > 0.0f && vis.h > 0.0f && pt_in_rect(wx, wy, vis)) {
+                    const int d = unit_ancestor_depth(units, i);
+                    if (d > best_depth) {
+                        best_depth = d;
+                        best_idx = i;
+                    }
+                }
+            }
+            return best_idx;
+        }
+        // Win32 Form Designer: traverse top-down along live Win32 Z-order
+        // (smaller z_order = visually topmost sibling; tie-break by smaller index).
+        const uint32_t root_id = units.front().id;
+        auto effective_parent = [&](size_t idx) -> uint32_t {
+            const uint32_t pid = units[idx].parent_id;
+            if (pid == 0u || pid == root_id) return root_id;
+            for (size_t k = 1; k < units.size(); ++k) {
+                if (k != idx && units[k].id == pid) return pid;
+            }
+            return root_id;
+        };
+        uint32_t cur_parent = root_id;
+        size_t hit_idx = 0;
+        for (int depth = 0; depth < 16; ++depth) {
+            size_t best_child = 0;
+            uint32_t best_z = UINT32_MAX;
+            for (size_t i = 1; i < units.size(); ++i) {
+                if (effective_parent(i) != cur_parent) continue;
+                const alg_rect ur = unit_rect_in_canvas_coord(units, i, form_client);
+                const alg_rect clip = unit_parent_clip_in_canvas(units, i, form_client);
+                const alg_rect vis = intersect_rects(ur, clip);
+                if (vis.w > 0.0f && vis.h > 0.0f && pt_in_rect(wx, wy, vis)) {
+                    if (best_child == 0 || units[i].z_order < best_z) {
+                        best_z = units[i].z_order;
+                        best_child = i;
+                    }
+                }
+            }
+            if (best_child == 0) break;
+            hit_idx = best_child;
+            cur_parent = units[best_child].id;
+            if (cur_parent == 0u) break;
+        }
+        return hit_idx;
+    };
+
+    auto active_sel_list = [&]() -> std::vector<size_t> {
+        const auto& units = designer.units(app);
+        std::vector<size_t> res;
+        for (size_t idx : app.selected_live_units) {
+            if (idx > 0 && idx < units.size() &&
+                std::find(res.begin(), res.end(), idx) == res.end()) {
+                res.push_back(idx);
+            }
+        }
+        if (res.empty() && app.selected_live_unit > 0 && app.selected_live_unit < units.size()) {
+            res.push_back(app.selected_live_unit);
+        }
+        return res;
+    };
+
+    // 原版 0x51AEC0 HitTestSelection：倒序扫描选中组件手柄
+    auto hit_selected_unit_handle = [&](const std::vector<size_t>& sel_list, float wx, float wy,
+                                        size_t& out_unit) -> int {
+        const auto& units = designer.units(app);
+        for (size_t k = sel_list.size(); k-- > 0;) {
+            const size_t uidx = sel_list[k];
+            if (uidx == 0 || uidx >= units.size()) continue;
+            const alg_rect clip = unit_parent_clip_in_canvas(units, uidx, form_client);
+            if (!pt_in_rect(wx, wy, clip)) continue;
+            const alg_rect ur = unit_rect_in_canvas_coord(units, uidx, form_client);
+            alg_rect uh[8];
+            unit_handle_rects(ur, uh);
+            for (int i = 0; i < 8; ++i) {
+                if (wx >= uh[i].x - 1.0f && wx <= uh[i].x + uh[i].w + 1.0f &&
+                    wy >= uh[i].y - 1.0f && wy <= uh[i].y + uh[i].h + 1.0f) {
+                    out_unit = uidx;
+                    return i;
+                }
+            }
+        }
+        return -1;
+    };
+
+    auto cancel_active_drag = [&]() {
+        st->drag_handle = -1;
+        st->drag_active = false;
+        st->drag_additive = false;
+        st->drag_marquee_in_form = false;
+        st->drag_unit_idx = 0;
+        st->clicked_unit_idx = 0;
+        st->clicked_in_multi = false;
+        st->drag_group_start.clear();
+        st->drag_preview_rects.clear();
+        sync_status_and_title(app);
+        alg_widget_invalidate(self);
+    };
+
+    switch (event) {
+        case ALG_WE_PAINT: {
+            if (!info->canvas) return 0;
+            const alg_color canvas_bg = app.light_theme ? alg_color{236, 236, 242, 255}
+                                                        : alg_color{40, 40, 41, 255};
+            if (!overlay) alg_canvas_fill_rect(info->canvas, &b, canvas_bg);
+            if (!overlay && !portable && st->hbar && st->vbar &&
+                (!st->theme_applied || st->theme_light != app.light_theme)) {
+                apply_designer_scrollbar_theme(app, st);
+            }
+            if (!overlay && !portable && st->hbar && st->vbar &&
+                alg_widget_is_visible(st->hbar) && alg_widget_is_visible(st->vbar)) {
+                const alg_color corner_bg = app.light_theme ? alg_color{226, 228, 234, 255}
+                                                            : alg_color{34, 34, 36, 255};
+                const alg_rect corner{b.x + st->view_w, b.y + st->view_h,
+                                      std::max(0.0f, b.w - st->view_w),
+                                      std::max(0.0f, b.h - st->view_h)};
+                alg_canvas_fill_rect(info->canvas, &corner, corner_bg);
+            }
+            if (portable && !overlay) return 1;
+            if (is_project_windowless(app)) return 1;
+
+            struct CanvasClipGuard {
+                alg_canvas* canvas = nullptr;
+                ~CanvasClipGuard() {
+                    if (canvas) alg_canvas_pop_clip(canvas);
+                }
+            } vp_clip;
+            if (!overlay && !portable) {
+                const float vw = (st->view_w > 0.0f) ? st->view_w : b.w;
+                const float vh = (st->view_h > 0.0f) ? st->view_h : b.h;
+                const alg_rect vp_rect{b.x, b.y, vw, vh};
+                alg_canvas_push_clip_rect(info->canvas, &vp_rect);
+                vp_clip.canvas = info->canvas;
+            }
+
+            const alg_rect& dst = form_dst;
+            const auto sel_list = active_sel_list();
+
+            // 64 位 Skia 桥接模式：直接从 32 位沙盒共享内存生成的 alg_image 绘制窗体画面（零 HWND 接触）
+            if (overlay || (canvas_editable && app.designer_frame_img != 0)) {
+                if (!overlay) {
+                    alg_canvas_draw_round_rect_shadow(
+                        info->canvas, &dst, 4.0f, 0.0f, 6.0f, 16.0f, 0.0f,
+                        app.light_theme ? alg_color{15, 23, 42, 42} : alg_color{0, 0, 0, 128});
+                    alg_canvas_draw_round_rect_shadow(
+                        info->canvas, &dst, 4.0f, 0.0f, 1.5f, 4.0f, 0.0f,
+                        app.light_theme ? alg_color{15, 23, 42, 24} : alg_color{0, 0, 0, 72});
+                    alg_canvas_draw_image(info->canvas, app.designer_frame_img, &dst, 255);
+                }
+                const auto& units = designer.units(app);
+                if (!sel_list.empty()) {
+                    for (size_t si = 0; si < sel_list.size(); ++si) {
+                        const size_t uidx = sel_list[si];
+                        const bool primary = (si == 0);
+                        const bool locked = is_designer_unit_locked(app, uidx);
+                        const alg_rect clip = unit_parent_clip_in_canvas(units, uidx, form_client);
+                        if (clip.w <= 0.0f || clip.h <= 0.0f) continue;
+                        const alg_rect ur = unit_rect_in_canvas_coord(units, uidx, form_client);
+                        alg_rect uh[8];
+                        unit_handle_rects(ur, uh);
+                        alg_canvas_push_clip_rect(info->canvas, &clip);
+                        // 锁定组件画空心框手柄（直观标示不可拖）；未锁定主选深蓝实心、次选白芯蓝框
+                        draw_classic_tracker_handles(info->canvas, uh, locked ? 0u : 0xFFu,
+                                                     primary, /*light_canvas=*/true);
+                        alg_canvas_pop_clip(info->canvas);
+                    }
+                }
+
+                // 原版虚线拖拉预览：组件移动(100) / 组件8手柄缩放(110..117)，逐项按父容器客户区严格裁剪(0x51BF4C)
+                if (st->drag_active && (st->drag_handle == 100 || (st->drag_handle >= 110 && st->drag_handle <= 117)) &&
+                    !st->drag_preview_rects.empty()) {
+                    for (const auto& [uidx, pr] : st->drag_preview_rects) {
+                        const alg_rect clip = unit_parent_clip_in_canvas(units, uidx, form_client);
+                        if (clip.w <= 0.0f || clip.h <= 0.0f) continue;
+                        float ox = 0.0f, oy = 0.0f;
+                        unit_origin_in_form_client(units, uidx, ox, oy);
+                        const alg_rect dr{form_client.x + ox + static_cast<float>(pr.left),
+                                          form_client.y + oy + static_cast<float>(pr.top),
+                                          static_cast<float>(pr.width),
+                                          static_cast<float>(pr.height)};
+                        alg_canvas_push_clip_rect(info->canvas, &clip);
+                        draw_dotted_drag_rect(info->canvas, dr);
+                        alg_canvas_pop_clip(info->canvas);
+                    }
+                }
+
+                // 原版虚线框选(200) & 组件箱虚线拖放放置(300)：
+                // 窗体内起拖/组件箱放置裁剪在 form_client 内，画布外起拖不裁剪
+                if ((st->drag_handle == 200 || st->drag_handle == 300) && st->drag_active) {
+                    const float rx0 = b.x + std::min(st->drag_x0, st->cur_x);
+                    const float ry0 = b.y + std::min(st->drag_y0, st->cur_y);
+                    const float rw  = std::fabs(st->cur_x - st->drag_x0);
+                    const float rh  = std::fabs(st->cur_y - st->drag_y0);
+                    if (rw >= 2.0f || rh >= 2.0f) {
+                        const alg_rect mr{rx0, ry0, rw, rh};
+                        const bool clip_to_client = (st->drag_handle == 300 || st->drag_marquee_in_form);
+                        if (clip_to_client) alg_canvas_push_clip_rect(info->canvas, &form_client);
+                        draw_dotted_drag_rect(info->canvas, mr, /*with_translucent_fill=*/true);
+                        if (clip_to_client) alg_canvas_pop_clip(info->canvas);
+                    }
+                }
+            }
+
+            // 仅当选中基底窗体自己（无子组件选中）时画主窗体 8 手柄（右/下/右下 3 实心深蓝 + 其余 5 空心白框，原版 0x64 掩码）
+            if (sel_list.empty()) {
+                alg_rect handles[8];
+                designer_handle_rects(b, app, handles, sx, sy);
+                draw_classic_tracker_handles(info->canvas, handles, app.debug_readonly ? 0u : kDesignerFormHandleMask,
+                                             /*primary_solid=*/true, app.light_theme);
+            }
+
+            // 拖拽主窗体 E/SE/S 手柄时的 1px 虚线预览框（画布级不裁剪，支持向画布外拉大窗体）
+            if (st->drag_active && st->drag_handle >= 0 && st->drag_handle < 8 &&
+                st->preview_form_w > 0 && st->preview_form_h > 0) {
+                const alg_rect fpr{dst.x, dst.y,
+                                   static_cast<float>(st->preview_form_w),
+                                   static_cast<float>(st->preview_form_h)};
+                draw_dotted_drag_rect(info->canvas, fpr);
+            }
+            return 1;
+        }
+        case ALG_WE_RESIZE:
+            if (!overlay) {
+                sync_designer_scrollbars(self);
+                sync_native_form(app);
+            }
+            return 1;
+        case ALG_WE_WHEEL: {
+            if (portable || overlay || is_project_windowless(app) || !info || info->delta == 0.0f) {
+                return 0;
+            }
+            sync_designer_scrollbars(self);
+            const bool want_horiz = (info->shift != 0) ||
+                                    (st->max_scroll_y <= 0.5f && st->max_scroll_x > 0.5f);
+            const float step_px = (info->alt != 0) ? 180.0f : 48.0f;
+            bool changed = false;
+            if (want_horiz && st->max_scroll_x > 0.5f) {
+                const float next_x = std::clamp(st->scroll_x - info->delta * step_px, 0.0f, st->max_scroll_x);
+                if (std::fabs(next_x - st->scroll_x) > 0.05f) {
+                    st->scroll_x = next_x;
+                    changed = true;
+                }
+            } else if (!want_horiz && st->max_scroll_y > 0.5f) {
+                const float next_y = std::clamp(st->scroll_y - info->delta * step_px, 0.0f, st->max_scroll_y);
+                if (std::fabs(next_y - st->scroll_y) > 0.05f) {
+                    st->scroll_y = next_y;
+                    changed = true;
+                }
+            } else {
+                return 0;
+            }
+            if (changed) {
+                st->scroll_syncing = true;
+                if (st->hbar) algui_scrollbar_set_value(st->hbar, st->scroll_x);
+                if (st->vbar) algui_scrollbar_set_value(st->vbar, st->scroll_y);
+                st->scroll_syncing = false;
+                if (app.native_host && !app.fne_host.is_bridged()) {
+                    const alg_rect host_r{b.x + static_cast<float>(app.form_x) - st->scroll_x,
+                                          b.y + static_cast<float>(app.form_y) - st->scroll_y,
+                                          static_cast<float>(app.form_w),
+                                          static_cast<float>(app.form_h)};
+                    alg_widget_set_bounds(app.native_host, &host_r);
+                    if (app.window) alg_window_sync_native_hosts(app.window);
+                }
+                alg_widget_invalidate(self);
+            }
+            return 1;
+        }
+        case ALG_WE_CURSOR_QUERY: {
+            if (app.debug_readonly || is_project_windowless(app)) return ALG_CURSOR_ARROW;
+            const float wx = b.x + info->x, wy = b.y + info->y;
+            // 0) 组件箱已选定待放置工具：原版 0x51D940 返回十字准星 IDC_CROSS
+            if (!app.armed_tool_name.empty() && pt_in_rect(wx, wy, form_client)) {
+                return designer_cross_cursor();
+            }
+            const auto sel_list = active_sel_list();
+            // 1) 选中子组件时查全部选中组件的 8 个外贴边手柄（已锁定组件保持箭头光标）
+            if (canvas_editable && !sel_list.empty()) {
+                size_t h_unit = 0;
+                const int h = hit_selected_unit_handle(sel_list, wx, wy, h_unit);
+                if (h >= 0 && !is_designer_unit_locked(app, h_unit)) {
+                    return designer_handle_cursor(h);
+                }
+            }
+            // 2) 仅在选中基底窗体时查 E/SE/S 3 个有效手柄
+            if (sel_list.empty()) {
+                alg_rect handles[8];
+                designer_handle_rects(b, app, handles, sx, sy);
+                for (int i = 0; i < 8; ++i) {
+                    if ((kDesignerFormHandleMask & (1u << i)) == 0u) continue;
+                    if (wx >= handles[i].x - 2.0f && wx <= handles[i].x + handles[i].w + 2.0f &&
+                        wy >= handles[i].y - 2.0f && wy <= handles[i].y + handles[i].h + 2.0f) {
+                        return designer_handle_cursor(i);
+                    }
+                }
+            }
+            return ALG_CURSOR_ARROW;
+        }
+        case ALG_WE_POINTER_DOWN: {
+            if (is_project_windowless(app)) return 0;
+            alg_widget_set_focus(self);
+            const float wx = b.x + info->x, wy = b.y + info->y;
+            const auto& units = designer.units(app);
+            const auto sel_list = active_sel_list();
+
+            // 0) 组件箱放置模式（原版 ⑨ m_placing）：窗体客户区内按下起虚线放置框
+            if (!app.debug_readonly && !app.armed_tool_name.empty() && canvas_editable &&
+                app.fne_host.core_loaded() && !units.empty() && pt_in_rect(wx, wy, form_client)) {
+                st->drag_handle = 300;
+                st->drag_active = false;
+                st->drag_x0 = info->x; st->drag_y0 = info->y;
+                st->cur_x = info->x;   st->cur_y = info->y;
+                alg_widget_invalidate(self);
+                return 1;
+            }
+
+            // 1) 命中选中集中任意子组件的 8 个缩放手柄（倒序优先，原版 0x51AEC0）
+            if (canvas_editable && !sel_list.empty()) {
+                size_t h_unit = 0;
+                const int h = hit_selected_unit_handle(sel_list, wx, wy, h_unit);
+                if (h >= 0 && h_unit > 0 && h_unit < units.size()) {
+                    if (is_designer_unit_locked(app, h_unit)) {
+                        select_designer_units(app, {h_unit}, h_unit);
+                        sync_status_and_title(app, "组件已锁定，请先右键解除锁定后再调整大小");
+                        alg_widget_invalidate(self);
+                        return 1;
+                    }
+                    const auto& u = units[h_unit];
+                    app.selected_live_unit = h_unit;
+                    st->drag_handle = 110 + h;
+                    st->drag_unit_idx = h_unit;
+                    st->drag_active = false;
+                    st->drag_x0 = info->x; st->drag_y0 = info->y;
+                    st->cur_x = info->x;   st->cur_y = info->y;
+                    st->start_x = u.left; st->start_y = u.top;
+                    st->start_w = u.width; st->start_h = u.height;
+                    st->drag_preview_rects.clear();
+                    return 1;
+                }
+            }
+
+            // 2) 选中基底窗体时，命中右/下/右下 3 个有效手柄（启动窗体虚线缩放预览）
+            if (!app.debug_readonly && sel_list.empty()) {
+                alg_rect handles[8];
+                designer_handle_rects(b, app, handles, sx, sy);
+                for (int i = 0; i < 8; ++i) {
+                    if ((kDesignerFormHandleMask & (1u << i)) == 0u) continue;
+                    if (wx >= handles[i].x - 2.0f && wx <= handles[i].x + handles[i].w + 2.0f &&
+                        wy >= handles[i].y - 2.0f && wy <= handles[i].y + handles[i].h + 2.0f) {
+                        st->drag_handle = i;
+                        st->drag_active = false;
+                        st->drag_x0 = info->x; st->drag_y0 = info->y;
+                        st->cur_x = info->x;   st->cur_y = info->y;
+                        st->start_x = app.form_x; st->start_y = app.form_y;
+                        st->start_w = app.form_w; st->start_h = app.form_h;
+                        st->preview_form_w = app.form_w;
+                        st->preview_form_h = app.form_h;
+                        return 1;
+                    }
+                }
+            }
+
+            // 2b) 若点击落在设计窗体非客户区菜单栏带内（标题栏下 20px），弹出对应顶层菜单预览并支持跳事件/打开菜单编辑器
+            if (canvas_editable && app.fne_host.core_loaded() && !units.empty() &&
+                app.armed_tool_name.empty() && cli_off_y >= 24.0f) {
+                const alg_rect menu_bar_rc{form_client.x, form_client.y - 20.0f, form_client.w, 20.0f};
+                if (pt_in_rect(wx, wy, menu_bar_rc) &&
+                    handle_design_form_menubar_click(app, wx, form_client.x, form_client.y, false)) {
+                    return 1;
+                }
+            }
+
+            // 3) 桥接模式下点选 / Ctrl+Shift 切换多选 / 虚线组拖动 / 虚线框选
+            if (canvas_editable && app.fne_host.core_loaded() && !units.empty()) {
+                const size_t hit_idx = hit_child_unit(wx, wy);
+                if (hit_idx > 0) {
+                    std::vector<size_t> sel = sel_list;
+                    if (info->ctrl != 0 || info->shift != 0) {
+                        auto it = std::find(sel.begin(), sel.end(), hit_idx);
+                        if (it != sel.end()) sel.erase(it);
+                        else sel.push_back(hit_idx);
+                        select_designer_units(app, std::move(sel), 0);
+                        alg_widget_invalidate(self);
+                        return 1;
+                    }
+                    const bool was_in_sel = (std::find(sel.begin(), sel.end(), hit_idx) != sel.end());
+                    if (!was_in_sel) {
+                        sel = {hit_idx};
+                        select_designer_units(app, sel, hit_idx);
+                    }
+                    // 检查选中集是否含已锁定组件（原版 SelectionHasLocked：仅选中，不起拖）
+                    bool any_locked = false;
+                    for (size_t uidx : sel) {
+                        if (is_designer_unit_locked(app, uidx)) { any_locked = true; break; }
+                    }
+                    if (any_locked) {
+                        if (was_in_sel && sel.size() > 1) select_designer_units(app, {hit_idx}, hit_idx);
+                        sync_status_and_title(app, "所选组件包含已锁定项，仅选中不可拖动");
+                        alg_widget_invalidate(self);
+                        return 1;
+                    }
+                    st->drag_handle = 100;
+                    st->drag_active = false;
+                    st->clicked_unit_idx = hit_idx;
+                    st->clicked_in_multi = (was_in_sel && sel.size() > 1);
+                    st->drag_x0 = info->x; st->drag_y0 = info->y;
+                    st->cur_x = info->x;   st->cur_y = info->y;
+                    st->drag_group_start.clear();
+                    st->drag_preview_rects.clear();
+                    for (size_t uidx : sel) {
+                        if (uidx > 0 && uidx < units.size() &&
+                            !unit_has_ancestor_in_selection(units, uidx, sel)) {
+                            st->drag_group_start.push_back({uidx, {units[uidx].left, units[uidx].top,
+                                                                   units[uidx].width, units[uidx].height}});
+                        }
+                    }
+                    alg_widget_invalidate(self);
+                    return 1;
+                }
+
+                // 点在窗体/画布空白区域：启动虚线框选（<8×8 的单击在松开时落回选中主窗体 0）
+                st->drag_handle = 200;
+                st->drag_active = false;
+                st->drag_additive = (info->shift != 0 || info->ctrl != 0);
+                st->drag_marquee_in_form = pt_in_rect(wx, wy, form_client);
+                st->drag_x0 = info->x; st->drag_y0 = info->y;
+                st->cur_x = info->x;   st->cur_y = info->y;
+                if (!st->drag_additive) {
+                    select_designer_units(app, {}, 0);
+                }
+                alg_widget_invalidate(self);
+                return 1;
+            }
+            return 0;
+        }
+        case ALG_WE_DOUBLE_CLICK: {
+            if (st->drag_handle >= 0) cancel_active_drag();
+            if (!app.armed_tool_name.empty()) { disarm_toolbox_tool(app); return 1; }
+            if (!designer.is_ready(app)) return 0;
+            const float wx = b.x + info->x, wy = b.y + info->y;
+            if (canvas_editable && cli_off_y >= 24.0f) {
+                const alg_rect menu_bar_rc{form_client.x, form_client.y - 20.0f, form_client.w, 20.0f};
+                if (pt_in_rect(wx, wy, menu_bar_rc) &&
+                    handle_design_form_menubar_click(app, wx, form_client.x, form_client.y, true)) {
+                    return 1;
+                }
+            }
+            const size_t hit_idx = hit_child_unit(wx, wy);
+            if (hit_idx > 0) {
+                select_designer_units(app, {hit_idx}, hit_idx);
+                return open_default_unit_event(app, hit_idx) ? 1 : 0;
+            }
+            if (pt_in_rect(wx, wy, form_dst)) {
+                select_designer_units(app, {}, 0);
+                return open_default_unit_event(app, 0) ? 1 : 0;
+            }
+            return 0;
+        }
+        case ALG_WE_POINTER_MOVE: {
+            if (st->drag_handle < 0) return 0;
+            st->cur_x = info->x;
+            st->cur_y = info->y;
+            const int32_t dx = static_cast<int32_t>(std::round(info->x - st->drag_x0));
+            const int32_t dy = static_cast<int32_t>(std::round(info->y - st->drag_y0));
+            const int32_t gx = std::clamp(app.general_settings.grid_width, 2, 64);
+            const int32_t gy = std::clamp(app.general_settings.grid_height, 2, 64);
+            const bool snap = app.general_settings.snap_to_grid && (info->alt == 0);
+
+            if (st->drag_handle == 300) {
+                if (!st->drag_active && std::abs(dx) < 4 && std::abs(dy) < 4) return 1;
+                st->drag_active = true;
+                const float rx0 = b.x + std::min(st->drag_x0, st->cur_x) - form_client.x;
+                const float ry0 = b.y + std::min(st->drag_y0, st->cur_y) - form_client.y;
+                const int32_t px = std::max<int32_t>(0, static_cast<int32_t>(std::round(rx0)));
+                const int32_t py = std::max<int32_t>(0, static_cast<int32_t>(std::round(ry0)));
+                const int32_t pw = std::max<int32_t>(1, static_cast<int32_t>(std::round(std::fabs(st->cur_x - st->drag_x0))));
+                const int32_t ph = std::max<int32_t>(1, static_cast<int32_t>(std::round(std::fabs(st->cur_y - st->drag_y0))));
+                std::string sb = "放置 [" + app.armed_tool_name + "]: (" + std::to_string(px) + ", " +
+                                 std::to_string(py) + ")  " + std::to_string(pw) + "×" + std::to_string(ph) +
+                                 "  |  松开创建 · Esc 取消";
+                sync_status_and_title(app, sb.c_str());
+                alg_widget_invalidate(self);
+                return 1;
+            }
+            if (st->drag_handle == 200) {
+                if (!st->drag_active && std::abs(dx) < 4 && std::abs(dy) < 4) return 1;
+                st->drag_active = true;
+                alg_widget_invalidate(self);
+                return 1;
+            }
+            if (st->drag_handle == 100 && canvas_editable && !st->drag_group_start.empty()) {
+                // 3px 拖拽防抖阈值：避免单击或双击打开事件时误拖歪控件
+                if (!st->drag_active && std::abs(dx) < 3 && std::abs(dy) < 3) return 1;
+                st->drag_active = true;
+                const auto& primary_sr = st->drag_group_start.front().second;
+                int32_t target_x0 = std::max<int32_t>(0, primary_sr.left + dx);
+                int32_t target_y0 = std::max<int32_t>(0, primary_sr.top + dy);
+                if (snap) {
+                    target_x0 = std::max<int32_t>(0, snap_designer_grid(target_x0, gx));
+                    target_y0 = std::max<int32_t>(0, snap_designer_grid(target_y0, gy));
+                }
+                const int32_t eff_dx = target_x0 - primary_sr.left;
+                const int32_t eff_dy = target_y0 - primary_sr.top;
+                st->drag_preview_rects.clear();
+                st->drag_preview_rects.reserve(st->drag_group_start.size());
+                for (const auto& [uidx, sr] : st->drag_group_start) {
+                    core::DesignerRect pr = sr;
+                    pr.left = std::max<int32_t>(0, sr.left + eff_dx);
+                    pr.top  = std::max<int32_t>(0, sr.top + eff_dy);
+                    st->drag_preview_rects.push_back({uidx, pr});
+                }
+                const auto& p0 = st->drag_preview_rects.front().second;
+                const std::string ctx = "(" + std::to_string(p0.left) + ", " + std::to_string(p0.top) +
+                                        ")  " + std::to_string(p0.width) + "×" + std::to_string(p0.height);
+                std::string sb = "移动: (" + std::to_string(p0.left) + ", " + std::to_string(p0.top) +
+                                 ")  尺寸: " + std::to_string(p0.width) + "×" + std::to_string(p0.height) +
+                                 (snap ? "  |  按住 Alt 取消网格吸附 · Esc 取消" : "  |  1px 精调中 · Esc 取消");
+                sync_status_and_title(app, sb.c_str(), ctx.c_str());
+                alg_widget_invalidate(self);
+                return 1;
+            }
+            if (st->drag_handle >= 110 && st->drag_handle <= 117 &&
+                canvas_editable && st->drag_unit_idx > 0) {
+                if (!st->drag_active && std::abs(dx) < 2 && std::abs(dy) < 2) return 1;
+                st->drag_active = true;
+                const int h = st->drag_handle - 110;
+                int32_t nl = st->start_x, nt = st->start_y, nw = st->start_w, nh = st->start_h;
+                const int32_t right0  = st->start_x + st->start_w;
+                const int32_t bottom0 = st->start_y + st->start_h;
+                if (h == 2 || h == 3 || h == 4) {
+                    int32_t nr = right0 + dx;
+                    if (snap) nr = snap_designer_grid(nr, gx);
+                    nw = std::max<int32_t>(12, nr - nl);
+                }
+                if (h == 4 || h == 5 || h == 6) {
+                    int32_t nb = bottom0 + dy;
+                    if (snap) nb = snap_designer_grid(nb, gy);
+                    nh = std::max<int32_t>(12, nb - nt);
+                }
+                if (h == 0 || h == 6 || h == 7) {
+                    int32_t cand_l = st->start_x + dx;
+                    if (snap) cand_l = snap_designer_grid(cand_l, gx);
+                    nl = std::clamp(cand_l, 0, right0 - 12);
+                    nw = right0 - nl;
+                }
+                if (h == 0 || h == 1 || h == 2) {
+                    int32_t cand_t = st->start_y + dy;
+                    if (snap) cand_t = snap_designer_grid(cand_t, gy);
+                    nt = std::clamp(cand_t, 0, bottom0 - 12);
+                    nh = bottom0 - nt;
+                }
+                st->drag_preview_rects.assign(1, {st->drag_unit_idx, {nl, nt, nw, nh}});
+                const std::string ctx = "(" + std::to_string(nl) + ", " + std::to_string(nt) +
+                                        ")  " + std::to_string(nw) + "×" + std::to_string(nh);
+                std::string sb = "调整大小: (" + std::to_string(nl) + ", " + std::to_string(nt) +
+                                 ")  " + std::to_string(nw) + "×" + std::to_string(nh) +
+                                 (snap ? "  |  按住 Alt 取消网格吸附 · Esc 取消" : "  |  1px 精调中 · Esc 取消");
+                sync_status_and_title(app, sb.c_str(), ctx.c_str());
+                alg_widget_invalidate(self);
+                return 1;
+            }
+            if (st->drag_handle >= 0 && st->drag_handle < 8) {
+                if (!st->drag_active && std::abs(dx) < 2 && std::abs(dy) < 2) return 1;
+                st->drag_active = true;
+                int32_t pw = st->start_w;
+                int32_t ph = st->start_h;
+                const int32_t max_w = 4096;
+                const int32_t max_h = 4096;
+                if (st->drag_handle == 3 || st->drag_handle == 4) {
+                    int32_t cand = st->start_w + dx;
+                    if (snap) cand = snap_designer_grid(cand, gx);
+                    pw = std::clamp(cand, 180, max_w);
+                }
+                if (st->drag_handle == 4 || st->drag_handle == 5) {
+                    int32_t cand = st->start_h + dy;
+                    if (snap) cand = snap_designer_grid(cand, gy);
+                    ph = std::clamp(cand, 120, max_h);
+                }
+                st->preview_form_w = pw;
+                st->preview_form_h = ph;
+                const std::string ctx = app.form_title + "  " + std::to_string(pw) + "×" + std::to_string(ph);
+                std::string sb = "调整窗体大小: " + std::to_string(pw) + "×" + std::to_string(ph) +
+                                 "  |  松开确认 · Esc 取消";
+                sync_status_and_title(app, sb.c_str(), ctx.c_str());
+                alg_widget_invalidate(self);
+                return 1;
+            }
+            return 1;
+        }
+        case ALG_WE_POINTER_UP:
+            if (st->drag_handle >= 0) {
+                const int32_t prev = st->drag_handle;
+                const bool was_active = st->drag_active;
+                const bool additive = st->drag_additive;
+                const size_t clicked_u = st->clicked_unit_idx;
+                const bool clicked_multi = st->clicked_in_multi;
+                auto committed_rects = std::move(st->drag_preview_rects);
+                const int32_t next_fw = st->preview_form_w;
+                const int32_t next_fh = st->preview_form_h;
+                st->drag_handle = -1;
+                st->drag_active = false;
+                st->drag_additive = false;
+                st->drag_marquee_in_form = false;
+                st->drag_unit_idx = 0;
+                st->clicked_unit_idx = 0;
+                st->clicked_in_multi = false;
+                st->drag_group_start.clear();
+                st->drag_preview_rects.clear();
+
+                if (app.debug_readonly && prev != 200) {
+                    alg_widget_invalidate(self);
+                    return 1;
+                }
+                if (prev == 300) {
+                    // 组件箱虚线放置松手（原版 0x51B235：<8×8 放默认尺寸，否则按虚线框；无 Shift 弹回指针）
+                    const float rx0 = b.x + std::min(st->drag_x0, st->cur_x);
+                    const float ry0 = b.y + std::min(st->drag_y0, st->cur_y);
+                    const float rx1 = b.x + std::max(st->drag_x0, st->cur_x);
+                    const float ry1 = b.y + std::max(st->drag_y0, st->cur_y);
+                    const bool use_default = (!was_active || (rx1 - rx0) < 8.0f || (ry1 - ry0) < 8.0f);
+                    const int32_t gx = std::clamp(app.general_settings.grid_width, 2, 64);
+                    const int32_t gy = std::clamp(app.general_settings.grid_height, 2, 64);
+                    const bool snap = app.general_settings.snap_to_grid && (info->alt == 0);
+                    int32_t px = std::max<int32_t>(0, static_cast<int32_t>(std::round(rx0 - form_client.x)));
+                    int32_t py = std::max<int32_t>(0, static_cast<int32_t>(std::round(ry0 - form_client.y)));
+                    int32_t pw = std::max<int32_t>(16, static_cast<int32_t>(std::round(rx1 - rx0)));
+                    int32_t ph = std::max<int32_t>(16, static_cast<int32_t>(std::round(ry1 - ry0)));
+                    if (snap) {
+                        px = std::max<int32_t>(0, snap_designer_grid(px, gx));
+                        py = std::max<int32_t>(0, snap_designer_grid(py, gy));
+                        if (!use_default) {
+                            pw = std::max<int32_t>(16, snap_designer_grid(pw, gx));
+                            ph = std::max<int32_t>(16, snap_designer_grid(ph, gy));
+                        }
+                    }
+                    const std::string tname = app.armed_tool_name;
+                    const uint32_t ttype = app.armed_tool_data_type;
+                    if (!tname.empty()) {
+                        place_component_at_rect(app, tname.c_str(), ttype, px, py, pw, ph, use_default);
+                    }
+                    if (info->shift == 0) {
+                        disarm_toolbox_tool(app, /*quiet=*/true);
+                    }
+                    alg_widget_invalidate(self);
+                } else if (prev == 200) {
+                    const float rx0 = b.x + std::min(st->drag_x0, st->cur_x);
+                    const float ry0 = b.y + std::min(st->drag_y0, st->cur_y);
+                    const float rx1 = b.x + std::max(st->drag_x0, st->cur_x);
+                    const float ry1 = b.y + std::max(st->drag_y0, st->cur_y);
+                    // 原版 0x51B165：小于 8×8 的框不算框选，落回选中基窗口
+                    if (was_active && (rx1 - rx0) >= 8.0f && (ry1 - ry0) >= 8.0f) {
+                        const auto& units = designer.units(app);
+                        std::vector<size_t> boxed = additive ? active_sel_list() : std::vector<size_t>{};
+                        for (size_t i = 1; i < units.size(); ++i) {
+                            const alg_rect ur = unit_rect_in_canvas_coord(units, i, form_client);
+                            if (ur.x + ur.w >= rx0 && ur.x <= rx1 && ur.y + ur.h >= ry0 && ur.y <= ry1) {
+                                auto it = std::find(boxed.begin(), boxed.end(), i);
+                                if (additive && it != boxed.end()) boxed.erase(it);
+                                else if (it == boxed.end()) boxed.push_back(i);
+                            }
+                        }
+                        if (!boxed.empty()) {
+                            select_designer_units(app, std::move(boxed), 0);
+                        } else if (!additive) {
+                            select_designer_units(app, {}, 0);
+                        }
+                    } else if (!additive) {
+                        select_designer_units(app, {}, 0);
+                    }
+                    sync_status_and_title(app);
+                    alg_widget_invalidate(self);
+                } else if (prev == 100 || (prev >= 110 && prev <= 117)) {
+                    if (was_active && !committed_rects.empty()) {
+                        core::DesignerFormState before_st;
+                        const bool has_before = capture_current_designer_state(
+                            app, prev == 100 ? "移动组件" : "调整组件大小", before_st);
+                        bool moved_any = false;
+                        for (const auto& [uidx, pr] : committed_rects) {
+                            if (designer.move_unit(app, uidx, pr.left, pr.top, pr.width, pr.height)) {
+                                moved_any = true;
+                            }
+                        }
+                        if (moved_any) {
+                            if (has_before) push_captured_designer_undo(app, std::move(before_st));
+                            mark_active_form_tab_unsaved(app);
+                            refresh_designer_frame(app);
+                            populate_fne_property_grid(app, app.selected_live_unit);
+                        }
+                    } else if (prev == 100 && !was_active && clicked_multi && clicked_u > 0) {
+                        // 多选状态下原地单击其中某一个已选组件（未拖动）：聚焦并单选它，刷新属性栏
+                        select_designer_units(app, {clicked_u}, clicked_u);
+                    }
+                    sync_status_and_title(app);
+                    alg_widget_invalidate(self);
+                } else if (prev >= 0 && prev < 8) {
+                    if (was_active && next_fw > 0 && next_fh > 0 &&
+                        (next_fw != app.form_w || next_fh != app.form_h)) {
+                        push_designer_undo_snapshot(app, "调整窗体大小");
+                        designer.resize_form(app, next_fw, next_fh);
+                        mark_active_form_tab_unsaved(app);
+                        sync_native_form(app);
+                        if (app.fne_host.core_loaded()) populate_fne_property_grid(app, 0);
+                        else sync_props_from_form(app);
+                        log_out(app, ALG_CONSOLE_INFO,
+                                "设计窗体尺寸更新: " + std::to_string(app.form_w) + "×" + std::to_string(app.form_h));
+                    }
+                    sync_status_and_title(app);
+                    alg_widget_invalidate(self);
+                }
+                return 1;
+            }
+            return 0;
+        case ALG_WE_KEY_DOWN: {
+            if (info->key == ALG_KEY_ESCAPE) {
+                bool handled = false;
+                if (st->drag_handle >= 0) { cancel_active_drag(); handled = true; }
+                if (!app.armed_tool_name.empty()) { disarm_toolbox_tool(app); handled = true; }
+                if (!handled && (!app.selected_live_units.empty() || app.selected_live_unit > 0)) {
+                    select_designer_units(app, {}, 0);
+                    handled = true;
+                }
+                if (handled) return 1;
+            }
+            if (!designer.is_ready(app)) return 0;
+            // Tab / Shift+Tab：按组件创建/Tab 键序循环切换设计窗子组件焦点（不抢 Ctrl+Tab 文档切页）
+            if (info->key == ALG_KEY_TAB && info->ctrl == 0 && info->alt == 0) {
+                const auto& live = designer.units(app);
+                if (live.size() > 1u) {
+                    const size_t child_cnt = live.size() - 1u;
+                    const size_t cur = app.selected_live_unit;
+                    size_t next = 1u;
+                    if (info->shift != 0) {
+                        next = (cur > 1u && cur < live.size()) ? (cur - 1u) : child_cnt;
+                    } else {
+                        next = (cur >= 1u && cur < child_cnt) ? (cur + 1u) : 1u;
+                    }
+                    select_designer_units(app, {next}, next);
+                    alg_widget_invalidate(self);
+                } else {
+                    select_designer_units(app, {}, 0);
+                }
+                return 1;
+            }
+            // Enter：快速打开/生成当前选中组件（或主窗体）的默认事件处理子程序
+            if (info->key == ALG_KEY_ENTER && info->ctrl == 0 && info->alt == 0 && info->shift == 0) {
+                const auto& live = designer.units(app);
+                const size_t target = (app.selected_live_unit < live.size()) ? app.selected_live_unit : 0u;
+                return open_default_unit_event(app, target) ? 1 : 0;
+            }
+            if (info->key == ALG_KEY_DELETE) {
+                return delete_selected_designer_units(app) ? 1 : 0;
+            }
+            const int32_t step = (info->ctrl != 0) ? 8 : 1;
+            if (info->key == ALG_KEY_LEFT)  return nudge_selected_designer_units(app, -step, 0, info->shift != 0) ? 1 : 0;
+            if (info->key == ALG_KEY_RIGHT) return nudge_selected_designer_units(app,  step, 0, info->shift != 0) ? 1 : 0;
+            if (info->key == ALG_KEY_UP)    return nudge_selected_designer_units(app, 0, -step, info->shift != 0) ? 1 : 0;
+            if (info->key == ALG_KEY_DOWN)  return nudge_selected_designer_units(app, 0,  step, info->shift != 0) ? 1 : 0;
+            if (info->ctrl != 0) {
+                const int32_t vk = info->key_code;
+                if (vk == 'A' || vk == 'a') {
+                    std::vector<size_t> all_kids;
+                    for (size_t i = 1; i < designer.units(app).size(); ++i) all_kids.push_back(i);
+                    if (!all_kids.empty()) {
+                        select_designer_units(app, std::move(all_kids), 1);
+                        alg_widget_invalidate(self);
+                        return 1;
+                    }
+                } else if (vk == 'C' || vk == 'c') {
+                    return copy_selected_designer_units(app, false) ? 1 : 0;
+                } else if (vk == 'X' || vk == 'x') {
+                    return copy_selected_designer_units(app, true) ? 1 : 0;
+                } else if (vk == 'V' || vk == 'v') {
+                    return paste_designer_units(app) ? 1 : 0;
+                } else if (vk == 'Z' || vk == 'z') {
+                    return (info->shift != 0 ? designer_redo_cmd(app) : designer_undo_cmd(app)) ? 1 : 0;
+                } else if (vk == 'Y' || vk == 'y') {
+                    return designer_redo_cmd(app) ? 1 : 0;
+                }
+            }
+            return 0;
+        }
+        case ALG_WE_POINTER_DOWN_RIGHT: {
+            alg_widget_set_focus(self);
+            const float wx = b.x + info->x;
+            const float wy = b.y + info->y;
+            if (canvas_editable && designer.is_ready(app)) {
+                const size_t hit_idx = hit_child_unit(wx, wy);
+                const auto cur_sel = active_sel_list();
+                if (hit_idx > 0) {
+                    if (std::find(cur_sel.begin(), cur_sel.end(), hit_idx) == cur_sel.end()) {
+                        select_designer_units(app, {hit_idx}, hit_idx);
+                    }
+                } else {
+                    select_designer_units(app, {}, 0);
+                }
+                alg_widget_invalidate(self);
+            }
+            show_designer_context_menu(app, wx, wy);
+            return 1;
+        }
+        default:
+            return 0;
+    }
+}
+
+
+void attach_native_form(IdeApp& app) {
+    if (app.fne_host.is_bridged()) {
+        if (app.native_host) alg_widget_set_visible(app.native_host, 0);
+        if (app.fne_host.core_loaded()) {
+            std::string fne_err;
+            app.fne_host.set_grid_options(app.show_grid,
+                                          std::clamp(app.general_settings.grid_width, 2, 64),
+                                          std::clamp(app.general_settings.grid_height, 2, 64));
+            if (app.fne_host.create_demo_form(alg_native_handle{}, app.form_w, app.form_h, app.form_title, fne_err)) {
+                refresh_designer_frame(app);
+                return;
+            }
+            app.fne_init_error = fne_err;
+        }
+        return;
+    }
+    if (!app.native_host) return;
+    if (app.fne_host.core_loaded()) {
+        std::string fne_err;
+        if (app.fne_host.create_demo_form(alg_native_host_handle(app.native_host),
+                                          app.form_w, app.form_h, app.form_title, fne_err)) {
+            return;
+        }
+        app.fne_init_error = fne_err;
+    }
+    ec_design_form_desc fd{};
+    fd.title_utf8 = app.form_title.c_str();
+    fd.width = app.form_w;
+    fd.height = app.form_h;
+    fd.bg_rgb = app.form_bg_rgb;
+    fd.show_grid = app.show_grid ? 1 : 0;
+    app.design_form = ec_design_form_create(alg_native_host_handle(app.native_host), &fd);
+}
+
+
+void populate_fne_property_grid(IdeApp& app, size_t unit_index) {
+    auto& designer = active_designer(app);
+    if (!app.prop_grid || !app.fne_host.core_loaded()) return;
+    const auto& live = designer.units(app);
+    if (unit_index >= live.size()) return;
+    app.selected_live_unit = unit_index;
+    app.live_props.clear();
+    app.live_prop_bindings.clear();
+
+    // 收集当前多选有效子组件列表（>= 2 项时进入多选公共属性批量编辑模式）
+    std::vector<size_t> multi_units;
+    if (app.selected_live_units.size() >= 2u) {
+        for (size_t idx : app.selected_live_units) {
+            if (idx > 0 && idx < live.size() &&
+                std::find(multi_units.begin(), multi_units.end(), idx) == multi_units.end()) {
+                multi_units.push_back(idx);
+            }
+        }
+    }
+    app.prop_grid_multi_mode = (multi_units.size() >= 2u);
+
+    if (app.prop_grid_multi_mode) {
+        std::vector<std::vector<FnePropertyItem>> all_raw;
+        std::vector<std::vector<fne_codec::MultiPropInput>> all_in;
+        all_raw.reserve(multi_units.size());
+        all_in.reserve(multi_units.size());
+        for (size_t uidx : multi_units) {
+            std::vector<FnePropertyItem> props;
+            if (!designer.read_properties(app, uidx, props)) return;
+            std::vector<fne_codec::MultiPropInput> in_row;
+            in_row.reserve(props.size());
+            for (const auto& p : props) {
+                in_row.push_back(fne_codec::MultiPropInput{
+                    p.index, p.kind, p.name, p.value_utf8, p.color_argb, p.is_customize, p.is_readonly
+                });
+            }
+            all_raw.push_back(std::move(props));
+            all_in.push_back(std::move(in_row));
+        }
+        const auto common = fne_codec::intersect_multi_unit_properties(multi_units, all_in);
+        app.live_props.reserve(common.size());
+        app.live_prop_bindings.reserve(common.size());
+        for (const auto& row : common) {
+            FnePropertyItem disp = all_raw.front()[row.primary_prop_pos];
+            // 仅当全部选中组件均为只读时才将公共行置只读
+            bool any_editable = false;
+            for (size_t u = 0; u < multi_units.size(); ++u) {
+                const int32_t pidx = row.targets[u].second;
+                for (const auto& pu : all_raw[u]) {
+                    if (pu.index == pidx) {
+                        if (!pu.is_readonly) any_editable = true;
+                        break;
+                    }
+                }
+            }
+            disp.is_readonly = !any_editable;
+            if (row.mixed) {
+                disp.extra_utf8.clear();
+            }
+            PropGridRowBinding bind{};
+            bind.item = disp;
+            bind.mixed = row.mixed;
+            bind.targets = row.targets;
+            app.live_props.push_back(disp);
+            app.live_prop_bindings.push_back(std::move(bind));
+        }
+    } else {
+        std::vector<FnePropertyItem> props;
+        if (!designer.read_properties(app, unit_index, props)) {
+            algui_prop_grid_clear(app.prop_grid);
+            return;
+        }
+        app.live_props.reserve(props.size());
+        app.live_prop_bindings.reserve(props.size());
+        for (auto& p : props) {
+            PropGridRowBinding bind{};
+            bind.item = p;
+            bind.mixed = false;
+            bind.targets.emplace_back(unit_index, p.index);
+            app.live_props.push_back(std::move(p));
+            app.live_prop_bindings.push_back(std::move(bind));
+        }
+    }
+
+    namespace abi = edk::abi;
+    algui_prop_grid_clear(app.prop_grid);
+    for (const auto& bind : app.live_prop_bindings) {
+        const auto& p = bind.item;
+        algui_prop_row_desc rd{};
+        rd.struct_size = sizeof(rd);
+        rd.name_utf8 = p.name.c_str();
+        std::string val_disp = p.value_utf8;
+        rd.description_utf8 = p.description.c_str();
+        std::string opts_joined;
+        bool editable_kind = EdkFneHost::is_property_kind_editable(p.kind) ||
+                             EdkFneHost::is_property_kind_blob_editable(p.kind);
+
+        switch (p.kind) {
+            case abi::PropertyKind::Customize:
+                rd.kind = ALGUI_PROP_ELLIPSIS;
+                editable_kind = true;
+                break;
+            case abi::PropertyKind::Font:
+            case abi::PropertyKind::Pic:
+            case abi::PropertyKind::Icon:
+            case abi::PropertyKind::Music:
+            case abi::PropertyKind::ImageList:
+                rd.kind = ALGUI_PROP_ELLIPSIS;
+                editable_kind = true;
+                if (bind.mixed) val_disp = "(多个值)";
+                break;
+            case abi::PropertyKind::FileName:
+                rd.kind = ALGUI_PROP_TEXT_ELLIPSIS;
+                editable_kind = true;
+                if (bind.mixed) val_disp.clear();
+                break;
+            case abi::PropertyKind::Cursor:
+                if (!p.choices.empty()) {
+                    for (size_t i = 0; i < p.choices.size(); ++i) {
+                        if (i) opts_joined.push_back('\n');
+                        opts_joined += p.choices[i];
+                    }
+                    rd.kind = ALGUI_PROP_ENUM;
+                    rd.options_utf8 = opts_joined.c_str();
+                    if (bind.mixed) val_disp.clear();
+                } else {
+                    rd.kind = ALGUI_PROP_ELLIPSIS;
+                    if (bind.mixed) val_disp = "(多个值)";
+                }
+                editable_kind = true;
+                break;
+            case abi::PropertyKind::Bool:
+                rd.kind = ALGUI_PROP_BOOL;
+                if (bind.mixed) val_disp.clear();
+                break;
+            case abi::PropertyKind::Int:
+                rd.kind = ALGUI_PROP_INT;
+                if (bind.mixed) val_disp.clear();
+                break;
+            case abi::PropertyKind::Double:
+            case abi::PropertyKind::DateTime:
+                rd.kind = ALGUI_PROP_TEXT;
+                if (bind.mixed) val_disp.clear();
+                break;
+            case abi::PropertyKind::PickInt:
+            case abi::PropertyKind::PickSpecInt:
+            case abi::PropertyKind::PickText:
+            case abi::PropertyKind::EditPickText:
+                if (!p.choices.empty()) {
+                    for (size_t i = 0; i < p.choices.size(); ++i) {
+                        if (i) opts_joined.push_back('\n');
+                        opts_joined += p.choices[i];
+                    }
+                    rd.kind = ALGUI_PROP_ENUM;
+                    rd.options_utf8 = opts_joined.c_str();
+                } else {
+                    rd.kind = ALGUI_PROP_TEXT;
+                }
+                if (bind.mixed) val_disp.clear();
+                break;
+            case abi::PropertyKind::Color:
+            case abi::PropertyKind::ColorTrans:
+            case abi::PropertyKind::ColorBack:
+                rd.kind = ALGUI_PROP_COLOR;
+                rd.color_argb = bind.mixed ? ALGUI_PROP_COLOR_UNSET : p.color_argb;
+                if (bind.mixed) val_disp = "(多个值)";
+                if (p.kind == abi::PropertyKind::ColorTrans) {
+                    rd.flags |= ALGUI_PROP_FLAG_COLOR_ALLOW_DEFAULT | ALGUI_PROP_FLAG_COLOR_TRANSPARENT;
+                } else if (p.kind == abi::PropertyKind::ColorBack) {
+                    rd.flags |= ALGUI_PROP_FLAG_COLOR_ALLOW_DEFAULT;
+                }
+                break;
+            default:
+                rd.kind = ALGUI_PROP_TEXT;
+                if (bind.mixed) val_disp.clear();
+                break;
+        }
+
+        rd.value_utf8 = val_disp.c_str();
+        if (app.debug_readonly || p.is_readonly || !editable_kind) rd.flags |= ALGUI_PROP_FLAG_READ_ONLY;
+        if (abi::HasFlag(p.state, abi::PropertyState::HasIndent)) rd.indent = 1;
+        if (abi::HasFlag(p.state, abi::PropertyState::GroupLine)) rd.flags |= ALGUI_PROP_FLAG_GROUP_LINE;
+        algui_prop_grid_add_row(app.prop_grid, &rd);
+    }
+    refresh_prop_event_combo(app);
+}
+
+
+CompIcon guess_extra_unit_icon(const std::string& name) {
+    if (name.find("容器") != std::string::npos || name.find("画板") != std::string::npos) return CompIcon::Canvas;
+    if (name.find("分组") != std::string::npos) return CompIcon::GroupBox;
+    if (name.find("选择框") != std::string::npos || name.find("复选") != std::string::npos) return CompIcon::CheckBox;
+    if (name.find("开关") != std::string::npos) return CompIcon::HScroll;
+    if (name.find("单选") != std::string::npos) return CompIcon::Radio;
+    if (name.find("组合") != std::string::npos) return CompIcon::ComboBox;
+    if (name.find("数字") != std::string::npos) return CompIcon::VScroll;
+    if (name.find("树") != std::string::npos) return CompIcon::LibCatFlow;
+    if (name.find("工具条") != std::string::npos || name.find("菜单") != std::string::npos) return CompIcon::Button;
+    if (name.find("状态条") != std::string::npos) return CompIcon::HScroll;
+    if (name.find("停靠") != std::string::npos || name.find("工作区") != std::string::npos || name.find("选择夹") != std::string::npos) return CompIcon::Tab;
+    if (name.find("表格") != std::string::npos) return CompIcon::CheckList;
+    if (name.find("列表") != std::string::npos) return CompIcon::ListBox;
+    if (name.find("标签") != std::string::npos || name.find("链接") != std::string::npos) return CompIcon::Label;
+    if (name.find("按钮") != std::string::npos) return CompIcon::Button;
+    if (name.find("编辑") != std::string::npos) return CompIcon::EditBox;
+    if (name.find("进度") != std::string::npos) return CompIcon::Progress;
+    if (name.find("滑块") != std::string::npos) return CompIcon::Slider;
+    if (name.find("调节") != std::string::npos || name.find("滚动") != std::string::npos) return CompIcon::VScroll;
+    if (name.find("对话框") != std::string::npos || name.find("打印") != std::string::npos) return CompIcon::FileBox;
+    if (name.find("时钟") != std::string::npos) return CompIcon::LibCatTime;
+    if (name.find("日") != std::string::npos || name.find("月") != std::string::npos) return CompIcon::DatePicker;
+    if (name.find("数据") != std::string::npos || name.find("提供者") != std::string::npos) return CompIcon::LibDbCat;
+    if (name.find("客户") != std::string::npos || name.find("服务") != std::string::npos || name.find("端口") != std::string::npos || name.find("数据报") != std::string::npos) return CompIcon::LibCatNet;
+    if (name.find("媒体") != std::string::npos || name.find("影像") != std::string::npos) return CompIcon::Video;
+    if (name.find("图") != std::string::npos || name.find("动画") != std::string::npos) return CompIcon::PictureBox;
+    if (name.find("颜色") != std::string::npos) return CompIcon::ColorPicker;
+    if (name.find("外形") != std::string::npos) return CompIcon::Shape;
+    return CompIcon::Tab;
+}
+
+
+// ---- 窗体设计器核心联动：事件下拉框、双击生成事件、多选、删除、复制粘贴、微调与 14 键对齐 ----
+
+alg_widget resolve_active_form_code_editor(IdeApp& app, bool activate_tab,
+                                           int32_t* out_asm_idx,
+                                           bool create_if_missing) {
+    if (out_asm_idx) *out_asm_idx = -1;
+    int32_t asm_idx = -1;
+    const bool has_valid_form =
+        app.project_doc.loaded && app.active_form_index >= 0 &&
+        static_cast<size_t>(app.active_form_index) < app.project_doc.raw.resource.forms.size();
+    if (app.project_doc.loaded && !has_valid_form) return 0;
+    if (has_valid_form) {
+        const auto& raw = app.project_doc.raw;
+        const auto index = core::assembly_index_for_form(raw, raw.resource.forms[app.active_form_index]);
+        if (index != std::string::npos) asm_idx = static_cast<int32_t>(index);
+        if (asm_idx < 0) {
+            if (!create_if_missing || app.safe_view_only || app.debug_readonly) {
+                return 0;
+            }
+            size_t created_idx = std::string::npos;
+            bool created_now = false;
+            if (!core::ensure_form_assembly(app.project_doc.raw,
+                                            static_cast<size_t>(app.active_form_index),
+                                            created_idx, &created_now)) {
+                return 0;
+            }
+            asm_idx = static_cast<int32_t>(created_idx);
+            if (created_now) {
+                app.project_doc.dirty = true;
+                if (created_idx == 0) {
+                    (void)sync_code_main_tab_from_project(app);
+                }
+                populate_program_tree(app);
+                if (created_idx < app.project_doc.raw.program.assemblies.size()) {
+                    log_out(app, ALG_CONSOLE_INFO,
+                            "已自动创建窗口程序集: " +
+                                app.project_doc.raw.program.assemblies[created_idx].name);
+                }
+            }
+        }
+    }
+    if (out_asm_idx) *out_asm_idx = asm_idx;
+    const std::string want_key = (asm_idx > 0)
+                                     ? ("code:asm:" + std::to_string(asm_idx))
+                                     : std::string("code:main");
+    for (size_t i = 0; i < app.doc_list.size(); ++i) {
+        if (app.doc_list[i].kind == DocTabInfo::Kind::Code &&
+            (app.doc_list[i].key == want_key || (asm_idx >= 0 && app.doc_list[i].asm_index == asm_idx))) {
+            if (asm_idx == 0 && app.has_loaded_project && app.doc_list[i].asm_index < 0) {
+                (void)sync_code_main_tab_from_project(app);
+            }
+            if (activate_tab) reveal_and_select_doc_tab(app, static_cast<int32_t>(i));
+            return app.doc_list[i].editor;
+        }
+    }
+    if (activate_tab) {
+        if (asm_idx > 0) open_doc_by_key(app, want_key, asm_idx);
+        else open_doc_by_key(app, "code:main");
+        return app.active_code_editor();
+    }
+    if (has_valid_form && asm_idx >= 0) {
+        // 对应窗口程序集尚未打开为文档页签时返回 0，交由 active_form_assembly_source_utf8 按真实程序集格式化
+        return 0;
+    }
+    // 仅在无已加载工程的演示模式下回退到主编辑器
+    for (const auto& d : app.doc_list) {
+        if (d.kind == DocTabInfo::Kind::Code && d.editor != 0) return d.editor;
+    }
+    return app.code_editor;
+}
+
+
+std::string active_form_assembly_source_utf8(IdeApp& app) {
+    int32_t assembly = -1;
+    if (alg_widget ed = resolve_active_form_code_editor(app, false, &assembly, false)) {
+        return export_code_editor_source_utf8(ed);
+    }
+    if (assembly >= 0)
+        return ec::core::format_assembly_source(app.project_doc.raw, assembly, &app.sdk_meta);
+    return {};
+}
+
+
+void refresh_prop_event_combo(IdeApp& app) {
+    auto& designer = active_designer(app);
+    const bool portable = (designer.kind() == DesignerKind::Universal);
+    if (portable) universal::refresh_source(app);
+    if (!app.prop_event) return;
+    app.prop_event_syncing = true;
+    app.prop_event_labels.clear();
+    app.prop_event_options.clear();
+    if (is_project_windowless(app)) {
+        alg_widget_set_style_number(app.prop_event, "combo-event-badges", 0.0f, ALG_STYLE_ANY_STATE);
+        app.prop_event_labels.push_back(app.empty_workspace ? "(未打开工程)" : "(当前工程无窗口组件)");
+        const alg_item_model m = make_string_vec_model(&app.prop_event_labels);
+        algui_combo_box_set_model(app.prop_event, &m);
+        algui_combo_box_set_selected(app.prop_event, 0);
+        app.prop_event_syncing = false;
+        return;
+    }
+    alg_widget_set_style_number(app.prop_event, "combo-event-badges", 1.0f, ALG_STYLE_ANY_STATE);
+    if (app.prop_grid_multi_mode) {
+        app.prop_event_labels.push_back("多选状态（请单选组件编辑事件）");
+        const alg_item_model m = make_string_vec_model(&app.prop_event_labels);
+        algui_combo_box_set_model(app.prop_event, &m);
+        algui_combo_box_set_selected(app.prop_event, 0);
+        app.prop_event_syncing = false;
+        return;
+    }
+    const auto& units = designer.units(app);
+    size_t handled_count = 0;
+    if ((portable || app.fne_host.core_loaded()) && app.selected_live_unit < units.size()) {
+        app.prop_event_options = designer.unit_events(app, app.selected_live_unit);
+        for (const auto& ev : app.prop_event_options) {
+            if (!ev.is_separator && ev.handled) ++handled_count;
+        }
+    }
+    if (handled_count > 0) {
+        app.prop_event_labels.push_back(
+            "选择加入事件 (已存在 " + std::to_string(handled_count) + ")");
+    } else {
+        app.prop_event_labels.push_back("选择加入事件处理子程序...");
+    }
+    for (const auto& ev : app.prop_event_options) {
+        if (ev.is_separator) {
+            app.prop_event_labels.push_back(ev.name);
+        } else {
+            app.prop_event_labels.push_back((ev.handled ? "√ " : "   ") + ev.name);
+        }
+    }
+    const alg_item_model m = make_string_vec_model(&app.prop_event_labels);
+    algui_combo_box_set_model(app.prop_event, &m);
+    algui_combo_box_set_selected(app.prop_event, 0);
+    app.prop_event_syncing = false;
+}
+
+
+void select_designer_units(IdeApp& app, std::vector<size_t> units, size_t fallback_primary) {
+    auto& designer = active_designer(app);
+    const auto& live = designer.units(app);
+    std::vector<size_t> clean;
+    clean.reserve(units.size());
+    for (size_t idx : units) {
+        if (idx > 0 && idx < live.size() && std::find(clean.begin(), clean.end(), idx) == clean.end()) {
+            clean.push_back(idx);
+        }
+    }
+    app.selected_live_units = std::move(clean);
+    const size_t primary = !app.selected_live_units.empty()
+        ? app.selected_live_units.front()
+        : (fallback_primary < live.size() ? fallback_primary : 0u);
+    refresh_prop_target_combo(app, primary);
+    if (primary < live.size()) {
+        show_unit_type_hint(app, live[primary].data_type, live[primary].type_name);
+    }
+    if (is_active_tab_form(app)) refresh_locate_toolbar(app);
+    if (designer.kind() == DesignerKind::Universal) universal::highlight_selected_in_source(app);
+    sync_toolbar_state(app);
+    sync_statusbar_context_only(app);
+    if (auto canvas = active_designer_canvas(app)) alg_widget_invalidate(canvas);
+}
+
+
+int32_t find_sub_first_body_row(alg_widget ed, int32_t sub_row) {
+    if (!ed || sub_row < 0) return -1;
+    const int32_t rows = algui_code_editor_row_count(ed);
+    for (int32_t k = sub_row + 1; k < rows; ++k) {
+        const int32_t kind = algui_code_editor_row_decl_kind(ed, k);
+        if (kind == ALGUI_CODE_DECL_PARAM || kind == ALGUI_CODE_DECL_LOCAL) continue;
+        if (kind == ALGUI_CODE_DECL_NONE) return k;
+        break;
+    }
+    return -1;
+}
+
+
+bool focus_or_append_event_handler(IdeApp& app, const std::string& handler_name, const std::string& decl_block) {
+    if (handler_name.empty()) return false;
+    int32_t asm_idx = -1;
+    alg_widget ed = resolve_active_form_code_editor(app, /*activate_tab=*/true, &asm_idx,
+                                                    /*create_if_missing=*/!decl_block.empty());
+    if (!ed) return false;
+
+    auto focus_handler_body = [&](int32_t sub_row) {
+        int32_t body_r = find_sub_first_body_row(ed, sub_row);
+        if (body_r < 0 && !app.debug_readonly) {
+            // 若旧子程序缺少可编辑代码行，自动在其参数/局部变量后补一行空白语句
+            algui_code_editor_focus_cell(ed, sub_row, 0, 0);
+            (void)algui_code_editor_exec_action(ed, ALGUI_CODE_ACT_INSERT_LINE_BELOW, 0);
+            body_r = find_sub_first_body_row(ed, sub_row);
+        }
+        const int32_t focus_r = (body_r >= 0) ? body_r : sub_row;
+        algui_code_editor_scroll_to_row(ed, sub_row);
+        if (focus_r != sub_row) algui_code_editor_scroll_to_row(ed, focus_r);
+        algui_code_editor_focus_cell(ed, focus_r, 0, 1);
+    };
+
+    // 1) 若已存在该事件处理子程序，直接滚动并定位到函数体首行进入可输入状态（不重复创建）
+    const int32_t rows = algui_code_editor_row_count(ed);
+    for (int32_t r = 0; r < rows; ++r) {
+        if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_SUB) continue;
+        const char* cname = algui_code_editor_cell_text(ed, r, 0);
+        if (cname && handler_name == cname) {
+            focus_handler_body(r);
+            refresh_locate_toolbar(app);
+            refresh_prop_event_combo(app);
+            sync_status_and_title(app, ("已转到事件子程序: " + handler_name).c_str());
+            return true;
+        }
+    }
+
+    // 2) 不存在则追加新事件处理子程序，并直接落光标到函数体首行可编辑状态
+    if (decl_block.empty() || app.debug_readonly) return false;
+    if (!append_decl_row_in_editor(app, ed, decl_block, ALGUI_CODE_DECL_SUB, /*start_edit_name=*/false)) {
+        return false;
+    }
+    const int32_t new_rows = algui_code_editor_row_count(ed);
+    for (int32_t r = new_rows - 1; r >= 0; --r) {
+        if (algui_code_editor_row_decl_kind(ed, r) == ALGUI_CODE_DECL_SUB) {
+            const char* cname = algui_code_editor_cell_text(ed, r, 0);
+            if (cname && handler_name == cname) {
+                focus_handler_body(r);
+                break;
+            }
+        }
+    }
+    refresh_locate_toolbar(app);
+    refresh_prop_event_combo(app);
+    log_out(app, ALG_CONSOLE_INFO, "已生成事件处理子程序: " + handler_name);
+    sync_status_and_title(app, ("已生成事件子程序: " + handler_name).c_str());
+    return true;
+}
+
+
+bool open_or_create_unit_event(IdeApp& app, size_t unit_index, const core::UnitEventOption& ev) {
+    if (ev.is_separator || ev.name.empty()) return false;
+    auto& designer = active_designer(app);
+    const auto& units = designer.units(app);
+    const bool portable = (designer.kind() == DesignerKind::Universal);
+    if ((!portable && !app.fne_host.core_loaded()) || unit_index >= units.size()) return false;
+    if (portable && app.universal.source_dirty) {
+        sync_status_and_title(app, "请先应用或重置源码面板中的修改");
+        return false;
+    }
+    const auto& unit = units[unit_index];
+    const auto name = core::event_handler_name(unit.name, ev.name);
+    auto source = core::build_event_handler_sub_source(unit.name, ev, app.sdk_meta);
+    if (portable && unit_index == 0 && ev.return_type == edk::abi::sdt_bool) source += "返回 (真)\n";
+    return focus_or_append_event_handler(app, name, source);
+}
+
+
+bool open_default_unit_event(IdeApp& app, size_t unit_index) {
+    auto& designer = active_designer(app);
+    const auto& units = designer.units(app);
+    if (unit_index >= units.size()) return false;
+    const bool portable = (designer.kind() == DesignerKind::Universal);
+    if (portable && unit_index == 0) {
+        const auto options = designer.unit_events(app, 0);
+        return !options.empty() && open_or_create_unit_event(app, 0, options.front());
+    }
+    if (!portable && !app.fne_host.core_loaded()) return false;
+    const auto& u = units[unit_index];
+    core::UnitEventOption ev;
+    if (!core::find_default_unit_event(app.sdk_meta, u.data_type, u.name, ev, active_form_assembly_source_utf8(app))) {
+        return false;
+    }
+    return open_or_create_unit_event(app, unit_index, ev);
+}
+
+
+bool open_or_create_menu_click_event(IdeApp& app, const std::string& menu_name) {
+    if (menu_name.empty()) return false;
+    core::UnitEventOption ev;
+    ev.name = "被选择";
+    const std::string hname = core::event_handler_name(menu_name, ev.name);
+    const std::string block = core::build_event_handler_sub_source(menu_name, ev, app.sdk_meta);
+    return focus_or_append_event_handler(app, hname, block);
+}
+
+
+std::vector<size_t> current_designer_child_selection(const IdeApp& app) {
+    const auto& units = active_designer(app).units(app);
+    std::vector<size_t> sel;
+    for (size_t idx : app.selected_live_units) {
+        if (idx > 0 && idx < units.size() && std::find(sel.begin(), sel.end(), idx) == sel.end()) {
+            sel.push_back(idx);
+        }
+    }
+    if (sel.empty() && app.selected_live_unit > 0 && app.selected_live_unit < units.size()) {
+        sel.push_back(app.selected_live_unit);
+    }
+    return sel;
+}
+
+
+bool delete_selected_designer_units(IdeApp& app) {
+    return active_designer(app).erase_selected(app);
+}
+
+
+bool copy_selected_designer_units(IdeApp& app, bool cut) {
+    return active_designer(app).copy_selected(app, cut);
+}
+
+
+bool paste_designer_units(IdeApp& app) {
+    return active_designer(app).paste(app);
+}
+
+
+void set_selected_units_locked(IdeApp& app, bool lock_state) {
+    if (app.debug_readonly) return;
+    const auto sel = current_designer_child_selection(app);
+    const auto& units = active_designer(app).units(app);
+    if (sel.empty()) return;
+    core::DesignerFormState before_st;
+    const bool has_before = capture_current_designer_state(app, lock_state ? "锁定组件" : "解除锁定", before_st);
+    size_t changed = 0;
+    for (size_t idx : sel) {
+        if (idx == 0 || idx >= units.size()) continue;
+        const uint32_t uid = units[idx].id;
+        if (lock_state) {
+            if (app.locked_unit_ids.insert(uid).second) ++changed;
+        } else {
+            if (app.locked_unit_ids.erase(uid) > 0) ++changed;
+        }
+    }
+    if (changed > 0) {
+        if (has_before) push_captured_designer_undo(app, std::move(before_st));
+        mark_active_form_tab_unsaved(app);
+    }
+    sync_toolbar_state(app);
+    if (alg_widget c = active_designer_canvas(app)) alg_widget_invalidate(c);
+    sync_status_and_title(app, lock_state ? "已锁定选中的组件（空心手柄，不可拖动/改尺寸）"
+                                          : "已解除选中组件的锁定状态");
+}
+
+
+bool nudge_selected_designer_units(IdeApp& app, int32_t dx, int32_t dy, bool resize_mode) {
+    if (app.debug_readonly) return false;
+    const auto sel = current_designer_child_selection(app);
+    if (sel.empty()) return false;
+    auto& designer = active_designer(app);
+    core::DesignerFormState before_st;
+    const bool has_before = capture_current_designer_state(app, resize_mode ? "调整组件尺寸" : "移动组件", before_st);
+    const auto units = designer.units(app);
+    bool changed = false;
+    for (size_t idx : sel) {
+        if (idx == 0 || idx >= units.size() || is_designer_unit_locked(app, idx)) continue;
+        if (!resize_mode && unit_has_ancestor_in_selection(units, idx, sel)) continue;
+        const auto& u = units[idx];
+        int32_t nl = u.left, nt = u.top, nw = u.width, nh = u.height;
+        if (resize_mode) {
+            nw = std::max<int32_t>(12, nw + dx);
+            nh = std::max<int32_t>(12, nh + dy);
+        } else {
+            nl = std::max<int32_t>(0, nl + dx);
+            nt = std::max<int32_t>(0, nt + dy);
+        }
+        if (designer.move_unit(app, idx, nl, nt, nw, nh)) changed = true;
+    }
+    if (changed) {
+        if (has_before) push_captured_designer_undo(app, std::move(before_st));
+        mark_active_form_tab_unsaved(app);
+        refresh_designer_frame(app);
+        populate_fne_property_grid(app, app.selected_live_unit);
+        sync_status_and_title(app);
+    }
+    return changed;
+}
+
+
+bool apply_designer_alignment(IdeApp& app, core::DesignerAlignOp op) {
+    if (app.debug_readonly) return false;
+    const auto raw_sel = current_designer_child_selection(app);
+    std::vector<size_t> sel;
+    for (size_t idx : raw_sel) {
+        if (!is_designer_unit_locked(app, idx)) sel.push_back(idx);
+    }
+    if (sel.empty()) {
+        sync_status_and_title(app, raw_sel.empty() ? "请先在设计窗中选中至少一个子组件"
+                                                   : "所选组件已锁定，无法对齐布局");
+        return false;
+    }
+    auto& designer = active_designer(app);
+    const auto units = designer.units(app);
+    std::vector<core::DesignerRect> rects;
+    rects.reserve(units.size());
+    for (const auto& u : units) rects.push_back({u.left, u.top, u.width, u.height});
+
+    const DesignerClientSize cli = designer.client_size(app);
+    const int32_t client_w = (cli.width > 0) ? cli.width : std::max<int32_t>(60, app.form_w - 16);
+    const int32_t client_h = (cli.height > 0) ? cli.height : std::max<int32_t>(40, app.form_h - 39);
+    if (!core::compute_designer_alignment(op, client_w, client_h, rects, sel, 8, 8)) {
+        sync_status_and_title(app, sel.size() < 2 ? "该对齐/等尺寸操作需要同时选中 2 个以上组件（Ctrl+点选或框选）"
+                                                  : "当前组件已对齐，无需调整");
+        return false;
+    }
+    core::DesignerFormState before_st;
+    const bool has_before = capture_current_designer_state(app, "对齐布局", before_st);
+    bool any = false;
+    for (size_t idx : sel) {
+        if (idx == 0 || idx >= rects.size()) continue;
+        const auto& r = rects[idx];
+        if (designer.move_unit(app, idx, r.left, r.top, r.width, r.height)) any = true;
+    }
+    if (any) {
+        if (has_before) push_captured_designer_undo(app, std::move(before_st));
+        mark_active_form_tab_unsaved(app);
+        refresh_designer_frame(app);
+        populate_fne_property_grid(app, app.selected_live_unit);
+        sync_status_and_title(app, ("已对选中的 " + std::to_string(sel.size()) + " 个组件执行布局对齐").c_str());
+    }
+    return any;
+}
+
+
+// 编辑命令只作用于当前可见页。
+const DocTabInfo* current_editor_tab(const IdeApp& app) {
+    if (app.empty_workspace || !app.doc_tabs) return nullptr;
+    const int i = algui_tab_selected(app.doc_tabs);
+    if (i < 0 || static_cast<size_t>(i) >= app.doc_list.size() || is_doc_tab_hidden(app, i)) return nullptr;
+    const auto& tab = app.doc_list[static_cast<size_t>(i)];
+    return tab.kind == DocTabInfo::Kind::Code && tab.editor ? &tab : nullptr;
+}
+
+void edit_clipboard_copy(IdeApp& app) {
+    const auto* tab = current_editor_tab(app);
+    if (!tab && !is_active_tab_form(app)) return;
+    if (!tab) { (void)copy_selected_designer_units(app, false); return; }
+    const alg_widget ce = tab->editor;
+    if (algui_code_editor_copy_selection(ce)) {
+        const int32_t nsel = algui_code_editor_selected_row_count(ce);
+        if (nsel > 0) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "已复制选中的 %d 行代码到剪贴板", nsel);
+            sync_status_and_title(app, buf);
+        } else {
+            sync_status_and_title(app, "已复制代码文本到剪贴板");
+        }
+    }
+}
+
+
+void edit_clipboard_cut(IdeApp& app) {
+    if (app.debug_readonly || app.safe_view_only) return;
+    const auto* tab = current_editor_tab(app);
+    if (!tab && !is_active_tab_form(app)) return;
+    if (!tab) { (void)copy_selected_designer_units(app, true); return; }
+    const alg_widget ce = tab->editor;
+    const int32_t nsel = algui_code_editor_selected_row_count(ce);
+    if (algui_code_editor_cut_selection(ce)) {
+        mark_code_editor_unsaved(app, ce);
+        if (nsel > 0) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "已剪切选中的 %d 行代码", nsel);
+            sync_status_and_title(app, buf);
+        } else {
+            sync_status_and_title(app, "已剪切代码文本");
+        }
+    }
+}
+
+
+void edit_clipboard_paste(IdeApp& app) {
+    if (app.debug_readonly || app.safe_view_only) return;
+    const auto* tab = current_editor_tab(app);
+    if (!tab && !is_active_tab_form(app)) return;
+    if (!tab) { (void)paste_designer_units(app); return; }
+    const alg_widget ce = tab->editor;
+    if (try_smart_paste_in_editor(app, ce)) return;
+    if (algui_code_editor_paste_selection(ce)) {
+        mark_code_editor_unsaved(app, ce);
+        sync_status_and_title(app, "已粘贴剪贴板代码");
+    }
+}
+
+
+void edit_select_all(IdeApp& app) {
+    const auto* tab = current_editor_tab(app);
+    if (!tab && !is_active_tab_form(app)) return;
+    if (!tab) {
+        std::vector<size_t> all_kids;
+        for (size_t i = 1; i < active_designer(app).units(app).size(); ++i) all_kids.push_back(i);
+        if (!all_kids.empty()) {
+            select_designer_units(app, std::move(all_kids), 1);
+            sync_status_and_title(app, ("已全选设计窗中的 " + std::to_string(app.selected_live_units.size()) + " 个组件").c_str());
+        }
+        return;
+    }
+    const alg_widget ce = tab->editor;
+    algui_code_editor_select_all(ce);
+    const int32_t nsel = algui_code_editor_selected_row_count(ce);
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "已全选当前代码页（共 %d 行）", nsel);
+    sync_status_and_title(app, buf);
+}
+
+
+void edit_delete_selection(IdeApp& app) {
+    if (app.debug_readonly || app.safe_view_only) return;
+    const auto* tab = current_editor_tab(app);
+    if (!tab && !is_active_tab_form(app)) return;
+    if (!tab) { (void)delete_selected_designer_units(app); return; }
+    const alg_widget ce = tab->editor;
+    if (algui_code_editor_delete_selection(ce)) {
+        mark_code_editor_unsaved(app, ce);
+        sync_status_and_title(app, "已删除选中的代码行");
+    }
+}
+
+
+} // namespace easycore_ide

@@ -1,0 +1,9 @@
+LIBRARY ntdll.dll
+EXPORTS
+    _alldiv
+    _alldvrm
+    _allrem
+    _aulldiv
+    _aulldvrm
+    _aullrem
+    _chkstk

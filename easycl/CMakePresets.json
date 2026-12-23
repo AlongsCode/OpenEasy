@@ -1,0 +1,30 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "win32-release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/llvm-win32-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "cl"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "win32-release",
+      "configurePreset": "win32-release",
+      "jobs": 6
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "win32-release",
+      "configurePreset": "win32-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

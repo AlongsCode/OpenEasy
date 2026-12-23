@@ -1,0 +1,121 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	全局命令一	figures_fn_Global_function1	figures_fn_Global_function1	commands/fn_Global_function1.cpp
+1	???		edk_Figures_cmd_1	commands/edk_Figures_cmd_1.cpp
+2	???		edk_Figures_cmd_2	commands/edk_Figures_cmd_2.cpp
+3	???		edk_Figures_cmd_3	commands/edk_Figures_cmd_3.cpp
+4	???		edk_Figures_cmd_4	commands/edk_Figures_cmd_4.cpp
+5	???		edk_Figures_cmd_5	commands/edk_Figures_cmd_5.cpp
+6	???		edk_Figures_cmd_6	commands/edk_Figures_cmd_6.cpp
+7	???		edk_Figures_cmd_7	commands/edk_Figures_cmd_7.cpp
+8	???		edk_Figures_cmd_8	commands/edk_Figures_cmd_8.cpp
+9	???		edk_Figures_cmd_9	commands/edk_Figures_cmd_9.cpp
+10	???		edk_Figures_cmd_10	commands/edk_Figures_cmd_10.cpp
+11	???		edk_Figures_cmd_11	commands/edk_Figures_cmd_11.cpp
+12	???		edk_Figures_cmd_12	commands/edk_Figures_cmd_12.cpp
+13	???		edk_Figures_cmd_13	commands/edk_Figures_cmd_13.cpp
+14	???		edk_Figures_cmd_14	commands/edk_Figures_cmd_14.cpp
+15	???		edk_Figures_cmd_15	commands/edk_Figures_cmd_15.cpp
+16	???		edk_Figures_cmd_16	commands/edk_Figures_cmd_16.cpp
+17	???		edk_Figures_cmd_17	commands/edk_Figures_cmd_17.cpp
+18	???		edk_Figures_cmd_18	commands/edk_Figures_cmd_18.cpp
+19	???		edk_Figures_cmd_19	commands/edk_Figures_cmd_19.cpp
+20	加入文档	figures_fn_vgc_AddDocument	figures_fn_vgc_AddDocument	commands/fn_vgc_AddDocument.cpp
+21	???		edk_Figures_cmd_21	commands/edk_Figures_cmd_21.cpp
+22	删除文档	figures_fn_vgc_DeleteDocument	figures_fn_vgc_DeleteDocument	commands/fn_vgc_DeleteDocument.cpp
+23	???		edk_Figures_cmd_23	commands/edk_Figures_cmd_23.cpp
+24	???		edk_Figures_cmd_24	commands/edk_Figures_cmd_24.cpp
+25	取操作接口	figures_fn_vgc_GetComs	figures_fn_vgc_GetComs	commands/fn_vgc_GetComs.cpp
+26	加入图形	figures_fn_vgc_AddCom	figures_fn_vgc_AddCom	commands/fn_vgc_AddCom.cpp
+27	取实际宽度	figures_fn_vgc_GetRealWidth	figures_fn_vgc_GetRealWidth	commands/fn_vgc_GetRealWidth.cpp
+28	取实际高度	figures_fn_vgc_GetRealHeight	figures_fn_vgc_GetRealHeight	commands/fn_vgc_GetRealHeight.cpp
+29	取所有图形索引	figures_fn_vgc_GetAllComIndex	figures_fn_vgc_GetAllComIndex	commands/fn_vgc_GetAllComIndex.cpp
+30	取选中图形索引	figures_fn_vgc_GetPickedComIndex	figures_fn_vgc_GetPickedComIndex	commands/fn_vgc_GetPickedComIndex.cpp
+31	???		edk_Figures_cmd_31	commands/edk_Figures_cmd_31.cpp
+32	???		edk_Figures_cmd_32	commands/edk_Figures_cmd_32.cpp
+33	???		edk_Figures_cmd_33	commands/edk_Figures_cmd_33.cpp
+34	???		edk_Figures_cmd_34	commands/edk_Figures_cmd_34.cpp
+35	???		edk_Figures_cmd_35	commands/edk_Figures_cmd_35.cpp
+36	???		edk_Figures_cmd_36	commands/edk_Figures_cmd_36.cpp
+37	???		edk_Figures_cmd_37	commands/edk_Figures_cmd_37.cpp
+38	???		edk_Figures_cmd_38	commands/edk_Figures_cmd_38.cpp
+39	刷新显示	figures_fn_vgc_UpdateWindow	figures_fn_vgc_UpdateWindow	commands/fn_vgc_UpdateWindow.cpp
+40	取图形接口	figures_fn_vg_GetCom	figures_fn_vg_GetCom	commands/fn_vg_GetCom.cpp
+41	刷新显示	figures_fn_vg_UpdateWindow	figures_fn_vg_UpdateWindow	commands/fn_vg_UpdateWindow.cpp
+42	???		edk_Figures_cmd_42	commands/edk_Figures_cmd_42.cpp
+43	???		edk_Figures_cmd_43	commands/edk_Figures_cmd_43.cpp
+44	???		edk_Figures_cmd_44	commands/edk_Figures_cmd_44.cpp
+45	???		edk_Figures_cmd_45	commands/edk_Figures_cmd_45.cpp
+46	???		edk_Figures_cmd_46	commands/edk_Figures_cmd_46.cpp
+47	???		edk_Figures_cmd_47	commands/edk_Figures_cmd_47.cpp
+48	???		edk_Figures_cmd_48	commands/edk_Figures_cmd_48.cpp
+49	???		edk_Figures_cmd_49	commands/edk_Figures_cmd_49.cpp
+50	???		edk_Figures_cmd_50	commands/edk_Figures_cmd_50.cpp
+51	???		edk_Figures_cmd_51	commands/edk_Figures_cmd_51.cpp
+52	???		edk_Figures_cmd_52	commands/edk_Figures_cmd_52.cpp
+53	???		edk_Figures_cmd_53	commands/edk_Figures_cmd_53.cpp
+54	???		edk_Figures_cmd_54	commands/edk_Figures_cmd_54.cpp
+55	???		edk_Figures_cmd_55	commands/edk_Figures_cmd_55.cpp
+56	???		edk_Figures_cmd_56	commands/edk_Figures_cmd_56.cpp
+57	???		edk_Figures_cmd_57	commands/edk_Figures_cmd_57.cpp
+58	???		edk_Figures_cmd_58	commands/edk_Figures_cmd_58.cpp
+59	???		edk_Figures_cmd_59	commands/edk_Figures_cmd_59.cpp
+60	构造函数	figures_fn_ComProperty_Constructor	figures_fn_ComProperty_Constructor	commands/fn_ComProperty_Constructor.cpp
+61	复制构造函数	figures_fn_ComProperty_CopyConstructor	figures_fn_ComProperty_CopyConstructor	commands/fn_ComProperty_CopyConstructor.cpp
+62	析构函数	figures_fn_ComProperty_Destructor	figures_fn_ComProperty_Destructor	commands/fn_ComProperty_Destructor.cpp
+63	???		edk_Figures_cmd_63	commands/edk_Figures_cmd_63.cpp
+64	刷新显示	figures_fn_ComProperty_UpdateCom	figures_fn_ComProperty_UpdateCom	commands/fn_ComProperty_UpdateCom.cpp
+65	置位置和大小	figures_fn_ComProperty_SetRectMM	figures_fn_ComProperty_SetRectMM	commands/fn_ComProperty_SetRectMM.cpp
+66	取位置和大小	figures_fn_ComProperty_GetRectMM	figures_fn_ComProperty_GetRectMM	commands/fn_ComProperty_GetRectMM.cpp
+67	移动	figures_fn_ComProperty_SetRectPixel	figures_fn_ComProperty_SetRectPixel	commands/fn_ComProperty_SetRectPixel.cpp
+68	取图形区域	figures_fn_ComProperty_GetRectPixel	figures_fn_ComProperty_GetRectPixel	commands/fn_ComProperty_GetRectPixel.cpp
+69	置边线	figures_fn_ComProperty_SetLine	figures_fn_ComProperty_SetLine	commands/fn_ComProperty_SetLine.cpp
+70	取边线	figures_fn_ComProperty_GetLine	figures_fn_ComProperty_GetLine	commands/fn_ComProperty_GetLine.cpp
+71	置文本对齐方式	figures_fn_ComProperty_SetAlign	figures_fn_ComProperty_SetAlign	commands/fn_ComProperty_SetAlign.cpp
+72	取文本对齐方式	figures_fn_ComProperty_GetAlign	figures_fn_ComProperty_GetAlign	commands/fn_ComProperty_GetAlign.cpp
+73	置文本	figures_fn_ComProperty_SetText	figures_fn_ComProperty_SetText	commands/fn_ComProperty_SetText.cpp
+74	取文本	figures_fn_ComProperty_GetText	figures_fn_ComProperty_GetText	commands/fn_ComProperty_GetText.cpp
+75	置文本字体	figures_fn_ComProperty_SetFont	figures_fn_ComProperty_SetFont	commands/fn_ComProperty_SetFont.cpp
+76	置文本字体属性	figures_fn_ComProperty_SetFontBase	figures_fn_ComProperty_SetFontBase	commands/fn_ComProperty_SetFontBase.cpp
+77	取文本字体属性	figures_fn_ComProperty_GetFont	figures_fn_ComProperty_GetFont	commands/fn_ComProperty_GetFont.cpp
+78	置旋转角度	figures_fn_ComProperty_SetAngle	figures_fn_ComProperty_SetAngle	commands/fn_ComProperty_SetAngle.cpp
+79	取旋转角度	figures_fn_ComProperty_GetAngle	figures_fn_ComProperty_GetAngle	commands/fn_ComProperty_GetAngle.cpp
+80	置阴影	figures_fn_ComProperty_SetShadow	figures_fn_ComProperty_SetShadow	commands/fn_ComProperty_SetShadow.cpp
+81	取阴影	figures_fn_ComProperty_GetShadow	figures_fn_ComProperty_GetShadow	commands/fn_ComProperty_GetShadow.cpp
+82	置填充风格	figures_fn_ComProperty_SetFillType	figures_fn_ComProperty_SetFillType	commands/fn_ComProperty_SetFillType.cpp
+83	置填充底纹类型	figures_fn_ComProperty_SetFillBrushType	figures_fn_ComProperty_SetFillBrushType	commands/fn_ComProperty_SetFillBrushType.cpp
+84	置填充色	figures_fn_ComProperty_SetFillColor	figures_fn_ComProperty_SetFillColor	commands/fn_ComProperty_SetFillColor.cpp
+85	置填充图片	figures_fn_ComProperty_SetFillPic	figures_fn_ComProperty_SetFillPic	commands/fn_ComProperty_SetFillPic.cpp
+86	取填充属性	figures_fn_ComProperty_GetFill	figures_fn_ComProperty_GetFill	commands/fn_ComProperty_GetFill.cpp
+87	???		edk_Figures_cmd_87	commands/edk_Figures_cmd_87.cpp
+88	???		edk_Figures_cmd_88	commands/edk_Figures_cmd_88.cpp
+89	???		edk_Figures_cmd_89	commands/edk_Figures_cmd_89.cpp
+90	???		edk_Figures_cmd_90	commands/edk_Figures_cmd_90.cpp
+91	???		edk_Figures_cmd_91	commands/edk_Figures_cmd_91.cpp
+92	???		edk_Figures_cmd_92	commands/edk_Figures_cmd_92.cpp
+93	???		edk_Figures_cmd_93	commands/edk_Figures_cmd_93.cpp
+94	???		edk_Figures_cmd_94	commands/edk_Figures_cmd_94.cpp
+95	???		edk_Figures_cmd_95	commands/edk_Figures_cmd_95.cpp
+96	置图形类型	figures_fn_ComProperty_SetComType	figures_fn_ComProperty_SetComType	commands/fn_ComProperty_SetComType.cpp
+97	取图形类型	figures_fn_ComProperty_GetComType	figures_fn_ComProperty_GetComType	commands/fn_ComProperty_GetComType.cpp
+98	置自定义图形	figures_fn_ComProperty_SetDrawData	figures_fn_ComProperty_SetDrawData	commands/fn_ComProperty_SetDrawData.cpp
+99	取绘图数据	figures_fn_ComProperty_GetDrawData	figures_fn_ComProperty_GetDrawData	commands/fn_ComProperty_GetDrawData.cpp
+100	???		edk_Figures_cmd_100	commands/edk_Figures_cmd_100.cpp
+101	???		edk_Figures_cmd_101	commands/edk_Figures_cmd_101.cpp
+102	刷新	figures_fn_ComProperty_RefreshComs	figures_fn_ComProperty_RefreshComs	commands/fn_ComProperty_RefreshComs.cpp
+103	选中	figures_fn_ComProperty_PickComs	figures_fn_ComProperty_PickComs	commands/fn_ComProperty_PickComs.cpp
+104	是否已选中	figures_fn_ComProperty_IsPicked	figures_fn_ComProperty_IsPicked	commands/fn_ComProperty_IsPicked.cpp
+105	复制	figures_fn_ComProperty_CopyComs	figures_fn_ComProperty_CopyComs	commands/fn_ComProperty_CopyComs.cpp
+106	粘贴	figures_fn_ComProperty_PasteComs	figures_fn_ComProperty_PasteComs	commands/fn_ComProperty_PasteComs.cpp
+107	删除	figures_fn_ComProperty_DeleteComs	figures_fn_ComProperty_DeleteComs	commands/fn_ComProperty_DeleteComs.cpp
+108	剪切	figures_fn_ComProperty_CutComs	figures_fn_ComProperty_CutComs	commands/fn_ComProperty_CutComs.cpp
+109	锁定	figures_fn_ComProperty_LockComs	figures_fn_ComProperty_LockComs	commands/fn_ComProperty_LockComs.cpp
+110	取消锁定	figures_fn_ComProperty_UnlockComs	figures_fn_ComProperty_UnlockComs	commands/fn_ComProperty_UnlockComs.cpp
+111	调整层次	figures_fn_ComProperty_ZOrderComs	figures_fn_ComProperty_ZOrderComs	commands/fn_ComProperty_ZOrderComs.cpp
+112	排列	figures_fn_ComProperty_AlignComs	figures_fn_ComProperty_AlignComs	commands/fn_ComProperty_AlignComs.cpp
+113	微调	figures_fn_ComProperty_PositionComs	figures_fn_ComProperty_PositionComs	commands/fn_ComProperty_PositionComs.cpp
+114	翻转	figures_fn_ComProperty_OverturnComs	figures_fn_ComProperty_OverturnComs	commands/fn_ComProperty_OverturnComs.cpp
+115	跳转	figures_fn_ComProperty_Jump	figures_fn_ComProperty_Jump	commands/fn_ComProperty_Jump.cpp
+116	组合	figures_fn_ComProperty_Group	figures_fn_ComProperty_Group	commands/fn_ComProperty_Group.cpp
+117	分解	figures_fn_ComProperty_UnGroup	figures_fn_ComProperty_UnGroup	commands/fn_ComProperty_UnGroup.cpp
+118	???		edk_Figures_cmd_118	commands/edk_Figures_cmd_118.cpp
+119	???		edk_Figures_cmd_119	commands/edk_Figures_cmd_119.cpp

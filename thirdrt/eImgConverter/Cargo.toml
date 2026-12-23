@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "e_img_converter"
+version = "2.0.4"
+edition = "2021"
+publish = false
+
+[lib]
+name = "e_img_converter"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../edk/rust/crates/edk" }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "tiff", "png", "pnm"] }
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+pcx = "0.2"
+tiff = { version = "0.11", default-features = false }
+tempfile = { version = "3", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

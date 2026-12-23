@@ -1,0 +1,49 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "签名证书文件：", "style": { "width": "96px" } },
+            { "type": "edit_box", "id": "cs_cert", "class": "dlg-input", "style": { "flex": "1", "placeholder": "选择代码签名证书 (.pfx / .p12)" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "...", "command": "browse_cert", "style": { "width": "34px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "证书私钥密码：", "style": { "width": "96px" } },
+            { "type": "edit_box", "id": "cs_pwd", "class": "dlg-input", "style": { "flex": "1", "password": "1", "placeholder": "输入证书保护口令（可选）" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "待签名/验证的模块或支持库文件：", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "加入(&A)...", "command": "add_file", "style": { "width": "86px" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "删除(&R)", "command": "del_file", "style": { "width": "74px" } }
+          ]
+        },
+        { "type": "list_view", "id": "cs_list", "class": "dlg-list" },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "签名(&S)", "command": "do_sign", "style": { "width": "86px" } },
+            { "type": "button", "class": "dlg-btn", "text": "验证签名", "command": "do_verify", "style": { "width": "86px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消签名(&U)", "command": "do_unsign", "style": { "width": "98px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

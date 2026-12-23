@@ -1,0 +1,5 @@
+编号	命令名	原符号	生成符号	源文件
+0	编码转换	iconv_fn_Global_iconv	iconv_fn_Global_iconv	commands/fn_Global_iconv.cpp
+1	编码转换_打开	iconv_fn_Global_iconv_open	iconv_fn_Global_iconv_open	commands/fn_Global_iconv_open.cpp
+2	编码转换_转换	iconv_fn_Global_iconv_iconv	iconv_fn_Global_iconv_iconv	commands/fn_Global_iconv_iconv.cpp
+3	编码转换_关闭	iconv_fn_Global_iconv_close	iconv_fn_Global_iconv_close	commands/fn_Global_iconv_close.cpp

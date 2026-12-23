@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["OpenEasyCore"]
+
+[package]
+name = "ewizard"
+version = "2.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ewizard"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../edk/rust/crates/edk" }
+
+[build-dependencies]
+cc = { version = "1", features = ["parallel"] }
+
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

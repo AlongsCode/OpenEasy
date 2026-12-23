@@ -1,0 +1,275 @@
+//! 互联网支持库（internet）v3.0 的 10 个核心数据类型定义（全部采用 `SDT_INT_PTR` 隐藏成员）。
+//! 类型 0..=4（1-based ID 1..=5）所有成员命令槽位自 25 起连续排布（0..=24 保留原版 internet.fne 全局命令槽位）。
+
+use edk::abi::*;
+
+static HTTP_SERVER_CMDS: [i32; 22] = [
+    25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+    93, 94, 95, 96, 97, 98, 99, 100, 101, 102,
+];
+static HTTP_REQ_CMDS: [i32; 34] = [
+    37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
+    103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119,
+];
+static HTTP_RESP_CMDS: [i32; 21] = [
+    54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
+    120, 121, 122, 123, 124, 125, 126, 127, 128,
+];
+static HTTP_CLIENT_CMDS: [i32; 36] = [
+    66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78,
+    129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141,
+    142, 143, 144, 145, 146, 147, 148, 149, 150, 151,
+];
+static WS_SERVER_CMDS: [i32; 18] = [
+    79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
+    152, 153, 154, 155, 156,
+];
+static WS_CLIENT_CMDS: [i32; 16] = [
+    157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172,
+];
+static CACHE_CMDS: [i32; 17] = [
+    173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189,
+];
+static CRON_CMDS: [i32; 12] = [
+    190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201,
+];
+static CRYPTO_CMDS: [i32; 29] = [
+    202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216,
+    217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230,
+];
+static HTML_CMDS: [i32; 12] = [
+    231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242,
+];
+static SMTP_CLIENT_CMDS: [i32; 14] = [
+    243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256,
+];
+static FTP_CLIENT_CMDS: [i32; 23] = [
+    257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275,
+    276, 277, 278, 279,
+];
+static FTP_SERVER_CMDS: [i32; 14] = [
+    280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293,
+];
+
+static HANDLE_ELEMENT: [LibDataTypeElement; 1] = [edk::edk_struct_field!(
+    "内部句柄指针",
+    "InternalPtr",
+    SDT_INT_PTR,
+    "内部 Tokio / Rust 对象智能指针（32/64位自动对齐）",
+    ElementState(ElementState::HAS_DEFAULT_VALUE.raw() | ElementState::HIDDEN.raw()),
+    0
+)];
+
+const OS_BOTH: DataTypeState =
+    DataTypeState(DataTypeState::OS_WIN.raw() | DataTypeState::OS_LINUX.raw());
+
+pub static TYPES: [LibDataTypeInfo; 13] = [
+    LibDataTypeInfo {
+        name: edk::cstr!("HTTP服务器"),
+        eg_name: edk::cstr!("HttpServer"),
+        explain: edk::cstr!("基于 Hyper 1.x 与 Rustls TLS 1.3 的跨平台异步 HTTP/1.1 + HTTP/2 + HTTPS 服务器，支持属性路由自动挂载、@中间件、静态目录（ETag/Range）、CORS、Session、Gzip、限流与 SSE 实时推送。"),
+        cmd_count: HTTP_SERVER_CMDS.len() as i32,
+        cmds_index: HTTP_SERVER_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("HTTP请求"),
+        eg_name: edk::cstr!("HttpRequest"),
+        explain: edk::cstr!("封装 HTTP 请求路径、查询/表单/路径参数、multipart 文件上传、请求头、Cookie、Session、客户端 IP、协议版本与中间件上下文属性。"),
+        cmd_count: HTTP_REQ_CMDS.len() as i32,
+        cmds_index: HTTP_REQ_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("HTTP响应"),
+        eg_name: edk::cstr!("HttpResponse"),
+        explain: edk::cstr!("封装 HTTP 响应状态码、响应头、Cookie、HTML/文本/字节集/原生 JSON、文件下载（Range/ETag）与 SSE 流式事件输出。"),
+        cmd_count: HTTP_RESP_CMDS.len() as i32,
+        cmds_index: HTTP_RESP_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("HTTP客户端"),
+        eg_name: edk::cstr!("HttpClient"),
+        explain: edk::cstr!("基于 Reqwest + Rustls 的跨平台 HTTP/1.1 + HTTP/2 + HTTPS 客户端，支持连接池、CookieJar、HTTP/SOCKS5 代理、自动解压、文件上传下载与零阻塞异步协程等待。"),
+        cmd_count: HTTP_CLIENT_CMDS.len() as i32,
+        cmds_index: HTTP_CLIENT_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("WebSocket服务器"),
+        eg_name: edk::cstr!("WsServer"),
+        explain: edk::cstr!("基于 tokio-tungstenite 的 RFC 6455 异步 WebSocket 服务器，支持文本/二进制帧、频道房间订阅、群发广播与客户端会话属性。"),
+        cmd_count: WS_SERVER_CMDS.len() as i32,
+        cmds_index: WS_SERVER_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("WebSocket客户端"),
+        eg_name: edk::cstr!("WsClient"),
+        explain: edk::cstr!("基于 tokio-tungstenite + Rustls 的跨平台 WebSocket 客户端，支持 ws:// 与加密 wss://、文本/二进制帧、心跳保活及零阻塞异步连接与接收。"),
+        cmd_count: WS_CLIENT_CMDS.len() as i32,
+        cmds_index: WS_CLIENT_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("内存缓存"),
+        eg_name: edk::cstr!("MemoryCache"),
+        explain: edk::cstr!("基于 DashMap 的高并发无锁分片内存缓存，支持 TTL 过期淘汰、最大容量控制、原子递增计数器及文本/字节集/原生 JSON 存取。"),
+        cmd_count: CACHE_CMDS.len() as i32,
+        cmds_index: CACHE_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("定时任务"),
+        eg_name: edk::cstr!("CronScheduler"),
+        explain: edk::cstr!("跨平台 Tokio 异步计划任务调度器，支持标准 5 段与秒级 6/7 段 Cron 表达式及毫秒周期任务。"),
+        cmd_count: CRON_CMDS.len() as i32,
+        cmds_index: CRON_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("网络加解密"),
+        eg_name: edk::cstr!("NetCrypto"),
+        explain: edk::cstr!("现代纯 Rust 密码学与安全编码工具集：MD5/SHA1/SHA256/SHA512、HMAC、AES-256-GCM/CBC、RSA-OAEP/PKCS1v15、JWT (HS256..RS256)、Base64/URL/UUID。"),
+        cmd_count: CRYPTO_CMDS.len() as i32,
+        cmds_index: CRYPTO_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("网页解析器"),
+        eg_name: edk::cstr!("HtmlParser"),
+        explain: edk::cstr!("基于 html5ever 与 CSS3 选择器引擎（scraper）的网页 DOM 解析器，并内置高性能 Rust 正则批量提取。"),
+        cmd_count: HTML_CMDS.len() as i32,
+        cmds_index: HTML_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("邮件客户端"),
+        eg_name: edk::cstr!("SmtpClient"),
+        explain: edk::cstr!("并发安全、零阻塞 Tokio 异步 SMTP 邮件客户端：支持 465 隐式 TLS、587/25 自动 STARTTLS、AUTH LOGIN/PLAIN、UTF-8 编码、纯文本/HTML 正文与多实例隔离附件；I/O 方法支持 @异步 + @可错误。"),
+        cmd_count: SMTP_CLIENT_CMDS.len() as i32,
+        cmds_index: SMTP_CLIENT_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("FTP客户端"),
+        eg_name: edk::cstr!("FtpClient"),
+        explain: edk::cstr!("并发安全、零阻塞 Tokio 异步 FTP/FTPS 客户端：支持 PASV/PORT、显式 FTPS (AUTH TLS)、HTTP CONNECT 代理、文件/字节集异步上传下载与原生 JSON 目录列表；I/O 方法支持 @异步 + @可错误。"),
+        cmd_count: FTP_CLIENT_CMDS.len() as i32,
+        cmds_index: FTP_CLIENT_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("FTP服务器"),
+        eg_name: edk::cstr!("FtpServer"),
+        explain: edk::cstr!("跨平台轻量嵌入式异步 FTP 服务器：支持根目录沙箱防穿越、多账号独立目录与读写权限、匿名开关、被动外网 IP 配置及高并发多客户端连接。"),
+        cmd_count: FTP_SERVER_CMDS.len() as i32,
+        cmds_index: FTP_SERVER_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+];

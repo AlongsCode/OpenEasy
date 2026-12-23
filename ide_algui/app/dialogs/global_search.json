@@ -1,0 +1,70 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "欲搜寻文本：", "style": { "width": "86px" } },
+            {
+              "type": "combo_box",
+              "id": "gs_query",
+              "class": "dlg-combo",
+              "editable": true,
+              "items": ["信息框", "_启动窗口", "标题文本", "AlGUI"],
+              "selected": 0,
+              "style": { "flex": "1" }
+            }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "搜寻范围：", "style": { "width": "86px" } },
+            {
+              "type": "combo_box",
+              "id": "gs_scope",
+              "class": "dlg-combo",
+              "items": ["整个程序（代码、窗口组件与常量）", "仅当前程序集", "仅当前子程序", "所有窗口与组件属性", "全局变量与常量表"],
+              "selected": 0,
+              "style": { "flex": "1" }
+            }
+          ]
+        },
+        { "type": "check_box", "id": "gs_case", "class": "dlg-check", "text": "区分大小写" },
+        { "type": "check_box", "id": "gs_expand", "class": "dlg-check", "checked": true, "text": "搜寻前自动展开所有被收缩子程序" },
+        {
+          "type": "group_box",
+          "class": "dlg-group",
+          "text": "搜寻结果列出位置",
+          "style": { "height": "64px", "margin-top": "4px" },
+          "children": [
+            {
+              "type": "row",
+              "class": "dlg-group-inner",
+              "style": { "align-items": "center", "gap": "20px" },
+              "children": [
+                { "type": "radio", "id": "gs_out1", "class": "dlg-radio", "group": 1, "checked": true, "text": "“搜寻1”系统输出夹", "style": { "width": "156px" } },
+                { "type": "radio", "id": "gs_out2", "class": "dlg-radio", "group": 1, "text": "“搜寻2”系统输出夹", "style": { "width": "156px" } }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "开始搜寻(&F)", "command": "ok", "style": { "width": "98px" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

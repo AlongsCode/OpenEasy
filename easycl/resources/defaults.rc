@@ -1,0 +1,17 @@
+#pragma code_page(65001)
+#include "resource_ids.h"
+
+1 ICON "../../branding/app.ico"
+ID_DEFAULT_ICON RCDATA "../../branding/app.ico"
+ID_DEFAULT_MANIFEST RCDATA "default.manifest"
+ID_DEFAULT_VERSION RCDATA
+BEGIN
+    1L, 0L, 0L, 0L
+END
+
+STRINGTABLE
+BEGIN
+    ID_DEFAULT_PROGRAM_NAME "易语言程序"
+    ID_DEFAULT_COPYRIGHT "作者版权所有 请尊重并使用正版"
+    ID_DEFAULT_COMMENTS "使用易码灵枢编译"
+END

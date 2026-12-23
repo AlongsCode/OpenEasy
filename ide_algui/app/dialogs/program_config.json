@@ -1,0 +1,364 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "tab",
+          "id": "pc_tabs",
+          "class": "dlg-tab",
+          "selected": 0,
+          "pages": [
+            {
+              "title": "程序信息",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "*程序名称：", "style": { "width": "78px" } },
+                        { "type": "edit_box", "id": "pc_name", "class": "dlg-input", "text": "易镜 演示程序", "style": { "flex": "1" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "程序类型：", "style": { "width": "78px" } },
+                        {
+                          "type": "combo_box",
+                          "id": "pc_type",
+                          "class": "dlg-combo",
+                          "style": { "flex": "1" }
+                        },
+                        { "type": "button", "class": "dlg-btn", "id": "pc_android", "text": "Android 打包…", "command": "android_settings", "style": { "width": "116px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "*版本号：", "style": { "width": "78px" } },
+                        { "type": "number_box", "id": "pc_ver1", "class": "dlg-num", "min": 0, "max": 65535, "value": 1, "style": { "width": "72px" } },
+                        { "type": "label", "class": "dlg-label", "text": ".", "align": "center", "style": { "width": "10px" } },
+                        { "type": "number_box", "id": "pc_ver2", "class": "dlg-num", "min": 0, "max": 65535, "value": 0, "style": { "width": "72px" } },
+                        { "type": "label", "class": "dlg-label", "text": ".", "align": "center", "style": { "width": "10px" } },
+                        { "type": "number_box", "id": "pc_ver3", "class": "dlg-num", "min": 0, "max": 65535, "value": 0, "style": { "width": "76px" } },
+                        { "type": "label", "class": "dlg-label", "text": ".", "align": "center", "style": { "width": "10px" } },
+                        { "type": "number_box", "id": "pc_ver4", "class": "dlg-num", "min": 0, "max": 65535, "value": 0, "style": { "width": "76px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "程序图标：", "style": { "width": "78px" } },
+                        { "type": "edit_box", "id": "pc_icon", "class": "dlg-input", "style": { "flex": "1", "readonly": 1, "placeholder": "默认使用内置应用程序图标 (.ico)" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "浏览...", "command": "browse_icon", "style": { "width": "62px" } },
+                        { "type": "button", "id": "pc_clear_icon", "class": "dlg-btn-sm", "text": "清除图标", "command": "clear_icon", "style": { "width": "74px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "调试参数行：", "style": { "width": "78px" } },
+                        { "type": "edit_box", "id": "pc_debug_args", "class": "dlg-input", "style": { "flex": "1", "placeholder": "可选：调试运行时传递给目标程序的命令行参数" } }
+                      ]
+                    },
+                    { "type": "label", "class": "dlg-label", "text": "*程序描述：", "style": { "height": "18px" } },
+                    {
+                      "type": "edit_box",
+                      "id": "pc_desc",
+                      "class": "dlg-memo",
+                      "text": "基于 易镜 与 AlGUI 构建的桌面应用程序。"
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "*程序备注：", "style": { "width": "78px" } },
+                        { "type": "edit_box", "id": "pc_note", "class": "dlg-input", "style": { "flex": "1", "placeholder": "可选备注信息（写入版本资源 Comments）" } }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "作者信息",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "*作者：", "style": { "width": "76px" } },
+                        { "type": "edit_box", "id": "pc_author", "class": "dlg-input", "text": "易码灵枢", "style": { "flex": "1" } },
+                        { "type": "label", "class": "dlg-label", "text": "邮政编码：", "style": { "width": "66px" } },
+                        { "type": "edit_box", "id": "pc_zip", "class": "dlg-input", "style": { "width": "104px", "placeholder": "100000" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "联系地址：", "style": { "width": "76px" } },
+                        { "type": "edit_box", "id": "pc_addr", "class": "dlg-input", "style": { "flex": "1", "placeholder": "选填联系地址" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "联系电话：", "style": { "width": "76px" } },
+                        { "type": "edit_box", "id": "pc_phone", "class": "dlg-input", "style": { "flex": "1" } },
+                        { "type": "label", "class": "dlg-label", "text": "传真：", "style": { "width": "48px" } },
+                        { "type": "edit_box", "id": "pc_fax", "class": "dlg-input", "style": { "width": "140px" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "电子邮箱：", "style": { "width": "76px" } },
+                        { "type": "edit_box", "id": "pc_email", "class": "dlg-input", "style": { "flex": "1", "placeholder": "dev@example.com" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "个人主页：", "style": { "width": "76px" } },
+                        { "type": "edit_box", "id": "pc_home", "class": "dlg-input", "style": { "flex": "1", "placeholder": "www.example.com" } }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "*版权声明：", "style": { "width": "76px" } },
+                        { "type": "edit_box", "id": "pc_copyright", "class": "dlg-input", "text": "Copyright (C) 2026", "style": { "flex": "1" } }
+                      ]
+                    },
+                    { "type": "check_box", "id": "pc_write_ver", "class": "dlg-check", "checked": true, "text": "将此程序带星号项同时写入编译后的可执行文件版本信息中" }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "编译条件",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "children": [
+                    { "type": "label", "class": "dlg-label", "text": "★ 表示当前方案。Windows / Linux、x86 / x64、调试版等由编译器自动提供。" },
+                    {
+                      "type": "row",
+                      "class": "dlg-body",
+                      "children": [
+                        { "type": "list_view", "id": "pc_cond_list", "class": "dlg-list" },
+                        {
+                          "type": "column",
+                          "class": "dlg-col",
+                          "style": { "width": "98px" },
+                          "children": [
+                            { "type": "button", "class": "dlg-btn", "text": "新增(&N)...", "command": "cond_add", "style": { "width": "98px" } },
+                            { "type": "button", "class": "dlg-btn", "text": "复制(&Y)", "command": "cond_copy", "style": { "width": "98px" } },
+                            { "type": "button", "class": "dlg-btn", "text": "修改(&M)...", "command": "cond_edit", "style": { "width": "98px" } },
+                            { "type": "button", "class": "dlg-btn", "text": "删除(&R)", "command": "cond_del", "style": { "width": "98px" } },
+                            { "type": "box", "class": "dlg-sep" },
+                            { "type": "button", "class": "dlg-btn", "text": "激活/取消(&A)", "command": "cond_toggle", "style": { "width": "98px" } }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "易模块",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "id": "pc_mod_status", "class": "dlg-label", "text": "当前状态：未设置密码", "style": { "flex": "1" } },
+                        { "type": "button", "id": "pc_mod_clear_btn", "class": "dlg-btn-sm", "text": "清除密码", "command": "clear_mod_pw", "style": { "width": "78px" } }
+                      ]
+                    },
+                    {
+                      "type": "group_box",
+                      "id": "pc_mod_group",
+                      "class": "dlg-group",
+                      "text": "所编译易模块安全（仅易语言模块目标生效）",
+                      "style": { "height": "126px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "children": [
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "请输入旧密码：", "style": { "width": "92px" } },
+                                { "type": "edit_box", "id": "pc_mod_old_pw", "class": "dlg-input", "style": { "flex": "1", "password": 1, "placeholder": "未设置编译密码时无需填写" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "请输入新密码：", "style": { "width": "92px" } },
+                                { "type": "edit_box", "id": "pc_mod_new_pw", "class": "dlg-input", "style": { "flex": "1", "password": 1, "placeholder": "输入新密码（留空且填旧密码可清除）" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "新密码复核：", "style": { "width": "92px" } },
+                                { "type": "edit_box", "id": "pc_mod_confirm_pw", "class": "dlg-input", "style": { "flex": "1", "password": 1, "placeholder": "再次输入新密码确认" } }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "style": { "height": "22px" },
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "易模块密码提示信息（不能超过 500 字）：", "style": { "flex": "1" } },
+                        { "type": "label", "id": "pc_mod_hint_count", "class": "dlg-hint", "text": "0 / 500 字", "align": "right", "style": { "width": "88px" } }
+                      ]
+                    },
+                    {
+                      "type": "edit_box",
+                      "id": "pc_mod_hint",
+                      "class": "dlg-memo",
+                      "style": { "placeholder": "可选：随加密 .ec 文件展示给模块使用者的提示文本（最多 500 字 / 1024 字节）" }
+                    },
+                    { "type": "label", "class": "dlg-hint", "text": "提示：模块密码保存于工程辅助信息段 3（0x10），编译 .ec 时由 easycl 自动启用 WTLE 加密。" }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "其它",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "gap": "8px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "id": "pc_src_status", "class": "dlg-label", "text": "源程序加密状态：未加密", "style": { "flex": "1" } },
+                        { "type": "button", "id": "pc_src_clear_btn", "class": "dlg-btn-sm", "text": "取消加密", "command": "clear_src_pw", "style": { "width": "78px" } }
+                      ]
+                    },
+                    {
+                      "type": "group_box",
+                      "id": "pc_src_group",
+                      "class": "dlg-group",
+                      "text": "源程序安全（.e 源码文件 WTLE 保护）",
+                      "style": { "height": "126px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "children": [
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "请输入旧密码：", "style": { "width": "92px" } },
+                                { "type": "edit_box", "id": "pc_src_old_pw", "class": "dlg-input", "style": { "flex": "1", "password": 1, "placeholder": "未加密工程无需填写" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "请输入新密码：", "style": { "width": "92px" } },
+                                { "type": "edit_box", "id": "pc_src_new_pw", "class": "dlg-input", "style": { "flex": "1", "password": 1, "placeholder": "输入新密码（留空且填旧密码可取消加密）" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "新密码复核：", "style": { "width": "92px" } },
+                                { "type": "edit_box", "id": "pc_src_confirm_pw", "class": "dlg-input", "style": { "flex": "1", "password": 1, "placeholder": "再次输入新密码确认" } }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "group_box",
+                      "id": "pc_other_group",
+                      "class": "dlg-group",
+                      "text": "扩展编译选项",
+                      "style": { "height": "92px" },
+                      "children": [
+                        {
+                          "type": "column",
+                          "class": "dlg-group-inner",
+                          "children": [
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "编译插件名称：", "style": { "width": "92px" } },
+                                { "type": "edit_box", "id": "pc_compiler_plugin", "class": "dlg-input", "style": { "flex": "1", "placeholder": "可选：指定编译插件名称（最多 20 字节）" } }
+                              ]
+                            },
+                            { "type": "check_box", "id": "pc_export_class_methods", "class": "dlg-check", "checked": false, "text": "在编译 DLL 时允许输出被公开类中的公开方法" }
+                          ]
+                        }
+                      ]
+                    },
+                    { "type": "label", "class": "dlg-hint", "text": "提示：源程序密码修改后将在下次「保存」或「另存为」工程时以 WTLE 加密或明文方式写出。", "wrap": true, "style": { "height": "34px" } }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "label", "id": "pc_footer_hint", "class": "dlg-hint", "text": "带 * 号项将同步写入发布版程序属性。", "style": { "flex": "1", "height": "24px" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确定(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

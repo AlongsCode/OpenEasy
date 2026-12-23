@@ -1,0 +1,15 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	添加提示	shellex_tooltip_Cmd_1	shellex_tooltip_Cmd_1	commands/tooltip_Cmd_1.cpp
+1	删除提示	shellex_tooltip_Cmd_2	shellex_tooltip_Cmd_2	commands/tooltip_Cmd_2.cpp
+2	置提示文本	shellex_tooltip_Cmd_3	shellex_tooltip_Cmd_3	commands/tooltip_Cmd_3.cpp
+3	置提示底色	shellex_tooltip_Cmd_4	shellex_tooltip_Cmd_4	commands/tooltip_Cmd_4.cpp
+4	置提示文本色	shellex_tooltip_Cmd_5	shellex_tooltip_Cmd_5	commands/tooltip_Cmd_5.cpp
+5	置提示时间	shellex_tooltip_Cmd_6	shellex_tooltip_Cmd_6	commands/tooltip_Cmd_6.cpp
+6	置提示图标	shellex_tooltip_Cmd_7	shellex_tooltip_Cmd_7	commands/tooltip_Cmd_7.cpp
+7	置提示字体	shellex_tooltip_Cmd_8	shellex_tooltip_Cmd_8	commands/tooltip_Cmd_8.cpp
+8	设置文件拖放	shellex_dragfile_Cmd_1	shellex_dragfile_Cmd_1	commands/dragfile_Cmd_1.cpp
+9	设置树型框拖放	shellex_dragfile_Cmd_2	shellex_dragfile_Cmd_2	commands/dragfile_Cmd_2.cpp
+10	注册热键	shellex_reghotkey_Cmd_1	shellex_reghotkey_Cmd_1	commands/reghotkey_Cmd_1.cpp
+11	撤销热键	shellex_reghotkey_Cmd_2	shellex_reghotkey_Cmd_2	commands/reghotkey_Cmd_2.cpp
+12	取指针地址	shellex_system_Cmd_1	shellex_system_Cmd_1	commands/system_Cmd_1.cpp
+13	执行子程序	shellex_system_Cmd_2	shellex_system_Cmd_2	commands/system_Cmd_2.cpp

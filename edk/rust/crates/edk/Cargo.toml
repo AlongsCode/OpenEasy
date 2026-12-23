@@ -1,0 +1,11 @@
+[package]
+name = "edk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Rust SDK for building Easy Language support libraries (.fne and _static.lib) on x86 and x64."
+
+[dependencies]
+edk-abi = { path = "../edk-abi" }
+edk-macros = { path = "../edk-macros" }

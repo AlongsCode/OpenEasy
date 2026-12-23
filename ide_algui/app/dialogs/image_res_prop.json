@@ -1,0 +1,49 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "style": { "flex": "1", "gap": "12px" },
+          "children": [
+            { "type": "image_view", "id": "irp_preview", "class": "dlg-img" },
+            {
+              "type": "column",
+              "style": { "width": "150px", "gap": "8px" },
+              "children": [
+                { "type": "button", "class": "dlg-btn", "text": "导入新图片(&I)...", "command": "import_img" },
+                { "type": "button", "class": "dlg-btn", "text": "图片组设置(&L)...", "command": "open_group" },
+                { "type": "button", "class": "dlg-btn", "text": "清空当前资源(&E)", "command": "clear_img" },
+                { "type": "button", "class": "dlg-btn", "text": "输出到文件(&T)...", "command": "export_img" },
+                {
+                  "type": "column",
+                  "class": "dlg-card",
+                  "style": { "flex": "1", "gap": "4px" },
+                  "children": [
+                    { "type": "label", "class": "dlg-hint", "text": "当前类型：" },
+                    { "type": "label", "id": "irp_type", "class": "dlg-label", "text": "PNG 图像" },
+                    { "type": "label", "class": "dlg-hint", "text": "数据尺寸：" },
+                    { "type": "label", "id": "irp_bytes", "class": "dlg-label", "text": "1,482 字节" },
+                    { "type": "label", "class": "dlg-hint", "text": "图片尺寸：" },
+                    { "type": "label", "id": "irp_dim", "class": "dlg-label", "text": "256 × 32 px" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "加入/修改到程序并关闭(&A)", "command": "ok", "style": { "width": "196px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,233 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "tab",
+          "class": "dlg-tab",
+          "id": "as_tabs",
+          "selected": 0,
+          "pages": [
+            {
+              "title": "应用信息",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "打包方式", "style": {"width": "80px"} },
+                        { "type": "combo_box", "id": "backend", "class": "dlg-combo", "items": ["自动选择", "轻量打包", "Gradle"], "selected": 0, "style": {"width": "156px"} },
+                        { "type": "label", "class": "dlg-hint", "text": "自动选择仅在支持库需要时启用 Gradle", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "应用名称", "style": {"width": "80px"} },
+                        { "type": "edit_box", "id": "label", "class": "dlg-input", "style": {"flex": "1", "placeholder": "留空使用工程名称"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "应用包名", "style": {"width": "80px"} },
+                        { "type": "edit_box", "id": "appId", "class": "dlg-input", "style": {"flex": "1", "placeholder": "例如 com.example.app，留空自动生成"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "版本名称", "style": {"width": "80px"} },
+                        { "type": "edit_box", "id": "versionName", "class": "dlg-input", "style": {"flex": "1"} },
+                        { "type": "label", "class": "dlg-label", "text": "版本号", "style": {"width": "58px"} },
+                        { "type": "edit_box", "id": "versionCode", "class": "dlg-input", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "启动图标", "style": {"width": "80px"} },
+                        { "type": "edit_box", "id": "icon", "class": "dlg-input", "style": {"flex": "1", "placeholder": "PNG、WebP、JPEG 或 Android 矢量 XML"} },
+                        { "type": "button", "class": "dlg-btn", "text": "浏览…", "command": "browse", "style": {"width": "72px"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "调试端口", "style": {"width": "80px"} },
+                        { "type": "edit_box", "id": "debugPort", "class": "dlg-input", "style": {"width": "156px", "placeholder": "留空不启用"} },
+                        { "type": "label", "class": "dlg-hint", "text": "F5 调试 Java / Kotlin 时使用的 JDWP 端口", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "编译 SDK", "style": {"width": "80px"} },
+                        { "type": "edit_box", "class": "dlg-input", "id": "compileSdk", "style": {"flex": "1", "placeholder": "留空自动选择，或填写已安装的 API 级别"} }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "权限",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "gap": "4px" },
+                  "children": [
+                    { "type": "label", "class": "dlg-hint", "text": "勾选要额外声明的权限。支持库和 AAR 自带的权限会自动合并。" },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "check_box", "class": "dlg-check", "id": "INTERNET", "text": "访问网络", "style": {"flex": "1"} },
+                        { "type": "check_box", "class": "dlg-check", "id": "ACCESS_NETWORK_STATE", "text": "查看网络状态", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "check_box", "class": "dlg-check", "id": "CAMERA", "text": "使用相机", "style": {"flex": "1"} },
+                        { "type": "check_box", "class": "dlg-check", "id": "RECORD_AUDIO", "text": "使用麦克风", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "check_box", "class": "dlg-check", "id": "ACCESS_COARSE_LOCATION", "text": "大致位置", "style": {"flex": "1"} },
+                        { "type": "check_box", "class": "dlg-check", "id": "ACCESS_FINE_LOCATION", "text": "精确位置", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "check_box", "class": "dlg-check", "id": "READ_MEDIA_IMAGES", "text": "读取照片", "style": {"flex": "1"} },
+                        { "type": "check_box", "class": "dlg-check", "id": "POST_NOTIFICATIONS", "text": "发送通知", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "check_box", "class": "dlg-check", "id": "BLUETOOTH_SCAN", "text": "扫描蓝牙设备", "style": {"flex": "1"} },
+                        { "type": "check_box", "class": "dlg-check", "id": "BLUETOOTH_CONNECT", "text": "连接蓝牙设备", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "check_box", "class": "dlg-check", "id": "VIBRATE", "text": "振动", "style": {"flex": "1"} },
+                        { "type": "check_box", "class": "dlg-check", "id": "WAKE_LOCK", "text": "保持设备唤醒", "style": {"flex": "1"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "其他权限", "style": {"width": "80px"} },
+                        { "type": "edit_box", "class": "dlg-input", "id": "extraPermissions", "style": {"flex": "1", "placeholder": "填写完整权限名，多个用空格分隔"} }
+                      ]
+                    },
+                    { "type": "label", "class": "dlg-hint", "text": "相机、定位等权限还需要在程序运行时向用户申请。" }
+                  ]
+                }
+              ]
+            },
+            {
+              "title": "签名",
+              "children": [
+                {
+                  "type": "column",
+                  "class": "dlg-tab-page",
+                  "style": { "gap": "6px" },
+                  "children": [
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "check_box", "class": "dlg-check", "id": "release", "text": "编译 APK 时使用发布签名（F7）", "style": {"flex": "1"} }
+                      ]
+                    },
+                    { "type": "label", "class": "dlg-hint", "text": "F5 调试始终使用调试证书。发布更新时，请沿用上一次发布的密钥。" },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "密钥库", "style": {"width": "80px"} },
+                        { "type": "edit_box", "class": "dlg-input", "id": "keystore", "style": {"flex": "1", "placeholder": "选择 .jks 或 .p12 文件"} },
+                        { "type": "button", "class": "dlg-btn", "text": "选择文件…", "style": {"width": "102px"}, "command": "browse_key" }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "密钥别名", "style": {"width": "80px"} },
+                        { "type": "edit_box", "class": "dlg-input", "id": "keyAlias", "style": {"flex": "1", "placeholder": "例如 release"} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "密钥库密码", "style": {"width": "80px"} },
+                        { "type": "edit_box", "class": "dlg-input", "id": "storePassword", "style": {"flex": "1", "placeholder": "新建密钥库至少需要 6 个字符", "password": 1} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "私钥密码", "style": {"width": "80px"} },
+                        { "type": "edit_box", "class": "dlg-input", "id": "keyPassword", "style": {"flex": "1", "placeholder": "与密钥库密码相同可留空", "password": 1} }
+                      ]
+                    },
+                    {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "button", "class": "dlg-btn", "text": "新建密钥库…", "style": {"width": "102px"}, "command": "create_key" },
+                        { "type": "label", "class": "dlg-hint", "text": "先填别名和密码，再选择保存位置。请单独备份密钥库。", "style": {"flex": "1"} }
+                      ]
+                    },
+                    { "type": "label", "class": "dlg-hint", "text": "密码仅在当前工程打开期间有效，关闭后请重新输入，或使用环境变量。" }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        { "type": "label", "id": "hint", "class": "dlg-hint" },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "保存", "command": "ok", "style": {"width": "84px"} },
+            { "type": "button", "class": "dlg-btn", "text": "取消", "command": "cancel", "style": {"width": "84px"} }
+          ]
+        }
+      ]
+    }
+  ]
+}

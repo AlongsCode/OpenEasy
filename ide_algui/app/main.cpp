@@ -1,0 +1,231 @@
+#include "../../branding/product.h"
+#include "ide_ai_panel.hpp"
+#include "ide_app.hpp"
+#include "ide_universal_designer.hpp"
+#ifdef _WIN32
+#include <windows.h>
+#include "../../branding/window_icon.h"
+#include <commctrl.h>
+#include <shellapi.h>
+#include "../fne_bridge/fne_bridge_protocol.hpp"
+
+static LRESULT CALLBACK on_designer_frame(HWND window, UINT msg, WPARAM wp, LPARAM lp,
+                                          UINT_PTR id, DWORD_PTR context) {
+    if (msg == easycore_ide::fne_bridge::kDesignerFrameDirty) {
+        auto& app = *reinterpret_cast<easycore_ide::IdeApp*>(context);
+        if (!app.debug_ticker || !wp || wp != app.fne_host.bridge_pid()) return 0;
+        // 复用 UI 任务队列，避免在原生消息分发时嵌套进入管道。切换窗体或宿主后丢弃旧通知。
+        easycore_ide::defer_ui_task(app, [&app, wp, form = static_cast<uint32_t>(lp)] {
+            const auto index = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
+            if (wp == app.fne_host.bridge_pid() && form == app.fne_host.active_form_id() &&
+                index >= 0 && static_cast<size_t>(index) < app.doc_list.size() &&
+                app.doc_list[index].kind == easycore_ide::DocTabInfo::Kind::Form)
+                easycore_ide::refresh_designer_frame(app);
+        });
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) ::RemoveWindowSubclass(window, on_designer_frame, id);
+    return ::DefSubclassProc(window, msg, wp, lp);
+}
+#endif
+
+#ifdef _WIN32
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    // 窄字符 argv 受系统代码页限制，统一从宽字符命令行转 UTF-8 以支持文件关联路径。
+    int count = 0;
+    auto** wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!wide) return 1;
+    std::vector<std::string> args;
+    args.reserve(count);
+    for (int i = 0; i < count; ++i) args.push_back(easycore_ide::core::fs_path_to_utf8(wide[i]));
+    LocalFree(wide);
+    std::vector<char*> utf8;
+    for (auto& arg : args) utf8.push_back(arg.data());
+    utf8.push_back(nullptr);
+    const int argc = count;
+    auto** argv = utf8.data();
+#else
+int main(int argc, char** argv) {
+#endif
+    bool start_code = false;
+    bool start_icon_mode = false;
+    bool start_light = false;
+    const char* open_e_path = nullptr;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--code") == 0) start_code = true;
+        else if (std::strcmp(argv[i], "--icon-mode") == 0) start_icon_mode = true;
+        else if (std::strcmp(argv[i], "--light") == 0) start_light = true;
+        else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) open_e_path = argv[++i];
+        else if (std::strcmp(argv[i], "--") == 0 && i + 1 < argc) {
+            if (!open_e_path) open_e_path = argv[++i];
+        } else if (!open_e_path && argv[i][0] != '\0' && argv[i][0] != '-') {
+            open_e_path = argv[i];
+        }
+    }
+
+    alg_engine_desc ed{};
+    ed.struct_size = sizeof(ed);
+    ed.default_font_utf8 = ALGUI_EC_BODY_FONT_UTF8;
+    ed.default_font_size = 12.0f;
+    alg_engine engine = alg_engine_create(&ed);
+    if (!engine) return 2;
+    algui::Extras extras(engine);
+    if (!extras.ok()) { alg_engine_destroy(engine); return 2; }
+
+    {
+        alg_widget_class cls{};
+        cls.struct_size = sizeof(cls);
+        cls.class_name_utf8 = "easycore.designer";
+        cls.user_data_size = static_cast<uint32_t>(sizeof(easycore_ide::DesignerCanvasState));
+        cls.flags = ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE;
+        cls.cursor = ALG_CURSOR_ARROW;
+        cls.proc = &easycore_ide::designer_canvas_proc;
+        alg_widget_class_register(engine, &cls);
+    }
+    {
+        alg_widget_class cls{};
+        cls.struct_size = sizeof(cls);
+        cls.class_name_utf8 = "easycore.sig_tip";
+        cls.user_data_size = static_cast<uint32_t>(sizeof(easycore_ide::SignatureTipState));
+        cls.flags = 0;
+        cls.cursor = ALG_CURSOR_ARROW;
+        cls.proc = &easycore_ide::signature_tip_proc;
+        alg_widget_class_register(engine, &cls);
+    }
+    {
+        alg_widget_class cls{};
+        cls.struct_size = sizeof(cls);
+        cls.class_name_utf8 = "easycore.hover_tip";
+        cls.user_data_size = static_cast<uint32_t>(sizeof(easycore_ide::HoverTipState));
+        cls.flags = 0;
+        cls.cursor = ALG_CURSOR_ARROW;
+        cls.proc = &easycore_ide::hover_tip_proc;
+        alg_widget_class_register(engine, &cls);
+    }
+    {
+        alg_widget_class cls{};
+        cls.struct_size = sizeof(cls);
+        cls.class_name_utf8 = "easycore.debug_ticker";
+        cls.user_data_size = static_cast<uint32_t>(sizeof(easycore_ide::DebugTickerState));
+        cls.flags = 0;
+        cls.cursor = ALG_CURSOR_ARROW;
+        cls.proc = &easycore_ide::debug_ticker_proc;
+        alg_widget_class_register(engine, &cls);
+    }
+    {
+        alg_widget_class cls{};
+        cls.struct_size = sizeof(cls);
+        cls.class_name_utf8 = "easycore.debug_telemetry";
+        cls.user_data_size = static_cast<uint32_t>(sizeof(easycore_ide::DebugTelemetryWidgetState));
+        cls.flags = ALG_WCF_INTERACTIVE;
+        cls.cursor = ALG_CURSOR_ARROW;
+        cls.proc = &easycore_ide::debug_telemetry_proc;
+        alg_widget_class_register(engine, &cls);
+    }
+
+    alg_window_desc wd{};
+    wd.struct_size = sizeof(wd);
+    wd.width = 1360;
+    wd.height = 760;
+    wd.title_utf8 = OE_PRODUCT;
+    wd.flags = ALG_WINDOW_RESIZABLE;
+    alg_window win = alg_window_create(engine, &wd);
+    if (!win) { alg_engine_destroy(engine); return 2; }
+
+#ifdef _WIN32
+    apply_product_icon(static_cast<HWND>(alg_window_native_handle(win)));
+#endif
+    easycore_ide::IdeApp app{};
+    app.engine = engine;
+    app.window = win;
+#ifdef _WIN32
+    if (auto hwnd = static_cast<HWND>(alg_window_native_handle(win));
+        hwnd && ::SetWindowSubclass(hwnd, on_designer_frame, 1, reinterpret_cast<DWORD_PTR>(&app))) {
+        app.fne_host.set_designer_notify_window(reinterpret_cast<uintptr_t>(hwnd));
+    }
+#endif
+    easycore_ide::build_ide(app, start_code, start_icon_mode, start_light);
+    alg_window_on_close_request(win, [](alg_window, void* user) -> int32_t {
+        // 原生关闭与标题栏、菜单共用保存确认，获准后由 request_exit_ide 发起关闭。
+        easycore_ide::request_exit_ide(*static_cast<easycore_ide::IdeApp*>(user));
+        return 0;
+    }, &app);
+
+    int rc = 0;
+    if (!app.fne_host.core_loaded()) {
+        const std::string detail =
+            OE_IDE "必须加载 ERT 运行时才能启动。\n\n" +
+            (app.fne_init_error.empty() ? std::string() : ("详细原因：" + app.fne_init_error + "\n\n")) +
+            "请将 ert.fne 放入运行目录 libs/ert/native/win32/（或 lib/win32），或在 settings.json 中配置有效的支持库目录后重新启动。";
+        std::fprintf(stderr, "[easycore_ide] FATAL: 缺少 ERT 运行时— %s\n",
+                     app.fne_init_error.empty() ? "未找到核心支持库" : app.fne_init_error.c_str());
+        const alg_window saved_win = app.window;
+        app.window = 0; // 作为独立顶层错误提示窗显示，主窗口保持隐藏
+        auto sess = easycore_ide::open_ide_message_dialog(
+            app,
+            "无法启动" OE_IDE,
+            "缺少 ERT 运行时",
+            detail.c_str(),
+            "请安装或配置有效的核心支持库后重新启动 IDE。",
+            ALG_MDLG_BUTTON_OK,
+            nullptr,
+            [engine](int32_t, bool) { alg_quit(engine); },
+            /*show=*/false);
+        app.window = saved_win;
+        if (sess && sess->win) {
+            auto prev_cleanup = std::move(sess->cleanup);
+            sess->cleanup = [prev_cleanup = std::move(prev_cleanup), engine]() {
+                if (prev_cleanup) prev_cleanup();
+                alg_quit(engine);
+            };
+            easycore_ide::finalize_and_show_dialog(std::move(sess), true);
+            (void)alg_run(engine);
+        }
+        rc = 3;
+    } else {
+        if (open_e_path) {
+            easycore_ide::request_open_eproject(app, open_e_path, true);
+        }
+        easycore_ide::load_startup_trusted_default_libraries(app);
+        (void)easycore_ide::start_async_probe_unprobed_libraries(app, /*include_failed=*/false);
+        if (!open_e_path) {
+            easycore_ide::enter_empty_workspace(app);
+        }
+#ifdef _WIN32
+        // SW_MAXIMIZE 可在首帧直接以最大化尺寸显示窗口
+        if (!alg_window_is_maximized(win)) alg_window_toggle_maximize(win);
+        else alg_window_show(win);
+#else
+        alg_window_show(win);
+        if (!alg_window_is_maximized(win)) alg_window_toggle_maximize(win);
+#endif
+        easycore_ide::sync_native_form(app);
+        easycore_ide::sync_auto_save_timer(app);
+        easycore_ide::sync_mouse_gesture_timer(app);
+        rc = alg_run(engine);
+    }
+
+    easycore_ide::shutdown_ai_panel(app);
+    easycore_ide::stop_mouse_gesture_timer(app);
+    easycore_ide::stop_async_probe_libraries(app);
+    if (app.auto_save_timer) {
+        alg_timer_cancel(engine, app.auto_save_timer);
+        app.auto_save_timer = 0;
+        app.auto_save_timer_minutes = 0;
+    }
+    (void)app.debug_session.stop();
+    (void)app.run_session.stop();
+    (void)app.android_build.request_stop();
+    easycore_ide::universal::reset(app);
+    app.fne_host.destroy_all_forms();
+    if (app.designer_frame_img) { alg_image_destroy(app.designer_frame_img); app.designer_frame_img = 0; }
+    if (app.design_form) { ec_design_form_destroy(app.design_form); app.design_form = nullptr; }
+    app.decl_docs.clear();
+    easycore_ide::destroy_code_backdrop_resources(app);
+    alg_window_destroy(win);
+    for (alg_image img : app.icons) if (img) alg_image_destroy(img);
+    for (alg_image img : app.icons_light) if (img) alg_image_destroy(img);
+    if (app.toolbar_atlas) alg_image_destroy(app.toolbar_atlas);
+    alg_engine_destroy(engine);
+    return rc;
+}

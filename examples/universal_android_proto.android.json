@@ -1,0 +1,8 @@
+{
+  "backend": "auto",
+  "appId": "org.alongscode.demo.card",
+  "label": "离线名片",
+  "icon": "名片图标.xml",
+  "versionCode": 1,
+  "versionName": "1.0"
+}

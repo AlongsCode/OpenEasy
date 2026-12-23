@@ -1,0 +1,46 @@
+<xml xmlns:s='uuid:BDC6E3F0-6DA3-11d1-A2A3-00AA00C14882'
+	xmlns:dt='uuid:C2F41010-65B3-11d1-A29F-00AA00C14882'
+	xmlns:rs='urn:schemas-microsoft-com:rowset'
+	xmlns:z='#RowsetSchema'>
+<s:Schema id='RowsetSchema'>
+	<s:ElementType name='row' content='eltOnly' rs:updatable='true'>
+		<s:AttributeType name='enabled' rs:number='5' rs:maydefer='true' rs:write='true' rs:basetable='items' rs:basecolumn='enabled'>
+			<s:datatype dt:type='boolean' dt:maxLength='2' rs:fixedlength='true'/>
+		</s:AttributeType>
+		<s:AttributeType name='fraction' rs:number='4' rs:nullable='true' rs:maydefer='true' rs:write='true' rs:basetable='items'
+			 rs:basecolumn='fraction'>
+			<s:datatype dt:type='r4' dt:maxLength='4' rs:precision='7' rs:fixedlength='true'/>
+		</s:AttributeType>
+		<s:AttributeType name='id' rs:number='1' rs:nullable='true' rs:maydefer='true' rs:write='true' rs:basetable='items'
+			 rs:basecolumn='id'>
+			<s:datatype dt:type='int' dt:maxLength='4' rs:precision='10' rs:fixedlength='true'/>
+		</s:AttributeType>
+		<s:AttributeType name='note' rs:number='8' rs:nullable='true' rs:maydefer='true' rs:write='true' rs:basetable='items'
+			 rs:basecolumn='note'>
+			<s:datatype dt:type='string' dt:maxLength='20'/>
+		</s:AttributeType>
+		<s:AttributeType name='payload' rs:number='7' rs:nullable='true' rs:maydefer='true' rs:write='true' rs:basetable='items'
+			 rs:basecolumn='payload'>
+			<s:datatype dt:type='bin.hex' dt:maxLength='1073741823' rs:long='true'/>
+		</s:AttributeType>
+		<s:AttributeType name='price' rs:number='3' rs:nullable='true' rs:maydefer='true' rs:write='true' rs:basetable='items'
+			 rs:basecolumn='price'>
+			<s:datatype dt:type='float' dt:maxLength='8' rs:precision='15' rs:fixedlength='true'/>
+		</s:AttributeType>
+		<s:AttributeType name='stamp' rs:number='6' rs:nullable='true' rs:maydefer='true' rs:write='true' rs:basetable='items'
+			 rs:basecolumn='stamp'>
+			<s:datatype dt:type='dateTime' rs:dbtype='variantdate' dt:maxLength='16' rs:fixedlength='true'/>
+		</s:AttributeType>
+		<s:AttributeType name='title' rs:number='2' rs:nullable='true' rs:maydefer='true' rs:write='true' rs:basetable='items'
+			 rs:basecolumn='title'>
+			<s:datatype dt:type='string' dt:maxLength='40'/>
+		</s:AttributeType>
+		<s:extends type='rs:rowbase'/>
+	</s:ElementType>
+</s:Schema>
+<rs:data>
+	<z:row enabled='False' id='1' title='alpha'/>
+	<z:row enabled='False' id='2' title='beta'/>
+	<z:row enabled='True' fraction='0.25' id='3' payload='01002aff' price='12.125' stamp='2024-01-01T06:00:00' title='中文'/>
+</rs:data>
+</xml>

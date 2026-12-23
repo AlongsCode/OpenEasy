@@ -1,0 +1,40 @@
+buildscript {
+    repositories { mavenCentral(); google(); gradlePluginPortal() }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.11.1'
+    }
+}
+apply plugin: 'com.android.application'
+repositories { mavenCentral(); google() }
+
+def cfg = new groovy.json.JsonSlurper().parse(file('openeasy.json'), 'UTF-8')
+ext.openEasyProjectDir = file(cfg.projectDir)
+android {
+    namespace 'org.alongscode.openeasy'
+    compileSdk cfg.compileSdk
+    buildToolsVersion cfg.buildTools
+    defaultConfig {
+        applicationId cfg.appId
+        minSdk cfg.minSdk
+        targetSdk cfg.targetSdk
+        versionCode cfg.versionCode
+        versionName cfg.versionName
+        manifestPlaceholders.putAll(cfg.placeholders)
+        ndk { abiFilters cfg.abi }
+    }
+    buildTypes {
+        release {
+            signingConfig = null
+            debuggable = false
+        }
+        debug {
+            signingConfig = null
+            debuggable = cfg.debuggable
+        }
+    }
+    packaging.jniLibs {
+        useLegacyPackaging = false
+        keepDebugSymbols += ['**/*.so']
+    }
+}
+dependencies { implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar']) }

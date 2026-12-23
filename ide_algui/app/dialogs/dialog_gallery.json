@@ -1,0 +1,30 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "筛选对话框：", "style": { "width": "82px" } },
+            { "type": "edit_box", "id": "dg_filter", "class": "dlg-input", "style": { "flex": "1", "placeholder": "输入名称、分类或 DLG 编号实时过滤" } },
+            { "type": "label", "id": "dg_count", "class": "dlg-hint", "text": "共 46 项", "align": "right", "style": { "width": "72px" } }
+          ]
+        },
+        { "type": "list_view", "id": "dg_list", "class": "dlg-list" },
+        { "type": "label", "class": "dlg-hint", "text": "选中任意对话框并点击“打开选中对话框”即可弹出独立 OS 模态窗口（自动跟随暗色/亮色主题）。" },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn-primary", "text": "打开选中对话框(&O)", "command": "open_sel", "style": { "width": "146px" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

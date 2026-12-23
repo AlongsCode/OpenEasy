@@ -1,0 +1,52 @@
+//! 数据类型 4「幻灯版式」 (SlideLayout)
+
+use edk::abi::*;
+
+static ELEMENTS: [LibDataTypeElement; 29] = [
+    edk::edk_enum_item!("Mixed版式", "LayoutMixed", -2, ""),
+    edk::edk_enum_item!("Title版式", "LayoutTitle", 1, ""),
+    edk::edk_enum_item!("Text版式", "LayoutText", 2, ""),
+    edk::edk_enum_item!("TwoColumnText版式", "LayoutTwoColumnText", 3, ""),
+    edk::edk_enum_item!("Table版式", "LayoutTable", 4, ""),
+    edk::edk_enum_item!("TextAndChart版式", "LayoutTextAndChart", 5, ""),
+    edk::edk_enum_item!("ChartAndText版式", "LayoutChartAndText", 6, ""),
+    edk::edk_enum_item!("OrgChart版式", "LayoutOrgchart", 7, ""),
+    edk::edk_enum_item!("Chart版式", "LayoutChart", 8, ""),
+    edk::edk_enum_item!("TextAndClipart版式", "LayoutTextAndClipart", 9, ""),
+    edk::edk_enum_item!("ClipartAndText版式", "LayoutClipartAndText", 10, ""),
+    edk::edk_enum_item!("TitleOnly版式", "LayoutTitleOnly", 11, ""),
+    edk::edk_enum_item!("Blank版式", "LayoutBlank", 12, ""),
+    edk::edk_enum_item!("TextAndObject版式", "LayoutTextAndObject", 13, ""),
+    edk::edk_enum_item!("ObjectAndText版式", "LayoutObjectAndText", 14, ""),
+    edk::edk_enum_item!("LargeObject版式", "LayoutLargeObject", 15, ""),
+    edk::edk_enum_item!("Object版式", "LayoutObject", 16, ""),
+    edk::edk_enum_item!("TextAndMediaClip版式", "LayoutTextAndMediaClip", 17, ""),
+    edk::edk_enum_item!("MediaClipAndText版式", "LayoutMediaClipAndText", 18, ""),
+    edk::edk_enum_item!("ObjectOverText版式", "LayoutObjectOverText", 19, ""),
+    edk::edk_enum_item!("TextOverObject版式", "LayoutTextOverObject", 20, ""),
+    edk::edk_enum_item!("TextAndTwoObjects版式", "LayoutTextAndTwoObjects", 21, ""),
+    edk::edk_enum_item!("TwoObjectsAndText版式", "LayoutTwoObjectsAndText", 22, ""),
+    edk::edk_enum_item!("TwoObjectsOverText版式", "LayoutTwoObjectsOverText", 23, ""),
+    edk::edk_enum_item!("FourObjects版式", "LayoutFourObjects", 24, ""),
+    edk::edk_enum_item!("VerticalText版式", "LayoutVerticalText", 25, ""),
+    edk::edk_enum_item!("ClipArtAndVerticalText版式", "LayoutClipArtAndVerticalText", 26, ""),
+    edk::edk_enum_item!("VerticalTitleAndText版式", "LayoutVerticalTitleAndText", 27, ""),
+    edk::edk_enum_item!("VerticalTitleAndTextOverChart版式", "LayoutVerticalTitleAndTextOverChart", 28, ""),
+];
+
+pub const TYPE_INFO: LibDataTypeInfo = LibDataTypeInfo {
+    name: edk::cstr!("幻灯版式"),
+    eg_name: edk::cstr!("SlideLayout"),
+    explain: edk::cstr!("幻灯片的版式"),
+    cmd_count: 0,
+    cmds_index: core::ptr::null(),
+    state: DataTypeState(DataTypeState::ENUM.raw() | DataTypeState::OS_WIN.raw()),
+    unit_bmp_id: 0,
+    event_count: 0,
+    event_begin: core::ptr::null(),
+    property_count: 0,
+    property_begin: core::ptr::null(),
+    get_interface: None,
+    element_count: 29,
+    element_begin: ELEMENTS.as_ptr(),
+};

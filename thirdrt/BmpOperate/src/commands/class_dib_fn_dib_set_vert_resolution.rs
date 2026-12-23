@@ -1,0 +1,27 @@
+//! 命令 32「置纵向分辨率」 (GetVertResolution)
+//! 所属数据类型: 0「位图」
+
+use edk::abi::*;
+
+edk::edk_raw_cmd! {
+    name: "置纵向分辨率",
+    eg: "GetVertResolution",
+    explain: "设置本位图的纵向分辨率。分辨率一般在打印时用到。单位为“像素/米”",
+    owner_type: 0,
+    state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
+    ret: SDT_BOOL,
+    level: CommandLevel::HIGH,
+    symbol: "bmpoperate_fnDIBSetVertResolution",
+    args: [
+        edk::edk_arg!("分辨率", SDT_INT, ArgState::NONE, "单位为“像素/米”"),
+    ],
+    fn: implement,
+}
+
+fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+    let value = crate::abi_adapter::arg::<i32>(args, 1);
+    crate::abi_adapter::with_dib(ret, args, false, |dib| {
+        dib.bitmap()?.set_resolution(42, value);
+        Ok(true)
+    });
+}

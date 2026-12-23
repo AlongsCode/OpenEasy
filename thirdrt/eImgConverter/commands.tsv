@@ -1,0 +1,11 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	转换到JPG	eimgconverter_ConvertToJPEG	eimgconverter_ConvertToJPEG	src/commands/convert_to_jpeg.rs
+1	转换到BMP	eimgconverter_ConvertToBMP	eimgconverter_ConvertToBMP	src/commands/convert_to_bmp.rs
+2	转换到TIF	eimgconverter_ConvertToTIFF	eimgconverter_ConvertToTIFF	src/commands/convert_to_tiff.rs
+3	转换到PNG	eimgconverter_ConvertToPNG	eimgconverter_ConvertToPNG	src/commands/convert_to_png.rs
+4	转换到PPM	eimgconverter_ConvertToPPM	eimgconverter_ConvertToPPM	src/commands/convert_to_ppm.rs
+5	转换到PGM	eimgconverter_ConvertToPGM	eimgconverter_ConvertToPGM	src/commands/convert_to_pgm.rs
+6	转换到PBM	eimgconverter_ConvertToPBM	eimgconverter_ConvertToPBM	src/commands/convert_to_pbm.rs
+7	转换到PCX	eimgconverter_ConvertToPCX	eimgconverter_ConvertToPCX	src/commands/convert_to_pcx.rs
+8	转换到PIC	eimgconverter_ConvertToPICS	eimgconverter_ConvertToPICS	src/commands/convert_to_pics.rs
+9	转换到SGI	eimgconverter_ConvertToSGI	eimgconverter_ConvertToSGI	src/commands/convert_to_sgi.rs

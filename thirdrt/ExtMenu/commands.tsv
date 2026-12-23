@@ -1,0 +1,4 @@
+﻿编号	命令名	原符号	生成符号	源文件
+0	置菜单项图片	extmenu_fnSuperMenu_SetIcon	extmenu_fnSuperMenu_SetIcon	commands/fnSuperMenu_SetIcon.cpp
+1	置侧条图片	extmenu_fnSuperMenu_SetBandPic	extmenu_fnSuperMenu_SetBandPic	commands/fnSuperMenu_SetBandPic.cpp
+2	取子菜单	extmenu_fnSuperMenu_GetChildrenMenu	extmenu_fnSuperMenu_GetChildrenMenu	commands/fnSuperMenu_GetChildrenMenu.cpp

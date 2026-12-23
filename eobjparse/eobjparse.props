@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- edk 与 eobjparse 共享 MSBuild 属性表（跨平台 .e/.ec 解析前端）。 -->
+  <PropertyGroup>
+    <EobjparseRoot Condition="'$(EobjparseRoot)'==''">$(MSBuildThisFileDirectory)</EobjparseRoot>
+    <EdkRoot Condition="'$(EdkRoot)'==''">$(MSBuildThisFileDirectory)..\edk</EdkRoot>
+    <IncludePath>$(IncludePath);$(EdkRoot)\include;$(EobjparseRoot)\include</IncludePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <ClCompile Include="$(EobjparseRoot)\src\text.cpp;$(EobjparseRoot)\src\binary_io.cpp;$(EobjparseRoot)\src\project.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ObjectFileName>$(IntDir)eobjparse_core_%(Filename).obj</ObjectFileName>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="$(EobjparseRoot)\src\archive\format.cpp;$(EobjparseRoot)\src\archive\reader.cpp;$(EobjparseRoot)\src\archive\writer.cpp;$(EobjparseRoot)\src\archive\loader.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ObjectFileName>$(IntDir)eobjparse_archive_%(Filename).obj</ObjectFileName>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="$(EobjparseRoot)\src\crypto\md5.cpp;$(EobjparseRoot)\src\crypto\wtle.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ObjectFileName>$(IntDir)eobjparse_crypto_%(Filename).obj</ObjectFileName>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="$(EobjparseRoot)\src\program\token.cpp;$(EobjparseRoot)\src\program\statement.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ObjectFileName>$(IntDir)eobjparse_program_%(Filename).obj</ObjectFileName>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="$(EobjparseRoot)\src\sections\system_info.cpp;$(EobjparseRoot)\src\sections\user_info.cpp;$(EobjparseRoot)\src\sections\program.cpp;$(EobjparseRoot)\src\sections\resource.cpp;$(EobjparseRoot)\src\sections\lost_program.cpp;$(EobjparseRoot)\src\sections\edit_info.cpp;$(EobjparseRoot)\src\sections\initial_modules.cpp;$(EobjparseRoot)\src\sections\aux_info1.cpp;$(EobjparseRoot)\src\sections\aux_info2.cpp;$(EobjparseRoot)\src\sections\module_record.cpp;$(EobjparseRoot)\src\sections\package_info.cpp;$(EobjparseRoot)\src\sections\edit_filter.cpp;$(EobjparseRoot)\src\sections\aux_info3.cpp;$(EobjparseRoot)\src\sections\compile_conditions.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ObjectFileName>$(IntDir)eobjparse_sec_%(Filename).obj</ObjectFileName>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemGroup>
+</Project>

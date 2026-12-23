@@ -1,0 +1,29 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        { "type": "label", "class": "dlg-label", "text": "请输入或编辑多行长文本内容（支持 UTF-8 换行与文本导入）：" },
+        {
+          "type": "edit_box",
+          "id": "lt_memo",
+          "class": "dlg-memo",
+          "text": "易镜 长文本编辑区。\n支持多行常量文本、SQL 模板或协议报文预览。\n点击左下角“导入文本”可直接加载外部 UTF-8 文本文件。"
+        },
+        { "type": "label", "id": "lt_info", "class": "dlg-hint", "text": "提示：按 Ctrl+Enter 或点击确认提交当前文本内容。" },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "导入文本(&I)...", "command": "import_txt", "style": { "width": "116px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+#pragma once
+#include <edk/abi.hpp>
+
+#include "easyc/program/model.hpp"
+#include "easyc/project/target_availability.hpp"
+#include "eobjparse/sections/resource.hpp"
+#include "easyc/util/text.hpp"
+#include <string_view>
+#include <map>
+#include <set>
+#include "eobjparse/universal_controls.hpp"
+
+namespace easyc::codegen {
+edk::bytes CompileSavedStatement(const program::ProgramModel &program, const program::Handler &handler,
+    const eobjparse::sections::ProgramResource &resources, const std::vector<const edk::abi::lib_info *> &libraries,
+    std::string_view source, text::Charset charset, u8 originalTag, u16 flags,
+    const std::map<u32, std::string>& importedHandlers = {}, project::TargetAvailability target = {},
+    const std::vector<eobjparse::universal::Control>& controls = {},
+    const std::set<u32>* importedPublicHandlers = nullptr);
+}
+

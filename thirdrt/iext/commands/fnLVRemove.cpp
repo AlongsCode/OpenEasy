@@ -5,8 +5,8 @@
 namespace {
 using namespace iext::list_view;
 
-void remove_row(Control list, int row) {
-    ListView_DeleteItem(list.window, row);
+bool remove_row(Control list, int row) {
+    return ListView_DeleteItem(list.window, row) != FALSE;
 }
 } // namespace
 
@@ -28,7 +28,7 @@ constexpr abi::cmd_info command{
     .m_szExplain = "删除指定位置的表项",
     .m_shtCategory = -1,
     .m_wState = abi::CommandState::None,
-    .m_dtRetValType = abi::sdt_null,
+    .m_dtRetValType = abi::sdt_bool,
     .m_wReserved = 0,
     .m_shtUserLevel = abi::level::simple,
     .m_nArgCount = static_cast<std::int32_t>(std::size(arguments)),

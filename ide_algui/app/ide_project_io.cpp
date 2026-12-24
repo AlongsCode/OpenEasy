@@ -3653,7 +3653,7 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
 
     core::BuildRequest req;
     req.mode = mode;
-    req.arch = arch_override >= 0 && arch_override <= 4
+    req.arch = arch_override >= 0 && arch_override <= 5
         ? static_cast<core::BuildArch>(arch_override) : effective_build_arch(app);
     req.android_device = android_device;
     if (core::is_android_arch(req.arch) && mode != core::BuildMode::Debug && android_passwords_match(app))

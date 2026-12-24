@@ -168,6 +168,34 @@ void TestSignatureAnalysis() {
     CHECK(easyc::project::AnalyzeModuleMerge(host, nullptr, recs, WrapMod(std::move(ambMod)), easyc::text::Charset::Gbk)
               .modules[0].Ambiguous() == 1);
 
+    // 重复公开过程（如 ExuiFunction.ec 中的两份同名 UTA）：宿主与模块等量时按顺序 1-to-1 配对；
+    // 若仍残留未绑定宿主子程序，其容器程序集不得被误删（避免后端报 missing method owner）。
+    {
+        auto hDup = MakeHost(false);
+        constexpr u32 kHostProc2 = 0x04010005u;
+        hDup.assemblies[1].members.push_back(kHostProc2);
+        hDup.handlers.push_back(MakeH(kHostProc2, kHostHidden, "过程1", true));
+        auto mDup = MakeModule();
+        mDup.handlers.push_back(MakeH(0x04018BBFu, kModCtr, "过程1", true));
+        auto rDup = MakeRecords();
+        rDup.modules[0].ranges[1] = {kHostM1, 5}; // kHostM1..kHostProc2
+        auto ldDup = WrapMod(std::move(mDup));
+        const auto repDup = easyc::project::AnalyzeModuleMerge(hDup, nullptr, rDup, ldDup, easyc::text::Charset::Gbk);
+        CHECK(repDup.modules[0].Ambiguous() == 0 && repDup.modules[0].Matched() == 10);
+        const auto mgDup = easyc::project::MergeModules(hDup, rDup, std::move(ldDup), nullptr, easyc::text::Charset::Gbk, repDup);
+        CHECK(mgDup.model.FindAssembly(kHostHidden) == nullptr);
+
+        // 真歧义（宿主 1 份 vs 模块 2 份同签名）保留宿主过程时，同步保留其容器程序集
+        auto mAmbProc = MakeModule();
+        mAmbProc.handlers.push_back(MakeH(0x04018BBFu, kModCtr, "过程1", true));
+        auto ldAmb = WrapMod(std::move(mAmbProc));
+        const auto repAmb = easyc::project::AnalyzeModuleMerge(host, nullptr, recs, ldAmb, easyc::text::Charset::Gbk);
+        CHECK(repAmb.modules[0].Ambiguous() == 1);
+        const auto mgAmb = easyc::project::MergeModules(host, recs, std::move(ldAmb), nullptr, easyc::text::Charset::Gbk, repAmb);
+        const auto* keptProc = mgAmb.model.FindHandler(kHostProc);
+        CHECK(keptProc != nullptr && mgAmb.model.FindAssembly(keptProc->assembly) != nullptr);
+    }
+
     // 缺失模块：保留宿主声明且标记 unclaimed
     const easyc::project::ModuleLoadResult empty;
     const auto missRep = easyc::project::AnalyzeModuleMerge(host, nullptr, recs, empty, easyc::text::Charset::Gbk);
@@ -304,9 +332,41 @@ void TestFullMergeAndSemantics() {
           merged.importedForms == 1 && merged.mergedConstants == 1 && merged.resource.forms.size() == 2);
     CHECK(merged.savedNames.FindSavedName(oldMember)->name == "m" && saved.FindSavedName(oldMember)->name == "stale");
 
-    // 合并后：模块组件父子关系重映射、宿主陈旧 id 与常量引用已重定位、语义检查 0 未解析
+    // 合并后：模块组件父子关系重映射、窗体组件/菜单库槽位重映射、宿主陈旧 id 与常量引用已重定位、语义检查 0 未解析
     const auto* mfOut = &merged.resource.forms[1];
     CHECK(mfOut->id != kModForm && mfOut->units[1].parent == mfOut->units[0].id);
+
+    // 额外校验：宿主与模块的支持库槽位顺序不同时，合并窗体组件与菜单的 dataType 必须同步重映射到宿主槽位
+    {
+        auto h2 = MakeHost(false);
+        auto addL = [](ProgramModel& pm, const char* file, const char* guid) {
+            auto& d = pm.libraries.emplace_back();
+            d.file = file; d.guid = guid;
+        };
+        addL(h2, "ert", "87258059a3ac402492c639ed2c6c1fa3");
+        addL(h2, "iext", "11111111111111111111111111111111");
+        addL(h2, "win32", "207b557719734aceb6554da832b44d7e"); // 宿主槽 2 -> 0x0003xxxx
+
+        auto m2 = MakeModule();
+        addL(m2, "ert", "87258059a3ac402492c639ed2c6c1fa3");
+        addL(m2, "win32", "207b557719734aceb6554da832b44d7e"); // 模块槽 1 -> 0x0002xxxx
+
+        eobjparse::sections::ProgramResource hr2, mr2;
+        auto& mf2 = mr2.forms.emplace_back();
+        mf2.id = kModForm; mf2.name = "模块窗";
+        auto& u0 = mf2.units.emplace_back(); u0.id = kModWinUnit; u0.dataType = 0x00020001u;
+        auto& u1 = mf2.units.emplace_back(); u1.id = kModBtn; u1.dataType = 0x0002000Bu;
+        auto& mn = mf2.menus.emplace_back(); mn.id = kModMenu; mn.dataType = 0x00020003u;
+
+        auto ld2 = WrapMod(std::move(m2), std::move(mr2));
+        const auto recs2 = MakeRecords();
+        const auto rep2 = easyc::project::AnalyzeModuleMerge(h2, &hr2, recs2, ld2, easyc::text::Charset::Gbk);
+        const auto mg2 = easyc::project::MergeModules(h2, recs2, std::move(ld2), &hr2, easyc::text::Charset::Gbk, rep2);
+        CHECK(mg2.resource.forms.size() == 1 &&
+              mg2.resource.forms[0].units[0].dataType == 0x00030001u &&
+              mg2.resource.forms[0].units[1].dataType == 0x0003000Bu &&
+              mg2.resource.forms[0].menus[0].dataType == 0x00030003u);
+    }
     const auto* locOut = merged.model.FindHandler(kHostLocal);
     auto locDec = locOut ? easyc::program::DecodeHandlerStatements(
                                *locOut, easyc::text::Charset::Gbk, merged.model.FindHandlerIdMap(locOut->id))

@@ -32,6 +32,7 @@ enum class TargetArch {
     X86,
     X64,
     Arm64,
+    Armv7a,
 };
 
 enum class LinkMode {
@@ -99,7 +100,7 @@ struct TargetSpec {
         return isWindows();
     }
     [[nodiscard]] constexpr bool usesStaticAppInfoInEStartup() const noexcept {
-        return isStatic() && is64Bit();
+        return isStatic() && (is64Bit() || isElf());
     }
     [[nodiscard]] constexpr bool usesOldnamesDefaultLib() const noexcept {
         return isWindows();
@@ -113,30 +114,34 @@ struct TargetSpec {
         switch (os) {
         case TargetOs::Windows:
             switch (arch) {
-            case TargetArch::X86:   return "i686-pc-windows-msvc";
-            case TargetArch::X64:   return "x86_64-pc-windows-msvc";
-            case TargetArch::Arm64: return "aarch64-pc-windows-msvc";
+            case TargetArch::X86:    return "i686-pc-windows-msvc";
+            case TargetArch::X64:    return "x86_64-pc-windows-msvc";
+            case TargetArch::Arm64:  return "aarch64-pc-windows-msvc";
+            case TargetArch::Armv7a: return "armv7-pc-windows-msvc";
             }
             break;
         case TargetOs::Linux:
             switch (arch) {
-            case TargetArch::X86:   return "i686-unknown-linux-gnu";
-            case TargetArch::X64:   return "x86_64-unknown-linux-gnu";
-            case TargetArch::Arm64: return "aarch64-unknown-linux-gnu";
+            case TargetArch::X86:    return "i686-unknown-linux-gnu";
+            case TargetArch::X64:    return "x86_64-unknown-linux-gnu";
+            case TargetArch::Arm64:  return "aarch64-unknown-linux-gnu";
+            case TargetArch::Armv7a: return "armv7-unknown-linux-gnueabihf";
             }
             break;
         case TargetOs::Android:
             switch (arch) {
-            case TargetArch::X86:   return "i686-linux-android28";
-            case TargetArch::X64:   return "x86_64-linux-android28";
-            case TargetArch::Arm64: return "aarch64-linux-android28";
+            case TargetArch::X86:    return "i686-linux-android28";
+            case TargetArch::X64:    return "x86_64-linux-android28";
+            case TargetArch::Arm64:  return "aarch64-linux-android28";
+            case TargetArch::Armv7a: return "armv7a-linux-androideabi28";
             }
             break;
         case TargetOs::HarmonyOS:
             switch (arch) {
-            case TargetArch::X86:   return "i686-linux-ohos";
-            case TargetArch::X64:   return "x86_64-linux-ohos";
-            case TargetArch::Arm64: return "aarch64-linux-ohos";
+            case TargetArch::X86:    return "i686-linux-ohos";
+            case TargetArch::X64:    return "x86_64-linux-ohos";
+            case TargetArch::Arm64:  return "aarch64-linux-ohos";
+            case TargetArch::Armv7a: return "armv7-linux-ohos";
             }
             break;
         }
@@ -154,30 +159,34 @@ struct TargetSpec {
         switch (os) {
         case TargetOs::Windows:
             switch (arch) {
-            case TargetArch::X86:   return "win32";
-            case TargetArch::X64:   return "win64";
-            case TargetArch::Arm64: return "win-arm64";
+            case TargetArch::X86:    return "win32";
+            case TargetArch::X64:    return "win64";
+            case TargetArch::Arm64:  return "win-arm64";
+            case TargetArch::Armv7a: return "win-armv7";
             }
             break;
         case TargetOs::Linux:
             switch (arch) {
-            case TargetArch::X86:   return "linux-x86-glibc";
-            case TargetArch::X64:   return "linux-x64-glibc";
-            case TargetArch::Arm64: return "linux-arm64-glibc";
+            case TargetArch::X86:    return "linux-x86-glibc";
+            case TargetArch::X64:    return "linux-x64-glibc";
+            case TargetArch::Arm64:  return "linux-arm64-glibc";
+            case TargetArch::Armv7a: return "linux-armv7-glibc";
             }
             break;
         case TargetOs::Android:
             switch (arch) {
-            case TargetArch::X86:   return "android-x86";
-            case TargetArch::X64:   return "android-x86_64";
-            case TargetArch::Arm64: return "android-arm64-v8a";
+            case TargetArch::X86:    return "android-x86";
+            case TargetArch::X64:    return "android-x86_64";
+            case TargetArch::Arm64:  return "android-arm64-v8a";
+            case TargetArch::Armv7a: return "android-armeabi-v7a";
             }
             break;
         case TargetOs::HarmonyOS:
             switch (arch) {
-            case TargetArch::X86:   return "ohos-x86";
-            case TargetArch::X64:   return "ohos-x86_64";
-            case TargetArch::Arm64: return "ohos-arm64-v8a";
+            case TargetArch::X86:    return "ohos-x86";
+            case TargetArch::X64:    return "ohos-x86_64";
+            case TargetArch::Arm64:  return "ohos-arm64-v8a";
+            case TargetArch::Armv7a: return "ohos-armeabi-v7a";
             }
             break;
         }
@@ -192,6 +201,7 @@ struct TargetSpec {
             .debug = debug != SourceDebug::Disabled,
             .staticLink = isStatic(),
             .androidArm64 = os == TargetOs::Android && arch == TargetArch::Arm64,
+            .androidArmv7a = os == TargetOs::Android && arch == TargetArch::Armv7a,
             .androidX64 = os == TargetOs::Android && arch == TargetArch::X64,
         };
     }

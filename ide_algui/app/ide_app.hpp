@@ -194,6 +194,9 @@ struct DesignerCanvasState {
     float    max_scroll_y = 0.0f;
     float    view_w = 0.0f;
     float    view_h = 0.0f;
+    float    tray_h = 0.0f;
+    size_t   tray_hover_unit = 0;
+    bool     tray_hover_toggle = false;
     bool     scroll_syncing = false;
     bool     theme_applied = false;
     bool     theme_light = false;
@@ -496,6 +499,7 @@ struct IdeApp {
     alg_widget                 recent_menu = 0;
     alg_widget                 view_menu = 0;
     int32_t                    view_menu_grid_id = -1;
+    int32_t                    view_menu_tray_id = -1;
     alg_widget                 run_menu = 0;
     int32_t                    run_menu_start_id = -1;
     alg_widget                 insert_menu = 0;
@@ -1384,6 +1388,7 @@ int32_t close_all_closable_doc_tabs_cmd(IdeApp& app);
 bool cycle_doc_tab_cmd(IdeApp& app, int32_t delta);
 void reset_dock_layout_cmd(IdeApp& app);
 void toggle_design_grid_cmd(IdeApp& app);
+void toggle_nonvisual_tray_cmd(IdeApp& app);
 void open_project_folder_cmd(IdeApp& app);
 void refresh_welcome_recent_list(IdeApp& app);
 void exit_empty_workspace(IdeApp& app);

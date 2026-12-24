@@ -47,6 +47,9 @@ TargetSpec TargetSpec::FromCommandLine(
     if (line.targetAndroidArm64) {
         spec.os = TargetOs::Android;
         spec.arch = TargetArch::Arm64;
+    } else if (line.targetAndroidArmv7a) {
+        spec.os = TargetOs::Android;
+        spec.arch = TargetArch::Armv7a;
     } else if (line.targetAndroidX64) {
         spec.os = TargetOs::Android;
         spec.arch = TargetArch::X64;

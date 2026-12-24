@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string[]]$Libraries,
-    [Parameter(Mandatory)][ValidateSet('arm64-v8a','x86_64')][string]$Abi,
+    [Parameter(Mandatory)][ValidateSet('arm64-v8a','armeabi-v7a','x86_64')][string]$Abi,
     [Parameter(Mandatory)][string]$Ndk,
     [string]$Root,
     [ValidateRange(1, 1024)][int]$Jobs = 4
@@ -11,7 +11,12 @@ $ErrorActionPreference = 'Stop'
 if (!$Root) { $Root = "$PSScriptRoot\..\thirdrt" }
 $Root = (Resolve-Path -LiteralPath $Root).Path
 $tools = (Resolve-Path -LiteralPath "$Ndk\toolchains\llvm\prebuilt\windows-x86_64\bin").Path
-$target = if ($Abi -eq 'arm64-v8a') { 'aarch64-linux-android' } else { 'x86_64-linux-android' }
+$target = switch ($Abi) {
+    'arm64-v8a'   { 'aarch64-linux-android' }
+    'armeabi-v7a' { 'armv7-linux-androideabi' }
+    'x86_64'      { 'x86_64-linux-android' }
+}
+$clangTarget = if ($Abi -eq 'armeabi-v7a') { 'armv7a-linux-androideabi28' } else { "$($target)28" }
 $suffix = $target.Replace('-', '_')
 $cache = Join-Path (Split-Path -Parent $PSScriptRoot) 'out\android-rust'
 $isolate = Join-Path $PSScriptRoot 'isolate_staticlib.py'
@@ -21,7 +26,7 @@ $isolate = Join-Path $PSScriptRoot 'isolate_staticlib.py'
 $settings = @{
     "CC_$suffix" = "$tools\clang.exe"
     "AR_$suffix" = "$tools\llvm-ar.exe"
-    "CFLAGS_$suffix" = "--target=$($target)28 -fPIC"
+    "CFLAGS_$suffix" = "--target=$clangTarget -fPIC"
     CARGO_TARGET_DIR = $cache
     CARGO_BUILD_JOBS = $Jobs
     CARGO_PROFILE_RELEASE_OPT_LEVEL = 's'

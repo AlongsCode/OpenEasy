@@ -21,12 +21,18 @@ namespace easycore_ide {
 
 struct IdeApp;
 
+std::string resolve_ide_file_dialog_dir(const IdeApp& app, int32_t mode,
+                                        const char* explicit_dir = nullptr);
+
+void remember_ide_file_dialog_dir(IdeApp& app, int32_t mode, const std::string& chosen_utf8);
+
 std::unique_ptr<DialogSession> open_ide_file_dialog(
     IdeApp& app, int32_t mode, const char* title, const char* filters,
     std::function<void(const std::string&)> on_accept = nullptr, bool show = true,
     alg_window custom_owner = 0,
     std::function<void()> on_cancel = nullptr,
-    const char* default_ext = "e");
+    const char* default_ext = "e",
+    const char* initial_dir = nullptr);
 
 std::unique_ptr<DialogSession> open_ide_find_replace_dialog(
     IdeApp& app, bool replace_mode, bool show = true);

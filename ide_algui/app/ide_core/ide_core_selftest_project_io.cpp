@@ -82,10 +82,24 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         const IdeEditorSettings round = load_ide_editor_settings(cfg_u8);
         std::ifstream ifs(cfg, std::ios::binary);
         const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+        ifs.close();
         req(def_ok && saved && round.font_family == "Microsoft YaHei UI" && round.font_size == 15 &&
                 !round.show_line_numbers && !round.scroll_beyond_last_line &&
                 raw.contains("\"noiseLevel\": 5") && raw.contains("\"gridWidth\": 12"),
             "编辑器配置往返并保留未知节");
+
+        IdeGeneralSettings gs = load_ide_general_settings(cfg_u8);
+        const bool gs_def_ok = gs.nonvisual_component_tray && gs.last_open_dir.empty() && gs.last_save_dir.empty();
+        gs.last_open_dir = "D:/Workspace/易语言工程";
+        gs.last_save_dir = "D:/Workspace/输出目录";
+        gs.nonvisual_component_tray = false;
+        const bool gs_saved = save_ide_general_settings(gs, &serr, cfg_u8);
+        const IdeGeneralSettings gs_round = load_ide_general_settings(cfg_u8);
+        req(gs_def_ok && gs_saved &&
+                gs_round.last_open_dir == "D:/Workspace/易语言工程" &&
+                gs_round.last_save_dir == "D:/Workspace/输出目录" &&
+                !gs_round.nonvisual_component_tray,
+            "通用配置记忆目录与不可视组件托盘设置往返");
 
         const auto active = resolve_effective_code_colors({}, false);
         const fs::path share = tmp / "theme.json";

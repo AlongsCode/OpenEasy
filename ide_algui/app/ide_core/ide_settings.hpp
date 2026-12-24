@@ -210,6 +210,8 @@ struct IdeGeneralSettings {
     bool                        build_actions_explicit = false;                        // UI 或 JSON 显式配置过动作列表（允许持久化空数组 []）
     // paths
     std::string              default_output_dir;         // 默认编译输出目录（空为源码同目录）
+    std::string              last_open_dir;              // 文件/目录打开对话框记忆的上次目录
+    std::string              last_save_dir;              // 文件保存/另存为对话框记忆的上次目录
     std::vector<std::string> module_dirs;                // 模块搜索目录列表（同步至 paths.moduleDirs，供 easycl ResolveModuleDirs 读取）
     bool                     module_dirs_explicit = false; // UI 显式编辑过 module_dirs 时允许清空写回空数组
     // designer
@@ -217,6 +219,7 @@ struct IdeGeneralSettings {
     int32_t grid_width = 8;
     int32_t grid_height = 8;
     bool    snap_to_grid = true;
+    bool    nonvisual_component_tray = true;             // 不可视功能组件放入底部独立托盘（类似 WinForms，可随时切回画布摆放）
     // editor（非字体/配色类编辑偏好）
     int32_t     auto_save_minutes = 5;
     int32_t     undo_memory_kb = 4096;

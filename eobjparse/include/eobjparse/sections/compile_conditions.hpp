@@ -26,12 +26,14 @@ struct MacroTarget {
     bool debug = false;
     bool staticLink = false;
     bool androidArm64 = false;
+    bool androidArmv7a = false;
     bool androidX64 = false;
 
-    constexpr bool android() const noexcept { return androidArm64 || androidX64; }
+    constexpr bool android() const noexcept { return androidArm64 || androidArmv7a || androidX64; }
     constexpr bool windows() const noexcept { return !android() && !linuxX64; }
     constexpr bool x64() const noexcept { return android() ? androidX64 : (linuxX64 || windowsX64); }
     constexpr bool x86() const noexcept { return windows() && !windowsX64; }
+    constexpr bool is32Bit() const noexcept { return x86() || androidArmv7a; }
 };
 
 struct BuiltinMacro {

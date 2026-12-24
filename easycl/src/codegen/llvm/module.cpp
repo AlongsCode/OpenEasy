@@ -1560,7 +1560,7 @@ entry:
     }
     if (target.usesStaticAppInfoInEStartup())
         out << "declare void @krnl_SetStaticEAppInfo(ptr)\n";
-    if (target.is64Bit() && !p.dllIds.empty())
+    if ((target.is64Bit() || target.isElf()) && !p.dllIds.empty())
         out << "declare ptr @krnl_ResolveDllCommand(i32)\n";
     if (target.isElf() && !p.dllIds.empty())
         out << "declare void @krnl_SetStaticDllCommands(i32, ptr, ptr)\n";
@@ -1771,9 +1771,13 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
     config::TargetSpec spec;
     if (input.compileConditions && input.compileConditions->target && input.compileConditions->target->android()) {
         spec.os = config::TargetOs::Android;
-        spec.arch = input.compileConditions->target->androidArm64
-            ? config::TargetArch::Arm64
-            : config::TargetArch::X64;
+        if (input.compileConditions->target->androidArm64) {
+            spec.arch = config::TargetArch::Arm64;
+        } else if (input.compileConditions->target->androidArmv7a) {
+            spec.arch = config::TargetArch::Armv7a;
+        } else {
+            spec.arch = config::TargetArch::X64;
+        }
     } else if (targetLinux) {
         spec.os = config::TargetOs::Linux;
         spec.arch = config::TargetArch::X64;

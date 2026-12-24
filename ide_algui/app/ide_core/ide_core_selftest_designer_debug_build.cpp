@@ -253,11 +253,13 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
         const auto a_lx  = build_easycl_compile_args("s.e", "o.e", "elf", BuildMode::Debug, BuildArch::LinuxX64, false, "/tc", true);
         const auto a_epk = build_easycl_compile_args("s.e", "o.e", "p.epk", BuildMode::Package, BuildArch::LinuxX64, false, "/tc", false, &copts, "LPw");
         const auto a_and = build_easycl_compile_args("s.e", "", "lib.so", BuildMode::Static, BuildArch::AndroidArm64, false, "/tc");
+        const auto a_and32 = build_easycl_compile_args("s.e", "", "lib.so", BuildMode::Static, BuildArch::AndroidArmv7a, false, "/tc");
 
         IdeProjectDoc mob; mob.loaded = true; mob.path_utf8 = fs_path_to_utf8(tmp / "counter.e");
         mob.raw.systemInfo.target = eobjparse::sections::CompileTarget::UniversalApp;
         mob.raw.systemInfo.fileType = eobjparse::sections::FileType::Source;
         const auto apk1 = build_android_package_args(mob, "s.e", "o.apk", BuildArch::AndroidArm64, "/tc");
+        const auto apk3 = build_android_package_args(mob, "s.e", "o.apk", BuildArch::AndroidArmv7a, "/tc");
         mob.path_utf8 = fs_path_to_utf8(tmp / "sub" / "counter.e");
         const auto apk2 = build_android_package_args(mob, "s.e", "o.apk", BuildArch::AndroidX64, "/tc", "emu-1");
         constexpr std::string_view kNoGuidId = "org.alongscode.openeasy.pefe899c74558f20b08bbc19bf0228c0c";
@@ -269,7 +271,10 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
                 has_cli_arg(a_epk, "--static") && has_cli_arg(a_epk, "--linux-x64") && !has_cli_arg(a_epk, "--no-manifest") &&
                 arg_val(a_epk, "--password") == "LPw" &&
                 has_cli_arg(a_and, "--android-arm64") && !has_cli_arg(a_and, "--x64") &&
+                has_cli_arg(a_and32, "--android-armv7a") && !has_cli_arg(a_and32, "--x64") &&
                 parse_build_arch_key(build_arch_key(BuildArch::AndroidArm64)) == BuildArch::AndroidArm64 &&
+                parse_build_arch_key(build_arch_key(BuildArch::AndroidArmv7a)) == BuildArch::AndroidArmv7a &&
+                arg_val(apk3, "--abi") == "armeabi-v7a" &&
                 has_cli_arg(apk1, kNoGuidId) && has_cli_arg(apk2, kNoGuidId) &&
                 arg_val(apk2, "--device") == "emu-1" && arg_val(apk2, "--source-origin") == mob.path_utf8 &&
                 default_build_output_path(mob, BuildMode::Static, BuildArch::AndroidArm64) !=

@@ -223,8 +223,8 @@
                     {
                       "type": "group_box",
                       "class": "dlg-group",
-                      "text": "窗口设计器点阵与吸附",
-                      "style": { "height": "92px" },
+                      "text": "窗口设计器点阵、吸附与托盘",
+                      "style": { "height": "120px" },
                       "children": [
                         {
                           "type": "column",
@@ -238,6 +238,14 @@
                               "children": [
                                 { "type": "check_box", "id": "sc_design_grid", "class": "dlg-check", "checked": true, "text": "显示对齐点阵网格", "style": { "flex": "1" } },
                                 { "type": "check_box", "id": "sc_snap_grid", "class": "dlg-check", "checked": true, "text": "拖动/缩放组件时吸附网格", "style": { "flex": "1" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "24px", "gap": "12px" },
+                              "children": [
+                                { "type": "check_box", "id": "sc_nonvisual_tray", "class": "dlg-check", "checked": true, "text": "不可视组件放入底部独立托盘（类似 WinForms，不改动 .e 坐标）", "style": { "flex": "1" } }
                               ]
                             },
                             {
@@ -351,7 +359,7 @@
                           "id": "sc_target_arch",
                           "class": "dlg-combo",
                           "style": { "flex": "1" },
-                          "items": ["Win32 (x86 32位)", "Win64 (x64 静态链接)", "Linux x64 (glibc 2.28 交叉编译)", "Android x86_64", "Android ARM64"],
+                          "items": ["Win32 (x86 32位)", "Win64 (x64 静态链接)", "Linux x64 (glibc 2.28 交叉编译)", "Android x86_64", "Android ARM64", "Android ARMv7a"],
                           "selected": 0
                         }
                       ]

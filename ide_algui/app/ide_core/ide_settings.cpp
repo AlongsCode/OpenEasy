@@ -909,7 +909,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
             if (low == "x64") out.target_arch = "x64";
             else if (low == "linux-x64" || low == "linux_x64" || low == "linux64" || low == "linux")
                 out.target_arch = "linux-x64";
-            else if (low == "android-x64" || low == "android-arm64") out.target_arch = low;
+            else if (low == "android-x64" || low == "android-arm64" || low == "android-armv7a") out.target_arch = low;
             else out.target_arch = "x86";
         }
         read_bool_v(comp, "saveBackup", out.save_backup);
@@ -959,6 +959,8 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
     }
     if (yyjson_val* paths = yyjson_obj_get(root, "paths"); yyjson_is_obj(paths)) {
         read_str_v(paths, "outputDir", out.default_output_dir);
+        read_str_v(paths, "lastOpenDir", out.last_open_dir);
+        read_str_v(paths, "lastSaveDir", out.last_save_dir);
         if (yyjson_val* dirs = yyjson_obj_get(paths, "moduleDirs"); yyjson_is_arr(dirs)) {
             size_t idx = 0, max_n = 0;
             yyjson_val* item = nullptr;
@@ -976,6 +978,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         read_int_v(des, "gridWidth", out.grid_width);
         read_int_v(des, "gridHeight", out.grid_height);
         read_bool_v(des, "snapToGrid", out.snap_to_grid);
+        read_bool_v(des, "nonVisualTray", out.nonvisual_component_tray);
         out.grid_width = std::clamp(out.grid_width, 2, 64);
         out.grid_height = std::clamp(out.grid_height, 2, 64);
     }
@@ -1069,7 +1072,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
         for (char& ch : low) {
             if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
         }
-        const char* norm_arch = (low == "android-x64" || low == "android-arm64") ? low.c_str()
+        const char* norm_arch = (low == "android-x64" || low == "android-arm64" || low == "android-armv7a") ? low.c_str()
                               : (low == "x64") ? "x64"
                               : (low == "linux-x64" || low == "linux_x64" || low == "linux64" || low == "linux")
                                     ? "linux-x64"
@@ -1116,6 +1119,12 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
 
     yyjson_mut_val* paths = ensure_obj("paths");
     put_or_replace_str(mdoc.get(), paths, "outputDir", trim_copy(settings.default_output_dir));
+    if (!settings.last_open_dir.empty()) {
+        put_or_replace_str(mdoc.get(), paths, "lastOpenDir", trim_copy(settings.last_open_dir));
+    }
+    if (!settings.last_save_dir.empty()) {
+        put_or_replace_str(mdoc.get(), paths, "lastSaveDir", trim_copy(settings.last_save_dir));
+    }
     if (!settings.module_dirs.empty() || settings.module_dirs_explicit) {
         yyjson_mut_obj_remove_key(paths, "moduleDirs");
         yyjson_mut_val* arr = yyjson_mut_obj_add_arr(mdoc.get(), paths, "moduleDirs");
@@ -1132,6 +1141,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     put_or_replace_int(mdoc.get(), des, "gridWidth", std::clamp(settings.grid_width, 2, 64));
     put_or_replace_int(mdoc.get(), des, "gridHeight", std::clamp(settings.grid_height, 2, 64));
     put_or_replace_bool(mdoc.get(), des, "snapToGrid", settings.snap_to_grid);
+    put_or_replace_bool(mdoc.get(), des, "nonVisualTray", settings.nonvisual_component_tray);
 
     yyjson_mut_val* ed = ensure_obj("editor");
     put_or_replace_int(mdoc.get(), ed, "autoSaveMinutes", std::clamp(settings.auto_save_minutes, 0, 120));

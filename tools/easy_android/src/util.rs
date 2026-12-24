@@ -241,17 +241,18 @@ pub fn native_abi(library: &Path) -> ToolResult<&'static str> {
         .map_err(|e| ToolError::msg(format!("{}: {e}", library.display())))?;
     let mut elf = [0u8; 20];
     let n = file.read(&mut elf)?;
-    if n < 20 || &elf[..6] != b"\x7fELF\x02\x01" || elf[16..18] != [3, 0] {
+    if n < 20 || &elf[..4] != b"\x7fELF" || elf[5] != 1 || elf[16..18] != [3, 0] {
         return Err(ToolError::msg(
-            "Expected an arm64-v8a or x86_64 shared object",
+            "Expected an arm64-v8a, armeabi-v7a or x86_64 shared object",
         ));
     }
     let machine = u16::from_le_bytes([elf[18], elf[19]]);
-    match machine {
-        183 => Ok("arm64-v8a"),
-        62 => Ok("x86_64"),
+    match (elf[4], machine) {
+        (2, 183) => Ok("arm64-v8a"),
+        (1, 40) => Ok("armeabi-v7a"),
+        (2, 62) => Ok("x86_64"),
         _ => Err(ToolError::msg(
-            "Expected an arm64-v8a or x86_64 shared object",
+            "Expected an arm64-v8a, armeabi-v7a or x86_64 shared object",
         )),
     }
 }

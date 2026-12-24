@@ -47,6 +47,12 @@ struct RecordEmitter : IrTypes {
                !abi::HasFlag(sdk->m_dwState, abi::DataTypeState::Enum | abi::DataTypeState::Error) &&
                sdk->m_nElementCount > 0;
     }
+    bool isNativeDllRecord(u32 type) const {
+        if (edk::ids::KindByte(type) == 0x41u) return true;
+        return isTranscodableRecord(type) &&
+               !hasSdkLifetime(type, abi::CommandState::ObjectConstruct) &&
+               !hasSdkLifetime(type, abi::CommandState::ObjectFree);
+    }
     bool recordContainsText(u32 type, std::set<u32> &visited) {
         if (!isTranscodableRecord(type)) return false;
         if (!visited.insert(type).second) return false;

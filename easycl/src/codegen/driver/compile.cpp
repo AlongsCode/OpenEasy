@@ -187,11 +187,12 @@ struct LibrarySession {
             (void)ensureLoaded(lib - 1);
     }
 
-    void ensureLoadedForForms(const eobjparse::sections::ProgramResource &resource) {
+    void ensureLoadedForForms(const eobjparse::sections::ProgramResource &resource,
+                              bool includeRawPayload = true) {
         for (const auto &f : resource.forms) {
             for (const auto &u : f.units) {
                 ensureLoadedForType(u.dataType);
-                if (u.rawPayload.size() >= 4) {
+                if (includeRawPayload && u.rawPayload.size() >= 4) {
                     u32 rawType = 0;
                     std::memcpy(&rawType, u.rawPayload.data(), 4);
                     ensureLoadedForType(rawType);
@@ -592,8 +593,23 @@ std::vector<PackageSourceForm> bindForms(program::ProgramModel &model,
         std::unordered_map<u32, PackageFormUnit> units;
         for (const auto &unit : f.units)
             units.emplace(unit.id, PackageFormUnit{unit.id, unit.name.c_str(), unit.rawPayload});
-        for (const auto &menu : f.menus)
-            units.emplace(menu.id, PackageFormUnit{menu.id, menu.name.c_str(), menu.rawPayload});
+        for (const auto &menu : f.menus) {
+            edk::bytes payload = menu.rawPayload;
+            if (menu.complete) {
+                // ERT/Win32 运行时统一按 UTF-8 读取菜单项标题与属性；旧 GBK 工程的 menu.rawPayload 仍存原始 GBK 字节，
+                // 打包前同步重定位后的类型与点击事件句柄并按 UTF-8 重编码，避免菜单栏乱码和 .标题 比对失败。
+                auto utf8Menu = menu;
+                if (menu.rawPayload.size() >= 4u) {
+                    const u32 rawType = ReadU32At(menu.rawPayload, 0u);
+                    if (rawType) utf8Menu.dataType = rawType;
+                    const auto handlerPos = PackageFormSpecialHandlerAt(menu.rawPayload);
+                    if (handlerPos + 4u <= menu.rawPayload.size())
+                        utf8Menu.clickEventHandler = ReadU32At(menu.rawPayload, handlerPos);
+                }
+                payload = eobjparse::sections::WriteFormMenu(utf8Menu, text::Charset::Utf8, false);
+            }
+            units.emplace(menu.id, PackageFormUnit{menu.id, menu.name.c_str(), std::move(payload)});
+        }
         size_t count = f.units.size() + f.menus.size();
         if (count > f.rawUnitTable.size() / 8 || count != units.size())
             throw std::runtime_error("invalid form unit table");
@@ -1244,7 +1260,10 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         auto &merged = mergedResult.merged;
         filterMergedForms(merged, names);
         session.load(merged.model, source, libDir);
-        if (packageForms) session.ensureLoadedForForms(merged.resource);
+        // 合并模块的窗体在 PrepareModuleProjection 之前 rawPayload 仍是模块内旧槽位，
+        // 这里按已重映射的 u.dataType 预加载支持库，确保 ModuleProperties::convert 能找到目标库。
+        if (!merged.resource.forms.empty())
+            session.ensureLoadedForForms(merged.resource, /*includeRawPayload=*/false);
         const auto continuePublic = ModuleContinuePublicFlags(modules);
         for (auto &handler : merged.model.handlers) {
             if (!merged.importedHandlerIds.contains(handler.id)) continue;

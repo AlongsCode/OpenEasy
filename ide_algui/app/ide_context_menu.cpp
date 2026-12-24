@@ -2266,6 +2266,15 @@ void show_designer_context_menu(IdeApp& app, float wx, float wy) {
     });
     if (grid_id >= 0) algui_menu_set_item_check(m, grid_id, app.show_grid ? 1 : 0);
 
+    if (!using_universal(app)) {
+        const int32_t tray_id = ctx_menu_add(app, -1, "不可视组件独立托盘", "", ALGUI_MENU_ITEM_CHECK, [&app]() {
+            toggle_nonvisual_tray_cmd(app);
+        });
+        if (tray_id >= 0) {
+            algui_menu_set_item_check(m, tray_id, app.general_settings.nonvisual_component_tray ? 1 : 0);
+        }
+    }
+
     const int32_t ins_sub = algui_menu_add_item(m, -1, "插入常用组件", ALGUI_MENU_ITEM_SUB);
     if (ins_sub >= 0) {
         static constexpr const char* kQuickUnits[] = {

@@ -1,18 +1,23 @@
 //! Win32 FNE owns form state. The ERT host owns library lifetime and program memory.
 use super::*;
 use crate::window_service_abi::{WindowService, QUERY_WINDOW_SERVICE, VERSION, WIN32_GUID};
-use std::cell::Cell;
+use std::sync::atomic::AtomicU32;
 
 #[path = "unit_tree.rs"]
 mod unit_tree;
 
-thread_local! {
-    static SLOT: Cell<Option<u32>> = const { Cell::new(None) };
-}
+const NO_SLOT: u32 = u32::MAX;
+static SLOT: AtomicU32 = AtomicU32::new(NO_SLOT);
 static STARTED: AtomicBool = AtomicBool::new(false);
 
+#[inline]
+fn active_slot() -> Option<u32> {
+    let s = SLOT.load(Ordering::Acquire);
+    (s != NO_SLOT).then_some(s)
+}
+
 pub(crate) fn relocate_type(original: DataType) -> DataType {
-    match SLOT.get() {
+    match active_slot() {
         Some(slot) => (((slot + 1) << 16) | (original as u32 & 0xffff)) as DataType,
         None => original,
     }
@@ -31,7 +36,7 @@ fn start(ptr: usize, count: usize) -> bool {
     if STARTED.swap(true, Ordering::AcqRel) {
         return false;
     }
-    SLOT.set(Some(slot as u32));
+    SLOT.store(slot as u32, Ordering::Release);
     CLEANUP_STARTED.store(false, Ordering::Release);
     let ole = win_sys::dynamic_ole_init();
     {
@@ -74,7 +79,7 @@ static PRINTER: PrinterService = PrinterService {
 };
 
 unsafe extern "C" fn notify(msg: i32, p1: NotifyParam, p2: NotifyParam) -> NotifyRet {
-    if SLOT.get().is_none() { return 0; }
+    if active_slot().is_none() { return 0; }
     if msg == QUERY_PRINTER_SERVICE { return notify_ptr(&PRINTER); }
     match msg {
         unit_tree::INSTANTIATE => unit_tree::create(p1 as u32, p2 as u32) as NotifyRet,
@@ -84,31 +89,31 @@ unsafe extern "C" fn notify(msg: i32, p1: NotifyParam, p2: NotifyParam) -> Notif
 }
 
 unsafe extern "C" fn load_archive(bytes: *const u8, len: usize, code: usize) -> i32 {
-    if SLOT.get().is_none() || bytes.is_null() || len == 0 || len > isize::MAX as usize { return 0; }
+    if active_slot().is_none() || bytes.is_null() || len == 0 || len > isize::MAX as usize { return 0; }
     let mut g = app_state().lock().unwrap_or_else(|e| e.into_inner());
     g.code_base = code;
     g.forms.load_archive(core::slice::from_raw_parts(bytes, len), code).is_ok().into()
 }
 
 extern "C" fn open(form: u32) {
-    if SLOT.get().is_some() { load_begin_win(form); }
+    if active_slot().is_some() { load_begin_win(form); }
 }
 
 extern "C" fn run(modal: i32) {
-    if SLOT.get().is_some() { message_loop(modal != 0); }
+    if active_slot().is_some() { message_loop(modal != 0); }
 }
 
 extern "C" fn read(form: u32, unit: u32, prop: i32, arg: i32) -> i64 {
-    if SLOT.get().is_none() { return 0; }
+    if active_slot().is_none() { return 0; }
     read_property(form, unit, prop, arg)
 }
 
 extern "C" fn write(form: u32, unit: u32, prop: i32, arg: i32, bits: u64) {
-    if SLOT.get().is_some() { write_property(form, unit, prop, arg, bits); }
+    if active_slot().is_some() { write_property(form, unit, prop, arg, bits); }
 }
 
 extern "C" fn shutdown() {
-    if SLOT.take().is_some() {
+    if SLOT.swap(NO_SLOT, Ordering::AcqRel) != NO_SLOT {
         shutdown_user_program();
         STARTED.store(false, Ordering::Release);
     }

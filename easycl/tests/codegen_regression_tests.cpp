@@ -14,6 +14,7 @@
 #include "eobjparse/sections/system_info.hpp"
 #include <edk/abi.hpp>
 #include <edk/bytes.hpp>
+#include <edk/runtime_identity.hpp>
 #include <algorithm>
 #include <cstring>
 #include <format>
@@ -213,7 +214,8 @@ void AddDll(easyc::program::ProgramModel& m, u32 id, const char* name, u32 retTy
     m.dllCommands.push_back(std::move(d));
 }
 
-// 截取 define 行到函数结束大括号的 IR 片段
+// 截取 define 行到函数结束大括号的 IR 片段（禁止绑定临时 std::string 避免悬空视图）
+std::string_view FnBody(std::string&&, std::string_view) = delete;
 std::string_view FnBody(const std::string& ir, std::string_view sym) {
     size_t search = 0;
     while (true) {
@@ -896,7 +898,8 @@ void TestMixedNativeFrameArchitectureC() {
             CallStmt(0, 0, {VarRef(0x25090102u), NumArg(1)}), CallStmt(2, 0, {ByteArrayArg(readM4)}),
             CallStmt(0, 0, {VarRef(0x25090101u), NumArg(2)}), CallStmt(1, 0, {NumArg(0)}),
         });
-        const auto fn = FnBody(Emit(m1, env.libs(), {mainId, 0x04090101u}).llvmModule, "@easy_method_04090101(");
+        const auto ir1 = Emit(m1, env.libs(), {mainId, 0x04090101u}).llvmModule;
+        const auto fn = FnBody(ir1, "@easy_method_04090101(");
         CHECK(Has(fn, "movl $$1,-4(%ebp)") && Has(fn, "movl $$2,-8(%ebp)"));
     }
     for (auto [ty, expect10044] : std::vector<std::pair<u32, bool>>{{abi::sdt_text, true}, {abi::sdt_bool, true}, {abi::sdt_int, false}}) {
@@ -1370,6 +1373,7 @@ void TestFlagsWarningsTargetSpecsAndDebugInfo() {
             {TargetOs::Windows, TargetArch::X64, "x86_64-pc-windows-msvc"},
             {TargetOs::Linux, TargetArch::X64, "x86_64-unknown-linux-gnu"},
             {TargetOs::Android, TargetArch::Arm64, "aarch64-linux-android28"},
+            {TargetOs::Android, TargetArch::Armv7a, "armv7a-linux-androideabi28"},
             {TargetOs::Android, TargetArch::X64, "x86_64-linux-android28"},
             {TargetOs::HarmonyOS, TargetArch::Arm64, "aarch64-linux-ohos"},
             {TargetOs::HarmonyOS, TargetArch::X64, "x86_64-linux-ohos"},
@@ -1454,6 +1458,295 @@ void TestFlagsWarningsTargetSpecsAndDebugInfo() {
     }
 }
 
+// 批量实测回归：relocate_window_type 扩展、win32::菜单属性读取、嵌套 SDK POD 结构体 DLL 封送、
+// 链式 SDK 临时对象接收者、以及已编译 .ec 模块内部免除宿主严格 10165 拦截。
+void TestBatchRealWorldCompatibilityFixes() {
+    // 1. edk::runtime::relocate_window_type 覆盖官方扩展库引用旧 krnln 类型（对象/字体/标签）
+    using edk::runtime::relocate_window_type;
+    CHECK(relocate_window_type("F86EC5989E044d42BC98C692C0B54727", 0x00010030u, 13) == 0x000E0030u); // eExcel2000
+    CHECK(relocate_window_type("F30A56A231354a4a81AB13B54EF21665", 0x00010030u, 5) == 0x00060030u);  // eWord2000
+    CHECK(relocate_window_type("39A8BFA9AFF74dc9AC2C9ED581FB0510", 0x00010030u, 5) == 0x00060030u);  // ePPT2000
+    CHECK(relocate_window_type("5014D8FA6DCA40b68FA626D8183666EB", 0x00010030u, 2) == 0x00030030u);  // HtmlView
+    CHECK(relocate_window_type("AF6AD80AA4244A59AFB3D83ECF5173CC", 0x00010004u, 4) == 0x00050004u);  // iext2
+    CHECK(relocate_window_type("707ca37322474f6ca841f0e224f4b620", 0x0001000au, 4) == 0x0005000au);  // internet
+    CHECK(relocate_window_type("unknown", 0x00010030u, 5) == 0x00010030u);
+
+    SyntheticEnv env;
+    // 在槽 3 (win32) 注册类型 3「菜单」（不带 WindowUnit 标志，但带标题属性）和对象成员命令 WriteProp
+    abi::unit_property menuProps[1]{};
+    menuProps[0].m_szName = "标题"; menuProps[0].m_szEgName = "caption"; menuProps[0].m_shtType = abi::PropertyKind::Text;
+    env.win32Types[2].m_szName = "菜单"; env.win32Types[2].m_szEgName = "menu";
+    env.win32Types[2].m_dwState = abi::DataTypeState::None;
+    env.win32Types[2].m_nPropertyCount = 1; env.win32Types[2].m_pPropertyBegin = menuProps;
+
+    abi::arg_info writePropArgs[1]{}; writePropArgs[0].m_dtType = abi::sdt_text;
+    abi::cmd_info win32Cmds[1]{};
+    win32Cmds[0].m_szName = "写属性"; win32Cmds[0].m_szEgName = "WriteProp";
+    win32Cmds[0].m_shtCategory = -1; win32Cmds[0].m_dtRetValType = abi::sdt_bool;
+    win32Cmds[0].m_nArgCount = 1; win32Cmds[0].m_pBeginArgInfo = writePropArgs;
+    env.win32Lib.m_nCmdCount = 1; env.win32Lib.m_pBeginCmdInfo = win32Cmds;
+
+    // 在槽 2 (thirdLib) 注册 GetApp() -> win32::对象 (0x00030030) 和 POD 结构类型 1「矩形」(4 x i32)
+    abi::cmd_info thirdCmds[1]{};
+    thirdCmds[0].m_szName = "取程序对象"; thirdCmds[0].m_szEgName = "GetApp";
+    thirdCmds[0].m_shtCategory = 1; thirdCmds[0].m_dtRetValType = 0x00030030u;
+    env.thirdLib.m_nCmdCount = 1; env.thirdLib.m_pBeginCmdInfo = thirdCmds;
+
+    auto m = env.makeBaseModel();
+    const u32 asmId = m.assemblies[0].id, mainId = m.handlers[0].id;
+
+    // 2. win32::菜单 (0x00030003) 应按 i64 窗口组件句柄处理，读取 .标题 走 @krnl_MReadProperty
+    constexpr u32 menuSubId = 0x040A0001u, menuParamId = 0x250A0001u, txtLocId = 0x250A0002u;
+    SetStatements(AddHandler(m, menuSubId, asmId, "on_menu", abi::sdt_int, 0,
+                             {MakeVar(menuParamId, "item", 0x00030003u)},
+                             {MakeVar(txtLocId, "cap", abi::sdt_text)}), {
+        CallStmt(0, 0, {VarRef(txtLocId), VarRef(menuParamId, {{1u, 0x00030003u}})}),
+        CallStmt(1, 0, {NumArg(0)}),
+    });
+
+    // 3. 链式 SDK 调用接收者：thirdLib.GetApp().WriteProp("DisplayAlerts")
+    edk::bytes chainedCall{Tb(Tok::CallStatement)};
+    AppendU32(chainedCall, 0u); AppendU16(chainedCall, 2u); AppendU16(chainedCall, 0u);
+    AppendU32(chainedCall, 0u); AppendU32(chainedCall, 0u);
+    chainedCall.push_back(Tb(Tok::ReferenceBegin));
+    AppendU32(chainedCall, eobjparse::program::kCallResultReferenceId);
+    chainedCall.push_back(Tb(Tok::ArrayIndexBegin));
+    const auto innerCall = CallExpr(0u, 1u, {});
+    chainedCall.insert(chainedCall.end(), innerCall.begin(), innerCall.end());
+    chainedCall.push_back(Tb(Tok::ReferenceEnd));
+    const auto argTxt = TextArg("DisplayAlerts");
+    chainedCall.insert(chainedCall.end(), argTxt.begin(), argTxt.end());
+    chainedCall.push_back(Tb(Tok::ArgumentsEnd));
+
+    // 4. 用户结构嵌套 SDK POD 结构 (thirdTypes[0], 3 x i32) 传入 DLL 命令
+    constexpr u32 outerDtId = 0x410A0001u, copyDllId = 0x0A0A0001u, outerVarId = 0x250A0003u;
+    {
+        easyc::program::DataType dt;
+        dt.id = outerDtId; dt.name = "WrapSdkPod";
+        dt.memberList = {
+            MakeVar(0x350A0001u, "pod", 0x00020001u),
+            MakeVar(0x350A0002u, "tail", abi::sdt_int),
+        };
+        dt.memberCount = 2;
+        dt.membersRaw = eobjparse::sections::EncodeVariables(dt.memberList, easyc::text::Charset::Utf8);
+        m.dataTypes.push_back(std::move(dt));
+    }
+    AddDll(m, copyDllId, "CopyWrap", 0, {{0x0A0A0101u, outerDtId, 0}});
+    m.handlers[0].localVariables.push_back(MakeVar(outerVarId, "w", outerDtId));
+    SetStatements(m.handlers[0], {
+        chainedCall,
+        CallStmt(copyDllId, 0xFFFDu, {VarRef(outerVarId)}),
+        CallStmt(1, 0, {NumArg(0)}),
+    });
+    const auto out = Emit(m, env.libs(), {mainId, menuSubId});
+    const auto menuFn = FnBody(out.llvmModule, "@easy_method_040A0001(");
+    const auto mainFn = FnBody(out.llvmModule, "@easy_method_04010001(");
+    CHECK(Has(menuFn, "i64 %arg") && Has(menuFn, "@krnl_MReadProperty("));
+    CHECK(Has(mainFn, "easy_dyn_call_lib_cmd(i32 1, i32 0,") && Has(mainFn, "easy_dyn_call_lib_cmd(i32 2, i32 0,"));
+    CHECK(Has(mainFn, "<{<{i32, i32, i32}>, i32}>"));
+
+    // 5. 导入 .ec 模块内部子程序免除宿主严格 10165 拦截（如精易模块 11.1.5 内部传字面量给 取指针_文本型）
+    auto m3 = env.makeBaseModel();
+    constexpr u32 modHelperId = 0x040A0010u, modCallerId = 0x040A0011u;
+    SetStatements(AddHandler(m3, modHelperId, asmId, "ptr_of_text", abi::sdt_int, 0,
+                             {MakeVar(0x250A0010u, "s", abi::sdt_text, 2)}), {CallStmt(1, 0, {NumArg(0)})});
+    SetStatements(AddHandler(m3, modCallerId, asmId, "mod_caller", abi::sdt_int), {
+        CallStmt(modHelperId, 0xFFFEu, {TextArg("0123456789")}),
+        CallStmt(1, 0, {NumArg(0)}),
+    });
+    eobjparse::sections::SystemInfo sys;
+    sys.target = eobjparse::sections::CompileTarget::WindowsConsole;
+    sys.charset = easyc::text::Charset::Utf8;
+    eobjparse::sections::UserInfo uinfo;
+    std::map<u32, std::string> importedMods{{modCallerId, "精易模块"}};
+    easyc::projection::Input in;
+    in.program = &m3; in.systemInfo = &sys; in.userInfo = &uinfo;
+    in.runtimeCharset = easyc::text::Charset::Utf8;
+    in.settings.rawByRefPassing = 0;
+    in.importedHandlerModules = &importedMods;
+    easyc::codegen::EncodedProgram modOut;
+    modOut.kind = sys.target;
+    modOut.ids = {mainId, modHelperId, modCallerId};
+    easyc::codegen::EmitLlvmProgram(m3, in, env.libs(), false, modOut, false, false, false,
+                                    easyc::codegen::LinkMode::Dynamic,
+                                    easyc::codegen::SourceDebug::Disabled, nullptr, false);
+    CHECK(Has(FnBody(modOut.llvmModule, "@easy_method_040A0011("), "@easy_method_040A0010(ptr"));
+
+    // 6. 旧版 .ec 顶层裸表达式赋值（如 `相减(a, b) = 1`）：按求值顺序执行两侧表达式，不抛 unsupported semantics
+    {
+        auto m4 = env.makeBaseModel();
+        constexpr u32 helperId = 0x040A0020u;
+        SetStatements(AddHandler(m4, helperId, asmId, "sub_helper", abi::sdt_int), {
+            CallStmt(1u, 0u, {NumArg(2)}),
+        });
+        SetStatements(m4.handlers[0], {
+            CallStmt(0u, 0u, {CallExpr(helperId, 0xFFFEu), NumArg(1)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        const auto assignOut = Emit(m4, env.libs(), {mainId, helperId});
+        const auto mainFn4 = FnBody(assignOut.llvmModule, "@easy_method_04010001(");
+        CHECK(Has(mainFn4, "@easy_method_040A0020()") && Has(mainFn4, "ret i32 0"));
+    }
+
+    // 7. 返回窗口组件的子程序调用直接读写属性（如 `代码框_取颜色组件(i).颜色 = 值`）
+    {
+        auto m5 = env.makeBaseModel();
+        constexpr u32 kCtrlType = 0x00030001u;  // win32 (lib index 2 -> libId 3), type 1
+        abi::unit_property winProps[2]{};
+        winProps[0].m_szName = "左边"; winProps[0].m_shtType = abi::PropertyKind::Int;
+        winProps[1].m_szName = "颜色"; winProps[1].m_shtType = abi::PropertyKind::Color;
+        abi::lib_data_type_info winTypes[1]{};
+        winTypes[0].m_szName = "颜色框";
+        winTypes[0].m_dwState = abi::DataTypeState::WindowUnit;
+        winTypes[0].m_nPropertyCount = 2;
+        winTypes[0].m_pPropertyBegin = winProps;
+        abi::lib_info win32Ctrl = env.win32Lib;
+        win32Ctrl.m_nDataTypeCount = 1;
+        win32Ctrl.m_pDataType = winTypes;
+
+        constexpr u32 kGetCtrl = 0x040A0030u;
+        constexpr u32 kColorLocal = 0x050A0031u;
+        SetStatements(AddHandler(m5, kGetCtrl, asmId, "get_ctrl", kCtrlType, 0,
+                                 {MakeVar(0x250A0030u, "c", kCtrlType)}), {
+            CallStmt(1u, 0u, {VarRef(0x250A0030u)}),
+        });
+        // 构造 CallResult(get_ctrl(c)).属性2 的编码字节流
+        auto callPropRef = [&](u32 propOneBased) {
+            edk::bytes b{
+                Tb(Tok::VariableReference),
+                Tb(Tok::ReferenceBegin),
+            };
+            AppendU32(b, 0x0500FFFEu);
+            b.push_back(Tb(Tok::ArrayIndexBegin));
+            b.append(CallExpr(kGetCtrl, 0xFFFEu, {VarRef(0x050A0032u)}));
+            b.push_back(Tb(Tok::MemberAccess));
+            AppendU32(b, propOneBased);
+            AppendU32(b, kCtrlType);
+            b.push_back(Tb(Tok::ReferenceEnd));
+            return b;
+        };
+        m5.handlers[0].localVariables = {
+            MakeVar(kColorLocal, "clr", abi::sdt_int),
+            MakeVar(0x050A0032u, "ctrl", kCtrlType),
+        };
+        SetStatements(m5.handlers[0], {
+            CallStmt(0u, 0u, {callPropRef(2u), NumArg(255)}),
+            CallStmt(0u, 0u, {VarRef(kColorLocal), callPropRef(2u)}),
+            CallStmt(1u, 0u, {VarRef(kColorLocal)}),
+        });
+        const auto propOut = Emit(m5, {&env.ertLib, &env.thirdLib, &win32Ctrl}, {mainId, kGetCtrl});
+        const auto mainFn5 = FnBody(propOut.llvmModule, "@easy_method_04010001(");
+        CHECK(Has(mainFn5, "@easy_method_040A0030(") &&
+              Has(mainFn5, "@krnl_MWriteProperty(") &&
+              Has(mainFn5, "@krnl_MReadProperty("));
+    }
+
+    // 8. x64 指针型参考参数（如 EThread::启动线程 的 线程句柄）接旧 32 位 整数型 变量：
+    //    走临时 64 位栈槽中转并在返回后截断写回，避免 8 字节越界写 4 字节变量。
+    {
+        auto m6 = env.makeBaseModel();
+        abi::arg_info ptrRefArg{};
+        ptrRefArg.m_szName = "handle_out";
+        ptrRefArg.m_dtType = abi::sdt_ptr;
+        ptrRefArg.m_dwState = abi::ArgState::ReceiveVar;
+        abi::cmd_info ptrCmd{};
+        ptrCmd.m_szName = "MakeHandle";
+        ptrCmd.m_szEgName = "MakeHandle";
+        ptrCmd.m_shtCategory = 1;
+        ptrCmd.m_dtRetValType = abi::sdt_bool;
+        ptrCmd.m_nArgCount = 1;
+        ptrCmd.m_pBeginArgInfo = &ptrRefArg;
+        abi::lib_info ptrLib = env.thirdLib;
+        ptrLib.m_nCmdCount = 1;
+        ptrLib.m_pBeginCmdInfo = &ptrCmd;
+
+        constexpr u32 kHandleVar = 0x050A0040u;
+        m6.handlers[0].localVariables = {MakeVar(kHandleVar, "h", abi::sdt_int)};
+        SetStatements(m6.handlers[0], {
+            CallStmt(0u, 1u, {VarRef(kHandleVar)}),
+            CallStmt(1u, 0u, {VarRef(kHandleVar)}),
+        });
+        const auto x64Out = Emit(m6, {&env.ertLib, &ptrLib, &env.win32Lib}, {mainId}, true);
+        const auto mainFn6 = FnBody(x64Out.llvmModule, "@easy_method_04010001(");
+        CHECK(Has(mainFn6, "%sdk_ptr_ref") && Has(mainFn6, "alloca i64") && Has(mainFn6, "trunc i64"));
+    }
+
+    // 9. 被屏蔽（0x20|0x40，实参为空）的 判断 / 如果 在标量栈帧与混合置入代码栈帧中均能正常生成代码
+    {
+        auto m7 = env.makeBaseModel();
+        constexpr u32 kLocal = 0x050A0050u;
+        constexpr u32 kMixed = 0x040A0051u;
+        const u8 incX[] = {0xFF, 0x45, 0xFC};
+        auto buildRows = [&](bool mixed) {
+            std::vector<edk::bytes> stmts{
+                TagOnly(Tok::SwitchBegin),
+                Call(Tb(Tok::CaseStatement), 0u, 0u, {}, 0x0060u),
+                CallStmt(0u, 0u, {VarRef(kLocal), NumArg(7)}),
+                TagOnly(Tok::CaseBranchEnd),
+                TagOnly(Tok::DefaultSeparator),
+                TagOnly(Tok::DefaultBranchEnd),
+                TagOnly(Tok::SwitchEnd),
+                Call(Tb(Tok::IfStatement), 0u, 0u, {}, 0x0060u),
+                mixed ? CallStmt(2u, 0u, {ByteArrayArg(incX)}) : CallStmt(0u, 0u, {VarRef(kLocal), NumArg(8)}),
+                TagOnly(Tok::ElseSeparator),
+                CallStmt(0u, 0u, {VarRef(kLocal), NumArg(9)}),
+                TagOnly(Tok::IfBranchEnd),
+                TagOnly(Tok::IfEnd),
+                CallStmt(1u, 0u, {VarRef(kLocal)}),
+            };
+            return stmts;
+        };
+        m7.handlers[0].localVariables = {MakeVar(kLocal, "v", abi::sdt_int)};
+        SetStatements(m7.handlers[0], buildRows(false));
+        SetStatements(AddHandler(m7, kMixed, asmId, "shielded_mixed", abi::sdt_int, 0, {},
+                                 {MakeVar(kLocal, "v", abi::sdt_int)}), buildRows(true));
+        const auto shOut = Emit(m7, env.libs(), {mainId, kMixed});
+        const auto scalarFn = FnBody(shOut.llvmModule, "@easy_method_04010001(");
+        CHECK(Has(scalarFn, "br i1 true, label %case_body") && Has(scalarFn, "store i32 7,"));
+        CHECK(Has(shOut.llvmModule, "easy_method_040A0051") && Has(shOut.llvmModule, ".byte 255,69,252"));
+    }
+
+    // 10. 跨自定义结构体传参给 DLL 命令（如不同模块各自声明一份 WSADATA 结构）：按实参实际结构布局封送
+    {
+        auto m8 = env.makeBaseModel();
+        constexpr u32 kDeclRec = 0x410A0060u, kArgRec = 0x410A0061u;
+        constexpr u32 kDllId = 0x0A0A0060u, kArgVar = 0x050A0060u;
+        {
+            easyc::program::DataType dt;
+            dt.id = kDeclRec; dt.name = "SocketInfoA";
+            dt.memberList = {MakeVar(0x350A0060u, "a", abi::sdt_int), MakeVar(0x350A0061u, "b", abi::sdt_int)};
+            dt.memberCount = 2;
+            dt.membersRaw = eobjparse::sections::EncodeVariables(dt.memberList, easyc::text::Charset::Utf8);
+            m8.dataTypes.push_back(std::move(dt));
+        }
+        {
+            easyc::program::DataType dt;
+            dt.id = kArgRec; dt.name = "SocketInfoB";
+            auto fixedBytes = MakeVar(0x350A0063u, "desc", abi::sdt_byte);
+            fixedBytes.dimensions = 1;
+            fixedBytes.arrayBounds = {4};
+            dt.memberList = {MakeVar(0x350A0062u, "ver", abi::sdt_short), fixedBytes};
+            dt.memberCount = 2;
+            dt.membersRaw = eobjparse::sections::EncodeVariables(dt.memberList, easyc::text::Charset::Utf8);
+            m8.dataTypes.push_back(std::move(dt));
+        }
+        AddDll(m8, kDllId, "WSAStartup", abi::sdt_int,
+               {{0x0A0A0601u, abi::sdt_short, 0}, {0x0A0A0602u, kDeclRec, 2}});
+        constexpr u32 kConnectDllId = 0x0A0A0061u;
+        AddDll(m8, kConnectDllId, "connect", abi::sdt_int,
+               {{0x0A0A0611u, abi::sdt_int, 0}, {0x0A0A0612u, abi::sdt_int, 0}, {0x0A0A0613u, abi::sdt_int, 0}});
+        m8.handlers[0].localVariables = {MakeVar(kArgVar, "ws", kArgRec)};
+        SetStatements(m8.handlers[0], {
+            CallStmt(kDllId, 0xFFFDu, {NumArg(257), VarRef(kArgVar)}),
+            CallStmt(kConnectDllId, 0xFFFDu, {NumArg(1), VarRef(kArgVar), NumArg(16)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        const auto dllOut = Emit(m8, env.libs(), {mainId});
+        const auto dllFn = FnBody(dllOut.llvmModule, "@easy_method_04010001(");
+        CHECK(Has(dllFn, "alloca <{i16, [4 x i8]}>") && Has(dllFn, "(i32 1, ptr %dll_record"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1470,6 +1763,7 @@ int main() {
         TestNonUtf8LibraryAutomaticBoundaryTranscoding();
         TestHandlerBoundaryEncodingCodegen();
         TestFlagsWarningsTargetSpecsAndDebugInfo();
+        TestBatchRealWorldCompatibilityFixes();
     } catch (const std::exception& e) {
         std::cerr << "UNCAUGHT EXCEPTION: " << e.what() << '\n';
         return 1;

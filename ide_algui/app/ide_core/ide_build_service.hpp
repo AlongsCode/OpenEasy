@@ -24,35 +24,39 @@ enum class BuildMode : uint8_t {
 };
 
 enum class BuildArch : uint8_t {
-    X86      = 0, // Windows x86 (32位)
-    X64      = 1, // Windows x64 (64位，--x64 可选择动态或静态链接)
-    LinuxX64 = 2, // Linux x64 (glibc 2.28 ELF，通过 easycl --static --linux-x64 交叉链接)
-    AndroidX64 = 3,
-    AndroidArm64 = 4,
+    X86           = 0, // Windows x86 (32位)
+    X64           = 1, // Windows x64 (64位，--x64 可选择动态或静态链接)
+    LinuxX64      = 2, // Linux x64 (glibc 2.28 ELF，通过 easycl --static --linux-x64 交叉链接)
+    AndroidX64    = 3,
+    AndroidArm64  = 4,
+    AndroidArmv7a = 5,
 };
 
 inline constexpr bool is_android_arch(BuildArch arch) noexcept {
-    return arch == BuildArch::AndroidX64 || arch == BuildArch::AndroidArm64;
+    return arch == BuildArch::AndroidX64 || arch == BuildArch::AndroidArm64 || arch == BuildArch::AndroidArmv7a;
 }
 
 inline constexpr const char* android_abi(BuildArch arch) noexcept {
-    return arch == BuildArch::AndroidArm64 ? "arm64-v8a" :
-           arch == BuildArch::AndroidX64 ? "x86_64" : "";
+    return arch == BuildArch::AndroidArm64  ? "arm64-v8a" :
+           arch == BuildArch::AndroidArmv7a ? "armeabi-v7a" :
+           arch == BuildArch::AndroidX64    ? "x86_64" : "";
 }
 
 inline const char* build_arch_key(BuildArch arch) noexcept {
     switch (arch) {
-        case BuildArch::X64:      return "x64";
-        case BuildArch::LinuxX64: return "linux-x64";
-        case BuildArch::AndroidX64: return "android-x64";
-        case BuildArch::AndroidArm64: return "android-arm64";
-        default:                  return "x86";
+        case BuildArch::X64:           return "x64";
+        case BuildArch::LinuxX64:      return "linux-x64";
+        case BuildArch::AndroidX64:    return "android-x64";
+        case BuildArch::AndroidArm64:  return "android-arm64";
+        case BuildArch::AndroidArmv7a: return "android-armv7a";
+        default:                       return "x86";
     }
 }
 
 inline BuildArch parse_build_arch_key(std::string_view key) noexcept {
     if (key == "android-x64" || key == "android-x86_64") return BuildArch::AndroidX64;
     if (key == "android-arm64" || key == "android-arm64-v8a") return BuildArch::AndroidArm64;
+    if (key == "android-armv7a" || key == "android-armeabi-v7a" || key == "android-arm32") return BuildArch::AndroidArmv7a;
     if (key == "x64" || key == "X64") return BuildArch::X64;
     if (key == "linux-x64" || key == "linux_x64" || key == "Linux-x64" ||
         key == "LINUX-X64" || key == "linux64" || key == "linux") {

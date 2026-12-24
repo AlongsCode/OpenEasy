@@ -16,12 +16,74 @@ namespace easycore_ide {
 
 //  1) 四个 AlGUI 内置标准对话框（托管在统一暗色 OS 模态窗壳内）
 
+static std::string normalize_existing_dir_utf8(const std::string& raw_dir) {
+    if (raw_dir.empty()) return {};
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path dir = core::utf8_to_fs_path(raw_dir);
+    if (dir.empty()) return {};
+    if (fs::is_regular_file(dir, ec)) dir = dir.parent_path();
+    while (!dir.empty() && !fs::is_directory(dir, ec)) {
+        const fs::path parent = dir.parent_path();
+        if (parent == dir) break;
+        dir = parent;
+    }
+    if (!dir.empty() && fs::is_directory(dir, ec)) {
+        return core::fs_path_to_utf8(dir);
+    }
+    return {};
+}
+
+std::string resolve_ide_file_dialog_dir(const IdeApp& app, int32_t mode,
+                                        const char* explicit_dir) {
+    if (explicit_dir && explicit_dir[0] != '\0') {
+        if (auto dir = normalize_existing_dir_utf8(explicit_dir); !dir.empty()) return dir;
+    }
+    const bool is_save = (mode == ALGUI_FILE_DLG_SAVE);
+    const std::string& primary = is_save ? app.general_settings.last_save_dir
+                                         : app.general_settings.last_open_dir;
+    if (auto dir = normalize_existing_dir_utf8(primary); !dir.empty()) return dir;
+
+    if (app.project_doc.loaded && !app.project_doc.path_utf8.empty()) {
+        const auto pp = core::utf8_to_fs_path(app.project_doc.path_utf8).parent_path();
+        if (auto dir = normalize_existing_dir_utf8(core::fs_path_to_utf8(pp)); !dir.empty()) {
+            return dir;
+        }
+    }
+
+    const std::string& secondary = is_save ? app.general_settings.last_open_dir
+                                           : app.general_settings.last_save_dir;
+    if (auto dir = normalize_existing_dir_utf8(secondary); !dir.empty()) return dir;
+    return {};
+}
+
+void remember_ide_file_dialog_dir(IdeApp& app, int32_t mode, const std::string& chosen_utf8) {
+    if (chosen_utf8.empty()) return;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path p = core::utf8_to_fs_path(chosen_utf8);
+    if (p.empty()) return;
+    fs::path dir = (mode == ALGUI_FILE_DLG_FOLDER && fs::is_directory(p, ec))
+                       ? p
+                       : p.parent_path();
+    const std::string dir_u8 = normalize_existing_dir_utf8(core::fs_path_to_utf8(dir));
+    if (dir_u8.empty()) return;
+    std::string& slot = (mode == ALGUI_FILE_DLG_SAVE) ? app.general_settings.last_save_dir
+                                                      : app.general_settings.last_open_dir;
+    if (slot == dir_u8) return;
+    slot = dir_u8;
+    if (!app.suppress_mru_persist) {
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
+}
+
 std::unique_ptr<DialogSession> open_ide_file_dialog(
     IdeApp& app, int32_t mode, const char* title, const char* filters,
     std::function<void(const std::string&)> on_accept, bool show,
     alg_window custom_owner,
     std::function<void()> on_cancel,
-    const char* default_ext) {
+    const char* default_ext,
+    const char* initial_dir) {
     uint32_t flags = (mode == ALGUI_FILE_DLG_OPEN)   ? ALG_OFN_FILEMUSTEXIST
                    : (mode == ALGUI_FILE_DLG_SAVE)   ? ALG_OFN_OVERWRITEPROMPT
                                                      : ALG_OFN_PATHMUSTEXIST;
@@ -42,12 +104,14 @@ std::unique_ptr<DialogSession> open_ide_file_dialog(
     auto* ctx = new Ctx{&app, sess.get(), mode, std::move(on_accept), std::move(on_cancel)};
     sess->cleanup = [ctx] { delete ctx; };
 
+    const std::string init_dir = resolve_ide_file_dialog_dir(app, mode, initial_dir);
     alg_widget root = alg_window_root(sess->win);
     alg_file_dialog_desc desc{};
     desc.struct_size = sizeof(desc);
     desc.mode = mode;
     desc.flags = flags;
     desc.title_utf8 = title;
+    desc.initial_dir_utf8 = init_dir.empty() ? nullptr : init_dir.c_str();
     desc.filters_utf8 = filters ? filters : "易语言源码 (*.e;*.ec)|*.e;*.ec|所有文件 (*.*)|*.*";
     desc.default_ext_utf8 = default_ext;
     desc.view_mode = -1;
@@ -65,6 +129,7 @@ std::unique_ptr<DialogSession> open_ide_file_dialog(
             const int32_t m = c->mode;
             if (c->sess) c->sess->request_close();
             if (accepted) {
+                if (a) remember_ide_file_dialog_dir(*a, m, chosen);
                 if (accept_cb) {
                     accept_cb(chosen);
                 } else if (a) {
@@ -2133,10 +2198,11 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_arg_lines"))     algui_check_box_set_checked(w, es.show_argument_lines ? 1 : 0);
         if (auto w = sess.find("sc_arg_names"))     algui_check_box_set_checked(w, es.show_argument_names ? 1 : 0);
 
-        if (auto w = sess.find("sc_design_grid")) algui_check_box_set_checked(w, app.show_grid ? 1 : 0);
-        if (auto w = sess.find("sc_snap_grid"))   algui_check_box_set_checked(w, g.snap_to_grid ? 1 : 0);
-        if (auto w = sess.find("sc_grid_w"))      algui_number_box_set(w, std::clamp(g.grid_width, 2, 64));
-        if (auto w = sess.find("sc_grid_h"))      algui_number_box_set(w, std::clamp(g.grid_height, 2, 64));
+        if (auto w = sess.find("sc_design_grid"))    algui_check_box_set_checked(w, app.show_grid ? 1 : 0);
+        if (auto w = sess.find("sc_snap_grid"))      algui_check_box_set_checked(w, g.snap_to_grid ? 1 : 0);
+        if (auto w = sess.find("sc_nonvisual_tray")) algui_check_box_set_checked(w, g.nonvisual_component_tray ? 1 : 0);
+        if (auto w = sess.find("sc_grid_w"))         algui_number_box_set(w, std::clamp(g.grid_width, 2, 64));
+        if (auto w = sess.find("sc_grid_h"))         algui_number_box_set(w, std::clamp(g.grid_height, 2, 64));
 
         if (auto w = sess.find("sc_target_arch")) {
             const auto arch = core::parse_build_arch_key(g.target_arch);
@@ -2262,6 +2328,12 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         refresh_font_summary(sess);
 
         if (auto w = sess.find("sc_snap_grid")) g.snap_to_grid = (algui_check_box_is_checked(w) != 0);
+        if (auto w = sess.find("sc_nonvisual_tray")) {
+            g.nonvisual_component_tray = (algui_check_box_is_checked(w) != 0);
+            if (app.view_menu && app.view_menu_tray_id >= 0) {
+                algui_menu_set_item_check(app.view_menu, app.view_menu_tray_id, g.nonvisual_component_tray ? 1 : 0);
+            }
+        }
         if (auto w = sess.find("sc_grid_w"))    g.grid_width = std::clamp(algui_number_box_get(w), 2, 64);
         if (auto w = sess.find("sc_grid_h"))    g.grid_height = std::clamp(algui_number_box_get(w), 2, 64);
         if (auto chk_dg = sess.find("sc_design_grid")) {
@@ -2275,7 +2347,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         }
         if (auto w = sess.find("sc_target_arch")) {
             const int32_t sel_arch = algui_combo_box_selected(w);
-            if (sel_arch >= 0 && sel_arch <= 4)
+            if (sel_arch >= 0 && sel_arch <= 5)
                 g.target_arch = core::build_arch_key(static_cast<core::BuildArch>(sel_arch));
         }
         if (auto w = sess.find("sc_out_dir")) {

@@ -177,7 +177,7 @@ if ($BuildRuntime) {
         & "$ThirdrtRoot\win32\build.ps1" -Target $target
     }
     & "$repoRoot\ert\build.ps1" -Ert -Target x86_64-unknown-linux-gnu -GlibcSysrootDir $GlibcSysrootDir
-    foreach ($target in 'aarch64-linux-android','x86_64-linux-android') {
+    foreach ($target in 'aarch64-linux-android','armv7-linux-androideabi','x86_64-linux-android') {
         & "$repoRoot\ert\build.ps1" -Ert -Target $target
     }
     if (!$WithoutMigration) {
@@ -213,7 +213,7 @@ foreach ($bits in 'win32','win64') {
     Copy-Artifact "$RuntimeStage\$bits\ert.fne" "libs\ert\native\$bits\ert.fne"
     Copy-Artifact "$RuntimeStage\$bits\ert_static.lib" "libs\ert\native\$bits\ert_static.lib"
 }
-foreach ($platform in 'linux-x64-glibc','android-arm64-v8a','android-x86_64') {
+foreach ($platform in 'linux-x64-glibc','android-arm64-v8a','android-armeabi-v7a','android-x86_64') {
     Copy-Artifact "$RuntimeStage\$platform\libert_static.a" "libs\ert\native\$platform\libert_static.a"
 }
 
@@ -314,7 +314,7 @@ foreach ($bits in 'win32','win64') {
         }
     }
 }
-foreach ($platform in 'linux-x64-glibc','android-arm64-v8a','android-x86_64') {
+foreach ($platform in 'linux-x64-glibc','android-arm64-v8a','android-armeabi-v7a','android-x86_64') {
     $libraries = if ($platform -eq 'linux-x64-glibc') { $thirdrt.linux } else { $thirdrt.android }
     foreach ($lib in @('algui') + $libraries) {
         if ($ThirdrtStage) {
@@ -327,7 +327,11 @@ foreach ($platform in 'linux-x64-glibc','android-arm64-v8a','android-x86_64') {
         } else {
             $source = "$ThirdrtRoot\$lib\out\$platform"
         }
-        Copy-Artifact "$source\lib${lib}_static.a" "libs\$lib\native\$platform\lib${lib}_static.a"
+        $archive = "$source\lib${lib}_static.a"
+        if ($platform -eq 'android-armeabi-v7a' -and $lib -eq 'algui' -and !(Test-Path -LiteralPath $archive -PathType Leaf)) {
+            continue
+        }
+        Copy-Artifact $archive "libs\$lib\native\$platform\lib${lib}_static.a"
     }
 }
 if ($ThirdrtStage) {

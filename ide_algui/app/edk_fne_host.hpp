@@ -179,7 +179,8 @@ public:
     uint32_t active_form_id() const noexcept { return form_id_; }
     void     set_grid_options(bool show_grid, int32_t grid_w, int32_t grid_h);
     bool     set_form_menus(const std::vector<eobjparse::sections::FormMenu>& menus);
-    bool     render_active_form(alg_engine engine, alg_image& in_out_image, bool preview = false);
+    bool     render_active_form(alg_engine engine, alg_image& in_out_image, bool preview = false,
+                                bool hide_nonvisual = false);
 #ifdef _WIN32
     void set_designer_notify_window(uintptr_t window) noexcept { designer_notify_window_ = window; }
 #endif

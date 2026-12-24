@@ -407,9 +407,10 @@ void TestAll17SectionsRoundTrip() {
             if (m.name == name) return m.enabled(t);
         return false;
     };
-    const MacroTarget arm{.androidArm64 = true}, emu{.androidX64 = true};
-    CHECK(macroOn("Android", arm) && macroOn("arm64", arm) && !macroOn("x64", arm) && !macroOn("Linux", arm));
-    CHECK(macroOn("Android", emu) && macroOn("x64", emu) && !macroOn("arm64", emu));
+    const MacroTarget arm{.androidArm64 = true}, arm32{.androidArmv7a = true}, emu{.androidX64 = true};
+    CHECK(macroOn("Android", arm) && macroOn("arm64", arm) && macroOn("64位", arm) && !macroOn("32位", arm) && !macroOn("x64", arm) && !macroOn("Linux", arm));
+    CHECK(macroOn("Android", arm32) && macroOn("armv7a", arm32) && macroOn("32位", arm32) && !macroOn("64位", arm32) && !macroOn("arm64", arm32) && !macroOn("x86", arm32));
+    CHECK(macroOn("Android", emu) && macroOn("x64", emu) && !macroOn("arm64", emu) && !macroOn("armv7a", emu));
     CHECK(macroOn("x86", {}) && macroOn("Linux", {.linuxX64 = true}) && !macroOn("Windows", {.linuxX64 = true}));
 
     orig.compileConditions.present = true;

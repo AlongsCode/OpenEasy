@@ -50,6 +50,8 @@ void TestValidCommandsAndOptions() {
     // 平台与源码调试参数
     const auto android = ParseCommandLine({"compile", "c.e", "--android-arm64", "-o", "c.so"});
     CHECK(android && android->Android() && android->targetAndroidArm64 && android->staticLink && !android->targetLinuxX64);
+    const auto android32 = ParseCommandLine({"compile", "c.e", "--android-armv7a", "-o", "c.so"});
+    CHECK(android32 && android32->Android() && android32->targetAndroidArmv7a && android32->staticLink && !android32->targetAndroidArm64);
     constexpr auto kTicket = "0123456789abcdef0123456789abcdef";
     const auto aDbg = ParseCommandLine({"compile", "c.e", "--android-x64", "--source-debug", kTicket, "-o", "c.so"});
     CHECK(aDbg && aDbg->DebugBuild() && !aDbg->debug && aDbg->sourceDebugToken == kTicket);
@@ -110,6 +112,8 @@ void TestInvalidCombinationsAndErrorCodes() {
         {"compile", "c.e", "--android-arm64", "--source-debug", "invalid", "-o", "c.so"},
         {"reach", "c.e", "--android-arm64", "--linux-x64"},
         {"compile", "c.e", "--android-x64", "--android-arm64", "-o", "c.so"},
+        {"compile", "c.e", "--android-armv7a", "--android-arm64", "-o", "c.so"},
+        {"compile", "c.e", "--android-armv7a", "--x64", "-o", "c.so"},
         {"source", "b.e", "--toolchain", "tc"},
         {"check", "a.e", "--max-errors=-1"},
         {"check", "a.e", "--max-warnings=1x"},

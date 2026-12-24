@@ -30,7 +30,7 @@ def run_consumer(root: Path, serial: str):
         return output
 
     abi = adb("shell", "getprop", "ro.product.cpu.abi").split("\n")[-1]
-    if abi not in ("x86_64", "arm64-v8a"):
+    if abi not in ("x86_64", "arm64-v8a", "armeabi-v7a"):
         raise SystemExit(f"Unsupported device ABI: {abi}")
     folder = root / abi
     library = folder / "liboe_Calc.so"
@@ -45,7 +45,8 @@ def run_consumer(root: Path, serial: str):
     try:
         adb("push", dex, library, remote + "/")
         adb("shell", "chmod", "444", f"{remote}/{dex.name}")
-        log = adb("shell", "dalvikvm64", f"-Djava.library.path={remote}", "-cp", f"{remote}/{dex.name}", "UseCalc")
+        dalvik = "dalvikvm32" if abi == "armeabi-v7a" else "dalvikvm64"
+        log = adb("shell", dalvik, f"-Djava.library.path={remote}", "-cp", f"{remote}/{dex.name}", "UseCalc")
         if "UseCalc passed" not in log:
             raise AssertionError(log)
         print(f"{serial} ({abi}): Java AAR assertions passed")
@@ -124,7 +125,11 @@ def test(compiler: Path, toolchain: Path, device=None):
                 }
             }
         """, encoding="utf-8")
-        for flag, abi, machine in [("--android-x64", "x86_64", 62), ("--android-arm64", "arm64-v8a", 183)]:
+        for flag, abi, elf_class, machine in [
+            ("--android-x64", "x86_64", 2, 62),
+            ("--android-arm64", "arm64-v8a", 2, 183),
+            ("--android-armv7a", "armeabi-v7a", 1, 40),
+        ]:
             output = root / abi / "Calc.aar"
             output.parent.mkdir()
             subprocess.run([compiler, "compile", example, "--toolchain", toolchain, flag, "-o", output], check=True)
@@ -132,7 +137,7 @@ def test(compiler: Path, toolchain: Path, device=None):
                 assert b'android:minSdkVersion="28"' in aar.read("AndroidManifest.xml")
                 assert b"org.alongscode.openeasy.lib.Calc$*" in aar.read("proguard.txt")
                 native = aar.read(f"jni/{abi}/liboe_Calc.so")
-                assert native[:6] == b"\x7fELF\x02\x01" and int.from_bytes(native[18:20], "little") == machine
+                assert native[:6] == bytes([0x7F, ord("E"), ord("L"), ord("F"), elf_class, 1]) and int.from_bytes(native[18:20], "little") == machine
                 classes = output.parent / "classes.jar"
                 classes.write_bytes(aar.read("classes.jar"))
             subprocess.run([javac, "-proc:none", "-encoding", "UTF-8", "--release", "8", "-cp", classes,

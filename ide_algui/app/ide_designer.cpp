@@ -5,6 +5,251 @@ namespace easycore_ide {
 
 constexpr float kDesignerScrollBarThick = 14.0f;
 
+static bool is_nonvisual_unit_type(const IdeApp& app, uint32_t data_type) {
+    if (data_type == 0u) return false;
+    if (app.fne_host.is_unit_type_function_provider(data_type)) return true;
+    if (const auto* tm = app.sdk_meta.find_type_by_id(data_type)) {
+        const auto dstate = static_cast<edk::abi::DataTypeState>(tm->state);
+        if (edk::abi::HasFlag(dstate, edk::abi::DataTypeState::FunctionProvider)) return true;
+    }
+    return false;
+}
+
+struct DesignerTrayChip {
+    size_t      unit_idx = 0;
+    alg_rect    rect{};
+    std::string label;
+    std::string type_tag;
+};
+
+struct DesignerTrayLayout {
+    bool                          visible = false;
+    bool                          armed_nonvisual = false;
+    size_t                        total_count = 0;
+    size_t                        overflow_count = 0;
+    alg_rect                      band{};
+    alg_rect                      header{};
+    alg_rect                      toggle_btn{};
+    std::vector<DesignerTrayChip> chips;
+};
+
+static DesignerTrayLayout compute_designer_tray_layout(alg_widget self, const IdeApp& app,
+                                                       const alg_rect& b, bool portable) {
+    DesignerTrayLayout out{};
+    if (portable || is_project_windowless(app) || !app.general_settings.nonvisual_component_tray) {
+        return out;
+    }
+    if (b.w < 120.0f || b.h < 140.0f) return out;
+    const auto& units = active_designer(app).units(app);
+    std::vector<size_t> nv_indices;
+    nv_indices.reserve(units.size());
+    for (size_t i = 1; i < units.size(); ++i) {
+        if (is_nonvisual_unit_type(app, units[i].data_type)) {
+            nv_indices.push_back(i);
+        }
+    }
+    out.armed_nonvisual = (!app.debug_readonly && !app.armed_tool_name.empty() &&
+                           is_nonvisual_unit_type(app, app.armed_tool_data_type));
+    out.total_count = nv_indices.size();
+    if (nv_indices.empty() && !out.armed_nonvisual) return out;
+
+    constexpr float kHeaderH = 24.0f;
+    constexpr float kPadX = 12.0f;
+    constexpr float kPadTop = 8.0f;
+    constexpr float kPadBot = 10.0f;
+    constexpr float kChipH = 28.0f;
+    constexpr float kGapX = 8.0f;
+    constexpr float kGapY = 8.0f;
+
+    const float usable_w = std::max(120.0f, b.w - kPadX * 2.0f);
+    struct RawChip {
+        size_t      unit_idx = 0;
+        float       x = 0.0f;
+        float       y = 0.0f;
+        float       w = 0.0f;
+        std::string label;
+        std::string type_tag;
+    };
+    std::vector<RawChip> raw;
+    raw.reserve(nv_indices.size());
+
+    float cx = 0.0f;
+    float cy = kHeaderH + kPadTop;
+    int rows = nv_indices.empty() ? 1 : 1;
+    for (size_t uidx : nv_indices) {
+        const auto& u = units[uidx];
+        const std::string name = u.name.empty() ? ("组件" + std::to_string(uidx)) : u.name;
+        std::string tag;
+        if (!u.type_name.empty() && name.find(u.type_name) == std::string::npos) {
+            tag = u.type_name;
+        }
+        std::string measure_str = tag.empty() ? name : (name + " · " + tag);
+        const alg_size m = app.window ? alg_window_measure_text(app.window, self, measure_str.c_str(), 0)
+                                      : alg_size{static_cast<float>(measure_str.size()) * 7.5f, 14.0f};
+        const float cw = std::clamp(std::ceil(m.w) + 38.0f, 118.0f, std::min(250.0f, usable_w));
+        if (cx > 0.0f && cx + cw > usable_w + 0.5f) {
+            cx = 0.0f;
+            cy += kChipH + kGapY;
+            ++rows;
+        }
+        raw.push_back(RawChip{uidx, kPadX + cx, cy, cw, name, tag});
+        cx += cw + kGapX;
+    }
+
+    const float desired_h = kHeaderH + kPadTop +
+                            static_cast<float>(rows) * kChipH +
+                            static_cast<float>(std::max(0, rows - 1)) * kGapY + kPadBot;
+    const float max_tray_h = std::max(68.0f, std::min(156.0f, std::floor(b.h * 0.34f)));
+    const float tray_h = std::clamp(desired_h, 68.0f, max_tray_h);
+
+    out.visible = true;
+    out.band = alg_rect{b.x, b.y + b.h - tray_h, b.w, tray_h};
+    out.header = alg_rect{out.band.x, out.band.y, out.band.w, kHeaderH};
+    const float btn_w = 78.0f;
+    out.toggle_btn = alg_rect{out.band.x + out.band.w - btn_w - 10.0f, out.band.y + 3.0f, btn_w, 18.0f};
+
+    out.chips.reserve(raw.size());
+    for (auto& rc : raw) {
+        const float ay = out.band.y + rc.y;
+        if (ay + kChipH <= out.band.y + out.band.h - 2.0f) {
+            out.chips.push_back(DesignerTrayChip{
+                rc.unit_idx,
+                alg_rect{out.band.x + rc.x, ay, rc.w, kChipH},
+                std::move(rc.label),
+                std::move(rc.type_tag)
+            });
+        } else {
+            ++out.overflow_count;
+        }
+    }
+    return out;
+}
+
+static void draw_tray_dotted_rect(alg_canvas* canvas, const alg_rect& r, alg_color col) {
+    if (!canvas || r.w <= 2.0f || r.h <= 2.0f) return;
+    const float x0 = std::floor(r.x), y0 = std::floor(r.y);
+    const float x1 = std::floor(r.x + r.w - 1.0f), y1 = std::floor(r.y + r.h - 1.0f);
+    for (float x = x0; x <= x1; x += 3.0f) {
+        const alg_rect t{x, y0, std::min(1.5f, x1 - x + 1.0f), 1.0f};
+        const alg_rect bt{x, y1, std::min(1.5f, x1 - x + 1.0f), 1.0f};
+        alg_canvas_fill_rect(canvas, &t, col);
+        alg_canvas_fill_rect(canvas, &bt, col);
+    }
+    for (float y = y0 + 2.0f; y < y1; y += 3.0f) {
+        const alg_rect l{x0, y, 1.0f, std::min(1.5f, y1 - y)};
+        const alg_rect rg{x1, y, 1.0f, std::min(1.5f, y1 - y)};
+        alg_canvas_fill_rect(canvas, &l, col);
+        alg_canvas_fill_rect(canvas, &rg, col);
+    }
+}
+
+static void paint_designer_tray(alg_widget self, const IdeApp& app, const DesignerCanvasState* st,
+                                alg_canvas* canvas, const DesignerTrayLayout& tray,
+                                const std::vector<size_t>& sel_list) {
+    if (!canvas || !tray.visible) return;
+    const bool lt = app.light_theme;
+    const alg_color tray_bg = lt ? alg_color{244, 246, 250, 255} : alg_color{28, 29, 33, 255};
+    const alg_color hdr_bg  = lt ? alg_color{234, 237, 244, 255} : alg_color{35, 37, 42, 255};
+    const alg_color sep_col = lt ? alg_color{198, 205, 218, 255} : alg_color{64, 68, 78, 255};
+    const alg_color sub_sep = lt ? alg_color{216, 221, 232, 255} : alg_color{48, 51, 58, 255};
+    const alg_color hdr_fg  = lt ? alg_color{78, 86, 102, 255}   : alg_color{166, 174, 188, 255};
+
+    alg_canvas_push_clip_rect(canvas, &tray.band);
+    alg_canvas_fill_rect(canvas, &tray.band, tray_bg);
+    alg_canvas_fill_rect(canvas, &tray.header, hdr_bg);
+    const alg_rect top_border{tray.band.x, tray.band.y, tray.band.w, 1.5f};
+    const alg_rect hdr_border{tray.header.x, tray.header.y + tray.header.h - 1.0f, tray.header.w, 1.0f};
+    alg_canvas_fill_rect(canvas, &top_border, sep_col);
+    alg_canvas_fill_rect(canvas, &hdr_border, sub_sep);
+
+    std::string title = "组件托盘 (" + std::to_string(tray.total_count) + ")";
+    if (tray.armed_nonvisual) {
+        title += " · 点击此处放置「" + app.armed_tool_name + "」";
+    } else if (tray.overflow_count > 0) {
+        title += " · 另有 " + std::to_string(tray.overflow_count) + " 项可在属性栏切换";
+    }
+    const alg_rect title_rc{tray.header.x + 12.0f, tray.header.y,
+                            std::max(40.0f, tray.toggle_btn.x - tray.header.x - 20.0f), tray.header.h};
+    alg_canvas_draw_text_sized(canvas, self, title.c_str(), &title_rc, hdr_fg,
+                               ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 11.0f);
+
+    const bool btn_hov = st && st->tray_hover_toggle;
+    const alg_color btn_bg = btn_hov
+        ? (lt ? alg_color{216, 223, 238, 255} : alg_color{62, 66, 78, 255})
+        : (lt ? alg_color{226, 230, 240, 255} : alg_color{46, 49, 58, 255});
+    const alg_color btn_bd = btn_hov
+        ? (lt ? alg_color{140, 152, 180, 255} : alg_color{104, 112, 134, 255})
+        : (lt ? alg_color{198, 205, 218, 255} : alg_color{68, 72, 84, 255});
+    const alg_color btn_fg = btn_hov
+        ? (lt ? alg_color{30, 36, 48, 255} : alg_color{236, 240, 248, 255})
+        : hdr_fg;
+    alg_canvas_fill_round_rect(canvas, &tray.toggle_btn, 3.0f, btn_bg);
+    alg_canvas_stroke_round_rect(canvas, &tray.toggle_btn, 3.0f, btn_bd, 1.0f);
+    alg_canvas_draw_text_sized(canvas, self, "画布摆放", &tray.toggle_btn, btn_fg,
+                               ALG_ALIGN_CENTER, ALG_VALIGN_MIDDLE, 11.0f);
+
+    const auto& units = active_designer(app).units(app);
+    if (tray.chips.empty() && tray.armed_nonvisual) {
+        const alg_rect hint_rc{tray.band.x + 14.0f, tray.header.y + tray.header.h + 8.0f,
+                               std::max(80.0f, tray.band.w - 28.0f), 28.0f};
+        const alg_color hint_fg = lt ? alg_color{96, 108, 128, 255} : alg_color{148, 158, 176, 255};
+        alg_canvas_draw_text_sized(canvas, self,
+                                   "单击托盘空白区或设计窗，即可将不可视功能组件收纳到此处",
+                                   &hint_rc, hint_fg, ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 12.0f);
+    }
+
+    for (const auto& chip : tray.chips) {
+        if (chip.unit_idx >= units.size()) continue;
+        const auto& u = units[chip.unit_idx];
+        const auto sel_it = std::find(sel_list.begin(), sel_list.end(), chip.unit_idx);
+        const bool is_sel = (sel_it != sel_list.end());
+        const bool is_primary = is_sel && (sel_it == sel_list.begin());
+        const bool is_hov = st && (st->tray_hover_unit == chip.unit_idx);
+
+        const alg_color chip_bg = is_sel
+            ? (lt ? alg_color{226, 232, 252, 255} : alg_color{54, 52, 82, 255})
+            : is_hov
+                  ? (lt ? alg_color{236, 240, 248, 255} : alg_color{44, 47, 55, 255})
+                  : (lt ? alg_color{255, 255, 255, 255} : alg_color{37, 39, 45, 255});
+        const alg_color chip_bd = is_sel
+            ? (lt ? alg_color{99, 82, 220, 255} : alg_color{138, 124, 246, 255})
+            : is_hov
+                  ? (lt ? alg_color{166, 178, 202, 255} : alg_color{86, 92, 108, 255})
+                  : (lt ? alg_color{210, 216, 228, 255} : alg_color{56, 60, 70, 255});
+        alg_canvas_fill_round_rect(canvas, &chip.rect, 4.0f, chip_bg);
+        alg_canvas_stroke_round_rect(canvas, &chip.rect, 4.0f, chip_bd, is_sel ? 1.25f : 1.0f);
+
+        if (is_sel) {
+            const alg_rect focus_r{chip.rect.x - 2.0f, chip.rect.y - 2.0f,
+                                   chip.rect.w + 4.0f, chip.rect.h + 4.0f};
+            const alg_color dot_c = lt ? alg_color{88, 76, 184, 210} : alg_color{176, 172, 232, 205};
+            draw_tray_dotted_rect(canvas, focus_r, dot_c);
+            if (is_primary) {
+                const alg_rect grab{focus_r.x - 1.5f, focus_r.y - 1.5f, 4.0f, 4.0f};
+                alg_canvas_fill_rect(canvas, &grab,
+                                     lt ? alg_color{99, 82, 220, 255} : alg_color{240, 242, 255, 255});
+            }
+        }
+
+        const alg_image ic = app.icon(guess_extra_unit_icon(u.type_name));
+        if (ic) {
+            const alg_rect ic_r{chip.rect.x + 8.0f,
+                                chip.rect.y + std::floor((chip.rect.h - 16.0f) * 0.5f),
+                                16.0f, 16.0f};
+            alg_canvas_draw_image(canvas, ic, &ic_r, 255);
+        }
+        const std::string text = chip.type_tag.empty() ? chip.label : (chip.label + " · " + chip.type_tag);
+        const alg_rect txt_r{chip.rect.x + 28.0f, chip.rect.y,
+                             std::max(16.0f, chip.rect.w - 34.0f), chip.rect.h};
+        const alg_color txt_fg = is_sel
+            ? (lt ? alg_color{28, 30, 56, 255} : alg_color{242, 244, 255, 255})
+            : (lt ? alg_color{34, 38, 48, 255} : alg_color{220, 224, 234, 255});
+        alg_canvas_draw_text_sized(canvas, self, text.c_str(), &txt_r, txt_fg,
+                                   ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 12.0f);
+    }
+    alg_canvas_pop_clip(canvas);
+}
+
 static void apply_designer_scrollbar_theme(const IdeApp& app, DesignerCanvasState* st) {
     if (!st) return;
     const alg_color track_c = app.light_theme ? alg_color{226, 228, 234, 255}
@@ -100,6 +345,11 @@ void sync_designer_scrollbars(alg_widget canvas) {
         apply_designer_scrollbar_theme(app, st);
     }
 
+    const DesignerTrayLayout tray = compute_designer_tray_layout(canvas, app, b, false);
+    const float tray_h = tray.visible ? tray.band.h : 0.0f;
+    const float avail_h = std::max(1.0f, b.h - tray_h);
+    st->tray_h = tray_h;
+
     const float cw = is_project_windowless(app)
                          ? 0.0f
                          : std::max(0.0f, static_cast<float>(app.form_x + app.form_w) + 28.0f);
@@ -108,15 +358,15 @@ void sync_designer_scrollbars(alg_widget canvas) {
                          : std::max(0.0f, static_cast<float>(app.form_y + app.form_h) + 28.0f);
 
     bool need_h = (b.w > 1.0f) && (cw > b.w + 0.5f);
-    bool need_v = (b.h > 1.0f) && (ch > b.h + 0.5f);
+    bool need_v = (avail_h > 1.0f) && (ch > avail_h + 0.5f);
     for (int pass = 0; pass < 2; ++pass) {
         const float vw_p = std::max(1.0f, b.w - (need_v ? kDesignerScrollBarThick : 0.0f));
-        const float vh_p = std::max(1.0f, b.h - (need_h ? kDesignerScrollBarThick : 0.0f));
+        const float vh_p = std::max(1.0f, avail_h - (need_h ? kDesignerScrollBarThick : 0.0f));
         need_h = (b.w > 1.0f) && (cw > vw_p + 0.5f);
-        need_v = (b.h > 1.0f) && (ch > vh_p + 0.5f);
+        need_v = (avail_h > 1.0f) && (ch > vh_p + 0.5f);
     }
     const float vw = std::max(1.0f, b.w - (need_v ? kDesignerScrollBarThick : 0.0f));
-    const float vh = std::max(1.0f, b.h - (need_h ? kDesignerScrollBarThick : 0.0f));
+    const float vh = std::max(1.0f, avail_h - (need_h ? kDesignerScrollBarThick : 0.0f));
     const float max_sx = need_h ? std::max(0.0f, cw - vw) : 0.0f;
     const float max_sy = need_v ? std::max(0.0f, ch - vh) : 0.0f;
 
@@ -140,7 +390,7 @@ void sync_designer_scrollbars(alg_widget canvas) {
         }
     }
     if (st->hbar) {
-        if (need_h && b.h > kDesignerScrollBarThick && vw > 2.0f) {
+        if (need_h && avail_h > kDesignerScrollBarThick && vw > 2.0f) {
             const alg_rect hr{b.x, b.y + vh, vw, kDesignerScrollBarThick};
             alg_widget_set_visible(st->hbar, 1);
             alg_widget_set_bounds(st->hbar, &hr);
@@ -202,6 +452,10 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
     if (portable && !overlay && self != app.universal.canvas) return 0;
     if (portable && !overlay && event != ALG_WE_RESIZE && event != ALG_WE_PAINT) return 0;
     const alg_rect b = alg_widget_get_bounds(self);
+    const DesignerTrayLayout tray = compute_designer_tray_layout(self, app, b, portable || overlay);
+    if (!portable && !overlay && std::fabs((tray.visible ? tray.band.h : 0.0f) - st->tray_h) > 0.5f) {
+        sync_designer_scrollbars(self);
+    }
     const float sx = (!portable && !overlay) ? st->scroll_x : 0.0f;
     const float sy = (!portable && !overlay) ? st->scroll_y : 0.0f;
     const alg_rect form_dst{b.x + static_cast<float>(app.form_x) - sx,
@@ -217,6 +471,18 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
 
     auto pt_in_rect = [](float px, float py, const alg_rect& r) -> bool {
         return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+    };
+
+    auto hit_tray_chip = [&](float wx, float wy) -> size_t {
+        if (!tray.visible || !pt_in_rect(wx, wy, tray.band)) return 0;
+        for (const auto& chip : tray.chips) {
+            if (pt_in_rect(wx, wy, chip.rect)) return chip.unit_idx;
+        }
+        return 0;
+    };
+
+    auto is_hosted_in_tray = [&](const FneLiveUnit& u) -> bool {
+        return tray.visible && is_nonvisual_unit_type(app, u.data_type);
     };
 
     auto hit_child_unit = [&](float wx, float wy) -> size_t {
@@ -256,6 +522,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             size_t best_child = 0;
             uint32_t best_z = UINT32_MAX;
             for (size_t i = 1; i < units.size(); ++i) {
+                if (is_hosted_in_tray(units[i])) continue;
                 if (effective_parent(i) != cur_parent) continue;
                 const alg_rect ur = unit_rect_in_canvas_coord(units, i, form_client);
                 const alg_rect clip = unit_parent_clip_in_canvas(units, i, form_client);
@@ -297,6 +564,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
         for (size_t k = sel_list.size(); k-- > 0;) {
             const size_t uidx = sel_list[k];
             if (uidx == 0 || uidx >= units.size()) continue;
+            if (is_hosted_in_tray(units[uidx])) continue;
             const alg_rect clip = unit_parent_clip_in_canvas(units, uidx, form_client);
             if (!pt_in_rect(wx, wy, clip)) continue;
             const alg_rect ur = unit_rect_in_canvas_coord(units, uidx, form_client);
@@ -343,7 +611,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                                                             : alg_color{34, 34, 36, 255};
                 const alg_rect corner{b.x + st->view_w, b.y + st->view_h,
                                       std::max(0.0f, b.w - st->view_w),
-                                      std::max(0.0f, b.h - st->view_h)};
+                                      std::max(0.0f, (tray.visible ? (tray.band.y - b.y) : b.h) - st->view_h)};
                 alg_canvas_fill_rect(info->canvas, &corner, corner_bg);
             }
             if (portable && !overlay) return 1;
@@ -381,6 +649,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                 if (!sel_list.empty()) {
                     for (size_t si = 0; si < sel_list.size(); ++si) {
                         const size_t uidx = sel_list[si];
+                        if (uidx >= units.size() || is_hosted_in_tray(units[uidx])) continue;
                         const bool primary = (si == 0);
                         const bool locked = is_designer_unit_locked(app, uidx);
                         const alg_rect clip = unit_parent_clip_in_canvas(units, uidx, form_client);
@@ -447,6 +716,13 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                                    static_cast<float>(st->preview_form_h)};
                 draw_dotted_drag_rect(info->canvas, fpr);
             }
+            if (vp_clip.canvas) {
+                alg_canvas_pop_clip(vp_clip.canvas);
+                vp_clip.canvas = nullptr;
+            }
+            if (tray.visible) {
+                paint_designer_tray(self, app, st, info->canvas, tray, sel_list);
+            }
             return 1;
         }
         case ALG_WE_RESIZE:
@@ -499,6 +775,13 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
         case ALG_WE_CURSOR_QUERY: {
             if (app.debug_readonly || is_project_windowless(app)) return ALG_CURSOR_ARROW;
             const float wx = b.x + info->x, wy = b.y + info->y;
+            if (tray.visible && pt_in_rect(wx, wy, tray.band)) {
+                if (pt_in_rect(wx, wy, tray.toggle_btn) || hit_tray_chip(wx, wy) > 0) {
+                    return ALG_CURSOR_HAND;
+                }
+                if (tray.armed_nonvisual) return designer_cross_cursor();
+                return ALG_CURSOR_ARROW;
+            }
             // 0) 组件箱已选定待放置工具：原版 0x51D940 返回十字准星 IDC_CROSS
             if (!app.armed_tool_name.empty() && pt_in_rect(wx, wy, form_client)) {
                 return designer_cross_cursor();
@@ -532,6 +815,41 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             const float wx = b.x + info->x, wy = b.y + info->y;
             const auto& units = designer.units(app);
             const auto sel_list = active_sel_list();
+
+            if (tray.visible && pt_in_rect(wx, wy, tray.band)) {
+                if (pt_in_rect(wx, wy, tray.toggle_btn)) {
+                    toggle_nonvisual_tray_cmd(app);
+                    return 1;
+                }
+                if (tray.armed_nonvisual && canvas_editable && app.fne_host.core_loaded() && !units.empty()) {
+                    const int32_t idx_n = static_cast<int32_t>(tray.total_count);
+                    const int32_t px = 16 + (idx_n % 8) * 36;
+                    const int32_t py = 16 + (idx_n / 8) * 36;
+                    const std::string tname = app.armed_tool_name;
+                    const uint32_t ttype = app.armed_tool_data_type;
+                    place_component_at_rect(app, tname.c_str(), ttype, px, py, 32, 32, true);
+                    if (info->shift == 0) disarm_toolbox_tool(app, /*quiet=*/true);
+                    sync_designer_scrollbars(self);
+                    alg_widget_invalidate(self);
+                    return 1;
+                }
+                const size_t hit_chip = hit_tray_chip(wx, wy);
+                if (hit_chip > 0) {
+                    if (info->ctrl != 0 || info->shift != 0) {
+                        std::vector<size_t> sel = sel_list;
+                        auto it = std::find(sel.begin(), sel.end(), hit_chip);
+                        if (it != sel.end()) sel.erase(it);
+                        else sel.push_back(hit_chip);
+                        select_designer_units(app, std::move(sel), 0);
+                    } else {
+                        select_designer_units(app, {hit_chip}, hit_chip);
+                    }
+                } else {
+                    select_designer_units(app, {}, 0);
+                }
+                alg_widget_invalidate(self);
+                return 1;
+            }
 
             // 0) 组件箱放置模式（原版 ⑨ m_placing）：窗体客户区内按下起虚线放置框
             if (!app.debug_readonly && !app.armed_tool_name.empty() && canvas_editable &&
@@ -668,6 +986,14 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             if (!app.armed_tool_name.empty()) { disarm_toolbox_tool(app); return 1; }
             if (!designer.is_ready(app)) return 0;
             const float wx = b.x + info->x, wy = b.y + info->y;
+            if (tray.visible && pt_in_rect(wx, wy, tray.band)) {
+                const size_t hit_chip = hit_tray_chip(wx, wy);
+                if (hit_chip > 0) {
+                    select_designer_units(app, {hit_chip}, hit_chip);
+                    return open_default_unit_event(app, hit_chip) ? 1 : 0;
+                }
+                return 1;
+            }
             if (canvas_editable && cli_off_y >= 24.0f) {
                 const alg_rect menu_bar_rc{form_client.x, form_client.y - 20.0f, form_client.w, 20.0f};
                 if (pt_in_rect(wx, wy, menu_bar_rc) &&
@@ -687,7 +1013,22 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             return 0;
         }
         case ALG_WE_POINTER_MOVE: {
-            if (st->drag_handle < 0) return 0;
+            if (st->drag_handle < 0) {
+                if (tray.visible) {
+                    const float wx = b.x + info->x, wy = b.y + info->y;
+                    const bool next_tog = pt_in_rect(wx, wy, tray.toggle_btn);
+                    const size_t next_chip = next_tog ? 0u : hit_tray_chip(wx, wy);
+                    if (next_tog != st->tray_hover_toggle || next_chip != st->tray_hover_unit) {
+                        st->tray_hover_toggle = next_tog;
+                        st->tray_hover_unit = next_chip;
+                        alg_widget_invalidate(self);
+                    }
+                } else if (st->tray_hover_toggle || st->tray_hover_unit != 0) {
+                    st->tray_hover_toggle = false;
+                    st->tray_hover_unit = 0;
+                }
+                return 0;
+            }
             st->cur_x = info->x;
             st->cur_y = info->y;
             const int32_t dx = static_cast<int32_t>(std::round(info->x - st->drag_x0));
@@ -882,6 +1223,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                         const auto& units = designer.units(app);
                         std::vector<size_t> boxed = additive ? active_sel_list() : std::vector<size_t>{};
                         for (size_t i = 1; i < units.size(); ++i) {
+                            if (is_hosted_in_tray(units[i])) continue;
                             const alg_rect ur = unit_rect_in_canvas_coord(units, i, form_client);
                             if (ur.x + ur.w >= rx0 && ur.x <= rx1 && ur.y + ur.h >= ry0 && ur.y <= ry1) {
                                 auto it = std::find(boxed.begin(), boxed.end(), i);
@@ -1014,7 +1356,9 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             const float wx = b.x + info->x;
             const float wy = b.y + info->y;
             if (canvas_editable && designer.is_ready(app)) {
-                const size_t hit_idx = hit_child_unit(wx, wy);
+                const size_t hit_idx = (tray.visible && pt_in_rect(wx, wy, tray.band))
+                                           ? hit_tray_chip(wx, wy)
+                                           : hit_child_unit(wx, wy);
                 const auto cur_sel = active_sel_list();
                 if (hit_idx > 0) {
                     if (std::find(cur_sel.begin(), cur_sel.end(), hit_idx) == cur_sel.end()) {

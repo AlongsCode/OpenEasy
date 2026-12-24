@@ -21,6 +21,7 @@ MacroTarget preview_target(const IdeApp& app) {
             .debug = debug,
             .staticLink = linux64 || android || (!module && mode == core::BuildMode::Static),
             .androidArm64 = arch == core::BuildArch::AndroidArm64,
+            .androidArmv7a = arch == core::BuildArch::AndroidArmv7a,
             .androidX64 = arch == core::BuildArch::AndroidX64};
 }
 
@@ -149,7 +150,8 @@ void sync_condition_preview(IdeApp& app) {
     app.sdk_meta.set_ui_kind(core::project_windows_enabled(raw)
         ? core::project_ui_kind(raw.systemInfo.target) : edk::runtime::UiKind::None);
     if (current.target && current.target->linuxX64 == target.linuxX64 &&
-        current.target->androidArm64 == target.androidArm64 && current.target->androidX64 == target.androidX64 &&
+        current.target->androidArm64 == target.androidArm64 && current.target->androidArmv7a == target.androidArmv7a &&
+        current.target->androidX64 == target.androidX64 &&
         current.target->windowsX64 == target.windowsX64 && current.target->debug == target.debug &&
         current.target->staticLink == target.staticLink && cc.activeIndex == current.activeIndex &&
         cc.macros == current.macros) return;

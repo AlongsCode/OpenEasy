@@ -352,7 +352,7 @@
                 const auto &fields = records.layout(recType).fields;
                 const bool needTextEnc =
                     enc != edk::attrs::BoundaryEncoding::Utf8 && records.recordContainsText(recType);
-                const bool convert = target.is64Bit() || needTextEnc || std::ranges::any_of(fields, [this](const auto &f) {
+                const bool convert = target.is64Bit() || target.isElf() || needTextEnc || std::ranges::any_of(fields, [this](const auto &f) {
                     return f.dimensions || (f.flags & 2) || recordType(f.type) || f.type == abi::sdt_bin ||
                            f.type == abi::sdt_byte || f.type == abi::sdt_short || f.type == abi::sdt_uint16;
                 });
@@ -360,7 +360,7 @@
                     std::set<u32> parents;
                     auto packed = nativeDllType(recType, parents);
                     auto tmp = "%" + fresh("dll_record");
-                    entry << "  " << tmp << " = alloca " << packed << (target.is64Bit() ? "\n" : ", align 4\n");
+                    entry << "  " << tmp << " = alloca " << packed << ((target.is64Bit() || target.isElf()) ? "\n" : ", align 4\n");
                     dllFields(recType, managedPtr, tmp, false, scratch, enc);
                     converted.push_back({recType, managedPtr, tmp, {}, enc});
                     return tmp;
@@ -453,8 +453,13 @@
                 values[i] = "ptr " + dllBinaryPayload(value.ir);
                 continue;
             }
-            if (edk::ids::KindByte(type) == 0x41) {
-                auto value = cast(expr(arguments[i]), type);
+            if (records.isNativeDllRecord(type)) {
+                auto raw = expr(arguments[i]);
+                if (raw.type != type && records.isNativeDllRecord(raw.type)) {
+                    values[i] = "ptr " + marshalUserRecord(raw.type, raw.ir, paramEnc);
+                    continue;
+                }
+                auto value = cast(std::move(raw), type);
                 values[i] = "ptr " + marshalUserRecord(type, value.ir, paramEnc);
                 continue;
             }
@@ -504,7 +509,11 @@
                         values[i] = "ptr " + object;
                     } else values[i] = "ptr " + slot.ptr;
                 }
-                else {
+                else if (records.isNativeDllRecord(slot.type) &&
+                         (type == abi::sdt_int || type == abi::sdt_ptr || type == abi::sdt_int64)) {
+                    auto object = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                    values[i] = "ptr " + marshalUserRecord(slot.type, object, paramEnc);
+                } else {
                     auto actual = w.value("load " + string(scalarType(slot.type)) + ", ptr " + slot.ptr + ", align 1");
                     auto v = cast({slot.type,actual},type);
                     if (recordType(type)) {
@@ -517,7 +526,13 @@
                     }
                 }
             } else {
-                auto value = cast(expr(arguments[i]), type);
+                auto raw = expr(arguments[i]);
+                if (records.isNativeDllRecord(raw.type) &&
+                    (type == abi::sdt_int || type == abi::sdt_ptr || type == abi::sdt_int64)) {
+                    values[i] = "ptr " + marshalUserRecord(raw.type, raw.ir, paramEnc);
+                    continue;
+                }
+                auto value = cast(std::move(raw), type);
                 values[i] = string(scalarType(type)) + " " + value.ir;
             }
         }
@@ -541,7 +556,7 @@
             auto it = std::ranges::find(dllIds, id);
             size_t index = it - dllIds.begin();
             if (it == dllIds.end()) dllIds.push_back(id);
-            const char *resolver = target.is64Bit() ? "krnl_ResolveDllCommand" : "_GetDllCmdAdr";
+            const char *resolver = (target.is64Bit() || target.isElf()) ? "krnl_ResolveDllCommand" : "_GetDllCmdAdr";
             fn = w.value("call ptr @" + string(resolver) + "(i32 " + to_string(index) + ")");
         }
         string call = "call " + convention + scalarType(decl->returnType) + " " + fn + "(" + args + ")";
@@ -658,11 +673,23 @@
                 // 白银::取文本长度s("abc")），按实参类型物化临时槽并传槽地址；显式强类型“参考”形参仍执行 10165 检查。
                 const bool anyScalarByRef = !coercedReference && !absent && (param.flags & 2) &&
                     !(param.flags & 8) && param.type == abi::sdt_all;
+                // 预编译 .ec 模块内部子程序（如精易模块 11.1.5 里的 文本_取随机字符 -> 取指针_文本型("0123456789")）
+                // 已由模块作者编译完成，原版 e.exe 不会在宿主工程里对其二次套用宿主严格传址检查。
+                const bool importedModuleHandler =
+                    input.importedHandlerModules && input.importedHandlerModules->contains(method.id);
                 // A temporary has no caller variable to receive the callee's write-back.
-                if ((param.flags & 2) && !absent && !windowUnitByRef && !anyScalarByRef && input.settings.rawByRefPassing == 0)
+                if ((param.flags & 2) && !absent && !windowUnitByRef && !anyScalarByRef &&
+                    !importedModuleHandler && input.settings.rawByRefPassing == 0) {
+                    const string paramLabel = param.name.empty()
+                        ? std::format("第 {} 个参数", i + 1)
+                        : std::format("第 {} 个参数“{}”", i + 1, param.name);
                     throw std::runtime_error(std::format(
-                        "错误(10165): 所指定参数需要以“参考”方式传递，但是此处无法将所提供参数的地址传递过去。 {}",
+                        "错误(10165): 所指定参数需要以“参考”方式传递，但是此处无法将所提供参数的地址传递过去。"
+                        "（调用 {} 的{}；若需兼容旧源码，可在编译选项中关闭“严格参数参考传递检查”或传入 --no-check-byref） {}",
+                        calleeHandler->name.empty() ? std::format("0x{:08X}", calleeHandler->id) : calleeHandler->name,
+                        paramLabel,
                         statementLocation(currentRow ? currentRow->offset : runtimeOffset)));
+                }
                 if (param.flags & 8) {
                     auto tmp = arrayArgument(param.type,absent ? nullptr : &arguments[i]);
                     pendingArguments.push_back({param.type, tmp, true});

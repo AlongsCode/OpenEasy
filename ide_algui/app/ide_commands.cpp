@@ -1773,6 +1773,26 @@ void toggle_design_grid_cmd(IdeApp& app) {
 }
 
 
+void toggle_nonvisual_tray_cmd(IdeApp& app) {
+    app.general_settings.nonvisual_component_tray = !app.general_settings.nonvisual_component_tray;
+    if (!app.suppress_mru_persist) {
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
+    if (app.view_menu && app.view_menu_tray_id >= 0) {
+        algui_menu_set_item_check(app.view_menu, app.view_menu_tray_id,
+                                  app.general_settings.nonvisual_component_tray ? 1 : 0);
+    }
+    refresh_designer_frame(app);
+    if (alg_widget c = active_designer_canvas(app)) {
+        sync_designer_scrollbars(c);
+        alg_widget_invalidate(c);
+    }
+    sync_status_and_title(app, app.general_settings.nonvisual_component_tray
+                                   ? "不可视组件已切入底部独立托盘（类似 WinForms，不影响 .e 坐标）"
+                                   : "不可视组件已切回传统窗体画布摆放");
+}
+
+
 void open_project_folder_cmd(IdeApp& app) {
     std::string target;
     if (app.project_doc.loaded && !app.project_doc.path_utf8.empty()) {

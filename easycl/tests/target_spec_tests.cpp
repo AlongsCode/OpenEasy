@@ -56,7 +56,8 @@ static_assert(kOhosX64.isDllLike() && kOhosX64.llvmTriplePrefix() == "x86_64-lin
 
 bool SameMacros(const eobjparse::sections::MacroTarget& a, const eobjparse::sections::MacroTarget& b) {
     return a.linuxX64 == b.linuxX64 && a.windowsX64 == b.windowsX64 && a.debug == b.debug &&
-           a.staticLink == b.staticLink && a.androidArm64 == b.androidArm64 && a.androidX64 == b.androidX64;
+           a.staticLink == b.staticLink && a.androidArm64 == b.androidArm64 &&
+           a.androidArmv7a == b.androidArmv7a && a.androidX64 == b.androidX64;
 }
 
 void TestCliTargetDerivation() {
@@ -129,12 +130,20 @@ void TestCliTargetDerivation() {
                   "x86_64-unknown-linux-gnu", "linux-x64-glibc", edk::runtime::UiKind::None);
     }
 
-    // Android arm64 全平台应用 & Android x64 导出 AAR
+    // Android arm64 / armv7a 全平台应用 & Android x64 导出 AAR
     {
         CommandLine l; l.targetAndroidArm64 = true; l.staticLink = true; l.output = "app.so";
         checkCase(l, CompileTarget::UniversalApp, "", TargetOs::Android, TargetArch::Arm64,
                   LinkMode::Static, SourceDebug::Disabled, OutputKind::Executable,
                   "aarch64-linux-android28", "android-arm64-v8a", edk::runtime::UiKind::AlGui);
+    }
+    {
+        CommandLine l; l.targetAndroidArmv7a = true; l.staticLink = true; l.output = "app.so";
+        checkCase(l, CompileTarget::UniversalApp, "", TargetOs::Android, TargetArch::Armv7a,
+                  LinkMode::Static, SourceDebug::Disabled, OutputKind::Executable,
+                  "armv7a-linux-androideabi28", "android-armeabi-v7a", edk::runtime::UiKind::AlGui);
+        const auto s = TargetSpec::FromCommandLine(l, nullptr, "");
+        CHECK(!s.is64Bit() && s.pointerBytes() == 4u && s.usesStaticAppInfoInEStartup());
     }
     {
         CommandLine l; l.targetAndroidX64 = true; l.output = "CalcLib.AAR";

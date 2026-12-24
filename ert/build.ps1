@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('i686-pc-windows-msvc', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-linux-android', 'x86_64-linux-android')]
+    [ValidateSet('i686-pc-windows-msvc', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-linux-android', 'armv7-linux-androideabi', 'x86_64-linux-android')]
     [string]$Target = "i686-pc-windows-msvc",
     [string]$OutDir = "",
     [string]$TargetDir = "",
@@ -31,7 +31,7 @@ if ($Legacy -and ($Ert -or $Win32Provider -or $Target -ne 'i686-pc-windows-msvc'
 if ($Win32Provider -and ($Ert -or !$Target.EndsWith('-windows-msvc'))) {
     throw 'Win32 支持库需 Windows 目标且独立于 ERT 构建'
 }
-$isAndroidTarget = $Target.EndsWith('-linux-android')
+$isAndroidTarget = $Target.EndsWith('-linux-android') -or $Target.EndsWith('-linux-androideabi')
 $Ert = !$Legacy -and !$Win32Provider
 $libStem = if ($Ert) { 'ert' } elseif ($Win32Provider) { 'win32' } else { 'krnln' }
 $variant = if ($Ert) { 'ert' } elseif ($Win32Provider) { 'win32-provider' } else { '' }
@@ -46,6 +46,7 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
             'x86_64-pc-windows-msvc' { 'win64' }
             'x86_64-unknown-linux-gnu' { 'linux-x64-glibc' }
             'aarch64-linux-android' { 'android-arm64-v8a' }
+            'armv7-linux-androideabi' { 'android-armeabi-v7a' }
             'x86_64-linux-android' { 'android-x86_64' }
         }
         $OutDir = if ($Win32Provider) { Join-Path $repoRoot "thirdrt\win32\out\$platform" } else { Join-Path $OutDir "ert\$platform" }
@@ -79,12 +80,13 @@ try {
     if ($isAndroidTarget) {
         $tools = Join-Path $AndroidNdk 'toolchains\llvm\prebuilt\windows-x86_64\bin'
         $suffix = $Target.Replace('-', '_')
+        $clangTarget = if ($Target -eq 'armv7-linux-androideabi') { 'armv7a-linux-androideabi28' } else { "$($Target)28" }
         $clang = (Resolve-Path -LiteralPath (Join-Path $tools 'clang.exe')).Path
         $ar = (Resolve-Path -LiteralPath (Join-Path $tools 'llvm-ar.exe')).Path
         $androidEnv = @{
             "CC_$suffix" = $clang
             "AR_$suffix" = $ar
-            "CFLAGS_$suffix" = "--target=$($Target)28 -fPIC"
+            "CFLAGS_$suffix" = "--target=$clangTarget -fPIC"
         }
         foreach ($name in $androidEnv.Keys) {
             $savedAndroidEnv[$name] = [Environment]::GetEnvironmentVariable($name)

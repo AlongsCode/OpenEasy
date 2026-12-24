@@ -1013,6 +1013,12 @@ void setup_title_menu(IdeApp& app) {
     if (app.view_menu_grid_id >= 0) {
         algui_menu_set_item_check(m_view, app.view_menu_grid_id, app.show_grid ? 1 : 0);
     }
+    app.view_menu_tray_id = add_top_item(m_view, -1, "不可视组件独立托盘", "", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        toggle_nonvisual_tray_cmd(app);
+    });
+    if (app.view_menu_tray_id >= 0) {
+        algui_menu_set_item_check(m_view, app.view_menu_tray_id, app.general_settings.nonvisual_component_tray ? 1 : 0);
+    }
     add_top_item(m_view, -1, "K.书签跳转...", "Ctrl+F7", 0, [&app]() { open_bookmark_jump_dialog(app, true); });
     add_top_item(m_view, -1, "切换组件箱视图 (列表/图标/平铺)", "", 0, [&app]() { cycle_toolbox_mode(app); });
     add_top_item(m_view, -1, "全部折叠子程序与流程块", "", 0, [&app]() {
@@ -1248,7 +1254,7 @@ void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_overri
         return;
     }
 
-    const core::BuildArch arch = arch_override >= 0 && arch_override <= 4
+    const core::BuildArch arch = arch_override >= 0 && arch_override <= 5
         ? static_cast<core::BuildArch>(arch_override) : effective_build_arch(app);
     const std::string def_path = core::default_build_output_path(
         app.project_doc, mode, arch, app.general_settings.default_output_dir);
@@ -1309,6 +1315,9 @@ void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_overri
             init_dir = core::fs_path_to_utf8(dir);
         }
     }
+    if (init_dir.empty()) {
+        init_dir = resolve_ide_file_dialog_dir(app, ALGUI_FILE_DLG_SAVE);
+    }
     const std::string init_file = def_p.empty() ? std::string{} : core::fs_path_to_utf8(def_p.filename());
 
     const uint32_t flags = ALG_OFN_OVERWRITEPROMPT;
@@ -1356,6 +1365,7 @@ void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_overri
                 sync_status_and_title(*a, "已取消编译");
                 return;
             }
+            remember_ide_file_dialog_dir(*a, ALGUI_FILE_DLG_SAVE, chosen);
             if (!ext.empty() && core::utf8_to_fs_path(chosen).extension().empty()) {
                 chosen += "." + ext;
             }
@@ -2234,7 +2244,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         app.build_run_btn = d_bld.find("build_run");
         app.build_compile_btn = d_bld.find("build_comp");
         app.build_cfg_labels = {"Debug", "普通编译", "静态编译"};
-        app.build_arch_labels = {"Win32", "x64", "Linux x64", "Android x64", "Android ARM64"};
+        app.build_arch_labels = {"Win32", "x64", "Linux x64", "Android x64", "Android ARM64", "Android ARMv7a"};
         if (app.build_cfg_cb) {
             const alg_item_model cfg_m = make_string_vec_model(&app.build_cfg_labels);
             algui_combo_box_set_model(app.build_cfg_cb, &cfg_m);
@@ -2258,7 +2268,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             algui_combo_box_on_change(app.build_arch_cb, [](alg_widget, int32_t id, void* u) {
                 auto& a = *static_cast<IdeApp*>(u);
                 if (a.build_bar_syncing || id < 0) return;
-                if (id <= 4) set_default_build_arch(a, static_cast<core::BuildArch>(id));
+                if (id <= 5) set_default_build_arch(a, static_cast<core::BuildArch>(id));
             }, &app);
         }
         app.build_run_icon_dark   = make_component_icon(app.engine, CompIcon::RunPlay, false);

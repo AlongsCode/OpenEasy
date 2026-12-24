@@ -95,8 +95,14 @@ namespace easyc::codegen
             };
             for (auto &u : form.units)
             {
-                u.dataType = ids.Type(u.dataType);
                 relocate(u.id, u.rawPayload);
+                if (imported) {
+                    // AppendModuleResource 已经重映射过 u.dataType，这里直接与重定位后的 rawPayload[0..3] 对齐，避免二次重映射
+                    if (u.rawPayload.size() >= 4)
+                        u.dataType = ReadU32At(u.rawPayload, 0);
+                } else {
+                    u.dataType = ids.Type(u.dataType);
+                }
                 if (imported && u.complete)
                 {
                     const auto start = u.eventsEnd + 20;

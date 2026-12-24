@@ -72,6 +72,12 @@ inline bool ert_compatible_extension(std::string_view guid, int major, int minor
     for (const auto& item : releases)
         if (major == item.major && minor == item.minor && required_major == item.required_major &&
             required_minor == item.required_minor && same_id(guid, item.guid)) return true;
+    // Classic EasyLanguage 2.x-5.x third-party FNEs (e.g. ExuiKrnln, e2ee) declare
+    // m_nRqSysKrnlLibMajorVer in 2..5 against legacy krnln; ERT + boundary transcoding
+    // implements that binary ABI on Windows. Keep 6.x+ gated on the explicit table above.
+    if (from_guid(guid) == CoreKind::Unknown && required_major >= 2 && required_major <= 5 &&
+        required_minor >= 0)
+        return true;
     return false;
 }
 

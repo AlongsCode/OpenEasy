@@ -4,9 +4,9 @@
 
 use super::{report_error, report_warning, CStr, LibInfo};
 use edk::abi::{notify_result, NotifyLib, NotifyParam, NotifyRet, NotifySys};
-use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::thread::{self, ThreadId};
 
 use crate::window_service_abi::*;
 
@@ -15,16 +15,22 @@ const QUERY_PRINTER_SERVICE: i32 = 0x4552_5402;
 #[derive(Copy, Clone)]
 struct WindowServiceSlot {
     table: WindowService,
-    boxed: *mut WindowService,
+    boxed: usize,
     bridged: bool,
+    owner: ThreadId,
 }
 
-thread_local! {
-    static SERVICE: Cell<Option<WindowServiceSlot>> = const { Cell::new(None) };
-    static ACTIVE: Cell<u32> = const { Cell::new(0) };
-}
+static SERVICE: RwLock<Option<WindowServiceSlot>> = RwLock::new(None);
+static ACTIVE: AtomicU32 = AtomicU32::new(0);
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 static WARNED_NOTIFIES: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
+
+struct ActiveCallGuard;
+impl Drop for ActiveCallGuard {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// # Safety
 /// The pointer must refer to a readable service header and a v1 table when size
@@ -45,30 +51,39 @@ pub unsafe extern "C" fn ert_register_window_service(table: *const WindowService
         edk::abi::SERVICE_FLAG_THREAD_CONFINED,
         boxed.cast(),
     );
-    SERVICE.set(Some(WindowServiceSlot {
+    let mut guard = SERVICE.write().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(WindowServiceSlot {
         table: copy,
-        boxed,
+        boxed: boxed as usize,
         bridged,
-    }));
+        owner: thread::current().id(),
+    });
     1
 }
 
 #[no_mangle]
 pub extern "C" fn ert_unregister_window_service() -> i32 {
-    if ACTIVE.get() != 0 { return 0; }
-    let Some(slot) = SERVICE.get() else { return 0 };
+    let mut guard = SERVICE.write().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = *guard else { return 0 };
+    if slot.owner != thread::current().id() {
+        return 0;
+    }
+    if ACTIVE.load(Ordering::Acquire) != 0 {
+        return 0;
+    }
     if slot.bridged
         && !super::service_registry::unregister_bridge_if_present(edk::abi::SERVICE_NAME_WINDOW)
     {
         return 0;
     }
-    let Some(slot) = SERVICE.take() else { return 0 };
+    *guard = None;
+    drop(guard);
     if let Some(shutdown) = slot.table.shutdown {
         shutdown();
     }
-    if !slot.boxed.is_null() {
+    if slot.boxed != 0 {
         unsafe {
-            drop(Box::from_raw(slot.boxed));
+            drop(Box::from_raw(slot.boxed as *mut WindowService));
         }
     }
     REGISTERED.store(false, Ordering::Release);
@@ -114,11 +129,14 @@ pub(crate) fn stop() {
 }
 
 fn with_service<T>(call: impl FnOnce(WindowService) -> Option<T>) -> Option<T> {
-    let slot = SERVICE.get()?;
-    ACTIVE.set(ACTIVE.get() + 1);
-    let result = call(slot.table);
-    ACTIVE.set(ACTIVE.get() - 1);
-    result
+    let table = {
+        let guard = SERVICE.read().unwrap_or_else(|e| e.into_inner());
+        let slot = (*guard)?;
+        ACTIVE.fetch_add(1, Ordering::AcqRel);
+        slot.table
+    };
+    let _active = ActiveCallGuard;
+    call(table)
 }
 
 fn unavailable(op: &str) {
@@ -346,7 +364,9 @@ mod tests {
         assert_eq!(register(&table), 0);
         std::thread::spawn(move || {
             assert_eq!(register(&table), 0);
-            assert_eq!(notify(0, 0, 0), None);
+            // Worker threads spawned by EasyLanguage apps (启动线程) can safely invoke
+            // window callbacks/properties while registration and teardown stay owner-confined.
+            assert_eq!(notify(0, 0, 0), Some(42));
             assert_eq!(ert_unregister_window_service(), 0);
         }).join().unwrap();
         table.notify = None;

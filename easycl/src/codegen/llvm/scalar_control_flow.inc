@@ -159,9 +159,11 @@
                     const auto &test = rows[pos++];
                     currentRow = &test;
                     runtimeOffset = test.offset;
-                    if (test.arguments.size() != 1 || (test.flags & ~(0x20u | kBenignEditorStatementFlags))) throw Incomplete{};
+                    const bool shielded = (test.flags & 0x20u) != 0u;
+                    if (!shielded && (test.arguments.size() != 1 || (test.flags & ~kBenignEditorStatementFlags)))
+                        throw Incomplete{};
                     emitDebugPoint(test.offset);
-                    auto pred = test.flags & 0x20 ? string("true") : condition(test.arguments.front());
+                    auto pred = shielded ? string("true") : condition(test.arguments.front());
                     freeTemporaries();
                     auto yes = fresh("case_body"), no = fresh("next_case");
                     w.line("br i1 " + pred + ", label %" + yes + ", label %" + no);
@@ -226,9 +228,11 @@
                 const auto &tail = rows[pos++];
                 currentRow = &tail;
                 runtimeOffset = tail.offset;
-                if (!keyword(tail, pretest ? ReservedCode::WhileTail : ReservedCode::DoWhileTail) ||
-                    tail.arguments.size() != (pretest ? 0 : 1) ||
-                    (tail.flags & ~(0x20u | kBenignEditorStatementFlags))) throw Incomplete{};
+                const bool tailShielded = (tail.flags & 0x20u) != 0u;
+                if (!tailShielded &&
+                    (!keyword(tail, pretest ? ReservedCode::WhileTail : ReservedCode::DoWhileTail) ||
+                     tail.arguments.size() != (pretest ? 0u : 1u) ||
+                     (tail.flags & ~kBenignEditorStatementFlags))) throw Incomplete{};
                 w.line("br label %" + test);
                 if (!pretest) {
                     label(test);
@@ -556,6 +560,13 @@
             }
             if (auto split = splitJsonSubscript(args[0])) {
                 jsonChainWrite(args[0], *split, args[1]);
+                return std::nullopt;
+            }
+            if (args[0].kind == Argument::Kind::Call && args[0].accessors.empty()) {
+                // 旧版易语言把顶层 `a - b = 1` 编码成 赋值(Call, rhs)，部分已编译 .ec 含此类语句；
+                // 左侧无存储位置时仅按求值顺序执行两侧表达式并丢弃结果。
+                (void)expr(args[0]);
+                (void)expr(args[1]);
                 return std::nullopt;
             }
             auto dst = address(args[0]);

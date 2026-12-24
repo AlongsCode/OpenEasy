@@ -63,8 +63,9 @@ struct CommandLine {
     bool targetX64 = false;
     bool targetLinuxX64 = false;
     bool targetAndroidArm64 = false;
+    bool targetAndroidArmv7a = false;
     bool targetAndroidX64 = false;
-    [[nodiscard]] bool Android() const noexcept { return targetAndroidArm64 || targetAndroidX64; }
+    [[nodiscard]] bool Android() const noexcept { return targetAndroidArm64 || targetAndroidArmv7a || targetAndroidX64; }
     bool emitX64Ir = false;
     std::string toolchain;
     bool omitManifest = false;

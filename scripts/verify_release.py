@@ -32,11 +32,15 @@ def pe(data, machine, dll, gui=False):
 
 
 def elf(data, linked=False, machine=62):
-    require(data[:6] == b"\x7fELF\x02\x01" and len(data) >= 64, "expected little-endian ELF64")
+    expected_class = 1 if machine == 40 else 2
+    min_len = 52 if expected_class == 1 else 64
+    require(data[:4] == b"\x7fELF" and data[4] == expected_class and data[5] == 1 and len(data) >= min_len,
+            "expected little-endian ELF32" if expected_class == 1 else "expected little-endian ELF64")
     kind, arch = struct.unpack_from("<HH", data, 16)
     require(arch == machine and kind in ((2, 3) if linked else (1,)), f"unexpected ELF type/machine {kind}/{arch}")
     if not linked:
         return
+    require(expected_class == 2, "linked ELF version inspection only supports ELF64")
     # Only read version requirements (.gnu.version_r), ignoring embedded text and definitions.
     shoff, = struct.unpack_from("<Q", data, 40)
     stride, count = struct.unpack_from("<HH", data, 58)
@@ -91,7 +95,7 @@ def archive(data, machine):
                         "legacy command in static archive index")
         elif member != b"//":
             obj = data[pos:pos + min(size, 64)]
-            if machine in (62, 183):
+            if machine in (40, 62, 183):
                 elf(obj, machine=machine)
                 objects += 1
             else:
@@ -353,6 +357,13 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
             if name.lower() in excluded:
                 continue
             check(root / "libs" / name / "native" / abi / f"lib{name}_static.a", archive, machine)
+    for name in android:
+        if name.lower() in excluded:
+            continue
+        arm32_lib = root / "libs" / name / "native/android-armeabi-v7a" / f"lib{name}_static.a"
+        if name == "algui" and not arm32_lib.exists():
+            continue
+        check(arm32_lib, archive, 40)
     for name in ["ert", "algui", *manifest["linux"]]:
         if name.lower() in excluded:
             continue
@@ -410,7 +421,7 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
     elif not excluded:
         require(json.loads(index.read_text(encoding="utf-8-sig")) == records, "release manifest mismatch")
     print(f"Release OK: ERT + {len(windows)-1} Windows / {len(manifest['linux'])+1} Linux libraries "
-          f"/ {len(android)-1} Android libraries per ABI x 2 ({len(files)} files"
+          f"/ {len(android)-1} Android libraries per ABI x 3 ({len(files)} files"
           + (f", excluded: {', '.join(sorted(excluded))}" if excluded else "") + ")")
     if excluded:
         return [*files, ("bin/ert-manifest.json", manifest_bytes)]

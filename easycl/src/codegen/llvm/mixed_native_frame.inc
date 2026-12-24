@@ -50,6 +50,7 @@
         for (const auto &row : rows) {
             const auto t = static_cast<Token>(row.tag);
             if ((t == Token::CallStatement || t == Token::CaseStatement ||
+                 t == Token::IfStatement || t == Token::IfTrueStatement ||
                  t == Token::LoopBegin || t == Token::LoopTail) && (row.flags & 0x20u))
                 continue;
             visitArg(row.receiver);
@@ -521,9 +522,11 @@
                     while (mtag() == Token::CaseStatement) {
                         const auto &test = rows[mpos++];
                         currentRow = &test;
-                        if (test.arguments.size() != 1 || (test.flags & ~(0x20u | kBenignEditorStatementFlags))) throw Incomplete{};
+                        const bool shielded = (test.flags & 0x20u) != 0u;
+                        if (!shielded && (test.arguments.size() != 1 || (test.flags & ~kBenignEditorStatementFlags)))
+                            throw Incomplete{};
                         const string nextLbl = nextLabel("sw_next");
-                        if (!(test.flags & 0x20u)) {
+                        if (!shielded) {
                             const string condSym = emitCondHelper(test.arguments.front(), test);
                             emitCallHelper(condSym, true);
                             body += "testl %eax,%eax\\0Ajz " + nextLbl + "\\0A";
@@ -594,9 +597,11 @@
                     if (mtag() != Token::LoopTail) throw Incomplete{};
                     const auto &tail = rows[mpos++];
                     currentRow = &tail;
-                    if (!keyword(tail, pretest ? ReservedCode::WhileTail : ReservedCode::DoWhileTail) ||
-                        tail.arguments.size() != (pretest ? 0u : 1u) ||
-                        (tail.flags & ~(0x20u | kBenignEditorStatementFlags)))
+                    const bool tailShielded = (tail.flags & 0x20u) != 0u;
+                    if (!tailShielded &&
+                        (!keyword(tail, pretest ? ReservedCode::WhileTail : ReservedCode::DoWhileTail) ||
+                         tail.arguments.size() != (pretest ? 0u : 1u) ||
+                         (tail.flags & ~kBenignEditorStatementFlags)))
                         throw Incomplete{};
                     if (pretest) {
                         body += "jmp " + testLbl + "\\0A";

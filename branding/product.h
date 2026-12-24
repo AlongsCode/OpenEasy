@@ -3,7 +3,7 @@
 // Display names only. Install folder, registry keys and project formats stay stable.
 #define OE_SUITE "OpenEasy"
 #define OE_SUITE_EN "OpenEasy"
-#define OE_VERSION "0.0.23"
+#define OE_VERSION "0.0.24"
 #define OE_VERSION_LABEL "Beta " OE_VERSION
 #define OE_INSTALL_DIR_W L"EasyMaxCore"
 #define OE_IDE "易镜"

@@ -712,16 +712,17 @@ public:
 
     std::vector<Statement> DecodeHandlerForSource(const Handler& h, std::string& decodeError) const {
         const auto* idMap = view_.model ? view_.model->FindHandlerIdMap(h.id) : nullptr;
+        const text::Charset hcs = h.sourceCharset != text::Charset::Unknown ? h.sourceCharset : view_.charset;
         const std::span<const u8> stream(h.code.statements.data(), h.code.statements.size());
         std::vector<Statement> statements;
-        if (auto decoded = eobjparse::program::DecodeStatementsForSource(stream, view_.charset)) {
+        if (auto decoded = eobjparse::program::DecodeStatementsForSource(stream, hcs)) {
             statements = std::move(*decoded);
             if (idMap) {
                 for (auto& st : statements)
                     program::ApplyIdMap(st, *idMap);
             }
         } else {
-            auto byLine = program::DecodeHandlerStatementsByLine(h, view_.charset, idMap);
+            auto byLine = program::DecodeHandlerStatementsByLine(h, hcs, idMap);
             statements = std::move(byLine.statements);
             if (!byLine.failures.empty())
                 decodeError = byLine.failures.front().ToString();

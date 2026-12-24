@@ -203,6 +203,37 @@ void TestStaticLocalsMigration() {
     bo.code.statements = stmt;
     auto e2 = easyc::program::PrepareStaticLocals(badOff);
     CHECK(!e2 && e2.error().code == "P0071");
+
+    // 兼容旧版 e.exe 变量表头写入含 4 字节总长或脏长度（DecodeVariables 与 PrepareStaticLocals 一致回退）
+    {
+        const auto b0 = VarBody(kIntType, 0x01, "全_甲");
+        const auto b1 = VarBody(kIntType, 0x01, "全_乙");
+        auto makeBlobWithLen = [](u32 id0, const edk::bytes& body0, u32 len0,
+                                  u32 id1, const edk::bytes& body1, u32 len1) {
+            edk::bytes out;
+            AppendU32(out, id0); AppendU32(out, id1);
+            AppendU32(out, 0u);  AppendU32(out, static_cast<u32>(4u + body0.size()));
+            AppendU32(out, len0); out.append(body0);
+            AppendU32(out, len1); out.append(body1);
+            return out;
+        };
+        // len0 = 脏长度 0xE2DE，len1 = 含 4 字节前缀的总长 (4 + body1.size())
+        const auto legacyBlob = makeBlobWithLen(
+            0x05010180u, b0, 0xE2DEu,
+            0x05010181u, b1, static_cast<u32>(4u + b1.size()));
+        const auto decVars = eobjparse::sections::DecodeVariables(
+            2u, {legacyBlob.data(), legacyBlob.size()}, easyc::text::Charset::Gbk);
+        CHECK(decVars.size() == 2u && decVars[0].decoded && decVars[1].decoded &&
+              decVars[0].name == "全_甲" && decVars[1].name == "全_乙" &&
+              !decVars[0].suspiciousRecord && !decVars[1].suspiciousRecord);
+        easyc::program::ProgramModel legModel;
+        legModel.globalVariablesRaw = legacyBlob;
+        legModel.globals = decVars;
+        const auto legRes = easyc::program::PrepareStaticLocals(legModel);
+        CHECK(legRes && legRes->program.globals.size() == 2u &&
+              legRes->program.globals[0].id == 0x05010180u &&
+              legRes->program.globals[1].id == 0x05010181u);
+    }
 }
 
 // 调用结果占位 0x0500FFFE、超大缩略块、行偏移回退、语句间填充跳过与 ReindexHandlerCode

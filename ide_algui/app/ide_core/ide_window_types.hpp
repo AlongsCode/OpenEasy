@@ -54,4 +54,12 @@ inline uint32_t window_menu_type(uint32_t root_type) {
     return root_type ? (root_type & 0xffff0000u) | (edk::ids::kFormMenuDataType & 0xffffu) : 0;
 }
 
+// 经典 Win32 窗口基类方法继承判定（对齐 easycl saved_statement.cpp 与原版 e.exe）：
+// - 可视窗口组件（WindowUnit && !FunctionProvider）：继承除 5 个顶层窗口专属命令外的全部窗口方法
+// - 功能型窗口组件（WindowUnit && FunctionProvider，如 时钟/外部数据库/客户/服务器/端口）：仅继承生命周期方法 销毁(216)
+inline bool window_base_method_inherited(uint32_t cmd_id, bool is_function_provider) noexcept {
+    if (is_function_provider) return cmd_id == 216u;
+    return cmd_id != 428u && cmd_id != 430u && cmd_id != 432u && cmd_id != 450u && cmd_id != 451u;
+}
+
 } // namespace easycore_ide::core

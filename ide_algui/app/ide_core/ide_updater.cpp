@@ -31,7 +31,7 @@ namespace {
 
 // 源码正式开源前走独立的公开内测发布仓（仅存放发行包与清单）
 constexpr const char* kDefaultRepo    = "AlongsCode/OpenEasy-Releases";
-constexpr const char* kFallbackVer    = "0.0.23";
+constexpr const char* kFallbackVer    = "0.0.24";
 constexpr const char* kMirrorBases[]  = {
     "https://gh-proxy.com/",
     "https://ghfast.top/",

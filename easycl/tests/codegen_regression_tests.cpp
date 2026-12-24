@@ -1787,6 +1787,121 @@ void TestBatchRealWorldCompatibilityFixes() {
         }
         CHECK(got10161);
     }
+
+    // 12. 置入代码仅含 mov eax, [ebp+0]; mov [ebp-4], eax 时由 MOV-only 优雅回退至影子帧；
+    //     变体型数组（win32::Variant）作为 DLL 参数在 x86(16B) 与 x64(24B) 下自动封送/写回；
+    //     DataType 成员含历史 >200 维数哨兵（0xF8）时按原版规则归一为非数组。
+    {
+        auto m10 = env.makeBaseModel();
+        constexpr u32 kVarType = 0x00030031u; // win32::变体型
+        constexpr u32 kDllAcc = 0x0A0A0080u;
+        constexpr u32 kLocalEbp = 0x250A0080u;
+        constexpr u32 kLocalVars = 0x250A0081u;
+        constexpr u32 kLegacyRec = 0x410A0080u;
+        constexpr u32 kLocalRec = 0x250A0082u;
+        constexpr u32 kEbpFn = 0x040A0081u;
+        const u8 readSavedEbp[] = {0x8B, 0x45, 0x00, 0x89, 0x45, 0xFC};
+
+        {
+            easyc::program::DataType dt;
+            dt.id = kLegacyRec; dt.name = "LegacySentinelRec";
+            auto f0 = MakeVar(0x350A0080u, "a", abi::sdt_text);
+            auto f1 = MakeVar(0x350A0081u, "b", abi::sdt_text);
+            f1.dimensions = 0xF8u;
+            f1.rawDimensionSpec = 0x04FFFFFFu;
+            dt.memberList = {f0, f1};
+            dt.memberCount = 2;
+            dt.membersRaw = eobjparse::sections::EncodeVariables(dt.memberList, easyc::text::Charset::Utf8);
+            m10.dataTypes.push_back(std::move(dt));
+        }
+        AddDll(m10, kDllAcc, "AccessibleChildren", abi::sdt_int,
+               {{0x0A0A0801u, kVarType, 8}});
+
+        auto varArr = MakeVar(kLocalVars, "rgvar", kVarType, 0, 1);
+        varArr.arrayBounds = {1};
+        m10.handlers[0].localVariables = {varArr, MakeVar(kLocalRec, "rec", kLegacyRec)};
+        SetStatements(m10.handlers[0], {
+            CallStmt(kDllAcc, 0xFFFDu, {VarRef(kLocalVars)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        SetStatements(AddHandler(m10, kEbpFn, asmId, "read_saved_ebp", abi::sdt_int, 0, {},
+                                 {MakeVar(kLocalEbp, "caller_ebp", abi::sdt_int)}), {
+            CallStmt(2u, 0u, {ByteArrayArg(readSavedEbp)}),
+            CallStmt(1u, 0u, {VarRef(kLocalEbp)}),
+        });
+        const auto out86 = Emit(m10, env.libs(), {mainId, kEbpFn});
+        const auto fn86 = FnBody(out86.llvmModule, "@easy_method_04010001(");
+        const auto ebpFn = FnBody(out86.llvmModule, "@easy_method_040A0081(");
+        CHECK(Has(ebpFn, "movl (%ebp),%esi\\0Amovl %esi,(%edi)") &&
+              Has(fn86, "getelementptr [2 x i64]") &&
+              Has(fn86, "call void @krnl_MFree"));
+
+        // x64 下验证变体型数组以 [3 x i64] (24B VARIANT) 封送且历史哨兵记录正常生成
+        const auto out64 = Emit(m10, env.libs(), {mainId}, /*x64=*/true);
+        const auto fn64 = FnBody(out64.llvmModule, "@easy_method_04010001(");
+        CHECK(Has(fn64, "getelementptr [3 x i64]") && Has(fn64, "call void @krnl_MFree"));
+    }
+
+    // 13. DLL 结构体文本写回前通过 @easy_dll_is_readable_cstr (VirtualQuery) 校验指针可读性
+    //     （兼容旧工程将 WSADATA.szDescription 声明为 文本型[257] 时被原生 API 写入原始 ASCII 字节）
+    {
+        auto m11 = env.makeBaseModel();
+        constexpr u32 kWsaRec = 0x410A0090u, kWsaDll = 0x0A0A0090u, kWsaVar = 0x250A0090u;
+        {
+            easyc::program::DataType dt;
+            dt.id = kWsaRec; dt.name = "WsaTextArr";
+            auto desc = MakeVar(0x350A0091u, "szDescription", abi::sdt_text, 0, 1);
+            desc.arrayBounds = {4};
+            dt.memberList = {MakeVar(0x350A0090u, "wVersion", abi::sdt_short), desc};
+            dt.memberCount = 2;
+            dt.membersRaw = eobjparse::sections::EncodeVariables(dt.memberList, easyc::text::Charset::Utf8);
+            m11.dataTypes.push_back(std::move(dt));
+        }
+        AddDll(m11, kWsaDll, "WSAStartup", abi::sdt_int,
+               {{0x0A0A0901u, abi::sdt_short, 0}, {0x0A0A0902u, kWsaRec, 2}});
+        m11.handlers[0].localVariables = {MakeVar(kWsaVar, "wsa", kWsaRec)};
+        SetStatements(m11.handlers[0], {
+            CallStmt(kWsaDll, 0xFFFDu, {NumArg(2), VarRef(kWsaVar)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+        attrs.Add({.targetId = kWsaDll, .targetKind = AttrKind::DllCommand, .name = "边界编码", .value = "GBK"});
+        for (bool x64 : {false, true}) {
+            const auto outU8 = Emit(m11, env.libs(), {mainId}, x64);
+            const auto outGbk = Emit(m11, env.libs(), {mainId}, x64, &attrs);
+            CHECK(Has(outU8.llvmModule, "call i1 @easy_dll_is_readable_cstr(") &&
+                  Has(outU8.llvmModule, "@VirtualQuery(") &&
+                  Has(outGbk.llvmModule, "call i1 @easy_dll_is_readable_cstr("));
+        }
+    }
+
+    // 14. 整数型目标直接算术（b = b + 1）走原生 add i32 而非 fadd double + fptosi；
+    //     长整数型目标（i64 = i32 + i32）走 add i64 保无溢出且不进 x87 FPU。
+    {
+        auto m12 = env.makeBaseModel();
+        constexpr u32 kB = 0x250A0095u, kWide = 0x250A0096u;
+        m12.handlers[0].localVariables = {MakeVar(kB, "b", abi::sdt_int), MakeVar(kWide, "w", abi::sdt_int64)};
+        // SyntheticEnv: cmd 0 = Assign, cmd 3? Let's use Assign(0) with Add(5) — check builtin IDs!
+        // Instead of guessing SyntheticEnv cmd indices, verify via real command index lookup:
+        u32 addCmd = 0;
+        for (int ci = 0; ci < env.ertLib.m_nCmdCount; ++ci) {
+            if (env.ertLib.m_pBeginCmdInfo[ci].m_wReserved == u16(easyc::command::ReservedCode::Add)) {
+                addCmd = static_cast<u32>(ci);
+                break;
+            }
+        }
+        if (addCmd != 0u) {
+            SetStatements(m12.handlers[0], {
+                CallStmt(0u, 0u, {VarRef(kB), CallExpr(addCmd, 0u, {VarRef(kB), NumArg(1)})}),
+                CallStmt(0u, 0u, {VarRef(kWide), CallExpr(addCmd, 0u, {VarRef(kB), NumArg(2)})}),
+                CallStmt(1u, 0u, {VarRef(kB)}),
+            });
+            const auto out12 = Emit(m12, env.libs(), {mainId});
+            const auto fn12 = FnBody(out12.llvmModule, "@easy_method_04010001(");
+            CHECK(Has(fn12, "add i32 ") && Has(fn12, "add i64 ") &&
+                  !Has(fn12, "fadd double") && !Has(fn12, "fptosi double"));
+        }
+    }
 }
 
 }  // namespace

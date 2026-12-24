@@ -235,7 +235,9 @@ struct SmartVarContext {
                     out.is_array = arr;
                     return out;
                 }
-                const uint32_t prop_dt = edk::abi::UnitPropertyDataType(static_cast<int>(prop->prop_kind));
+                const uint32_t prop_dt = prop->value_type != 0u
+                    ? prop->value_type
+                    : edk::abi::UnitPropertyDataType(static_cast<int>(prop->prop_kind));
                 out.type_name = resolve_concrete_type_name(project, sdk, prop_dt);
                 out.type_id = prop_dt;
                 out.is_array = false;

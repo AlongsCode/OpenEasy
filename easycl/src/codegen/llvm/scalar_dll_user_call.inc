@@ -41,9 +41,25 @@
             } else {
                 auto old = w.value("load ptr, ptr " + m + ", align 1");
                 auto nativeVal = w.value("load ptr, ptr " + n + ", align 1");
+                auto isNull = w.value("icmp eq ptr " + nativeVal + ", null");
+                auto doNull = fresh("dll_txt_null"), checkPtr = fresh("dll_txt_chk"),
+                     doDec = fresh("dll_txt_dec"), done = fresh("dll_txt_done");
+                w.line("br i1 " + isNull + ", label %" + doNull + ", label %" + checkPtr);
+                label(doNull);
+                w.line("call void @easy_boundary_free_text(ptr " + old + ")");
+                w.line("store ptr null, ptr " + m + ", align 1");
+                w.line("br label %" + done);
+                label(checkPtr);
+                records.usedDllTextPtrCheck = true;
+                auto valid = w.value("call i1 @easy_dll_is_readable_cstr(ptr " + nativeVal + ", i1 " +
+                                     (enc == edk::attrs::BoundaryEncoding::Utf16 ? "true" : "false") + ")");
+                w.line("br i1 " + valid + ", label %" + doDec + ", label %" + done);
+                label(doDec);
                 auto utf8New = decodeBoundaryText(nativeVal, enc);
                 w.line("call void @easy_boundary_free_text(ptr " + old + ")");
                 w.line("store ptr " + utf8New + ", ptr " + m + ", align 1");
+                w.line("br label %" + done);
+                label(done);
             }
             return;
         }
@@ -107,8 +123,20 @@
             auto old = w.value("load ptr, ptr " + m + ", align 1");
             auto value = w.value("load ptr, ptr " + n + ", align 1");
             auto changed = w.value("icmp ne ptr " + old + ", " + value);
-            auto copy = fresh("replace_text"), done = fresh("text_done");
-            w.line("br i1 " + changed + ", label %" + copy + ", label %" + done);
+            auto checkNull = fresh("replace_text_chk"), doNull = fresh("replace_text_null"),
+                 checkPtr = fresh("replace_text_ptr"), copy = fresh("replace_text"), done = fresh("text_done");
+            w.line("br i1 " + changed + ", label %" + checkNull + ", label %" + done);
+            label(checkNull);
+            auto isNull = w.value("icmp eq ptr " + value + ", null");
+            w.line("br i1 " + isNull + ", label %" + doNull + ", label %" + checkPtr);
+            label(doNull);
+            w.line("call void @krnl_MFree(ptr " + old + ")");
+            w.line("store ptr null, ptr " + m + ", align 1");
+            w.line("br label %" + done);
+            label(checkPtr);
+            records.usedDllTextPtrCheck = true;
+            auto valid = w.value("call i1 @easy_dll_is_readable_cstr(ptr " + value + ", i1 false)");
+            w.line("br i1 " + valid + ", label %" + copy + ", label %" + done);
             label(copy);
             auto replacement = copyValue({u32(abi::sdt_text), value});
             w.line("call void @krnl_MFree(ptr " + old + ")");
@@ -210,6 +238,38 @@
             label(end);
         }
         activeDllLayouts.erase(type);
+    }
+    void dllVariantArray(const string &managed, const string &native, const string &count, bool unpack) {
+        const u32 words = target.is64Bit() ? 3u : 2u; // Win32 VARIANT = 16B (2xi64), Win64 VARIANT = 24B (3xi64)
+        const string varTy = target.is64Bit() ? "[3 x i64]" : "[2 x i64]";
+        auto from = block, test = fresh("dll_vars"), body = fresh("dll_var"),
+             copy = fresh("dll_var_cp"), step = fresh("dll_var_step"), end = fresh("dll_var_done");
+        auto next = "%" + fresh("idx");
+        w.line("br label %" + test);
+        label(test);
+        auto index = w.value("phi i32 [0, %" + from + "], [" + next + ", %" + step + "]");
+        auto more = w.value("icmp ult i32 " + index + ", " + count);
+        w.line("br i1 " + more + ", label %" + body + ", label %" + end);
+        label(body);
+        auto slot = w.value("getelementptr ptr, ptr " + managed + ", i32 " + index);
+        auto object = w.value("load ptr, ptr " + slot + ", align 1");
+        auto isNull = w.value("icmp eq ptr " + object + ", null");
+        w.line("br i1 " + isNull + ", label %" + step + ", label %" + copy);
+        label(copy);
+        auto element = w.value("getelementptr " + varTy + ", ptr " + native + ", i32 " + index);
+        const string &srcBase = unpack ? element : object;
+        const string &dstBase = unpack ? object : element;
+        for (u32 k = 0; k < words; ++k) {
+            auto srcPtr = k ? w.value("getelementptr i64, ptr " + srcBase + ", i32 " + to_string(k)) : srcBase;
+            auto dstPtr = k ? w.value("getelementptr i64, ptr " + dstBase + ", i32 " + to_string(k)) : dstBase;
+            auto val = w.value("load i64, ptr " + srcPtr + ", align 1");
+            w.line("store i64 " + val + ", ptr " + dstPtr + ", align 1");
+        }
+        w.line("br label %" + step);
+        label(step);
+        w.line(next + " = add i32 " + index + ", 1");
+        w.line("br label %" + test);
+        label(end);
     }
     void dllRecordArray(u32 type, const string &managed, const string &native, const string &count, bool unpack, string &scratch,
                         edk::attrs::BoundaryEncoding enc = edk::attrs::BoundaryEncoding::Utf8) {
@@ -333,7 +393,16 @@
                 auto offset = w.value("add i32 " + rank + ", 1");
                 auto elements = w.value("getelementptr i32, ptr " + array + ", i32 " + offset);
                 if (!recordType(slot.type)) values[i] = "ptr " + elements;
-                else {
+                else if (isCoreVariant(slot.type)) {
+                    const string varTy = target.is64Bit() ? "[3 x i64]" : "[2 x i64]";
+                    auto count = w.value("call i32 @easy_array_length(ptr " + array + ")");
+                    auto extent = w.value("getelementptr " + varTy + ", ptr null, i32 " + count);
+                    auto size = w.value("ptrtoint ptr " + extent + " to i32");
+                    auto buffer = w.value("call ptr @krnl_MMalloc(i32 " + size + ")");
+                    dllVariantArray(elements, buffer, count, false);
+                    converted.push_back({slot.type, elements, buffer, count, paramEnc});
+                    values[i] = "ptr " + buffer;
+                } else {
                     std::set<u32> parents;
                     auto packed = nativeDllType(slot.type, parents);
                     auto count = w.value("call i32 @easy_array_length(ptr " + array + ")");
@@ -378,6 +447,20 @@
                             auto flat = w.value("call ptr @easy_dll_text_array_utf8_to_native(ptr " + array + ", i32 " + to_string(cp) + ")");
                             values[i] = "ptr " + flat;
                             textArrayWriteBacks.push_back({array, flat, paramEnc});
+                            continue;
+                        }
+                        if (isCoreVariant(slot.type)) {
+                            const string varTy = target.is64Bit() ? "[3 x i64]" : "[2 x i64]";
+                            auto rank = w.value("load i32, ptr " + array + ", align 1");
+                            auto header = w.value("add i32 " + rank + ", 1");
+                            auto elements = w.value("getelementptr i32, ptr " + array + ", i32 " + header);
+                            auto count = w.value("call i32 @easy_array_length(ptr " + array + ")");
+                            auto extent = w.value("getelementptr " + varTy + ", ptr null, i32 " + count);
+                            auto size = w.value("ptrtoint ptr " + extent + " to i32");
+                            auto buffer = w.value("call ptr @krnl_MMalloc(i32 " + size + ")");
+                            dllVariantArray(elements, buffer, count, false);
+                            converted.push_back({slot.type, elements, buffer, count, paramEnc});
+                            values[i] = "ptr " + buffer;
                             continue;
                         }
                         if (edk::ids::KindByte(slot.type) == 0x41u &&
@@ -580,7 +663,10 @@
         captureSourceType();
         for (const auto &c : converted) {
             if (c.count.empty()) dllFields(c.type, c.managed, c.native, true, scratch, c.encoding);
-            else {
+            else if (isCoreVariant(c.type)) {
+                dllVariantArray(c.managed, c.native, c.count, true);
+                w.line("call void @krnl_MFree(ptr " + c.native + ")");
+            } else {
                 dllRecordArray(c.type, c.managed, c.native, c.count, true, scratch, c.encoding);
                 w.line("call void @krnl_MFree(ptr " + c.native + ")");
             }

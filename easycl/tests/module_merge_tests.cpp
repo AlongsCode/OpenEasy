@@ -422,7 +422,7 @@ void TestStrippedClassRemarkAndMaskedImplicitThis() {
     r.version = 2; r.name = "嵌套模块"; r.path = "$嵌套模块.ec";
     r.ranges = {{kHostCls, 1}, {kHostM1, 1}};
 
-    auto loaded = WrapMod(std::move(mod));
+    auto loaded = WrapMod(mod);
     const auto rep = easyc::project::AnalyzeModuleMerge(host, nullptr, recs, loaded, easyc::text::Charset::Utf8);
     CHECK(rep.modules.size() == 1 && rep.modules[0].Matched() == 2 && rep.modules[0].Unmatched() == 0);
 
@@ -433,6 +433,29 @@ void TestStrippedClassRemarkAndMaskedImplicitThis() {
     CHECK(mergedM1 != nullptr && mergedM1->argumentVariables.size() == 1);
     const auto sema = easyc::semantics::CheckProgram(merged.model, easyc::text::Charset::Utf8);
     CHECK(sema.ok());
+
+    // 跨字符集模块合并：GBK 宿主引用 UTF-8 易模块时，导入子程序的文本字面量保持 UTF-8 不二次乱码
+    {
+        auto h2 = host;
+        auto m2 = WrapMod(mod);
+        m2.modules[0].charset = easyc::text::Charset::Utf8;
+        // 构造一条含 UTF-8 文本字面量 "警告！！！" 的调用语句
+        eobjparse::ByteWriter argLit;
+        argLit.U8(Byte(Tok::TextLiteral));
+        argLit.Text("警告！！！", eobjparse::text::Charset::Utf8);
+        m2.modules[0].model.handlers[0].code.statements =
+            callWithFlags(0u, 0u, 0u, {argLit.buffer});
+
+        const auto rep2 = easyc::project::AnalyzeModuleMerge(h2, nullptr, recs, m2, easyc::text::Charset::Gbk);
+        const auto mg2 = easyc::project::MergeModules(h2, recs, std::move(m2), nullptr,
+                                                      easyc::text::Charset::Gbk, rep2);
+        const auto* mh = mg2.model.FindHandler(mg2.moduleMaps[0]->Apply(kModM1));
+        CHECK(mh != nullptr && mh->sourceCharset == easyc::text::Charset::Utf8);
+        const auto decoded = easyc::program::DecodeHandlerForEmission(
+            *mh, easyc::text::Charset::Gbk, mg2.model.FindHandlerIdMap(mh->id));
+        CHECK(decoded && !decoded->empty() && !decoded->front().arguments.empty() &&
+              decoded->front().arguments[0].text == "警告！！！");
+    }
 }
 
 }  // namespace

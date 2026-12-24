@@ -1342,7 +1342,7 @@ void Compile(const project::Project &project, const config::CommandLine &line,
             api->structSize < sizeof(EasyDynamicRuntimeApi))
             throw std::runtime_error("所选核心库不支持 easycl 标准链接动态运行，请更新对应核心库。");
     }
-    if (line.debug && dllProject)
+    if ((line.debug || !_wcsicmp(extension.c_str(), L".exe")) && dllProject)
         system.target = resource.forms.empty() ? eobjparse::sections::CompileTarget::WindowsConsole : eobjparse::sections::CompileTarget::WindowsForm;
     const auto warnings = semantics::DeclarationWarnings(model, system.charset, conditions);
     size_t shown = 0;
@@ -1425,16 +1425,44 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         generated.diagnostics.push_back("AAR 没有应用宿主事件循环，不能使用 @定时执行。");
     auto prepared = checked(program::PrepareStaticLocals(model));
     auto &program = prepared.program;
-    // DeclarationWarnings has already reported each omitted variable type.
-    const auto defaultIntegers = [](auto &variables) {
-        for (auto &variable : variables)
-            if (variable.type == 0) variable.type = edk::abi::sdt_int;
+    // 原版 IDE 参数表中留空的占位行（无名、无类型、无标志、非数组且语句流未引用）不计入形参列表。
+    const auto streamContainsId = [](const edk::bytes &stmts, u32 id) -> bool {
+        if (stmts.size() < 4u) return false;
+        const u8 needle[4] = {
+            static_cast<u8>(id & 0xFFu),
+            static_cast<u8>((id >> 8u) & 0xFFu),
+            static_cast<u8>((id >> 16u) & 0xFFu),
+            static_cast<u8>((id >> 24u) & 0xFFu),
+        };
+        for (size_t i = 0; i + 4u <= stmts.size(); ++i) {
+            if (std::memcmp(stmts.data() + i, needle, 4u) == 0)
+                return true;
+        }
+        return false;
     };
-    defaultIntegers(program.globals);
-    for (auto &assembly : program.assemblies) defaultIntegers(assembly.variableList);
     for (auto &handler : program.handlers) {
-        defaultIntegers(handler.argumentVariables);
-        defaultIntegers(handler.localVariables);
+        const auto erased = std::erase_if(handler.argumentVariables, [&](const program::Variable &v) {
+            return v.name.empty() && v.type == 0u && v.flags == 0u && v.dimensions == 0u &&
+                   !streamContainsId(handler.code.statements, v.id);
+        });
+        if (erased > 0u)
+            handler.argumentCount = static_cast<u32>(handler.argumentVariables.size());
+    }
+    // DeclarationWarnings has already reported each omitted variable type.
+    const auto normalizeVariables = [](auto &variables) {
+        for (auto &variable : variables) {
+            if (variable.type == 0) variable.type = edk::abi::sdt_int;
+            if (variable.dimensions > 200u) {
+                variable.dimensions = 0;
+                variable.arrayBounds.clear();
+            }
+        }
+    };
+    normalizeVariables(program.globals);
+    for (auto &assembly : program.assemblies) normalizeVariables(assembly.variableList);
+    for (auto &handler : program.handlers) {
+        normalizeVariables(handler.argumentVariables);
+        normalizeVariables(handler.localVariables);
     }
     if (!program.mainMethod) {
         if (auto entry = project::ResolveEntry(program, &system, &resource, line.options.entryPreference))
@@ -1482,10 +1510,47 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     input.debugBuild = line.DebugBuild();
     input.settings.skipArrayBounds = !spec.isAar() && !line.options.boundsCheck;
     input.program = &program;
+    const auto classes = program::ClassModel::Build(
+        program, system.charset, epkHandlerPackages.empty() ? nullptr : &epkHandlerPackages);
+    generated.initializers = checked(initial.ValidatedHandlerIds());
+    const auto graph = program::BuildCallGraph(program, system.charset, program::BuildVariableIndex(program));
+    // 原版仅对可达代码实际引用到的静态/程序集类变量生成构造与析构，未引用变量只保留定义不初始化；
+    // 编译易包时公开类方法会在 EmitLlvmProgram 补充为导出根，保守不裁剪静态类对象。
+    const bool pruneStaticClassObjects = !spec.isEpk();
+    std::vector<u32> reachRoots = generated.initializers;
+    for (u32 tid : autoTimerRoots) {
+        if (std::ranges::find(reachRoots, tid) == reachRoots.end())
+            reachRoots.push_back(tid);
+    }
+    project::ExternalDeclarations externalDecls;
+    if (!program.importedHandlerIds.empty() || !program.importedAssemblyIds.empty()) {
+        externalDecls.handlers = &program.importedHandlerIds;
+        externalDecls.assemblies = &program.importedAssemblyIds;
+    }
+    auto calls = project::AnalyzeReachableCalls(
+        program, classes, &system, packageForms ? &resource : nullptr, nullptr,
+        (externalDecls.handlers || externalDecls.assemblies) ? &externalDecls : nullptr,
+        graph, reachRoots, spec.is64Bit(), pruneStaticClassObjects);
     const llvm_ir::SavedReferences savedReferences(input);
-    for (const auto &method : program.handlers)
-        if (auto *owner = program.FindAssembly(method.assembly))
+    for (const auto &method : program.handlers) {
+        auto *owner = program.FindAssembly(method.assembly);
+        if (!owner) continue;
+        const bool unreachableImported =
+            program.importedHandlerIds.contains(method.id) &&
+            !calls.allReachable && !calls.reachable.contains(method.id);
+        if (!unreachableImported) {
             savedReferences.check(method, *owner, system.charset, spec.isDynamic(), generated.diagnostics, sources);
+        } else {
+            std::vector<std::string> deadImportedDiags;
+            savedReferences.check(method, *owner, system.charset, spec.isDynamic(), deadImportedDiags, sources);
+            for (auto &d : deadImportedDiags) {
+                if (d.starts_with("错误("))
+                    d.replace(0, std::string_view("错误(").size(), "警告(");
+                ++frontendWarnings;
+                showFrontendWarning(d + "（来自未调用的引用易模块私有代码，已降级为警告）");
+            }
+        }
+    }
     const auto issues = semantics::CheckRequiredCallArguments(
         input, system.charset, nullptr, &packages, /*includeCallbacks=*/true);
     for (const auto &issue : issues)
@@ -1589,27 +1654,6 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         return icon;
     };
     // Unified LLVM + standard-linker pipeline for normal dynamic, F5 debug, and static builds.
-    const auto classes = program::ClassModel::Build(
-        program, system.charset, epkHandlerPackages.empty() ? nullptr : &epkHandlerPackages);
-    generated.initializers = checked(initial.ValidatedHandlerIds());
-    const auto graph = program::BuildCallGraph(program, system.charset, program::BuildVariableIndex(program));
-    // 原版仅对可达代码实际引用到的静态/程序集类变量生成构造与析构，未引用变量只保留定义不初始化；
-    // 编译易包时公开类方法会在 EmitLlvmProgram 补充为导出根，保守不裁剪静态类对象。
-    const bool pruneStaticClassObjects = !spec.isEpk();
-    std::vector<u32> reachRoots = generated.initializers;
-    for (u32 tid : autoTimerRoots) {
-        if (std::ranges::find(reachRoots, tid) == reachRoots.end())
-            reachRoots.push_back(tid);
-    }
-    project::ExternalDeclarations externalDecls;
-    if (!program.importedHandlerIds.empty() || !program.importedAssemblyIds.empty()) {
-        externalDecls.handlers = &program.importedHandlerIds;
-        externalDecls.assemblies = &program.importedAssemblyIds;
-    }
-    auto calls = project::AnalyzeReachableCalls(
-        program, classes, &system, &resource, nullptr,
-        (externalDecls.handlers || externalDecls.assemblies) ? &externalDecls : nullptr,
-        graph, reachRoots, spec.is64Bit(), pruneStaticClassObjects);
     generated.liveStaticClassObjects = std::move(calls.liveStaticClassObjects);
     if (line.verbose && spec.is64Bit())
         std::cerr << "LLVM x64: roots=" << calls.roots.size() << ", initializers=" << generated.initializers.size()

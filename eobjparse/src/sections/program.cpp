@@ -146,28 +146,54 @@ std::vector<Variable> DecodeVariables(u32 count, std::span<const u8> block,
             continue;
         const u32 recordSize = ReadU32At(block, record);
         const std::size_t bodyStart = record + 4u;
-        if (recordSize > block.size() - bodyStart)
-            continue;
+        std::size_t effectiveSize = recordSize;
+        if (recordSize > block.size() - bodyStart) {
+            // 部分旧版 e.exe 会在变量表头写入含 4 字节前缀的总长，或原位编辑后残留脏长度；
+            // 若字段结构在 block 范围内自洽（type/flags/dim/bounds + NUL 结尾名称与可选备注），按实际结构回退解码。
+            if (block.size() - bodyStart < 7u)
+                continue;
+            const u8 dim = block[bodyStart + 6u];
+            const std::size_t specSize =
+                dim <= 200u ? (1u + 4u * static_cast<std::size_t>(dim)) : 5u;
+            const std::size_t nameStart = bodyStart + 6u + specSize;
+            if (nameStart >= block.size())
+                continue;
+            std::size_t scan = nameStart;
+            while (scan < block.size() && block[scan] != 0)
+                ++scan;
+            if (scan >= block.size())
+                continue;
+            std::size_t afterName = scan + 1u;
+            std::size_t bodyEndFallback = afterName;
+            if (afterName < block.size()) {
+                std::size_t rscan = afterName;
+                while (rscan < block.size() && block[rscan] != 0)
+                    ++rscan;
+                if (rscan < block.size())
+                    bodyEndFallback = rscan + 1u;
+            }
+            effectiveSize = bodyEndFallback - bodyStart;
+        }
 
         Variable var;
         var.id = id;
-        var.recordBytes = recordSize;
-        var.rawBody.assign(block.data() + bodyStart, recordSize);
-        if (recordSize < 9u) {
+        var.recordBytes = static_cast<u32>(effectiveSize);
+        var.rawBody.assign(block.data() + bodyStart, effectiveSize);
+        if (effectiveSize < 9u) {
             out.push_back(std::move(var));
             continue;
         }
-        const std::size_t bodyEnd = bodyStart + recordSize;
+        const std::size_t bodyEnd = bodyStart + effectiveSize;
         var.type = ReadU32At(block, bodyStart);
         var.flags = ReadU16At(block, bodyStart + 4u);
         var.dimensions = block[bodyStart + 6u];
         var.suspiciousRecord =
             var.type != 0 && (var.type & 0xF0000000u) == 0 &&
-            (var.dimensions > 8u || recordSize > 512u);
+            (var.dimensions > 8u || effectiveSize > 512u);
 
         const std::size_t specSize =
             var.dimensions <= 200u ? (1u + 4u * static_cast<std::size_t>(var.dimensions)) : 5u;
-        if (6u + specSize >= recordSize) {
+        if (6u + specSize >= effectiveSize) {
             out.push_back(std::move(var));
             continue;
         }

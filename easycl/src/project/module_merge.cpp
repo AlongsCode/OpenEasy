@@ -993,6 +993,7 @@ void AppendGlobals(MergedProject& merged, const program::ProgramModel& source,
 // 靠 Handler::idMap 在解码期换 id。新 id 记进 imported*，可达性分析据此把模块代码当外部实现。
 void AppendModule(program::ProgramModel& out, const program::ProgramModel& module,
                   const program::IdMap& map, std::shared_ptr<const program::IdMap> handlerMap,
+                  text::Charset moduleCharset,
                   const std::map<u32, std::vector<u32>>& implicitThis,
                   std::size_t& imported, std::size_t& injectedThis,
                   std::set<u32>& importedHandlers, std::set<u32>& importedAssemblies,
@@ -1015,6 +1016,8 @@ void AppendModule(program::ProgramModel& out, const program::ProgramModel& modul
         handler.id = map.Apply(handler.id);
         handler.assembly = map.Apply(handler.assembly);
         handler.resultType = map.Type(handler.resultType);
+        if (moduleCharset != text::Charset::Unknown)
+            handler.sourceCharset = moduleCharset;
         for (auto& variable : handler.argumentVariables)
             MapVariable(variable, map);
         for (auto& variable : handler.localVariables)
@@ -1202,14 +1205,16 @@ MergedProject MergeModules(const program::ProgramModel& host, const eobjparse::s
         for (const auto& assembly : moduleModel.assemblies)
             if (assembly.IsClass())
                 classAssemblies.insert(assembly.id);
+        const text::Charset moduleCharset =
+            loadedModule.charset != text::Charset::Unknown ? loadedModule.charset : charset;
         // 编译后的 .ec 里类方法的隐式 `_自身` 没有声明记录（只有语句流里的悬空 id），
         // 根类和派生类都可能出现；扫到才补，见 CollectImplicitThisIds。
         const auto implicitThis =
-            CollectImplicitThisIds(moduleModel, classAssemblies, charset);
+            CollectImplicitThisIds(moduleModel, classAssemblies, moduleCharset);
         program::IdMap moduleMap =
             AllocateModuleIds(moduleModel, moduleResource, implicitThis, allocator);
         if (merged.moduleInitializers) {
-            const auto initial = eobjparse::sections::ReadInitialModules(loadedModule.archive, charset).and_then(
+            const auto initial = eobjparse::sections::ReadInitialModules(loadedModule.archive, moduleCharset).and_then(
                 [](const eobjparse::sections::InitialModules& info) { return info.ValidatedHandlerIds(); });
             if (!initial) {
                 merged.moduleInitializers = std::unexpected(FromEobjparse(initial.error()));
@@ -1299,7 +1304,7 @@ MergedProject MergeModules(const program::ProgramModel& host, const eobjparse::s
             merged.implicitArgumentCounts.emplace(moduleMap.Apply(handler), implicitIds.size());
         const auto handlerMap = ShareMap(moduleMap);
         merged.moduleMaps[index] = handlerMap;
-        AppendModule(merged.model, moduleModel, moduleMap, handlerMap, implicitThis,
+        AppendModule(merged.model, moduleModel, moduleMap, handlerMap, moduleCharset, implicitThis,
                      merged.importedDeclarations, merged.injectedThis,
                      merged.importedHandlerIds, merged.importedAssemblyIds, merged.diagnostics);
         merged.model.importedHandlerIds = merged.importedHandlerIds;

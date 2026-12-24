@@ -380,10 +380,9 @@ void collect_member_completions(const CompletionRequest& req,
                     sdk_property_label(*tm, p),
                     tm->is_enum ? CompletionKind::Constant : CompletionKind::Member, false, 40);
         }
-        auto add_methods_of = [&](const SdkTypeMeta& mtype, bool exclude_form_only, int bonus) {
+        auto add_methods_of = [&](const SdkTypeMeta& mtype, bool inherited, bool func_provider, int bonus) {
             for (uint32_t cid : mtype.method_cmd_ids) {
-                if (exclude_form_only &&
-                    (cid == 428u || cid == 430u || cid == 432u || cid == 450u || cid == 451u)) {
+                if (inherited && !window_base_method_inherited(cid, func_provider)) {
                     continue;
                 }
                 if (const auto* cmd = req.sdk->find_command_by_id(mtype.library_slot, cid)) {
@@ -398,13 +397,13 @@ void collect_member_completions(const CompletionRequest& req,
                 }
             }
         };
-        add_methods_of(*tm, false, 35);
+        add_methods_of(*tm, false, false, 35);
         const auto root_type = window_root_type(req.sdk);
-        if (root_type && tm->is_window_unit && tid != root_type && tid != window_menu_type(root_type) &&
-            !edk::abi::HasFlag(tm->state, edk::abi::DataTypeState::FunctionProvider)) {
+        if (root_type && tm->is_window_unit && tid != root_type && tid != window_menu_type(root_type)) {
+            const bool is_func_provider = edk::abi::HasFlag(tm->state, edk::abi::DataTypeState::FunctionProvider);
             if (const SdkTypeMeta* base_win = req.sdk->find_type_by_id(root_type);
                 base_win && sdk_type_allowed(req, *base_win)) {
-                add_methods_of(*base_win, true, 30);
+                add_methods_of(*base_win, true, is_func_provider, 30);
             }
         }
     };

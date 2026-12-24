@@ -262,7 +262,7 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
         {
           "type": "label",
           "class": "dlg-hint",
-          "text": "配置通用 OpenAI / Anthropic 流式大模型接口（保存到 settings.json 的 ai 节）"
+          "text": "配置 Chat Completions / Responses / Anthropic 流式大模型接口（保存到 settings.json 的 ai 节）"
         },
         {
           "type": "column",
@@ -2881,6 +2881,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
         std::vector<std::string> proto_labels{
             "通用流式接口 (/v1/chat/completions · DeepSeek/Qwen/智谱/Ollama)",
             "Anthropic 流式接口 (/v1/messages · Claude)",
+            "Responses 流式接口 (/v1/responses · GPT-5/Codex/通用网关)",
         };
         alg_widget w_proto = 0;
         alg_widget w_url = 0;
@@ -2914,10 +2915,22 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             test_running.store(false);
         }
 
+        static const char* proto_id_from_index(int32_t pi) noexcept {
+            if (pi == 1) return "anthropic";
+            if (pi == 2) return "openai_responses";
+            return "openai_compat";
+        }
+
+        static int32_t proto_index_from_enum(core::AiProtocol p) noexcept {
+            if (p == core::AiProtocol::Anthropic) return 1;
+            if (p == core::AiProtocol::OpenAiResponses) return 2;
+            return 0;
+        }
+
         core::IdeAiSettings collect_draft() const {
             core::IdeAiSettings out;
             const int32_t pi = w_proto ? algui_combo_box_selected(w_proto) : 0;
-            out.protocol = (pi == 1) ? "anthropic" : "openai_compat";
+            out.protocol = proto_id_from_index(pi);
             const char* u = w_url ? alg_widget_get_text(w_url) : "";
             const char* k = w_key ? alg_widget_get_text(w_key) : "";
             const char* m = w_model ? alg_widget_get_text(w_model) : "";
@@ -2955,7 +2968,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             if (!w_key_hint) return;
             core::IdeAiSettings probe;
             const int32_t pi = w_proto ? algui_combo_box_selected(w_proto) : 0;
-            probe.protocol = (pi == 1) ? "anthropic" : "openai_compat";
+            probe.protocol = proto_id_from_index(pi);
             const bool has_env = !core::resolve_effective_ai_api_key(probe).empty();
             if (has_env) {
                 alg_widget_set_text(w_key_hint, "✓ 已检测到环境变量密钥（API Key 留空即可自动使用）");
@@ -2988,7 +3001,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
         algui_combo_box_set_model(dst->w_proto, &m);
         algui_combo_box_set_selected(
             dst->w_proto,
-            core::parse_ai_protocol(init.protocol) == core::AiProtocol::Anthropic ? 1 : 0);
+            DlgState::proto_index_from_enum(core::parse_ai_protocol(init.protocol)));
         algui_combo_box_on_change(dst->w_proto, [](alg_widget, int32_t, void* u) {
             static_cast<DlgState*>(u)->refresh_env_key_hint();
         }, dst);
@@ -3003,7 +3016,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
         alg_widget_set_text(dst->w_key, init.api_key.c_str());
     }
     if (dst->w_model) {
-        algui_edit_box_set_placeholder(dst->w_model, "如 deepseek-chat / qwen-plus / claude-sonnet-4-5");
+        algui_edit_box_set_placeholder(dst->w_model, "如 deepseek-chat / gpt-5 / qwen-plus / claude-sonnet-4-5");
         alg_widget_set_text(dst->w_model, init.model.c_str());
     }
     if (dst->w_max_turns) {

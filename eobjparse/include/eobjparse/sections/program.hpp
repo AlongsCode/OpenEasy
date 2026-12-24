@@ -96,6 +96,7 @@ struct Handler {
     bytes argumentsRaw;
     std::vector<Variable> argumentVariables;
     HandlerCode code;
+    text::Charset sourceCharset = text::Charset::Unknown; // 非 Unknown 时覆盖宿主字符集（跨字符集模块合并）
 
     [[nodiscard]] bool IsPublic() const noexcept { return (flags & 0x08u) != 0; }
 };

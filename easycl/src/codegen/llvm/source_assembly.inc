@@ -217,10 +217,12 @@
         }
         if (writes.empty()) return false;
         // Validate every referenced displacement before emitting any IR.
+        // Fall through to sourceFragmentShadow when accessing saved EBP/return address ([ebp+0]/[ebp+4])
+        // or slots that the MOV-only path cannot map directly.
         for (int disp : reads)
-            if (!canAccessFrameWord(disp, false)) throw Incomplete{};
+            if (!canAccessFrameWord(disp, false)) return false;
         for (int disp : writes)
-            if (!canAccessFrameWord(disp, true)) throw Incomplete{};
+            if (!canAccessFrameWord(disp, true)) return false;
         auto frame = "%" + fresh("source_frame");
         entry << "  " << frame << " = alloca [" << high - low + 4 << " x i8], align 4\n";
         auto bp = w.value("getelementptr i8, ptr " + frame + ", i32 " + to_string(-low));

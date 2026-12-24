@@ -112,6 +112,7 @@ ModuleLoadResult LoadModules(const eobjparse::sections::ModuleRecords& records, 
 
         loaded.resolvedPath = text::WideToUtf8(found.wstring());
         loaded.loaded = true;
+        loaded.charset = moduleCharset;
         loaded.assemblies = model->assemblies.size();
         loaded.handlers = model->handlers.size();
         loaded.dataTypes = model->dataTypes.size();

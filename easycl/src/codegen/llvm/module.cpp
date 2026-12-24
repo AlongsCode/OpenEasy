@@ -1120,6 +1120,7 @@ declare i32 @strcmp(ptr,ptr)
                              : "  %len = call i32 @strlen(ptr %s)\n  ret i32 %len\n")
         << "}\n";
     if (records.usedBoundaryEncoding) emitBoundaryEncodingHelpers(out, target);
+    if (records.usedDllTextPtrCheck) emitDllReadableCStrHelper(out, target);
     out << records.emitRecordTranscodes();
     out << R"IR(define internal ptr @easy_concat_text(ptr %a, ptr %b) {
   %left = call i32 @easy_length(ptr %a)

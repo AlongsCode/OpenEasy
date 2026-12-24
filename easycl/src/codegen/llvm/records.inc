@@ -34,6 +34,7 @@ struct RecordEmitter : IrTypes {
     bool hostBoundary = false;
     bool usedTextCompare = false;
     bool usedBoundaryEncoding = false;
+    bool usedDllTextPtrCheck = false;
     std::set<u32> subptrThunks;
     std::set<u32> universalEventMethods;
     std::set<std::pair<u32, u32>> universalEventBindings;
@@ -291,8 +292,13 @@ struct RecordEmitter : IrTypes {
             if (result.fields.size() != it->memberCount ||
                 std::ranges::any_of(result.fields, [](const auto& f) { return !f.decoded; }))
                 throw Incomplete{};
-            for (auto &field : result.fields)
+            for (auto &field : result.fields) {
                 if (field.type == 0) field.type = abi::sdt_int;
+                if (field.dimensions > 200u) {
+                    field.dimensions = 0;
+                    field.arrayBounds.clear();
+                }
+            }
         }
         return layouts.emplace(id, std::move(result)).first->second;
     }

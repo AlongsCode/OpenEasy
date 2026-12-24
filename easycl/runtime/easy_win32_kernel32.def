@@ -22,5 +22,6 @@ EXPORTS
     LoadLibraryW@4
     MultiByteToWideChar@24
     RaiseException@16
+    VirtualQuery@12
     WideCharToMultiByte@32
     WriteFile@20

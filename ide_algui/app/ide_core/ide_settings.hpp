@@ -299,7 +299,7 @@ bool save_ide_lib_meta_cache(const std::unordered_map<std::string, IdeLibCacheEn
 
 // ---- 内置 AI Agent 通用协议配置（持久化到 settings.json 的 "ai" 节） ----------
 struct IdeAiSettings {
-    std::string protocol = "openai_compat"; // "openai_compat" (/chat/completions SSE) 或 "anthropic" (/messages SSE)
+    std::string protocol = "openai_compat"; // "openai_compat" (/chat/completions), "anthropic" (/messages), 或 "openai_responses" (/responses)
     std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://127.0.0.1:11434/v1"
     std::string api_key;                    // 留空时运行期回退环境变量 EASYCORE_AI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
     std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"

@@ -131,16 +131,36 @@ std::wstring utf8_to_wide(std::string_view s) {
 }
 #endif
 
+bool responses_model_rejects_temperature(std::string_view model) noexcept {
+    std::string low = lower_ascii(trim_copy(model));
+    if (const size_t slash = low.rfind('/'); slash != std::string::npos) {
+        low.erase(0, slash + 1);
+    }
+    auto has_prefix = [&](std::string_view p) {
+        if (!low.starts_with(p)) return false;
+        if (low.size() == p.size()) return true;
+        const char c = low[p.size()];
+        return c == '-' || c == '.' || c == '_' || c == ':';
+    };
+    return has_prefix("o1") || has_prefix("o3") || has_prefix("o4") || has_prefix("gpt-5");
+}
+
 } // namespace
 
 AiProtocol parse_ai_protocol(std::string_view text) noexcept {
     const std::string low = lower_ascii(trim_copy(text));
     if (low == "anthropic") return AiProtocol::Anthropic;
+    if (low == "openai_responses" || low == "responses") return AiProtocol::OpenAiResponses;
     return AiProtocol::OpenAiCompat;
 }
 
 const char* ai_protocol_name(AiProtocol protocol) noexcept {
-    return protocol == AiProtocol::Anthropic ? "anthropic" : "openai_compat";
+    switch (protocol) {
+        case AiProtocol::Anthropic:       return "anthropic";
+        case AiProtocol::OpenAiResponses: return "openai_responses";
+        case AiProtocol::OpenAiCompat:
+        default:                          return "openai_compat";
+    }
 }
 
 AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol protocol) {
@@ -259,7 +279,9 @@ AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol proto
     while (!path.empty() && path.back() == '/') path.pop_back();
     if (!path.empty() && path.front() != '/') path.insert(path.begin(), '/');
 
-    const std::string suffix = (protocol == AiProtocol::Anthropic) ? "/messages" : "/chat/completions";
+    const std::string suffix = (protocol == AiProtocol::Anthropic)
+                                   ? "/messages"
+                                   : (protocol == AiProtocol::OpenAiResponses ? "/responses" : "/chat/completions");
     const std::string low_path = lower_ascii(path);
     if (path.empty()) {
         path = "/v1" + suffix;
@@ -305,9 +327,16 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
     const double temp = std::isfinite(req.settings.temperature)
                             ? std::clamp(req.settings.temperature, 0.0, 2.0)
                             : 0.2;
-    yyjson_mut_obj_add_real(mdoc.get(), root, "temperature", temp);
     const int32_t max_tokens = std::clamp(req.max_tokens, 16, 65536);
-    yyjson_mut_obj_add_int(mdoc.get(), root, "max_tokens", max_tokens);
+    if (proto == AiProtocol::OpenAiResponses) {
+        if (!responses_model_rejects_temperature(model)) {
+            yyjson_mut_obj_add_real(mdoc.get(), root, "temperature", temp);
+        }
+        yyjson_mut_obj_add_int(mdoc.get(), root, "max_output_tokens", max_tokens);
+    } else {
+        yyjson_mut_obj_add_real(mdoc.get(), root, "temperature", temp);
+        yyjson_mut_obj_add_int(mdoc.get(), root, "max_tokens", max_tokens);
+    }
 
     auto add_parsed_schema = [&](yyjson_mut_val* parent, const char* key, const std::string& json_str) {
         std::string src = trim_copy(json_str);
@@ -363,6 +392,64 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                 yyjson_mut_obj_add_strncpy(mdoc.get(), fn, "name", t.name.data(), t.name.size());
                 yyjson_mut_obj_add_strncpy(mdoc.get(), fn, "description", t.description.data(), t.description.size());
                 add_parsed_schema(fn, "parameters", t.parameters_json);
+            }
+        }
+    } else if (proto == AiProtocol::OpenAiResponses) {
+        // OpenAI Responses /responses 协议：system 走顶层 instructions，对话与工具调用扁平排入 input，tools 顶层平铺。
+        std::string instructions;
+        for (const auto& m : req.messages) {
+            if (m.role == AiMessageRole::System && !m.content.empty()) {
+                if (!instructions.empty()) instructions += "\n\n";
+                instructions += m.content;
+            }
+        }
+        if (!instructions.empty()) {
+            yyjson_mut_obj_add_strncpy(mdoc.get(), root, "instructions", instructions.data(), instructions.size());
+        }
+
+        yyjson_mut_val* input = yyjson_mut_obj_add_arr(mdoc.get(), root, "input");
+        for (const auto& m : req.messages) {
+            if (m.role == AiMessageRole::System) continue;
+            if (m.role == AiMessageRole::User) {
+                yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), input);
+                yyjson_mut_obj_add_str(mdoc.get(), obj, "type", "message");
+                yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "user");
+                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
+                continue;
+            }
+            if (m.role == AiMessageRole::Tool) {
+                yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), input);
+                yyjson_mut_obj_add_str(mdoc.get(), obj, "type", "function_call_output");
+                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "call_id",
+                                           m.tool_call_id.data(), m.tool_call_id.size());
+                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "output",
+                                           m.content.data(), m.content.size());
+                continue;
+            }
+            // Assistant：先放文本消息（如有内容或无工具调用），再为每次工具调用追加 function_call 项。
+            if (!m.content.empty() || m.tool_calls.empty()) {
+                yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), input);
+                yyjson_mut_obj_add_str(mdoc.get(), obj, "type", "message");
+                yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "assistant");
+                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
+            }
+            for (const auto& tc : m.tool_calls) {
+                yyjson_mut_val* fc = yyjson_mut_arr_add_obj(mdoc.get(), input);
+                yyjson_mut_obj_add_str(mdoc.get(), fc, "type", "function_call");
+                yyjson_mut_obj_add_strncpy(mdoc.get(), fc, "call_id", tc.id.data(), tc.id.size());
+                yyjson_mut_obj_add_strncpy(mdoc.get(), fc, "name", tc.name.data(), tc.name.size());
+                const std::string args = tc.arguments_json.empty() ? "{}" : tc.arguments_json;
+                yyjson_mut_obj_add_strncpy(mdoc.get(), fc, "arguments", args.data(), args.size());
+            }
+        }
+        if (!req.tools.empty()) {
+            yyjson_mut_val* tools = yyjson_mut_obj_add_arr(mdoc.get(), root, "tools");
+            for (const auto& t : req.tools) {
+                yyjson_mut_val* tobj = yyjson_mut_arr_add_obj(mdoc.get(), tools);
+                yyjson_mut_obj_add_str(mdoc.get(), tobj, "type", "function");
+                yyjson_mut_obj_add_strncpy(mdoc.get(), tobj, "name", t.name.data(), t.name.size());
+                yyjson_mut_obj_add_strncpy(mdoc.get(), tobj, "description", t.description.data(), t.description.size());
+                add_parsed_schema(tobj, "parameters", t.parameters_json);
             }
         }
     } else {
@@ -464,19 +551,30 @@ std::string extract_ai_error_summary(std::string_view response_body, int32_t htt
     if (doc) {
         yyjson_val* root = yyjson_doc_get_root(doc.get());
         if (yyjson_is_obj(root)) {
-            if (yyjson_val* err = yyjson_obj_get(root, "error"); yyjson_is_obj(err)) {
-                const auto msg = json_str_view(err, "message");
-                const auto typ = json_str_view(err, "type");
-                const auto code = json_str_view(err, "code");
-                std::string detail;
-                if (!typ.empty()) { detail += "["; detail += typ; detail += "] "; }
-                else if (!code.empty()) { detail += "["; detail += code; detail += "] "; }
-                if (!msg.empty()) {
-                    detail.append(msg.data(), msg.size());
-                    return prefix + detail;
+            auto format_err_obj = [&](yyjson_val* err) -> std::string {
+                if (yyjson_is_obj(err)) {
+                    const auto msg = json_str_view(err, "message");
+                    const auto typ = json_str_view(err, "type");
+                    const auto code = json_str_view(err, "code");
+                    std::string detail;
+                    if (!typ.empty()) { detail += "["; detail += typ; detail += "] "; }
+                    else if (!code.empty()) { detail += "["; detail += code; detail += "] "; }
+                    if (!msg.empty()) {
+                        detail.append(msg.data(), msg.size());
+                        return prefix + detail;
+                    }
+                } else if (yyjson_is_str(err)) {
+                    return prefix + std::string(yyjson_get_str(err), yyjson_get_len(err));
                 }
-            } else if (yyjson_is_str(err)) {
-                return prefix + std::string(yyjson_get_str(err), yyjson_get_len(err));
+                return {};
+            };
+            if (yyjson_val* err = yyjson_obj_get(root, "error"); err && !yyjson_is_null(err)) {
+                if (std::string s = format_err_obj(err); !s.empty()) return s;
+            }
+            if (yyjson_val* resp = yyjson_obj_get(root, "response"); yyjson_is_obj(resp)) {
+                if (yyjson_val* err = yyjson_obj_get(resp, "error"); err && !yyjson_is_null(err)) {
+                    if (std::string s = format_err_obj(err); !s.empty()) return s;
+                }
             }
             if (const auto msg = json_str_view(root, "message"); !msg.empty()) {
                 return prefix + std::string(msg.data(), msg.size());
@@ -583,6 +681,8 @@ void AiSseStreamParser::flush_event() {
 
     if (protocol_ == AiProtocol::OpenAiCompat) {
         handle_openai_data(data);
+    } else if (protocol_ == AiProtocol::OpenAiResponses) {
+        handle_openai_responses_data(ev, data);
     } else {
         handle_anthropic_data(ev, data);
     }
@@ -657,6 +757,258 @@ void AiSseStreamParser::handle_openai_data(std::string_view payload) {
                 }
             }
         }
+    }
+}
+
+void AiSseStreamParser::handle_openai_responses_data(std::string_view event_name, std::string_view payload) {
+    const std::string trimmed = trim_copy(payload);
+    if (trimmed.empty()) return;
+    if (trimmed == "[DONE]") {
+        saw_done_ = true;
+        return;
+    }
+
+    using DocPtr = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
+    DocPtr doc(yyjson_read(trimmed.data(), trimmed.size(), 0), &yyjson_doc_free);
+    if (!doc) return;
+    yyjson_val* root = yyjson_doc_get_root(doc.get());
+    if (!yyjson_is_obj(root)) return;
+
+    std::string_view type = json_str_view(root, "type");
+    if (type.empty()) type = event_name;
+
+    if (type == "error" || type == "response.failed") {
+        has_error_ = true;
+        error_ = extract_ai_error_summary(trimmed, 0);
+        return;
+    }
+    if (yyjson_val* err = yyjson_obj_get(root, "error"); err && !yyjson_is_null(err)) {
+        has_error_ = true;
+        error_ = extract_ai_error_summary(trimmed, 0);
+        return;
+    }
+
+    auto resolve_tool_index = [&](yyjson_val* obj, std::string_view item_id_hint = {}) -> int32_t {
+        if (yyjson_val* iv = yyjson_obj_get(obj, "output_index"); yyjson_is_int(iv)) {
+            const int32_t idx = static_cast<int32_t>(yyjson_get_sint(iv));
+            next_auto_tool_index_ = std::max(next_auto_tool_index_, idx + 1);
+            if (!item_id_hint.empty()) {
+                responses_item_index_[std::string(item_id_hint)] = idx;
+            }
+            return idx;
+        }
+        std::string_view iid = item_id_hint.empty() ? json_str_view(obj, "item_id") : item_id_hint;
+        if (!iid.empty()) {
+            const auto it = responses_item_index_.find(std::string(iid));
+            if (it != responses_item_index_.end()) return it->second;
+            const int32_t idx = next_auto_tool_index_++;
+            responses_item_index_[std::string(iid)] = idx;
+            return idx;
+        }
+        return next_auto_tool_index_++;
+    };
+
+    auto extract_message_content = [&](yyjson_val* msg_item) {
+        if (!yyjson_is_obj(msg_item)) return;
+        yyjson_val* content = yyjson_obj_get(msg_item, "content");
+        if (!yyjson_is_arr(content)) return;
+        size_t i = 0, max = 0;
+        yyjson_val* part = nullptr;
+        yyjson_arr_foreach(content, i, max, part) {
+            if (!yyjson_is_obj(part)) continue;
+            const auto pt = json_str_view(part, "type");
+            if (pt == "output_text" || pt == "text") {
+                if (const auto t = json_str_view(part, "text"); !t.empty()) emit_text(t);
+            } else if (pt == "refusal") {
+                if (const auto r = json_str_view(part, "refusal"); !r.empty()) emit_text(r);
+            }
+        }
+    };
+
+    auto extract_reasoning_item = [&](yyjson_val* r_item) {
+        if (!yyjson_is_obj(r_item)) return;
+        auto emit_arr = [&](const char* arr_key) {
+            yyjson_val* arr = yyjson_obj_get(r_item, arr_key);
+            if (!yyjson_is_arr(arr)) return;
+            size_t i = 0, max = 0;
+            yyjson_val* part = nullptr;
+            yyjson_arr_foreach(arr, i, max, part) {
+                if (!yyjson_is_obj(part)) continue;
+                const auto t = json_str_view(part, "text");
+                if (t.empty()) continue;
+                if (!reasoning_.empty() && reasoning_.back() != '\n') emit_reasoning("\n");
+                emit_reasoning(t);
+            }
+        };
+        emit_arr("summary");
+        emit_arr("content");
+    };
+
+    if (type == "response.output_text.delta" || type == "response.refusal.delta") {
+        if (const auto d = json_str_view(root, "delta"); !d.empty()) {
+            responses_saw_text_delta_ = true;
+            emit_text(d);
+        }
+        return;
+    }
+    if (type == "response.output_text.done") {
+        if (!responses_saw_text_delta_) {
+            if (const auto t = json_str_view(root, "text"); !t.empty()) {
+                responses_saw_text_delta_ = true;
+                emit_text(t);
+            }
+        }
+        return;
+    }
+    if (type == "response.reasoning_summary_part.added") {
+        if (!reasoning_.empty() && reasoning_.back() != '\n') {
+            emit_reasoning("\n");
+        }
+        return;
+    }
+    if (type == "response.reasoning_summary_text.delta" ||
+        type == "response.reasoning_text.delta" ||
+        type == "response.reasoning.delta") {
+        if (const auto d = json_str_view(root, "delta"); !d.empty()) {
+            responses_saw_reasoning_delta_ = true;
+            emit_reasoning(d);
+        }
+        return;
+    }
+    if (type == "response.reasoning_summary_text.done" || type == "response.reasoning_text.done") {
+        if (!responses_saw_reasoning_delta_) {
+            if (const auto t = json_str_view(root, "text"); !t.empty()) {
+                responses_saw_reasoning_delta_ = true;
+                emit_reasoning(t);
+            }
+        }
+        return;
+    }
+    if (type == "response.output_item.added") {
+        yyjson_val* item = yyjson_obj_get(root, "item");
+        if (!yyjson_is_obj(item)) return;
+        const auto item_type = json_str_view(item, "type");
+        if (item_type == "function_call") {
+            const auto item_id = json_str_view(item, "id");
+            const int32_t idx = resolve_tool_index(root, item_id);
+            PendingTool& slot = pending_tools_[idx];
+            const auto call_id = json_str_view(item, "call_id");
+            if (!call_id.empty()) {
+                slot.id.assign(call_id.data(), call_id.size());
+            } else if (!item_id.empty() && slot.id.empty()) {
+                slot.id.assign(item_id.data(), item_id.size());
+            }
+            if (const auto name = json_str_view(item, "name"); !name.empty()) {
+                slot.name.assign(name.data(), name.size());
+            }
+            if (const auto args = json_str_view(item, "arguments"); !args.empty() && !slot.has_delta_args) {
+                slot.arguments.assign(args.data(), args.size());
+            }
+        }
+        return;
+    }
+    if (type == "response.function_call_arguments.delta") {
+        const int32_t idx = resolve_tool_index(root);
+        PendingTool& slot = pending_tools_[idx];
+        if (!slot.has_delta_args) {
+            slot.arguments.clear();
+            slot.has_delta_args = true;
+        }
+        if (const auto d = json_str_view(root, "delta"); !d.empty()) {
+            slot.arguments.append(d.data(), d.size());
+        }
+        return;
+    }
+    if (type == "response.function_call_arguments.done") {
+        const int32_t idx = resolve_tool_index(root);
+        PendingTool& slot = pending_tools_[idx];
+        if (slot.name.empty()) {
+            if (const auto name = json_str_view(root, "name"); !name.empty()) {
+                slot.name.assign(name.data(), name.size());
+            }
+        }
+        if (const auto args = json_str_view(root, "arguments");
+            !args.empty() && (!slot.has_delta_args || trim_copy(slot.arguments).empty())) {
+            slot.arguments.assign(args.data(), args.size());
+        }
+        return;
+    }
+    if (type == "response.output_item.done") {
+        yyjson_val* item = yyjson_obj_get(root, "item");
+        if (!yyjson_is_obj(item)) return;
+        const auto item_type = json_str_view(item, "type");
+        if (item_type == "function_call") {
+            const auto item_id = json_str_view(item, "id");
+            const int32_t idx = resolve_tool_index(root, item_id);
+            PendingTool& slot = pending_tools_[idx];
+            const auto call_id = json_str_view(item, "call_id");
+            if (!call_id.empty()) {
+                slot.id.assign(call_id.data(), call_id.size());
+            } else if (!item_id.empty() && slot.id.empty()) {
+                slot.id.assign(item_id.data(), item_id.size());
+            }
+            if (const auto name = json_str_view(item, "name"); !name.empty()) {
+                slot.name.assign(name.data(), name.size());
+            }
+            if (const auto args = json_str_view(item, "arguments");
+                !args.empty() && trim_copy(slot.arguments).empty()) {
+                slot.arguments.assign(args.data(), args.size());
+            }
+        } else if (item_type == "message") {
+            if (!responses_saw_text_delta_ && text_.empty()) {
+                extract_message_content(item);
+            }
+        } else if (item_type == "reasoning") {
+            if (!responses_saw_reasoning_delta_ && reasoning_.empty()) {
+                extract_reasoning_item(item);
+            }
+        }
+        return;
+    }
+    if (type == "response.completed" || type == "response.incomplete") {
+        saw_done_ = true;
+        yyjson_val* resp = yyjson_obj_get(root, "response");
+        if (yyjson_is_obj(resp)) {
+            if (type == "response.incomplete") {
+                std::string_view reason;
+                if (yyjson_val* inc = yyjson_obj_get(resp, "incomplete_details"); yyjson_is_obj(inc)) {
+                    reason = json_str_view(inc, "reason");
+                }
+                finish_reason_ = reason.empty() ? "incomplete" : std::string(reason);
+            } else {
+                const auto st = json_str_view(resp, "status");
+                if (!st.empty()) finish_reason_.assign(st.data(), st.size());
+            }
+            // 若网关跳过流式 delta 直接在 completed 中返回整包 output，兜底提取。
+            if (text_.empty() && pending_tools_.empty() && reasoning_.empty()) {
+                if (yyjson_val* output = yyjson_obj_get(resp, "output"); yyjson_is_arr(output)) {
+                    size_t i = 0, max = 0;
+                    yyjson_val* item = nullptr;
+                    yyjson_arr_foreach(output, i, max, item) {
+                        if (!yyjson_is_obj(item)) continue;
+                        const auto it = json_str_view(item, "type");
+                        if (it == "message") {
+                            extract_message_content(item);
+                        } else if (it == "reasoning") {
+                            extract_reasoning_item(item);
+                        } else if (it == "function_call") {
+                            PendingTool& slot = pending_tools_[static_cast<int32_t>(i)];
+                            const auto cid = json_str_view(item, "call_id");
+                            const auto iid = json_str_view(item, "id");
+                            slot.id = std::string(!cid.empty() ? cid : iid);
+                            slot.name = std::string(json_str_view(item, "name"));
+                            slot.arguments = std::string(json_str_view(item, "arguments"));
+                        }
+                    }
+                } else if (const auto ot = json_str_view(resp, "output_text"); !ot.empty()) {
+                    emit_text(ot);
+                }
+            }
+        }
+        if (!pending_tools_.empty()) {
+            finish_reason_ = "tool_calls";
+        }
+        return;
     }
 }
 
@@ -781,6 +1133,80 @@ bool AiSseStreamParser::try_parse_plain_json_fallback(AiCompletionResponse& out)
                     slot.arguments = std::string(json_str_view(fn, "arguments"));
                 }
             }
+        }
+        return true;
+    }
+
+    if (protocol_ == AiProtocol::OpenAiResponses) {
+        const auto status = json_str_view(root, "status");
+        if (status == "failed") {
+            out.ok = false;
+            out.error = extract_ai_error_summary(trimmed, out.http_status);
+            return true;
+        }
+        yyjson_val* output = yyjson_obj_get(root, "output");
+        const auto top_text = json_str_view(root, "output_text");
+        if (!yyjson_is_arr(output) && top_text.empty()) return false;
+        if (status == "incomplete") {
+            std::string_view reason;
+            if (yyjson_val* inc = yyjson_obj_get(root, "incomplete_details"); yyjson_is_obj(inc)) {
+                reason = json_str_view(inc, "reason");
+            }
+            finish_reason_ = reason.empty() ? "incomplete" : std::string(reason);
+        } else if (!status.empty()) {
+            finish_reason_.assign(status.data(), status.size());
+        }
+        if (yyjson_is_arr(output)) {
+            size_t i = 0, max = 0;
+            yyjson_val* item = nullptr;
+            yyjson_arr_foreach(output, i, max, item) {
+                if (!yyjson_is_obj(item)) continue;
+                const auto it = json_str_view(item, "type");
+                if (it == "message") {
+                    if (yyjson_val* content = yyjson_obj_get(item, "content"); yyjson_is_arr(content)) {
+                        size_t j = 0, jmax = 0;
+                        yyjson_val* part = nullptr;
+                        yyjson_arr_foreach(content, j, jmax, part) {
+                            if (!yyjson_is_obj(part)) continue;
+                            const auto pt = json_str_view(part, "type");
+                            if (pt == "output_text" || pt == "text") {
+                                if (const auto t = json_str_view(part, "text"); !t.empty()) emit_text(t);
+                            } else if (pt == "refusal") {
+                                if (const auto r = json_str_view(part, "refusal"); !r.empty()) emit_text(r);
+                            }
+                        }
+                    }
+                } else if (it == "reasoning") {
+                    auto emit_arr = [&](const char* arr_key) {
+                        yyjson_val* arr = yyjson_obj_get(item, arr_key);
+                        if (!yyjson_is_arr(arr)) return;
+                        size_t j = 0, jmax = 0;
+                        yyjson_val* part = nullptr;
+                        yyjson_arr_foreach(arr, j, jmax, part) {
+                            if (!yyjson_is_obj(part)) continue;
+                            const auto t = json_str_view(part, "text");
+                            if (t.empty()) continue;
+                            if (!reasoning_.empty() && reasoning_.back() != '\n') emit_reasoning("\n");
+                            emit_reasoning(t);
+                        }
+                    };
+                    emit_arr("summary");
+                    emit_arr("content");
+                } else if (it == "function_call") {
+                    PendingTool& slot = pending_tools_[static_cast<int32_t>(i)];
+                    const auto cid = json_str_view(item, "call_id");
+                    const auto iid = json_str_view(item, "id");
+                    slot.id = std::string(!cid.empty() ? cid : iid);
+                    slot.name = std::string(json_str_view(item, "name"));
+                    slot.arguments = std::string(json_str_view(item, "arguments"));
+                }
+            }
+        }
+        if (text_.empty() && !top_text.empty()) {
+            emit_text(top_text);
+        }
+        if (!pending_tools_.empty()) {
+            finish_reason_ = "tool_calls";
         }
         return true;
     }
@@ -1126,7 +1552,7 @@ bool test_ai_connection(const IdeAiSettings& settings,
 
     AiCompletionRequest req;
     req.settings = settings;
-    req.max_tokens = 16;
+    req.max_tokens = (proto == AiProtocol::OpenAiResponses) ? 64 : 16;
     req.stream = true;
     req.messages.push_back({AiMessageRole::User, "Reply with OK.", {}, {}, {}, {}});
 

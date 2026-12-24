@@ -1489,7 +1489,11 @@ bool contains_header_control_chars(std::string_view sv) noexcept {
 
 IdeAiSettings sanitize_ai_settings(IdeAiSettings s) {
     s.protocol = lower_ascii_copy(trim_copy(s.protocol));
-    if (s.protocol != "anthropic") s.protocol = "openai_compat";
+    if (s.protocol == "responses") {
+        s.protocol = "openai_responses";
+    } else if (s.protocol != "anthropic" && s.protocol != "openai_responses") {
+        s.protocol = "openai_compat";
+    }
     s.base_url = trim_copy(s.base_url);
     s.api_key = trim_copy(s.api_key);
     if (contains_header_control_chars(s.api_key)) s.api_key.clear();

@@ -583,6 +583,9 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         if (app.dock && app.slot_align_tb) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
         }
+        if (app.dock && app.slot_prog) {
+            algui::DockPane(app.dock).select(app.slot_prog);
+        }
         sync_toolbar_state(app);
         refresh_locate_toolbar(app);
         sync_status_and_title(app);
@@ -608,6 +611,14 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
     }
     if (app.dock && app.slot_align_tb) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, is_designer);
+    }
+    // 左侧停靠页自动切换：窗口设计器页显示「属性」窗口设置页，其他页面显示「程序」页
+    if (app.dock) {
+        if (is_designer) {
+            if (app.slot_prop) algui::DockPane(app.dock).select(app.slot_prop);
+        } else if (app.slot_prog) {
+            algui::DockPane(app.dock).select(app.slot_prog);
+        }
     }
     sync_toolbar_state(app);
     if (is_designer) {
@@ -680,6 +691,8 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         if (using_universal(app) && app.universal.overlay && !app.universal.preview)
             alg_widget_set_focus(app.universal.overlay);
         else if (alg_widget c = active_designer_canvas(app)) alg_widget_set_focus(c);
+        // 切入设计器页时属性表默认定位到窗口本身（窗口设置），而不是保留上一个选中组件
+        if (app.fne_host.core_loaded()) refresh_prop_target_combo(app, 0u);
     }
     if (!is_designer) {
         if (alg_widget ce = app.active_code_editor()) alg_widget_set_focus(ce);

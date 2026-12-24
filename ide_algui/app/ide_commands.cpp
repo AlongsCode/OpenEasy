@@ -1947,6 +1947,9 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     if (app.dock && app.slot_align_tb) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
     }
+    if (app.dock && app.slot_prog) {
+        algui::DockPane(app.dock).select(app.slot_prog);
+    }
 
     rebuild_error_list(app);
     populate_program_tree(app);

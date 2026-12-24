@@ -344,6 +344,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         const int32_t prev_tab = algui_tab_selected(app.doc_tabs);
         select_doc_tab(app, 0);
         alg_window_render_to_png(app.window, nullptr, 0, 0);
+        const bool prop_page_ok = algui_dock_selected(app.dock, app.slot_prop) == app.slot_prop;
         alg_rect ra{}, rb{}, rs{};
         const bool align_shown = algui_dock_pane_rect(app.dock, app.slot_align_tb, &ra) != 0;
         const bool row_ok = algui_dock_pane_rect(app.dock, app.slot_std_tb, &rs) != 0 &&
@@ -384,6 +385,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             }
         }
         select_doc_tab(app, 1);
+        const bool prog_page_ok = algui_dock_selected(app.dock, app.slot_prog) == app.slot_prog;
         bool header_pos_ok = true;
         if (app.doc_list.size() >= 2 && app.doc_list[1].kind == DocTabInfo::Kind::Code) {
             const int orig_pos = app.editor_settings.code_header_position;
@@ -419,8 +421,8 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         }
         alg_rect hidden_ra{};
         const bool align_hidden = algui_dock_pane_rect(app.dock, app.slot_align_tb, &hidden_ra) == 0;
-        req(align_shown && row_ok && align_hidden && side_ok && header_pos_ok,
-            "对齐工具条归位、页眉/头栏/源码侧栏同线对齐、文档标签栏上/下位置切换");
+        req(align_shown && row_ok && align_hidden && side_ok && header_pos_ok && prop_page_ok && prog_page_ok,
+            "对齐工具条归位、页眉/头栏/源码侧栏同线对齐、文档标签栏上/下位置切换、设计/代码页属性与程序停靠页切换");
         if (prev_tab >= 0) select_doc_tab(app, prev_tab);
     }
 

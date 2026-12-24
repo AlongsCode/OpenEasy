@@ -116,7 +116,9 @@ void apply_dsl_collapse_layout(IdeApp& app, IdeApp::Win32DslPanel& d) {
     if (!d.host) return;
     const bool exp = !d.collapsed;
     algui::layout_item(d.host).width(exp ? kDslExpandedW : kDslCollapsedW);
-    algui::Column(d.host).padding(exp ? 8.0f : 4.0f, 6.0f);
+    // 展开态保持与初始布局一致（上 0、右 6、下 8、左 6），不能在收起/展开后把顶部内边距又加回来
+    if (exp) algui::Column(d.host).padding(0.0f, 6.0f, 8.0f, 6.0f);
+    else algui::Column(d.host).padding(4.0f, 6.0f);
     if (d.title_lbl) alg_widget_set_visible(d.title_lbl, exp ? 1 : 0);
     if (d.status_lbl) alg_widget_set_visible(d.status_lbl, exp ? 1 : 0);
     if (d.btn_apply) alg_widget_set_visible(d.btn_apply, exp ? 1 : 0);

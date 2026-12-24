@@ -580,6 +580,9 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         if (app.dock && app.slot_toolbox) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
         }
+        if (app.dock && app.slot_align_tb) {
+            algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
+        }
         sync_toolbar_state(app);
         refresh_locate_toolbar(app);
         sync_status_and_title(app);
@@ -599,9 +602,12 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         }
         app.last_code_tab_index = tab_idx;
     }
-    // 窗口组件箱：设计页显示、代码页隐藏（对齐截屏 1 & 2）；对齐工具条联动启用/禁用
+    // 窗口组件箱：设计页显示、代码页隐藏；对齐工具条与设计器页面绑定显示/隐藏
     if (app.dock && app.slot_toolbox) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, is_designer && app.toolbox_visible_pref);
+    }
+    if (app.dock && app.slot_align_tb) {
+        algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, is_designer);
     }
     sync_toolbar_state(app);
     if (is_designer) {

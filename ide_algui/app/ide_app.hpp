@@ -1485,7 +1485,7 @@ int32_t show_doc_tab_context_menu(IdeApp& app, int32_t tab_idx, float wx, float 
 alg_widget make_popup_menu(IdeApp& app);
 void rebuild_recent_files_menu(IdeApp& app);
 void setup_title_menu(IdeApp& app);
-alg_widget add_dock_toolbar(IdeApp& app, bool alignment);
+alg_widget add_dock_toolbar(IdeApp& app, bool alignment, alg_widget relative = 0, int32_t side = ALGUI_DOCK_TOP);
 bool read_binary_file_bytes(const std::string& path_utf8, std::vector<uint8_t>& out, size_t max_bytes = 32u * 1024u * 1024u);
 bool apply_prop_grid_blob_change(IdeApp& app, int32_t row, const std::vector<uint8_t>& blob, const char* verb_utf8 = nullptr);
 bool apply_prop_grid_value_change(IdeApp& app, int32_t row, const std::string& v, uint32_t col);

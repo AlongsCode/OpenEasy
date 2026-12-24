@@ -1562,6 +1562,9 @@ void finalize_after_doc_tab_close(IdeApp& app, const std::string& status_msg) {
         if (app.dock && app.slot_toolbox) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
         }
+        if (app.dock && app.slot_align_tb) {
+            algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
+        }
         if (app.native_host) alg_widget_set_visible(app.native_host, 0);
         if (app.window) alg_window_sync_native_hosts(app.window);
         sync_toolbar_state(app);
@@ -1734,7 +1737,7 @@ void reset_dock_layout_cmd(IdeApp& app) {
     app.toolbox_visible_pref = true;
     if (app.slot_std_tb)    dk.set_pane_visible(app.slot_std_tb, true);
     if (app.slot_build_tb)  dk.set_pane_visible(app.slot_build_tb, true);
-    if (app.slot_align_tb)  dk.set_pane_visible(app.slot_align_tb, true);
+    if (app.slot_align_tb)  dk.set_pane_visible(app.slot_align_tb, !app.empty_workspace && is_active_tab_form(app));
     // 先恢复底部状态夹（保持左右顶满），再恢复左侧工作夹（停靠在状态夹上方、文档区左侧），避免左侧拉通顶到底
     if (app.slot_wat)       dk.set_pane_visible(app.slot_wat, true);
     if (app.slot_var)       dk.set_pane_visible(app.slot_var, true);
@@ -1930,6 +1933,9 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     refresh_welcome_recent_list(app);
     if (app.dock && app.slot_toolbox) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
+    }
+    if (app.dock && app.slot_align_tb) {
+        algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
     }
 
     rebuild_error_list(app);

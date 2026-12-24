@@ -1628,8 +1628,8 @@ void execute_standard_toolbar_command(IdeApp& app, int cmd) {
 }
 
 // ---- 三条可拖停靠工具条（标准 20 键 + 对齐 14 键 + 定位双下拉，复用 toolbar_icons.png 图集）
-alg_widget add_dock_toolbar(IdeApp& app, bool alignment) {
-    auto slot = algui::DockPane(app.dock).add(alignment ? "对齐工具条" : "标准工具条", 0, ALGUI_DOCK_TOP);
+alg_widget add_dock_toolbar(IdeApp& app, bool alignment, alg_widget relative, int32_t side) {
+    auto slot = algui::DockPane(app.dock).add(alignment ? "对齐工具条" : "标准工具条", relative, static_cast<algui_dock_side>(side));
     auto bar = alg_widget_create_ex(slot, ALGUI_CLASS_TOOLBAR, &kZeroRect);
     // 按下鼠标时保留原选区，否则控件在命令执行前已失焦并提交当前格。
     algui_toolbar_keep_editor_focus(bar, 1);
@@ -2129,7 +2129,6 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.slot_telemetry = dock.add("诊断监控", app.slot_hint, ALGUI_DOCK_CENTER);
     dock.select(start_code ? app.slot_errors : app.slot_hint);
 
-    app.slot_align_tb  = add_dock_toolbar(app, true);
     app.slot_std_tb    = add_dock_toolbar(app, false);
     app.slot_build_tb  = dock.add("快速编译工具条", app.slot_std_tb, ALGUI_DOCK_RIGHT);
     alg_widget_set_style_number(app.slot_build_tb, "dock-toolbar-inset", 0.0f, ALG_STYLE_ANY_STATE);
@@ -2141,6 +2140,11 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     alg_widget_set_style_color(app.slot_build_tb, "dock-grip-color", {145, 132, 238, 255}, ALG_STATE_HOVER);
     alg_widget_set_style_number(app.slot_build_tb, ALGUI_STYLE_DOCK_TOOLBAR_WIDTH, 412.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(app.slot_build_tb, ALGUI_STYLE_DOCK_TOOLBAR_HEIGHT, 26.0f, ALG_STYLE_ANY_STATE);
+
+    // 对齐工具条排在顶部工具条最右端（快速编译工具条之后），用 dock-toolbar-inset 留出一小段间隔；
+    // 仅在设计器页面显示，切到其他页面时由 sync_context_for_active_tab 隐藏并收起整行。
+    app.slot_align_tb  = add_dock_toolbar(app, true, app.slot_build_tb, ALGUI_DOCK_RIGHT);
+    alg_widget_set_style_number(app.slot_align_tb, "dock-toolbar-inset", 6.0f, ALG_STYLE_ANY_STATE);
 
     // 4) 中央文档宿主容器：在 VS 2026 卡片式 Tabbed MDI（doc_tabs）与空工作区起始页（welcome_panel）间零重建切换
     auto docs_host = algui::column(algui::Ui(app.slot_docs)).gap(0.0f);
@@ -3100,6 +3104,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     set_form0_tab_visible(app, false);
     if (app.dock && app.slot_toolbox) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
+    }
+    if (app.dock && app.slot_align_tb) {
+        algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
     }
     select_doc_tab(app, 1);
 #endif

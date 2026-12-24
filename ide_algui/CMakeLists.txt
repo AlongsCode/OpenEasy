@@ -8,7 +8,24 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# 后端选择：Windows 默认使用 Direct2D（配合静态 CRT /MT，零 VC++ 运行库依赖且免携 icudtl.dat）；
+# Linux x64 使用 Skia m153。如需 Windows 侧显式切回 Skia，传 -DEASY_IDE_ALGUI_BACKEND=skia。
+set(EASY_IDE_ALGUI_BACKEND "AUTO" CACHE STRING "AlGUI Windows backend: AUTO (d2d on Windows), d2d, or skia")
+if(WIN32)
+  if(EASY_IDE_ALGUI_BACKEND STREQUAL "AUTO")
+    set(_ALGUI_WIN_BACKEND "d2d")
+  else()
+    string(TOLOWER "${EASY_IDE_ALGUI_BACKEND}" _ALGUI_WIN_BACKEND)
+  endif()
+else()
+  set(_ALGUI_WIN_BACKEND "skia")
+endif()
+
 if(MSVC)
+  # D2D 后端不链接预编译 /MD Skia 库，全构建统一静态链接 MSVC CRT（/MT），免装 VC++ 运行库
+  if(NOT _ALGUI_WIN_BACKEND STREQUAL "skia")
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  endif()
   add_compile_options(/utf-8 /W4 /permissive- /Zc:__cplusplus /MP)
   add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
                           WINVER=0x0A00 _WIN32_WINNT=0x0A00)
@@ -29,22 +46,6 @@ elseif(UNIX AND NOT APPLE AND NOT EASY_IDE_ALGUI_PREBUILT_LIB)
   if(EXISTS "${ALGUI_SKIA_ROOT}/lib/libskia.a")
     set(_ALGUI_BUILD_NATIVE ON)
   endif()
-endif()
-
-# 后端选择：Win64 / Linux x64 使用 Skia m153；Win32 使用 Direct2D
-set(EASY_IDE_ALGUI_BACKEND "AUTO" CACHE STRING "AlGUI Windows backend: AUTO (skia on x64, d2d on x86), skia, or d2d")
-if(WIN32)
-  if(EASY_IDE_ALGUI_BACKEND STREQUAL "AUTO")
-    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-      set(_ALGUI_WIN_BACKEND "skia")
-    else()
-      set(_ALGUI_WIN_BACKEND "d2d")
-    endif()
-  else()
-    string(TOLOWER "${EASY_IDE_ALGUI_BACKEND}" _ALGUI_WIN_BACKEND)
-  endif()
-else()
-  set(_ALGUI_WIN_BACKEND "skia")
 endif()
 
 if(_ALGUI_BUILD_NATIVE)

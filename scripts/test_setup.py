@@ -51,7 +51,7 @@ def smoke(setup, without_migration):
         desktop = check_tools("windows,linux")
         if (desktop.returncode not in (0, 1) or "MSVC" not in desktop.stdout
                 or "glibc 2.28" not in desktop.stdout or "Android NDK" in desktop.stdout
-                or "VC++ 运行库 x86" in desktop.stdout):
+                or "VC++ 运行库" in desktop.stdout):
             raise RuntimeError(f"Unexpected desktop scan: {desktop.stdout}")
         llvm_lines = [line for line in desktop.stdout.splitlines() if "LLVM · Clang / LLD" in line]
         expected_llvm = (target / "tools/llvm/bin").resolve()

@@ -48,7 +48,7 @@ if(TARGET algui)
         PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
       target_sources(easy_libview PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/libview_icon.res")
     endif()
-    if(DEFINED ALGUI_SKIA_ROOT AND EXISTS "${ALGUI_SKIA_ROOT}/lib/icudtl.dat")
+    if(ALGUI_BACKEND STREQUAL "skia" AND DEFINED ALGUI_SKIA_ROOT AND EXISTS "${ALGUI_SKIA_ROOT}/lib/icudtl.dat")
       add_custom_command(TARGET easy_libview POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
           "${ALGUI_SKIA_ROOT}/lib/icudtl.dat" "$<TARGET_FILE_DIR:easy_libview>/icudtl.dat")

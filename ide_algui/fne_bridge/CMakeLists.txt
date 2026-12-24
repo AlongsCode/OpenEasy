@@ -22,7 +22,7 @@ if(NOT TARGET eobjparse::eobjparse)
   add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../eobjparse" "${CMAKE_CURRENT_BINARY_DIR}/eobjparse")
 endif()
 
-if(_fne_standalone OR NOT MSVC OR NOT TARGET eobjparse::eobjparse_mt)
+if(_fne_standalone OR NOT MSVC OR NOT TARGET eobjparse::eobjparse_mt OR (CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "^MultiThreaded" AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL"))
   set(_fne_eobjparse_target eobjparse::eobjparse)
 else()
   set(_fne_eobjparse_target eobjparse::eobjparse_mt)

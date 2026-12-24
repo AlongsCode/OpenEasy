@@ -190,8 +190,13 @@ foreach ($oldIde in 'easy_ide_algui.exe','easy_ide_algui') {
     $staleIde = Join-Path $BinDir $oldIde
     if (Test-Path -LiteralPath $staleIde -PathType Leaf) { Remove-Item -LiteralPath $staleIde -Force }
 }
-foreach ($file in 'EasyLens.exe','icudtl.dat','easy_fne_host64.exe') {
+foreach ($file in 'EasyLens.exe','easy_fne_host64.exe') {
     Copy-Artifact "$ideOut\$file" $file
+}
+if (Test-Path -LiteralPath "$ideOut\icudtl.dat" -PathType Leaf) {
+    Copy-Artifact "$ideOut\icudtl.dat" 'icudtl.dat'
+} elseif (Test-Path -LiteralPath (Join-Path $BinDir 'icudtl.dat') -PathType Leaf) {
+    Remove-Item -LiteralPath (Join-Path $BinDir 'icudtl.dat') -Force
 }
 $libViewSrc = if (Test-Path -LiteralPath "$ideOut\libview\EasyLibView.exe" -PathType Leaf) {
     "$ideOut\libview\EasyLibView.exe"

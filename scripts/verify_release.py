@@ -216,8 +216,10 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
         for extra in legacy.glob("*"):
             if extra.name.lower() != "krnln.fne":
                 errors.append(f"only krnln.fne belongs in ToBeDel: {extra}")
-    for name in ("icudtl.dat", "ERT.md", "CHANGELOG.md", "licenses/AlGUI/LICENSE"):
+    for name in ("ERT.md", "CHANGELOG.md", "licenses/AlGUI/LICENSE"):
         check(root / name)
+    if (root / "icudtl.dat").exists():
+        check(root / "icudtl.dat")
     def check_ai_markdown(data):
         raw = bytes(data)
         require(len(raw.strip()) > 0, "empty AI knowledge document")

@@ -424,8 +424,10 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
         if (!p) return;
         p->collapsed = !p->collapsed;
         a.win32_dsl_default_collapsed = p->collapsed;
+        a.general_settings.dsl_source_collapsed = p->collapsed;
         apply_dsl_collapse_layout(a, *p);
         if (!p->collapsed) sync_win32_dsl_panel(a, false);
+        save_ide_ui_state(a);
     }, &app);
 
     d.title_lbl = alg_label_create(d.header, &kZeroRect, ".ui.ez 源码");

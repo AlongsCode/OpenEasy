@@ -1167,6 +1167,7 @@ CompIcon guess_extra_unit_icon(const std::string& name);
 void rebuild_toolbox(IdeApp& app);
 void apply_toolbox_mode(IdeApp& app, alg_list_view_mode mode);
 void cycle_toolbox_mode(IdeApp& app);
+void save_ide_ui_state(IdeApp& app);
 int32_t ALG_CALL tm_rows(void* u);
 int32_t ALG_CALL tm_text(void* u, int32_t id, int32_t, char* out, int32_t cap);
 int32_t ALG_CALL tm_child_count(void* u, int32_t parent);

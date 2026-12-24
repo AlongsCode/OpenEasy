@@ -2052,6 +2052,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.general_settings = core::load_ide_general_settings();
     app.recent_files = core::load_ide_recent_files();
     app.show_grid = app.general_settings.show_design_grid;
+    app.win32_dsl_default_collapsed = app.general_settings.dsl_source_collapsed;
 
     // 1) 暗/亮双套图标表 + 4 行双主题工具条图集
     app.icons.resize(static_cast<size_t>(CompIcon::Count), 0);
@@ -2113,7 +2114,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.slot_prog = dock.add("程序",   app.slot_lib,  ALGUI_DOCK_CENTER);
     app.slot_prop = dock.add("属性",   app.slot_lib,  ALGUI_DOCK_CENTER);
     dock.select(app.slot_prog);
-    dock.new_pane_share(0.235f);
+    // 恢复上次保存的右侧停靠组宽度（窗口组件箱 / AI 助手共用同一停靠组）
+    dock.new_pane_share(static_cast<float>(std::clamp(app.general_settings.right_dock_share, 0.05, 0.60)));
     app.slot_toolbox = dock.add("窗口组件箱", app.slot_docs, ALGUI_DOCK_RIGHT);
     app.slot_ai      = dock.add("AI 助手", app.slot_toolbox, ALGUI_DOCK_CENTER);
     dock.select(app.slot_toolbox);
@@ -2790,7 +2792,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     algui::EditBox(app.tb_search).on_change([](alg_widget, void* u) {
         rebuild_toolbox(*static_cast<IdeApp*>(u));
     }, &app);
-    apply_toolbox_mode(app, start_icon_mode ? ALG_LIST_VIEW_ICON : ALG_LIST_VIEW_LIST);
+    const alg_list_view_mode saved_tb_mode =
+        (app.general_settings.toolbox_view_mode == "icon") ? ALG_LIST_VIEW_ICON :
+        (app.general_settings.toolbox_view_mode == "tile") ? ALG_LIST_VIEW_TILE : ALG_LIST_VIEW_LIST;
+    apply_toolbox_mode(app, start_icon_mode ? ALG_LIST_VIEW_ICON : saved_tb_mode);
 
     // 5e) 底部「提示」、「错误列表」、「输出」与「查找符号结果」
     auto& d_hint = mount(app.slot_hint, kHintPanelJson);

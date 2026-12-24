@@ -189,6 +189,9 @@ std::vector<IdeBuildAction> default_ide_post_build_actions();
 // 通用界面、保存、设计器与编译偏好（与 MFC IDE / easycl 共用 settings.json 中的 ui / compiler / designer / paths / editor 节）
 struct IdeGeneralSettings {
     // ui
+    bool        dsl_source_collapsed = false;             // .ui.ez 源码侧栏是否收起（跨启动记住）
+    std::string toolbox_view_mode = "list";               // 窗口组件箱视图："list" / "icon" / "tile"
+    double      right_dock_share = 0.235;                 // 右侧停靠组（窗口组件箱 / AI 助手）宽度占比
     // compiler
     uint32_t    entry_preference = 1;       // 1 = _启动窗口 (默认), 2 = _启动子程序（对齐 easycl --entry-preference <1|2>）
     std::string target_arch = "x86";        // 目标编译架构："x86" (Win32) | "x64" (Win64静态) | "linux-x64" (Linux glibc ELF)

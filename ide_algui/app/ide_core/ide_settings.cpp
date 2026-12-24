@@ -157,6 +157,11 @@ void put_or_replace_bool(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* k
     yyjson_mut_obj_add_bool(doc, obj, key, val);
 }
 
+void put_or_replace_real(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, double val) {
+    yyjson_mut_obj_remove_key(obj, key);
+    yyjson_mut_obj_add_real(doc, obj, key, val);
+}
+
 void read_color_scheme_obj(yyjson_val* obj, IdeCodeColorScheme& cs) {
     if (!yyjson_is_obj(obj)) return;
     for (const auto& field : kIdeCodeColorFields) read_str(obj, field.key, cs.*field.member);
@@ -894,6 +899,22 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
             dst = trim_copy(std::string_view(yyjson_get_str(v), yyjson_get_len(v)));
         }
     };
+    auto read_double_v = [](yyjson_val* obj, const char* key, double& dst) {
+        if (yyjson_val* v = yyjson_obj_get(obj, key); yyjson_is_num(v)) {
+            const double d = yyjson_get_num(v);
+            if (std::isfinite(d)) dst = d;
+        }
+    };
+
+    if (yyjson_val* ui = yyjson_obj_get(root, "ui"); yyjson_is_obj(ui)) {
+        read_bool_v(ui, "dslCollapsed", out.dsl_source_collapsed);
+        read_str_v(ui, "toolboxViewMode", out.toolbox_view_mode);
+        std::string low = out.toolbox_view_mode;
+        for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        out.toolbox_view_mode = (low == "icon") ? "icon" : (low == "tile") ? "tile" : "list";
+        read_double_v(ui, "rightDockWidthShare", out.right_dock_share);
+        out.right_dock_share = std::clamp(out.right_dock_share, 0.05, 0.60);
+    }
 
     if (yyjson_val* comp = yyjson_obj_get(root, "compiler"); yyjson_is_obj(comp)) {
         int32_t ep = static_cast<int32_t>(out.entry_preference);
@@ -1061,6 +1082,12 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
         }
         return obj;
     };
+
+    yyjson_mut_val* ui = ensure_obj("ui");
+    put_or_replace_bool(mdoc.get(), ui, "dslCollapsed", settings.dsl_source_collapsed);
+    put_or_replace_str(mdoc.get(), ui, "toolboxViewMode", settings.toolbox_view_mode == "icon" ? "icon"
+                                                       : settings.toolbox_view_mode == "tile" ? "tile" : "list");
+    put_or_replace_real(mdoc.get(), ui, "rightDockWidthShare", std::clamp(settings.right_dock_share, 0.05, 0.60));
 
     yyjson_mut_val* comp = ensure_obj("compiler");
     put_or_replace_int(mdoc.get(), comp, "entryPreference", settings.entry_preference == 2u ? 2 : 1);

@@ -109,6 +109,30 @@ void cycle_toolbox_mode(IdeApp& app) {
             std::string("窗口组件箱视图已切换为: ") +
                 (next == ALG_LIST_VIEW_LIST ? "LIST 列表模式" :
                  next == ALG_LIST_VIEW_ICON ? "ICON 图标网格模式" : "TILE 平铺网格模式"));
+    save_ide_ui_state(app);
+}
+
+void save_ide_ui_state(IdeApp& app) {
+    app.general_settings.dsl_source_collapsed = app.win32_dsl_default_collapsed;
+    app.general_settings.toolbox_view_mode =
+        (app.toolbox_mode == ALG_LIST_VIEW_ICON) ? "icon" :
+        (app.toolbox_mode == ALG_LIST_VIEW_TILE) ? "tile" : "list";
+    if (app.dock && app.slot_docs) {
+        alg_rect rr{};
+        bool have_right = false;
+        if (app.slot_toolbox) have_right = algui_dock_pane_rect(app.dock, app.slot_toolbox, &rr) != 0;
+        if (!have_right && app.slot_ai)
+            have_right = algui_dock_pane_rect(app.dock, app.slot_ai, &rr) != 0;
+        alg_rect rd{};
+        if (have_right && algui_dock_pane_rect(app.dock, app.slot_docs, &rd) != 0 &&
+            rr.w > 1.0f && rd.w > 1.0f) {
+            const double share = static_cast<double>(rr.w) / (rr.w + rd.w);
+            app.general_settings.right_dock_share = std::clamp(share, 0.05, 0.60);
+        }
+    }
+    if (!app.suppress_mru_persist) {
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
 }
 
 

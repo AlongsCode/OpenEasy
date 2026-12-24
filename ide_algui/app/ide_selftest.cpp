@@ -73,6 +73,7 @@ int run_self_test(IdeApp& app) {
     // 全部 47 个声明式对话框零诊断构建 + 关键对话框内容 + 日夜主题开关无窗口泄漏
     static constexpr const char* kAllDlgs[] = {
         "file_open", "file_save", "find", "find_replace", "font", "about", "deps_ask",
+        "menu_editor", "sys_config", "program_config", "compile_cond",
         "phrase_editor", "lib_config", "global_search", "missing_var", "new_variable",
         "missing_const", "eval_expr", "cond_breakpoint", "runtime_error_loc", "bookmark_jump",
         "lib_module_search", "module_manager", "module_info",

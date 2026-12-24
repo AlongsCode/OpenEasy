@@ -73,9 +73,6 @@ std::unique_ptr<DialogSession> open_ide_custom_color_dialog(
     std::function<void(uint32_t rgb, const std::string& hex_utf8)> on_ok = nullptr,
     bool show = true);
 
-std::unique_ptr<DialogSession> open_new_project_dialog(
-    IdeApp& app, bool show = true, bool* out_zero_diag = nullptr);
-
 std::unique_ptr<DialogSession> open_menu_editor_dialog(
     IdeApp& app, bool show = true, bool* out_zero_diag = nullptr);
 

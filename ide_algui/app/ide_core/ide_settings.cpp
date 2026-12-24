@@ -892,9 +892,6 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         }
     };
 
-    if (yyjson_val* ui = yyjson_obj_get(root, "ui"); yyjson_is_obj(ui)) {
-        read_bool_v(ui, "showNewProjectDialog", out.show_new_project_dialog);
-    }
     if (yyjson_val* comp = yyjson_obj_get(root, "compiler"); yyjson_is_obj(comp)) {
         int32_t ep = static_cast<int32_t>(out.entry_preference);
         read_int_v(comp, "entryPreference", ep);
@@ -1058,9 +1055,6 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
         }
         return obj;
     };
-
-    yyjson_mut_val* ui = ensure_obj("ui");
-    put_or_replace_bool(mdoc.get(), ui, "showNewProjectDialog", settings.show_new_project_dialog);
 
     yyjson_mut_val* comp = ensure_obj("compiler");
     put_or_replace_int(mdoc.get(), comp, "entryPreference", settings.entry_preference == 2u ? 2 : 1);

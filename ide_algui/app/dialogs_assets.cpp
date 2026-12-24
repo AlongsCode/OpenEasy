@@ -1440,7 +1440,6 @@ std::unique_ptr<DialogSession> open_dialog_gallery_dialog(IdeApp& app, bool show
         {"font",               "标准",  "标准对话框", "字体选择",              "AlGUI FontDialog"},
         {"about",              "标准",  "标准对话框", "关于 易镜",    "AlGUI MessageDialog"},
         {"deps_ask",           "615",   "标准对话框", "写出依赖文件询问",      "AlGUI MessageDialog"},
-        {"new_project",        "287",   "工程与配置", "新建工程向导",          "JSON + CSS"},
         {"menu_editor",        "272",   "工程与配置", "菜单编辑器",            "JSON + CSS"},
         {"sys_config",         "282",   "工程与配置", "系统配置（7 页签）",    "JSON + CSS"},
         {"program_config",     "281",   "工程与配置", "程序配置（3 页签）",    "JSON + CSS"},

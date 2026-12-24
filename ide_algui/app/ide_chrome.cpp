@@ -674,7 +674,7 @@ void rebuild_recent_files_menu(IdeApp& app) {
         return id;
     };
 
-    add_item(-1, "N.新建...", "Ctrl+Shift+N", 0, [&app]() { request_new_project_dialog(app); });
+    add_item(-1, "N.新建工程（起始页）...", "Ctrl+Shift+N", 0, [&app]() { request_new_project_page(app); });
     add_item(-1, "O.打开工程...", "Ctrl+O", 0, [&app]() { request_open_eproject_dialog(app); });
     add_item(-1, "打开工程目录 (e26)...", "", 0, [&app]() { request_open_ez_project_dir_dialog(app); });
     add_item(-1, "S.保存", "Ctrl+S", 0, [&app]() { (void)save_current_project(app, false); });
@@ -1936,6 +1936,101 @@ void handle_prop_grid_action(IdeApp& app, int32_t row) {
 }
 
 
+static std::string welcome_path_text(IdeApp& app) {
+    if (!app.welcome_path) return {};
+    const char* raw = alg_widget_get_text(app.welcome_path);
+    std::string p = raw ? raw : "";
+    const size_t b = p.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return {};
+    const size_t e = p.find_last_not_of(" \t\r\n");
+    return p.substr(b, e - b + 1);
+}
+
+static void refresh_welcome_path_warn(IdeApp& app) {
+    if (!app.welcome_path_warn) return;
+    const bool empty = welcome_path_text(app).empty();
+    alg_widget_set_text(app.welcome_path_warn,
+                        empty ? "请先设置创建路径" : "可直接输入目录，或点击「浏览...」选择文件夹");
+    alg_widget_set_style_color_all(app.welcome_path_warn, "color",
+                                   empty ? alg_color{229, 57, 53, 255} : alg_color{140, 140, 146, 255});
+}
+
+struct WelcomeTplItem {
+    int32_t cat;
+    const char* name;
+    const char* desc;
+    CompIcon icon;
+    core::ProjectTemplateKind kind;
+};
+static constexpr WelcomeTplItem kWelcomeTpls[] = {
+#ifdef _WIN32
+    {1, "Windows 窗口程序", "创建带“_启动窗口”的标准 Windows 桌面 GUI 应用程序（.exe）。",
+     CompIcon::FormFile, core::ProjectTemplateKind::WinForm},
+    {1, "Windows 控制台程序", "创建无界面的 Windows 命令行与后台工具程序（.exe）。",
+     CompIcon::CodeFile, core::ProjectTemplateKind::WinConsole},
+    {1, "Windows 动态链接库", "编译导出标准 C/StdCall 接口的 Windows 动态链接库（.dll）。",
+     CompIcon::ConstTable, core::ProjectTemplateKind::WinDll},
+    {1, "Windows 易语言模块", "封装可复用的类模块、公开子程序与自定义数据类型（.ec）。",
+     CompIcon::Folder, core::ProjectTemplateKind::WinModule},
+    {2, "Linux 控制台程序", "面向 Linux x86_64 环境的跨平台命令行程序（ELF）。",
+     CompIcon::CodeFile, core::ProjectTemplateKind::LinuxConsole},
+    {2, "Linux 易语言模块", "面向 Linux x86_64 环境的跨平台可复用易语言模块（.ec）。",
+     CompIcon::Folder, core::ProjectTemplateKind::LinuxModule},
+#else
+    {1, "Linux 控制台程序", "面向 Linux x86_64 环境的跨平台命令行程序（ELF）。",
+     CompIcon::CodeFile, core::ProjectTemplateKind::LinuxConsole},
+    {1, "Linux 易语言模块", "面向 Linux x86_64 环境的跨平台可复用易语言模块（.ec）。",
+     CompIcon::Folder, core::ProjectTemplateKind::LinuxModule},
+    {2, "Windows 控制台程序", "创建无界面的 Windows 命令行与后台工具程序（.exe）。",
+     CompIcon::CodeFile, core::ProjectTemplateKind::WinConsole},
+    {2, "Windows 动态链接库", "编译导出标准 C/StdCall 接口的 Windows 动态链接库（.dll）。",
+     CompIcon::ConstTable, core::ProjectTemplateKind::WinDll},
+    {2, "Windows 易语言模块", "封装可复用的类模块、公开子程序与自定义数据类型（.ec）。",
+     CompIcon::Folder, core::ProjectTemplateKind::WinModule},
+#endif
+    {3, "全平台程序", "创建空白主窗口。使用 AlGUI 设计界面，可编译为 Windows、Linux 或 Android 应用。",
+     CompIcon::FormFile, core::ProjectTemplateKind::UniversalApp},
+};
+
+static void refresh_welcome_tpl_list(IdeApp& app, int32_t cat_id) {
+    if (!app.welcome_tpl) return;
+    app.welcome_tpl_visible.clear();
+    algui::ListView lv(app.welcome_tpl);
+    lv.clear_rows();
+    for (int32_t i = 0; i < static_cast<int32_t>(std::size(kWelcomeTpls)); ++i) {
+        if (cat_id > 0 && kWelcomeTpls[i].cat != cat_id) continue;
+        app.welcome_tpl_visible.push_back(i);
+        lv.add_item(kWelcomeTpls[i].name, app.icon(kWelcomeTpls[i].icon), -1);
+    }
+    if (!app.welcome_tpl_visible.empty()) {
+        algui_list_view_set_selected(app.welcome_tpl, 0);
+        if (app.welcome_tpl_desc) {
+            alg_widget_set_text(app.welcome_tpl_desc, kWelcomeTpls[app.welcome_tpl_visible[0]].desc);
+        }
+    } else if (app.welcome_tpl_desc) {
+        alg_widget_set_text(app.welcome_tpl_desc, "请选择一个程序模板以创建新工程。");
+    }
+}
+
+static void welcome_try_create(IdeApp& app) {
+    const std::string dir = welcome_path_text(app);
+    if (dir.empty()) {
+        refresh_welcome_path_warn(app);
+        if (app.welcome_path) {
+            algui_edit_box_shake(app.welcome_path);
+            alg_widget_set_focus(app.welcome_path);
+        }
+        return;
+    }
+    int32_t tpl_idx = 0;
+    const int32_t row = app.welcome_tpl ? algui_list_view_selected(app.welcome_tpl) : -1;
+    if (row >= 0 && row < static_cast<int32_t>(app.welcome_tpl_visible.size())) {
+        tpl_idx = app.welcome_tpl_visible[static_cast<size_t>(row)];
+    }
+    if (tpl_idx < 0 || tpl_idx >= static_cast<int32_t>(std::size(kWelcomeTpls))) tpl_idx = 0;
+    (void)create_new_project_in_workspace(app, kWelcomeTpls[tpl_idx].kind, "新建程序", dir);
+}
+
 void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_light) {
     app.light_theme = start_light;
     active_light_theme() = start_light;
@@ -2186,6 +2281,64 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     {
         auto& d_welcome = mount(app.welcome_panel, kWelcomePanelJson);
         app.welcome_recent_list = d_welcome.find("welcome_recent_list");
+        app.welcome_path = d_welcome.find("welcome_path");
+        app.welcome_path_warn = d_welcome.find("welcome_path_warn");
+        app.welcome_tpl = d_welcome.find("welcome_tpl");
+        app.welcome_cat_tree = d_welcome.find("welcome_cat_tree");
+        app.welcome_tpl_desc = d_welcome.find("welcome_tpl_desc");
+        if (app.welcome_path) {
+            algui_edit_box_on_change(app.welcome_path, [](alg_widget, void* u) {
+                if (auto* a = static_cast<IdeApp*>(u)) refresh_welcome_path_warn(*a);
+            }, &app);
+            refresh_welcome_path_warn(app);
+        }
+        if (app.welcome_cats.nodes.empty()) {
+            const int32_t r_all = app.welcome_cats.add(-1, "全部模板", CompIcon::Folder);
+#ifdef _WIN32
+            app.welcome_cats.add(r_all, "Windows 程序", CompIcon::FormFile);
+            app.welcome_cats.add(r_all, "Linux 程序", CompIcon::CodeFile);
+#else
+            app.welcome_cats.add(r_all, "Linux 程序", CompIcon::CodeFile);
+            app.welcome_cats.add(r_all, "Windows 程序", CompIcon::CodeFile);
+#endif
+            app.welcome_cats.add(r_all, "全平台程序", CompIcon::FormFile);
+        }
+        if (app.welcome_cat_tree) {
+            alg_item_model m{};
+            m.struct_size = sizeof(m);
+            m.user = &app.welcome_cats;
+            m.row_count = &tm_rows;
+            m.cell_text = &tm_text;
+            m.child_count = &tm_child_count;
+            m.child_at = &tm_child_at;
+            algui_tree_set_model(app.welcome_cat_tree, &m);
+            algui_tree_expand_all(app.welcome_cat_tree);
+            algui_tree_set_selected(app.welcome_cat_tree, 0);
+            algui_tree_on_select(app.welcome_cat_tree, [](alg_widget, int32_t id, void* u) {
+                if (auto* a = static_cast<IdeApp*>(u)) refresh_welcome_tpl_list(*a, id);
+            }, &app);
+        }
+        if (app.welcome_tpl) {
+            const float col_w[1] = {0.0f};
+            const char* col_t[1] = {"模板"};
+            algui::ListView(app.welcome_tpl)
+                .columns(col_w, col_t, 1)
+                .view_mode(ALG_LIST_VIEW_ICON)
+                .tile_size(134.0f, 74.0f)
+                .icon_size(22.0f)
+                .item_gap(8.0f);
+            algui_list_view_on_select(app.welcome_tpl, [](alg_widget, int32_t row, void* u) {
+                auto& a = *static_cast<IdeApp*>(u);
+                if (a.welcome_tpl_desc && row >= 0 &&
+                    row < static_cast<int32_t>(a.welcome_tpl_visible.size())) {
+                    alg_widget_set_text(a.welcome_tpl_desc, kWelcomeTpls[a.welcome_tpl_visible[static_cast<size_t>(row)]].desc);
+                }
+            }, &app);
+            algui_list_view_on_activate(app.welcome_tpl, [](alg_widget, int32_t, void* u) {
+                if (auto* a = static_cast<IdeApp*>(u)) welcome_try_create(*a);
+            }, &app);
+            refresh_welcome_tpl_list(app, 0);
+        }
         if (app.welcome_recent_list) {
             alg_list_column wcols[2]{
                 {"工程", 168.0f, 100.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
@@ -2202,20 +2355,28 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             refresh_welcome_recent_list(app);
         }
         d_welcome.on_command([&app](alg_widget, std::string_view cmd, std::string_view) {
-            if (cmd == "welcome.new") request_new_project_dialog(app);
-            else if (cmd == "welcome.open") request_open_eproject_dialog(app);
-            else if (cmd == "welcome.tpl_universal")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::UniversalApp, "新建全平台程序");
-            else if (cmd == "welcome.tpl_winform")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::WinForm, "新建窗口程序");
-            else if (cmd == "welcome.tpl_wincon")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::WinConsole, "新建控制台程序");
-            else if (cmd == "welcome.tpl_linuxcon")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::LinuxConsole, "新建Linux控制台");
-            else if (cmd == "welcome.tpl_linuxmod")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::LinuxModule, "新建Linux模块");
-            else if (cmd == "welcome.tpl_winmod")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::WinModule, "新建易语言模块");
+            if (cmd == "welcome.create") {
+                welcome_try_create(app);
+            } else if (cmd == "welcome.browse_path") {
+#ifdef _WIN32
+                std::string dir;
+                if (pick_native_folder(app, "选择工程创建目录", dir) && !dir.empty()) {
+                    if (app.welcome_path) alg_widget_set_text(app.welcome_path, dir.c_str());
+                    refresh_welcome_path_warn(app);
+                }
+#else
+                open_ide_file_dialog(
+                    app, ALGUI_FILE_DLG_FOLDER, "选择工程创建目录", nullptr,
+                    [&app](const std::string& dir) {
+                        if (dir.empty() || !app.welcome_path) return;
+                        alg_widget_set_text(app.welcome_path, dir.c_str());
+                        refresh_welcome_path_warn(app);
+                    },
+                    true);
+#endif
+            } else if (cmd == "welcome.open") {
+                request_open_eproject_dialog(app);
+            }
         });
     }
     {

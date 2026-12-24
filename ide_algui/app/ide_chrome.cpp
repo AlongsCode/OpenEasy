@@ -831,6 +831,8 @@ void setup_title_menu(IdeApp& app) {
     alg_widget_set_font_size(app.menu_bar, 12.0f);
     alg_widget_set_style_number(app.menu_bar, ALGUI_STYLE_MENU_BAR_PAD, 6.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(app.menu_bar, ALGUI_STYLE_MENU_BAR_GAP, 0.0f, ALG_STYLE_ANY_STATE);
+    // 仅顶栏已展开时，移入其他标题立即切换；未激活时仍只高亮。
+    alg_widget_set_style_number(app.menu_bar, ALGUI_STYLE_MENU_BAR_HOVER_MS, 0.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(app.menu_bar, ALGUI_STYLE_MENU_BAR_INSET_Y, 4.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_color_all(app.menu_bar, ALGUI_STYLE_MENU_BAR_LINE, {0, 0, 0, 0});
     alg_widget_set_style_color_all(app.menu_bar, ALGUI_STYLE_MENU_BAR_TEXT, {236, 236, 236, 255});

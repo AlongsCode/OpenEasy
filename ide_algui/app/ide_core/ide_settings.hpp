@@ -188,7 +188,6 @@ std::vector<IdeBuildAction> default_ide_post_build_actions();
 // 通用界面、保存、设计器与编译偏好（与 MFC IDE / easycl 共用 settings.json 中的 ui / compiler / designer / paths / editor 节）
 struct IdeGeneralSettings {
     // ui
-    bool show_new_project_dialog = false;
     // compiler
     uint32_t    entry_preference = 1;       // 1 = _启动窗口 (默认), 2 = _启动子程序（对齐 easycl --entry-preference <1|2>）
     std::string target_arch = "x86";        // 目标编译架构："x86" (Win32) | "x64" (Win64静态) | "linux-x64" (Linux glibc ELF)

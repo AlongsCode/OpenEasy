@@ -9,6 +9,13 @@
 #include <set>
 #include <regex>
 #include <yyjson.h>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 
 namespace easycore_ide {
 
@@ -1828,7 +1835,8 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
 
 
 bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind,
-                                     const std::string& project_name_utf8) {
+                                     const std::string& project_name_utf8,
+                                     const std::string& project_dir_utf8) {
     if (app.debug_readonly) return false;
 #ifndef _WIN32
     if (kind == core::ProjectTemplateKind::WinForm) {
@@ -1893,9 +1901,70 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
     }
     if (kind == core::ProjectTemplateKind::WinForm && active_build_arch(app) == core::BuildArch::LinuxX64)
         app.general_settings.target_arch = core::build_arch_key(core::BuildArch::X64);
+
+    // 指定创建路径：新工程直接落盘到该目录（e26 文本工程，目录名作为工程名）
+    if (!project_dir_utf8.empty()) {
+        namespace fs = std::filesystem;
+        size_t b = 0, e = project_dir_utf8.size();
+        while (b < e && (project_dir_utf8[b] == ' ' || project_dir_utf8[b] == '\t' ||
+                         project_dir_utf8[b] == '\r' || project_dir_utf8[b] == '\n')) ++b;
+        while (e > b && (project_dir_utf8[e - 1] == ' ' || project_dir_utf8[e - 1] == '\t' ||
+                         project_dir_utf8[e - 1] == '\r' || project_dir_utf8[e - 1] == '\n')) --e;
+        const std::string dir_utf8 = project_dir_utf8.substr(b, e - b);
+        auto fail = [&app](const std::string& msg) {
+            log_out(app, ALG_CONSOLE_ERROR, msg);
+            sync_status_and_title(app, msg.c_str());
+            open_ide_message_dialog(app, "新建工程失败", "无法在指定创建路径创建工程",
+                                    msg.c_str(), nullptr, ALG_MDLG_BUTTON_OK, nullptr);
+            return false;
+        };
+        if (dir_utf8.empty()) return fail("创建路径为空，请先设置创建路径。");
+        const fs::path dir_path = core::utf8_to_fs_path(dir_utf8);
+        std::error_code ec;
+        if (fs::exists(dir_path, ec) && !fs::is_directory(dir_path, ec)) {
+            return fail("创建路径不是目录：" + dir_utf8);
+        }
+        ec.clear();
+        if (fs::is_directory(dir_path, ec) && !fs::is_empty(dir_path, ec)) {
+            return fail("创建路径不是空目录，请选择空目录或输入不存在的目录名：" + dir_utf8);
+        }
+        fs::path leaf = dir_path.filename();
+        if (leaf.empty()) leaf = dir_path.parent_path().filename();
+        const std::string folder_name = core::fs_path_to_utf8(leaf);
+        if (folder_name.empty()) {
+            return fail("无法从创建路径取得工程名，请指定具体目录（如 D:/Projects/MyApp）：" + dir_utf8);
+        }
+        ec.clear();
+        fs::create_directories(dir_path, ec);
+        if (ec) {
+            return fail("无法创建目录：" + dir_utf8 + "（" + ec.message() + "）");
+        }
+        doc.raw.userInfo.programName = folder_name;
+        core::EzSaveOptions ez_opts;
+        std::string save_err;
+        fs::path written_manifest;
+        if (!core::save_project_as_ez_dir(doc, app.sdk_meta, dir_path, ez_opts, save_err, &written_manifest)) {
+            return fail("写入 e26 工程失败：" + save_err);
+        }
+        const fs::path manifest_path = !written_manifest.empty()
+            ? written_manifest
+            : (dir_path / core::utf8_to_fs_path(easy_lang::default_eproj_filename(folder_name)));
+        doc.project_format = core::ProjectFormat::EzDir;
+        doc.path_utf8 = core::fs_path_to_utf8(manifest_path);
+        doc.file_sha256 = ec::platform::sha256_file_hex(doc.path_utf8);
+        doc.dirty = false;
+        app.trust_registry.trust_project(doc.raw, doc.file_sha256);
+    }
     install_project_doc(app, std::move(doc), /*trusted=*/true, /*open_designer_if_form=*/true);
-    log_out(app, ALG_CONSOLE_INFO,
-            std::string("已新建 ") + core::template_kind_title(kind) + " 工程");
+    if (!app.project_doc.path_utf8.empty()) {
+        log_out(app, ALG_CONSOLE_INFO,
+                std::string("已新建 ") + core::template_kind_title(kind) + " 工程: " + app.project_doc.path_utf8);
+        sync_status_and_title(app, ("已创建工程: " + app.project_doc.path_utf8).c_str());
+        show_ide_toast(app, "已创建工程", 1);
+    } else {
+        log_out(app, ALG_CONSOLE_INFO,
+                std::string("已新建 ") + core::template_kind_title(kind) + " 工程");
+    }
     return true;
 }
 
@@ -1961,16 +2030,123 @@ void commit_active_input(IdeApp& app) {
     }
 }
 
-void request_new_project_dialog(IdeApp& app) {
+void request_new_project_page(IdeApp& app) {
     if (app.debug_readonly) return;
-    // 对齐原版易语言：当前工程有未保存修改时，点击“新建”先询问是否保存，确认后再弹出新建模板对话框
+    // 起始页承载新建表单：有未保存修改时先确认，再回到空工作区（起始页），由用户在起始页直接创建。
     (void)confirm_project_change(app, "新建工程", [&app]() {
-        open_new_project_dialog(app, true);
+        enter_empty_workspace(app, "新建工程：在起始页选择模板与创建路径");
     });
 }
 
+#ifdef _WIN32
+// 原生新版（Vista+ Common Item Dialog / IFileOpenDialog）文件/文件夹选择器：
+// 现代资源管理器风格，替代 IDE 自绘文件对话框。
+static bool native_pick_path_utf8(IdeApp& app, bool pick_folder, const char* title,
+                                  const std::string& initial_dir_utf8, std::string& out_utf8) {
+    const HRESULT init_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool did_init = SUCCEEDED(init_hr);
+    if (FAILED(init_hr) && init_hr != RPC_E_CHANGED_MODE) return false;
+    bool ok = false;
+    IFileOpenDialog* dlg = nullptr;
+    HRESULT hr = ::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&dlg));
+    if (SUCCEEDED(hr) && dlg) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dlg->GetOptions(&opts))) {
+            opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+            if (pick_folder) opts |= FOS_PICKFOLDERS;
+            else opts |= FOS_FILEMUSTEXIST;
+            dlg->SetOptions(opts);
+        }
+        if (title && title[0]) {
+            const std::wstring wt = core::utf8_to_fs_path(title).wstring();
+            dlg->SetTitle(wt.c_str());
+        }
+        if (!pick_folder) {
+            COMDLG_FILTERSPEC types[] = {
+                {L"易镜工程 (*.eproj;*.e)", L"*.eproj;*.e"},
+                {L"易镜 e26 工程 (*.eproj)", L"*.eproj"},
+                {L"旧版二进制工程 (*.e)", L"*.e"},
+                {L"所有文件 (*.*)", L"*.*"},
+            };
+            dlg->SetFileTypes(static_cast<UINT>(sizeof(types) / sizeof(types[0])), types);
+            dlg->SetFileTypeIndex(1);
+        }
+        if (!initial_dir_utf8.empty()) {
+            const std::wstring wdir = core::utf8_to_fs_path(initial_dir_utf8).wstring();
+            IShellItem* folder = nullptr;
+            if (SUCCEEDED(::SHCreateItemFromParsingName(wdir.c_str(), nullptr, IID_PPV_ARGS(&folder))) && folder) {
+                dlg->SetFolder(folder);
+                folder->Release();
+            }
+        }
+        HWND owner = app.window ? static_cast<HWND>(alg_window_native_handle(app.window)) : nullptr;
+        if (SUCCEEDED(dlg->Show(owner))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+                PWSTR psz = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                    out_utf8 = core::fs_path_to_utf8(std::filesystem::path(psz));
+                    ::CoTaskMemFree(psz);
+                    ok = !out_utf8.empty();
+                }
+                item->Release();
+            }
+        }
+        dlg->Release();
+    }
+    if (did_init) ::CoUninitialize();
+    return ok;
+}
+#endif
+
+static std::string native_pick_dir_hint(const std::string& explicit_dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (explicit_dir.empty()) return {};
+    fs::path dir = core::utf8_to_fs_path(explicit_dir);
+    if (dir.empty()) return {};
+    if (fs::is_regular_file(dir, ec)) dir = dir.parent_path();
+    while (!dir.empty() && !fs::is_directory(dir, ec)) {
+        const fs::path parent = dir.parent_path();
+        if (parent == dir) break;
+        dir = parent;
+    }
+    return (!dir.empty() && fs::is_directory(dir, ec)) ? core::fs_path_to_utf8(dir) : std::string{};
+}
+
+bool pick_native_project_file(IdeApp& app, std::string& out_path_utf8) {
+#ifdef _WIN32
+    std::string init_hint;
+    if (app.project_doc.loaded && !app.project_doc.path_utf8.empty()) {
+        init_hint = core::utf8_to_fs_path(app.project_doc.path_utf8).parent_path().string();
+    }
+    const std::string init_dir = native_pick_dir_hint(init_hint);
+    return native_pick_path_utf8(app, false, "打开工程", init_dir, out_path_utf8);
+#else
+    (void)app; (void)out_path_utf8;
+    return false;
+#endif
+}
+
+bool pick_native_folder(IdeApp& app, const char* title, std::string& out_dir_utf8) {
+#ifdef _WIN32
+    const std::string init_dir = native_pick_dir_hint(out_dir_utf8);
+    return native_pick_path_utf8(app, true, title ? title : "选择文件夹", init_dir, out_dir_utf8);
+#else
+    (void)app; (void)title; (void)out_dir_utf8;
+    return false;
+#endif
+}
 
 void request_open_eproject_dialog_confirmed(IdeApp& app) {
+#ifdef _WIN32
+    std::string picked;
+    if (!pick_native_project_file(app, picked)) return;
+    defer_ui_task(app, [&app, picked]() {
+        request_open_eproject(app, picked, true);
+    });
+#else
     open_ide_file_dialog(
         app, ALGUI_FILE_DLG_OPEN, "打开易镜工程 (*.eproj) 或升级导入旧版 .e",
         "易镜工程 (*.eproj;*.e)|*.eproj;*.e|易镜 e26 工程 (*.eproj)|*.eproj|旧版二进制工程升级导入 (*.e)|*.e|所有文件 (*.*)|*.*",
@@ -1980,14 +2156,15 @@ void request_open_eproject_dialog_confirmed(IdeApp& app) {
             });
         },
         true);
+#endif
 }
 
 
 void request_open_eproject_dialog(IdeApp& app) {
     if (app.debug_readonly) return;
-    // 对齐原版易语言：当前工程有未保存修改时，点击“打开”先询问是否保存，确认后再弹出文件选择框
+    // 当前工程有未保存修改时，点击“打开”先询问是否保存，确认后弹出系统原生文件选择框
     (void)confirm_project_change(app, "打开工程", [&app]() {
-        request_open_eproject_dialog_confirmed(app);
+        defer_ui_task(app, [&app]() { request_open_eproject_dialog_confirmed(app); });
     });
 }
 

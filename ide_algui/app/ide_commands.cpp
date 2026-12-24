@@ -2273,7 +2273,7 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
         case IDE_CMD_FILE_NEW:
             app.intellisense.hide();
             app.sig_help.hide();
-            request_new_project_dialog(app);
+            request_new_project_page(app);
             return 1;
         case IDE_CMD_FIND:
             app.intellisense.hide();

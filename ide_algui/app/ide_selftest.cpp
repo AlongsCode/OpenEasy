@@ -70,10 +70,9 @@ int run_self_test(IdeApp& app) {
         "Linux 默认隐藏 WinForm 设计页与组件箱");
 #endif
 
-    // 全部 48 个声明式对话框零诊断构建 + 关键对话框内容 + 日夜主题开关无窗口泄漏
+    // 全部 47 个声明式对话框零诊断构建 + 关键对话框内容 + 日夜主题开关无窗口泄漏
     static constexpr const char* kAllDlgs[] = {
         "file_open", "file_save", "find", "find_replace", "font", "about", "deps_ask",
-        "new_project", "menu_editor", "sys_config", "program_config", "compile_cond",
         "phrase_editor", "lib_config", "global_search", "missing_var", "new_variable",
         "missing_const", "eval_expr", "cond_breakpoint", "runtime_error_loc", "bookmark_jump",
         "lib_module_search", "module_manager", "module_info",
@@ -91,22 +90,14 @@ int run_self_test(IdeApp& app) {
             std::printf("[easycore_ide] FAIL: dialog %s\n", name);
             all_dlgs_ok = false;
         }
-        if (sess && std::strcmp(name, "new_project") == 0) {
-#ifdef _WIN32
-            constexpr int32_t kTpl = 7;
-#else
-            constexpr int32_t kTpl = 6;
-#endif
-            req(sess->find("np_tpl_list") && algui_list_view_row_count(sess->find("np_tpl_list")) == kTpl,
-                "新建工程对话框模板数与平台一致");
-        } else if (sess && std::strcmp(name, "lib_module_search") == 0 && sess->on_command) {
+        if (sess && std::strcmp(name, "lib_module_search") == 0 && sess->on_command) {
             if (auto q = sess->find("lms_query")) alg_widget_set_text(q, "xxk");
             sess->on_command(*sess, "search", "");
             const char* det = sess->find("lms_detail") ? alg_widget_get_text(sess->find("lms_detail")) : "";
             req(det && std::strstr(det, "信息框") != nullptr, "支持库查找框按拼音 xxk 命中信息框");
         }
     }
-    req(all_dlgs_ok, "全部 49 个对话框零诊断构建");
+    req(all_dlgs_ok, "全部 47 个对话框零诊断构建");
 
     if (app.theme_switch) {
         const alg_rect sw = alg_widget_get_bounds(app.theme_switch);

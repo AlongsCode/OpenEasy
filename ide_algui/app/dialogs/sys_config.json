@@ -208,8 +208,8 @@
                                   "class": "dlg-row",
                                   "style": { "flex": "1", "height": "24px", "gap": "6px", "align-items": "center" },
                                   "children": [
-                                    { "type": "label", "class": "dlg-label", "text": "代码头栏位置：", "style": { "width": "84px" } },
-                                    { "type": "combo_box", "id": "sc_code_header_pos", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["代码编辑器上方", "代码编辑器下方"], "selected": 0 }
+                                    { "type": "label", "class": "dlg-label", "text": "文档标签栏位置：", "style": { "width": "98px" } },
+                                    { "type": "combo_box", "id": "sc_code_header_pos", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["文档区上方", "文档区下方"], "selected": 0 }
                                   ]
                                 }
                               ]

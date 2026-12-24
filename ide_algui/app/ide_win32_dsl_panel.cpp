@@ -123,6 +123,7 @@ void apply_dsl_collapse_layout(IdeApp& app, IdeApp::Win32DslPanel& d) {
     if (d.status_lbl) alg_widget_set_visible(d.status_lbl, exp ? 1 : 0);
     if (d.btn_apply) alg_widget_set_visible(d.btn_apply, exp ? 1 : 0);
     if (d.btn_revert) alg_widget_set_visible(d.btn_revert, exp ? 1 : 0);
+    if (d.header_sep) alg_widget_set_visible(d.header_sep, exp ? 1 : 0);
     if (d.editor) alg_widget_set_visible(d.editor, exp ? 1 : 0);
     if (d.btn_toggle) {
         alg_widget_set_text(d.btn_toggle, exp ? "›" : "‹");

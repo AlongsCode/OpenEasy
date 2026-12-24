@@ -636,11 +636,12 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
     if (app.dock && app.slot_align_tb) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, is_designer);
     }
-    // 左侧停靠页自动切换：窗口设计器页显示「属性」窗口设置页，其他页面显示「程序」页
+    // 左侧停靠页自动切换：切到设计器页时显示「属性」，切到代码页时仅在当前停在「属性」页才切回「程序」（不打断正在查看「支持库」）
     if (app.dock) {
         if (is_designer) {
             if (app.slot_prop) algui::DockPane(app.dock).select(app.slot_prop);
-        } else if (app.slot_prog) {
+        } else if (app.slot_prog && app.slot_prop &&
+                   algui_dock_selected(app.dock, app.slot_prop) == app.slot_prop) {
             algui::DockPane(app.dock).select(app.slot_prog);
         }
     }
@@ -674,6 +675,10 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
                                 app.form_h = std::max<int32_t>(100, app.fne_host.live_units().front().height);
                                 app.form_title = app.fne_host.live_units().front().name;
                             }
+                            if (!same_form) {
+                                app.selected_live_unit = 0u;
+                                app.selected_live_units.clear();
+                            }
                             const size_t keep_sel = (same_form && app.selected_live_unit < app.fne_host.live_units().size())
                                                         ? app.selected_live_unit
                                                         : 0u;
@@ -692,6 +697,8 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
                             app.form_h = std::max<int32_t>(100, app.fne_host.live_units().front().height);
                             app.form_title = app.fne_host.live_units().front().name;
                         }
+                        app.selected_live_unit = 0u;
+                        app.selected_live_units.clear();
                         refresh_prop_target_combo(app, 0u);
                     }
                 }
@@ -715,8 +722,6 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         if (using_universal(app) && app.universal.overlay && !app.universal.preview)
             alg_widget_set_focus(app.universal.overlay);
         else if (alg_widget c = active_designer_canvas(app)) alg_widget_set_focus(c);
-        // 切入设计器页时属性表默认定位到窗口本身（窗口设置），而不是保留上一个选中组件
-        if (app.fne_host.core_loaded()) refresh_prop_target_combo(app, 0u);
     }
     if (!is_designer) {
         if (alg_widget ce = app.active_code_editor()) alg_widget_set_focus(ce);
@@ -872,8 +877,8 @@ void apply_ide_theme(IdeApp& app) {
         alg_widget_set_style_color_all(app.dock, ALGUI_STYLE_DOCK_BORDER,
                                        lt ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255});
         for (auto& d : app.doc_list) {
-            for (alg_widget ln : {d.nav_line, d.nav_bottom_line}) {
-                if (ln) alg_widget_set_style_color_all(ln, ALG_STYLE_BACKGROUND,
+            if (d.nav_bottom_line) {
+                alg_widget_set_style_color_all(d.nav_bottom_line, ALG_STYLE_BACKGROUND,
                     lt ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255});
             }
         }

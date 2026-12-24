@@ -1548,9 +1548,8 @@ bool ensure_project_doc_ready(IdeApp& app) {
 }
 
 
-#ifdef _WIN32
 static void reveal_output_pane(IdeApp& app);
-#endif
+static void open_upgrade_fallback_readonly(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> fb, const char* status);
 
 
 void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
@@ -1772,9 +1771,47 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
             if (!ml.file.empty()) summary_line += "（" + ml.file + "）";
         }
         log_out(app, ALG_CONSOLE_ERROR, summary_line);
-#ifdef _WIN32
-        reveal_output_pane(app);
-#endif
+        if (!app.suppress_mru_persist) {
+            std::string first_missing;
+            std::string body =
+                "这是支持库缺失（不是编译工具链问题）。\n"
+                "对应组件在设计器里会先显示为红色占位框，原属性数据已保留；\n"
+                "在装齐支持库前不建议覆盖保存原工程。\n";
+            for (const auto& ml : missing_libs) {
+                if (first_missing.empty() && !ml.file.empty()) {
+                    first_missing = ml.file;
+                    if (first_missing.size() > 4) {
+                        std::string ext = first_missing.substr(first_missing.size() - 4);
+                        for (char& ch : ext) {
+                            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                        }
+                        if (ext == ".fne" || ext == ".fnr") first_missing.resize(first_missing.size() - 4);
+                    }
+                }
+                const std::string ver_s = (ml.major > 0 || ml.minor > 0)
+                    ? (std::to_string(ml.major) + "." + std::to_string(ml.minor) + "版")
+                    : std::string{};
+                const std::string disp = ml.name.empty() ? ml.file : (ml.name + (ver_s.empty() ? "" : (" " + ver_s)));
+                body += "\n★ 缺少支持库：" + disp + "（" + ml.file + "）";
+                if (!ml.guid.empty()) body += "\n    数字签名：" + ml.guid;
+                if (!ml.reason.empty()) body += "\n    原因：" + ml.reason;
+            }
+            const std::string footer =
+                "菜单路径：点击「T.工具 -> 支持库包管理...」在线安装，或点击「T.工具 -> L.支持库配置...」检查本地目录。\n"
+                "点击「是」立即打开支持库包管理。";
+            defer_ui_task(app, [&app, body, footer, first_missing]() {
+                open_ide_message_dialog(
+                    app, "缺少支持库", "工程引用的支持库未安装",
+                    body.c_str(), footer.c_str(),
+                    ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO, nullptr,
+                    [&app, first_missing](int32_t btn, bool) {
+                        if (btn == ALG_MDLG_BUTTON_YES) {
+                            open_pkg_manager_dialog(app, true, first_missing);
+                        }
+                    },
+                    true);
+            });
+        }
     } else {
         sync_status_and_title(app);
     }
@@ -1930,6 +1967,7 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
         doc.file_sha256 = ec::platform::sha256_file_hex(doc.path_utf8);
         doc.dirty = false;
         app.trust_registry.trust_project(doc.raw, doc.file_sha256);
+        remember_ide_file_dialog_dir(app, ALGUI_FILE_DLG_FOLDER, dir_utf8);
     }
     install_project_doc(app, std::move(doc), /*trusted=*/true, /*open_designer_if_form=*/true);
     if (!app.project_doc.path_utf8.empty()) {
@@ -2076,29 +2114,12 @@ static bool native_pick_path_utf8(IdeApp& app, bool pick_folder, const char* tit
 }
 #endif
 
-static std::string native_pick_dir_hint(const std::string& explicit_dir) {
-    namespace fs = std::filesystem;
-    std::error_code ec;
-    if (explicit_dir.empty()) return {};
-    fs::path dir = core::utf8_to_fs_path(explicit_dir);
-    if (dir.empty()) return {};
-    if (fs::is_regular_file(dir, ec)) dir = dir.parent_path();
-    while (!dir.empty() && !fs::is_directory(dir, ec)) {
-        const fs::path parent = dir.parent_path();
-        if (parent == dir) break;
-        dir = parent;
-    }
-    return (!dir.empty() && fs::is_directory(dir, ec)) ? core::fs_path_to_utf8(dir) : std::string{};
-}
-
 bool pick_native_project_file(IdeApp& app, std::string& out_path_utf8) {
 #ifdef _WIN32
-    std::string init_hint;
-    if (app.project_doc.loaded && !app.project_doc.path_utf8.empty()) {
-        init_hint = core::fs_path_to_utf8(core::utf8_to_fs_path(app.project_doc.path_utf8).parent_path());
-    }
-    const std::string init_dir = native_pick_dir_hint(init_hint);
-    return native_pick_path_utf8(app, false, "打开工程", init_dir, out_path_utf8);
+    const std::string init_dir = resolve_ide_file_dialog_dir(app, ALGUI_FILE_DLG_OPEN, nullptr);
+    if (!native_pick_path_utf8(app, false, "打开工程", init_dir, out_path_utf8)) return false;
+    remember_ide_file_dialog_dir(app, ALGUI_FILE_DLG_OPEN, out_path_utf8);
+    return true;
 #else
     (void)app; (void)out_path_utf8;
     return false;
@@ -2107,8 +2128,11 @@ bool pick_native_project_file(IdeApp& app, std::string& out_path_utf8) {
 
 bool pick_native_folder(IdeApp& app, const char* title, std::string& out_dir_utf8) {
 #ifdef _WIN32
-    const std::string init_dir = native_pick_dir_hint(out_dir_utf8);
-    return native_pick_path_utf8(app, true, title ? title : "选择文件夹", init_dir, out_dir_utf8);
+    const std::string init_dir = resolve_ide_file_dialog_dir(
+        app, ALGUI_FILE_DLG_FOLDER, out_dir_utf8.empty() ? nullptr : out_dir_utf8.c_str());
+    if (!native_pick_path_utf8(app, true, title ? title : "选择文件夹", init_dir, out_dir_utf8)) return false;
+    remember_ide_file_dialog_dir(app, ALGUI_FILE_DLG_FOLDER, out_dir_utf8);
+    return true;
 #else
     (void)app; (void)title; (void)out_dir_utf8;
     return false;
@@ -2230,19 +2254,35 @@ void request_export_legacy_e_dialog(IdeApp& app) {
 }
 
 
-#ifndef _WIN32
-static void open_upgrade_fallback_readonly(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> fb, const char* status) {
-    (void)app; (void)fb; (void)status;
-}
-#endif
-
-#ifdef _WIN32
 static void reveal_output_pane(IdeApp& app) {
     if (app.dock && app.slot_output) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_output, true).select(app.slot_output);
     }
 }
 
+static void open_upgrade_fallback_readonly(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> fb, const char* status) {
+    if (!fb || !fb->loaded) return;
+    log_out(app, ALG_CONSOLE_WARN, "自动升级未完成，已按只读安全查看模式打开原工程；详细信息见输出栏。");
+    sync_status_and_title(app, status ? status : "自动升级未完成，已只读打开原工程");
+    install_project_doc(app, std::move(*fb), /*trusted=*/false, false);
+    reveal_output_pane(app);
+}
+
+static std::filesystem::path upgrade_cache_base_dir() {
+    namespace fs = std::filesystem;
+#ifdef _WIN32
+    const std::string base = ec::platform::env_get("LOCALAPPDATA");
+    if (!base.empty()) return core::utf8_to_fs_path(base) / "OpenEasy" / "upgrade-cache";
+#else
+    const std::string xdg = ec::platform::env_get("XDG_CACHE_HOME");
+    if (!xdg.empty()) return core::utf8_to_fs_path(xdg) / "OpenEasy" / "upgrade-cache";
+    const std::string home = ec::platform::env_get("HOME");
+    if (!home.empty()) return core::utf8_to_fs_path(home) / ".cache" / "OpenEasy" / "upgrade-cache";
+#endif
+    return {};
+}
+
+#ifdef _WIN32
 static core::MigrationDiagnosticSummary load_migration_diagnostic(const IdeApp::MigrationResult& result) {
     auto parsed = core::parse_migration_diagnostic(result.diagnostic);
     if (!parsed.parsed_json && !result.report.empty()) {
@@ -2260,8 +2300,6 @@ static core::MigrationDiagnosticSummary load_migration_diagnostic(const IdeApp::
     }
     return parsed;
 }
-
-static void open_upgrade_fallback_readonly(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> fb, const char* status);
 
 static void ALG_CALL poll_project_migration(alg_engine engine, alg_timer id, void* context) {
     auto& app = *static_cast<IdeApp*>(context);
@@ -2332,16 +2370,6 @@ static void ALG_CALL poll_project_migration(alg_engine engine, alg_timer id, voi
     defer_ui_task(app, [&app, output = result.output]() {
         request_open_eproject(app, output, /*prompt_trust=*/false);
     });
-}
-
-static void open_upgrade_fallback_readonly(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> fb, const char* status) {
-    if (!fb || !fb->loaded) return;
-    log_out(app, ALG_CONSOLE_WARN, "自动升级未完成，已按只读安全查看模式打开原工程；详细信息见输出栏。");
-    sync_status_and_title(app, status ? status : "自动升级未完成，已只读打开原工程");
-    install_project_doc(app, std::move(*fb), /*trusted=*/false, false);
-#ifdef _WIN32
-    reveal_output_pane(app);
-#endif
 }
 
 static void offer_ert_migration(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> doc) {
@@ -2761,11 +2789,10 @@ static void expand_binary_e_doc_to_ez_and_open(
     bool saved = attempt_save_ez(target_eproj, source_dir_override, err, written_manifest);
     if (!saved) {
         // 源目录不可写或存在冲突时，自动改写到本地升级缓存目录，仍不弹窗。
-        const std::string local_app = ec::platform::env_get("LOCALAPPDATA");
-        if (!local_app.empty()) {
+        const fs::path cache_base = upgrade_cache_base_dir();
+        if (!cache_base.empty()) {
             std::error_code cec;
             const std::string sha16 = pending->file_sha256.empty() ? "unknown" : pending->file_sha256.substr(0, 16);
-            const fs::path cache_base = core::utf8_to_fs_path(local_app) / "OpenEasy" / "upgrade-cache";
             fs::path cache_dir = cache_base / core::utf8_to_fs_path(sha16);
             for (int n = 2; fs::exists(cache_dir, cec) && n < 100; ++n) {
                 cache_dir = cache_base / core::utf8_to_fs_path(sha16 + "-" + std::to_string(n));
@@ -2893,11 +2920,10 @@ void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trust
             }
         }
         if (target_eproj == default_eproj) {
-            const std::string local_app = ec::platform::env_get("LOCALAPPDATA");
-            if (!local_app.empty()) {
+            const fs::path cache_base = upgrade_cache_base_dir();
+            if (!cache_base.empty()) {
                 const std::string sha16 = pending->file_sha256.empty() ? "unknown" : pending->file_sha256.substr(0, 16);
-                const fs::path cache_dir = core::utf8_to_fs_path(local_app) / "OpenEasy" / "upgrade-cache" /
-                                           core::utf8_to_fs_path(sha16 + "-" + orig_stem);
+                const fs::path cache_dir = cache_base / core::utf8_to_fs_path(sha16 + "-" + orig_stem);
                 std::error_code mkec;
                 fs::create_directories(cache_dir, mkec);
                 if (!mkec) {

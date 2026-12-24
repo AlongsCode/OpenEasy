@@ -1956,13 +1956,18 @@ static std::string welcome_path_text(IdeApp& app) {
     return p.substr(b, e - b + 1);
 }
 
-static void refresh_welcome_path_warn(IdeApp& app) {
+static void refresh_welcome_path_warn(IdeApp& app, const char* error_msg = nullptr) {
     if (!app.welcome_path_warn) return;
+    if (error_msg && error_msg[0] != '\0') {
+        alg_widget_set_text(app.welcome_path_warn, error_msg);
+        alg_widget_set_style_color_all(app.welcome_path_warn, "color", alg_color{229, 57, 53, 255});
+        return;
+    }
     const bool empty = welcome_path_text(app).empty();
     alg_widget_set_text(app.welcome_path_warn,
-                        empty ? "请先设置创建路径" : "可直接输入目录，或点击「浏览...」选择文件夹");
-    alg_widget_set_style_color_all(app.welcome_path_warn, "color",
-                                   empty ? alg_color{229, 57, 53, 255} : alg_color{140, 140, 146, 255});
+                        empty ? "可选：留空直接新建内存临时工程，或选择空目录创建到磁盘"
+                              : "将在该目录创建 e26 文本工程（目录名即工程名）");
+    alg_widget_set_style_color_all(app.welcome_path_warn, "color", alg_color{140, 140, 146, 255});
 }
 
 struct WelcomeTplItem {
@@ -2024,21 +2029,19 @@ static void refresh_welcome_tpl_list(IdeApp& app, int32_t cat_id) {
 
 static void welcome_try_create(IdeApp& app) {
     const std::string dir = welcome_path_text(app);
-    if (dir.empty()) {
-        refresh_welcome_path_warn(app);
-        if (app.welcome_path) {
-            algui_edit_box_shake(app.welcome_path);
-            alg_widget_set_focus(app.welcome_path);
-        }
-        return;
-    }
     int32_t tpl_idx = 0;
     const int32_t row = app.welcome_tpl ? algui_list_view_selected(app.welcome_tpl) : -1;
     if (row >= 0 && row < static_cast<int32_t>(app.welcome_tpl_visible.size())) {
         tpl_idx = app.welcome_tpl_visible[static_cast<size_t>(row)];
     }
     if (tpl_idx < 0 || tpl_idx >= static_cast<int32_t>(std::size(kWelcomeTpls))) tpl_idx = 0;
-    (void)create_new_project_in_workspace(app, kWelcomeTpls[tpl_idx].kind, "新建程序", dir);
+    if (!create_new_project_in_workspace(app, kWelcomeTpls[tpl_idx].kind, "新建程序", dir) && !dir.empty()) {
+        refresh_welcome_path_warn(app, "创建路径不可用，请选择空目录或输入新目录名");
+        if (app.welcome_path) {
+            algui_edit_box_shake(app.welcome_path);
+            alg_widget_set_focus(app.welcome_path);
+        }
+    }
 }
 
 void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_light) {
@@ -2131,6 +2134,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.slot_telemetry = dock.add("诊断监控", app.slot_hint, ALGUI_DOCK_CENTER);
     dock.select(start_code ? app.slot_errors : app.slot_hint);
 
+    // 对齐工具条独立占第二行（仅在窗口设计器页面显示，切到代码页或起始页时由 sync_context_for_active_tab 隐藏并收起整行），
+    // 避免与标准+编译工具条挤在同一行时在 1280px 窄屏/高缩放下裁切右侧按钮。
+    app.slot_align_tb  = add_dock_toolbar(app, true);
     app.slot_std_tb    = add_dock_toolbar(app, false);
     app.slot_build_tb  = dock.add("快速编译工具条", app.slot_std_tb, ALGUI_DOCK_RIGHT);
     alg_widget_set_style_number(app.slot_build_tb, "dock-toolbar-inset", 0.0f, ALG_STYLE_ANY_STATE);
@@ -2142,11 +2148,6 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     alg_widget_set_style_color(app.slot_build_tb, "dock-grip-color", {145, 132, 238, 255}, ALG_STATE_HOVER);
     alg_widget_set_style_number(app.slot_build_tb, ALGUI_STYLE_DOCK_TOOLBAR_WIDTH, 412.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(app.slot_build_tb, ALGUI_STYLE_DOCK_TOOLBAR_HEIGHT, 26.0f, ALG_STYLE_ANY_STATE);
-
-    // 对齐工具条排在顶部工具条最右端（快速编译工具条之后），用 dock-toolbar-inset 留出一小段间隔；
-    // 仅在设计器页面显示，切到其他页面时由 sync_context_for_active_tab 隐藏并收起整行。
-    app.slot_align_tb  = add_dock_toolbar(app, true, app.slot_build_tb, ALGUI_DOCK_RIGHT);
-    alg_widget_set_style_number(app.slot_align_tb, "dock-toolbar-inset", 6.0f, ALG_STYLE_ANY_STATE);
 
     // 4) 中央文档宿主容器：在 VS 2026 卡片式 Tabbed MDI（doc_tabs）与空工作区起始页（welcome_panel）间零重建切换
     auto docs_host = algui::column(algui::Ui(app.slot_docs)).gap(0.0f);
@@ -2377,8 +2378,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             if (cmd == "welcome.create") {
                 welcome_try_create(app);
             } else if (cmd == "welcome.browse_path") {
+                std::string dir = welcome_path_text(app);
 #ifdef _WIN32
-                std::string dir;
                 if (pick_native_folder(app, "选择工程创建目录", dir) && !dir.empty()) {
                     if (app.welcome_path) alg_widget_set_text(app.welcome_path, dir.c_str());
                     refresh_welcome_path_warn(app);
@@ -2386,12 +2387,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
 #else
                 open_ide_file_dialog(
                     app, ALGUI_FILE_DLG_FOLDER, "选择工程创建目录", nullptr,
-                    [&app](const std::string& dir) {
-                        if (dir.empty() || !app.welcome_path) return;
-                        alg_widget_set_text(app.welcome_path, dir.c_str());
+                    [&app](const std::string& picked) {
+                        if (picked.empty() || !app.welcome_path) return;
+                        alg_widget_set_text(app.welcome_path, picked.c_str());
                         refresh_welcome_path_warn(app);
                     },
-                    true);
+                    true, 0, nullptr, nullptr, dir.empty() ? nullptr : dir.c_str());
 #endif
             } else if (cmd == "welcome.open") {
                 request_open_eproject_dialog(app);

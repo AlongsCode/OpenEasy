@@ -338,7 +338,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             "调试参数拆分、F5/.epk 门控、变量表零抖动列宽与右键包裹/转换/屏蔽动作");
     }
 
-    // 对齐工具条：仅设计器页显示，位于顶部工具条行最右端（快速编译工具条之后），代码页隐藏并收起整行
+    // 对齐工具条：仅设计器页显示，独立排在顶部工具条第二行（避免 1280px 窄屏裁切），代码页隐藏并收起整行
     if (app.doc_tabs && app.doc_list.size() >= 2 && app.dock && app.slot_align_tb &&
         app.slot_std_tb && app.slot_build_tb) {
         const int32_t prev_tab = algui_tab_selected(app.doc_tabs);
@@ -349,8 +349,8 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         const bool align_shown = algui_dock_pane_rect(app.dock, app.slot_align_tb, &ra) != 0;
         const bool row_ok = algui_dock_pane_rect(app.dock, app.slot_std_tb, &rs) != 0 &&
                             algui_dock_pane_rect(app.dock, app.slot_build_tb, &rb) != 0 &&
-                            std::fabs(ra.y - rs.y) < 2.0f && std::fabs(rb.y - rs.y) < 2.0f &&
-                            ra.x >= rb.x + rb.w;
+                            std::fabs(rb.y - rs.y) < 2.0f && rb.x >= rs.x + rs.w - 2.0f &&
+                            ra.y >= rs.y + rs.h - 2.0f;
         bool side_ok = false;
         alg_rect pr{};
         const bool prog_ok = algui_dock_pane_rect(app.dock, app.slot_prog, &pr) != 0;
@@ -386,18 +386,28 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         }
         select_doc_tab(app, 1);
         const bool prog_page_ok = algui_dock_selected(app.dock, app.slot_prog) == app.slot_prog;
+        // 在代码页浏览「支持库」时，再次切代码页不应强行踢回「程序」页
+        bool keep_lib_tab_ok = true;
+        if (app.slot_lib) {
+            algui::DockPane(app.dock).select(app.slot_lib);
+            select_doc_tab(app, 1);
+            keep_lib_tab_ok = (algui_dock_selected(app.dock, app.slot_lib) == app.slot_lib);
+            algui::DockPane(app.dock).select(app.slot_prog);
+        }
         bool header_pos_ok = true;
         if (app.doc_list.size() >= 2 && app.doc_list[1].kind == DocTabInfo::Kind::Code) {
             const int orig_pos = app.editor_settings.code_header_position;
             app.editor_settings.code_header_position = 0;
             apply_code_editor_settings(app);
             alg_window_render_to_png(app.window, nullptr, 0, 0);
+            alg_rect pr_code{};
+            const bool pr_code_ok = algui_dock_pane_rect(app.dock, app.slot_prog, &pr_code) != 0;
             const alg_rect page_above = alg_widget_get_bounds(app.doc_list[1].page);
             const alg_rect ed_above = alg_widget_get_bounds(app.doc_list[1].editor);
             const alg_rect nav_above = alg_widget_get_bounds(app.doc_list[1].nav_host);
             alg_rect ai_above{};
-            const bool ai_above_ok = prog_ok && algui_dock_pane_rect(app.dock, app.slot_ai, &ai_above) != 0 &&
-                                     std::fabs(ai_above.y - pr.y) < 1.5f;
+            const bool ai_above_ok = pr_code_ok && algui_dock_pane_rect(app.dock, app.slot_ai, &ai_above) != 0 &&
+                                     std::fabs(ai_above.y - pr_code.y) < 1.5f;
             app.editor_settings.code_header_position = 1;
             apply_code_editor_settings(app);
             alg_window_render_to_png(app.window, nullptr, 0, 0);
@@ -405,10 +415,11 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             const alg_rect ed_below = alg_widget_get_bounds(app.doc_list[1].editor);
             const alg_rect nav_below = alg_widget_get_bounds(app.doc_list[1].nav_host);
             alg_rect ai_below{};
-            const bool ai_below_ok = prog_ok && algui_dock_pane_rect(app.dock, app.slot_ai, &ai_below) != 0 &&
-                                     std::fabs(ai_below.y - pr.y) < 1.5f;
-            header_pos_ok = std::fabs(page_above.y - (pr.y + 22.0f)) < 1.5f &&
-                            std::fabs(page_below.y - pr.y) < 1.5f &&
+            const bool ai_below_ok = pr_code_ok && algui_dock_pane_rect(app.dock, app.slot_ai, &ai_below) != 0 &&
+                                     std::fabs(ai_below.y - pr_code.y) < 1.5f;
+            header_pos_ok = pr_code_ok &&
+                            std::fabs(page_above.y - (pr_code.y + 22.0f)) < 1.5f &&
+                            std::fabs(page_below.y - pr_code.y) < 1.5f &&
                             std::fabs(nav_above.y - page_above.y) < 1.5f &&
                             ed_above.y >= nav_above.y + nav_above.h - 1.5f &&
                             std::fabs(nav_below.y - page_below.y) < 1.5f &&
@@ -421,8 +432,9 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         }
         alg_rect hidden_ra{};
         const bool align_hidden = algui_dock_pane_rect(app.dock, app.slot_align_tb, &hidden_ra) == 0;
-        req(align_shown && row_ok && align_hidden && side_ok && header_pos_ok && prop_page_ok && prog_page_ok,
-            "对齐工具条归位、页眉/头栏/源码侧栏同线对齐、文档标签栏上/下位置切换、设计/代码页属性与程序停靠页切换");
+        req(align_shown && row_ok && align_hidden && side_ok && header_pos_ok &&
+                prop_page_ok && prog_page_ok && keep_lib_tab_ok,
+            "对齐工具条第二行显示与收起、页眉/头栏/源码侧栏同线对齐、文档标签栏上/下位置切换、设计/代码页属性与程序停靠页切换");
         if (prev_tab >= 0) select_doc_tab(app, prev_tab);
     }
 

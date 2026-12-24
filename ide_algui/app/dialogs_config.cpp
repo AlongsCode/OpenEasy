@@ -1459,7 +1459,8 @@ std::unique_ptr<DialogSession> open_lib_config_dialog(IdeApp& app, bool show,
                 }
                 std::string summary;
                 const bool applied = apply_support_library_selection(
-                    *st->app, selected_stems, /*persist_settings=*/true, /*sync_project=*/true, &summary);
+                    *st->app, selected_stems, /*persist_settings=*/true, /*sync_project=*/true, &summary,
+                    /*persist_cache=*/true, /*allow_project_dir=*/!st->app->safe_view_only);
                 if (!summary.empty()) {
                     log_out(*st->app, applied ? ALG_CONSOLE_INFO : ALG_CONSOLE_ERROR, summary);
                     if (!applied) {

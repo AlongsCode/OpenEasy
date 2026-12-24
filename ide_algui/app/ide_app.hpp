@@ -154,7 +154,6 @@ struct DocTabInfo {
     alg_widget  canvas =  0;
     bool        unsaved = false;
     alg_widget  nav_host =  0;
-    alg_widget  nav_line =  0;
     alg_widget  nav_bottom_line =  0;
     alg_widget  nav_obj_cb =  0;
     alg_widget  nav_sub_cb =  0;
@@ -1259,7 +1258,7 @@ void refresh_offline_meta_catalog(IdeApp& app);
 void rebuild_insert_menu(IdeApp& app);
 bool sync_project_library_directory(IdeApp& app, const std::string& project_path_utf8, bool force_rescan = true);
 bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::string& error);
-bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems, bool persist_settings, bool sync_project, std::string* out_summary = nullptr, bool persist_cache = true);
+bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems, bool persist_settings, bool sync_project, std::string* out_summary = nullptr, bool persist_cache = true, bool allow_project_dir = false);
 void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, bool trusted, std::vector<MissingLibIssue>* out_missing = nullptr);
 void load_trusted_project_libraries(IdeApp& app, bool trusted, std::vector<MissingLibIssue>* out_missing = nullptr);
 void load_startup_trusted_default_libraries(IdeApp& app);

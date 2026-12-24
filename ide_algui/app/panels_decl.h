@@ -452,7 +452,7 @@ inline constexpr const char* kWelcomePanelJson = R"JSON({
                   "style": { "height": "18px", "gap": "8px", "align-items": "center" },
                   "children": [
                     { "type": "label", "style": { "width": "72px" } },
-                    { "type": "label", "id": "welcome_path_warn", "class": "welcome-hint", "text": "请先设置创建路径", "style": { "flex": "1", "color": "#E53935", "height": "18px" } }
+                    { "type": "label", "id": "welcome_path_warn", "class": "welcome-hint", "text": "可选：留空直接新建内存临时工程，或选择空目录创建到磁盘", "style": { "flex": "1", "height": "18px" } }
                   ]
                 },
                 {
@@ -460,7 +460,7 @@ inline constexpr const char* kWelcomePanelJson = R"JSON({
                   "style": { "height": "34px", "gap": "8px", "align-items": "center" },
                   "children": [
                     { "type": "label", "class": "welcome-field", "text": "创建路径", "style": { "width": "72px" } },
-                    { "type": "edit_box", "id": "welcome_path", "class": "dlg-input", "style": { "flex": "1", "height": "34px", "placeholder": "选择或输入工程创建目录，例如 D 盘 Projects/MyApp" } },
+                    { "type": "edit_box", "id": "welcome_path", "class": "dlg-input", "style": { "flex": "1", "height": "34px", "placeholder": "留空建临时工程，或选择/输入空目录，例如 D 盘 Projects/MyApp" } },
                     { "type": "button", "id": "btn_welcome_browse", "class": "welcome-tpl-btn", "text": "浏览...", "command": "welcome.browse_path", "style": { "width": "76px", "height": "34px" } }
                   ]
                 }

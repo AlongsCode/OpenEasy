@@ -108,7 +108,7 @@ struct IdeEditorSettings {
     int                font_weight = 400;
     bool               font_italic = false;
     int                statement_lead = 4;
-    int                code_header_position = 0; // 0=代码编辑器的对象/事件头栏在上方(默认)，1=在下方
+    int                code_header_position = 0; // 0=文档标签栏在上方(默认)，1=在下方
     bool               dotted_branch_lines = true;
     bool               show_block_lines = true;
     bool               show_argument_lines = true;

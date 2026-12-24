@@ -72,7 +72,7 @@
 |---|---|---|---|---|
 | **Windows** | `win32` (x86) / `win64` (x64) | 动态 / 静态 `.exe`、`.dll`、`.ec`、`.epk` | 原生 Win32 窗体 / AlGUI 全平台界面 | 断点、单步、多线程、调用栈、变量改值 |
 | **Linux** | `linux-x64-glibc` (glibc 2.28+) | 静态 ELF 可执行文件 / 共享库 | 控制台 / AlGUI（X11 + Skia） | 断点、单步、多线程、调用栈、变量改值 |
-| **Android** | `arm64-v8a` / `x86_64` (API 28+) | `.so` 原生库、签名 `.apk`、可被 Java/Kotlin 调用的 `.aar` | AlGUI 原生宿主视图 + 软键盘 / 手势 | ADB 断点、单步、多线程、变量树 |
+| **Android** | `arm64-v8a` / `armeabi-v7a` / `x86_64` (API 28+) | `.so` 原生库、签名 `.apk`、可被 Java/Kotlin 调用的 `.aar` | AlGUI 原生宿主视图 + 软键盘 / 手势 | ADB 断点、单步、多线程、变量树 |
 
 ---
 

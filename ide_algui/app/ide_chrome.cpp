@@ -2134,9 +2134,6 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.slot_telemetry = dock.add("诊断监控", app.slot_hint, ALGUI_DOCK_CENTER);
     dock.select(start_code ? app.slot_errors : app.slot_hint);
 
-    // 对齐工具条独立占第二行（仅在窗口设计器页面显示，切到代码页或起始页时由 sync_context_for_active_tab 隐藏并收起整行），
-    // 避免与标准+编译工具条挤在同一行时在 1280px 窄屏/高缩放下裁切右侧按钮。
-    app.slot_align_tb  = add_dock_toolbar(app, true);
     app.slot_std_tb    = add_dock_toolbar(app, false);
     app.slot_build_tb  = dock.add("快速编译工具条", app.slot_std_tb, ALGUI_DOCK_RIGHT);
     alg_widget_set_style_number(app.slot_build_tb, "dock-toolbar-inset", 0.0f, ALG_STYLE_ANY_STATE);
@@ -2148,6 +2145,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     alg_widget_set_style_color(app.slot_build_tb, "dock-grip-color", {145, 132, 238, 255}, ALG_STATE_HOVER);
     alg_widget_set_style_number(app.slot_build_tb, ALGUI_STYLE_DOCK_TOOLBAR_WIDTH, 412.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(app.slot_build_tb, ALGUI_STYLE_DOCK_TOOLBAR_HEIGHT, 26.0f, ALG_STYLE_ANY_STATE);
+
+    // 启用工具条宽度不足自动折行：宽屏（可容纳时）对齐工具条直接排在快速编译工具条右侧；
+    // 窄屏/高缩放放不下时自动折到下一行完整显示；切回代码页或起始页时自动隐藏收起。
+    alg_widget_set_style_number(app.dock, "dock-toolbar-wrap", 1.0f, ALG_STYLE_ANY_STATE);
+    app.slot_align_tb  = add_dock_toolbar(app, true, app.slot_build_tb, ALGUI_DOCK_RIGHT);
+    alg_widget_set_style_number(app.slot_align_tb, "dock-toolbar-inset", 0.0f, ALG_STYLE_ANY_STATE);
 
     // 4) 中央文档宿主容器：在 VS 2026 卡片式 Tabbed MDI（doc_tabs）与空工作区起始页（welcome_panel）间零重建切换
     auto docs_host = algui::column(algui::Ui(app.slot_docs)).gap(0.0f);

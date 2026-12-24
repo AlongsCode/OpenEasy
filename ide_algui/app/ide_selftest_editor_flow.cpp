@@ -338,7 +338,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             "调试参数拆分、F5/.epk 门控、变量表零抖动列宽与右键包裹/转换/屏蔽动作");
     }
 
-    // 对齐工具条：仅设计器页显示，独立排在顶部工具条第二行（避免 1280px 窄屏裁切），代码页隐藏并收起整行
+    // 对齐工具条：仅设计器页显示；够宽时并排在顶部工具条右侧，窄屏放不下时自动折到下一行且不裁切，代码页隐藏收起
     if (app.doc_tabs && app.doc_list.size() >= 2 && app.dock && app.slot_align_tb &&
         app.slot_std_tb && app.slot_build_tb) {
         const int32_t prev_tab = algui_tab_selected(app.doc_tabs);
@@ -347,10 +347,38 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         const bool prop_page_ok = algui_dock_selected(app.dock, app.slot_prop) == app.slot_prop;
         alg_rect ra{}, rb{}, rs{};
         const bool align_shown = algui_dock_pane_rect(app.dock, app.slot_align_tb, &ra) != 0;
-        const bool row_ok = algui_dock_pane_rect(app.dock, app.slot_std_tb, &rs) != 0 &&
-                            algui_dock_pane_rect(app.dock, app.slot_build_tb, &rb) != 0 &&
-                            std::fabs(rb.y - rs.y) < 2.0f && rb.x >= rs.x + rs.w - 2.0f &&
-                            ra.y >= rs.y + rs.h - 2.0f;
+        const bool std_build_ok = algui_dock_pane_rect(app.dock, app.slot_std_tb, &rs) != 0 &&
+                                  algui_dock_pane_rect(app.dock, app.slot_build_tb, &rb) != 0 &&
+                                  std::fabs(rb.y - rs.y) < 2.0f && rb.x >= rs.x + rs.w - 2.0f;
+        const alg_rect dock_b = alg_widget_get_bounds(app.dock);
+        const bool fits_one_row = (rs.w + rb.w + 383.0f + 16.0f <= dock_b.w);
+        const bool row_ok = std_build_ok &&
+                            (fits_one_row
+                                 ? (std::fabs(ra.y - rs.y) < 2.0f && ra.x >= rb.x + rb.w - 1.0f)
+                                 : (ra.y >= rs.y + rs.h - 1.0f && std::fabs(ra.x - rs.x) < 2.0f &&
+                                    ra.w >= 380.0f));
+        // 额外验证：宽屏（1600px）自动排在同一行右侧，窄屏（1200px）自动折到下一行且宽度不裁切，恢复原宽后布局正常
+        bool wrap_adapt_ok = true;
+        if (app.window) {
+            const alg_size orig_sz = alg_window_client_size(app.window);
+            alg_window_inject_resize(app.window, 1600, static_cast<int32_t>(orig_sz.h));
+            alg_window_render_to_png(app.window, nullptr, 0, 0);
+            alg_rect wra{}, wrb{}, wrs{};
+            const bool wide_ok = algui_dock_pane_rect(app.dock, app.slot_align_tb, &wra) != 0 &&
+                                 algui_dock_pane_rect(app.dock, app.slot_std_tb, &wrs) != 0 &&
+                                 algui_dock_pane_rect(app.dock, app.slot_build_tb, &wrb) != 0 &&
+                                 std::fabs(wra.y - wrs.y) < 2.0f && wra.x >= wrb.x + wrb.w - 1.0f;
+            alg_window_inject_resize(app.window, 1200, static_cast<int32_t>(orig_sz.h));
+            alg_window_render_to_png(app.window, nullptr, 0, 0);
+            alg_rect nra{}, nrs{};
+            const bool wrapped_ok = algui_dock_pane_rect(app.dock, app.slot_align_tb, &nra) != 0 &&
+                                    algui_dock_pane_rect(app.dock, app.slot_std_tb, &nrs) != 0 &&
+                                    nra.y >= nrs.y + nrs.h - 1.0f && std::fabs(nra.x - nrs.x) < 2.0f &&
+                                    nra.w >= 380.0f;
+            alg_window_inject_resize(app.window, static_cast<int32_t>(orig_sz.w), static_cast<int32_t>(orig_sz.h));
+            alg_window_render_to_png(app.window, nullptr, 0, 0);
+            wrap_adapt_ok = wide_ok && wrapped_ok;
+        }
         bool side_ok = false;
         alg_rect pr{};
         const bool prog_ok = algui_dock_pane_rect(app.dock, app.slot_prog, &pr) != 0;
@@ -432,9 +460,9 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         }
         alg_rect hidden_ra{};
         const bool align_hidden = algui_dock_pane_rect(app.dock, app.slot_align_tb, &hidden_ra) == 0;
-        req(align_shown && row_ok && align_hidden && side_ok && header_pos_ok &&
+        req(align_shown && row_ok && wrap_adapt_ok && align_hidden && side_ok && header_pos_ok &&
                 prop_page_ok && prog_page_ok && keep_lib_tab_ok,
-            "对齐工具条第二行显示与收起、页眉/头栏/源码侧栏同线对齐、文档标签栏上/下位置切换、设计/代码页属性与程序停靠页切换");
+            "对齐工具条宽屏同行/窄屏自动折行与收起、页眉/头栏/源码侧栏同线对齐、文档标签栏上/下位置切换、设计/代码页属性与程序停靠页切换");
         if (prev_tab >= 0) select_doc_tab(app, prev_tab);
     }
 

@@ -453,7 +453,7 @@ pub fn close_all_files() {
 }
 
 /// Closes all open disk/memory files, active `dir` search handles, and media playback.
-/// Invoked by Wave 2 `FREE_LIB_DATA` cleanup.
+/// Invoked by `FREE_LIB_DATA` cleanup.
 #[cfg(windows)]
 pub(crate) fn find_first_entry(pattern: &str) -> Option<(*mut c_void, u32, String)> {
     win_api::find_first_entry(pattern)

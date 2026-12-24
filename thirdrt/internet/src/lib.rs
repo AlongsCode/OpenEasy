@@ -733,7 +733,7 @@ mod tests {
         assert_eq!(b2, "你好 HTTP读文件".as_bytes());
         let _ = http_thread.join();
 
-        // 2. 原版 SMTP 发信全链路 (slots 0..=5): AUTH LOGIN + 友好地址(全角〈〉) + 文件附件 + 数据附件
+        // 2. 原版 SMTP 发信流程 (slots 0..=5): AUTH LOGIN + 友好地址(全角〈〉) + 文件附件 + 数据附件
         let smtp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let smtp_port = smtp_listener.local_addr().unwrap().port();
         let smtp_captured = Arc::new(Mutex::new(Vec::<String>::new()));

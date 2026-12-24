@@ -77,7 +77,7 @@ else()
   set(_ide_yyjson yyjson)
 endif()
 
-# ---- Wave 2 共享基础库：easy_lang (.eproj / .ez / .ui.ez) 与 easy_libmeta (离线 lib.meta.json v2) ----
+# ---- 共享基础库：easy_lang (.eproj / .ez / .ui.ez) 与 easy_libmeta (离线 lib.meta.json v2) ----
 set(EASY_LANG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../easy_lang" "${CMAKE_CURRENT_BINARY_DIR}/easy_lang")
 if(TARGET easy_lang_yyjson)

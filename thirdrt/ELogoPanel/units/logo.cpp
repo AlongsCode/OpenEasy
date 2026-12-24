@@ -509,7 +509,7 @@ void Logo::move(Point target) {
     to = {from.x + delta.x, from.y + delta.y};
     const double right = wrap ? width : width - 1, bottom = wrap ? height : height - 1;
 
-    // ponytail: 超长环绕移动限制绘制段数，最终坐标仍按完整位移计算。
+    // 超长环绕移动限制绘制段数，最终坐标仍按完整位移计算。
     // 需要绘制全部笔迹时，可将后续线段分批交给窗口消息处理。
     constexpr int max_segments = 16384;
     for (int segment = 0; segment < max_segments; ++segment) {

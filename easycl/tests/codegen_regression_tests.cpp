@@ -1664,11 +1664,18 @@ void TestBatchRealWorldCompatibilityFixes() {
         m6.handlers[0].localVariables = {MakeVar(kHandleVar, "h", abi::sdt_int)};
         SetStatements(m6.handlers[0], {
             CallStmt(0u, 1u, {VarRef(kHandleVar)}),
-            CallStmt(1u, 0u, {VarRef(kHandleVar)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
         });
         const auto x64Out = Emit(m6, {&env.ertLib, &ptrLib, &env.win32Lib}, {mainId}, true);
         const auto mainFn6 = FnBody(x64Out.llvmModule, "@easy_method_04010001(");
-        CHECK(Has(mainFn6, "%sdk_ptr_ref") && Has(mainFn6, "alloca i64") && Has(mainFn6, "trunc i64"));
+        const bool hasD1010 = std::ranges::any_of(x64Out.warnings, [](const std::string& w) {
+            return Has(w, "警告(D1010)") && Has(w, "MakeHandle") && Has(w, "平台正整数型");
+        });
+        CHECK(Has(mainFn6, "%sdk_ptr_ref") && Has(mainFn6, "alloca i64") && Has(mainFn6, "trunc i64") && hasD1010);
+
+        m6.handlers[0].localVariables = {MakeVar(kHandleVar, "h", abi::sdt_ptr)};
+        const auto x64Clean = Emit(m6, {&env.ertLib, &ptrLib, &env.win32Lib}, {mainId}, true);
+        CHECK(x64Clean.warnings.empty());
     }
 
     // 9. 被屏蔽（0x20|0x40，实参为空）的 判断 / 如果 在标量栈帧与混合置入代码栈帧中均能正常生成代码

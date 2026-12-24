@@ -274,6 +274,22 @@
                 type = (ptrIntCompat ? argType : slot.type) |
                     (abi::HasFlag(arg.m_dwState, abi::ArgState::ReceiveVarOrOther) ? abi::dt_is_var : 0u);
                 if (ptrIntCompat) {
+                    if (target.is64Bit() && integerRange(slot.type).bits < 64) {
+                        const auto cmdName = (info.m_szName && *info.m_szName)
+                            ? text::DecodeLibraryText(info.m_szName, libraries[library]->m_nLanguage)
+                            : std::format("命令{}", command);
+                        const auto argName = (arg.m_szName && *arg.m_szName)
+                            ? text::DecodeLibraryText(arg.m_szName, libraries[library]->m_nLanguage)
+                            : std::format("参数{}", i + 1);
+                        const auto expectedType = argType == platformUInt ? "平台正整数型" : "平台整数型";
+                        const auto actualType = program::BuiltinTypeName(slot.type);
+                        const auto warning = std::format(
+                            "警告(D1010): 隐式整数窄化可能丢失高位，x64 下将 32 位“{}”变量传给库命令“{}”的指针宽度参考参数“{}”（{}），建议改用“{}”。 {}",
+                            actualType.empty() ? "整数型" : actualType, cmdName, argName, expectedType, expectedType,
+                            statementLocation(currentRow ? currentRow->offset : runtimeOffset));
+                        if (std::ranges::find(records.warnings, warning) == records.warnings.end())
+                            records.warnings.push_back(warning);
+                    }
                     const string argIr = scalarType(argType);
                     const string slotIr = scalarType(slot.type);
                     auto curVal = w.value("load " + slotIr + ", ptr " + slot.ptr + ", align 1");

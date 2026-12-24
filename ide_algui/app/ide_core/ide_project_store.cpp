@@ -1289,7 +1289,7 @@ bool inspect_ec_module_file(const std::string& path_utf8,
 
     // 4. 公开常量/资源
     for (const auto& c : mod.resource.constants) {
-        if (c.hidden || (c.type & 1u) == 0u) continue;
+        if (c.hidden || !eobjparse::sections::IsConstantPublic(c.type)) continue;
         EcModuleSymbol sym;
         sym.name = c.name;
         sym.signature = format_module_const_sig(c);
@@ -1834,7 +1834,7 @@ std::vector<BinaryResourceItem> list_binary_resources(const eobjparse::Project& 
         item.kind = c.kind;
         item.name = c.name;
         item.remark = c.remark;
-        item.is_public = (c.type & 0x01u) != 0u;
+        item.is_public = eobjparse::sections::IsConstantPublic(c.type);
         const auto& src = (c.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Binary &&
                            !c.decodedValue.binary.empty())
                               ? c.decodedValue.binary
@@ -1893,7 +1893,8 @@ bool upsert_binary_resource(eobjparse::Project& raw,
     eobjparse::sections::ResourceConstant rc;
     if (existing_idx != std::string::npos) {
         rc = raw.resource.constants[existing_idx];
-        rc.type = static_cast<uint16_t>((rc.type & ~0x01u) | (item.is_public ? 0x01u : 0x00u));
+        rc.type = static_cast<uint16_t>((rc.type & ~(eobjparse::sections::kConstantPublicFlag | 0x01u)) |
+                                        (item.is_public ? eobjparse::sections::kConstantPublicFlag : 0x00u));
     } else {
         const uint32_t serial = next_project_serial(raw);
         // 高 4 位：2 = Picture (0x28xxxxxx)，3 = Sound (0x38xxxxxx)；组类型均为 kKindResource (0x08000000)
@@ -1902,7 +1903,7 @@ bool upsert_binary_resource(eobjparse::Project& raw,
                                 : ((3u << 28u) | edk::ids::kKindResource);
         rc.id = edk::ids::SetLow24(hi, serial);
         raw.program.allocatedId = serial + 1u;
-        rc.type = item.is_public ? 0x01u : 0x00u;
+        rc.type = item.is_public ? eobjparse::sections::kConstantPublicFlag : 0x00u;
     }
     rc.kind = item.kind;
     rc.hidden = (rc.type & eobjparse::sections::kConstantHiddenFlag) != 0u;

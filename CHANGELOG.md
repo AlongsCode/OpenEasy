@@ -4,6 +4,12 @@
 
 ---
 
+## Beta 0.0.26 (2026-12-24)
+
+1. 修复无窗口 `e26` 文本工程与 `.ec` 模块编译问题：`ez_compiler` 在工程无窗体但含常量/资源时同步重建 `rawConstantCollection`，`module_compile` 与 `module_projection` 补充空集合兜底重编码，解决无窗口 `.ec` 模块丢失常量及宿主合并报 `invalid map<K, T> key` 的问题。
+2. 对齐原版 `.e`/`.ec` 公开声明标志位：修正资源常量（`ResourceConstant::type`）与 DLL 命令（`DllCommand::flags`）公开位为原版 `bit1 (0x02)`（读取兼容历史草稿标志位），全线同步至 `eobjparse`、`easy_lang`、`easycl`、`easy_migrate`、易镜 IDE 与 `EasyLibView`（同时修复 IDE 模块浏览器看不到 `.ec` 公开常量、`PublishModuleArchive` 丢失公开 DLL 扩展属性及 PASS 1.5 误放行 `.ec` 私有类的问题）。
+3. 修复无传统窗体的 WinForm 程序（如 ExDUI、Direct2D、原生 Win32 API 自建窗）退出异常：当工程没有打包 Win32 窗体且非窗口入口时不再在 `_启动子程序` 返回后追加调用 `krnl_MMessageLoop()`，同时 ERT `window_service::message_loop(false)` 在未加载 Win32 窗口服务时静默返回，不再在程序退出时误弹运行时错误框。
+
 ## Beta 0.0.25 (2026-12-24)
 
 1. 起始页与文件选择改进：将新建工程整合进起始页（保留 7 类模板图标网格、分类树与说明栏），支持直接填写或浏览空目录落盘为 `e26` 文本工程，留空时也可一键新建内存临时工程；Windows 下打开工程与选择目录改用系统原生资源管理器对话框，并接入目录记忆（自动记住上次打开与创建目录）。

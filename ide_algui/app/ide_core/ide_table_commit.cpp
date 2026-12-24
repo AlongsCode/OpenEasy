@@ -474,10 +474,10 @@ bool commit_dll_commands_source(eobjparse::Project& proj,
             if (std_six_col) {
                 if (fields.size() > 2) cmd.library = unquote_field(fields[2]);
                 if (fields.size() > 3) cmd.api = unquote_field(fields[3]);
-                if (fields.size() > 4 && fields[4].find("公开") != std::string::npos) cmd.flags |= 0x08u;
+                if (fields.size() > 4 && fields[4].find("公开") != std::string::npos) cmd.flags |= eobjparse::sections::kDllCommandPublicFlag;
                 if (fields.size() > 5) cmd.remark = fields[5];
             } else {
-                if (fields.size() > 2 && fields[2].find("公开") != std::string::npos) cmd.flags |= 0x08u;
+                if (fields.size() > 2 && fields[2].find("公开") != std::string::npos) cmd.flags |= eobjparse::sections::kDllCommandPublicFlag;
                 if (fields.size() > 3) cmd.remark = fields[3];
             }
             last_attr_target = cmd.id;
@@ -684,7 +684,7 @@ bool commit_constants_source(eobjparse::Project& proj,
         } else {
             c.id = id_alloc.next(0x18000000u);
         }
-        c.type = (fields.size() > 2 && fields[2].find("公开") != std::string::npos) ? 0x01u : 0x00u;
+        c.type = (fields.size() > 2 && fields[2].find("公开") != std::string::npos) ? eobjparse::sections::kConstantPublicFlag : 0x00u;
         if (fields.size() > 3) c.remark = fields[3];
 
         const std::string_view val_sv = fields.size() > 1 ? trim_ascii_sv(fields[1]) : std::string_view{};

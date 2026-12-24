@@ -72,10 +72,15 @@ edk::bytes SerializeResourceSection(const eobjparse::sections::ProgramResource& 
         w.U32(static_cast<u32>(form.units.size() + form.menus.size()));
         w.Blob(form.rawUnitTable);
     }
-    if (resource.rawConstantCollection.empty())
-        w.Zeros(8);
-    else
+    if (!resource.rawConstantCollection.empty()) {
         w.Raw(resource.rawConstantCollection.data(), resource.rawConstantCollection.size());
+    } else if (!resource.constants.empty()) {
+        const auto frame = eobjparse::sections::WriteConstantCollection(
+            resource.constants, charset, /*rebuildConstantValues=*/false);
+        w.Raw(frame.data(), frame.size());
+    } else {
+        w.Zeros(8);
+    }
     w.Blob(resource.rawTemporaryFrame);
     return std::move(w.buffer);
 }
@@ -179,7 +184,7 @@ void ApplyModulePublishVisibility(project::MergedProject& merged,
     }
     for (auto& d : merged.model.dllCommands) {
         if (clearDllCommands.contains(d.id))
-            d.flags &= ~2u;
+            d.flags &= ~(eobjparse::sections::kDllCommandPublicFlag | 0x08u);
     }
     if (!clearGlobals.empty() && merged.model.storedGlobalVariableCount > 0) {
         auto rows = program::ReadDeclarations(merged.model.globalVariablesRaw,

@@ -274,8 +274,9 @@ pub fn load_begin_win(form_id: u32) {
 }
 
 pub fn message_loop(modal: bool) {
-    with_service(|s| Some(s.message_loop?(modal.into())))
-        .unwrap_or_else(|| unavailable("运行窗口消息循环"))
+    if with_service(|s| Some(s.message_loop?(modal.into()))).is_none() && modal {
+        unavailable("运行窗口消息循环");
+    }
 }
 
 pub fn read_property(form: u32, unit: u32, prop: i32, arg: i32) -> i64 {

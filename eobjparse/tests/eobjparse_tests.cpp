@@ -338,7 +338,7 @@ void TestAll17SectionsRoundTrip() {
 
     ResourceConstant rc;
     rc.id = 0x1800000Bu;
-    rc.type = 1u;
+    rc.type = kConstantPublicFlag;
     rc.kind = edk::ids::ResourceKind::Constant;
     rc.name = "常量文本";
     rc.decodedValue.kind = ConstantValue::Kind::Text;
@@ -347,6 +347,8 @@ void TestAll17SectionsRoundTrip() {
     rc.rawValue = EncodeConstantValue(rc.decodedValue, text::Charset::Utf8);
     rc.complete = true;
     orig.resource.constants.push_back(rc);
+    CHECK(IsConstantPublic(kConstantPublicFlag) && IsConstantPublic(0x01u) && !IsConstantPublic(0x00u));
+    CHECK(!WriteConstantCollection(orig.resource.constants, text::Charset::Utf8).empty());
 
     // 可丢失程序段 / 编辑信息段2 / 初始模块 / 辅助1~3 / 模块记录1~2 / 易包 / 过滤 / 编译条件
     orig.lostProgram.present = true;

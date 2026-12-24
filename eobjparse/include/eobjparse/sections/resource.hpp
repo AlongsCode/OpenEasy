@@ -22,8 +22,14 @@
 
 namespace eobjparse::sections {
 
+inline constexpr u16 kConstantPublicFlag = 1u << 1;
 inline constexpr u16 kConstantHiddenFlag = 1u << 2;
 inline constexpr u16 kConstantLongTextFlag = 1u << 4;
+
+[[nodiscard]] inline constexpr bool IsConstantPublic(u16 type) noexcept {
+    // 原版易语言公开常量位为 bit1 (0x02)；读取时兼容早期草稿写入的 bit0 (0x01)。
+    return (type & (kConstantPublicFlag | 0x01u)) != 0u;
+}
 
 struct UnitEventBinding {
     i32 eventIndex = 0;  // <0 表示内置窗口事件，>=0 表示支持库组件事件索引
@@ -134,7 +140,7 @@ struct ConstantValue {
 
 struct ResourceConstant {
     u32 id = 0;
-    u16 type = 0;                                  // 标志位：bit0=公开，bit2=隐藏，bit4=长文本
+    u16 type = 0;                                  // 标志位：bit1=公开(0x02)，bit2=隐藏(0x04)，bit4=长文本(0x10)
     bool hidden = false;
     edk::ids::ResourceKind kind = edk::ids::ResourceKind::Constant;
     std::string name;
@@ -179,6 +185,10 @@ struct WriteResourceOptions {
     std::span<const u8> data, text::Charset charset);
 [[nodiscard]] std::expected<ProgramResource, Diagnostic> ReadProgramResource(
     const archive::Archive& archive, text::Charset charset);
+
+[[nodiscard]] bytes WriteConstantCollection(const std::vector<ResourceConstant>& constants,
+                                            text::Charset charset,
+                                            bool rebuildConstantValues = false);
 
 [[nodiscard]] bytes WriteProgramResource(const ProgramResource& resource,
                                          text::Charset charset,

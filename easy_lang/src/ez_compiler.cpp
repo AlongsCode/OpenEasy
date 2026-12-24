@@ -1827,7 +1827,7 @@ bool export_project_to_ez_dir(const eobjparse::Project& proj,
                 val_text = format_constant_literal(rc.decodedValue);
             }
             out << kw << " " << rc.name << ", " << val_text
-                << ", " << ((rc.type & 0x01u) ? "公开" : "");
+                << ", " << (eobjparse::sections::IsConstantPublic(rc.type) ? "公开" : "");
             if (!rc.remark.empty()) out << ", " << rc.remark;
             out << "\n";
         }
@@ -1846,7 +1846,7 @@ bool export_project_to_ez_dir(const eobjparse::Project& proj,
             const auto& cmd = proj.program.dllCommands[i];
             if (i > 0) out << "\n";
             out << ".DLL命令 " << cmd.name << ", " << fmt_type(cmd.returnType)
-                << ", " << (((cmd.flags & 0x08u) || (cmd.flags & 0x02u)) ? "公开" : "");
+                << ", " << (cmd.IsPublic() ? "公开" : "");
             if (!cmd.remark.empty()) out << ", " << cmd.remark;
             out << "\n";
             emit_extended_attrs_for(out, proj.extendedAttributes, cmd.id, 0, "    ");
@@ -2744,11 +2744,11 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                     // Classic 6-column inline syntax: .DLL命令 name, ret, "lib", "api", [公开], [remark]
                     cmd.library = unquote_simple(f6[2]);
                     if (f6.size() > 3) cmd.api = unquote_simple(f6[3]);
-                    if (f6.size() > 4 && f6[4].find("公开") != std::string::npos) cmd.flags |= 0x08u;
+                    if (f6.size() > 4 && f6[4].find("公开") != std::string::npos) cmd.flags |= eobjparse::sections::kDllCommandPublicFlag;
                     if (f6.size() > 5) cmd.remark = f6[5];
                 } else {
                     const auto f4 = split_decl_columns(rest, 4);
-                    if (f4.size() > 2 && f4[2].find("公开") != std::string::npos) cmd.flags |= 0x08u;
+                    if (f4.size() > 2 && f4[2].find("公开") != std::string::npos) cmd.flags |= eobjparse::sections::kDllCommandPublicFlag;
                     if (f4.size() > 3) cmd.remark = f4[3];
                 }
                 const size_t didx = proj.program.dllCommands.size();
@@ -2843,7 +2843,7 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                     rc.rawValue = eobjparse::sections::EncodeConstantValue(
                         rc.decodedValue, eobjparse::text::Charset::Utf8);
                 }
-                if (f.size() > 2 && f[2].find("公开") != std::string::npos) rc.type |= 0x01u;
+                if (f.size() > 2 && f[2].find("公开") != std::string::npos) rc.type |= eobjparse::sections::kConstantPublicFlag;
                 if (f.size() > 3) rc.remark = f[3];
                 proj.resource.present = true;
                 smap.add_symbol(rc.id, loc);
@@ -2913,9 +2913,10 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                 }
             }
 
+            const bool has_aux2 = loaded->archive.Find(eobjparse::archive::SectionKind::AuxInfo2) != nullptr;
             std::unordered_map<std::string, uint32_t> cls_counts;
             for (const auto& a : mod_prog->assemblies) {
-                if (a.IsClass() && !a.name.empty()) ++cls_counts[a.name];
+                if (a.IsClass() && !a.name.empty() && (!has_aux2 || a.IsPublicClass())) ++cls_counts[a.name];
             }
             std::unordered_map<std::string, uint32_t> dt_counts;
             for (const auto& dt : mod_prog->dataTypes) {
@@ -2940,6 +2941,7 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
             uint32_t cls_added = 0u;
             for (const auto& a : mod_prog->assemblies) {
                 if (!a.IsClass() || a.name.empty()) continue;
+                if (has_aux2 && !a.IsPublicClass()) continue;
                 if (cls_counts[a.name] != 1u || user_type_ids.contains(a.name)) continue;
                 eobjparse::sections::Assembly stub;
                 stub.id = alloc_id(cls_prefix);
@@ -3517,7 +3519,7 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
         proj.program.mainMethod = find_entry_handler("_启动子程序");
     }
 
-    if (proj.resource.present && !proj.resource.forms.empty()) {
+    if (proj.resource.present && (!proj.resource.forms.empty() || !proj.resource.constants.empty())) {
         for (auto& f : proj.resource.forms) {
             for (auto& u : f.units) {
                 if (u.cursorData.empty()) u.cursorData.resize(4u);

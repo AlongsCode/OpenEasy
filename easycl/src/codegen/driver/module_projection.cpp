@@ -198,9 +198,17 @@ namespace easyc::codegen
         std::map<u32, edk::bytes> constants;
         auto collect = [&](const eobjparse::sections::ProgramResource &resource, const IdMap &map, bool fromModule)
         {
-            auto &frame = resource.rawConstantCollection;
-            if (frame.empty())
-                return;
+            edk::bytes synthesizedFrame;
+            const auto *framePtr = &resource.rawConstantCollection;
+            if (framePtr->empty())
+            {
+                if (resource.constants.empty())
+                    return;
+                synthesizedFrame = eobjparse::sections::WriteConstantCollection(
+                    resource.constants, charset, /*rebuildConstantValues=*/false);
+                framePtr = &synthesizedFrame;
+            }
+            const auto &frame = *framePtr;
             if (frame.size() < 8 || ReadU32At(frame, 4) != frame.size() - 8)
                 throw std::runtime_error("invalid module constant frame");
             auto count = ReadU32At(frame, 0);
@@ -221,7 +229,7 @@ namespace easyc::codegen
                 {
                     if (body.size() < 2)
                         throw std::runtime_error("short constant record");
-                    body[0] &= ~2;
+                    body[0] &= static_cast<u8>(~(eobjparse::sections::kConstantPublicFlag | 0x01u));
                     imported.push_back(id);
                 }
                 constants[id] = std::move(body);

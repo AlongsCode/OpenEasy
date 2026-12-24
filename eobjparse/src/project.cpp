@@ -620,7 +620,7 @@ std::expected<bytes, Diagnostic> PublishModuleArchive(
             }
         }
         for (const auto& d : project.program.dllCommands) {
-            if ((d.flags & 0x08u) != 0) {
+            if (d.IsPublic()) {
                 publicTopTargets.insert(d.id);
                 publicOwners.insert(d.id);
             }

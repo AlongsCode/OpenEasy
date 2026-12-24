@@ -1287,7 +1287,7 @@ int RunSourceCommand(const config::CommandLine& line, const ExportProjectView& v
         for (const auto& d : model.dllCommands) {
             std::cout << "\n.DLL命令 " << d.name << ", " << sdk.TypeName(d.returnType)
                       << ", " << QuoteEasyText(d.library) << ", " << QuoteEasyText(d.api)
-                      << ((d.flags & 8u) ? ", 公开" : "")
+                      << (d.IsPublic() ? ", 公开" : "")
                       << (d.remark.empty() ? "" : (", " + d.remark)) << '\n';
             for (const auto& p : d.parameterList)
                 std::cout << "    " << renderer.FormatVariableLine(".参数", p, false) << '\n';
@@ -1296,7 +1296,7 @@ int RunSourceCommand(const config::CommandLine& line, const ExportProjectView& v
             std::cout << '\n';
             for (const auto& c : view.resource->constants) {
                 std::cout << ".常量 " << c.name << ", " << FormatConstant(c);
-                if ((c.type & 1u) != 0) std::cout << ", 公开";
+                if (eobjparse::sections::IsConstantPublic(c.type)) std::cout << ", 公开";
                 if (!c.remark.empty()) std::cout << ", " << c.remark;
                 std::cout << '\n';
             }

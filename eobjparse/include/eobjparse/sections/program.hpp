@@ -140,10 +140,13 @@ struct DataType {
     std::vector<Variable> memberList;
 };
 
+inline constexpr u32 kDllCommandPublicFlag = 0x02u;
+inline constexpr u32 kDllCommandHiddenFlag = 0x04u;
+
 struct DllCommand {
     u32 id = 0;
     u32 pointerSlot = 0;
-    u32 flags = 0;                  // bit3 (0x08) = 公开
+    u32 flags = 0;                  // bit1 (0x02) = 公开，bit2 (0x04) = 隐藏（模块签名桩）
     u32 returnType = 0;
     std::string name;
     std::string remark;
@@ -152,6 +155,14 @@ struct DllCommand {
     u32 parameterCount = 0;
     bytes parametersRaw;
     std::vector<Variable> parameterList;
+
+    [[nodiscard]] bool IsPublic() const noexcept {
+        // 原版易语言公开 DLL 位为 bit1 (0x02)；读取时兼容早期草稿写入的 bit3 (0x08)。
+        return (flags & (kDllCommandPublicFlag | 0x08u)) != 0u;
+    }
+    [[nodiscard]] bool IsHidden() const noexcept {
+        return (flags & kDllCommandHiddenFlag) != 0u;
+    }
 };
 
 struct Program {

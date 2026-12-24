@@ -1538,7 +1538,8 @@ entry:
     } else if (startup)
         out << (returnStartupResult ? "  %startup_result = call " : "  call ")
             << records.userCallingConvention() << records.userReturnType(startup->resultType) << " @" << name << "()\n";
-    if (!dll && p.kind == eobjparse::sections::CompileTarget::WindowsForm)
+    if (!dll && p.kind == eobjparse::sections::CompileTarget::WindowsForm &&
+        (p.windowEntry || !p.forms.empty()))
         out << "  call void @krnl_MMessageLoop()\n";
     if (startup) checkStartup();
     out << "  ret i32 " << (dll ? "1" : returnStartupResult ? "%startup_result" : "0") << "\n";

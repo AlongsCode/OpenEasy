@@ -1752,6 +1752,41 @@ void TestBatchRealWorldCompatibilityFixes() {
         const auto dllFn = FnBody(dllOut.llvmModule, "@easy_method_04010001(");
         CHECK(Has(dllFn, "alloca <{i16, [4 x i8]}>") && Has(dllFn, "(i32 1, ptr %dll_record"));
     }
+
+    // 11. DLL 参数允许 逻辑型 <-> 整型 隐式转换（如 Win32 OpenProcess(1, 假, pid)）
+    //     且外部编译插件宏（ReservedCode::Macro）报明确 10161 诊断而非内部 unsupported semantics。
+    {
+        auto m9 = env.makeBaseModel();
+        constexpr u32 kOpenProcId = 0x0A0A0070u;
+        constexpr u32 kBoolParamDllId = 0x0A0A0071u;
+        AddDll(m9, kOpenProcId, "OpenProcess", abi::sdt_int,
+               {{0x0A0A0701u, abi::sdt_int, 0}, {0x0A0A0702u, abi::sdt_int, 0}, {0x0A0A0703u, abi::sdt_int, 0}});
+        AddDll(m9, kBoolParamDllId, "SetFlag", abi::sdt_int,
+               {{0x0A0A0711u, abi::sdt_bool, 0}});
+        SetStatements(m9.handlers[0], {
+            CallStmt(kOpenProcId, 0xFFFDu, {NumArg(1), BoolArg(false), NumArg(42)}),
+            CallStmt(kBoolParamDllId, 0xFFFDu, {NumArg(7)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        const auto out9 = Emit(m9, env.libs(), {mainId});
+        const auto fn9 = FnBody(out9.llvmModule, "@easy_method_04010001(");
+        CHECK(Has(fn9, "icmp ne i32 0, 0") && Has(fn9, "icmp ne i32 7, 0"));
+
+        auto mMacro = env.makeBaseModel();
+        SetStatements(mMacro.handlers[0], {
+            CallStmt(1u, 0u, {CallExpr(672u, 0u, {TextArg("Ling")})}),
+        });
+        bool got10161 = false;
+        try {
+            const auto outM = Emit(mMacro, env.libs(), {mainId});
+            got10161 = std::ranges::any_of(outM.diagnostics, [](const auto& d) {
+                return Has(d, "10161") && Has(d, "Ling");
+            });
+        } catch (const std::exception& err) {
+            got10161 = Has(err.what(), "10161") && Has(err.what(), "Ling");
+        }
+        CHECK(got10161);
+    }
 }
 
 }  // namespace

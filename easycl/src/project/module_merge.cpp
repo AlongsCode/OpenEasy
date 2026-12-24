@@ -65,6 +65,23 @@ std::string ClassKey(const Assembly& assembly) {
     return assembly.name.empty() ? "<module class " + Hex(assembly.id) + ">" : assembly.name;
 }
 
+// 嵌套编译或剔除符号表的 .ec 会清空类程序集的 name，仅在 remark 中留下 "_-@M<类名>"；
+// "_-@M<EPK_...>" 属于易包标记而非类名，需排除。
+std::string_view ExtractStrippedModuleName(std::string_view remark) {
+    constexpr std::string_view kPrefix = "_-@M<";
+    const auto pos = remark.find(kPrefix);
+    if (pos == std::string_view::npos)
+        return {};
+    const auto start = pos + kPrefix.size();
+    const auto end = remark.find('>', start);
+    if (end == std::string_view::npos || end <= start)
+        return {};
+    const auto name = remark.substr(start, end - start);
+    if (name.starts_with("EPK_"))
+        return {};
+    return name;
+}
+
 // 宿主里被 0x0C 区间覆盖的签名声明。
 struct HostSignatures {
     std::vector<const Handler*> handlers;
@@ -461,6 +478,19 @@ ModuleMergeReport AnalyzeModuleMerge(const program::ProgramModel& host,
                         break;
                     }
                     target = candidate;
+                }
+                if (!target && !ambiguous) {
+                    for (const auto* candidate : context.classes) {
+                        if (!candidate->name.empty())
+                            continue;
+                        if (ExtractStrippedModuleName(candidate->remark) != assembly->name)
+                            continue;
+                        if (target) {
+                            ambiguous = true;
+                            break;
+                        }
+                        target = candidate;
+                    }
                 }
             } else {
                 while (unnamedClassCursor < context.classes.size() &&
@@ -861,6 +891,10 @@ std::map<u32, std::vector<u32>> CollectImplicitThisIds(const program::ProgramMod
                 visit(child);
         };
         for (const auto& statement : *decoded) {
+            // 屏蔽语句（0x20）和待编译语句（0x40）不参与执行，可能残留已删参数的悬空 0x25 ID，
+            // 不能当成隐式 _自身 注入参数表头部。
+            if ((statement.flags & 0x60u) != 0u)
+                continue;
             visit(statement.receiver);
             for (const auto& argument : statement.arguments)
                 visit(argument);

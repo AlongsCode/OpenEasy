@@ -389,12 +389,59 @@ void TestFullMergeAndSemantics() {
     CHECK(merged.extendedAttributes.FindFirst(kHostDll, 0, "废弃") == nullptr);
 }
 
+// 4. 嵌套 .ec 清空类名但保留 _-@M<类名> 备注的兜底绑定，以及屏蔽语句(0x20)残留 0x25 ID 不误注入 _自身
+void TestStrippedClassRemarkAndMaskedImplicitThis() {
+    auto callWithFlags = [](u32 cmd, u16 lib, u16 flags, const std::vector<edk::bytes>& args) {
+        edk::bytes o{Byte(Tok::CallStatement)};
+        AppendU32(o, cmd); AppendU16(o, lib); AppendU16(o, flags); AppendU32(o, 0); AppendU32(o, 0);
+        o.push_back(Byte(Tok::NoCallTarget));
+        for (const auto& a : args) o.append(a);
+        o.push_back(Byte(Tok::ArgumentsEnd));
+        return o;
+    };
+
+    ProgramModel host;
+    Assembly hostCls; hostCls.id = kHostCls; hostCls.name = "json对象"; hostCls.members = {kHostM1};
+    host.assemblies = {hostCls};
+    host.handlers = {MakeH(kHostM1, kHostCls, "取文本", true)};
+
+    ProgramModel mod;
+    Assembly modCls; modCls.id = kModClsA; modCls.name = ""; modCls.remark = "_-@M<json对象>";
+    modCls.members = {kModM1};
+    Assembly epkCls; epkCls.id = kModClsB; epkCls.name = ""; epkCls.remark = "_-@M<EPK_忽略>";
+    mod.assemblies = {modCls, epkCls};
+    auto m1 = MakeH(kModM1, kModClsA, "取文本", true);
+    m1.argumentVariables.push_back(MakeVar(0x25019001u, "键", kInt));
+    // 两条被屏蔽(0x20)语句引用已删参数的悬空 0x25 ID，不得被当作隐式 _自身 注入
+    m1.code.statements.append(callWithFlags(0u, 0u, 0x0020u, {ArgVar(0x25011162u)}));
+    m1.code.statements.append(callWithFlags(0u, 0u, 0x0020u, {ArgVar(0x25011163u)}));
+    mod.handlers = {m1};
+
+    eobjparse::sections::ModuleRecords recs;
+    auto& r = recs.modules.emplace_back();
+    r.version = 2; r.name = "嵌套模块"; r.path = "$嵌套模块.ec";
+    r.ranges = {{kHostCls, 1}, {kHostM1, 1}};
+
+    auto loaded = WrapMod(std::move(mod));
+    const auto rep = easyc::project::AnalyzeModuleMerge(host, nullptr, recs, loaded, easyc::text::Charset::Utf8);
+    CHECK(rep.modules.size() == 1 && rep.modules[0].Matched() == 2 && rep.modules[0].Unmatched() == 0);
+
+    const auto merged = easyc::project::MergeModules(host, recs, std::move(loaded), nullptr,
+                                                     easyc::text::Charset::Utf8, rep);
+    CHECK(merged.injectedThis == 0);
+    const auto* mergedM1 = merged.model.FindHandler(merged.moduleMaps[0]->Apply(kModM1));
+    CHECK(mergedM1 != nullptr && mergedM1->argumentVariables.size() == 1);
+    const auto sema = easyc::semantics::CheckProgram(merged.model, easyc::text::Charset::Utf8);
+    CHECK(sema.ok());
+}
+
 }  // namespace
 
 int main() {
     TestSignatureAnalysis();
     TestIdMapAndMaterialize();
     TestFullMergeAndSemantics();
+    TestStrippedClassRemarkAndMaskedImplicitThis();
     std::cout << (g_failures == 0 ? "PASS" : "FAIL") << ": " << (g_checks - g_failures) << '/'
               << g_checks << " checks\n";
     return g_failures == 0 ? 0 : 1;

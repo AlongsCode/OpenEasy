@@ -771,16 +771,54 @@ MergedModulesResult mergeReferencedModules(const program::ProgramModel &model,
         modulePackagesList.push_back(std::move(modulePackages));
     }
     auto report = project::AnalyzeModuleMerge(model, &resource, modules, loaded, charset);
+    // 收集被非模块宿主声明实际引用的类 ID：旧版模块（如精易模块早期版本）删除或改名的类
+    // 若仅作为未使用的宿主签名桩存在，交由 MergeModules 保守保留（伴随 M0202 警告），
+    // 仅当宿主自身代码真正引用该缺失类时才报 10001。
+    auto inAnyModuleRange = [&](u32 id) -> bool {
+        const u32 cat = (id >> 24) & 0x0Fu;
+        const u32 low = id & edk::ids::kLow24Mask;
+        for (const auto &rec : modules.modules) {
+            for (const auto &r : rec.ranges) {
+                if (((r.id >> 24) & 0x0Fu) != cat) continue;
+                const u32 start = r.id & edk::ids::kLow24Mask;
+                if (low >= start && low - start < r.count) return true;
+            }
+        }
+        return false;
+    };
+    std::set<u32> hostUsedTypes;
+    for (const auto &g : model.globals)
+        if (!inAnyModuleRange(g.id)) hostUsedTypes.insert(g.type);
+    for (const auto &dt : model.dataTypes)
+        if (!inAnyModuleRange(dt.id))
+            for (const auto &f : dt.memberList) hostUsedTypes.insert(f.type);
+    for (const auto &a : model.assemblies)
+        if (!inAnyModuleRange(a.id)) {
+            if (a.baseClass) hostUsedTypes.insert(a.baseClass);
+            for (const auto &v : a.variableList) hostUsedTypes.insert(v.type);
+        }
+    for (const auto &h : model.handlers)
+        if (!inAnyModuleRange(h.id)) {
+            if (h.resultType) hostUsedTypes.insert(h.resultType);
+            for (const auto &v : h.argumentVariables) hostUsedTypes.insert(v.type);
+            for (const auto &v : h.localVariables) hostUsedTypes.insert(v.type);
+        }
+    std::vector<std::string> moduleWarnings;
     for (const auto &module : report.modules)
         for (const auto &alias : module.aliases)
             if (alias.kind == project::ModuleDeclKind::Assembly && !alias.container &&
-                !alias.moduleId && !alias.ambiguous)
-                moduleErrors.emplace_back("错误(10001): 指定数据类型名称未找到。");
+                !alias.moduleId && !alias.ambiguous) {
+                if (hostUsedTypes.contains(alias.hostId))
+                    moduleErrors.emplace_back("错误(10001): 指定数据类型名称未找到（模块“" + module.name +
+                                              "”中缺少类“" + alias.name + "”）。");
+                else
+                    moduleWarnings.emplace_back("警告(10001): 指定数据类型名称未找到（模块“" + module.name +
+                                                "”中缺少类“" + alias.name + "”，当前工程未引用该类，已降级为警告并忽略）。");
+            }
     if (!moduleErrors.empty())
         throw CompilationError(std::move(moduleErrors));
     auto merged = project::MergeModules(model, modules, std::move(loaded), &resource, charset, report, &names, hostAttributes);
     names = std::move(merged.savedNames);
-    std::vector<std::string> moduleWarnings;
     for (const auto &diagnostic : report.diagnostics) {
         if (diagnostic.severity == Severity::Error)
             moduleErrors.push_back("easycl: " + diagnostic.ToString());

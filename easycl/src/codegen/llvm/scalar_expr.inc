@@ -513,6 +513,14 @@
             // The language exposes the address from the hidden first argument as an integer.
             return {u32(abi::sdt_int),w.value("ptrtoint ptr %self to i32")};
         }
+        if (keyword(a, ReservedCode::Macro)) {
+            std::string plugin = !a.args.empty() && a.args.front().kind == Argument::Kind::Text
+                                     ? std::string(a.args.front().text.c_str())
+                                     : std::string();
+            throw CompilationError({std::format(
+                "错误(10161): 无法载入宏命令中所指定名称“{}”的编译器插件（当前暂不支持原版易语言外部 plugins\\*.dll 编译插件）。 {}",
+                plugin, currentRow ? statementLocation(currentRow->offset) : std::string())});
+        }
         if (keyword(a, ReservedCode::FindFile)) return findFile(a.args);
         if (keyword(a, ReservedCode::DeleteMember)) return deleteMembers(a.args);
         if (keyword(a, ReservedCode::ArrayCount) && a.args.size() == 1) {

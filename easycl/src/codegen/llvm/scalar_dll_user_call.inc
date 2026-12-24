@@ -481,9 +481,23 @@
                 values[i] = "ptr " + nativeBuf;
                 continue;
             }
+            // Win32 / C DLL 参数中，逻辑型与整型同为整数 ABI（如 BOOL / bInheritHandle），
+            // 兼容原版 e.exe 在 DLL 实参位置允许 逻辑型 <-> 整型 隐式转换。
+            auto dllCast = [&](ScalarValue raw, u32 targetType) -> ScalarValue {
+                if (raw.type == abi::sdt_bool && integerRange(targetType).bits) {
+                    auto norm = w.value("icmp ne i32 " + raw.ir + ", 0");
+                    auto asInt = w.value("zext i1 " + norm + " to i32");
+                    return cast({abi::sdt_int, asInt}, targetType);
+                }
+                if (targetType == abi::sdt_bool && integerRange(raw.type).bits) {
+                    auto norm = w.value(string("icmp ne ") + scalarType(raw.type) + " " + raw.ir + ", 0");
+                    return {abi::sdt_bool, w.value("zext i1 " + norm + " to i32")};
+                }
+                return cast(std::move(raw), targetType);
+            };
             if ((flags & 2) && type != abi::sdt_text) {
                 if (arguments[i].kind != Argument::Kind::Variable || unitProperty(arguments[i])) {
-                    auto value = cast(expr(arguments[i]), type);
+                    auto value = dllCast(expr(arguments[i]), type);
                     if (recordType(type)) {
                         values[i] = "ptr " + value.ir;
                         continue;
@@ -515,7 +529,7 @@
                     values[i] = "ptr " + marshalUserRecord(slot.type, object, paramEnc);
                 } else {
                     auto actual = w.value("load " + string(scalarType(slot.type)) + ", ptr " + slot.ptr + ", align 1");
-                    auto v = cast({slot.type,actual},type);
+                    auto v = dllCast({slot.type,actual},type);
                     if (recordType(type)) {
                         values[i] = "ptr " + v.ir;
                     } else {
@@ -532,7 +546,7 @@
                     values[i] = "ptr " + marshalUserRecord(raw.type, raw.ir, paramEnc);
                     continue;
                 }
-                auto value = cast(std::move(raw), type);
+                auto value = dllCast(std::move(raw), type);
                 values[i] = string(scalarType(type)) + " " + value.ir;
             }
         }

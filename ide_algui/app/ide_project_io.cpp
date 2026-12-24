@@ -2095,7 +2095,7 @@ bool pick_native_project_file(IdeApp& app, std::string& out_path_utf8) {
 #ifdef _WIN32
     std::string init_hint;
     if (app.project_doc.loaded && !app.project_doc.path_utf8.empty()) {
-        init_hint = core::utf8_to_fs_path(app.project_doc.path_utf8).parent_path().string();
+        init_hint = core::fs_path_to_utf8(core::utf8_to_fs_path(app.project_doc.path_utf8).parent_path());
     }
     const std::string init_dir = native_pick_dir_hint(init_hint);
     return native_pick_path_utf8(app, false, "打开工程", init_dir, out_path_utf8);

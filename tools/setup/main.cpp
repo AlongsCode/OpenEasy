@@ -808,7 +808,7 @@ struct App {
         // Brand title & subtitle
         draw_text_w(cv, owner, OE_PRODUCT, {16.0f, 152.0f + lift, kSideW - 32.0f, 26.0f},
                     with_alpha(kInkPrimary, intro), 17.5f, 600, ALG_ALIGN_CENTER);
-        draw_text_w(cv, owner, OE_SUITE_EN " · " OE_IDE_EN, {16.0f, 179.0f + lift, kSideW - 32.0f, 18.0f},
+        draw_text_w(cv, owner, OE_IDE_EN " · " OE_VERSION_LABEL, {16.0f, 179.0f + lift, kSideW - 32.0f, 18.0f},
                     with_alpha(kInkMuted, intro), 11.2f, 400, ALG_ALIGN_CENTER);
 
         // Subtle architectural hairline divider
@@ -1768,7 +1768,7 @@ int run(int argc, wchar_t **argv) {
         return 3;
     }
     alg_window_desc desc{
-        sizeof(desc), "安装 " OE_PRODUCT, kWinW, kWinH, ALG_WINDOW_FIXED_SIZE | ALG_WINDOW_FRAMELESS, 0};
+        sizeof(desc), "安装 " OE_PRODUCT " " OE_VERSION_LABEL, kWinW, kWinH, ALG_WINDOW_FIXED_SIZE | ALG_WINDOW_FRAMELESS, 0};
     app.win = alg_window_create(app.engine, &desc);
     if (!app.win) {
         alg_engine_destroy(app.engine);

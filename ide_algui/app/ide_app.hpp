@@ -1204,6 +1204,7 @@ private:
 
 void apply_code_editor_appearance(IdeApp& app, alg_widget ce);
 void apply_code_editor_settings_to_widget(IdeApp& app, alg_widget ce);
+void apply_doc_tab_placement(IdeApp& app);
 void apply_code_editor_settings(IdeApp& app);
 void sync_auto_save_timer(IdeApp& app);
 void collect_live_extra_sources(const IdeApp& app, alg_widget active_editor, std::vector<std::string>& storage, std::vector<std::string_view>& views);

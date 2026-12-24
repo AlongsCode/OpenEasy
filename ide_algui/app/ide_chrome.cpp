@@ -2168,6 +2168,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     alg_widget_set_style_number(tab.handle(), ALG_STYLE_BORDER_RADIUS, 5.0f, ALG_STYLE_ANY_STATE);
     algui::layout_item(tab.handle()).flex_grow(1.0f);
     app.doc_tabs = tab.handle();
+    apply_doc_tab_placement(app);
 
     auto welcome_host = algui::column(algui::Ui(app.docs_host)).gap(0.0f);
     algui::layout_item(welcome_host.handle()).flex_grow(1.0f);

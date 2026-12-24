@@ -1977,6 +1977,9 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_smart_var_asm_pfx"))    alg_widget_set_text(w, g.smart_var_asm_prefixes.c_str());
 
         if (auto w = sess.find("sc_stmt_lead"))     algui_number_box_set(w, es.statement_lead);
+        if (auto w = sess.find("sc_code_header_pos")) {
+            algui_combo_box_set_selected(w, std::clamp(es.code_header_position, 0, 1));
+        }
         if (auto w = sess.find("sc_linenum"))       algui_check_box_set_checked(w, es.show_line_numbers ? 1 : 0);
         if (auto w = sess.find("sc_code_grid"))     algui_check_box_set_checked(w, es.show_code_grid ? 1 : 0);
         if (auto w = sess.find("sc_scroll_beyond")) algui_check_box_set_checked(w, es.scroll_beyond_last_line ? 1 : 0);
@@ -2042,6 +2045,9 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto num_lead = sess.find("sc_stmt_lead")) {
             editor.statement_lead = std::clamp(
                 algui_number_box_get(num_lead), core::kMinIdeStatementLead, core::kMaxIdeStatementLead);
+        }
+        if (auto combo_hdr = sess.find("sc_code_header_pos")) {
+            editor.code_header_position = std::clamp(algui_combo_box_selected(combo_hdr), 0, 1);
         }
         if (auto chk_ln = sess.find("sc_linenum")) {
             editor.show_line_numbers = algui_check_box_is_checked(chk_ln) != 0;

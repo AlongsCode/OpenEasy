@@ -108,6 +108,7 @@ IdeEditorSettings sanitize_editor_settings(IdeEditorSettings s) {
     if (s.font_weight < 100 || s.font_weight > 900) s.font_weight = 400;
     if (s.statement_lead < kMinIdeStatementLead || s.statement_lead > kMaxIdeStatementLead)
         s.statement_lead = 4;
+    s.code_header_position = std::clamp(s.code_header_position, 0, 1);
     s.color_scheme = trim_copy(s.color_scheme);
     std::unordered_map<std::string, bool> names;
     std::erase_if(s.profiles, [&](IdeCodeProfile& p) {
@@ -386,6 +387,7 @@ IdeEditorSettings load_ide_editor_settings(const std::string& path_override_utf8
         read_int(ed, "fontWeight", out.font_weight);
         read_bool(ed, "fontItalic", out.font_italic);
         read_int(ed, "statementLead", out.statement_lead);
+        read_int(ed, "codeHeaderPosition", out.code_header_position);
         read_bool(ed, "dottedBranchLines", out.dotted_branch_lines);
         read_bool(ed, "showBlockLines", out.show_block_lines);
         read_bool(ed, "showArgumentLines", out.show_argument_lines);
@@ -478,6 +480,7 @@ bool save_ide_editor_settings(const IdeEditorSettings& raw_settings,
     put_or_replace_int(mdoc.get(), ed, "fontWeight", s.font_weight);
     put_or_replace_bool(mdoc.get(), ed, "fontItalic", s.font_italic);
     put_or_replace_int(mdoc.get(), ed, "statementLead", s.statement_lead);
+    put_or_replace_int(mdoc.get(), ed, "codeHeaderPosition", s.code_header_position);
     put_or_replace_bool(mdoc.get(), ed, "dottedBranchLines", s.dotted_branch_lines);
     put_or_replace_bool(mdoc.get(), ed, "showBlockLines", s.show_block_lines);
     put_or_replace_bool(mdoc.get(), ed, "showArgumentLines", s.show_argument_lines);

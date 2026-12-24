@@ -197,7 +197,23 @@
                                 { "type": "check_box", "id": "sc_code_grid", "class": "dlg-check", "checked": false, "text": "显示易语言表格辅助线", "style": { "flex": "1" } }
                               ]
                             },
-                            { "type": "check_box", "id": "sc_scroll_beyond", "class": "dlg-check", "checked": true, "text": "允许滚动超过最后一行（底部保留空白画布）" },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "24px", "gap": "12px", "align-items": "center" },
+                              "children": [
+                                { "type": "check_box", "id": "sc_scroll_beyond", "class": "dlg-check", "checked": true, "text": "允许滚动超过最后一行（底部保留空白画布）", "style": { "flex": "1" } },
+                                {
+                                  "type": "row",
+                                  "class": "dlg-row",
+                                  "style": { "flex": "1", "height": "24px", "gap": "6px", "align-items": "center" },
+                                  "children": [
+                                    { "type": "label", "class": "dlg-label", "text": "代码头栏位置：", "style": { "width": "84px" } },
+                                    { "type": "combo_box", "id": "sc_code_header_pos", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["代码编辑器上方", "代码编辑器下方"], "selected": 0 }
+                                  ]
+                                }
+                              ]
+                            },
                             {
                               "type": "row",
                               "class": "dlg-row",

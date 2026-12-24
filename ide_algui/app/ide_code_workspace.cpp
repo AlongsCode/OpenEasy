@@ -365,6 +365,16 @@ void sync_auto_save_timer(IdeApp& app) {
     }
 }
 
+// 文档标签栏（“_启动窗口:1 / 启动窗口程序集”那排头标签）在代码编辑器上方或下方。
+void apply_doc_tab_placement(IdeApp& app) {
+    if (app.doc_tabs) {
+        alg_widget_set_style_number(app.doc_tabs, ALGUI_STYLE_TAB_PLACEMENT,
+            app.editor_settings.code_header_position == 1 ? 1.0f : 0.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_invalidate(app.doc_tabs);
+    }
+    if (alg_widget root = alg_window_root(app.window)) algui_layout_apply(root);
+}
+
 void apply_code_editor_settings(IdeApp& app) {
     // 允许应用设置时重试曾经缺失的文件，每次只加载一次。
     if (!app.code_backdrop) app.code_backdrop_path.clear();
@@ -372,6 +382,7 @@ void apply_code_editor_settings(IdeApp& app) {
         if (doc.editor) apply_code_editor_settings_to_widget(app, doc.editor);
     }
     if (app.code_editor) apply_code_editor_settings_to_widget(app, app.code_editor);
+    apply_doc_tab_placement(app);
     const std::string& fam = app.editor_settings.font_family.empty()
                                  ? std::string(core::default_ide_code_font_family())
                                  : app.editor_settings.font_family;

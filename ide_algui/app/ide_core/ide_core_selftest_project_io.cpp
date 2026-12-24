@@ -77,6 +77,7 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
                             custom.font_size == default_ide_code_font_size() && custom.scroll_beyond_last_line;
         custom.font_family = "Microsoft YaHei UI"; custom.font_size = 15;
         custom.show_line_numbers = false; custom.scroll_beyond_last_line = false;
+        custom.code_header_position = 1;
         std::string serr;
         const bool saved = save_ide_editor_settings(custom, &serr, cfg_u8);
         const IdeEditorSettings round = load_ide_editor_settings(cfg_u8);
@@ -85,6 +86,8 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         ifs.close();
         req(def_ok && saved && round.font_family == "Microsoft YaHei UI" && round.font_size == 15 &&
                 !round.show_line_numbers && !round.scroll_beyond_last_line &&
+                custom.code_header_position == 1 && round.code_header_position == 1 &&
+                raw.contains("\"codeHeaderPosition\": 1") &&
                 raw.contains("\"noiseLevel\": 5") && raw.contains("\"gridWidth\": 12"),
             "编辑器配置往返并保留未知节");
 

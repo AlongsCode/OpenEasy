@@ -2153,7 +2153,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                    .variant(ALGUI_TAB_VARIANT_CARD)
                    .overflow(ALGUI_TAB_OVERFLOW_SCROLL)
                    .placement(ALGUI_TAB_TOP)
-                   .tab_height(24.0f)
+                   .tab_height(22.0f)
                    .min_width(92.0f)
                    .pad_x(10.0f)
                    .gap(2.0f)
@@ -2189,10 +2189,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     d0.title = "_启动窗口:1";
     d0.page = app.form_page;
     d0.form_index = 0;
-    mount_doc_nav_bar(app, app.form_page, d0);
     auto form_row = algui::row(algui::Ui(app.form_page)).gap(0.0f);
     algui::layout_item(form_row.handle()).flex_grow(1.0f);
-    app.designer_canvas = alg_widget_create_ex(form_row.handle(), "easycore.designer", &kZeroRect);
+    auto form_left = algui::column(algui::Ui(form_row.handle())).gap(0.0f);
+    algui::layout_item(form_left.handle()).flex_grow(1.0f);
+    mount_doc_nav_bar(app, form_left.handle(), d0);
+    app.designer_canvas = alg_widget_create_ex(form_left.handle(), "easycore.designer", &kZeroRect);
     alg_widget_set_clip_children(app.designer_canvas, 1);
     algui::layout_item(app.designer_canvas).flex_grow(1.0f);
     mount_win32_dsl_panel(app, app.form_page, form_row.handle());

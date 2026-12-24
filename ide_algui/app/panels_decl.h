@@ -386,8 +386,7 @@ inline constexpr const char* kLocateBarJson = R"JSON({
             { "type": "box",       "class": "tb-vsep" },
             { "type": "combo_box", "id": "loc_sub", "class": "doc-nav-combo", "style": { "flex": "1" } }
           ]
-        },
-        { "type": "box", "class": "doc-nav-sep" }
+        }
       ]
     }
   ]

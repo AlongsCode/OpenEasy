@@ -292,8 +292,18 @@ void bind_active_locate_bar(IdeApp& app, int32_t tab_idx) {
 void mount_doc_nav_bar(IdeApp& app, alg_widget page, DocTabInfo& info) {
     if (!page || !app.engine) return;
     alg_widget host = algui::column(algui::Ui(page)).gap(0.0f).handle();
-    algui::layout_item(host).height(27.0f);
+    algui::layout_item(host).height(20.0f);
     auto doc = std::make_shared<algui::DeclDoc>(mount_decl_panel(app.engine, host, kLocateBarJson));
+    // 头栏底部 1px 细线：用 algui.row（自定义绘制背景）而不是空 label（Label 不画背景且空文本直接返回）
+    alg_widget bline = algui::row(algui::Ui(page)).handle();
+    alg_widget_set_style_number(bline, ALG_STYLE_PADDING_X, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(bline, ALG_STYLE_PADDING_Y, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(bline, ALG_STYLE_BORDER_WIDTH, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_color_all(bline, ALG_STYLE_BACKGROUND,
+        app.light_theme ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255});
+    alg_widget_set_style_string(bline, ALGUI_STYLE_ALIGN_SELF, "stretch", ALG_STYLE_ANY_STATE);
+    algui::layout_item(bline).height(1.0f);
+    info.nav_bottom_line = bline;
     if (!doc->ok() || doc->warning_count() > 0) app.decl_zero_diag = false;
     alg_widget obj_cb = doc->find("loc_obj");
     alg_widget sub_cb = doc->find("loc_sub");

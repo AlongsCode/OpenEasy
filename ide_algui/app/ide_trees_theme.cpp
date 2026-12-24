@@ -833,7 +833,13 @@ void apply_ide_theme(IdeApp& app) {
         alg_widget_set_style_color_all(app.dock, ALGUI_STYLE_DOCK_TAB_ACCENT,
                                        lt ? alg_color{99, 82, 220, 255} : alg_color{145, 132, 238, 255});
         alg_widget_set_style_color_all(app.dock, ALGUI_STYLE_DOCK_BORDER,
-                                       lt ? alg_color{210, 210, 218, 255} : alg_color{54, 54, 58, 255});
+                                       lt ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255});
+        for (auto& d : app.doc_list) {
+            for (alg_widget ln : {d.nav_line, d.nav_bottom_line}) {
+                if (ln) alg_widget_set_style_color_all(ln, ALG_STYLE_BACKGROUND,
+                    lt ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255});
+            }
+        }
         alg_widget_set_style_color_all(app.dock, ALGUI_STYLE_DOCK_ACTIVE_BORDER,
                                        lt ? alg_color{99, 82, 220, 255} : alg_color{145, 132, 238, 255});
         alg_widget_set_style_color_all(app.dock, "dock-card-bg",

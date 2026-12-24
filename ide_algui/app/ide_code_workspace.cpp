@@ -1237,10 +1237,12 @@ void open_or_focus_form_tab(IdeApp& app, size_t form_idx) {
     info.page = page;
     info.form_index = static_cast<int32_t>(form_idx);
     info.form_id = fid;
-    mount_doc_nav_bar(app, page, info);
     auto form_row = algui::row(algui::Ui(page)).gap(0.0f);
     algui::layout_item(form_row.handle()).flex_grow(1.0f);
-    alg_widget canvas = alg_widget_create_ex(form_row.handle(), "easycore.designer", &kZeroRect);
+    auto form_left = algui::column(algui::Ui(form_row.handle())).gap(0.0f);
+    algui::layout_item(form_left.handle()).flex_grow(1.0f);
+    mount_doc_nav_bar(app, form_left.handle(), info);
+    alg_widget canvas = alg_widget_create_ex(form_left.handle(), "easycore.designer", &kZeroRect);
     alg_widget_set_clip_children(canvas, 1);
     if (auto* st = static_cast<DesignerCanvasState*>(alg_widget_user_data(canvas))) st->app = &app;
     algui::layout_item(canvas).flex_grow(1.0f);

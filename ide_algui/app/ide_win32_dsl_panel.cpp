@@ -336,7 +336,7 @@ void style_single_dsl_panel(IdeApp& app, IdeApp::Win32DslPanel& d) {
     d.styled_light = lt;
 
     const alg_color host_bg = lt ? alg_color{243, 246, 251, 255} : alg_color{36, 37, 42, 255};
-    const alg_color host_bd = lt ? alg_color{206, 214, 228, 255} : alg_color{62, 64, 74, 255};
+    const alg_color host_bd = lt ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255};
     const alg_color edit_bg = lt ? alg_color{255, 255, 255, 255} : alg_color{26, 27, 31, 255};
     const alg_color edit_bd = lt ? alg_color{204, 212, 226, 255} : alg_color{68, 70, 80, 255};
     const alg_color edit_fb = lt ? alg_color{96, 84, 186, 255}   : alg_color{125, 112, 222, 255};
@@ -352,6 +352,13 @@ void style_single_dsl_panel(IdeApp& app, IdeApp::Win32DslPanel& d) {
         alg_widget_set_style_color_all(d.header, ALG_STYLE_BACKGROUND, none_c);
         alg_widget_set_style_color_all(d.header, ALG_STYLE_BORDER_COLOR, none_c);
         alg_widget_set_style_number(d.header, ALG_STYLE_BORDER_WIDTH, 0.0f, ALG_STYLE_ANY_STATE);
+    }
+    if (d.header_sep) {
+        alg_widget_set_style_color_all(d.header_sep, ALG_STYLE_BACKGROUND, host_bd);
+        alg_widget_set_style_color_all(d.header_sep, ALG_STYLE_BORDER_COLOR, none_c);
+        alg_widget_set_style_number(d.header_sep, ALG_STYLE_BORDER_WIDTH, 0.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(d.header_sep, ALG_STYLE_PADDING_X, 0.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(d.header_sep, ALG_STYLE_PADDING_Y, 0.0f, ALG_STYLE_ANY_STATE);
     }
     if (d.title_lbl) alg_widget_set_style_color_all(d.title_lbl, ALG_STYLE_TEXT_COLOR, text_c);
     style_dsl_btn(d.btn_apply, lt, true);
@@ -394,20 +401,20 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
     d.page = page;
     d.collapsed = app.win32_dsl_default_collapsed;
 
-    // 统一风格：带 1px 描边和内边距的源码侧栏 + 独立圆角代码框，和全平台面板保持一致
-    auto host = algui::column(algui::Ui(parent_row)).gap(6.0f).padding(8.0f, 6.0f);
+    // 统一风格：源码侧栏占满设计页右侧（顶部与文档导航条对齐），和全平台面板保持一致
+    auto host = algui::column(algui::Ui(parent_row)).gap(0.0f).padding(0.0f, 6.0f, 8.0f, 6.0f);
     d.host = host.handle();
     alg_widget_set_clip_children(d.host, 1);
     algui::layout_item(d.host).width(kDslExpandedW);
 
-    auto hdr = algui::row(algui::Ui(d.host)).gap(4.0f);
+    auto hdr = algui::row(algui::Ui(d.host)).gap(8.0f);
     d.header = hdr.handle();
-    algui::layout_item(d.header).height(24.0f);
+    algui::layout_item(d.header).height(20.0f);
 
     d.btn_toggle = alg_button_create(d.header, &kZeroRect, "›");
-    alg_widget_set_font_size(d.btn_toggle, 13.0f);
+    alg_widget_set_font_size(d.btn_toggle, 12.0f);
     alg_widget_set_focusable(d.btn_toggle, 0);
-    algui::layout_item(d.btn_toggle).width(20.0f).height(22.0f);
+    algui::layout_item(d.btn_toggle).width(20.0f).height(18.0f);
     algui_tooltip_attach(d.btn_toggle, "收起 .ui.ez 源码栏");
     alg_widget_on_click(d.btn_toggle, [](alg_widget w, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
@@ -420,21 +427,21 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
     }, &app);
 
     d.title_lbl = alg_label_create(d.header, &kZeroRect, ".ui.ez 源码");
-    alg_widget_set_font_size(d.title_lbl, 11.5f);
+    alg_widget_set_font_size(d.title_lbl, 11.0f);
     alg_widget_set_font_weight(d.title_lbl, 600);
     alg_widget_set_text_align(d.title_lbl, ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE);
-    algui::layout_item(d.title_lbl).width(78.0f).height(22.0f);
+    algui::layout_item(d.title_lbl).width(90.0f).height(20.0f);
 
     d.status_lbl = alg_label_create(d.header, &kZeroRect, "● 已同步");
-    alg_widget_set_font_size(d.status_lbl, 11.0f);
+    alg_widget_set_font_size(d.status_lbl, 10.0f);
     alg_widget_set_text_align(d.status_lbl, ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE);
-    algui::layout_item(d.status_lbl).flex_grow(1.0f).height(22.0f);
+    algui::layout_item(d.status_lbl).flex_grow(1.0f).height(20.0f);
 
     d.btn_revert = alg_button_create(d.header, &kZeroRect, "重置");
-    alg_widget_set_font_size(d.btn_revert, 11.5f);
+    alg_widget_set_font_size(d.btn_revert, 10.5f);
     alg_widget_set_focusable(d.btn_revert, 0);
     alg_widget_set_enabled(d.btn_revert, 0);
-    algui::layout_item(d.btn_revert).width(44.0f).height(22.0f);
+    algui::layout_item(d.btn_revert).width(46.0f).height(18.0f);
     alg_widget_on_click(d.btn_revert, [](alg_widget w, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
         auto* p = find_dsl_panel_by_widget(a, w);
@@ -445,10 +452,10 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
     }, &app);
 
     d.btn_apply = alg_button_create(d.header, &kZeroRect, "应用");
-    alg_widget_set_font_size(d.btn_apply, 11.5f);
+    alg_widget_set_font_size(d.btn_apply, 11.0f);
     alg_widget_set_font_weight(d.btn_apply, 600);
     alg_widget_set_focusable(d.btn_apply, 0);
-    algui::layout_item(d.btn_apply).width(46.0f).height(22.0f);
+    algui::layout_item(d.btn_apply).width(46.0f).height(18.0f);
     algui_tooltip_attach(d.btn_apply, "立即将 .ui.ez 同步到窗体设计器 (Ctrl+Enter)");
     alg_widget_on_click(d.btn_apply, [](alg_widget w, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
@@ -457,6 +464,14 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
         cancel_dsl_sync_timer(a, *p);
         apply_editor_dsl_to_form(a, *p, false);
     }, &app);
+
+    // 页眉下边线：algui.row（会绘制背景）与左侧定位头栏、停靠面板页眉下边线同高对齐
+    d.header_sep = algui::row(algui::Ui(d.host)).handle();
+    alg_widget_set_style_number(d.header_sep, ALG_STYLE_PADDING_X, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(d.header_sep, ALG_STYLE_PADDING_Y, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(d.header_sep, ALG_STYLE_BORDER_WIDTH, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_string(d.header_sep, ALGUI_STYLE_ALIGN_SELF, "stretch", ALG_STYLE_ANY_STATE);
+    algui::layout_item(d.header_sep).height(1.0f);
 
     d.editor = alg_widget_create_ex(d.host, ALGUI_CLASS_EDIT_BOX, &kZeroRect);
     alg_widget_set_font_family(d.editor, "Consolas");

@@ -154,6 +154,8 @@ struct DocTabInfo {
     alg_widget  canvas =  0;
     bool        unsaved = false;
     alg_widget  nav_host =  0;
+    alg_widget  nav_line =  0;
+    alg_widget  nav_bottom_line =  0;
     alg_widget  nav_obj_cb =  0;
     alg_widget  nav_sub_cb =  0;
     std::shared_ptr<algui::DeclDoc> nav_doc;
@@ -447,6 +449,7 @@ struct IdeApp {
         alg_widget  page = 0;
         alg_widget  host = 0;
         alg_widget  header = 0;
+        alg_widget  header_sep = 0;
         alg_widget  title_lbl = 0;
         alg_widget  status_lbl = 0;
         alg_widget  btn_apply = 0;

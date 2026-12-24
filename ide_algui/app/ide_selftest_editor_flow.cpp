@@ -338,6 +338,92 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             "调试参数拆分、F5/.epk 门控、变量表零抖动列宽与右键包裹/转换/屏蔽动作");
     }
 
+    // 对齐工具条：仅设计器页显示，位于顶部工具条行最右端（快速编译工具条之后），代码页隐藏并收起整行
+    if (app.doc_tabs && app.doc_list.size() >= 2 && app.dock && app.slot_align_tb &&
+        app.slot_std_tb && app.slot_build_tb) {
+        const int32_t prev_tab = algui_tab_selected(app.doc_tabs);
+        select_doc_tab(app, 0);
+        alg_window_render_to_png(app.window, nullptr, 0, 0);
+        alg_rect ra{}, rb{}, rs{};
+        const bool align_shown = algui_dock_pane_rect(app.dock, app.slot_align_tb, &ra) != 0;
+        const bool row_ok = algui_dock_pane_rect(app.dock, app.slot_std_tb, &rs) != 0 &&
+                            algui_dock_pane_rect(app.dock, app.slot_build_tb, &rb) != 0 &&
+                            std::fabs(ra.y - rs.y) < 2.0f && std::fabs(rb.y - rs.y) < 2.0f &&
+                            ra.x >= rb.x + rb.w;
+        bool side_ok = false;
+        alg_rect pr{};
+        const bool prog_ok = algui_dock_pane_rect(app.dock, app.slot_prog, &pr) != 0;
+        if (app.doc_list[0].nav_host && prog_ok) {
+            const auto it = app.win32_dsl_panels.find(app.doc_list[0].page);
+            if (it != app.win32_dsl_panels.end() && it->second.host) {
+                const alg_rect nh = alg_widget_get_bounds(app.doc_list[0].nav_host);
+                const alg_rect dh = alg_widget_get_bounds(it->second.host);
+                const alg_rect tabs = alg_widget_get_bounds(app.doc_tabs);
+                alg_rect tb{};
+                const bool tb_ok = algui_dock_pane_rect(app.dock, app.slot_toolbox, &tb) != 0 &&
+                                   std::fabs(tb.y - pr.y) < 1.5f;
+                const bool tabs_ok = std::fabs(tabs.y - pr.y) < 1.5f;
+                const alg_rect line_br = app.doc_list[0].nav_bottom_line ? alg_widget_get_bounds(app.doc_list[0].nav_bottom_line) : alg_rect{};
+                const bool line_ok = app.doc_list[0].nav_bottom_line != 0 &&
+                                     line_br.w >= nh.w - 1.0f && std::fabs(line_br.h - 1.0f) < 0.5f &&
+                                     std::fabs(line_br.x - nh.x) < 1.0f &&
+                                     std::fabs(line_br.y - (nh.y + nh.h)) < 1.0f;
+                const float expect_content_y = app.editor_settings.code_header_position == 1
+                                                   ? pr.y : (pr.y + 22.0f);
+                const bool content_ok = std::fabs(nh.y - expect_content_y) < 1.5f;
+                const bool dsl_hdr_ok = it->second.header != 0 && it->second.header_sep != 0 && it->second.editor != 0 &&
+                    std::fabs(alg_widget_get_bounds(it->second.header).h - 20.0f) < 1.0f &&
+                    std::fabs(alg_widget_get_bounds(it->second.header_sep).h - 1.0f) < 0.5f &&
+                    alg_widget_get_bounds(it->second.header_sep).w > 100.0f &&
+                    std::fabs(alg_widget_get_bounds(it->second.header_sep).y - (nh.y + nh.h)) < 1.5f &&
+                    std::fabs(alg_widget_get_bounds(it->second.editor).y - (nh.y + nh.h + 1.0f)) < 1.5f;
+                side_ok = nh.h > 0.0f && dh.h > 0.0f &&
+                          std::fabs(nh.y - dh.y) < 1.5f &&
+                          std::fabs((nh.x + nh.w) - dh.x) < 1.5f &&
+                          tb_ok && tabs_ok && line_ok && content_ok && dsl_hdr_ok;
+            }
+        }
+        select_doc_tab(app, 1);
+        bool header_pos_ok = true;
+        if (app.doc_list.size() >= 2 && app.doc_list[1].kind == DocTabInfo::Kind::Code) {
+            const int orig_pos = app.editor_settings.code_header_position;
+            app.editor_settings.code_header_position = 0;
+            apply_code_editor_settings(app);
+            alg_window_render_to_png(app.window, nullptr, 0, 0);
+            const alg_rect page_above = alg_widget_get_bounds(app.doc_list[1].page);
+            const alg_rect ed_above = alg_widget_get_bounds(app.doc_list[1].editor);
+            const alg_rect nav_above = alg_widget_get_bounds(app.doc_list[1].nav_host);
+            alg_rect ai_above{};
+            const bool ai_above_ok = prog_ok && algui_dock_pane_rect(app.dock, app.slot_ai, &ai_above) != 0 &&
+                                     std::fabs(ai_above.y - pr.y) < 1.5f;
+            app.editor_settings.code_header_position = 1;
+            apply_code_editor_settings(app);
+            alg_window_render_to_png(app.window, nullptr, 0, 0);
+            const alg_rect page_below = alg_widget_get_bounds(app.doc_list[1].page);
+            const alg_rect ed_below = alg_widget_get_bounds(app.doc_list[1].editor);
+            const alg_rect nav_below = alg_widget_get_bounds(app.doc_list[1].nav_host);
+            alg_rect ai_below{};
+            const bool ai_below_ok = prog_ok && algui_dock_pane_rect(app.dock, app.slot_ai, &ai_below) != 0 &&
+                                     std::fabs(ai_below.y - pr.y) < 1.5f;
+            header_pos_ok = std::fabs(page_above.y - (pr.y + 22.0f)) < 1.5f &&
+                            std::fabs(page_below.y - pr.y) < 1.5f &&
+                            std::fabs(nav_above.y - page_above.y) < 1.5f &&
+                            ed_above.y >= nav_above.y + nav_above.h - 1.5f &&
+                            std::fabs(nav_below.y - page_below.y) < 1.5f &&
+                            ed_below.y >= nav_below.y + nav_below.h - 1.5f &&
+                            std::fabs(ed_below.y - (ed_above.y - 22.0f)) < 1.5f &&
+                            ai_above_ok && ai_below_ok;
+            app.editor_settings.code_header_position = orig_pos;
+            apply_code_editor_settings(app);
+            alg_window_render_to_png(app.window, nullptr, 0, 0);
+        }
+        alg_rect hidden_ra{};
+        const bool align_hidden = algui_dock_pane_rect(app.dock, app.slot_align_tb, &hidden_ra) == 0;
+        req(align_shown && row_ok && align_hidden && side_ok && header_pos_ok,
+            "对齐工具条归位、页眉/头栏/源码侧栏同线对齐、文档标签栏上/下位置切换");
+        if (prev_tab >= 0) select_doc_tab(app, prev_tab);
+    }
+
     (void)algui_code_editor_load_source(app.code_editor, kEasyCoreSampleCode, &err_ln);
 }
 

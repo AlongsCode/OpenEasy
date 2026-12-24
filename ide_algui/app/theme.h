@@ -67,7 +67,7 @@ inline constexpr const char* kEasyCoreDarkVars = R"CSS(
     --tb-action-hover: #35353B;
     --tb-action-press: #2B2B30;
     --doc-nav-bg: #282829;
-    --doc-nav-border: #38383E;
+    --doc-nav-border: #4C4C58;
     --doc-nav-combo-bg: #00000000;
     --doc-nav-combo-hover: #323237;
     --run-accent: #73D283;
@@ -137,7 +137,7 @@ inline constexpr const char* kEasyCoreLightVars = R"CSS(
     --tb-action-hover: #E4E4EE;
     --tb-action-press: #D8D8E6;
     --doc-nav-bg: #FFFFFF;
-    --doc-nav-border: #DFDFE8;
+    --doc-nav-border: #B8B8C6;
     --doc-nav-combo-bg: #00000000;
     --doc-nav-combo-hover: #EAEAF2;
     --run-accent: #16803C;
@@ -258,19 +258,20 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
 .doc-nav-root {
     fill-parent: 1;
     gap: 0px;
+    align-items: stretch;
     background-color: var(--doc-nav-bg);
 }
 
 .doc-nav-bar {
-    height: 25px;
-    padding: 1px 4px;
+    height: 21px;
+    padding: 0px 4px;
     gap: 4px;
     align-items: center;
     background-color: var(--doc-nav-bg);
 }
 
 .doc-nav-combo {
-    height: 22px;
+    height: 18px;
     background-color: var(--doc-nav-combo-bg);
     border-color: #00000000;
     border-width: 1px;
@@ -294,6 +295,7 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
 
 .doc-nav-sep {
     height: 1px;
+    align-self: stretch;
     background-color: var(--doc-nav-border);
 }
 

@@ -390,6 +390,7 @@ struct IdeApp {
         int32_t code = -1;
     };
     std::future<MigrationResult> migration;
+    std::shared_ptr<core::IdeProjectDoc> migration_fallback_doc;
 
     struct ModuleMigrationItemResult {
         size_t      mod_index = 0;

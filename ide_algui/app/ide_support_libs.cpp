@@ -930,6 +930,19 @@ void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, 
             continue;
         }
         const auto& sc = app.fne_host.scanned_libraries()[sidx];
+        if (sc.from_project_dir) {
+            // 安全策略：不再弹信任框，但不自动执行工程目录里附带的 DLL。
+            log_out(app, ALG_CONSOLE_WARN,
+                    "安全策略：未自动加载工程目录内自带支持库 [槽" + std::to_string(slot) + "]: " +
+                        sc.file_name + " (" + sc.path_utf8 + ")，请安装到支持库目录后在支持库配置中启用");
+            if (out_missing) {
+                out_missing->push_back(MissingLibIssue{
+                    slot, lib.name.empty() ? sc.name : lib.name, sc.file_name,
+                    lib.guid.empty() ? sc.guid : lib.guid, lib.major, lib.minor,
+                    "工程目录内自带支持库未自动加载（安全策略）"});
+            }
+            continue;
+        }
         std::string sha = sc.sha256;
         if (sha.empty() && !sc.path_utf8.empty()) sha = ec::platform::sha256_file_hex(sc.path_utf8);
         std::string err;

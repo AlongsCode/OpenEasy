@@ -132,6 +132,16 @@ int main(int argc, char** argv) {
         cls.proc = &easycore_ide::debug_telemetry_proc;
         alg_widget_class_register(engine, &cls);
     }
+    {
+        alg_widget_class cls{};
+        cls.struct_size = sizeof(cls);
+        cls.class_name_utf8 = "easycore.hint_table";
+        cls.user_data_size = static_cast<uint32_t>(sizeof(easycore_ide::HintTableState));
+        cls.flags = ALG_WCF_INTERACTIVE;
+        cls.cursor = ALG_CURSOR_ARROW;
+        cls.proc = &easycore_ide::hint_table_proc;
+        alg_widget_class_register(engine, &cls);
+    }
 
     alg_window_desc wd{};
     wd.struct_size = sizeof(wd);

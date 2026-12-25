@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -12,6 +13,18 @@ inline constexpr int kMinIdeCodeFontSize = 9;
 inline constexpr int kMaxIdeCodeFontSize = 36;
 inline constexpr int kMinIdeStatementLead = 0;
 inline constexpr int kMaxIdeStatementLead = 32;
+
+// 提示面板表格化显示：单元格角色数（正文/命令/参数/变量/返回值/注释/类型）与默认配色
+inline constexpr int32_t kIdeHintRoleCount = 7;
+inline std::array<std::string, kIdeHintRoleCount> default_ide_hint_table_colors() {
+    // 角色顺序：正文 / 命令(名称·标签) / 参数 / 变量(系统需求·可空) / 返回值 / 备注 / 类型
+    // 默认色对齐原版易语言提示表格语义：名称与备注绿、参数红、返回值洋红、类型与系统需求紫、正文浅灰
+    return {std::string("#C9D1DC"), std::string("#6FD08C"), std::string("#E07878"),
+            std::string("#C586FF"), std::string("#E07CC8"), std::string("#7BD08C"),
+            std::string("#B58BF0")};
+}
+inline const char* default_ide_hint_table_line_color() noexcept { return "#525B68"; }
+inline const char* default_ide_hint_table_font_family() noexcept { return "Microsoft YaHei"; }
 
 inline const char* default_ide_code_font_family() noexcept {
 #ifdef _WIN32
@@ -194,6 +207,15 @@ struct IdeGeneralSettings {
     double      right_dock_share = 0.235;                 // 右侧停靠组（窗口组件箱 / AI 助手）宽度占比
     std::string window_placement;                         // 主窗最大化状态、工作区原点、相对位置、普通尺寸与 DPI
     std::string dock_layout;                              // 完整停靠布局快照（停靠树、分组、选中页签、悬浮窗）
+    // 提示面板显示方式与表格样式（ui.hintViewMode / ui.hintTable）
+    int32_t     hint_view_mode = 0;                       // 0 = 文本显示（默认），1 = 表格显示
+    std::string hint_table_line_style = "solid";          // solid / dashed / dotted / dashdot
+    std::string hint_table_line_color = default_ide_hint_table_line_color();
+    int32_t     hint_table_line_width = 1;                // 1..4 px
+    std::string hint_table_font_family = default_ide_hint_table_font_family();
+    int32_t     hint_table_font_size = 12;                // 8..32 px
+    bool        hint_table_font_bold = false;             // 标签行加粗
+    std::array<std::string, kIdeHintRoleCount> hint_table_colors = default_ide_hint_table_colors();
     // compiler
     uint32_t    entry_preference = 1;       // 1 = _启动窗口 (默认), 2 = _启动子程序（对齐 easycl --entry-preference <1|2>）
     std::string target_arch = "x86";        // 目标编译架构："x86" (Win32) | "x64" (Win64静态) | "linux-x64" (Linux glibc ELF)

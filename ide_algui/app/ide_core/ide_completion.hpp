@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ide_code_compiler.hpp"
+#include "ide_hint_doc.hpp"
 #include "ide_pinyin.hpp"
 #include "eobjparse/project.hpp"
 
@@ -79,6 +80,9 @@ struct SignatureParam {
     std::string remark;          // 备注说明（可为空）
     bool        optional = false;
     std::string default_literal; // 带 AS_HAS_DEFAULT_VALUE 时的默认字面量（如 "0" / "真"），空表示无默认值
+    std::string attr_name;       // 声明表「属性名」列（可为空）
+    std::string attr_value;      // 声明表「属性值」列（可为空）
+    std::vector<std::pair<std::string, std::string>> attrs; // 多条属性名/属性值（首条与 attr_name/value 一致）
 };
 
 struct SignatureHelpResult {
@@ -96,6 +100,9 @@ struct SignatureHelpResult {
     size_t                      open_paren_byte = 0;
     bool                        is_sdk = false;   // true = 核心命令 / 支持库命令 / SDK 对象方法
     uint16_t                    syntax_key = 0;   // SDK 语法保留键（1..11 为流程控制结构）
+    std::string                 attr_name;        // 子程序声明表「属性名」列（可为空）
+    std::string                 attr_value;       // 子程序声明表「属性值」列（可为空）
+    std::vector<std::pair<std::string, std::string>> attrs; // 多条子程序属性（首条与 attr_name/value 一致）
 };
 
 inline bool has_call_parenthesis(std::string_view suffix) noexcept {
@@ -198,6 +205,12 @@ struct HoverTipRequest {
     std::string_view                     line_utf8;      // 语句行文本（decl_kind == None 时）
     size_t                               hover_byte = 0; // 语句行 UTF-8 字节偏移
     std::vector<std::string>             row_cells;      // 声明表当前行各列单元格文本
+    // 子程序声明表下方参数行的「属性名/属性值」列（按参数顺序，app 层从编辑器单元格采集）
+    std::vector<std::string>             param_attr_names;
+    std::vector<std::string>             param_attr_values;
+    // 多条属性（声明行 + 紧随的 .属性 续行，按真实顺序）
+    std::vector<std::pair<std::string, std::string>> sub_attrs;
+    std::vector<std::vector<std::pair<std::string, std::string>>> param_attrs_list;
 };
 
 struct HoverTipResult {
@@ -213,6 +226,7 @@ struct HoverTipResult {
     std::string    expr_matched;   // 语句行中实际提取命中的表达式（供测试与定位核验）
     int32_t        diag_severity = -1; // -1 = 无诊断, 0 = 编译错误, 1 = 编译警告
     std::string    diag_banner;        // 置顶编译诊断条文本（可多行）
+    HintTableDoc   table_doc;          // 真实结构生成的提示表格文档（空则回退文本解析）
 };
 
 // 跨平台 UTF-8 鼠标悬停提示解析入口（覆盖 MFC 全 10 类悬停语义：语句表达式/命令/子程序/DLL/变量/常量/成员链/指针/流程/类型/表头/声明格）

@@ -42,6 +42,14 @@ std::unique_ptr<DialogSession> open_ide_font_dialog(
     std::function<void()> on_updated = nullptr,
     alg_window custom_owner = 0);
 
+std::unique_ptr<DialogSession> open_hint_table_font_dialog(
+    IdeApp& app, bool show = true,
+    std::function<void()> on_updated = nullptr,
+    alg_window custom_owner = 0);
+
+std::unique_ptr<DialogSession> open_hint_table_settings_dialog(
+    IdeApp& app, bool show = true, alg_window custom_owner = 0);
+
 std::unique_ptr<DialogSession> open_unit_font_dialog(
     IdeApp& app, const std::string& title_utf8,
     const fne_codec::UnitFontSpec& init_spec,

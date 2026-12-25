@@ -4,6 +4,7 @@
 #include "ide_core/ide_color_share.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -12,6 +13,26 @@
 #include <vector>
 
 namespace easycore_ide {
+
+static int32_t dialog_number_value(alg_widget w) {
+    // 数字框的真实值：优先读内嵌编辑框文本（用户直接键入后未失焦也能拿到），否则回退控件内部值
+    const int32_t fallback = algui_number_box_get(w);
+    if (!w) return fallback;
+    alg_widget ed = algui_number_box_edit(w);
+    if (!ed) return fallback;
+    const char* raw = alg_widget_get_text(ed);
+    if (!raw || !*raw) return fallback;
+    std::string s;
+    for (const char* p = raw; *p; ++p) {
+        if (*p == ',' || *p == ' ' || *p == '\t') continue;
+        s.push_back(*p);
+    }
+    if (s.empty()) return fallback;
+    char* end = nullptr;
+    const long n = std::strtol(s.c_str(), &end, 10);
+    if (end && *end == '\0') return static_cast<int32_t>(n);
+    return fallback;
+}
 
 // 本头由 main.cpp 在定义 IdeApp / log_out / sync_native_form / TreeModelData 之后 include
 
@@ -347,6 +368,112 @@ std::unique_ptr<DialogSession> open_ide_font_dialog(IdeApp& app, bool show,
                 if (c->on_updated) c->on_updated();
                 log_out(*c->app, ALG_CONSOLE_INFO,
                         std::string("代码编辑器字体已更新: ") + c->app->editor_settings.font_family + " " +
+                            std::to_string(px) + "px");
+            }
+            if (ev == ALGUI_FONT_DIALOG_OK || ev == ALGUI_FONT_DIALOG_CANCEL) {
+                if (c->sess) {
+                    c->sess->popup_panel = 0; // font_dialog 紧接着会自动关闭顶层弹层
+                    c->sess->request_close();
+                }
+            }
+        },
+        ctx);
+    if (!fd) return nullptr;
+
+    alg_widget_set_style_color_all(fd, ALG_STYLE_BACKGROUND, lt ? alg_color{243, 243, 247, 255} : alg_color{32, 32, 32, 255});
+    alg_widget_set_style_color_all(fd, ALG_STYLE_TEXT_COLOR, lt ? alg_color{30, 30, 36, 255} : alg_color{228, 228, 228, 255});
+    alg_widget_set_style_color_all(fd, ALG_STYLE_BORDER_COLOR, lt ? alg_color{204, 204, 214, 255} : alg_color{58, 58, 58, 255});
+    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FD_SURFACE, lt ? alg_color{255, 255, 255, 255} : alg_color{43, 43, 43, 255});
+    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FD_BUTTON_BG, lt ? alg_color{255, 255, 255, 255} : alg_color{50, 50, 50, 255});
+    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FD_ACCENT, lt ? alg_color{99, 82, 220, 255} : alg_color{113, 96, 232, 255});
+    algui_font_dialog_resize_to_content(fd);
+
+    alg_widget_on_key(
+        root,
+        [](alg_widget, int32_t key, int32_t, int32_t, int32_t, void* u) -> int32_t {
+            if (key == ALG_KEY_ESCAPE) {
+                if (auto* s = static_cast<DialogSession*>(u)) s->request_close();
+                return 1;
+            }
+            return 0;
+        },
+        sess.get());
+
+    if (show) {
+        finalize_and_show_dialog(std::move(sess), true);
+        return nullptr;
+    }
+    return sess;
+}
+
+std::unique_ptr<DialogSession> open_hint_table_font_dialog(IdeApp& app, bool show,
+                                                           std::function<void()> on_updated,
+                                                           alg_window custom_owner) {
+    int32_t dw = 502, dh = 392;
+    algui_font_dialog_measure(&dw, &dh);
+    auto sess = create_modal_dialog_shell(app.engine, custom_owner ? custom_owner : app.window,
+                                          "提示表格字体", dw, dh, false);
+    if (!sess) return nullptr;
+
+    struct Ctx {
+        IdeApp* app = nullptr;
+        DialogSession* sess = nullptr;
+        std::function<void()> on_updated;
+    };
+    auto* ctx = new Ctx{&app, sess.get(), std::move(on_updated)};
+    sess->cleanup = [ctx] { delete ctx; };
+
+    alg_widget root = alg_window_root(sess->win);
+    const alg_rect rb = alg_widget_get_bounds(root);
+    alg_popup_desc pd{};
+    pd.struct_size = sizeof(pd);
+    pd.owner = root;
+    pd.x = rb.x;
+    pd.y = rb.y;
+    pd.w = rb.w;
+    pd.h = rb.h;
+    pd.close_on_outside = 0;
+    alg_widget panel = algui_popup_open(&pd);
+    if (!panel) return nullptr;
+    sess->popup_panel = panel;
+    const bool lt = active_light_theme();
+    alg_widget_set_style_color_all(panel, ALGUI_STYLE_POPUP_BG, lt ? alg_color{243, 243, 247, 255} : alg_color{32, 32, 32, 255});
+    alg_widget_set_style_color_all(panel, ALGUI_STYLE_POPUP_BORDER, {0, 0, 0, 0});
+    alg_widget_set_style_number(panel, ALGUI_STYLE_POPUP_RADIUS, 0.0f, ALG_STYLE_ANY_STATE);
+
+    alg_font_desc init{};
+    init.struct_size = sizeof(init);
+    const std::string& cur_fam = app.general_settings.hint_table_font_family.empty()
+                                     ? std::string(core::default_ide_hint_table_font_family())
+                                     : app.general_settings.hint_table_font_family;
+    std::snprintf(init.family_utf8, sizeof(init.family_utf8), "%s", cur_fam.c_str());
+    init.point_size10 = std::clamp(static_cast<int32_t>(std::lround(app.general_settings.hint_table_font_size * 720.0 / 96.0)),
+                                   60, 360);
+    init.flags = ALG_FONT_APPLY | ALG_FONT_CHINESE_SIZE;
+
+    alg_widget fd = algui_font_dialog_create(
+        panel, &init,
+        [](alg_widget, int32_t ev, const alg_font_desc* res, void* u) {
+            auto* c = static_cast<Ctx*>(u);
+            if (!c) return;
+            if ((ev == ALGUI_FONT_DIALOG_OK || ev == ALGUI_FONT_DIALOG_APPLY) && res) {
+                const int px = std::clamp(
+                    static_cast<int>(std::lround(static_cast<double>(res->point_size10) * 96.0 / 720.0)),
+                    8, 32);
+                auto& g = c->app->general_settings;
+                if (res->family_utf8[0] != '\0') {
+                    g.hint_table_font_family = res->family_utf8;
+                }
+                g.hint_table_font_size = px;
+                std::string err;
+                if (!core::save_ide_general_settings(g, &err)) {
+                    log_out(*c->app, ALG_CONSOLE_WARN, "保存提示表格字体失败：" + err);
+                }
+                hint_table_refresh_settings(*c->app);
+                if (c->app->window) alg_widget_invalidate(alg_window_root(c->app->window));
+                if (c->on_updated) c->on_updated();
+                log_out(*c->app, ALG_CONSOLE_INFO,
+                        std::string("提示表格字体已更新: ") + g.hint_table_font_family + " " +
                             std::to_string(px) + "px");
             }
             if (ev == ALGUI_FONT_DIALOG_OK || ev == ALGUI_FONT_DIALOG_CANCEL) {
@@ -1527,6 +1654,159 @@ std::unique_ptr<DialogSession> open_menu_editor_dialog(IdeApp& app, bool show,
         show, out_zero_diag);
 }
 
+/// 提示表格设置对话框（表格线样式/颜色/粗细、字体与字号、七个文字角色颜色）
+std::unique_ptr<DialogSession> open_hint_table_settings_dialog(
+    IdeApp& app, bool show, alg_window custom_owner) {
+    struct State {
+        IdeApp*               app = nullptr;
+        std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+        std::string           font_family;
+    };
+    auto* st = new State{&app, std::make_shared<bool>(true),
+                         app.general_settings.hint_table_font_family.empty()
+                             ? std::string(core::default_ide_hint_table_font_family())
+                             : app.general_settings.hint_table_font_family};
+    auto hex_from_color = [](alg_color c) -> std::string {
+        char buf[16];
+        std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", static_cast<unsigned>(c.r),
+                      static_cast<unsigned>(c.g), static_cast<unsigned>(c.b));
+        return std::string(buf);
+    };
+    auto color_from_hex = [](const std::string& s, alg_color fallback) -> alg_color {
+        alg_color c{};
+        if (!algui_color_parse(s.c_str(), &c)) return fallback;
+        c.a = 255;
+        return c;
+    };
+    return open_json_dialog(
+        app.engine, custom_owner ? custom_owner : app.window, "hint_table", "提示表格设置",
+        560, 470, false,
+        [st, color_from_hex](DialogSession& sess) {
+            const auto& g = st->app->general_settings;
+            if (auto w = sess.find("ht_line_style")) {
+                const std::string& s = g.hint_table_line_style;
+                const int sel = (s == "dashed") ? 1 : (s == "dotted") ? 2 : (s == "dashdot") ? 3 : 0;
+                algui_combo_box_set_selected(w, sel);
+            }
+            if (auto w = sess.find("ht_line_width")) {
+                algui_number_box_set(w, std::clamp<int32_t>(g.hint_table_line_width, 1, 4));
+            }
+            if (auto w = sess.find("ht_line_color")) {
+                algui_color_picker_set_color(w, color_from_hex(g.hint_table_line_color, alg_color{82, 91, 104, 255}));
+            }
+            if (auto w = sess.find("ht_font_label")) {
+                const std::string t = g.hint_table_font_family + ", " +
+                                      std::to_string(g.hint_table_font_size) + "px";
+                alg_widget_set_text(w, t.c_str());
+            }
+            if (auto w = sess.find("ht_font_size")) {
+                algui_number_box_set(w, std::clamp<int32_t>(g.hint_table_font_size, 8, 32));
+            }
+            if (auto w = sess.find("ht_font_bold")) {
+                algui_check_box_set_checked(w, g.hint_table_font_bold ? 1 : 0);
+            }
+            for (int i = 0; i < static_cast<int>(core::kIdeHintRoleCount); ++i) {
+                char id[16];
+                std::snprintf(id, sizeof(id), "ht_col_%d", i);
+                if (auto w = sess.find(id)) {
+                    algui_color_picker_set_color(w, color_from_hex(g.hint_table_colors[static_cast<size_t>(i)],
+                                                                   alg_color{154, 164, 178, 255}));
+                }
+            }
+            sess.cleanup = [st] {
+                if (st->alive) *st->alive = false;
+                delete st;
+            };
+        },
+        [st, hex_from_color, color_from_hex](DialogSession& sess, const char* cmd, const char*) {
+            auto set_defaults = [&]() {
+                const auto cols = core::default_ide_hint_table_colors();
+                st->font_family = core::default_ide_hint_table_font_family();
+                if (auto w = sess.find("ht_line_style")) algui_combo_box_set_selected(w, 0);
+                if (auto w = sess.find("ht_line_width")) algui_number_box_set(w, 1);
+                if (auto w = sess.find("ht_line_color")) {
+                    algui_color_picker_set_color(w, color_from_hex(core::default_ide_hint_table_line_color(),
+                                                                   alg_color{82, 91, 104, 255}));
+                }
+                if (auto w = sess.find("ht_font_label")) {
+                    const std::string t = std::string(core::default_ide_hint_table_font_family()) + ", 12px";
+                    alg_widget_set_text(w, t.c_str());
+                }
+                if (auto w = sess.find("ht_font_size")) algui_number_box_set(w, 12);
+                if (auto w = sess.find("ht_font_bold")) algui_check_box_set_checked(w, 0);
+                for (int i = 0; i < static_cast<int>(core::kIdeHintRoleCount); ++i) {
+                    char id[16];
+                    std::snprintf(id, sizeof(id), "ht_col_%d", i);
+                    if (auto w = sess.find(id)) {
+                        algui_color_picker_set_color(w, color_from_hex(cols[static_cast<size_t>(i)],
+                                                                       alg_color{154, 164, 178, 255}));
+                    }
+                }
+            };
+            if (std::strcmp(cmd, "pick_ht_font") == 0) {
+                DialogSession* sp = &sess;
+                open_hint_table_font_dialog(
+                    *st->app, true, [st, alive = st->alive, sp]() {
+                        if (!*alive || !sp) return;
+                        const auto& g2 = st->app->general_settings;
+                        st->font_family = g2.hint_table_font_family.empty()
+                            ? std::string(core::default_ide_hint_table_font_family())
+                            : g2.hint_table_font_family;
+                        if (auto lbl = sp->find("ht_font_label")) {
+                            const std::string t = st->font_family + ", " +
+                                                  std::to_string(g2.hint_table_font_size) + "px";
+                            alg_widget_set_text(lbl, t.c_str());
+                        }
+                        if (auto n = sp->find("ht_font_size")) {
+                            algui_number_box_set(n, std::clamp<int32_t>(g2.hint_table_font_size, 8, 32));
+                        }
+                    }, sess.win);
+                return;
+            }
+            if (std::strcmp(cmd, "reset") == 0) {
+                set_defaults();
+                return;
+            }
+            if (std::strcmp(cmd, "ok") == 0) {
+                auto& g = st->app->general_settings;
+                if (!st->font_family.empty()) g.hint_table_font_family = st->font_family;
+                if (auto w = sess.find("ht_line_style")) {
+                    static const char* kStyles[] = {"solid", "dashed", "dotted", "dashdot"};
+                    const int sel = std::clamp(algui_combo_box_selected(w), 0, 3);
+                    g.hint_table_line_style = kStyles[sel];
+                }
+                if (auto w = sess.find("ht_line_width")) {
+                    g.hint_table_line_width = std::clamp<int32_t>(dialog_number_value(w), 1, 4);
+                }
+                if (auto w = sess.find("ht_line_color")) {
+                    g.hint_table_line_color = hex_from_color(algui_color_picker_color(w));
+                }
+                if (auto w = sess.find("ht_font_size")) {
+                    g.hint_table_font_size = std::clamp<int32_t>(dialog_number_value(w), 8, 32);
+                }
+                if (auto w = sess.find("ht_font_bold")) {
+                    g.hint_table_font_bold = algui_check_box_is_checked(w) != 0;
+                }
+                for (int i = 0; i < static_cast<int>(core::kIdeHintRoleCount); ++i) {
+                    char id[16];
+                    std::snprintf(id, sizeof(id), "ht_col_%d", i);
+                    if (auto w = sess.find(id)) {
+                        g.hint_table_colors[static_cast<size_t>(i)] = hex_from_color(algui_color_picker_color(w));
+                    }
+                }
+                std::string err;
+                if (!core::save_ide_general_settings(g, &err)) {
+                    log_out(*st->app, ALG_CONSOLE_WARN, "保存提示表格设置失败：" + err);
+                    return;
+                }
+                hint_table_refresh_settings(*st->app);
+                if (st->app->window) alg_widget_invalidate(alg_window_root(st->app->window));
+                sess.request_close();
+            }
+        },
+        show);
+}
+
 /// DLG 282：系统配置对话框（5 页签：基本 / 输入与编辑 / 显示与配色 / 语法配色 / 编译与目录）
 
 /// 编译前 / 编译后单条动作编辑对话框（支持宏插入、内置 @hash 模板、外部程序浏览）
@@ -1790,7 +2070,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             auto& bg = backdrop();
             const char* text = alg_widget_get_text(image_path);
             bg.path = text ? text : "";
-            bg.opacity = std::clamp(algui_number_box_get(image_opacity), 0, 100);
+            bg.opacity = std::clamp(dialog_number_value(image_opacity), 0, 100);
             bg.mode = std::clamp(algui_combo_box_selected(image_mode), 0, 3);
         }
         void preview_path() {
@@ -2012,6 +2292,9 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_check_byref"))      algui_check_box_set_checked(w, g.check_byref ? 1 : 0);
         if (auto w = sess.find("sc_ask_deps"))         algui_check_box_set_checked(w, g.ask_write_deps ? 1 : 0);
         if (auto w = sess.find("sc_save_before_build")) algui_check_box_set_checked(w, g.save_before_build ? 1 : 0);
+        if (auto w = sess.find("sc_hint_view")) {
+            algui_combo_box_set_selected(w, g.hint_view_mode == 1 ? 1 : 0);
+        }
 
         const int32_t mm = std::clamp(g.manifest_mode, 0, 2);
         if (auto w = sess.find("sc_manifest_default")) algui_radio_set_checked(w, mm == 0 ? 1 : 0);
@@ -2040,11 +2323,11 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         auto editor = app.editor_settings;
         if (auto num_pt = sess.find("sc_font_size")) {
             editor.font_size = std::clamp(
-                algui_number_box_get(num_pt), core::kMinIdeCodeFontSize, core::kMaxIdeCodeFontSize);
+                dialog_number_value(num_pt), core::kMinIdeCodeFontSize, core::kMaxIdeCodeFontSize);
         }
         if (auto num_lead = sess.find("sc_stmt_lead")) {
             editor.statement_lead = std::clamp(
-                algui_number_box_get(num_lead), core::kMinIdeStatementLead, core::kMaxIdeStatementLead);
+                dialog_number_value(num_lead), core::kMinIdeStatementLead, core::kMaxIdeStatementLead);
         }
         if (auto combo_hdr = sess.find("sc_code_header_pos")) {
             editor.code_header_position = std::clamp(algui_combo_box_selected(combo_hdr), 0, 1);
@@ -2087,8 +2370,8 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
 
         auto& g = app.general_settings;
         if (auto w = sess.find("sc_boot_sub"))  g.entry_preference = (algui_radio_checked(w) != 0) ? 2u : 1u;
-        if (auto w = sess.find("sc_autosave"))  g.auto_save_minutes = std::clamp(algui_number_box_get(w), 0, 120);
-        if (auto w = sess.find("sc_undo_kb"))   g.undo_memory_kb = std::clamp(algui_number_box_get(w), 0, 65536);
+        if (auto w = sess.find("sc_autosave"))  g.auto_save_minutes = std::clamp(dialog_number_value(w), 0, 120);
+        if (auto w = sess.find("sc_undo_kb"))   g.undo_memory_kb = std::clamp(dialog_number_value(w), 0, 65536);
         if (auto w = sess.find("sc_bak"))       g.save_backup = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_author"))    g.save_author_info = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_dbg_out")) {
@@ -2127,8 +2410,8 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 algui_menu_set_item_check(app.view_menu, app.view_menu_tray_id, g.nonvisual_component_tray ? 1 : 0);
             }
         }
-        if (auto w = sess.find("sc_grid_w"))    g.grid_width = std::clamp(algui_number_box_get(w), 2, 64);
-        if (auto w = sess.find("sc_grid_h"))    g.grid_height = std::clamp(algui_number_box_get(w), 2, 64);
+        if (auto w = sess.find("sc_grid_w"))    g.grid_width = std::clamp(dialog_number_value(w), 2, 64);
+        if (auto w = sess.find("sc_grid_h"))    g.grid_height = std::clamp(dialog_number_value(w), 2, 64);
         if (auto chk_dg = sess.find("sc_design_grid")) {
             app.show_grid = algui_check_box_is_checked(chk_dg) != 0;
             g.show_design_grid = app.show_grid;
@@ -2170,10 +2453,13 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             g.custom_manifest_path = raw ? raw : "";
         }
         if (auto w = sess.find("sc_noise_level")) {
-            g.noise_level = std::clamp(algui_number_box_get(w), 0, 10);
+            g.noise_level = std::clamp(dialog_number_value(w), 0, 10);
         }
         if (auto w = sess.find("sc_events_on_debug")) {
             g.run_build_actions_on_debug = (algui_check_box_is_checked(w) != 0);
+        }
+        if (auto w = sess.find("sc_hint_view")) {
+            g.hint_view_mode = algui_combo_box_selected(w) == 1 ? 1 : 0;
         }
         g.pre_build_actions = st->pre_actions;
         g.post_build_actions = st->post_actions;
@@ -2202,12 +2488,13 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             return false;
         }
         alg_widget_set_text(st->hint, "配置已保存。");
+        apply_hint_view_mode(app, g.hint_view_mode == 1, /*persist=*/false);
         log_out(app, ALG_CONSOLE_INFO, "已保存系统配置。");
         return true;
     };
 
     return open_json_dialog(
-        app.engine, app.window, "sys_config", "系统配置", 672, 576, false,
+        app.engine, app.window, "sys_config", "系统配置", 672, 612, false,
         [&app, st, init_idx, refresh_font_summary, populate_general_widgets, sync_manifest_input_state, rebuild_action_list, edit_action_at](DialogSession& sess) {
             st->dlg_win = sess.win;
             sess.cleanup = [st] {
@@ -2520,6 +2807,8 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 open_ide_font_dialog(app, true, [sp, refresh_font_summary]() {
                     refresh_font_summary(*sp);
                 }, sess.win);
+            } else if (std::strcmp(cmd, "open_hint_table") == 0) {
+                open_hint_table_settings_dialog(app, true, sess.win);
             } else if (std::strcmp(cmd, "import_scheme") == 0 || std::strcmp(cmd, "export_scheme") == 0) {
                 if (!st->validate_colors()) return;
                 st->flush_backdrop();

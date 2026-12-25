@@ -1,4 +1,7 @@
 #include "ide_selftest_common.hpp"
+#include "ide_hint_table.hpp"
+#include "ide_core/ide_lib_hint_table.hpp"
+#include "ide_core/ide_user_hint_table.hpp"
 #include "ide_ai_panel.hpp"
 #include "ide_universal_designer.hpp"
 #ifdef _WIN32
@@ -362,6 +365,324 @@ int run_self_test(IdeApp& app) {
             alg_widget_window(app.slot_ai) == app.window;
         req(base_ok && imp_ok && floated && grouped_ok && restored,
             "停靠布局快照导出/恢复（分组/分割/悬浮窗口与回归主窗口）");
+    }
+
+    // 提示面板表格化：结构化解析（命令 / 常量 / 成员 / 数据类型 / 支持库根 / 兜底）
+    {
+        const auto cd = build_hint_table_doc(
+            "    调用格式： 〈整数型〉 取文本长度 （文本型 文本，［整数型 起始位置］） - 系统核心支持库->文本操作\n"
+            "    英文名称：Len\n"
+            "    \n"
+            "    返回文本长度。本命令为初级命令。\n"
+            "    参数<1>的名称为“文本”，类型为“文本型”，提供参数数据时只能提供变量。要取长度的文本。\n"
+            "    参数<2>的名称为“起始位置”，类型为“整数型（int）”，可以被省略。起始位置。\n"
+            "\n    操作系统需求： Windows\n");
+        const bool cmd_ok = cd.segs.size() == 3 &&
+            cd.segs[0].weights.size() == 4 &&
+            cd.segs[0].rows.size() == 2 &&
+            cd.segs[0].rows[0].cells.size() == 3 &&
+            cd.segs[0].rows[0].cells[0].text == "子程序名" &&
+            cd.segs[0].rows[0].cells[2].span == 2 &&
+            cd.segs[0].rows[1].cells[0].text == "取文本长度" &&
+            cd.segs[0].rows[1].cells[1].text == "整数型" &&
+            cd.segs[1].rows[1].cells[0].text == "Len" &&
+            cd.segs[1].rows[1].cells[2].text == "系统核心支持库->文本操作" &&
+            cd.segs[2].rows.size() == 3 &&
+            cd.segs[2].rows[1].cells[0].text == "文本" &&
+            cd.segs[2].rows[1].cells[2].text.empty() &&
+            cd.segs[2].rows[2].cells[0].text == "起始位置" &&
+            cd.segs[2].rows[2].cells[1].text == "整数型" &&
+            cd.segs[2].rows[2].cells[2].text == "√" &&
+            cd.segs[2].rows[2].cells[3].text == "起始位置。";
+
+        const auto kd = build_hint_table_doc(
+            "    名称：逻辑真    英文名称：LogicalTrue\n    逻辑真常量。\n    类型：逻辑型    值：真\n");
+        const bool const_ok = kd.segs.size() == 1 && kd.segs[0].rows.size() == 2 &&
+            kd.segs[0].rows[1].cells.size() == 5 &&
+            kd.segs[0].rows[1].cells[0].text == "逻辑真" &&
+            kd.segs[0].rows[1].cells[1].text == "逻辑型" &&
+            kd.segs[0].rows[1].cells[2].text == "真" &&
+            kd.segs[0].rows[1].cells[3].text == "LogicalTrue";
+
+        const auto pd = build_hint_table_doc(
+            "    成员属性“左边”所在数据类型为“窗口”，英文名称为“left”，类型为“整数型”。\n"
+            "    本属性只可读。\n    左边位置。\n");
+        const bool prop_ok = pd.segs.size() == 1 && pd.segs[0].rows.size() == 2 &&
+            pd.segs[0].rows[1].cells.size() == 5 &&
+            pd.segs[0].rows[1].cells[0].text == "左边" &&
+            pd.segs[0].rows[1].cells[1].text == "整数型" &&
+            pd.segs[0].rows[1].cells[2].text == "窗口" &&
+            pd.segs[0].rows[1].cells[3].text == "left" &&
+            pd.segs[0].rows[1].cells[4].text.find("只可读") != std::string::npos;
+
+        const auto dd = build_hint_table_doc(
+            "    数据类型名称：窗口    英文名称：Form\n"
+            "    本数据类型为窗口组件型，共包含 3 个成员命令， 2 个成员属性， 1 个组件事件。\n"
+            "    操作系统需求： Windows\n"
+            "    窗口说明。\n"
+            "    成员属性<1>的中文名称为“左边”，英文名称为“left”，类型为“整数型”。\n"
+            "    本属性只可读。\n"
+            "    左边位置。\n"
+            "    组件事件列表：\n"
+            "事件 1 ：\n"
+            "    事件名称：_创建完毕\n"
+            "    创建完毕事件。\n"
+            "    此事件的用户处理子程序不需要返回数据。\n"
+            "    事件参数<1>的名称为“来源”，类型为“整数型（int）”。来源标识。\n");
+        const bool dt_ok = dd.segs.size() == 4 &&
+            dd.segs[0].rows.size() == 2 && dd.segs[0].rows[1].kind == 3 &&
+            dd.segs[0].rows[1].cells[0].text == "窗口" &&
+            dd.segs[0].rows[1].cells[2].text == "Form" &&
+            dd.segs[0].rows[1].cells[3].text.find("窗口组件型") != std::string::npos &&
+            dd.segs[1].rows.size() == 2 &&
+            dd.segs[1].rows[1].cells[0].text == "左边" &&
+            dd.segs[1].rows[1].cells[1].text == "整数型" &&
+            dd.segs[2].rows.size() == 2 &&
+            dd.segs[2].rows[1].kind == 3 &&
+            dd.segs[2].rows[1].cells[0].text == "_创建完毕" &&
+            dd.segs[3].rows.size() == 2 &&
+            dd.segs[3].rows[1].cells[0].text == "　　来源" &&
+            dd.segs[3].rows[1].cells[1].text == "整数型";
+
+        const auto rd = build_hint_table_doc(
+            "    支持库名称及版本：系统核心支持库 （5.9版）\n"
+            "    所支持语言：中文(GBK)\n"
+            "    核心库说明\n"
+            "    本库为易语言系统的基本库之一，需要易系统5.9版本的支持。\n"
+            "    操作系统需求： Windows\n"
+            "    数字签名 (GUID)： {1234}\n"
+            "    支持库文件名： krnln.fne\n"
+            "----- 支持库的作者信息 -----\n"
+            "作者姓名：张三\n");
+        const bool root_ok = rd.segs.size() == 1 && rd.segs[0].rows.size() >= 6 &&
+            rd.segs[0].rows[1].cells[0].text == "支持库名称" &&
+            rd.segs[0].rows[1].cells[1].text == "系统核心支持库" &&
+            rd.segs[0].rows[2].cells[0].text == "版本" &&
+            rd.segs[0].rows[2].cells[1].text == "5.9" &&
+            rd.segs[0].rows.back().cells[0].text == "作者姓名" &&
+            rd.segs[0].rows.back().cells[1].text == "张三";
+
+        const auto gd = build_hint_table_doc("    随便一段不认识的多行文本\n    第二行\n");
+        const bool gen_ok = gd.segs.size() == 1 && gd.segs[0].rows.size() == 2;
+
+        req(cmd_ok, "提示表格化：命令提示解析为三段四列表格（子程序/所属/参数）");
+        req(const_ok, "提示表格化：常量提示解析为五列表格");
+        req(prop_ok, "提示表格化：成员属性提示解析为五列表格");
+        req(dt_ok, "提示表格化：数据类型提示解析为摘要/成员/事件段");
+        req(root_ok, "提示表格化：支持库根提示解析为两列表格");
+        req(gen_ok, "提示表格化：未知文本回退整行保留");
+
+        // 真实结构构建（SignatureHelpResult → 三段四列，参数来自结构字段，不靠文本解析）
+        core::SignatureHelpResult sig;
+        sig.active = true;
+        sig.callee_name = "计算单向棋形和得分";
+        sig.return_type = "单向棋形";
+        sig.kind_tag = "子程序";
+        core::SignatureParam p0;
+        p0.name = "参棋形数组";
+        p0.type_name = "整数型";
+        p0.flags = "数组";
+        p0.remark = "棋盘上的棋形数组";
+        core::SignatureParam p1;
+        p1.name = "左";
+        p1.type_name = "整数型";
+        p1.optional = true;
+        sig.params.push_back(p0);
+        sig.params.push_back(p1);
+        const auto sd = core::build_sig_hint_table(sig, "程序集: 启动窗口程序集",
+                                                   "计算棋步在棋盘上的某一方向上的得分", /*is_public=*/true);
+        // 动态列：无参考、有可空/数组、公开 → 参数列 参数名|类型|可空|数组|备注；子程序行 子程序名|返回值类型|公开|备注(跨2列)
+        const bool sig_ok = sd.fixed_cols == 4 && sd.segs.size() == 3 &&
+            sd.segs[0].rows.size() == 2 &&
+            sd.segs[0].rows[0].cells.size() == 4 &&
+            sd.segs[0].rows[0].cells[0].text == "子程序名" &&
+            sd.segs[0].rows[0].cells[2].text == "公开" &&
+            sd.segs[0].rows[0].cells[3].span == 2 &&
+            sd.segs[0].rows[1].cells[0].text == "计算单向棋形和得分" &&
+            sd.segs[0].rows[1].cells[1].text == "单向棋形" &&
+            sd.segs[0].rows[1].cells[2].text == "√" &&
+            sd.segs[1].rows[1].cells[0].text == "—" &&
+            sd.segs[1].rows[1].cells[2].text == "程序集: 启动窗口程序集" &&
+            sd.segs[1].rows[1].cells[2].span == 3 &&
+            sd.segs[2].rows.size() == 3 &&
+            sd.segs[2].rows[0].cells.size() == 5 &&
+            sd.segs[2].rows[0].cells[2].text == "可空" &&
+            sd.segs[2].rows[0].cells[3].text == "数组" &&
+            sd.segs[2].rows[1].cells[0].text == "参棋形数组" &&
+            sd.segs[2].rows[1].cells[1].text == "整数型" &&
+            sd.segs[2].rows[1].cells[2].text.empty() &&
+            sd.segs[2].rows[1].cells[3].text == "√" &&
+            sd.segs[2].rows[1].cells[4].text == "棋盘上的棋形数组。" &&
+            sd.segs[2].rows[2].cells[0].text == "左" &&
+            sd.segs[2].rows[2].cells[2].text == "√" &&
+            sd.segs[2].rows[2].cells[3].text.empty();
+        req(sig_ok, "提示表格化：签名结构动态列（公开/可空/数组，无参考列）");
+        // 属性名/属性值列：有值才出现；公开且无参数属性列时单独占一个属性列
+        sig.attr_name = "隐藏";
+        sig.attr_value = "真";
+        sig.params[0].attr_name = "列";
+        sig.params[0].attr_value = "2";
+        const auto sd2 = core::build_sig_hint_table(sig, "程序集: 启动窗口程序集", "说明", /*is_public=*/false);
+        const bool attr_ok = sd2.fixed_cols == 6 && sd2.segs[0].rows[0].cells.size() == 5 &&
+            sd2.segs[0].rows[0].cells[2].text == "属性名" &&
+            sd2.segs[0].rows[0].cells[3].text == "属性值" &&
+            sd2.segs[0].rows[0].cells[4].span == 3 &&
+            sd2.segs[0].rows[1].cells[2].text == "隐藏" &&
+            sd2.segs[0].rows[1].cells[3].text == "真" &&
+            sd2.segs[2].rows[0].cells.size() == 7 &&
+            sd2.segs[2].rows[0].cells[4].text == "属性名" &&
+            sd2.segs[2].rows[0].cells[5].text == "属性值" &&
+            sd2.segs[2].rows[1].cells[4].text == "列" &&
+            sd2.segs[2].rows[1].cells[5].text == "2" &&
+            sd2.segs[2].rows[1].cells[6].text == "棋盘上的棋形数组。" &&
+            sd2.segs[2].rows[2].cells[4].text.empty();
+        req(attr_ok, "提示表格化：属性名/属性值列按真实数据出现");
+        // 无公开、无参数属性列：子程序行 子程序名|返回值类型|备注(跨剩余列)
+        sig.attr_name.clear(); sig.attr_value.clear();
+        sig.params[0].attr_name.clear(); sig.params[0].attr_value.clear();
+        const auto sd3 = core::build_sig_hint_table(sig, "程序集: 启动窗口程序集", "说明", /*is_public=*/false);
+        const bool bare_ok = sd3.fixed_cols == 4 && sd3.segs[0].rows[0].cells.size() == 3 &&
+            sd3.segs[0].rows[0].cells[1].text == "返回值类型" &&
+            sd3.segs[0].rows[0].cells[2].text == "备注" &&
+            sd3.segs[0].rows[0].cells[2].span == 3 &&
+            sd3.segs[0].rows[1].cells.size() == 3 &&
+            sd3.segs[0].rows[1].cells[2].span == 3;
+        // 工程自定义符号表格：变量/参数、常量、数据类型（真实结构生成）
+        {
+            core::UserVarInfo vi;
+            vi.name = "参棋形数组"; vi.type_text = "整数型"; vi.tag = "子程序参数";
+            vi.owner_label = "子程序: 启动窗口程序集"; vi.is_ref = true; vi.is_array = true;
+            vi.attr_name = "列"; vi.attr_value = "2"; vi.remark = "棋盘上的棋形数组。";
+            const auto vd = core::build_user_var_table(vi);
+            const bool var_ok = vd.fixed_cols == 6 && vd.segs.size() == 2 &&
+                vd.segs[0].rows[0].cells.size() == 7 &&
+                vd.segs[0].rows[0].cells[2].text == "参考" &&
+                vd.segs[0].rows[0].cells[3].text == "数组" &&
+                vd.segs[0].rows[0].cells[4].text == "属性名" &&
+                vd.segs[0].rows[1].cells[2].text == "√" &&
+                vd.segs[0].rows[1].cells[4].text == "列" &&
+                vd.segs[0].rows[1].cells[6].text == "棋盘上的棋形数组。" &&
+                vd.segs[1].rows.size() == 2 &&
+                vd.segs[1].weights == vd.segs[0].weights &&
+                vd.segs[1].rows[0].cells[0].text == "类型" &&
+                vd.segs[1].rows[0].cells[1].text == "子程序参数" &&
+                vd.segs[1].rows[0].cells[1].span == 6 &&
+                vd.segs[1].rows[1].cells[0].text == "来源" &&
+                vd.segs[1].rows[1].cells[1].text == "子程序: 启动窗口程序集" &&
+                vd.segs[1].rows[1].cells[1].span == 6;
+            req(var_ok, "提示表格化：工程变量/参数表格动态列");
+            core::UserConstInfo ci;
+            ci.name = "MAX_N"; ci.value = "100"; ci.is_public = true; ci.remark = "上限";
+            ci.tag = "工程常量";
+            const auto cd = core::build_user_constant_table(ci);
+            const bool const_ok = cd.fixed_cols == 4 && cd.segs.size() == 2 &&
+                cd.segs[0].rows[0].cells.size() == 5 &&
+                cd.segs[0].rows[0].cells[1].text == "类型" &&
+                cd.segs[0].rows[1].cells[1].text == "数值型" &&
+                cd.segs[0].rows[1].cells[3].text == "√" &&
+                cd.segs[0].rows[1].cells[4].text == "上限";
+            req(const_ok, "提示表格化：工程常量表格（类型/值/公开/备注）");
+            core::UserTypeInfo ti;
+            ti.name = "棋步"; ti.remark = "一步棋"; ti.is_public = true; ti.tag = "自定义数据类型";
+            core::UserTypeMember m1; m1.name = "横"; m1.type_text = "整数型"; m1.remark = "横坐标";
+            core::UserTypeMember m2; m2.name = "纵"; m2.type_text = "整数型"; m2.is_array = true;
+            ti.members = {m1, m2};
+            const auto td = core::build_user_datatype_table(ti);
+            const bool type_ok = td.fixed_cols == 3 && td.segs.size() == 2 &&
+                td.segs[0].rows[1].cells[0].text == "棋步" &&
+                td.segs[0].rows[1].cells[1].text == "√" &&
+                td.segs[1].rows.size() == 3 &&
+                td.segs[1].rows[1].cells[0].text == "横" &&
+                td.segs[1].rows[2].cells[2].text == "√";
+            req(type_ok, "提示表格化：自定义数据类型表格（摘要+成员）");
+            // 真实路径：声明行请求（子程序/参数含属性名/属性值列）
+            core::HoverTipRequest hr;
+            hr.decl_kind = core::HoverDeclKind::Sub;
+            hr.column = 0;
+            hr.row_cells = {"计算单向棋形和得分", "单向棋形", "√", "启用条件", "123",
+                            "计算棋步在棋盘上的某一方向上的得分"};
+            const auto hrres = core::resolve_ide_hover_tip(hr);
+            bool has_attr_col = false, attr_val_ok = false;
+            if (!hrres.table_doc.segs.empty() && hrres.table_doc.segs[0].rows.size() >= 2) {
+                const auto& h0 = hrres.table_doc.segs[0].rows[0];
+                const auto& d0 = hrres.table_doc.segs[0].rows[1];
+                for (size_t ci = 0; ci + 1 < h0.cells.size(); ++ci) {
+                    if (h0.cells[ci].text == "属性名" && h0.cells[ci + 1].text == "属性值") {
+                        has_attr_col = true;
+                        attr_val_ok = d0.cells.size() > ci + 1 && d0.cells[ci].text == "启用条件" &&
+                                      d0.cells[ci + 1].text == "123";
+                    }
+                }
+            }
+            req(has_attr_col && attr_val_ok, "提示表格化：子程序声明行属性名/属性值列进入提示表格");
+            core::HoverTipRequest hr2;
+            hr2.decl_kind = core::HoverDeclKind::Sub;
+            hr2.column = 0;
+            hr2.row_cells = {"获取用户详情", "JSON", "√", "异步", "真", "获取用户详情。"};
+            hr2.sub_attrs = {{"异步", "真"}, {"可错误", "真"}};
+            const auto hr2res = core::resolve_ide_hover_tip(hr2);
+            bool two_attrs_ok = false;
+            if (!hr2res.table_doc.segs.empty() && hr2res.table_doc.segs[0].rows.size() >= 3) {
+                const auto& seg = hr2res.table_doc.segs[0];
+                const auto& h0 = seg.rows[0];
+                int attr_col = -1;
+                for (size_t ci = 0; ci + 1 < h0.cells.size(); ++ci) {
+                    if (h0.cells[ci].text == "属性名" && h0.cells[ci + 1].text == "属性值") attr_col = (int)ci;
+                }
+                if (attr_col >= 0) {
+                    const auto& r1 = seg.rows[1];
+                    const auto& r2 = seg.rows[2];
+                    two_attrs_ok = r1.cells[(size_t)attr_col].text == "异步" && r1.cells[(size_t)attr_col + 1].text == "真" &&
+                                   r2.cells[(size_t)attr_col].text == "可错误" && r2.cells[(size_t)attr_col + 1].text == "真";
+                }
+            }
+            req(two_attrs_ok, "提示表格化：子程序多条属性（异步/可错误）逐行绘制");
+            core::HoverTipRequest pr;
+            pr.decl_kind = core::HoverDeclKind::Param;
+            pr.column = 0;
+            pr.row_cells = {"参棋步", "棋步", "", "列", "2", "棋盘上的一步棋"};
+            const auto prres = core::resolve_ide_hover_tip(pr);
+            bool pattr_ok = false;
+            if (!prres.table_doc.segs.empty() && prres.table_doc.segs[0].rows.size() >= 2) {
+                const auto& h0 = prres.table_doc.segs[0].rows[0];
+                const auto& d0 = prres.table_doc.segs[0].rows[1];
+                for (size_t ci = 0; ci + 1 < h0.cells.size(); ++ci) {
+                    if (h0.cells[ci].text == "属性名" && h0.cells[ci + 1].text == "属性值") {
+                        pattr_ok = d0.cells.size() > ci + 1 && d0.cells[ci].text == "列" &&
+                                   d0.cells[ci + 1].text == "2";
+                    }
+                }
+            }
+            req(pattr_ok, "提示表格化：参数声明行属性名/属性值列进入提示表格");
+            const auto compd = core::build_user_component_table("海龟画板", "图形组件", "_启动窗口", "窗口内的可视化组件。");
+            const bool comp_ok = compd.fixed_cols == 3 && compd.segs.size() == 1 &&
+                compd.segs[0].rows[0].cells.size() == 4 &&
+                compd.segs[0].rows[1].cells[0].text == "海龟画板" &&
+                compd.segs[0].rows[1].cells[2].text == "_启动窗口";
+            req(comp_ok, "提示表格化：窗口组件表格（组件名/类型/所属窗口/备注）");
+            core::UserVarInfo vi2;
+            vi2.name = "id"; vi2.type_text = "整数型"; vi2.tag = "子程序参数"; vi2.remark = "备注";
+            vi2.attrs = {{"路径参数", "id"}, {"请求头", "\"123123213\""}};
+            const auto v2d = core::build_user_var_table(vi2);
+            bool multi_var_attr_ok = false;
+            if (!v2d.segs.empty() && v2d.segs[0].rows.size() >= 3) {
+                const auto& h0 = v2d.segs[0].rows[0];
+                const auto& r1 = v2d.segs[0].rows[1];
+                const auto& r2 = v2d.segs[0].rows[2];
+                for (size_t ci = 0; ci + 1 < h0.cells.size(); ++ci) {
+                    if (h0.cells[ci].text == "属性名" && h0.cells[ci + 1].text == "属性值") {
+                        multi_var_attr_ok = r1.cells[ci].text == "路径参数" && r1.cells[ci + 1].text == "id" &&
+                                            r2.cells[ci].text == "请求头" && r2.cells[ci + 1].text == "\"123123213\"";
+                    }
+                }
+            }
+            req(multi_var_attr_ok, "提示表格化：参数多条属性逐行绘制（路径参数/请求头）");
+            const auto atd = core::build_user_attr_table("可错误", "真");
+            req(atd.fixed_cols == 1 && atd.segs.size() == 1 && atd.segs[0].rows.size() == 2 &&
+                atd.segs[0].rows[0].cells[0].text == "属性名" && atd.segs[0].rows[0].cells[1].text == "属性值" &&
+                atd.segs[0].rows[1].cells[0].text == "可错误" && atd.segs[0].rows[1].cells[1].text == "真",
+                "提示表格化：单条属性表格（属性名|属性值）");
+        }
     }
 
     std::printf("[easycore_ide] %s\n", ctx.ok ? "self-test OK" : "self-test FAILED");

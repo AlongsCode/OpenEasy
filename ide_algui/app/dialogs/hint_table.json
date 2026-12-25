@@ -1,0 +1,119 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "style": { "gap": "8px" },
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "表格线样式：", "style": { "width": "104px" } },
+            { "type": "combo_box", "id": "ht_line_style", "class": "dlg-combo", "style": { "width": "140px" }, "items": ["实线", "虚线", "点线", "点划线"], "selected": 0 },
+            { "type": "box", "style": { "width": "12px" } },
+            { "type": "label", "class": "dlg-label", "text": "线粗 (px)：", "style": { "width": "84px" } },
+            { "type": "number_box", "id": "ht_line_width", "class": "dlg-num", "min": 1, "max": 4, "step": 1, "value": 1, "style": { "width": "76px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "表格线颜色：", "style": { "width": "104px" } },
+            { "type": "color_picker", "id": "ht_line_color", "class": "dlg-color", "style": { "width": "92px" } },
+            { "type": "box", "style": { "width": "12px" } },
+            { "type": "label", "class": "dlg-label", "text": "字体：", "style": { "width": "44px" } },
+            { "type": "label", "id": "ht_font_label", "class": "dlg-label", "text": "", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-sm", "text": "选择字体(&F)...", "command": "pick_ht_font", "style": { "width": "104px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "字号 (px)：", "style": { "width": "104px" } },
+            { "type": "number_box", "id": "ht_font_size", "class": "dlg-num", "min": 8, "max": 32, "step": 1, "value": 12, "style": { "width": "76px" } },
+            { "type": "box", "style": { "width": "12px" } },
+            { "type": "check_box", "id": "ht_font_bold", "class": "dlg-check", "checked": false, "text": "标题行加粗", "style": { "flex": "1" } }
+          ]
+        },
+        { "type": "label", "class": "dlg-hint", "text": "表格显示模式下单元格文字按角色着色；亮色主题会自动压暗文字颜色。双击单元格可复制文字。" },
+        { "type": "box", "class": "dlg-sep" },
+        { "type": "label", "class": "dlg-label", "text": "文字颜色（角色）：" },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "row", "class": "dlg-row", "style": { "flex": "1", "gap": "6px" }, "children": [
+              { "type": "label", "class": "dlg-label", "text": "正文：", "style": { "width": "64px" } },
+              { "type": "color_picker", "id": "ht_col_0", "class": "dlg-color", "style": { "width": "84px" } }
+            ] },
+            { "type": "row", "class": "dlg-row", "style": { "flex": "1", "gap": "6px" }, "children": [
+              { "type": "label", "class": "dlg-label", "text": "命令/标签：", "style": { "width": "84px" } },
+              { "type": "color_picker", "id": "ht_col_1", "class": "dlg-color", "style": { "width": "84px" } }
+            ] }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "row", "class": "dlg-row", "style": { "flex": "1", "gap": "6px" }, "children": [
+              { "type": "label", "class": "dlg-label", "text": "参数：", "style": { "width": "64px" } },
+              { "type": "color_picker", "id": "ht_col_2", "class": "dlg-color", "style": { "width": "84px" } }
+            ] },
+            { "type": "row", "class": "dlg-row", "style": { "flex": "1", "gap": "6px" }, "children": [
+              { "type": "label", "class": "dlg-label", "text": "变量：", "style": { "width": "84px" } },
+              { "type": "color_picker", "id": "ht_col_3", "class": "dlg-color", "style": { "width": "84px" } }
+            ] }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "row", "class": "dlg-row", "style": { "flex": "1", "gap": "6px" }, "children": [
+              { "type": "label", "class": "dlg-label", "text": "返回值：", "style": { "width": "64px" } },
+              { "type": "color_picker", "id": "ht_col_4", "class": "dlg-color", "style": { "width": "84px" } }
+            ] },
+            { "type": "row", "class": "dlg-row", "style": { "flex": "1", "gap": "6px" }, "children": [
+              { "type": "label", "class": "dlg-label", "text": "注释：", "style": { "width": "84px" } },
+              { "type": "color_picker", "id": "ht_col_5", "class": "dlg-color", "style": { "width": "84px" } }
+            ] }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "style": { "gap": "6px" },
+          "children": [
+            { "type": "row", "class": "dlg-row", "style": { "flex": "1", "gap": "6px" }, "children": [
+              { "type": "label", "class": "dlg-label", "text": "类型：", "style": { "width": "64px" } },
+              { "type": "color_picker", "id": "ht_col_6", "class": "dlg-color", "style": { "width": "84px" } }
+            ] },
+            { "type": "row", "class": "dlg-row", "style": { "flex": "1" } }
+          ]
+        },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "恢复默认", "command": "reset", "style": { "width": "96px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确定(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

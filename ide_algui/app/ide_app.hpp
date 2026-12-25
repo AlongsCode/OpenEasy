@@ -3,6 +3,7 @@
 #include "edk_fne_host.hpp"
 #include "../fne_bridge/fne_prop_codec.hpp"
 #include "icons.h"
+#include "ide_hint_table.hpp"
 #include "ide_core/ide_build_service.hpp"
 #include "ide_core/ide_code_compiler.hpp"
 #include "ide_core/ide_debug_session.hpp"
@@ -120,6 +121,12 @@ struct TreeNode {
     uint32_t     folder_index = 0;    // EditFilter FolderGroup::index（1-based；仅 Folder 节点有效）
     bool         initial_expanded = true;
     std::string  lib_path;            // 支持库 .fne / 易模块 .ec 磁盘路径（供 EasyLibView 查看）
+    // 结构化提示来源（表格显示时按真实元数据重建，不靠文本解析）
+    int32_t      hint_kind = 0;       // 0 无；1 支持库根；2 命令；3 方法；4 数据类型；5 属性；6 子成员；7 事件；8 常量
+    int32_t      hint_slot = 0;       // 支持库槽
+    uint32_t     hint_id = 0;         // 命令编号 / 数据类型编号
+    std::string  hint_name;           // 属性 / 事件 / 常量名
+    std::string  hint_owner;          // 方法所属数据类型名
 };
 
 struct TreeModelData {
@@ -478,6 +485,9 @@ struct IdeApp {
     alg_widget tb_mode_btn =  0;
     alg_widget tb_list =  0;
     alg_widget hint_memo =  0;
+    alg_widget hint_table_view = 0;
+    std::string hint_raw_text; // 最近一次提示文本（UTF-8），表格模式数据源
+    core::HintTableDoc hint_doc; // 最近一次提示的真实结构表格文档（空则回退文本解析）
     alg_widget err_list =  0;
     alg_widget err_search =  0;
     alg_widget err_scope_cb =  0;
@@ -1263,6 +1273,11 @@ void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, 
 void load_trusted_project_libraries(IdeApp& app, bool trusted, std::vector<MissingLibIssue>* out_missing = nullptr);
 void load_startup_trusted_default_libraries(IdeApp& app);
 void show_ide_hint(IdeApp& app, const std::string& hint_utf8, bool activate_tab = true, bool update_status = true);
+// 带真实结构表格文档的提示显示（doc 为空则等同 show_ide_hint）
+void show_ide_hint_doc(IdeApp& app, const std::string& hint_utf8, core::HintTableDoc doc,
+                       bool activate_tab = true, bool update_status = true);
+// 按支持库树节点的真实元数据重建提示表格文档（节点未带结构化来源时返回 false）
+bool build_lib_node_doc(const IdeApp& app, const TreeNode& nd, core::HintTableDoc* out);
 void show_unit_type_hint(IdeApp& app, uint32_t data_type, std::string_view fallback_name);
 std::string format_lib_cmd_tree_detail(const core::SdkCommandMeta& cmd, const core::SdkMetadataIndex& sdk, const std::string& lib_disp, const std::string& cat_disp);
 void populate_library_tree(IdeApp& app);
@@ -1459,6 +1474,10 @@ bool probe_definition_at_row(const IdeApp& app, alg_widget ce, int32_t row, int3
 bool jump_to_definition_at_row(IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t explicit_byte = -1);
 std::string format_hover_tip_as_hint_doc(const core::HoverTipResult& res);
 bool show_context_help_cmd(IdeApp& app);
+// 按指定编辑器单元格/偏移显示上下文文档到提示面板（F1 与点击自动提示共用）
+bool show_context_help_at_cell(IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t caret_b, bool activate_tab = true);
+// 提示停靠页当前是否处于激活（选中）状态
+bool ide_hint_pane_active(const IdeApp& app);
 bool open_code_tab_by_title_and_line(IdeApp& app, std::string_view title, int32_t one_based_line, bool push_nav = true, bool focus_editor = true);
 bool jump_to_error_diag(IdeApp& app, size_t visible_row, bool focus_editor = true);
 bool jump_adjacent_error_cmd(IdeApp& app, int32_t delta);
@@ -1478,6 +1497,7 @@ bool copy_output_console_cmd(IdeApp& app, bool all_lines);
 bool jump_to_output_line_cmd(IdeApp& app, int32_t line_idx);
 int32_t show_output_console_context_menu(IdeApp& app, float wx, float wy);
 int32_t show_hint_memo_context_menu(IdeApp& app, float wx, float wy);
+int32_t show_hint_panel_context_menu(IdeApp& app, float wx, float wy);
 int32_t show_code_editor_context_menu(IdeApp& app, alg_widget ce, const algui_code_context_info& info);
 bool handle_design_form_menubar_click(IdeApp& app, float click_x, float bar_left, float bar_bottom, bool open_editor_direct);
 void show_designer_context_menu(IdeApp& app, float wx, float wy);

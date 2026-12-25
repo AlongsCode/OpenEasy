@@ -257,6 +257,7 @@ add_library(easy_ide_app OBJECT
   app/ide_designer_provider.cpp
   app/ide_trees_theme.cpp
   app/ide_workspace_trees.cpp
+  app/ide_hint_table.cpp
   app/ide_support_libs.cpp
   app/ide_code_workspace.cpp
   app/ide_code_intellisense.cpp

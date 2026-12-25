@@ -171,6 +171,7 @@ inline constexpr const char* kHintPanelJson = R"JSON({
   "children": [
     {
       "type": "column",
+      "id": "hint_root",
       "class": "panel-root",
       "children": [
         {

@@ -178,6 +178,16 @@
                       ]
                     },
                     {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "提示面板显示方式：", "style": { "width": "124px" } },
+                        { "type": "combo_box", "id": "sc_hint_view", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["文本显示", "表格显示"], "selected": 0 },
+                        { "type": "box", "style": { "width": "12px" } },
+                        { "type": "button", "class": "dlg-btn-sm", "text": "表格设置...", "command": "open_hint_table", "style": { "width": "104px" } }
+                      ]
+                    },
+                    {
                       "type": "group_box",
                       "class": "dlg-group",
                       "text": "代码编辑器显示与引导线",

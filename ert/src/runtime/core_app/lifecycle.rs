@@ -171,25 +171,32 @@ pub fn init_user_program() {
         if !g.initialized {
             let paths = program_paths();
             let exe_dir = paths.exe_dir.to_str().unwrap_or_default();
-            // 动态支持库加载路径仍以实际 EXE 所在暂存目录为准。
-            if g.dll_search_path.is_empty() && !exe_dir.is_empty() {
-                g.dll_search_path = exe_dir.to_owned();
-                if !exe_dir.ends_with(std::path::is_separator) {
+            #[cfg(windows)]
+            if !g.is_dll && g.run_mode == 2 {
+                paths.init_debug_source();
+            }
+            let run_dir = paths.run_dir().to_str().unwrap_or(exe_dir);
+            let debug_override =
+                !g.is_dll && g.run_mode == 2 && paths.run_dir() != paths.exe_dir.as_c_str();
+            // DLL 命令默认装载目录与 `取运行目录()` 对齐：发布态为 exe_dir，调试态为工程目录
+            // （需覆盖动态启动桩在 configure_program 里填入的临时暂存目录）。
+            if (g.dll_search_path.is_empty() || debug_override) && !run_dir.is_empty() {
+                g.dll_search_path = run_dir.to_owned();
+                if !run_dir.ends_with(std::path::is_separator) {
                     g.dll_search_path.push(std::path::MAIN_SEPARATOR);
                 }
             }
             #[cfg(windows)]
             if !g.is_dll {
-                if g.run_mode == 2 {
-                    paths.init_debug_source();
-                }
-                // 调试态（run_mode == 2）将进程当前目录对齐到工程目录（paths.run_dir()），
-                // 使裸相对路径与 `取运行目录()` 行为都与原版 e.exe 一致；发布态仍为 exe_dir。
-                let cwd_dir = paths.run_dir().to_str().unwrap_or(exe_dir);
-                if !cwd_dir.is_empty() {
-                    let w = edk::ui::to_wide_nul(cwd_dir);
+                // 调试态（run_mode == 2）将进程当前目录与默认 DLL 搜索目录对齐到工程目录（paths.run_dir()），
+                // 使裸相对路径、`取运行目录()`、DLL 命令及传递依赖 DLL 都与原版 e.exe 一致；发布态仍为 exe_dir。
+                if !run_dir.is_empty() {
+                    let w = edk::ui::to_wide_nul(run_dir);
                     unsafe {
                         let _ = win_sys::SetCurrentDirectoryW(w.as_ptr());
+                        if debug_override {
+                            let _ = win_sys::SetDllDirectoryW(w.as_ptr());
+                        }
                     }
                 }
                 #[cfg(not(feature = "ert"))]

@@ -1666,6 +1666,13 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
     // 先载入工程支持库，再为全部设计页解析组件类型。尚未打开的窗口也参与补全。
     std::vector<MissingLibIssue> missing_libs;
     load_trusted_project_libraries(app, trusted, &missing_libs);
+    if (trusted && app.fne_host.core_loaded() &&
+        app.project_doc.source_charset == eobjparse::text::Charset::Gbk &&
+        !app.project_doc.win32_props_converted_from_gbk &&
+        !raw.resource.forms.empty()) {
+        (void)app.fne_host.convert_project_win32_properties(app.project_doc.raw, /*to_gbk=*/false);
+        app.project_doc.win32_props_converted_from_gbk = true;
+    }
     for (size_t fi = 0; fi < raw.resource.forms.size(); ++fi) {
         if (using_universal(app) && !core::sync_universal_form(app.project_doc.raw, fi, app.sdk_meta))
             log_out(app, ALG_CONSOLE_WARN, "无法同步窗口布局，请检查布局常量：" + raw.resource.forms[fi].name);
@@ -2828,6 +2835,13 @@ static void expand_binary_e_doc_to_ez_and_open(
     (void)sync_project_library_directory(app, orig_e_path, /*force_rescan=*/true);
     std::vector<MissingLibIssue> export_missing;
     load_project_libraries_for_raw(app, pending->raw, /*trusted=*/true, &export_missing);
+    if (app.fne_host.core_loaded() &&
+        pending->source_charset == eobjparse::text::Charset::Gbk &&
+        !pending->win32_props_converted_from_gbk &&
+        !pending->raw.resource.forms.empty()) {
+        (void)app.fne_host.convert_project_win32_properties(pending->raw, /*to_gbk=*/false);
+        pending->win32_props_converted_from_gbk = true;
+    }
 
     const std::string proj_label = easy_lang::is_eproj_path(target_eproj)
         ? core::fs_path_to_utf8(target_eproj.stem())

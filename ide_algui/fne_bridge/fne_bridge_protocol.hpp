@@ -43,6 +43,7 @@ enum class RpcOp : uint32_t {
     ReadPropertiesBatch = 25,
     ExportDslSnapshot   = 26,
     ClickTabHeader      = 27,
+    ConvertUnitProperties = 28,
 };
 
 #pragma pack(push, 1)

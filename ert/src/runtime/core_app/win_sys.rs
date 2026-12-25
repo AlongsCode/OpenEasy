@@ -65,6 +65,7 @@ extern "system" {
     pub fn OutputDebugStringW(lp_output_string: *const u16);
     pub fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     pub fn SetCurrentDirectoryW(path: *const u16) -> i32;
+    pub fn SetDllDirectoryW(path: *const u16) -> i32;
     pub fn LoadLibraryW(name: *const u16) -> *mut c_void;
     pub fn LoadLibraryExW(name: *const u16, h_file: *mut c_void, flags: u32) -> *mut c_void;
     pub fn FreeLibrary(h_mod: *mut c_void) -> i32;

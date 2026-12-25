@@ -209,6 +209,7 @@ Result process(const Options& opts, Report& report) {
         if (!index_errors.empty()) return std::unexpected(index_errors.front().diagnostic.ToString());
     }
     Environment old, target;
+    app::EdkFneHost target_host;
     if (auto r = read_environment(p, opts.legacy_dir, true, old, report); !r) return r;
     if (opts.layout) {
         auto result = draft_layouts(p, old, report);
@@ -216,7 +217,7 @@ Result process(const Options& opts, Report& report) {
         return result;
     }
     if (upgrading) {
-        if (auto r = read_environment(p, opts.target_dir, false, target, report); !r) return r;
+        if (auto r = read_environment(p, opts.target_dir, false, target, report, &target_host); !r) return r;
     }
     const auto ext_search_dirs = build_ext_search_dirs(
         opts.legacy_dir, upgrading ? opts.target_dir : fs::path{}, opts.input);
@@ -224,6 +225,11 @@ Result process(const Options& opts, Report& report) {
     if (!upgrading) return {};
     if (auto r = rebind_declarations(p, old, target, report); !r) return r;
     (void)inject_legacy_dll_boundary_encoding(p, orig_charset, &report);
+    if (orig_charset != eobjparse::text::Charset::Utf8 && (opts.to_ez || is_module) && !p.resource.forms.empty()) {
+        // 旧版 GBK .e 升级为 UTF-8（.eproj / UTF-8 .ec）时，按已知原编码将 Win32 私有属性块严格转码为 UTF-8，
+        // 避免“停止”等 GBK 字节碰巧合法撞上 2 字节 UTF-8 导致组件标题变空或乱码。
+        (void)target_host.convert_project_win32_properties(p, /*to_gbk=*/false);
+    }
     core::set_ert_source_version(p.systemInfo);
     auto& prog = p.program;
     prog.libraries = target.libraries;

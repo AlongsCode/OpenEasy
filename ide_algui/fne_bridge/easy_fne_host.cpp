@@ -403,6 +403,19 @@ static HGLOBAL seh_get_all_property_data(abi::pfn_get_all_property_data_t fn, ab
     }
 }
 
+using PfnWin32ConvertDesignProperties = HGLOBAL(__cdecl*)(int32_t, abi::byte_t*, int32_t*, int32_t);
+
+static HGLOBAL seh_convert_design_properties(PfnWin32ConvertDesignProperties fn, int32_t type_idx,
+                                             abi::byte_t* data, int32_t* size, int32_t to_gbk) {
+    if (!fn || !data || !size || *size <= 0) return nullptr;
+    __try {
+        return fn(type_idx, data, size, to_gbk);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        *size = 0;
+        return nullptr;
+    }
+}
+
 static bool seh_invoke_customize(abi::pfn_dlg_init_customize_data_t fn, abi::hunit_t hunit,
                                  int32_t prop_idx, abi::bool_t* modified) {
     if (!fn || !hunit || !modified) return false;
@@ -3968,6 +3981,48 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 if (hit_header) {
                     write_live_units(rep, *form);
                 }
+                send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
+                break;
+            }
+            case RpcOp::ConvertUnitProperties: {
+                const uint32_t data_type = rd.u32();
+                const bool to_gbk = rd.b();
+                std::vector<uint8_t> props = rd.blob();
+                if (!rd.ok()) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "属性转码请求无效");
+                    break;
+                }
+                bool converted = false;
+                const CoreSlot* lib = lib_for_data_type(data_type);
+                const abi::lib_data_type_info* dt = core_type_for(data_type);
+                if (lib && lib->module && lib->info && lib->info->m_pDataType && dt &&
+                    lib->language == abi::lang::utf8 && !props.empty() &&
+                    props.size() <= static_cast<size_t>(INT32_MAX) &&
+                    seh_get_interface<abi::pfn_lang_cnv_t>(dt, abi::InterfaceId::LangCnv)) {
+                    auto fn = reinterpret_cast<PfnWin32ConvertDesignProperties>(
+                        ::GetProcAddress(lib->module, "win32_ConvertDesignProperties"));
+                    if (fn) {
+                        const int32_t type_idx = static_cast<int32_t>(dt - lib->info->m_pDataType);
+                        int32_t len = static_cast<int32_t>(props.size());
+                        HGLOBAL hg = seh_convert_design_properties(
+                            fn, type_idx, props.data(), &len, to_gbk ? 1 : 0);
+                        if (hg) {
+                            const SIZE_T gsz = ::GlobalSize(hg);
+                            if (void* ptr = ::GlobalLock(hg)) {
+                                if (len > 0 && static_cast<SIZE_T>(len) <= gsz) {
+                                    props.assign(
+                                        static_cast<const uint8_t*>(ptr),
+                                        static_cast<const uint8_t*>(ptr) + static_cast<size_t>(len));
+                                    converted = true;
+                                }
+                                ::GlobalUnlock(hg);
+                            }
+                            ::GlobalFree(hg);
+                        }
+                    }
+                }
+                rep.b(converted);
+                rep.blob(props.data(), props.size());
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
                 break;
             }

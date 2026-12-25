@@ -92,6 +92,7 @@ struct IdeProjectDoc {
     bool               loaded = false;
     bool               dirty = false;
     eobjparse::text::Charset source_charset = eobjparse::text::Charset::Utf8; // 打开磁盘原件时的真实字符集（早于内存升级 UTF-8）
+    bool               win32_props_converted_from_gbk = false;
     std::vector<eobjparse::sections::SourceStatementIssue> source_statement_issues;
     // 本次打开时的原始备注，保存工程前保留来源；不会写进扩展属性。
     std::unordered_map<uint32_t, std::string> legacy_condition_remarks;

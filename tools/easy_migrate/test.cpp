@@ -949,6 +949,33 @@ Result verify_designer(const fs::path& path, const fs::path& libraries) {
     const auto* menu = target.sdk.find_type_by_id(core::window_menu_type(root));
     if (!button || !menu || menu->name != "菜单" || (button->type_id >> 16) != (root >> 16))
         return std::unexpected("按钮或菜单的实际类型不符。");
+    {
+        // 验证与合法 2 字节 UTF-8 撞码的 GBK 标题（如“停止”=CD A3 D6 B9、“全选”=C8 AB D1 A1）
+        // 通过 ConvertUnitProperties 严格按 CP936 解码并写出 UTF-8，不再被误判成零宽组合符或乱码。
+        auto make_btn_props = [](std::span<const u8> cap) {
+            eobjparse::bytes b;
+            auto put_u32 = [&](u32 v) {
+                for (int k = 0; k < 4; ++k) b.push_back(static_cast<u8>((v >> (k * 8)) & 0xFFu));
+            };
+            put_u32(1u); // version
+            put_u32(0u); // picture_mode
+            put_u32(1u); // horizontal
+            put_u32(1u); // vertical
+            put_u32(0u); // picture blob
+            put_u32(0u); // font blob
+            put_u32(static_cast<u32>(cap.size()));
+            for (u8 c : cap) b.push_back(c);
+            return b;
+        };
+        const u8 gbk_stop[] = {0xCDu, 0xA3u, 0xD6u, 0xB9u}; // GBK "停止"
+        const u8 utf8_stop[] = {0xE5u, 0x81u, 0x9Cu, 0xE6u, 0xADu, 0xA2u};
+        eobjparse::bytes props = make_btn_props(gbk_stop);
+        const eobjparse::bytes expected = make_btn_props(utf8_stop);
+        if (!host.convert_unit_properties(button->type_id, props, /*to_gbk=*/false) ||
+            props.size() != expected.size() ||
+            std::memcmp(props.data(), expected.data(), props.size()) != 0)
+            return std::unexpected("GBK 按钮“停止”私有属性转码 UTF-8 失败。");
+    }
     std::vector<u32> added_unit_ids;
     for (size_t i = 0; i < doc.raw.resource.forms.size(); ++i) {
         auto& form = doc.raw.resource.forms[i];

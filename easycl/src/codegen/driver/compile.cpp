@@ -584,16 +584,108 @@ bool hasPendingSavedStatements(const program::ProgramModel &model, text::Charset
     return inspectPendingSavedStatements(model, charset) == PendingStatementState::HasCode;
 }
 
+using PfnWin32ConvertDesignProperties = HGLOBAL(__cdecl *)(int32_t, edk::abi::byte_t *, int32_t *, int32_t);
+
+edk::bytes convertLegacyFormUnitToUtf8(const edk::bytes &rawPayload,
+                                       text::Charset sourceCharset,
+                                       u32 win32Slot,
+                                       const edk::abi::lib_info *win32Info,
+                                       PfnWin32ConvertDesignProperties win32Convert) {
+    if (sourceCharset == text::Charset::Utf8 || rawPayload.size() < edk::form::kCommonHeaderSize)
+        return rawPayload;
+    edk::form::UnitRecordSpans spans{};
+    if (!edk::form::ParseUnitRecordSpans(rawPayload.data(), rawPayload.size(), spans))
+        return rawPayload;
+
+    auto decodeText = [&](size_t off, size_t len) -> std::string {
+        if (len == 0) return {};
+        return text::DecodeToUtf8(
+            std::string_view(reinterpret_cast<const char *>(rawPayload.data() + off), len),
+            sourceCharset);
+    };
+    const std::string nameUtf8 = decodeText(spans.nameOffset, spans.nameLength);
+    const std::string remarkUtf8 = decodeText(spans.remarkOffset, spans.remarkLength);
+    const std::string tagUtf8 = decodeText(spans.tagOffset, spans.tagLength);
+
+    edk::bytes propsUtf8;
+    const u8 *propsPtr = rawPayload.data() + spans.propertiesOffset;
+    size_t propsLen = spans.propertiesLength;
+    const bool legacyGbk =
+        sourceCharset == text::Charset::Gbk || sourceCharset == text::Charset::Unknown;
+    if (legacyGbk && win32Slot != 0 && win32Info && win32Convert &&
+        propsLen > 0 && propsLen <= static_cast<size_t>(INT32_MAX)) {
+        const u32 rawType = ReadU32At(rawPayload, 0u);
+        const u32 libSlot = rawType >> 16;
+        const u32 typeOrd = rawType & 0xFFFFu;
+        if (libSlot == win32Slot + 1u && typeOrd >= 1u &&
+            static_cast<int>(typeOrd - 1u) < win32Info->m_nDataTypeCount) {
+            const auto &dt = win32Info->m_pDataType[typeOrd - 1u];
+            if (edk::abi::GetInterface<edk::abi::pfn_lang_cnv_t>(&dt, edk::abi::InterfaceId::LangCnv)) {
+                edk::bytes scratch(propsPtr, propsLen);
+                int32_t len = static_cast<int32_t>(scratch.size());
+                if (HGLOBAL hg = win32Convert(static_cast<int32_t>(typeOrd - 1u), scratch.mutable_data(), &len, 0)) {
+                    const SIZE_T gsz = GlobalSize(hg);
+                    if (void *p = GlobalLock(hg)) {
+                        if (len > 0 && static_cast<SIZE_T>(len) <= gsz) {
+                            propsUtf8.assign(p, static_cast<size_t>(len));
+                            propsPtr = propsUtf8.data();
+                            propsLen = propsUtf8.size();
+                        }
+                        GlobalUnlock(hg);
+                    }
+                    GlobalFree(hg);
+                }
+            }
+        }
+    }
+
+    edk::bytes out;
+    auto appendRaw = [&](const void *p, size_t n) {
+        if (!n) return;
+        const size_t at = out.size();
+        out.resize(at + n);
+        std::memcpy(out.mutable_data() + at, p, n);
+    };
+    auto appendZStr = [&](const std::string &s) {
+        appendRaw(s.data(), s.size());
+        out.push_back(0);
+    };
+    appendRaw(rawPayload.data(), spans.nameOffset);
+    appendZStr(nameUtf8);
+    appendZStr(remarkUtf8);
+    appendRaw(rawPayload.data() + spans.bodyOffset, spans.tagOffset - spans.bodyOffset);
+    appendZStr(tagUtf8);
+    appendRaw(rawPayload.data() + spans.afterTagOffset, spans.propertiesOffset - spans.afterTagOffset);
+    appendRaw(propsPtr, propsLen);
+    return out;
+}
+
 std::vector<PackageSourceForm> bindForms(program::ProgramModel &model,
                                          const eobjparse::sections::ProgramResource &resource,
                                          const edk::bytes &eventNames,
-                                         const Libraries &libraries) {
+                                         const LibrarySession &session,
+                                         text::Charset sourceCharset) {
+    const auto &libraries = session.bindings;
+    const auto win32Slot = Win32Slot(model);
+    const edk::abi::lib_info *win32Info =
+        (win32Slot != 0 && win32Slot < libraries.info.size()) ? libraries.info[win32Slot] : nullptr;
+    PfnWin32ConvertDesignProperties win32Convert = nullptr;
+    if ((sourceCharset == text::Charset::Gbk || sourceCharset == text::Charset::Unknown) &&
+        win32Slot != 0 && win32Slot < session.handles.size() && session.handles[win32Slot]) {
+        win32Convert = reinterpret_cast<PfnWin32ConvertDesignProperties>(
+            GetProcAddress(session.handles[win32Slot].get(), "win32_ConvertDesignProperties"));
+    }
+
     std::vector<PackageSourceForm> forms;
     for (const auto &f : resource.forms) {
         PackageSourceForm form{f.id, f.pointerSlot, f.record, f.name.c_str(), {}};
         std::unordered_map<u32, PackageFormUnit> units;
-        for (const auto &unit : f.units)
-            units.emplace(unit.id, PackageFormUnit{unit.id, unit.name.c_str(), unit.rawPayload});
+        for (const auto &unit : f.units) {
+            edk::bytes payload = sourceCharset == text::Charset::Utf8
+                ? unit.rawPayload
+                : convertLegacyFormUnitToUtf8(unit.rawPayload, sourceCharset, win32Slot, win32Info, win32Convert);
+            units.emplace(unit.id, PackageFormUnit{unit.id, unit.name.c_str(), std::move(payload)});
+        }
         for (const auto &menu : f.menus) {
             edk::bytes payload = menu.rawPayload;
             if (menu.complete) {
@@ -624,7 +716,6 @@ std::vector<PackageSourceForm> bindForms(program::ProgramModel &model,
     if (forms.empty())
         return forms;
     std::vector<PackageFormTypeEvents> types;
-    const auto win32Slot = Win32Slot(model);
     for (u32 lib = 0; lib < libraries.info.size(); ++lib) {
         const auto *info = libraries.info[lib];
         if (!info || !info->m_pDataType)
@@ -1601,7 +1692,7 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     if (!program.mainMethod && !dllProject)
         throw std::runtime_error("no entry point");
     if (packageForms) session.ensureLoadedForForms(resource);
-    auto forms = packageForms ? bindForms(program, resource, project.sourceEventNames, session.bindings)
+    auto forms = packageForms ? bindForms(program, resource, project.sourceEventNames, session, system.charset)
                               : std::vector<PackageSourceForm>{};
     auto manifest = line.omitManifest       ? edk::bytes{}
                     : line.manifest.empty() ? asset(ID_DEFAULT_MANIFEST)

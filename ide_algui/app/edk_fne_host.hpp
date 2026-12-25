@@ -220,6 +220,8 @@ public:
     bool click_tab_header(size_t unit_index, int32_t local_x, int32_t local_y,
                           bool& out_hit_header, bool& out_switched,
                           int32_t* out_tab_index = nullptr);
+    bool convert_unit_properties(uint32_t data_type, eobjparse::bytes& in_out_props, bool to_gbk = false);
+    size_t convert_project_win32_properties(eobjparse::Project& project, bool to_gbk = false);
 
     bool                                  core_loaded() const noexcept { return core_.loaded; }
     std::string                           core_stem() const;

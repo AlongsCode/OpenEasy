@@ -2307,6 +2307,43 @@ bool EdkFneHost::click_tab_header(size_t unit_index, int32_t local_x, int32_t lo
     return true;
 }
 
+bool EdkFneHost::convert_unit_properties(uint32_t data_type, eobjparse::bytes& in_out_props, bool to_gbk) {
+    if (!bridge_ || in_out_props.empty()) return false;
+    fb::WireWriter wr;
+    wr.u32(data_type);
+    wr.b(to_gbk);
+    wr.blob(in_out_props.data(), in_out_props.size());
+    fb::RpcReplyHeader rh{};
+    std::vector<uint8_t> rp;
+    if (!bridge_->call_raw(fb::RpcOp::ConvertUnitProperties, wr.data(), wr.size(), rh, rp, nullptr)) {
+        return false;
+    }
+    fb::WireReader rd(rp.data(), rp.size());
+    const bool converted = rd.b();
+    const std::vector<uint8_t> out = rd.blob();
+    if (!rd.ok() || !converted || out.empty()) return false;
+    in_out_props.assign(out.data(), out.size());
+    return true;
+}
+
+size_t EdkFneHost::convert_project_win32_properties(eobjparse::Project& project, bool to_gbk) {
+    if (!bridge_ || project.resource.forms.empty()) return 0;
+    size_t count = 0;
+    for (auto& form : project.resource.forms) {
+        bool form_changed = false;
+        for (auto& unit : form.units) {
+            if (unit.properties.empty()) continue;
+            if (convert_unit_properties(unit.dataType, unit.properties, to_gbk)) {
+                unit.rawPayload.clear();
+                form_changed = true;
+                ++count;
+            }
+        }
+        if (form_changed) form.rawUnitTable.clear();
+    }
+    return count;
+}
+
 uint64_t EdkFneHost::active_form_content_revision() const noexcept {
     if (!bridge_) return 0;
     const auto it = bridge_->forms.find(form_id_);

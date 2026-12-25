@@ -582,6 +582,16 @@ bool EdkFneHost::click_tab_header(size_t unit_index, int32_t local_x, int32_t lo
     return false;
 }
 
+bool EdkFneHost::convert_unit_properties(uint32_t data_type, eobjparse::bytes& in_out_props, bool to_gbk) {
+    (void)data_type; (void)in_out_props; (void)to_gbk;
+    return false;
+}
+
+size_t EdkFneHost::convert_project_win32_properties(eobjparse::Project& project, bool to_gbk) {
+    (void)project; (void)to_gbk;
+    return 0;
+}
+
 const edk::abi::lib_info* EdkFneHost::core_lib_info() const noexcept {
 #ifdef __linux__
     if (core_.loaded) return linked_core();

@@ -508,13 +508,43 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
         // Win32 Form Designer: traverse top-down along live Win32 Z-order
         // (smaller z_order = visually topmost sibling; tie-break by smaller index).
         const uint32_t root_id = units.front().id;
+        std::unordered_map<uint32_t, size_t> id_to_idx;
+        id_to_idx.reserve(units.size());
+        for (size_t k = 1; k < units.size(); ++k) {
+            if (units[k].id != 0u) id_to_idx.try_emplace(units[k].id, k);
+        }
         auto effective_parent = [&](size_t idx) -> uint32_t {
             const uint32_t pid = units[idx].parent_id;
             if (pid == 0u || pid == root_id) return root_id;
-            for (size_t k = 1; k < units.size(); ++k) {
-                if (k != idx && units[k].id == pid) return pid;
-            }
+            auto it = id_to_idx.find(pid);
+            if (it != id_to_idx.end() && it->second != idx) return pid;
             return root_id;
+        };
+        auto fast_unit_rect = [&](size_t idx) -> alg_rect {
+            float ox = 0.0f, oy = 0.0f;
+            uint32_t pid = units[idx].parent_id;
+            for (int hop = 0; hop < 16 && pid != 0u && pid != root_id; ++hop) {
+                auto it = id_to_idx.find(pid);
+                if (it == id_to_idx.end() || it->second == idx) break;
+                const auto& pu = units[it->second];
+                ox += static_cast<float>(pu.left);
+                oy += static_cast<float>(pu.top);
+                pid = pu.parent_id;
+            }
+            const auto& u = units[idx];
+            return {form_client.x + ox + static_cast<float>(u.left),
+                    form_client.y + oy + static_cast<float>(u.top),
+                    static_cast<float>(u.width),
+                    static_cast<float>(u.height)};
+        };
+        auto fast_parent_clip = [&](size_t idx) -> alg_rect {
+            const uint32_t pid = units[idx].parent_id;
+            if (pid == 0u || pid == root_id) return form_client;
+            auto it = id_to_idx.find(pid);
+            if (it != id_to_idx.end() && it->second != idx) {
+                return intersect_rects(form_client, fast_unit_rect(it->second));
+            }
+            return form_client;
         };
         uint32_t cur_parent = root_id;
         size_t hit_idx = 0;
@@ -522,10 +552,10 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             size_t best_child = 0;
             uint32_t best_z = UINT32_MAX;
             for (size_t i = 1; i < units.size(); ++i) {
-                if (is_hosted_in_tray(units[i])) continue;
+                if (is_hosted_in_tray(units[i]) || !units[i].design_visible) continue;
                 if (effective_parent(i) != cur_parent) continue;
-                const alg_rect ur = unit_rect_in_canvas_coord(units, i, form_client);
-                const alg_rect clip = unit_parent_clip_in_canvas(units, i, form_client);
+                const alg_rect ur = fast_unit_rect(i);
+                const alg_rect clip = fast_parent_clip(i);
                 const alg_rect vis = intersect_rects(ur, clip);
                 if (vis.w > 0.0f && vis.h > 0.0f && pt_in_rect(wx, wy, vis)) {
                     if (best_child == 0 || units[i].z_order < best_z) {
@@ -564,7 +594,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
         for (size_t k = sel_list.size(); k-- > 0;) {
             const size_t uidx = sel_list[k];
             if (uidx == 0 || uidx >= units.size()) continue;
-            if (is_hosted_in_tray(units[uidx])) continue;
+            if (is_hosted_in_tray(units[uidx]) || !units[uidx].design_visible) continue;
             const alg_rect clip = unit_parent_clip_in_canvas(units, uidx, form_client);
             if (!pt_in_rect(wx, wy, clip)) continue;
             const alg_rect ur = unit_rect_in_canvas_coord(units, uidx, form_client);
@@ -649,7 +679,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                 if (!sel_list.empty()) {
                     for (size_t si = 0; si < sel_list.size(); ++si) {
                         const size_t uidx = sel_list[si];
-                        if (uidx >= units.size() || is_hosted_in_tray(units[uidx])) continue;
+                        if (uidx >= units.size() || is_hosted_in_tray(units[uidx]) || !units[uidx].design_visible) continue;
                         const bool primary = (si == 0);
                         const bool locked = is_designer_unit_locked(app, uidx);
                         const alg_rect clip = unit_parent_clip_in_canvas(units, uidx, form_client);
@@ -727,8 +757,23 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
         }
         case ALG_WE_RESIZE:
             if (!overlay) {
+                const bool is_active_vis =
+                    is_active_tab_form(app) &&
+                    (self == active_designer_canvas(app) || (portable && self == app.universal.canvas)) &&
+                    alg_widget_is_visible(self) != 0;
+                if (!is_active_vis) return 1;
                 sync_designer_scrollbars(self);
-                sync_native_form(app);
+                if (!portable && app.fne_host.is_bridged()) {
+                    // Bridged Win32 forms live offscreen at independent geometry (app.form_w/h);
+                    // viewport/dock resizes never need SyncForm/RenderForm/DSL IPC unless no frame exists yet.
+                    if (!app.designer_frame_img && designer.is_ready(app)) {
+                        sync_native_form(app);
+                    } else {
+                        alg_widget_invalidate(self);
+                    }
+                } else {
+                    sync_native_form(app);
+                }
             }
             return 1;
         case ALG_WE_WHEEL: {
@@ -918,10 +963,32 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                 }
             }
 
-            // 3) 桥接模式下点选 / Ctrl+Shift 切换多选 / 虚线组拖动 / 虚线框选
+            // 3) 桥接模式下点选 / 选择夹表头切页 / Ctrl+Shift 切换多选 / 虚线组拖动 / 虚线框选
             if (canvas_editable && app.fne_host.core_loaded() && !units.empty()) {
                 const size_t hit_idx = hit_child_unit(wx, wy);
                 if (hit_idx > 0) {
+                    if (!portable && !app.debug_readonly && info->ctrl == 0 && info->shift == 0 &&
+                        hit_idx < units.size() && app.fne_host.is_unit_type_tab(units[hit_idx].data_type)) {
+                        const alg_rect ur = unit_rect_in_canvas_coord(units, hit_idx, form_client);
+                        const int32_t lx = static_cast<int32_t>(std::lround(wx - ur.x));
+                        const int32_t ly = static_cast<int32_t>(std::lround(wy - ur.y));
+                        bool hit_header = false;
+                        bool switched = false;
+                        int32_t new_tab = -1;
+                        if (app.fne_host.click_tab_header(hit_idx, lx, ly, hit_header, switched, &new_tab) &&
+                            hit_header && switched) {
+                            select_designer_units(app, {hit_idx}, hit_idx);
+                            refresh_designer_frame(app);
+                            const auto& live_after = designer.units(app);
+                            if (hit_idx < live_after.size()) {
+                                const std::string msg = "已切换 [" + live_after[hit_idx].name + "] 到子夹 " +
+                                                        std::to_string(std::max<int32_t>(0, new_tab));
+                                sync_status_and_title(app, msg.c_str());
+                            }
+                            alg_widget_invalidate(self);
+                            return 1;
+                        }
+                    }
                     std::vector<size_t> sel = sel_list;
                     if (info->ctrl != 0 || info->shift != 0) {
                         auto it = std::find(sel.begin(), sel.end(), hit_idx);
@@ -1223,7 +1290,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                         const auto& units = designer.units(app);
                         std::vector<size_t> boxed = additive ? active_sel_list() : std::vector<size_t>{};
                         for (size_t i = 1; i < units.size(); ++i) {
-                            if (is_hosted_in_tray(units[i])) continue;
+                            if (is_hosted_in_tray(units[i]) || !units[i].design_visible) continue;
                             const alg_rect ur = unit_rect_in_canvas_coord(units, i, form_client);
                             if (ur.x + ur.w >= rx0 && ur.x <= rx1 && ur.y + ur.h >= ry0 && ur.y <= ry1) {
                                 auto it = std::find(boxed.begin(), boxed.end(), i);
@@ -1294,17 +1361,24 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                 if (handled) return 1;
             }
             if (!designer.is_ready(app)) return 0;
-            // Tab / Shift+Tab：按组件创建/Tab 键序循环切换设计窗子组件焦点（不抢 Ctrl+Tab 文档切页）
+            // Tab / Shift+Tab：按组件创建/Tab 键序循环切换当前可见设计窗子组件焦点（不抢 Ctrl+Tab 文档切页）
             if (info->key == ALG_KEY_TAB && info->ctrl == 0 && info->alt == 0) {
                 const auto& live = designer.units(app);
-                if (live.size() > 1u) {
-                    const size_t child_cnt = live.size() - 1u;
+                std::vector<size_t> vis_kids;
+                vis_kids.reserve(live.size());
+                for (size_t i = 1; i < live.size(); ++i) {
+                    if (live[i].design_visible) vis_kids.push_back(i);
+                }
+                if (!vis_kids.empty()) {
                     const size_t cur = app.selected_live_unit;
-                    size_t next = 1u;
+                    auto it = std::find(vis_kids.begin(), vis_kids.end(), cur);
+                    size_t next = vis_kids.front();
                     if (info->shift != 0) {
-                        next = (cur > 1u && cur < live.size()) ? (cur - 1u) : child_cnt;
+                        if (it != vis_kids.end() && it != vis_kids.begin()) next = *std::prev(it);
+                        else next = vis_kids.back();
                     } else {
-                        next = (cur >= 1u && cur < child_cnt) ? (cur + 1u) : 1u;
+                        if (it != vis_kids.end() && std::next(it) != vis_kids.end()) next = *std::next(it);
+                        else next = vis_kids.front();
                     }
                     select_designer_units(app, {next}, next);
                     alg_widget_invalidate(self);
@@ -1330,8 +1404,11 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             if (info->ctrl != 0) {
                 const int32_t vk = info->key_code;
                 if (vk == 'A' || vk == 'a') {
+                    const auto& live = designer.units(app);
                     std::vector<size_t> all_kids;
-                    for (size_t i = 1; i < designer.units(app).size(); ++i) all_kids.push_back(i);
+                    for (size_t i = 1; i < live.size(); ++i) {
+                        if (live[i].design_visible) all_kids.push_back(i);
+                    }
                     if (!all_kids.empty()) {
                         select_designer_units(app, std::move(all_kids), 1);
                         alg_widget_invalidate(self);
@@ -1436,12 +1513,22 @@ void populate_fne_property_grid(IdeApp& app, size_t unit_index) {
 
     if (app.prop_grid_multi_mode) {
         std::vector<std::vector<FnePropertyItem>> all_raw;
+        if (designer.kind() == DesignerKind::Win32 && app.fne_host.is_bridged()) {
+            if (!app.fne_host.read_units_properties_batch(multi_units, all_raw) ||
+                all_raw.size() != multi_units.size()) {
+                return;
+            }
+        } else {
+            all_raw.reserve(multi_units.size());
+            for (size_t uidx : multi_units) {
+                std::vector<FnePropertyItem> props;
+                if (!designer.read_properties(app, uidx, props)) return;
+                all_raw.push_back(std::move(props));
+            }
+        }
         std::vector<std::vector<fne_codec::MultiPropInput>> all_in;
-        all_raw.reserve(multi_units.size());
-        all_in.reserve(multi_units.size());
-        for (size_t uidx : multi_units) {
-            std::vector<FnePropertyItem> props;
-            if (!designer.read_properties(app, uidx, props)) return;
+        all_in.reserve(all_raw.size());
+        for (const auto& props : all_raw) {
             std::vector<fne_codec::MultiPropInput> in_row;
             in_row.reserve(props.size());
             for (const auto& p : props) {
@@ -1449,7 +1536,6 @@ void populate_fne_property_grid(IdeApp& app, size_t unit_index) {
                     p.index, p.kind, p.name, p.value_utf8, p.color_argb, p.is_customize, p.is_readonly
                 });
             }
-            all_raw.push_back(std::move(props));
             all_in.push_back(std::move(in_row));
         }
         const auto common = fne_codec::intersect_multi_unit_properties(multi_units, all_in);
@@ -1458,17 +1544,7 @@ void populate_fne_property_grid(IdeApp& app, size_t unit_index) {
         for (const auto& row : common) {
             FnePropertyItem disp = all_raw.front()[row.primary_prop_pos];
             // 仅当全部选中组件均为只读时才将公共行置只读
-            bool any_editable = false;
-            for (size_t u = 0; u < multi_units.size(); ++u) {
-                const int32_t pidx = row.targets[u].second;
-                for (const auto& pu : all_raw[u]) {
-                    if (pu.index == pidx) {
-                        if (!pu.is_readonly) any_editable = true;
-                        break;
-                    }
-                }
-            }
-            disp.is_readonly = !any_editable;
+            disp.is_readonly = !row.any_editable;
             if (row.mixed) {
                 disp.extra_utf8.clear();
             }
@@ -1898,7 +1974,7 @@ bool open_default_unit_event(IdeApp& app, size_t unit_index) {
     if (!portable && !app.fne_host.core_loaded()) return false;
     const auto& u = units[unit_index];
     core::UnitEventOption ev;
-    if (!core::find_default_unit_event(app.sdk_meta, u.data_type, u.name, ev, active_form_assembly_source_utf8(app))) {
+    if (!core::find_default_unit_event(app.sdk_meta, u.data_type, u.name, ev)) {
         return false;
     }
     return open_or_create_unit_event(app, unit_index, ev);
@@ -2117,8 +2193,11 @@ void edit_select_all(IdeApp& app) {
     const auto* tab = current_editor_tab(app);
     if (!tab && !is_active_tab_form(app)) return;
     if (!tab) {
+        const auto& live = active_designer(app).units(app);
         std::vector<size_t> all_kids;
-        for (size_t i = 1; i < active_designer(app).units(app).size(); ++i) all_kids.push_back(i);
+        for (size_t i = 1; i < live.size(); ++i) {
+            if (live[i].design_visible) all_kids.push_back(i);
+        }
         if (!all_kids.empty()) {
             select_designer_units(app, std::move(all_kids), 1);
             sync_status_and_title(app, ("已全选设计窗中的 " + std::to_string(app.selected_live_units.size()) + " 个组件").c_str());

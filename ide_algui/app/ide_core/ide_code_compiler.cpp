@@ -82,6 +82,113 @@ bool validate_attr_for_commit(const SdkMetadataIndex& sdk,
     return true;
 }
 
+uint32_t resolve_type_name_impl(const eobjparse::Project& proj,
+                                const SdkMetadataIndex& sdk,
+                                std::string_view type_name_utf8,
+                                std::string* out_unsupported_reason,
+                                const detail::ProjectSymbolIndex* sym_index) {
+    if (out_unsupported_reason) out_unsupported_reason->clear();
+    const std::string_view t = trim_ascii_sv(type_name_utf8);
+    if (t.empty()) return 0u;
+    const auto target_os = project_target_os(proj);
+
+    if (t == "通用型") return 0x80000000u;
+    if (t == "字节型") return 0x80000101u;
+    if (t == "短整数型") return 0x80000201u;
+    if (t == "整数型") return 0x80000301u;
+    if (t == "长整数型") return 0x80000401u;
+    if (t == "小数型") return 0x80000501u;
+    if (t == "双精度小数型") return 0x80000601u;
+    if (t == "正整数型" || t == "无符号整数型") return 0x80000701u;
+    if (t == "长正整数型" || t == "无符号长整数型") return 0x80000801u;
+    if (t == "短正整数型" || t == "无符号短整数型") return 0x80000901u;
+    if (t == "平台整数型" || t == "整数指针型") return 0x80000A01u;
+    if (t == "平台正整数型" || t == "无符号平台整数型" || t == "指针型") return 0x80000B01u;
+    if (t == "逻辑型") return 0x80000002u;
+    if (t == "日期时间型") return 0x80000003u;
+    if (t == "文本型") return 0x80000004u;
+    if (t == "字节集") return 0x80000005u;
+    if (t == "子程序指针") return 0x80000006u;
+    if (t == "JSON" || t == "Json" || t == "json") {
+        if (const auto* jt = sdk.find_type_by_id(edk::abi::kJsonDataType)) {
+            if (!sdk.type_available(*jt, target_os)) {
+                if (out_unsupported_reason) {
+                    *out_unsupported_reason = detail::format_unsupported_type_os_reason(*jt, target_os);
+                }
+                return 0u;
+            }
+        }
+        return edk::abi::kJsonDataType;
+    }
+
+    // 用户自定义数据类型/类模块优先于隐藏的易模块声明桩，避免同名覆盖
+    if (sym_index) {
+        const std::string t_key(t);
+        if (const auto it = sym_index->datatype_by_name.find(t_key);
+            it != sym_index->datatype_by_name.end() && !(it->second->flags & 0x02u)) {
+            return it->second->id;
+        }
+        if (const auto it = sym_index->class_by_name.find(t_key);
+            it != sym_index->class_by_name.end() &&
+            !(it->second->classFlags & 2u) &&
+            !sym_index->imported_asm_mod_index.contains(it->second->id)) {
+            return it->second->id;
+        }
+        if (const auto it = sym_index->datatype_by_name.find(t_key);
+            it != sym_index->datatype_by_name.end()) {
+            return it->second->id;
+        }
+        if (const auto it = sym_index->class_by_name.find(t_key);
+            it != sym_index->class_by_name.end()) {
+            return it->second->id;
+        }
+    } else {
+        for (const auto& dt : proj.program.dataTypes) {
+            if (!(dt.flags & 0x02u) && dt.name == t) return dt.id;
+        }
+        for (const auto& a : proj.program.assemblies) {
+            if (a.IsClass() && !(a.classFlags & 2u) && !is_imported_module_assembly(proj, a) && a.name == t) return a.id;
+        }
+        for (const auto& dt : proj.program.dataTypes) {
+            if (dt.name == t) return dt.id;
+        }
+        for (const auto& a : proj.program.assemblies) {
+            if (a.IsClass() && a.name == t) return a.id;
+        }
+    }
+    if (const auto* st = sdk.find_type_by_name(t)) {
+        if (sdk.type_available(*st, target_os)) {
+            return st->type_id;
+        }
+        const std::string low = to_lower_ascii(t);
+        for (const auto& cand : sdk.types()) {
+            if (cand.hidden || cand.ui_unavailable) continue;
+            if (cand.name != t && (cand.english.empty() || to_lower_ascii(cand.english) != low)) continue;
+            if (sdk.type_available(cand, target_os)) {
+                return cand.type_id;
+            }
+        }
+        if (out_unsupported_reason) {
+            *out_unsupported_reason = detail::format_unsupported_type_os_reason(*st, target_os);
+        }
+        return 0u;
+    }
+    if (out_unsupported_reason) {
+        for (const auto& item : sdk.types()) {
+            if (!item.ui_unavailable || item.hidden || item.name != t) continue;
+            *out_unsupported_reason = "组件「" + item.name + "」与当前工程的窗口体系不兼容";
+            return 0u;
+        }
+    }
+    if (t.starts_with("类型_")) {
+        char* endp = nullptr;
+        const unsigned long v = std::strtoul(std::string(t.substr(std::string_view("类型_").size())).c_str(),
+                                             &endp, 16);
+        if (endp && *endp == '\0') return static_cast<uint32_t>(v);
+    }
+    return 0u;
+}
+
 } // namespace
 
 namespace detail {
@@ -129,8 +236,9 @@ void parse_array_bounds(std::string_view text, eobjparse::sections::Variable& v)
 uint32_t declaration_type(const eobjparse::Project& proj,
                           const SdkMetadataIndex& sdk,
                           std::string_view name,
-                          std::string* error) {
-    const auto id = resolve_type_name(proj, sdk, name, error);
+                          std::string* error,
+                          const ProjectSymbolIndex* sym_index) {
+    const auto id = resolve_type_name_impl(proj, sdk, name, error, sym_index);
     if (id || project_windows_enabled(proj)) return id;
     for (const auto& type : sdk.types()) {
         if (type.hidden || !type.is_window_unit || edk::runtime::is_universal_unit(type.state)) continue;
@@ -224,84 +332,7 @@ uint32_t resolve_type_name(const eobjparse::Project& proj,
                            const SdkMetadataIndex& sdk,
                            std::string_view type_name_utf8,
                            std::string* out_unsupported_reason) {
-    if (out_unsupported_reason) out_unsupported_reason->clear();
-    const std::string_view t = trim_ascii_sv(type_name_utf8);
-    if (t.empty()) return 0u;
-    const auto target_os = project_target_os(proj);
-
-    if (t == "通用型") return 0x80000000u;
-    if (t == "字节型") return 0x80000101u;
-    if (t == "短整数型") return 0x80000201u;
-    if (t == "整数型") return 0x80000301u;
-    if (t == "长整数型") return 0x80000401u;
-    if (t == "小数型") return 0x80000501u;
-    if (t == "双精度小数型") return 0x80000601u;
-    if (t == "正整数型" || t == "无符号整数型") return 0x80000701u;
-    if (t == "长正整数型" || t == "无符号长整数型") return 0x80000801u;
-    if (t == "短正整数型" || t == "无符号短整数型") return 0x80000901u;
-    if (t == "平台整数型" || t == "整数指针型") return 0x80000A01u;
-    if (t == "平台正整数型" || t == "无符号平台整数型" || t == "指针型") return 0x80000B01u;
-    if (t == "逻辑型") return 0x80000002u;
-    if (t == "日期时间型") return 0x80000003u;
-    if (t == "文本型") return 0x80000004u;
-    if (t == "字节集") return 0x80000005u;
-    if (t == "子程序指针") return 0x80000006u;
-    if (t == "JSON" || t == "Json" || t == "json") {
-        if (const auto* jt = sdk.find_type_by_id(edk::abi::kJsonDataType)) {
-            if (!sdk.type_available(*jt, target_os)) {
-                if (out_unsupported_reason) {
-                    *out_unsupported_reason = detail::format_unsupported_type_os_reason(*jt, target_os);
-                }
-                return 0u;
-            }
-        }
-        return edk::abi::kJsonDataType;
-    }
-
-    // 用户自定义数据类型/类模块优先于隐藏的易模块声明桩，避免同名覆盖
-    for (const auto& dt : proj.program.dataTypes) {
-        if (!(dt.flags & 0x02u) && dt.name == t) return dt.id;
-    }
-    for (const auto& a : proj.program.assemblies) {
-        if (a.IsClass() && !(a.classFlags & 2u) && !is_imported_module_assembly(proj, a) && a.name == t) return a.id;
-    }
-    for (const auto& dt : proj.program.dataTypes) {
-        if (dt.name == t) return dt.id;
-    }
-    for (const auto& a : proj.program.assemblies) {
-        if (a.IsClass() && a.name == t) return a.id;
-    }
-    if (const auto* st = sdk.find_type_by_name(t)) {
-        if (sdk.type_available(*st, target_os)) {
-            return st->type_id;
-        }
-        const std::string low = to_lower_ascii(t);
-        for (const auto& cand : sdk.types()) {
-            if (cand.hidden || cand.ui_unavailable) continue;
-            if (cand.name != t && (cand.english.empty() || to_lower_ascii(cand.english) != low)) continue;
-            if (sdk.type_available(cand, target_os)) {
-                return cand.type_id;
-            }
-        }
-        if (out_unsupported_reason) {
-            *out_unsupported_reason = detail::format_unsupported_type_os_reason(*st, target_os);
-        }
-        return 0u;
-    }
-    if (out_unsupported_reason) {
-        for (const auto& item : sdk.types()) {
-            if (!item.ui_unavailable || item.hidden || item.name != t) continue;
-            *out_unsupported_reason = "组件「" + item.name + "」与当前工程的窗口体系不兼容";
-            return 0u;
-        }
-    }
-    if (t.starts_with("类型_")) {
-        char* endp = nullptr;
-        const unsigned long v = std::strtoul(std::string(t.substr(std::string_view("类型_").size())).c_str(),
-                                             &endp, 16);
-        if (endp && *endp == '\0') return static_cast<uint32_t>(v);
-    }
-    return 0u;
+    return resolve_type_name_impl(proj, sdk, type_name_utf8, out_unsupported_reason, nullptr);
 }
 
 // 扩展属性校验、待编译语句计数与编译分支预览
@@ -525,18 +556,22 @@ bool commit_assembly_source(eobjparse::Project& proj,
     std::vector<std::string_view> lines;
     detail::split_lines(source_utf8, lines);
 
+    // 一次构建全工程 O(1) 符号哈希索引，避免 Pass 1 / Pass 2 中的 O(A²·H + S·H·A) 线性扫描
+    detail::ProjectSymbolIndex sym_index;
+    sym_index.build_project(proj, sdk);
+
     std::vector<PendingSub> pending_subs;
     std::unordered_set<std::string> seen_asm_var_names;
     std::unordered_map<std::string, size_t> sub_occurrences;
     std::unordered_map<std::string, std::string> other_ordinary_subs;
     std::unordered_map<std::string, std::string> private_window_subs;
-    const bool inactive_window = orig_asm.IsWindow() && !project_windows_enabled(proj);
+    const bool inactive_window = orig_asm.IsWindow() && !sym_index.windows_enabled;
     if (!orig_asm.IsClass() && !inactive_window) {
         for (const auto& h : proj.program.handlers) {
             if (h.assembly == orig_asm.id || h.name.empty()) continue;
-            if (const auto* oa = proj.program.FindAssembly(h.assembly); oa && !oa->IsClass()) {
-                if (is_imported_module_handler(proj, h, oa)) continue;
-                if (oa->IsWindow() && !project_windows_enabled(proj)) continue;
+            if (const auto* oa = sym_index.find_assembly(h.assembly); oa && !oa->IsClass()) {
+                if (sym_index.is_imported_handler(proj, h, oa)) continue;
+                if (oa->IsWindow() && !sym_index.windows_enabled) continue;
                 // Each designed window owns its private handlers, including
                 // convention names such as _按钮1_被单击.
                 if (!h.IsPublic() && oa->IsWindow())
@@ -634,7 +669,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
             }
             std::string type_err;
             v.type = (fields.size() > 1 && !fields[1].empty())
-                         ? detail::declaration_type(proj, sdk, fields[1], &type_err)
+                         ? detail::declaration_type(proj, sdk, fields[1], &type_err, &sym_index)
                          : edk::abi::sdt_int;
             if (v.type == 0u) {
                 const bool warn_only = lenient_missing_external_types;
@@ -667,11 +702,9 @@ bool commit_assembly_source(eobjparse::Project& proj,
                 if (next_asm.IsClass()) {
                     next_asm.baseClass = 0u;
                     if (fields.size() > 1 && !fields[1].empty()) {
-                        for (const auto& a : proj.program.assemblies) {
-                            if (a.IsClass() && a.name == fields[1]) {
-                                next_asm.baseClass = a.id;
-                                break;
-                            }
+                        if (const auto cit = sym_index.class_by_name.find(fields[1]);
+                            cit != sym_index.class_by_name.end()) {
+                            next_asm.baseClass = cit->second->id;
                         }
                     }
                     if (fields.size() > 2 && fields[2].find("公开") != std::string::npos)
@@ -707,10 +740,13 @@ bool commit_assembly_source(eobjparse::Project& proj,
                 const auto& conflicts = other_ordinary_subs.contains(sub.handler.name) || local
                     ? other_ordinary_subs : private_window_subs;
                 if (auto oit = conflicts.find(sub.handler.name); oit != conflicts.end()) {
+                    const std::string self_qual = !next_asm.name.empty() ? next_asm.name : "当前程序集";
                     out_result.diagnostics.push_back({
-                        line_no, "E1013",
-                        "子程序“" + sub.handler.name + "”与程序集“" + oit->second + "”中的同名子程序冲突",
-                        sub.handler.name});
+                        line_no, "W1013",
+                        "子程序“" + sub.handler.name + "”与程序集“" + oit->second +
+                            "”中的同名子程序重名，调用时请使用“" + self_qual + "::" + sub.handler.name +
+                            "”或“" + oit->second + "::" + sub.handler.name + "”区分",
+                        sub.handler.name, 1});
                 }
             }
             const auto& prev_ids = existing_sub_ids[sub.handler.name];
@@ -723,7 +759,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
             }
             if (fields.size() > 1 && !fields[1].empty()) {
                 std::string type_err;
-                sub.handler.resultType = detail::declaration_type(proj, sdk, fields[1], &type_err);
+                sub.handler.resultType = detail::declaration_type(proj, sdk, fields[1], &type_err, &sym_index);
                 if (sub.handler.resultType == 0u) {
                     const bool warn_only = lenient_missing_external_types;
                     out_result.diagnostics.push_back({line_no, warn_only ? "W1004" : "E1004",
@@ -780,7 +816,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
             v.id = reused ? reused : id_alloc.next(edk::ids::kScopeLocal | edk::ids::kKindVariable);
             std::string type_err;
             v.type = (fields.size() > 1 && !fields[1].empty())
-                         ? detail::declaration_type(proj, sdk, fields[1], &type_err)
+                         ? detail::declaration_type(proj, sdk, fields[1], &type_err, &sym_index)
                          : edk::abi::sdt_int;
             if (v.type == 0u) {
                 const bool warn_only = lenient_missing_external_types;
@@ -845,7 +881,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
             v.id = reused ? reused : id_alloc.next(edk::ids::kScopeLocal | edk::ids::kKindVariable);
             std::string type_err;
             v.type = (fields.size() > 1 && !fields[1].empty())
-                         ? detail::declaration_type(proj, sdk, fields[1], &type_err)
+                         ? detail::declaration_type(proj, sdk, fields[1], &type_err, &sym_index)
                          : edk::abi::sdt_int;
             if (v.type == 0u) {
                 const bool warn_only = lenient_missing_external_types;
@@ -891,7 +927,21 @@ bool commit_assembly_source(eobjparse::Project& proj,
         compiled_handlers.push_back(sub.handler);
     }
 
+    std::unordered_map<uint32_t, std::vector<size_t>> pending_top_attr_indices;
+    std::unordered_map<uint32_t, size_t> pending_boundary_attr_index;
+    pending_top_attr_indices.reserve(pending_attrs.size() + 4u);
+    for (size_t ai = 0; ai < pending_attrs.size(); ++ai) {
+        const auto& ea = pending_attrs[ai];
+        if (ea.ownerId == 0u) {
+            pending_top_attr_indices[ea.targetId].push_back(ai);
+            if (edk::attrs::matches_attr_name("边界编码", "boundary_encoding", ea.name)) {
+                pending_boundary_attr_index.try_emplace(ea.targetId, ai);
+            }
+        }
+    }
+
     std::unordered_map<uint32_t, detail::HandlerFlowTraits> handler_traits;
+    handler_traits.reserve(proj.program.handlers.size() + compiled_handlers.size() + 4u);
     auto collect_byref = [](const eobjparse::sections::Handler& hh) noexcept -> bool {
         for (const auto& p : hh.argumentVariables) {
             if (p.flags & 0x02u) return true;
@@ -903,11 +953,14 @@ bool commit_assembly_source(eobjparse::Project& proj,
         detail::HandlerFlowTraits tr;
         tr.name = oh.name;
         tr.has_byref_param = collect_byref(oh);
-        for (const auto* ea : proj.extendedAttributes.FindForTarget(oh.id, 0u)) {
-            if (edk::attrs::matches_attr_name("异步", "async", ea->name))
-                tr.is_async = edk::attrs::parse_bool_attr_value(ea->value, true);
-            else if (edk::attrs::matches_attr_name("可错误", "fallible", ea->name))
-                tr.is_fallible = edk::attrs::parse_bool_attr_value(ea->value, true);
+        if (const auto ait = sym_index.top_attrs_by_target.find(oh.id);
+            ait != sym_index.top_attrs_by_target.end()) {
+            for (const auto* ea : ait->second) {
+                if (edk::attrs::matches_attr_name("异步", "async", ea->name))
+                    tr.is_async = edk::attrs::parse_bool_attr_value(ea->value, true);
+                else if (edk::attrs::matches_attr_name("可错误", "fallible", ea->name))
+                    tr.is_fallible = edk::attrs::parse_bool_attr_value(ea->value, true);
+            }
         }
         handler_traits.emplace(oh.id, std::move(tr));
     }
@@ -915,8 +968,10 @@ bool commit_assembly_source(eobjparse::Project& proj,
         detail::HandlerFlowTraits tr;
         tr.name = ch.name;
         tr.has_byref_param = collect_byref(ch);
-        for (const auto& ea : pending_attrs) {
-            if (ea.targetId == ch.id && ea.ownerId == 0u) {
+        if (const auto ait = pending_top_attr_indices.find(ch.id);
+            ait != pending_top_attr_indices.end()) {
+            for (const size_t ai : ait->second) {
+                const auto& ea = pending_attrs[ai];
                 if (edk::attrs::matches_attr_name("异步", "async", ea.name))
                     tr.is_async = edk::attrs::parse_bool_attr_value(ea.value, true);
                 else if (edk::attrs::matches_attr_name("可错误", "fallible", ea.name))
@@ -929,9 +984,9 @@ bool commit_assembly_source(eobjparse::Project& proj,
     // 收集窗口事件绑定子程序 ID（窗口事件禁止标注 @异步 或 @可错误）
     std::unordered_set<uint32_t> window_event_handlers;
     if (next_asm.owner != 0u) {
-        for (const auto& f : proj.resource.forms) {
-            if (f.id != next_asm.owner) continue;
-            for (const auto& u : f.units) {
+        if (const auto fit = sym_index.all_forms_by_id.find(next_asm.owner);
+            fit != sym_index.all_forms_by_id.end()) {
+            for (const auto& u : fit->second->units) {
                 for (const auto& ev : u.events) {
                     if (ev.handlerId != 0u) window_event_handlers.insert(ev.handlerId);
                 }
@@ -964,15 +1019,13 @@ bool commit_assembly_source(eobjparse::Project& proj,
         }
     }
 
+    sym_index.bind_current_assembly(proj, next_asm, compiled_handlers, &pending_attrs);
     eobjparse::universal::Scope scope;
     if (proj.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp)
         scope = {universal_controls(proj, &sdk), eobjparse::universal::windows(proj.resource), next_asm.id};
     detail::LayoutReferences layout{scope.locals, pending_attrs};
-    const auto disabled = [&](uint32_t id) {
-        return proj.compileConditions.target && std::ranges::any_of(pending_attrs, [&](const auto& attr) {
-            return attr.targetId == id && eobjparse::sections::IsEnableCondition(attr.name) &&
-                   !proj.compileConditions.Evaluate(attr.value).value_or(false);
-        });
+    const auto disabled = [&](uint32_t id) noexcept {
+        return sym_index.has_compile_target && sym_index.pending_cond_disabled_targets.contains(id);
     };
     const bool preserve_assembly = policy == StatementPolicy::PreservePending || inactive_window || disabled(next_asm.id);
     // Pass 2：逐子程序编译语句流并重建 5 张索引与引用表
@@ -1030,7 +1083,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
                 const auto expanded = scope.expand(ln_text);
                 layout.used = !expanded.empty();
                 detail::IdeStatementCompileEnv env(proj, sdk, next_asm, h, compiled_handlers,
-                                                   &handler_traits, &layout, nullptr, &h, &id_alloc.cursor);
+                                                   &handler_traits, &layout, nullptr, &h, &id_alloc.cursor, &sym_index);
                 easy_lang::StatementCompileOptions compile_opts;
                 compile_opts.target_charset = charset;
                 compile_opts.check_arity_overflow = false;
@@ -1106,20 +1159,18 @@ bool commit_assembly_source(eobjparse::Project& proj,
 
         h.code.statements.assign(stream.data(), stream.size());
         if (!preserve) {
-            const auto trait_it = handler_traits.find(h.id);
-            const detail::HandlerFlowTraits* h_traits = (trait_it != handler_traits.end()) ? &trait_it->second : nullptr;
-            for (size_t ai = 0; ai < pending_attrs.size(); ++ai) {
+            if (const auto bit = pending_boundary_attr_index.find(h.id);
+                bit != pending_boundary_attr_index.end()) {
+                const size_t ai = bit->second;
                 const auto& ea = pending_attrs[ai];
-                if (ea.targetId == h.id && ea.ownerId == 0u &&
-                    edk::attrs::matches_attr_name("边界编码", "boundary_encoding", ea.name)) {
-                    const int32_t attr_ln = (ai < pending_attr_lines.size() && pending_attr_lines[ai] > 0)
-                        ? pending_attr_lines[ai]
-                        : (sub.declaration_line > 0 ? sub.declaration_line : 1);
-                    detail::validate_handler_boundary_encoding_gate(
-                        proj, sdk, next_asm, compiled_handlers, h, h_traits,
-                        ea.value, attr_ln, charset, had_stmt_err, used_universal_layout, out_result);
-                    break;
-                }
+                const auto trait_it = handler_traits.find(h.id);
+                const detail::HandlerFlowTraits* h_traits = (trait_it != handler_traits.end()) ? &trait_it->second : nullptr;
+                const int32_t attr_ln = (ai < pending_attr_lines.size() && pending_attr_lines[ai] > 0)
+                    ? pending_attr_lines[ai]
+                    : (sub.declaration_line > 0 ? sub.declaration_line : 1);
+                detail::validate_handler_boundary_encoding_gate(
+                    proj, sdk, next_asm, compiled_handlers, h, h_traits,
+                    ea.value, attr_ln, charset, had_stmt_err, used_universal_layout, out_result);
             }
         }
         if (!detail::has_error_diagnostics(out_result)) {
@@ -1174,13 +1225,15 @@ bool commit_assembly_source(eobjparse::Project& proj,
         proj.packageInfo.packageNames.clear();
     }
 
-    // 同步维护 0x12 扩展属性段：清理本程序集及其旧子程序的属性后写入新属性
-    proj.extendedAttributes.RemoveForTarget(orig_asm.id, 0u);
-    proj.extendedAttributes.RemoveForOwner(orig_asm.id);
-    for (const auto& [hname, hm] : existing_handlers) {
-        (void)hname;
-        proj.extendedAttributes.RemoveForTarget(hm.id, 0u);
-        proj.extendedAttributes.RemoveForOwner(hm.id);
+    // 同步维护 0x12 扩展属性段：单遍 O(E) 清理本程序集及其旧子程序的属性后写入新属性
+    std::erase_if(proj.extendedAttributes.entries, [&](const eobjparse::sections::ExtendedAttribute& e) {
+        if (e.ownerId == orig_asm.id || (e.ownerId == 0u && e.targetId == orig_asm.id)) return true;
+        if (e.ownerId != 0u && existing_handlers.contains(e.ownerId)) return true;
+        if (e.ownerId == 0u && existing_handlers.contains(e.targetId)) return true;
+        return false;
+    });
+    if (proj.extendedAttributes.entries.empty()) {
+        proj.extendedAttributes.present = false;
     }
     for (auto& ea : pending_attrs) {
         proj.extendedAttributes.Add(std::move(ea));

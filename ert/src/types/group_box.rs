@@ -196,6 +196,19 @@ unsafe fn group_box_msg_handler(
         }
         return Some(w32::DefSubclassProc(hwnd, msg, wparam, lparam));
     }
+    if msg == w32::WM_PRINTCLIENT && wparam != 0 {
+        // ComCtl32 v6 Button_Paint resets the DC font to SYSTEM_FONT before returning.
+        // When a nested BS_GROUPBOX invokes DrawThemeParentBackground during its own
+        // paint (after selecting its own HFONT into hdc), preserve the caller's DC state
+        // so the child GroupBox caption does not fall back to bold SYSTEM_FONT.
+        let hdc = wparam as Handle;
+        let saved = w32::SaveDC(hdc);
+        let lr = w32::DefSubclassProc(hwnd, msg, wparam, lparam);
+        if saved != 0 {
+            w32::RestoreDC(hdc, saved);
+        }
+        return Some(lr);
+    }
     None
 }
 
@@ -451,3 +464,129 @@ pub const TYPE_INFO: LibDataTypeInfo = LibDataTypeInfo {
     element_count: 0,
     element_begin: core::ptr::null(),
 };
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    const WM_GETFONT: u32 = 0x0031;
+    const PRF_CLIENT: isize = 0x0000_0004;
+    const OBJ_FONT: u32 = 6;
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateCompatibleBitmap(hdc: w32::HDC, cx: i32, cy: i32) -> w32::HBITMAP;
+        fn GetCurrentObject(hdc: w32::HDC, obj_type: u32) -> w32::HGDIOBJ;
+    }
+
+    #[test]
+    fn group_box_default_font_and_wm_printclient_preserves_caller_font() {
+        unsafe {
+            assert!(ui_common::ensure_window_class_registered(
+                "_EL_TestGroupBoxHost",
+                0,
+                ptr::null_mut(),
+            ));
+            let host = ui_common::create_window_utf8(
+                0,
+                "_EL_TestGroupBoxHost",
+                "",
+                w32::WS_POPUP,
+                0,
+                0,
+                320,
+                240,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            assert!(!host.is_null());
+
+            let hunit_outer = create_unit(
+                ptr::null_mut(),
+                0,
+                w32::WS_VISIBLE,
+                host,
+                101,
+                ptr::null_mut(),
+                10,
+                10,
+                260,
+                180,
+                1,
+                101,
+                host,
+                1,
+            );
+            assert_ne!(hunit_outer, 0);
+            let outer_hwnd = ui_host::get_hwnd_of_cwnd_object(hunit_outer);
+            assert!(!outer_hwnd.is_null());
+
+            let hunit_inner = create_unit(
+                ptr::null_mut(),
+                0,
+                w32::WS_VISIBLE,
+                outer_hwnd,
+                102,
+                ptr::null_mut(),
+                12,
+                24,
+                220,
+                120,
+                1,
+                102,
+                host,
+                1,
+            );
+            assert_ne!(hunit_inner, 0);
+            let inner_hwnd = ui_host::get_hwnd_of_cwnd_object(hunit_inner);
+            assert!(!inner_hwnd.is_null());
+
+            let def_font = w32::GetStockObject(w32::DEFAULT_GUI_FONT);
+            assert_eq!(w32::SendMessageW(outer_hwnd, WM_GETFONT, 0, 0) as Handle, def_font);
+            assert_eq!(w32::SendMessageW(inner_hwnd, WM_GETFONT, 0, 0) as Handle, def_font);
+
+            let hdc = w32::CreateCompatibleDC(ptr::null_mut());
+            assert!(!hdc.is_null());
+            let bmp = CreateCompatibleBitmap(hdc, 260, 180);
+            assert!(!bmp.is_null());
+            let old_bmp = w32::SelectObject(hdc, bmp);
+
+            let prev_font = w32::SelectObject(hdc, def_font);
+            assert_eq!(GetCurrentObject(hdc, OBJ_FONT), def_font);
+            w32::SendMessageW(outer_hwnd, w32::WM_PRINTCLIENT, hdc as usize, PRF_CLIENT);
+            assert_eq!(
+                GetCurrentObject(hdc, OBJ_FONT),
+                def_font,
+                "GroupBox WM_PRINTCLIENT must preserve caller HFONT"
+            );
+
+            // Also verify with a custom non-stock HFONT selected by a child control.
+            let mut lfa: w32::LOGFONTA = core::mem::zeroed();
+            lfa.lfHeight = -15;
+            lfa.lfWeight = 400;
+            for (dst, &src) in lfa.lfFaceName.iter_mut().zip(b"SimSun".iter()) {
+                *dst = src;
+            }
+            let raw_font = core::slice::from_raw_parts(
+                (&lfa as *const w32::LOGFONTA) as *const u8,
+                core::mem::size_of::<w32::LOGFONTA>(),
+            );
+            let custom_font = ui_common::create_font_from_bytes(raw_font);
+            assert!(!custom_font.is_null());
+            w32::SelectObject(hdc, custom_font);
+            w32::SendMessageW(outer_hwnd, w32::WM_PRINTCLIENT, hdc as usize, PRF_CLIENT);
+            assert_eq!(
+                GetCurrentObject(hdc, OBJ_FONT),
+                custom_font,
+                "GroupBox WM_PRINTCLIENT must preserve custom caller HFONT"
+            );
+
+            w32::SelectObject(hdc, prev_font);
+            w32::DeleteObject(custom_font);
+            w32::SelectObject(hdc, old_bmp);
+            w32::DeleteObject(bmp);
+            w32::DeleteDC(hdc);
+            w32::DestroyWindow(host);
+        }
+    }
+}

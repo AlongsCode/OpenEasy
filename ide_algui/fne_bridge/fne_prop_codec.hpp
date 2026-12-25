@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -335,6 +336,7 @@ struct MultiPropIntersectionRow {
     size_t primary_prop_pos = 0; // 在第 0 个选中组件属性表中的下标
     bool   mixed = false;        // 多个选中组件当前值是否不一致
     std::vector<std::pair<size_t, int32_t>> targets; // (unit_index, prop_index)
+    bool   any_editable = false; // 至少一个选中组件的该属性可编辑
 };
 
 inline std::vector<MultiPropIntersectionRow> intersect_multi_unit_properties(
@@ -343,36 +345,68 @@ inline std::vector<MultiPropIntersectionRow> intersect_multi_unit_properties(
 {
     std::vector<MultiPropIntersectionRow> out;
     if (unit_indices.size() < 2u || unit_indices.size() != per_unit_props.size()) return out;
+
+    struct PropKey {
+        std::string_view name;
+        int16_t          kind;
+        bool operator==(const PropKey& o) const noexcept {
+            return kind == o.kind && name == o.name;
+        }
+    };
+    struct PropKeyHash {
+        size_t operator()(const PropKey& k) const noexcept {
+            const size_t h1 = std::hash<std::string_view>{}(k.name);
+            const size_t h2 = std::hash<int16_t>{}(k.kind);
+            return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6) + (h1 >> 2));
+        }
+    };
+
+    const size_t unit_count = unit_indices.size();
+    std::vector<std::unordered_map<PropKey, size_t, PropKeyHash>> unit_maps(unit_count - 1u);
+    for (size_t u = 1u; u < unit_count; ++u) {
+        const auto& props_u = per_unit_props[u];
+        auto& mp = unit_maps[u - 1u];
+        mp.reserve(props_u.size());
+        for (size_t j = 0; j < props_u.size(); ++j) {
+            const auto& pu = props_u[j];
+            if (pu.is_customize) continue;
+            mp.try_emplace(PropKey{pu.name, static_cast<int16_t>(pu.kind)}, j);
+        }
+    }
+
     const auto& first = per_unit_props.front();
+    out.reserve(first.size());
     for (size_t i = 0; i < first.size(); ++i) {
         const auto& p0 = first[i];
         // 名称(index == -1) 必须唯一；自定义模态窗仅针对单 hunit，不在多选公共表里展示
         if (p0.index == -1 || p0.is_customize) continue;
+        const PropKey key{p0.name, static_cast<int16_t>(p0.kind)};
+        const bool is_color = (p0.kind == edk::abi::PropertyKind::Color ||
+                               p0.kind == edk::abi::PropertyKind::ColorTrans ||
+                               p0.kind == edk::abi::PropertyKind::ColorBack);
         MultiPropIntersectionRow row{};
         row.primary_prop_pos = i;
         row.mixed = false;
+        row.any_editable = !p0.is_readonly;
+        row.targets.reserve(unit_count);
         row.targets.emplace_back(unit_indices[0], p0.index);
         bool all_have = true;
-        for (size_t u = 1; u < unit_indices.size(); ++u) {
-            bool found = false;
-            for (const auto& pu : per_unit_props[u]) {
-                if (pu.name == p0.name && pu.kind == p0.kind && !pu.is_customize) {
-                    found = true;
-                    row.targets.emplace_back(unit_indices[u], pu.index);
-                    const bool is_color = (p0.kind == edk::abi::PropertyKind::Color ||
-                                           p0.kind == edk::abi::PropertyKind::ColorTrans ||
-                                           p0.kind == edk::abi::PropertyKind::ColorBack);
-                    if (is_color) {
-                        if (pu.color_argb != p0.color_argb) row.mixed = true;
-                    } else if (pu.value_utf8 != p0.value_utf8) {
-                        row.mixed = true;
-                    }
-                    break;
-                }
-            }
-            if (!found) {
+        for (size_t u = 1u; u < unit_count; ++u) {
+            const auto& mp = unit_maps[u - 1u];
+            const auto it = mp.find(key);
+            if (it == mp.end()) {
                 all_have = false;
                 break;
+            }
+            const auto& pu = per_unit_props[u][it->second];
+            row.targets.emplace_back(unit_indices[u], pu.index);
+            if (!pu.is_readonly) row.any_editable = true;
+            if (!row.mixed) {
+                if (is_color) {
+                    if (pu.color_argb != p0.color_argb) row.mixed = true;
+                } else if (pu.value_utf8 != p0.value_utf8) {
+                    row.mixed = true;
+                }
             }
         }
         if (all_have) {

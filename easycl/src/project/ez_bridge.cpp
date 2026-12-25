@@ -2,16 +2,23 @@
 
 #include "easyc/config/settings.hpp"
 #include "easyc/rt/support_library_host.hpp"
+#include "easyc/util/library_text.hpp"
 #include "easyc/util/text.hpp"
 #include <easy_libmeta/meta_json_io.hpp>
 #include <edk/abi.hpp>
 #include <edk/lib_package.hpp>
+#include <edk/runtime_identity.hpp>
 #include <eobjparse/library_identity.hpp>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
 #include <optional>
 #include <system_error>
+#include <unordered_map>
 
 namespace easyc::project {
 
@@ -25,6 +32,84 @@ bool EqualsAsciiIgnoreCase(std::string_view a, std::string_view b) noexcept {
         if (std::tolower(ca) != std::tolower(cb)) return false;
     }
     return true;
+}
+
+std::string ToLowerAscii(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char ch : s) {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        out.push_back(static_cast<char>(uc >= 'A' && uc <= 'Z' ? (uc + 32u) : uc));
+    }
+    return out;
+}
+
+std::string StripSpacesUtf8(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size();) {
+        if (s[i] == ' ' || s[i] == '\t') {
+            ++i;
+        } else if (s.substr(i).starts_with("\xE3\x80\x80")) { // U+3000
+            i += 3u;
+        } else {
+            out.push_back(s[i++]);
+        }
+    }
+    return out;
+}
+
+bool MatchesNameOrCompact(std::string_view qualifier, std::string_view candidate) {
+    if (candidate.empty()) return false;
+    if (EqualsAsciiIgnoreCase(qualifier, candidate)) return true;
+    const std::string compact = StripSpacesUtf8(candidate);
+    return compact.size() != candidate.size() && EqualsAsciiIgnoreCase(qualifier, compact);
+}
+
+bool IsCoreRuntimeAlias(std::string_view qualifier) noexcept {
+    return EqualsAsciiIgnoreCase(qualifier, "ert") ||
+           EqualsAsciiIgnoreCase(qualifier, "krnln") ||
+           qualifier == "系统核心支持库" ||
+           qualifier == "核心支持库";
+}
+
+struct ProbedFneDescriptor {
+    std::string guid;
+    std::string name;
+    uint32_t major = 0;
+    uint32_t minor = 0;
+};
+
+bool ProbeFneDescriptor(const std::filesystem::path& fnePath, ProbedFneDescriptor& out) {
+#ifdef _WIN32
+    if (fnePath.empty()) return false;
+    std::error_code ec;
+    const std::filesystem::path absPath = std::filesystem::absolute(fnePath, ec);
+    if (ec || !std::filesystem::is_regular_file(absPath, ec) || ec) return false;
+    HMODULE mod = LoadLibraryExW(absPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!mod) return false;
+    struct Guard {
+        HMODULE h = nullptr;
+        ~Guard() { if (h) FreeLibrary(h); }
+    } guard{mod};
+    const auto get = reinterpret_cast<edk::abi::pfn_get_lib_info_t>(
+        GetProcAddress(mod, edk::abi::kFuncNameGetLibInfo));
+    const auto* info = get ? get() : nullptr;
+    if (!info || !edk::abi::is_supported_lib_format_ver(info->m_dwLibFormatVer) ||
+        !info->m_szGuid || !*info->m_szGuid || !info->m_szName ||
+        !easyc::text::IsSupportedLibraryLanguage(info->m_nLanguage)) {
+        return false;
+    }
+    out.guid = info->m_szGuid;
+    out.name = easyc::text::DecodeLibraryText(info->m_szName, info->m_nLanguage);
+    out.major = static_cast<uint32_t>(std::max(0, info->m_nMajorVersion));
+    out.minor = static_cast<uint32_t>(std::max(0, info->m_nMinorVersion));
+    return !out.guid.empty();
+#else
+    (void)fnePath;
+    (void)out;
+    return false;
+#endif
 }
 
 DiagnosticTargetKind ToTargetKind(easy_lang::EzDeclLocation::Kind k) noexcept {
@@ -110,6 +195,85 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
 
     bool metasLoaded = false;
     std::vector<std::optional<easy_libmeta::LibraryMeta>> slotMetas;
+    std::unordered_map<std::string, std::optional<easy_libmeta::LibraryMeta>> metaCacheByStem;
+    std::unordered_map<std::string, std::optional<ProbedFneDescriptor>> fneCacheByStem;
+
+    auto collectSearchRoots = [&]() {
+        std::vector<std::filesystem::path> roots;
+        auto pushRoot = [&](const std::filesystem::path& r) {
+            if (r.empty()) return;
+            for (const auto& existing : roots) {
+                if (existing == r) return;
+            }
+            roots.push_back(r);
+        };
+        pushRoot(libDirFs);
+        pushRoot(installRootFs);
+        pushRoot(projRootHint / "libs");
+        pushRoot(projRootHint / "lib");
+        pushRoot(projRootHint);
+        return roots;
+    };
+    const std::vector<std::filesystem::path> searchRoots = collectSearchRoots();
+
+    auto findMetaForStem = [&](std::string_view stem,
+                               std::string_view expectedGuid) -> const easy_libmeta::LibraryMeta* {
+        if (stem.empty()) return nullptr;
+        const std::string key = ToLowerAscii(stem);
+        if (expectedGuid.empty()) {
+            if (auto it = metaCacheByStem.find(key); it != metaCacheByStem.end()) {
+                return it->second ? &*it->second : nullptr;
+            }
+        }
+        std::vector<std::filesystem::path> metaCands;
+        for (const auto& root : searchRoots) {
+            if (auto mp = edk::pkg::find_meta_json(root, stem); !mp.empty()) {
+                metaCands.push_back(std::move(mp));
+            }
+            if (auto fne = edk::pkg::find_fne_in_root(root, stem, "win32", false); !fne.empty()) {
+                if (auto mp = edk::pkg::find_meta_json(fne, stem); !mp.empty()) {
+                    metaCands.push_back(std::move(mp));
+                }
+            }
+        }
+        for (const auto& mp : metaCands) {
+            easy_libmeta::LibraryMeta meta;
+            std::string ignoredErr;
+            if (!easy_libmeta::load_library_meta_file(mp, meta, &ignoredErr)) continue;
+            if (!expectedGuid.empty() && !meta.guid.empty() &&
+                !eobjparse::library_identity::same(
+                    stem, expectedGuid,
+                    meta.file_stem.empty() ? stem : std::string_view(meta.file_stem),
+                    meta.guid)) {
+                continue;
+            }
+            auto [it, _] = metaCacheByStem.insert_or_assign(key, std::move(meta));
+            return &*it->second;
+        }
+        if (expectedGuid.empty()) {
+            metaCacheByStem.emplace(key, std::nullopt);
+        }
+        return nullptr;
+    };
+
+    auto findProbedFneForStem = [&](std::string_view stem) -> const ProbedFneDescriptor* {
+        if (stem.empty()) return nullptr;
+        const std::string key = ToLowerAscii(stem);
+        if (auto it = fneCacheByStem.find(key); it != fneCacheByStem.end()) {
+            return it->second ? &*it->second : nullptr;
+        }
+        for (const auto& root : searchRoots) {
+            const auto fne = edk::pkg::find_fne_in_root(root, stem, "win32");
+            if (fne.empty()) continue;
+            ProbedFneDescriptor probed;
+            if (ProbeFneDescriptor(fne, probed)) {
+                auto [it, _] = fneCacheByStem.emplace(key, std::move(probed));
+                return &*it->second;
+            }
+        }
+        fneCacheByStem.emplace(key, std::nullopt);
+        return nullptr;
+    };
 
     auto ensureMetas = [&](const eobjparse::Project& proj) {
         if (metasLoaded && slotMetas.size() == proj.program.libraries.size()) return;
@@ -119,36 +283,8 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
             const auto& desc = proj.program.libraries[li];
             const std::string stem(eobjparse::library_identity::stem(desc.file));
             if (stem.empty()) continue;
-
-            std::vector<std::filesystem::path> metaCands;
-            auto pushMetaFromRoot = [&](const std::filesystem::path& root) {
-                if (root.empty()) return;
-                if (auto mp = edk::pkg::find_meta_json(root, stem); !mp.empty()) {
-                    metaCands.push_back(std::move(mp));
-                }
-                if (auto fne = edk::pkg::find_fne_in_root(root, stem, "win32", false); !fne.empty()) {
-                    if (auto mp = edk::pkg::find_meta_json(fne, stem); !mp.empty()) {
-                        metaCands.push_back(std::move(mp));
-                    }
-                }
-            };
-            pushMetaFromRoot(libDirFs);
-            if (!installRootFs.empty() && installRootFs != libDirFs) {
-                pushMetaFromRoot(installRootFs);
-            }
-            pushMetaFromRoot(projRootHint / "lib");
-            pushMetaFromRoot(projRootHint);
-
-            for (const auto& mp : metaCands) {
-                easy_libmeta::LibraryMeta meta;
-                std::string ignoredErr;
-                if (!easy_libmeta::load_library_meta_file(mp, meta, &ignoredErr)) continue;
-                if (!desc.guid.empty() && !meta.guid.empty() &&
-                    !eobjparse::library_identity::same(desc.file, desc.guid, meta.file_stem, meta.guid)) {
-                    continue;
-                }
-                slotMetas[li] = std::move(meta);
-                break;
+            if (const auto* meta = findMetaForStem(stem, desc.guid)) {
+                slotMetas[li] = *meta;
             }
         }
     };
@@ -156,6 +292,62 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
     easy_lang::EzCompileLoadOptions loadOpts;
     loadOpts.module_password = options.modulePassword;
     loadOpts.module_passwords = options.modulePasswords;
+    loadOpts.enrich_library = [&](size_t slot, eobjparse::sections::LibraryDescriptor& desc) {
+        const std::string stem(eobjparse::library_identity::stem(desc.file));
+        if (stem.empty()) return;
+        if (slot == 0u) {
+            if (const auto* meta = findMetaForStem(stem, {})) {
+                if (edk::runtime::from_guid(meta->guid) == edk::runtime::CoreKind::Ert) {
+                    if (desc.guid.empty()) desc.guid = meta->guid;
+                    if (!meta->name.empty()) desc.name = meta->name;
+                    if (desc.major == 0u && desc.minor == 0u) {
+                        desc.major = static_cast<uint32_t>(std::max(0, meta->version.major));
+                        desc.minor = static_cast<uint32_t>(std::max(0, meta->version.minor));
+                    }
+                    return;
+                }
+            }
+            if (const auto* probed = findProbedFneForStem(stem)) {
+                if (edk::runtime::from_guid(probed->guid) == edk::runtime::CoreKind::Ert) {
+                    if (desc.guid.empty()) desc.guid = probed->guid;
+                    if (!probed->name.empty()) desc.name = probed->name;
+                    if (desc.major == 0u && desc.minor == 0u) {
+                        desc.major = probed->major;
+                        desc.minor = probed->minor;
+                    }
+                }
+            }
+            return;
+        }
+        if (const auto* meta = findMetaForStem(stem, desc.guid)) {
+            if (desc.guid.empty() && !meta->guid.empty()) desc.guid = meta->guid;
+            if ((desc.name.empty() || EqualsAsciiIgnoreCase(desc.name, stem)) && !meta->name.empty()) {
+                desc.name = meta->name;
+            }
+            if (desc.major == 0u && desc.minor == 0u) {
+                desc.major = static_cast<uint32_t>(std::max(0, meta->version.major));
+                desc.minor = static_cast<uint32_t>(std::max(0, meta->version.minor));
+            }
+            if (!desc.guid.empty()) {
+                desc.wellFormed = true;
+                return;
+            }
+        }
+        if (const auto* probed = findProbedFneForStem(stem)) {
+            if (desc.guid.empty() ||
+                eobjparse::library_identity::same(desc.file, desc.guid, stem, probed->guid)) {
+                if (desc.guid.empty()) desc.guid = probed->guid;
+                if ((desc.name.empty() || EqualsAsciiIgnoreCase(desc.name, stem)) && !probed->name.empty()) {
+                    desc.name = probed->name;
+                }
+                if (desc.major == 0u && desc.minor == 0u) {
+                    desc.major = probed->major;
+                    desc.minor = probed->minor;
+                }
+                desc.wellFormed = true;
+            }
+        }
+    };
     loadOpts.resolve_external_type = [&](const eobjparse::Project& proj, std::string_view typeName) -> uint32_t {
         if (typeName.empty()) return 0u;
         ensureMetas(proj);
@@ -170,12 +362,13 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
 
         auto matchesSlot = [&](std::size_t li, std::string_view q) -> bool {
             if (q.empty()) return true;
+            if (li == 0u && IsCoreRuntimeAlias(q)) return true;
             const auto& desc = proj.program.libraries[li];
             const std::string_view descStem = eobjparse::library_identity::stem(desc.file);
-            if (EqualsAsciiIgnoreCase(descStem, q) || EqualsAsciiIgnoreCase(desc.name, q)) return true;
+            if (MatchesNameOrCompact(q, descStem) || MatchesNameOrCompact(q, desc.name)) return true;
             if (slotMetas[li]) {
-                if (EqualsAsciiIgnoreCase(slotMetas[li]->file_stem, q) ||
-                    EqualsAsciiIgnoreCase(slotMetas[li]->name, q)) {
+                if (MatchesNameOrCompact(q, slotMetas[li]->file_stem) ||
+                    MatchesNameOrCompact(q, slotMetas[li]->name)) {
                     return true;
                 }
             }

@@ -727,6 +727,31 @@ std::string extractEpkRemarkName(std::string_view remark) {
     return std::string(remark.substr(nameStart, end - nameStart));
 }
 
+std::string_view modulePathStem(std::string_view path) noexcept {
+    while (!path.empty() && (path.front() == ' ' || path.front() == '\t')) path.remove_prefix(1);
+    while (!path.empty() && (path.back() == ' ' || path.back() == '\t')) path.remove_suffix(1);
+    if (!path.empty() && path.front() == '$') path.remove_prefix(1);
+    if (const auto slash = path.find_last_of("/\\"); slash != std::string_view::npos) {
+        path.remove_prefix(slash + 1);
+    }
+    if (path.size() >= 3 &&
+        path[path.size() - 3] == '.' &&
+        (path[path.size() - 2] == 'e' || path[path.size() - 2] == 'E') &&
+        (path[path.size() - 1] == 'c' || path[path.size() - 1] == 'C')) {
+        path.remove_suffix(3);
+    }
+    return path;
+}
+
+void appendUniqueModuleAlias(std::vector<std::string> &out, std::string_view candidate) {
+    if (candidate.empty()) return;
+    const auto fold = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + 32 : int(c); };
+    for (const auto &existing : out) {
+        if (std::ranges::equal(existing, candidate, {}, fold, fold)) return;
+    }
+    out.emplace_back(candidate);
+}
+
 ImportedDeclarationVisibility collectImportedDeclarationVisibility(const project::MergedProject &merged) {
     ImportedDeclarationVisibility vis;
     for (size_t i = 0; i < merged.modules.modules.size(); ++i) {
@@ -734,7 +759,24 @@ ImportedDeclarationVisibility collectImportedDeclarationVisibility(const project
         if (!mod.loaded || i >= merged.moduleMaps.size() || !merged.moduleMaps[i])
             continue;
         const auto &map = *merged.moduleMaps[i];
-        const std::string &modName = (i < merged.report.modules.size()) ? merged.report.modules[i].name : mod.name;
+        const bool hasReport = i < merged.report.modules.size();
+        const std::string &modName = hasReport ? merged.report.modules[i].name : mod.name;
+        std::vector<std::string> aliases;
+        appendUniqueModuleAlias(aliases, modName);
+        appendUniqueModuleAlias(aliases, mod.name);
+        appendUniqueModuleAlias(aliases, modulePathStem(mod.recordedPath));
+        appendUniqueModuleAlias(aliases, modulePathStem(mod.resolvedPath));
+        if (hasReport) {
+            appendUniqueModuleAlias(aliases, modulePathStem(merged.report.modules[i].path));
+        }
+        auto &byName = vis.moduleAliases[modName];
+        for (const auto &alias : aliases) {
+            appendUniqueModuleAlias(byName, alias);
+        }
+        for (const auto &h : mod.model.handlers) {
+            const u32 id = map.Apply(h.id);
+            vis.handlerAliases.emplace(id, aliases);
+        }
         for (const auto &g : mod.model.globals) {
             const u32 id = map.Apply(g.id);
             vis.globals.emplace(id, modName);
@@ -744,6 +786,7 @@ ImportedDeclarationVisibility collectImportedDeclarationVisibility(const project
         for (const auto &d : mod.model.dllCommands) {
             const u32 id = map.Apply(d.id);
             vis.dllCommands.emplace(id, modName);
+            vis.dllCommandAliases.emplace(id, aliases);
             if (d.IsPublic())
                 vis.publicDllCommands.insert(id);
         }
@@ -751,6 +794,7 @@ ImportedDeclarationVisibility collectImportedDeclarationVisibility(const project
             for (const auto &c : mod.resource->constants) {
                 const u32 id = map.Apply(c.id);
                 vis.constants.emplace(id, modName);
+                vis.constantAliases.emplace(id, aliases);
                 if (!c.hidden && eobjparse::sections::IsConstantPublic(c.type))
                     vis.publicConstants.insert(id);
             }
@@ -1002,9 +1046,13 @@ void PreparePendingForAnalysis(program::ProgramModel &model, const eobjparse::se
         return;
     }
     const auto imports = importedHandlerNames(model, merged);
+    const auto importedDecls = merged
+        ? std::optional<ImportedDeclarationVisibility>(collectImportedDeclarationVisibility(*merged))
+        : std::nullopt;
     const config::TargetSpec spec = config::TargetSpec::FromCommandLine(line, system);
     session.restoreSavedStatements(model, resource, charset, imports, spec.toTargetAvailability(),
-                                   sources, sourceMap);
+                                   sources, sourceMap, nullptr,
+                                   importedDecls ? &*importedDecls : nullptr);
 }
 
 void Compile(const project::Project &project, const config::CommandLine &line,

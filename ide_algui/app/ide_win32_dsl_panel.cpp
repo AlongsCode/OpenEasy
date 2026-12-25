@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -14,6 +15,24 @@ namespace {
 
 constexpr float kDslExpandedW = 344.0f;
 constexpr float kDslCollapsedW = 30.0f;
+
+struct DslPanelSyncMeta {
+    uint32_t  last_form_id = 0;
+    int32_t   last_form_index = -1;
+    uint64_t  last_content_rev = 0;
+    bool      has_synced = false;
+    alg_timer refresh_timer = 0;
+};
+
+std::unordered_map<alg_widget, DslPanelSyncMeta> g_dsl_sync_meta;
+
+void cancel_dsl_refresh_timer(IdeApp& app, alg_widget page) {
+    auto it = g_dsl_sync_meta.find(page);
+    if (it != g_dsl_sync_meta.end() && it->second.refresh_timer && app.engine) {
+        alg_timer_cancel(app.engine, it->second.refresh_timer);
+        it->second.refresh_timer = 0;
+    }
+}
 
 void style_dsl_btn(alg_widget btn, bool lt, bool primary) {
     if (!btn) return;
@@ -60,6 +79,8 @@ void prune_closed_dsl_panels(IdeApp& app) {
         }
         if (!alive) {
             cancel_dsl_sync_timer(app, it->second);
+            cancel_dsl_refresh_timer(app, pg);
+            g_dsl_sync_meta.erase(pg);
             it = app.win32_dsl_panels.erase(it);
         } else {
             ++it;
@@ -167,6 +188,21 @@ std::vector<core::Win32UnitPropList> collect_live_fne_props(IdeApp& app, size_t 
     if (!app.fne_host.core_loaded()) return out;
     const auto& lu = app.fne_host.live_units();
     const size_t n = std::min(unit_count, lu.size());
+    if (n == 0u) return out;
+    if (app.fne_host.is_bridged()) {
+        std::vector<size_t> indices(n);
+        for (size_t ui = 0; ui < n; ++ui) indices[ui] = ui;
+        std::vector<std::vector<FnePropertyItem>> batch;
+        if (app.fne_host.read_units_properties_batch(indices, batch) && batch.size() == n) {
+            for (size_t ui = 0; ui < n; ++ui) {
+                for (const auto& p : batch[ui]) {
+                    if (!should_emit_fne_prop(p)) continue;
+                    out[ui].emplace_back(p.name, p.value_utf8);
+                }
+            }
+            return out;
+        }
+    }
     for (size_t ui = 0; ui < n; ++ui) {
         std::vector<FnePropertyItem> props;
         if (!app.fne_host.read_unit_properties(ui, props)) continue;
@@ -223,20 +259,46 @@ void apply_editor_dsl_to_form(IdeApp& app, IdeApp::Win32DslPanel& d, bool silent
                                       std::clamp(app.general_settings.grid_height, 2, 64));
         if (app.fne_host.load_form_from_project(nh, form, ferr) && !fne_props.empty()) {
             const auto& units = app.fne_host.live_units();
-            size_t applied_cnt = 0;
-            for (const auto& [uname, kv_list] : fne_props) {
+            std::unordered_map<std::string, size_t> name_to_idx;
+            name_to_idx.reserve(units.size());
+            for (size_t ui = 0; ui < units.size(); ++ui) {
+                name_to_idx.try_emplace(units[ui].name, ui);
+            }
+            std::vector<std::pair<size_t, size_t>> matched_targets;
+            std::vector<size_t> batch_indices;
+            matched_targets.reserve(fne_props.size());
+            batch_indices.reserve(fne_props.size());
+            for (size_t pi = 0; pi < fne_props.size(); ++pi) {
+                const auto& uname = fne_props[pi].first;
                 size_t uidx = std::string::npos;
-                for (size_t ui = 0; ui < units.size(); ++ui) {
-                    if (units[ui].name == uname) {
-                        uidx = ui;
-                        break;
-                    }
+                if (auto it = name_to_idx.find(uname); it != name_to_idx.end()) {
+                    uidx = it->second;
+                } else if (!units.empty() && uname == form.name) {
+                    uidx = 0;
                 }
-                if (uidx == std::string::npos && !units.empty() && uname == form.name) uidx = 0;
-                if (uidx == std::string::npos) continue;
+                if (uidx != std::string::npos) {
+                    matched_targets.emplace_back(pi, uidx);
+                    batch_indices.push_back(uidx);
+                }
+            }
+            std::vector<std::vector<FnePropertyItem>> batch_props;
+            const bool have_batch = !batch_indices.empty() && app.fne_host.is_bridged() &&
+                                    app.fne_host.read_units_properties_batch(batch_indices, batch_props) &&
+                                    batch_props.size() == batch_indices.size();
 
-                std::vector<FnePropertyItem> props;
-                if (!app.fne_host.read_unit_properties(uidx, props)) continue;
+            size_t applied_cnt = 0;
+            for (size_t mi = 0; mi < matched_targets.size(); ++mi) {
+                const auto& kv_list = fne_props[matched_targets[mi].first].second;
+                const size_t uidx = matched_targets[mi].second;
+                std::vector<FnePropertyItem> fallback_props;
+                const std::vector<FnePropertyItem>* props_ptr = nullptr;
+                if (have_batch) {
+                    props_ptr = &batch_props[mi];
+                } else {
+                    if (!app.fne_host.read_unit_properties(uidx, fallback_props)) continue;
+                    props_ptr = &fallback_props;
+                }
+                const auto& props = *props_ptr;
                 for (const auto& [pk, pv] : kv_list) {
                     auto find_p = [&](const std::string& want) -> const FnePropertyItem* {
                         for (const auto& p : props) {
@@ -267,19 +329,24 @@ void apply_editor_dsl_to_form(IdeApp& app, IdeApp::Win32DslPanel& d, bool silent
 
     if (silent_auto) {
         // 自动实时同步保留用户正在输入的文本与光标，只更新画布与状态徽章
+        cancel_dsl_refresh_timer(app, d.page);
         d.last_dsl = text;
         d.dirty = false;
         d.syncing = true;
         sync_native_form(app);
-        refresh_designer_frame(app);
         populate_program_tree(app);
         refresh_prop_target_combo(app, app.selected_live_unit);
         d.syncing = false;
+        auto& meta = g_dsl_sync_meta[d.page];
+        meta.last_form_id = app.fne_host.is_bridged() ? app.fne_host.active_form_id() : 0u;
+        meta.last_form_index = app.active_form_index;
+        meta.last_content_rev = app.fne_host.active_form_content_revision();
+        meta.has_synced = true;
         update_dsl_status_ui(app, d);
     } else {
+        cancel_dsl_refresh_timer(app, d.page);
         d.dirty = false;
         sync_native_form(app);
-        refresh_designer_frame(app);
         populate_program_tree(app);
         refresh_prop_target_combo(app, 0);
         sync_win32_dsl_panel(app, true);
@@ -308,7 +375,10 @@ void schedule_dsl_auto_sync(IdeApp& app, IdeApp::Win32DslPanel& d) {
     d.sync_timer = alg_timer_start(app.engine, 500, 0, &dsl_auto_sync_cb, &app);
 }
 
-bool build_live_form_preview(IdeApp& app, size_t form_idx, eobjparse::sections::Form& out_form) {
+bool build_live_form_preview_and_props(IdeApp& app, size_t form_idx,
+                                       eobjparse::sections::Form& out_form,
+                                       std::vector<core::Win32UnitPropList>& out_props) {
+    out_props.clear();
     if (!app.project_doc.loaded || form_idx >= app.project_doc.raw.resource.forms.size()) return false;
     out_form = app.project_doc.raw.resource.forms[form_idx];
 
@@ -316,9 +386,26 @@ bool build_live_form_preview(IdeApp& app, size_t form_idx, eobjparse::sections::
         const uint32_t expect_fid = out_form.id ? out_form.id : (0x52010001u + static_cast<uint32_t>(form_idx));
         if (!app.fne_host.is_bridged() || app.fne_host.active_form_id() == expect_fid) {
             std::vector<core::FormUnitSnapshot> snaps;
-            if (app.fne_host.export_form_snapshot(snaps) && !snaps.empty()) {
+            std::vector<core::Win32UnitPropList> raw_props;
+            bool got_batched = false;
+            if (app.fne_host.is_bridged() &&
+                app.fne_host.export_dsl_snapshot(snaps, raw_props) &&
+                !snaps.empty() && snaps.size() == raw_props.size()) {
+                got_batched = true;
+            } else if (!app.fne_host.export_form_snapshot(snaps) || snaps.empty()) {
+                snaps.clear();
+            }
+
+            if (!snaps.empty()) {
                 if (snaps[0].width <= 0) snaps[0].width = app.form_w;
                 if (snaps[0].height <= 0) snaps[0].height = app.form_h;
+                std::unordered_map<uint32_t, size_t> snap_idx_by_id;
+                if (got_batched) {
+                    snap_idx_by_id.reserve(snaps.size());
+                    for (size_t i = 0; i < snaps.size(); ++i) {
+                        snap_idx_by_id.try_emplace(snaps[i].id, i);
+                    }
+                }
                 core::IdeProjectDoc tmp_doc;
                 tmp_doc.loaded = true;
                 tmp_doc.raw.resource.forms.push_back(out_form);
@@ -326,10 +413,73 @@ bool build_live_form_preview(IdeApp& app, size_t form_idx, eobjparse::sections::
                 if (core::sync_form_units_to_project(tmp_doc, 0, snaps, serr)) {
                     out_form = std::move(tmp_doc.raw.resource.forms[0]);
                 }
+                if (got_batched) {
+                    out_props.resize(out_form.units.size());
+                    for (size_t ui = 0; ui < out_form.units.size(); ++ui) {
+                        if (auto it = snap_idx_by_id.find(out_form.units[ui].id); it != snap_idx_by_id.end()) {
+                            out_props[ui] = std::move(raw_props[it->second]);
+                        }
+                    }
+                    return true;
+                }
             }
         }
     }
+    out_props = collect_live_fne_props(app, out_form.units.size());
     return true;
+}
+
+void run_sync_win32_dsl_panel_now(IdeApp& app, IdeApp::Win32DslPanel& d, DslPanelSyncMeta& meta, bool force) {
+    if (!d.host || !d.editor || d.syncing) return;
+    if ((d.collapsed || d.dirty) && !force) return;
+
+    const auto fi = static_cast<size_t>(std::max(0, app.active_form_index));
+    eobjparse::sections::Form preview_form;
+    std::vector<core::Win32UnitPropList> live_props;
+    if (!build_live_form_preview_and_props(app, fi, preview_form, live_props)) return;
+
+    std::string dsl, err;
+    if (!core::format_win32_form_to_ui_dsl(preview_form, app.sdk_meta, dsl, err, &live_props)) return;
+
+    meta.last_form_id = app.fne_host.is_bridged() ? app.fne_host.active_form_id() : 0u;
+    meta.last_form_index = app.active_form_index;
+    meta.last_content_rev = app.fne_host.active_form_content_revision();
+    meta.has_synced = true;
+
+    if (force || dsl != d.last_dsl) {
+        d.syncing = true;
+        d.last_dsl = std::move(dsl);
+        alg_widget_set_text(d.editor, d.last_dsl.c_str());
+        d.syncing = false;
+        d.dirty = false;
+        update_dsl_status_ui(app, d);
+    }
+}
+
+void ALG_CALL dsl_refresh_debounce_cb(alg_engine, alg_timer tid, void* user) {
+    auto* app = static_cast<IdeApp*>(user);
+    if (!app) return;
+    alg_widget target_page = 0;
+    for (auto& [pg, meta] : g_dsl_sync_meta) {
+        if (meta.refresh_timer == tid) {
+            meta.refresh_timer = 0;
+            target_page = pg;
+            break;
+        }
+    }
+    if (!target_page || app->empty_workspace || !app->project_doc.loaded || !is_active_tab_form(*app)) return;
+    auto* dp = active_dsl_panel(*app);
+    if (!dp || dp->page != target_page || dp->collapsed || dp->dirty || dp->syncing) return;
+    auto it = g_dsl_sync_meta.find(target_page);
+    if (it == g_dsl_sync_meta.end()) return;
+    const uint32_t cur_fid = app->fne_host.is_bridged() ? app->fne_host.active_form_id() : 0u;
+    const uint64_t cur_rev = app->fne_host.active_form_content_revision();
+    if (cur_rev != 0 && it->second.has_synced && it->second.last_form_id == cur_fid &&
+        it->second.last_form_index == app->active_form_index &&
+        it->second.last_content_rev == cur_rev && !dp->last_dsl.empty()) {
+        return;
+    }
+    run_sync_win32_dsl_panel_now(*app, *dp, it->second, false);
 }
 
 void style_single_dsl_panel(IdeApp& app, IdeApp::Win32DslPanel& d) {
@@ -399,6 +549,8 @@ void refresh_win32_dsl_panel_theme(IdeApp& app) {
 
 void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) {
     if (!page || !parent_row) return;
+    cancel_dsl_refresh_timer(app, page);
+    g_dsl_sync_meta[page] = DslPanelSyncMeta{};
     auto& d = app.win32_dsl_panels[page];
     d = IdeApp::Win32DslPanel{};
     d.page = page;
@@ -427,7 +579,11 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
         a.win32_dsl_default_collapsed = p->collapsed;
         a.general_settings.dsl_source_collapsed = p->collapsed;
         apply_dsl_collapse_layout(a, *p);
-        if (!p->collapsed) sync_win32_dsl_panel(a, false);
+        if (!p->collapsed) {
+            const auto mit = g_dsl_sync_meta.find(p->page);
+            const bool need_immediate = (mit == g_dsl_sync_meta.end() || !mit->second.has_synced);
+            sync_win32_dsl_panel(a, need_immediate);
+        }
         save_ide_ui_state(a);
     }, &app);
 
@@ -537,25 +693,31 @@ void sync_win32_dsl_panel(IdeApp& app, bool force) {
     if (!d.has_styled || d.styled_light != app.light_theme) {
         style_single_dsl_panel(app, d);
     }
-    if (d.collapsed && !force) return;
-    if (d.dirty && !force) return;
-
-    const auto fi = static_cast<size_t>(std::max(0, app.active_form_index));
-    eobjparse::sections::Form preview_form;
-    if (!build_live_form_preview(app, fi, preview_form)) return;
-
-    const auto live_props = collect_live_fne_props(app, preview_form.units.size());
-    std::string dsl, err;
-    if (!core::format_win32_form_to_ui_dsl(preview_form, app.sdk_meta, dsl, err, &live_props)) return;
-
-    if (force || dsl != d.last_dsl) {
-        d.syncing = true;
-        d.last_dsl = dsl;
-        alg_widget_set_text(d.editor, d.last_dsl.c_str());
-        d.syncing = false;
-        d.dirty = false;
-        update_dsl_status_ui(app, d);
+    if ((d.collapsed || d.dirty || !is_active_tab_form(app)) && !force) {
+        cancel_dsl_refresh_timer(app, d.page);
+        return;
     }
+
+    auto& meta = g_dsl_sync_meta[d.page];
+    const uint32_t cur_fid = app.fne_host.is_bridged() ? app.fne_host.active_form_id() : 0u;
+    const uint64_t cur_rev = app.fne_host.active_form_content_revision();
+    if (!force && cur_rev != 0 && meta.has_synced && meta.last_form_id == cur_fid &&
+        meta.last_form_index == app.active_form_index &&
+        meta.last_content_rev == cur_rev && !d.last_dsl.empty()) {
+        cancel_dsl_refresh_timer(app, d.page);
+        return;
+    }
+
+    if (force || !app.engine) {
+        cancel_dsl_refresh_timer(app, d.page);
+        run_sync_win32_dsl_panel_now(app, d, meta, force);
+        return;
+    }
+
+    // Coalesce rapid sync/repaint bursts into a single batched 1-IPC .ui.ez refresh
+    // after the canvas paints so tab switches and edits never stall the UI thread.
+    cancel_dsl_refresh_timer(app, d.page);
+    meta.refresh_timer = alg_timer_start(app.engine, 90, 0, &dsl_refresh_debounce_cb, &app);
 }
 
 } // namespace easycore_ide

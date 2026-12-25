@@ -791,8 +791,7 @@ void rebuild_insert_menu(IdeApp& app) {
     add_edit_item(-1, "D.自定义数据类型", "", 0, [&app]() { insert_datatype_cmd(app); });
     add_edit_item(-1, "L.动态库命令", "", 0, [&app]() { insert_dll_cmd(app); });
     algui_menu_add_separator(m_insert, -1);
-    add_edit_item(-1, "图片或图片组资源...", "", 0, [&app]() { open_image_res_prop_dialog(app, true); });
-    add_edit_item(-1, "声音资源...", "", 0, [&app]() { open_sound_res_prop_dialog(app, true); });
+    add_edit_item(-1, "插入资源...", "", 0, [&app]() { open_image_res_prop_dialog(app, true); });
     add_edit_item(-1, "批量导入资源...", "", 0, [&app]() { (void)open_batch_import_resources_dialog(app, true); });
     add_top_item(-1, "图片组设置...", "", 0, [&app]() { open_image_group_dialog(app, true); });
     add_top_item(-1, "图片浏览选择...", "", 0, [&app]() { open_image_browser_dialog(app, true); });
@@ -900,17 +899,19 @@ void setup_title_menu(IdeApp& app) {
     add_edit_item(m_edit, -1, "U.撤销", "Ctrl+Z", 0, [&app]() {
         if (is_active_tab_form(app)) (void)designer_undo_cmd(app);
         else if (auto ce = app.active_code_editor()) algui_code_editor_undo(ce);
+        sync_toolbar_state(app);
     });
     add_edit_item(m_edit, -1, "R.重复", "Ctrl+Y", 0, [&app]() {
         if (is_active_tab_form(app)) (void)designer_redo_cmd(app);
         else if (auto ce = app.active_code_editor()) algui_code_editor_redo(ce);
+        sync_toolbar_state(app);
     });
     algui_menu_add_separator(m_edit, -1);
-    add_edit_item(m_edit, -1, "T.剪切", "Ctrl+X", 0, [&app]() { edit_clipboard_cut(app); });
-    add_top_item(m_edit, -1, "C.复制", "Ctrl+C", 0, [&app]() { edit_clipboard_copy(app); });
-    add_edit_item(m_edit, -1, "P.粘贴", "Ctrl+V", 0, [&app]() { edit_clipboard_paste(app); });
-    add_edit_item(m_edit, -1, "D.删除", "Delete", 0, [&app]() { edit_delete_selection(app); });
-    add_top_item(m_edit, -1, "A.全选", "Ctrl+A", 0, [&app]() { edit_select_all(app); });
+    add_edit_item(m_edit, -1, "T.剪切", "Ctrl+X", 0, [&app]() { edit_clipboard_cut(app); sync_toolbar_state(app); });
+    add_top_item(m_edit, -1, "C.复制", "Ctrl+C", 0, [&app]() { edit_clipboard_copy(app); sync_toolbar_state(app); });
+    add_edit_item(m_edit, -1, "P.粘贴", "Ctrl+V", 0, [&app]() { edit_clipboard_paste(app); sync_toolbar_state(app); });
+    add_edit_item(m_edit, -1, "D.删除", "Delete", 0, [&app]() { edit_delete_selection(app); sync_toolbar_state(app); });
+    add_top_item(m_edit, -1, "A.全选", "Ctrl+A", 0, [&app]() { edit_select_all(app); sync_toolbar_state(app); });
     algui_menu_add_separator(m_edit, -1);
     add_top_item(m_edit, -1, "F.开始寻找...", "Ctrl+F", 0, [&app]() { open_ide_find_bar(app, false); });
     add_top_item(m_edit, -1, "N.查找下一个", "F3", 0, [&app]() { (void)find_in_active_editor_cmd(app, app.active_code_editor(), true); });
@@ -1543,11 +1544,64 @@ void sync_toolbar_state(IdeApp& app) {
                    (cmd == 101 ? designer.supports_preview(app) : movable >= need));
     }
 
-    // 行内选区和外部剪贴板变化不一定有文档变更事件。仅代码页或独立进程需要补查，
-    // 调试期间复用原有 35 ms 事件循环。状态不变时不会重新布局或重绘。
-    if (app.debug_ticker && !debugging && !app.debug_readonly && (tab || running))
+    // 仅在独立运行进程或 Android 构建活跃期间低频轮询以自动恢复运行/停止按钮；
+    // 调试期间复用 35ms 事件循环；空闲代码页由焦点/选区/编辑/窗口激活事件即时刷新，不再常驻 150ms 轮询。
+    if (app.debug_ticker && !debugging && !app.debug_readonly && running)
         alg_widget_request_frame(app.debug_ticker, 150.0f);
 }
+
+namespace {
+
+std::unordered_map<IdeApp*, alg_timer> g_lib_search_debounce_timers;
+std::unordered_map<IdeApp*, alg_timer> g_err_search_debounce_timers;
+
+void schedule_lib_search_refresh(IdeApp& app) {
+    if (!app.engine) {
+        populate_library_tree(app);
+        return;
+    }
+    auto& tid = g_lib_search_debounce_timers[&app];
+    if (tid != 0) {
+        alg_timer_cancel(app.engine, tid);
+        tid = 0;
+    }
+    tid = alg_timer_start(app.engine, 150, 0, [](alg_engine eng, alg_timer id, void* u) {
+        auto* a = static_cast<IdeApp*>(u);
+        if (!a) return;
+        if (auto it = g_lib_search_debounce_timers.find(a);
+            it != g_lib_search_debounce_timers.end() && it->second == id) {
+            g_lib_search_debounce_timers.erase(it);
+        }
+        if (a->engine == eng && a->lib_tree) {
+            populate_library_tree(*a);
+        }
+    }, &app);
+}
+
+void schedule_err_search_refresh(IdeApp& app) {
+    if (!app.engine) {
+        rebuild_error_list(app);
+        return;
+    }
+    auto& tid = g_err_search_debounce_timers[&app];
+    if (tid != 0) {
+        alg_timer_cancel(app.engine, tid);
+        tid = 0;
+    }
+    tid = alg_timer_start(app.engine, 150, 0, [](alg_engine eng, alg_timer id, void* u) {
+        auto* a = static_cast<IdeApp*>(u);
+        if (!a) return;
+        if (auto it = g_err_search_debounce_timers.find(a);
+            it != g_err_search_debounce_timers.end() && it->second == id) {
+            g_err_search_debounce_timers.erase(it);
+        }
+        if (a->engine == eng && a->err_list) {
+            rebuild_error_list(*a);
+        }
+    }, &app);
+}
+
+} // namespace
 
 std::unique_ptr<DialogSession> preview_current_form(IdeApp& app, bool show) {
     if (!is_active_tab_form(app) || app.debug_readonly || app.safe_view_only) return nullptr;
@@ -2607,7 +2661,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     populate_library_tree(app);
     if (app.lib_search) {
         algui::EditBox(app.lib_search).on_change([](alg_widget, void* u) {
-            populate_library_tree(*static_cast<IdeApp*>(u));
+            schedule_lib_search_refresh(*static_cast<IdeApp*>(u));
         }, &app);
     }
     if (app.lib_tree) {
@@ -2967,7 +3021,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         }, &app);
         algui::EditBox(app.err_search).on_change([](alg_widget w, void* u) {
             auto& a = *static_cast<IdeApp*>(u);
-            rebuild_error_list(a);
+            schedule_err_search_refresh(a);
             const char* txt = alg_widget_get_text(w);
             const bool has_txt = (txt != nullptr && txt[0] != '\0');
             if (!a.err_search_focused && !has_txt && a.err_search_w.target > 177.0f) {
@@ -3149,6 +3203,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             ts->app = &app;
         }
     }
+    // 窗口切回前台时即时刷新剪贴板/粘贴等工具条状态（替代空闲代码页 150ms 常驻轮询）
+    alg_window_on_activate(app.window, [](alg_window, int32_t active, void* u) {
+        if (active != 0 && u) {
+            sync_toolbar_state(*static_cast<IdeApp*>(u));
+        }
+    }, &app);
 
     // 底部状态栏
     auto sb = algui::status_bar(algui::Ui(root_col.handle())).size_grip(true).item_pad(8.0f);

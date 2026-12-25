@@ -2,6 +2,7 @@
 
 #include "../ec_core/ec_formatter.h"
 #include "../platform/ec_platform_cpp.h"
+#include "ide_code_compiler_internal.hpp"
 #include "ide_lib_usage.hpp"
 #include "ide_universal_symbols.hpp"
 #include "ide_window_types.hpp"
@@ -17,11 +18,13 @@
 #include <yyjson.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <set>
 #include <span>
@@ -36,14 +39,6 @@ namespace fs = std::filesystem;
 
 constexpr yyjson_read_flag kJsoncFlags =
     YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS;
-
-std::string to_lower_ascii(std::string_view sv) {
-    std::string out(sv);
-    for (char& ch : out) {
-        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
-    return out;
-}
 
 std::string_view trim_sv(std::string_view sv) noexcept {
     while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) sv.remove_prefix(1);
@@ -964,8 +959,10 @@ bool load_project_from_ez_dir(
         return resolve_type_name(proj, sdk, type_name);
     };
 
-    opts.resolve_module_path = [](const fs::path& root_dir, std::string_view recorded) -> fs::path {
-        const std::string resolved = resolve_module_reference_path(recorded, fs_path_to_utf8(root_dir));
+    bool any_module_resolved = false;
+    opts.resolve_module_path = [&any_module_resolved](const fs::path& root_dir, std::string_view recorded) -> fs::path {
+        const std::string resolved = resolve_module_reference_path_cached(recorded, fs_path_to_utf8(root_dir));
+        if (!resolved.empty()) any_module_resolved = true;
         return resolved.empty() ? fs::path{} : utf8_to_fs_path(resolved);
     };
 
@@ -976,6 +973,7 @@ bool load_project_from_ez_dir(
     }
 
     const fs::path manifest_path = !loaded.manifest_path.empty() ? loaded.manifest_path : resolved_manifest;
+    const std::string manifest_utf8 = fs_path_to_utf8(manifest_path);
     if (out_ws) {
         fs::path ws_path;
         if (loaded.scan.has_workspace && !loaded.scan.workspace_rel_path.empty()) {
@@ -1014,12 +1012,138 @@ bool load_project_from_ez_dir(
             asm_sources_by_id.emplace(proj.program.assemblies[i].id, loaded.assembly_sources[i]);
         }
     }
-    if (!proj.moduleRecords.modules.empty()) {
+    if (!proj.moduleRecords.modules.empty() && any_module_resolved) {
         sync_missing_module_stubs(proj, fs_path_to_utf8(loaded.root_dir), {}, /*force_upgrade_partial=*/true);
     }
+
+    // 惰性暂存辅助：PreservePending 交互式打开大工程时，除首个用户程序集立即编译外，其余程序集直接把
+    // 原始语句行按 0x6A/kPendingText/0x40 暂存进 handler 语句流（O(行数)，跳过全量语法与符号编译），
+    // 打开对应代码页可直接无损展示源码，在编辑/保存/构建时再按需实体化编译。
+    auto stage_deferred_assembly_source = [&](size_t asm_index, std::string_view src_utf8) -> bool {
+        if (asm_index >= proj.program.assemblies.size()) return false;
+        auto& a = proj.program.assemblies[asm_index];
+        for (const auto& f : proj.resource.forms) {
+            if (eobjparse::universal::is_form(f) &&
+                (f.record.assemblyId == a.id ||
+                 (!f.name.empty() && a.name == "窗口程序集_" + f.name))) {
+                return false;
+            }
+        }
+
+        auto is_decl_kw = [](std::string_view trimmed, std::string_view kw) -> bool {
+            if (!trimmed.starts_with(kw)) return false;
+            if (trimmed.size() == kw.size()) return true;
+            const unsigned char next = static_cast<unsigned char>(trimmed[kw.size()]);
+            return next <= 0x20u || next == ',';
+        };
+
+        struct StagedSub {
+            std::string name;
+            std::vector<std::string_view> body_lines;
+            bool body_started = false;
+        };
+        std::vector<std::string_view> lines;
+        detail::split_lines(src_utf8, lines);
+        std::vector<StagedSub> staged_subs;
+        for (std::string_view raw : lines) {
+            const std::string_view trimmed = trim_sv(raw);
+            if (is_decl_kw(trimmed, ".包名") || is_decl_kw(trimmed, ".布局")) {
+                return false;
+            }
+            if (is_decl_kw(trimmed, ".子程序")) {
+                std::string_view rest = trim_sv(trimmed.substr(std::string_view(".子程序").size()));
+                if (rest.find("，") != std::string_view::npos) return false;
+                const size_t comma = rest.find(',');
+                if (comma != std::string_view::npos) rest = rest.substr(0, comma);
+                StagedSub sub;
+                sub.name = std::string(trim_sv(rest));
+                staged_subs.push_back(std::move(sub));
+                continue;
+            }
+            if (staged_subs.empty()) continue;
+            auto& sub = staged_subs.back();
+            if (is_decl_kw(trimmed, ".参数") || is_decl_kw(trimmed, ".局部变量") ||
+                is_decl_kw(trimmed, ".属性")) {
+                if (sub.body_started) return false;
+                continue;
+            }
+            if (!sub.body_started && trimmed.empty()) continue;
+            sub.body_started = true;
+            sub.body_lines.push_back(raw);
+        }
+
+        std::vector<eobjparse::sections::Handler*> asm_handlers;
+        for (auto& h : proj.program.handlers) {
+            if (h.assembly == a.id) asm_handlers.push_back(&h);
+        }
+        if (staged_subs.size() != asm_handlers.size()) return false;
+        for (size_t k = 0; k < staged_subs.size(); ++k) {
+            if (staged_subs[k].name != asm_handlers[k]->name) return false;
+        }
+
+        const auto charset = proj.Charset();
+        std::vector<eobjparse::sections::HandlerCode> next_codes;
+        next_codes.resize(asm_handlers.size());
+        std::vector<uint8_t> stream;
+        for (size_t k = 0; k < staged_subs.size(); ++k) {
+            auto& blines = staged_subs[k].body_lines;
+            while (!blines.empty() && trim_sv(blines.back()).empty()) {
+                blines.pop_back();
+            }
+            stream.clear();
+            stream.reserve(blines.size() * 48u + 32u);
+            if (blines.empty()) {
+                detail::push_call_header(stream, 0x6Au, 0u,
+                                         eobjparse::program::CallLibrary::kPendingText,
+                                         1u, {}, {}, charset);
+                stream.push_back(0x36u);
+                stream.push_back(0x01u);
+            } else {
+                for (std::string_view ln : blines) {
+                    if (trim_sv(ln).empty()) {
+                        detail::push_call_header(stream, 0x6Au, 0u,
+                                                 eobjparse::program::CallLibrary::kPendingText,
+                                                 1u, {}, {}, charset);
+                    } else {
+                        detail::push_call_header(stream, 0x6Au, 0u,
+                                                 eobjparse::program::CallLibrary::kPendingText,
+                                                 0x40u, ln, {}, charset);
+                    }
+                    stream.push_back(0x36u);
+                    stream.push_back(0x01u);
+                }
+            }
+            next_codes[k].statements.assign(stream.data(), stream.size());
+            if (!eobjparse::program::ReindexHandlerBlocks(next_codes[k])) {
+                return false;
+            }
+        }
+
+        for (size_t k = 0; k < asm_handlers.size(); ++k) {
+            auto& h = *asm_handlers[k];
+            h.code = std::move(next_codes[k]);
+            detail::sync_handler_tables(h, charset);
+        }
+        if (a.members.empty() && !asm_handlers.empty()) {
+            a.members.reserve(asm_handlers.size());
+            for (const auto* hp : asm_handlers) a.members.push_back(hp->id);
+        }
+        a.variableCount = static_cast<uint32_t>(a.variableList.size());
+        a.variablesRaw = eobjparse::sections::EncodeVariables(a.variableList, charset, false);
+        return true;
+    };
+
+    clear_deferred_ez_project(manifest_utf8);
+    bool compiled_first_user_asm = false;
     for (size_t i = 0; i < proj.program.assemblies.size(); ++i) {
         const auto sit = asm_sources_by_id.find(proj.program.assemblies[i].id);
         if (sit == asm_sources_by_id.end() || sit->second.empty()) continue;
+        if (stmt_policy == StatementPolicy::PreservePending && compiled_first_user_asm) {
+            if (stage_deferred_assembly_source(i, sit->second)) {
+                register_deferred_ez_assembly(manifest_utf8, proj.program.assemblies[i].id);
+                continue;
+            }
+        }
         CodeCommitResult ares;
         if (!commit_assembly_source(
                 proj, i, ensure_version_header(sit->second), sdk, ares, stmt_policy)) {
@@ -1031,6 +1155,7 @@ bool load_project_from_ez_dir(
             out_err = "编译 " + rel_label + " 失败: " + format_commit_diag_err(ares);
             return false;
         }
+        compiled_first_user_asm = true;
     }
 
     // Ensure form rawUnitTable & rawPayload remain byte-valid after sync_universal_form.
@@ -1078,12 +1203,128 @@ bool load_project_from_ez_dir(
     out_doc = IdeProjectDoc{};
     out_doc.raw = std::move(proj);
     out_doc.project_format = ProjectFormat::EzDir;
-    out_doc.path_utf8 = fs_path_to_utf8(manifest_path);
+    out_doc.path_utf8 = manifest_utf8;
     out_doc.file_sha256 = ec::platform::sha256_file_hex(out_doc.path_utf8);
     out_doc.source_charset = eobjparse::text::Charset::Utf8;
     out_doc.loaded = true;
     out_doc.dirty = false;
     return true;
+}
+
+namespace {
+
+struct ModPathCacheEntry {
+    std::string resolved;
+    std::chrono::steady_clock::time_point expires_at;
+};
+
+std::mutex g_mod_path_cache_mtx;
+std::unordered_map<std::string, ModPathCacheEntry> g_mod_path_cache;
+
+std::string normalize_proj_dir_cache_key(std::string_view project_file_or_dir_utf8) {
+    if (project_file_or_dir_utf8.empty()) return {};
+    fs::path p = utf8_to_fs_path(std::string(project_file_or_dir_utf8));
+    const std::string ext = to_lower_ascii(fs_path_to_utf8(p.extension()));
+    if (ext == ".eproj" || ext == ".e" || ext == ".ec" || ext == ".ez") {
+        if (p.has_parent_path()) p = p.parent_path();
+    } else {
+        std::error_code ec;
+        if (fs::is_regular_file(p, ec) && !ec && p.has_parent_path()) {
+            p = p.parent_path();
+        }
+    }
+    return to_lower_ascii(fs_path_to_utf8(p.lexically_normal()));
+}
+
+std::mutex g_deferred_ez_mtx;
+std::unordered_map<std::string, std::unordered_set<uint32_t>> g_deferred_ez_assemblies;
+
+std::string normalize_deferred_proj_key(std::string_view project_path_utf8) {
+    if (project_path_utf8.empty()) return {};
+    return to_lower_ascii(fs_path_to_utf8(utf8_to_fs_path(std::string(project_path_utf8)).lexically_normal()));
+}
+
+} // namespace
+
+std::string resolve_module_reference_path_cached(
+    std::string_view recorded_path_utf8,
+    std::string_view project_file_or_dir_utf8,
+    const std::vector<std::string>& configured_module_dirs) {
+    if (recorded_path_utf8.empty()) return {};
+    const std::string norm_dir = normalize_proj_dir_cache_key(project_file_or_dir_utf8);
+    std::string key;
+    key.reserve(recorded_path_utf8.size() + norm_dir.size() + configured_module_dirs.size() * 24u + 8u);
+    key.append(recorded_path_utf8);
+    key.push_back('\x1F');
+    key.append(norm_dir);
+    for (const auto& d : configured_module_dirs) {
+        key.push_back('\x1F');
+        key.append(d);
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(g_mod_path_cache_mtx);
+        if (auto it = g_mod_path_cache.find(key); it != g_mod_path_cache.end() && now < it->second.expires_at) {
+            return it->second.resolved;
+        }
+    }
+
+    std::string resolved = resolve_module_reference_path(
+        recorded_path_utf8, project_file_or_dir_utf8, configured_module_dirs);
+    {
+        std::lock_guard<std::mutex> lock(g_mod_path_cache_mtx);
+        if (g_mod_path_cache.size() > 512u) {
+            for (auto it = g_mod_path_cache.begin(); it != g_mod_path_cache.end();) {
+                if (now >= it->second.expires_at) it = g_mod_path_cache.erase(it);
+                else ++it;
+            }
+            if (g_mod_path_cache.size() > 512u) g_mod_path_cache.clear();
+        }
+        g_mod_path_cache[std::move(key)] = ModPathCacheEntry{
+            resolved, now + std::chrono::seconds(10)};
+    }
+    return resolved;
+}
+
+void clear_module_reference_path_cache() {
+    std::lock_guard<std::mutex> lock(g_mod_path_cache_mtx);
+    g_mod_path_cache.clear();
+}
+
+void register_deferred_ez_assembly(std::string_view project_path_utf8, uint32_t assembly_id) {
+    if (project_path_utf8.empty() || assembly_id == 0u) return;
+    std::lock_guard<std::mutex> lock(g_deferred_ez_mtx);
+    g_deferred_ez_assemblies[normalize_deferred_proj_key(project_path_utf8)].insert(assembly_id);
+}
+
+void clear_deferred_ez_assembly(std::string_view project_path_utf8, uint32_t assembly_id) {
+    if (project_path_utf8.empty() || assembly_id == 0u) return;
+    std::lock_guard<std::mutex> lock(g_deferred_ez_mtx);
+    auto it = g_deferred_ez_assemblies.find(normalize_deferred_proj_key(project_path_utf8));
+    if (it == g_deferred_ez_assemblies.end()) return;
+    it->second.erase(assembly_id);
+    if (it->second.empty()) g_deferred_ez_assemblies.erase(it);
+}
+
+void clear_deferred_ez_project(std::string_view project_path_utf8) {
+    if (project_path_utf8.empty()) return;
+    std::lock_guard<std::mutex> lock(g_deferred_ez_mtx);
+    g_deferred_ez_assemblies.erase(normalize_deferred_proj_key(project_path_utf8));
+}
+
+bool is_deferred_ez_assembly(std::string_view project_path_utf8, uint32_t assembly_id) {
+    if (project_path_utf8.empty() || assembly_id == 0u) return false;
+    std::lock_guard<std::mutex> lock(g_deferred_ez_mtx);
+    auto it = g_deferred_ez_assemblies.find(normalize_deferred_proj_key(project_path_utf8));
+    return it != g_deferred_ez_assemblies.end() && it->second.count(assembly_id) > 0u;
+}
+
+bool has_deferred_ez_assemblies(std::string_view project_path_utf8) {
+    if (project_path_utf8.empty()) return false;
+    std::lock_guard<std::mutex> lock(g_deferred_ez_mtx);
+    auto it = g_deferred_ez_assemblies.find(normalize_deferred_proj_key(project_path_utf8));
+    return it != g_deferred_ez_assemblies.end() && !it->second.empty();
 }
 
 namespace {
@@ -1128,8 +1369,8 @@ void collect_fne_props_from_json(yyjson_val* obj, Win32UnitPropList& out) {
         if (key == "type" || key == "name" || key == "rect" ||
             key == "left" || key == "top" || key == "width" || key == "height" ||
             key == "children" || key == "dataType" || key == "legacyBlob" ||
-            key == "opaqueBlob" || key == "tabIndex" || key == "remark" ||
-            key == "tabStop" || key == "locked" || key == "cursor") {
+            key == "opaqueBlob" || key == "tabIndex" || key == "tabPage" ||
+            key == "remark" || key == "tabStop" || key == "locked" || key == "cursor") {
             continue;
         }
         if (key == "properties" && yyjson_is_obj(v)) {
@@ -1165,13 +1406,43 @@ bool format_win32_form_to_ui_dsl(
     out_err.clear();
 
     std::unordered_map<uint32_t, std::vector<size_t>> children_by_parent;
+    std::unordered_map<uint32_t, int32_t> child_tab_page;
     if (!form.units.empty()) {
         const uint32_t root_id = form.units.front().id;
-        std::unordered_set<uint32_t> known_ids;
-        for (const auto& u : form.units) known_ids.insert(u.id);
+        std::unordered_map<uint32_t, size_t> id_to_idx;
+        id_to_idx.reserve(form.units.size());
+        for (size_t ui = 0; ui < form.units.size(); ++ui) {
+            id_to_idx[form.units[ui].id] = ui;
+        }
+        std::vector<bool> attached(form.units.size(), false);
+        attached[0] = true;
+        for (size_t ui = 0; ui < form.units.size(); ++ui) {
+            const auto& u = form.units[ui];
+            if (u.childIds.empty()) continue;
+            const bool has_tab_seps =
+                std::find(u.childIds.begin(), u.childIds.end(), 0u) != u.childIds.end();
+            int32_t tab_page = 0;
+            for (uint32_t cid : u.childIds) {
+                if (cid == 0u) {
+                    ++tab_page;
+                    continue;
+                }
+                auto it = id_to_idx.find(cid);
+                if (it == id_to_idx.end() || it->second == 0 || it->second == ui || attached[it->second]) {
+                    continue;
+                }
+                attached[it->second] = true;
+                children_by_parent[u.id].push_back(it->second);
+                if (has_tab_seps) {
+                    child_tab_page[cid] = tab_page;
+                }
+            }
+        }
         for (size_t ui = 1; ui < form.units.size(); ++ui) {
+            if (attached[ui]) continue;
             uint32_t pid = form.units[ui].parent;
-            if (pid == 0u || !known_ids.count(pid)) pid = root_id;
+            if (pid == 0u || !id_to_idx.count(pid)) pid = root_id;
+            attached[ui] = true;
             children_by_parent[pid].push_back(ui);
         }
     }
@@ -1224,6 +1495,11 @@ bool format_win32_form_to_ui_dsl(
         if (!visible) out_dsl += body_ind + "可视: 假\n";
         if (disabled) out_dsl += body_ind + "禁止: 真\n";
         if (!u.tag.empty()) out_dsl += body_ind + "标记: " + escape_dsl_str(u.tag) + "\n";
+        if (!is_root) {
+            if (auto tpit = child_tab_page.find(u.id); tpit != child_tab_page.end()) {
+                out_dsl += body_ind + "子夹: " + std::to_string(tpit->second) + "\n";
+            }
+        }
         if (!is_root && u.tabIndex >= 0) out_dsl += body_ind + "停留顺序: " + std::to_string(u.tabIndex) + "\n";
         const std::string& rmk = is_root ? (form.remark.empty() ? u.remark : form.remark) : u.remark;
         if (!rmk.empty()) out_dsl += body_ind + "备注: " + escape_dsl_str(rmk) + "\n";
@@ -1282,13 +1558,28 @@ bool apply_win32_form_ui_dsl(
         return false;
     }
 
-    // 记录旧控件，按名称匹配以无损保留原来的 Win32 属性二进制块（字体/标题/颜色等）
+    // 记录旧控件，按名称匹配以无损保留原来的 Win32 属性二进制块（字体/标题/颜色等）及选择夹分页结构
     std::unordered_map<std::string, eobjparse::sections::FormUnit> old_by_name;
+    std::unordered_map<uint32_t, std::unordered_map<uint32_t, int32_t>> old_tab_pages_by_parent;
+    std::unordered_map<uint32_t, int32_t> old_tab_page_count;
     uint32_t max_uid = 0x16010001u;
     for (size_t i = 0; i < form.units.size(); ++i) {
         max_uid = std::max(max_uid, form.units[i].id);
         if (i > 0 && !form.units[i].name.empty()) {
             old_by_name[form.units[i].name] = form.units[i];
+        }
+        const auto& cids = form.units[i].childIds;
+        if (std::find(cids.begin(), cids.end(), 0u) != cids.end()) {
+            int32_t page = 0;
+            auto& pmap = old_tab_pages_by_parent[form.units[i].id];
+            for (uint32_t cid : cids) {
+                if (cid == 0u) {
+                    ++page;
+                } else {
+                    pmap[cid] = page;
+                }
+            }
+            old_tab_page_count[form.units[i].id] = page + 1;
         }
     }
 
@@ -1342,6 +1633,7 @@ bool apply_win32_form_ui_dsl(
     new_units.push_back(std::move(root_u));
 
     std::unordered_set<std::string> used_names;
+    std::unordered_map<uint32_t, int32_t> explicit_tab_page;
     auto walk_children = [&](auto&& self, yyjson_val* arr, uint32_t parent_id) -> bool {
         if (!yyjson_is_arr(arr)) return true;
         size_t idx = 0, max = 0;
@@ -1385,6 +1677,9 @@ bool apply_win32_form_ui_dsl(
             u.parent = parent_id;
             u.childIds.clear();
             apply_common(u, item);
+            if (yyjson_val* tpv = yyjson_obj_get(item, "tabPage"); tpv && yyjson_is_num(tpv)) {
+                explicit_tab_page[u.id] = std::max<int32_t>(0, static_cast<int32_t>(yyjson_get_num(tpv)));
+            }
             if (out_fne_props) {
                 Win32UnitPropList up;
                 collect_fne_props_from_json(item, up);
@@ -1404,8 +1699,9 @@ bool apply_win32_form_ui_dsl(
         return false;
     }
 
-    // 重建每个父节点的 childIds 列表
+    // 重建每个父节点的 childIds 列表（保留/重建选择夹 0 分页分隔符）
     std::unordered_map<uint32_t, size_t> idx_by_id;
+    std::vector<std::vector<uint32_t>> flat_kids(new_units.size());
     for (size_t i = 0; i < new_units.size(); ++i) {
         new_units[i].childIds.clear();
         idx_by_id[new_units[i].id] = i;
@@ -1413,7 +1709,48 @@ bool apply_win32_form_ui_dsl(
     for (size_t i = 1; i < new_units.size(); ++i) {
         auto pit = idx_by_id.find(new_units[i].parent);
         if (pit != idx_by_id.end()) {
-            new_units[pit->second].childIds.push_back(new_units[i].id);
+            flat_kids[pit->second].push_back(new_units[i].id);
+        }
+    }
+    for (size_t i = 0; i < new_units.size(); ++i) {
+        const uint32_t pid = new_units[i].id;
+        const auto& kids = flat_kids[i];
+        bool has_explicit = false;
+        for (uint32_t cid : kids) {
+            if (explicit_tab_page.count(cid) > 0) {
+                has_explicit = true;
+                break;
+            }
+        }
+        int32_t old_pages = 0;
+        if (auto oit = old_tab_page_count.find(pid); oit != old_tab_page_count.end()) {
+            old_pages = oit->second;
+        }
+        if (has_explicit || old_pages >= 2) {
+            const auto* old_map = old_tab_pages_by_parent.count(pid) ? &old_tab_pages_by_parent[pid] : nullptr;
+            std::vector<std::pair<uint32_t, int32_t>> paged;
+            paged.reserve(kids.size());
+            int32_t total_pages = std::max<int32_t>(1, old_pages);
+            for (uint32_t cid : kids) {
+                int32_t p = 0;
+                if (auto eit = explicit_tab_page.find(cid); eit != explicit_tab_page.end()) {
+                    p = eit->second;
+                } else if (old_map) {
+                    if (auto mit = old_map->find(cid); mit != old_map->end()) p = mit->second;
+                }
+                if (p + 1 > total_pages) total_pages = p + 1;
+                paged.emplace_back(cid, p);
+            }
+            for (int32_t p = 0; p < total_pages; ++p) {
+                if (p > 0) new_units[i].childIds.push_back(0u);
+                for (const auto& [cid, cp] : paged) {
+                    if (cp == p) new_units[i].childIds.push_back(cid);
+                }
+            }
+        } else {
+            for (uint32_t cid : kids) {
+                new_units[i].childIds.push_back(cid);
+            }
         }
     }
 

@@ -141,6 +141,10 @@ void insert_current_unit_cmd(IdeApp& app) {
         insert_constant_cmd(app);
         return;
     }
+    if (key == "code:resources") {
+        (void)open_image_res_prop_dialog(app, true);
+        return;
+    }
     if (key == "code:dll") {
         insert_dll_cmd(app);
         return;
@@ -2699,6 +2703,7 @@ size_t find_container_unit_at_form_point(const IdeApp& app, int32_t form_x, int3
     int best_depth = -1;
     uint32_t best_z = UINT32_MAX;
     for (size_t i = 1; i < units.size(); ++i) {
+        if (!units[i].design_visible) continue;
         if (!app.fne_host.is_unit_type_container(units[i].data_type)) continue;
         const alg_rect ur = unit_rect_in_canvas_coord(units, i, form_client);
         const alg_rect clip = unit_parent_clip_in_canvas(units, i, form_client);
@@ -2756,13 +2761,15 @@ void place_component_from_toolbox(IdeApp& app, const char* comp_name_utf8,
             : app.selected_live_units.size();
         const size_t sel_u = !app.selected_live_units.empty() ? app.selected_live_units.front() : app.selected_live_unit;
         if (sel_cnt == 1u && sel_u > 0u && sel_u < units.size() &&
+            units[sel_u].design_visible &&
             app.fne_host.is_unit_type_container(units[sel_u].data_type)) {
             const int32_t cw = std::max<int32_t>(32, units[sel_u].width);
             const int32_t ch = std::max<int32_t>(32, units[sel_u].height);
+            const int32_t min_cy = app.fne_host.is_unit_type_tab(units[sel_u].data_type) ? 30 : 20;
             const int32_t max_cx = std::max<int32_t>(12, cw - w - 8);
-            const int32_t max_cy = std::max<int32_t>(20, ch - h - 8);
+            const int32_t max_cy = std::max<int32_t>(min_cy, ch - h - 8);
             const int32_t cx = 12 + ((step * 16) % std::max<int32_t>(1, max_cx - 12));
-            const int32_t cy = 20 + ((step * 16) % std::max<int32_t>(1, max_cy - 20));
+            const int32_t cy = min_cy + ((step * 16) % std::max<int32_t>(1, max_cy - min_cy));
             place_component_at_rect(app, comp_name_utf8, dt, cx, cy, w, h, /*use_default_size=*/false, units[sel_u].id);
             return;
         }

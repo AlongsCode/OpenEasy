@@ -111,8 +111,13 @@ Reply Tabs::message(UINT msg, WPARAM w, LPARAM l) {
         return result;
     }
     if (msg == WM_PRINTCLIENT) {
+        HDC dc = reinterpret_cast<HDC>(w);
+        int saved = dc ? SaveDC(dc) : 0;
         auto result = DefSubclassProc(window, msg, w, l);
-        paint_page(reinterpret_cast<HDC>(w));
+        if (saved) RestoreDC(dc, saved);
+        int saved_page = dc ? SaveDC(dc) : 0;
+        paint_page(dc);
+        if (saved_page) RestoreDC(dc, saved_page);
         return result;
     }
     POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};

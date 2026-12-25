@@ -350,10 +350,10 @@ std::string format_module_double(double v) {
 
 std::string format_module_const_sig(const eobjparse::sections::ResourceConstant& c) {
     if (c.kind == edk::ids::ResourceKind::Picture) {
-        return "图片资源 (" + std::to_string(c.rawValue.size()) + " 字节)";
+        return "图片资源 (" + std::to_string(binary_resource_payload_span(c).size()) + " 字节)";
     }
     if (c.kind == edk::ids::ResourceKind::Sound) {
-        return "声音资源 (" + std::to_string(c.rawValue.size()) + " 字节)";
+        return "声音资源 (" + std::to_string(binary_resource_payload_span(c).size()) + " 字节)";
     }
     using Kind = eobjparse::sections::ConstantValue::Kind;
     switch (c.decodedValue.kind) {
@@ -363,7 +363,7 @@ std::string format_module_const_sig(const eobjparse::sections::ResourceConstant&
         case Kind::DateTime: return "日期时间";
         case Kind::UInt64:   return std::to_string(c.decodedValue.uint64Value);
         case Kind::Text:     return "\"" + c.decodedValue.text + "\"";
-        default:             return "二进制 (" + std::to_string(c.rawValue.size()) + " 字节)";
+        default:             return "二进制 (" + std::to_string(binary_resource_payload_span(c).size()) + " 字节)";
     }
 }
 
@@ -2860,11 +2860,33 @@ std::vector<BinaryResourceItem> list_binary_resources(const eobjparse::Project& 
         item.name = c.name;
         item.remark = c.remark;
         item.is_public = eobjparse::sections::IsConstantPublic(c.type);
-        const auto& src = (c.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Binary &&
-                           !c.decodedValue.binary.empty())
-                              ? c.decodedValue.binary
-                              : c.rawValue;
-        item.data.assign(src.data(), src.data() + src.size());
+        const auto payload = binary_resource_payload_span(c);
+        if (!payload.empty()) {
+            item.data.assign(payload.data(), payload.data() + payload.size());
+        }
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+std::vector<BinaryResourceItem> list_all_binary_resources(const eobjparse::Project& raw) {
+    std::vector<BinaryResourceItem> out;
+    for (const auto& c : raw.resource.constants) {
+        if (c.hidden) continue;
+        if (c.kind != edk::ids::ResourceKind::Picture &&
+            c.kind != edk::ids::ResourceKind::Sound) {
+            continue;
+        }
+        BinaryResourceItem item;
+        item.id = c.id;
+        item.kind = c.kind;
+        item.name = c.name;
+        item.remark = c.remark;
+        item.is_public = eobjparse::sections::IsConstantPublic(c.type);
+        const auto payload = binary_resource_payload_span(c);
+        if (!payload.empty()) {
+            item.data.assign(payload.data(), payload.data() + payload.size());
+        }
         out.push_back(std::move(item));
     }
     return out;
@@ -2892,6 +2914,7 @@ bool upsert_binary_resource(eobjparse::Project& raw,
     }
 
     size_t existing_idx = std::string::npos;
+    edk::ids::ResourceKind effective_kind = item.kind;
     if (item.id != 0u) {
         for (size_t i = 0; i < raw.resource.constants.size(); ++i) {
             if (raw.resource.constants[i].id == item.id) {
@@ -2899,18 +2922,23 @@ bool upsert_binary_resource(eobjparse::Project& raw,
                 break;
             }
         }
-        if (existing_idx != std::string::npos &&
-            raw.resource.constants[existing_idx].kind != item.kind) {
-            out_error = "资源 ID 对应的资源类型与请求不一致";
-            return false;
+        if (existing_idx != std::string::npos) {
+            const auto cur_kind = raw.resource.constants[existing_idx].kind;
+            if (cur_kind != edk::ids::ResourceKind::Picture &&
+                cur_kind != edk::ids::ResourceKind::Sound) {
+                out_error = "资源 ID 对应的条目不是二进制资源";
+                return false;
+            }
+            // 编辑/替换已有资源时保留其原始 ID 高字节（0x28 或 0x38），确保旧代码与字节码引用不断裂
+            effective_kind = cur_kind;
         }
     }
 
     for (size_t i = 0; i < raw.resource.constants.size(); ++i) {
         if (i == existing_idx) continue;
         const auto& c = raw.resource.constants[i];
-        if (!c.hidden && c.kind == item.kind && c.name == name) {
-            out_error = "已存在同名资源：" + name;
+        if (!c.hidden && c.name == name) {
+            out_error = "已存在同名常量或资源：" + name;
             return false;
         }
     }
@@ -2923,14 +2951,14 @@ bool upsert_binary_resource(eobjparse::Project& raw,
     } else {
         const uint32_t serial = next_project_serial(raw);
         // 高 4 位：2 = Picture (0x28xxxxxx)，3 = Sound (0x38xxxxxx)；组类型均为 kKindResource (0x08000000)
-        const uint32_t hi = (item.kind == edk::ids::ResourceKind::Picture)
+        const uint32_t hi = (effective_kind == edk::ids::ResourceKind::Picture)
                                 ? ((2u << 28u) | edk::ids::kKindResource)
                                 : ((3u << 28u) | edk::ids::kKindResource);
         rc.id = edk::ids::SetLow24(hi, serial);
         raw.program.allocatedId = serial + 1u;
         rc.type = item.is_public ? eobjparse::sections::kConstantPublicFlag : 0x00u;
     }
-    rc.kind = item.kind;
+    rc.kind = effective_kind;
     rc.hidden = (rc.type & eobjparse::sections::kConstantHiddenFlag) != 0u;
     rc.name = name;
     rc.remark = item.remark;
@@ -2938,11 +2966,10 @@ bool upsert_binary_resource(eobjparse::Project& raw,
     rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
     if (!item.data.empty()) {
         rc.decodedValue.binary.assign(item.data.data(), item.data.size());
-        rc.rawValue.assign(item.data.data(), item.data.size());
     } else {
         rc.decodedValue.binary.clear();
-        rc.rawValue.clear();
     }
+    rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw.Charset());
     rc.rawBody.clear();
     rc.complete = true;
 
@@ -2983,58 +3010,58 @@ bool delete_binary_resource(eobjparse::Project& raw,
 
 const char* detect_binary_resource_format(const uint8_t* data,
                                           size_t size,
-                                          edk::ids::ResourceKind kind) noexcept {
+                                          edk::ids::ResourceKind /*kind*/) noexcept {
     if (!data || size == 0u) return "(无)";
-    if (kind == edk::ids::ResourceKind::Picture) {
-        if (size >= 8u && data[0] == 0x89u && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' &&
-            data[4] == 0x0Du && data[5] == 0x0Au && data[6] == 0x1Au && data[7] == 0x0Au) {
-            return "PNG";
-        }
-        if (size >= 3u && data[0] == 0xFFu && data[1] == 0xD8u && data[2] == 0xFFu) {
-            return "JPEG";
-        }
-        if (size >= 2u && data[0] == 'B' && data[1] == 'M') {
-            return "BMP";
-        }
-        if (size >= 6u && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
-            (data[4] == '7' || data[4] == '9') && data[5] == 'a') {
-            return "GIF";
-        }
-        if (size >= 4u && data[0] == 0x00u && data[1] == 0x00u &&
-            data[2] == 0x01u && data[3] == 0x00u) {
-            return "ICO";
-        }
-        if (size >= 4u && data[0] == 0x00u && data[1] == 0x00u &&
-            data[2] == 0x02u && data[3] == 0x00u) {
-            return "CUR";
-        }
-        if (size >= 12u && std::memcmp(data, "RIFF", 4u) == 0 &&
-            std::memcmp(data + 8u, "WEBP", 4u) == 0) {
-            return "WEBP";
-        }
-        return "未知图片";
+    if (size >= 8u && data[0] == 0x89u && data[1] == 'P' && data[2] == 'N' && data[3] == 'G' &&
+        data[4] == 0x0Du && data[5] == 0x0Au && data[6] == 0x1Au && data[7] == 0x0Au) {
+        return "PNG";
     }
-    if (kind == edk::ids::ResourceKind::Sound) {
-        if (size >= 12u && std::memcmp(data, "RIFF", 4u) == 0 &&
-            std::memcmp(data + 8u, "WAVE", 4u) == 0) {
-            return "WAV";
-        }
-        if (size >= 4u && std::memcmp(data, "MThd", 4u) == 0) {
-            return "MIDI";
-        }
-        if (size >= 4u && std::memcmp(data, "OggS", 4u) == 0) {
-            return "OGG";
-        }
-        if (size >= 4u && std::memcmp(data, "fLaC", 4u) == 0) {
-            return "FLAC";
-        }
-        if ((size >= 3u && std::memcmp(data, "ID3", 3u) == 0) ||
-            (size >= 2u && data[0] == 0xFFu && (data[1] & 0xE0u) == 0xE0u)) {
-            return "MP3";
-        }
-        return "未知音频";
+    if (size >= 3u && data[0] == 0xFFu && data[1] == 0xD8u && data[2] == 0xFFu) {
+        return "JPEG";
     }
-    return "二进制";
+    if (size >= 2u && data[0] == 'B' && data[1] == 'M') {
+        return "BMP";
+    }
+    if (size >= 6u && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
+        (data[4] == '7' || data[4] == '9') && data[5] == 'a') {
+        return "GIF";
+    }
+    if (size >= 4u && data[0] == 0x00u && data[1] == 0x00u &&
+        data[2] == 0x01u && data[3] == 0x00u) {
+        return "ICO";
+    }
+    if (size >= 4u && data[0] == 0x00u && data[1] == 0x00u &&
+        data[2] == 0x02u && data[3] == 0x00u) {
+        return "CUR";
+    }
+    if (size >= 12u && std::memcmp(data, "RIFF", 4u) == 0 &&
+        std::memcmp(data + 8u, "WEBP", 4u) == 0) {
+        return "WEBP";
+    }
+    if (size >= 12u && std::memcmp(data, "RIFF", 4u) == 0 &&
+        std::memcmp(data + 8u, "WAVE", 4u) == 0) {
+        return "WAV";
+    }
+    if (size >= 4u && std::memcmp(data, "MThd", 4u) == 0) {
+        return "MIDI";
+    }
+    if (size >= 4u && std::memcmp(data, "OggS", 4u) == 0) {
+        return "OGG";
+    }
+    if (size >= 4u && std::memcmp(data, "fLaC", 4u) == 0) {
+        return "FLAC";
+    }
+    if ((size >= 3u && std::memcmp(data, "ID3", 3u) == 0) ||
+        (size >= 2u && data[0] == 0xFFu && (data[1] & 0xE0u) == 0xE0u)) {
+        return "MP3";
+    }
+    if (size >= 4u && data[0] == 'P' && data[1] == 'K' && data[2] == 0x03u && data[3] == 0x04u) {
+        return "ZIP";
+    }
+    if (size >= 4u && std::memcmp(data, "%PDF", 4u) == 0) {
+        return "PDF";
+    }
+    return "二进制数据";
 }
 
 size_t count_utf8_codepoints(std::string_view utf8) noexcept {
@@ -3771,8 +3798,50 @@ bool sync_form_units_to_project(IdeProjectDoc& doc,
         }
     }
 
-    // Preserve 0 page-separator entries in childIds (e.g. 选择夹 0x00020015).
+    // Preserve / apply 0 page-separator entries in childIds (e.g. 选择夹 / 高级选择夹).
+    std::unordered_map<uint32_t, size_t> snap_idx_by_id;
+    snap_idx_by_id.reserve(units.size());
+    for (size_t k = 0; k < units.size(); ++k) {
+        const uint32_t sid = (k == 0 && units[k].id == 0u) ? root_id : units[k].id;
+        snap_idx_by_id.try_emplace(sid, k);
+    }
+
     for (size_t i = 0; i < updated.size(); ++i) {
+        if (auto sit = snap_idx_by_id.find(updated[i].id);
+            sit != snap_idx_by_id.end() && units[sit->second].has_tab_child_ids) {
+            const auto& src_children = units[sit->second].child_ids;
+            std::unordered_set<uint32_t> remaining;
+            remaining.reserve(updated[i].childIds.size());
+            for (size_t k = 0; k < updated[i].childIds.size(); ++k) {
+                remaining.insert(updated[i].childIds[k]);
+            }
+            std::vector<uint32_t> rebuilt;
+            rebuilt.reserve(src_children.size() + remaining.size());
+            for (uint32_t cid : src_children) {
+                if (cid == 0u) {
+                    rebuilt.push_back(0u);
+                } else if (remaining.erase(cid) > 0) {
+                    rebuilt.push_back(cid);
+                }
+            }
+            if (!remaining.empty()) {
+                // Any untracked surviving child lands on page 0 (before the first 0 separator).
+                auto ins = std::find(rebuilt.begin(), rebuilt.end(), 0u);
+                for (size_t k = 0; k < updated[i].childIds.size(); ++k) {
+                    const uint32_t cid = updated[i].childIds[k];
+                    if (remaining.erase(cid) > 0) {
+                        ins = rebuilt.insert(ins, cid);
+                        ++ins;
+                    }
+                }
+            }
+            updated[i].childIds.clear();
+            for (uint32_t cid : rebuilt) {
+                updated[i].childIds.push_back(cid);
+            }
+            continue;
+        }
+
         auto old_it = existing.find(updated[i].id);
         if (old_it == existing.end()) continue;
         const auto& old_children = old_it->second.childIds;

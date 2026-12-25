@@ -98,14 +98,13 @@ inline bool write_binary_res_file(const std::string& path_utf8,
 }
 
 inline std::string generate_unique_res_name(const eobjparse::Project& raw,
-                                            edk::ids::ResourceKind kind,
+                                            edk::ids::ResourceKind /*kind*/,
                                             const char* prefix) {
-    const auto existing = list_binary_resources(raw, kind);
     for (int idx = 1; idx < 100000; ++idx) {
         const std::string cand = std::string(prefix) + std::to_string(idx);
         bool used = false;
-        for (const auto& it : existing) {
-            if (it.name == cand) {
+        for (const auto& c : raw.resource.constants) {
+            if (!c.hidden && c.name == cand) {
                 used = true;
                 break;
             }

@@ -814,6 +814,24 @@ Result run_unit_tests() {
         REQ(skel.ok && lm.conditions.active == "专业版" && skel.project.program.dllCommands.size() == 1, "重载骨架失败");
         REQ(read_str(out_dir / easy_lang::utf8_to_fs_path("assets/长模板.txt")) == "一\n二" &&
             read_bin(out_dir / easy_lang::utf8_to_fs_path("assets/图标.png")) == png_data, "外置资源字节不符");
+        {
+            bool found_long = false, found_icon = false;
+            for (const auto& rc : skel.project.resource.constants) {
+                if (rc.name == "长模板") {
+                    found_long = (rc.decodedValue.kind == sec::ConstantValue::Kind::Text &&
+                                  rc.decodedValue.text == "一\n二" &&
+                                  (rc.type & sec::kConstantLongTextFlag) != 0u);
+                } else if (rc.name == "图标") {
+                    found_icon = (rc.kind == edk::ids::ResourceKind::Picture &&
+                                  rc.decodedValue.kind == sec::ConstantValue::Kind::Binary &&
+                                  rc.decodedValue.binary.size() == png_data.size() &&
+                                  std::memcmp(rc.decodedValue.binary.data(), png_data.data(), png_data.size()) == 0 &&
+                                  rc.rawValue.size() == png_data.size() + 4u &&
+                                  eobjparse::ReadU32At(rc.rawValue, 0u) == png_data.size());
+                }
+            }
+            REQ(found_long && found_icon, "骨架重载后的长文本/二进制资源解码或 4 字节长度前缀不符");
+        }
 
         // 同目录导出：不触碰同级 demo.png，且拒绝覆盖已存在 .eproj/.src
         const fs::path col_dir = tmp_base / "colocated";

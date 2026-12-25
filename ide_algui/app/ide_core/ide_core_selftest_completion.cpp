@@ -2,6 +2,7 @@
 #include "ec_core/ec_formatter.h"
 #include "ide_core/ide_build_service.hpp"
 #include "ide_core/ide_designer_ops.hpp"
+#include "ide_core/ide_lib_usage.hpp"
 #include "ide_core/ide_pinyin.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include "eobjparse/program/statement.hpp"
@@ -312,8 +313,14 @@ void run_core_tests_completion(CoreTestContext& ctx) {
         (void)commit_assembly_source(md.raw, 0, ".程序集 示例\n.子程序 _启动子程序\n", amb_sdk, cr);
         (void)commit_assembly_source(md.raw, at, ".程序集 工具集\n.子程序 显示详情, , 公开\n.子程序 载入, , 公开\n", amb_sdk, cr);
         (void)commit_assembly_source(md.raw, aa, ".程序集 程序集A\n.子程序 RGB到ARGB, 整数型, 公开\n.子程序 内部助手\n", amb_sdk, cr);
-        md.raw.program.assemblies[ab].members.push_back(0x0400F101u);
-        md.raw.program.handlers.push_back(eobjparse::sections::Handler{.id = 0x0400F101u, .assembly = md.raw.program.assemblies[ab].id, .flags = 8u, .name = "RGB到ARGB"});
+        CodeCommitResult cr_w1013;
+        const bool w1013_ok =
+            commit_assembly_source(md.raw, ab, ".程序集 程序集B\n.子程序 RGB到ARGB, 整数型, 公开\n.子程序 B私有\n", amb_sdk, cr_w1013) &&
+            cr_w1013.ok && !has_commit_error_code(cr_w1013, "E1013") &&
+            std::any_of(cr_w1013.diagnostics.begin(), cr_w1013.diagnostics.end(),
+                        [](const CodeCompileDiagnostic& d) {
+                            return d.kind == 1 && d.code == "W1013" && d.message.contains("::");
+                        });
 
         CompletionRequest q; q.sdk = &amb_sdk; q.project = &md.raw; q.assembly = &md.raw.program.assemblies[0];
         q.line_utf8 = "显示详情"; q.caret_byte = q.line_utf8.size();
@@ -324,15 +331,20 @@ void run_core_tests_completion(CoreTestContext& ctx) {
         const auto ra_self = collect_ide_completions(q_in_a);
         CodeCommitResult c_amb, c_ok;
         const bool qual_ok =
+            w1013_ok &&
             !amb_sdk.find_global_command("mobile::显示详情", edk::abi::OsFlag::Windows) &&
             amb_sdk.find_global_command("mobile::显示详情", edk::abi::OsFlag::Android) != nullptr &&
             has_completion_label(r4, "工具集::显示详情") && has_completion_label(r4, "模块A::显示详情") &&
             has_completion_label(r4, "win32::显示详情") && has_completion_label(r4, "algui::显示详情") &&
             !resolve_exact_auto_expand(CompletionRequest{.project = &md.raw, .assembly = q.assembly, .sdk = &amb_sdk, .line_utf8 = "显示详情", .caret_byte = 12}).active &&
-            has_completion_label(ra_ext, "RGB到ARGB") && !has_completion_label(ra_ext, "内部助手") &&
+            has_completion_label(ra_ext, "RGB到ARGB") && has_completion_label(ra_ext, "内部助手") &&
             has_completion_label(ra_self, "内部助手") &&
+            resolve_call_signature(q, "程序集A::内部助手").active &&
+            resolve_call_signature(q, "modA::显示详情").active &&
             !commit_assembly_source(md.raw, 0, ".程序集 示例\n.子程序 _启动子程序\n显示详情 ()\n", amb_sdk, c_amb) &&
-            commit_assembly_source(md.raw, 0, ".程序集 示例\n.子程序 _启动子程序\n工具集::显示详情 ()\n模块A::显示详情 ()\nwin32::显示详情 ()\n程序集A::RGB到ARGB ()\n", amb_sdk, c_ok);
+            commit_assembly_source(md.raw, 0,
+                ".程序集 示例\n.子程序 _启动子程序\n工具集::显示详情 ()\n模块A::显示详情 ()\nmodA::显示详情 ()\nwin32::显示详情 ()\n程序集A::RGB到ARGB ()\n程序集A::内部助手 ()\n程序集B::B私有 ()\n",
+                amb_sdk, c_ok);
 
         // 离线 __HIDDEN_TEMP_MOD__ 双模块碰撞桩：零泄漏内部名、同模块重复桩去重、module:: 消歧
         IdeProjectDoc off; (void)create_new_project(ProjectTemplateKind::WinConsole, "离线桩", {}, off);
@@ -364,6 +376,163 @@ void run_core_tests_completion(CoreTestContext& ctx) {
                 !commit_assembly_source(off.raw, 0, ".程序集 程序集1\n.子程序 _启动子程序\n__HIDDEN_TEMP_MOD__::RGB到ARGB ()\n", esdk, oh) &&
                 commit_assembly_source(off.raw, 0, ".程序集 程序集1\n.子程序 _启动子程序\nExuiApi::RGB到ARGB ()\n", esdk, oq),
             "四方重名 :: 消歧、普通程序集可见性与 __HIDDEN_TEMP_MOD__ 模块桩零泄漏");
+
+        // 冲突前缀全链路：窗口程序集::（非公开）、模块别名/stem::、核心库别名(ert/krnln/系统核心支持库/核心支持库)、
+        // 含空格支持库去空格显示名、#前缀::常量、&前缀::子程序、0x40 待编译语句库占用统计与 scoped_batch
+        {
+            SdkMetadataIndex pfx_sdk;
+            {
+                auto batch = pfx_sdk.scoped_batch();
+                pfx_sdk.add_library_metadata(0u, core_lib.info, eobjparse::text::Charset::Utf8, core_lib.path_utf8);
+                auto add_pfx_lib = [&](uint16_t slot, const char* stem, const char* disp_name, const char* guid) {
+                    SdkLibraryInfo li;
+                    li.slot = slot;
+                    li.file_stem = stem;
+                    li.name = disp_name;
+                    li.guid = guid;
+                    li.state = static_cast<uint32_t>(edk::abi::cmd_os(edk::abi::os_win)) << 16;
+                    SdkCommandMeta c0;
+                    c0.library_slot = slot;
+                    c0.command_id = 0;
+                    c0.state = edk::abi::cmd_os(edk::abi::os_win);
+                    c0.category = 1;
+                    c0.return_type = edk::abi::sdt_int;
+                    c0.name = "重名库命令";
+                    c0.english = "DupLibCmd";
+                    SdkConstMeta k0;
+                    k0.library_slot = slot;
+                    k0.encoded_id = (1u << 16u) | static_cast<uint32_t>(slot + 1u);
+                    k0.const_type = static_cast<int16_t>(edk::abi::ConstType::Text);
+                    k0.text_value = stem;
+                    k0.name = "重名库常量";
+                    k0.english = "DupLibConst";
+                    pfx_sdk.replace_library_metadata(slot, {c0}, {}, {k0}, std::move(li));
+                };
+                add_pfx_lib(1u, "win32", "Win32 基础支持库", edk::abi::kWin32LibraryGuid);
+                add_pfx_lib(2u, "spec", "特殊功能 支持库", "a512548e76954b6e92c21055517615b0");
+            }
+
+            IdeProjectDoc pdoc;
+            bool pfx_ok = create_new_project(ProjectTemplateKind::WinForm, "冲突前缀全量", {}, pdoc);
+            if (pdoc.raw.program.libraries.size() < 3u) {
+                pdoc.raw.program.libraries.push_back(eobjparse::sections::LibraryDescriptor{
+                    .file = "spec", .guid = "a512548e76954b6e92c21055517615b0", .name = "特殊功能 支持库", .major = 1, .minor = 0
+                });
+            }
+            size_t win_ai = 0;
+            pfx_ok = pfx_ok && ensure_form_assembly(pdoc.raw, 0, win_ai);
+            const size_t caller_ai = insert_new_assembly(pdoc.raw, false, "调用程序集");
+            const size_t cls_ai = insert_new_assembly(pdoc.raw, true, "禁止裸调类");
+
+            // 注入带别名与独立文件名 stem 的导入易模块桩（含隐藏模块常量）
+            {
+                eobjparse::sections::Assembly ma{.id = 0x09080001u, .name = "__HIDDEN_TEMP_MOD__"};
+                ma.members.push_back(0x04080002u);
+                pdoc.raw.program.assemblies.push_back(std::move(ma));
+                pdoc.raw.program.handlers.push_back(eobjparse::sections::Handler{
+                    .id = 0x04080002u, .assembly = 0x09080001u, .flags = 0x80u, .name = "模块助手"
+                });
+                eobjparse::sections::ResourceConstant mc;
+                mc.id = 0x18080003u;
+                mc.type = eobjparse::sections::kConstantPublicFlag | eobjparse::sections::kConstantHiddenFlag;
+                mc.hidden = true;
+                mc.kind = edk::ids::ResourceKind::Constant;
+                mc.name = "模块常值";
+                mc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
+                mc.decodedValue.text = "mod_val";
+                pdoc.raw.resource.constants.push_back(std::move(mc));
+                pdoc.raw.moduleRecords.present = true;
+                pdoc.raw.moduleRecords.modules.push_back(eobjparse::sections::ModuleRecord{
+                    .name = "模块别名", .path = "$mod_stem_demo.ec", .ranges = {{0x09080000u, 16u}}
+                });
+            }
+
+            CodeCommitResult wcr, ccr, okcr, bad_cls1, bad_cls2;
+            const std::string win_asm_name = pdoc.raw.program.assemblies[win_ai].name;
+            pfx_ok = pfx_ok &&
+                commit_assembly_source(pdoc.raw, win_ai,
+                    ".程序集 " + win_asm_name + "\n.子程序 窗内私有, 整数型\n返回 (1)\n", pfx_sdk, wcr) &&
+                commit_assembly_source(pdoc.raw, cls_ai,
+                    ".类 禁止裸调类\n.子程序 _初始化\n.子程序 _销毁\n.子程序 类方法, 整数型, 公开\n返回 (2)\n", pfx_sdk, ccr);
+
+            const std::string caller_src =
+                ".程序集 调用程序集\n"
+                ".子程序 测试全前缀, 整数型\n"
+                ".局部变量 文本, 文本型\n"
+                ".局部变量 指针, 子程序指针\n"
+                "文本 ＝ ert::到文本 (1) ＋ 系统核心支持库::到文本 (2) ＋ 核心支持库::到文本 (3) ＋ krnln::到文本 (4)\n"
+                "文本 ＝ #ert::换行符 ＋ #系统核心支持库::换行符 ＋ #核心支持库::换行符 ＋ #krnln::换行符\n"
+                "文本 ＝ #Win32基础支持库::重名库常量 ＋ #spec::重名库常量\n"
+                "文本 ＝ #模块别名::模块常值 ＋ #mod_stem_demo::模块常值\n"
+                "Win32基础支持库::重名库命令 ()\n"
+                "spec::重名库命令 ()\n" +
+                win_asm_name + "::窗内私有 ()\n"
+                "模块别名::模块助手 ()\n"
+                "mod_stem_demo::模块助手 ()\n"
+                "指针 ＝ &" + win_asm_name + "::窗内私有\n"
+                "指针 ＝ &模块别名::模块助手\n"
+                "指针 ＝ &mod_stem_demo::模块助手\n"
+                "返回 (0)\n";
+            pfx_ok = pfx_ok &&
+                commit_assembly_source(pdoc.raw, caller_ai, caller_src, pfx_sdk, okcr) && okcr.ok;
+            {
+                auto bad_raw1 = pdoc.raw;
+                auto bad_raw2 = pdoc.raw;
+                pfx_ok = pfx_ok &&
+                    !commit_assembly_source(bad_raw1, caller_ai,
+                        ".程序集 调用程序集\n.子程序 错类\n禁止裸调类::类方法 ()\n", pfx_sdk, bad_cls1) &&
+                    !commit_assembly_source(bad_raw2, caller_ai,
+                        ".程序集 调用程序集\n.子程序 错类指针\n.局部变量 p, 子程序指针\np ＝ &禁止裸调类::类方法\n", pfx_sdk, bad_cls2);
+            }
+
+            const auto used_slots = compute_used_library_slots(pdoc.raw, pfx_sdk);
+            const auto spec_hits = find_library_usages(pdoc.raw, pfx_sdk, 2u);
+            const bool has_spec_cmd = std::any_of(spec_hits.begin(), spec_hits.end(), [](const LibraryUsageHit& h) {
+                return h.kind == "函数" && h.symbol_name == "重名库命令";
+            });
+            const bool has_spec_const = std::any_of(spec_hits.begin(), spec_hits.end(), [](const LibraryUsageHit& h) {
+                return h.kind == "常量" && h.symbol_name == "重名库常量";
+            });
+            auto pq = [&](std::string_view line) {
+                CompletionRequest r;
+                r.sdk = &pfx_sdk;
+                r.project = &pdoc.raw;
+                r.assembly = &pdoc.raw.program.assemblies[caller_ai];
+                r.line_utf8 = line;
+                r.caret_byte = line.size();
+                return r;
+            };
+            pfx_ok = pfx_ok &&
+                pfx_sdk.find_global_command("ert::到文本", edk::abi::OsFlag::Windows) != nullptr &&
+                pfx_sdk.find_global_command("krnln::到文本", edk::abi::OsFlag::Windows) != nullptr &&
+                pfx_sdk.find_global_command("系统核心支持库::到文本", edk::abi::OsFlag::Windows) != nullptr &&
+                pfx_sdk.find_global_command("核心支持库::到文本", edk::abi::OsFlag::Windows) != nullptr &&
+                pfx_sdk.find_global_command("Win32基础支持库::重名库命令", edk::abi::OsFlag::Windows) != nullptr &&
+                pfx_sdk.find_global_command("特殊功能支持库::重名库命令", edk::abi::OsFlag::Windows) != nullptr &&
+                pfx_sdk.find_const("ert::换行符") != nullptr &&
+                pfx_sdk.find_const("系统核心支持库::换行符") != nullptr &&
+                pfx_sdk.find_const("Win32基础支持库::重名库常量") != nullptr &&
+                pfx_sdk.find_const("spec::重名库常量") != nullptr &&
+                used_slots.contains(0u) && used_slots.contains(1u) && used_slots.contains(2u) &&
+                has_spec_cmd && has_spec_const &&
+                has_completion_label(collect_ide_completions(pq(win_asm_name + "::")), "窗内私有") &&
+                has_completion_label(collect_ide_completions(pq("&" + win_asm_name + "::")), "窗内私有") &&
+                has_completion_label(collect_ide_completions(pq("mod_stem_demo::")), "模块助手") &&
+                has_completion_label(collect_ide_completions(pq("&mod_stem_demo::")), "模块助手") &&
+                has_completion_label(collect_ide_completions(pq("#mod_stem_demo::")), "模块常值") &&
+                has_completion_label(collect_ide_completions(pq("#ert::")), "换行符") &&
+                has_completion_label(collect_ide_completions(pq("#Win32基础支持库::")), "重名库常量") &&
+                has_completion_label(collect_ide_completions(pq("Win32基础支持库::")), "重名库命令") &&
+                resolve_call_signature(pq(""), win_asm_name + "::窗内私有").active &&
+                resolve_call_signature(pq(""), "mod_stem_demo::模块助手").active &&
+                resolve_call_signature(pq(""), "mod_stem_demo：：模块助手").active &&
+                resolve_call_signature(pq(""), "ert::到文本").active &&
+                resolve_call_signature(pq(""), "系统核心支持库::到文本").active &&
+                resolve_call_signature(pq(""), "Win32基础支持库::重名库命令").active &&
+                resolve_call_signature(pq(""), "spec::重名库命令").active &&
+                !resolve_call_signature(pq(""), "禁止裸调类::类方法").active;
+            req(pfx_ok, "冲突前缀全链路(窗口程序集/模块stem/核心库别名/去空格库名/#::/&::/0x40库占用/scoped_batch)");
+        }
     }
 
     // 目标平台(Windows/Linux)命令、类型与成员方法过滤（补全/签名/编译期拒绝）

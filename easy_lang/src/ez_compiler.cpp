@@ -192,29 +192,43 @@ std::string strip_window_assembly_prefix(std::string_view asm_name) {
     return std::string(asm_name);
 }
 
-std::string infer_asset_extension(const eobjparse::bytes& data, edk::ids::ResourceKind kind) {
-    if (data.size() >= 8 &&
+std::string infer_asset_extension(const uint8_t* data, size_t size, edk::ids::ResourceKind kind) {
+    if (data && size >= 8 &&
         data[0] == 0x89u && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
         return ".png";
     }
-    if (data.size() >= 3 && data[0] == 0xFFu && data[1] == 0xD8u && data[2] == 0xFFu) {
+    if (data && size >= 3 && data[0] == 0xFFu && data[1] == 0xD8u && data[2] == 0xFFu) {
         return ".jpg";
     }
-    if (data.size() >= 6 &&
-        (std::memcmp(data.data(), "GIF87a", 6) == 0 || std::memcmp(data.data(), "GIF89a", 6) == 0)) {
+    if (data && size >= 6 &&
+        (std::memcmp(data, "GIF87a", 6) == 0 || std::memcmp(data, "GIF89a", 6) == 0)) {
         return ".gif";
     }
-    if (data.size() >= 2 && data[0] == 'B' && data[1] == 'M') {
+    if (data && size >= 2 && data[0] == 'B' && data[1] == 'M') {
         return ".bmp";
     }
-    if (data.size() >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0) {
+    if (data && size >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0) {
         return ".ico";
     }
-    if (data.size() >= 12 &&
-        std::memcmp(data.data(), "RIFF", 4) == 0 && std::memcmp(data.data() + 8, "WAVE", 4) == 0) {
+    if (data && size >= 12 &&
+        std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "WEBP", 4) == 0) {
+        return ".webp";
+    }
+    if (data && size >= 12 &&
+        std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "WAVE", 4) == 0) {
         return ".wav";
     }
-    if (data.size() >= 3 && std::memcmp(data.data(), "ID3", 3) == 0) {
+    if (data && size >= 4 && std::memcmp(data, "OggS", 4) == 0) {
+        return ".ogg";
+    }
+    if (data && size >= 4 && std::memcmp(data, "fLaC", 4) == 0) {
+        return ".flac";
+    }
+    if (data && size >= 4 && std::memcmp(data, "MThd", 4) == 0) {
+        return ".mid";
+    }
+    if (data && ((size >= 3 && std::memcmp(data, "ID3", 3) == 0) ||
+                 (size >= 2 && data[0] == 0xFFu && (data[1] & 0xE0u) == 0xE0u))) {
         return ".mp3";
     }
     if (kind == edk::ids::ResourceKind::Sound) return ".snd.bin";
@@ -1274,6 +1288,13 @@ void populate_win32_unit_from_json(yyjson_val* node,
     units.push_back(std::move(u));
 
     if (yyjson_val* children = yyjson_obj_get(node, "children"); children && yyjson_is_arr(children)) {
+        struct ChildEntry {
+            uint32_t id = 0;
+            int32_t tab_page = 0;
+        };
+        std::vector<ChildEntry> child_entries;
+        bool has_tab_pages = false;
+        int32_t max_tab_page = 0;
         size_t i = 0, max = 0;
         yyjson_val* child = nullptr;
         yyjson_arr_foreach(children, i, max, child) {
@@ -1282,7 +1303,25 @@ void populate_win32_unit_from_json(yyjson_val* node,
                 child, false, my_id, form_name, win32_root_dt, root_dir, units,
                 alloc_id, resolve_ext_type, ui_rel, strict_win32_blobs, diags, ok, depth + 1);
             if (child_idx < units.size()) {
-                units[my_idx].childIds.push_back(units[child_idx].id);
+                int32_t tp = 0;
+                if (yyjson_val* tpv = yyjson_obj_get(child, "tabPage"); tpv && yyjson_is_num(tpv)) {
+                    tp = std::max<int32_t>(0, static_cast<int32_t>(yyjson_get_num(tpv)));
+                    has_tab_pages = true;
+                    if (tp > max_tab_page) max_tab_page = tp;
+                }
+                child_entries.push_back(ChildEntry{units[child_idx].id, tp});
+            }
+        }
+        if (has_tab_pages) {
+            for (int32_t p = 0; p <= max_tab_page; ++p) {
+                if (p > 0) units[my_idx].childIds.push_back(0u);
+                for (const auto& ce : child_entries) {
+                    if (ce.tab_page == p) units[my_idx].childIds.push_back(ce.id);
+                }
+            }
+        } else {
+            for (const auto& ce : child_entries) {
+                units[my_idx].childIds.push_back(ce.id);
             }
         }
     }
@@ -1354,7 +1393,8 @@ bool build_and_write_form_ui(const eobjparse::Project& proj,
         if (!paired_asm.empty()) add_str_field(doc, root, "assembly", paired_asm);
 
         yyjson_mut_val* win_obj = yyjson_mut_obj(doc);
-        auto emit_unit = [&](auto&& self, const eobjparse::sections::FormUnit& u, bool is_root) -> yyjson_mut_val* {
+        auto emit_unit = [&](auto&& self, const eobjparse::sections::FormUnit& u, bool is_root,
+                             std::optional<int32_t> tab_page) -> yyjson_mut_val* {
             yyjson_mut_val* obj = is_root ? win_obj : yyjson_mut_obj(doc);
             if (!is_root) {
                 const std::string tname = type_name_from_id(u.dataType, proj, opts.resolve_type_name);
@@ -1380,6 +1420,9 @@ bool build_and_write_form_ui(const eobjparse::Project& proj,
                 if (u.tabIndex != 0) yyjson_mut_obj_add_sint(doc, obj, "tabIndex", u.tabIndex);
                 if (!u.tag.empty()) add_str_field(doc, obj, "tag", u.tag);
             }
+            if (tab_page.has_value()) {
+                yyjson_mut_obj_add_sint(doc, obj, "tabPage", *tab_page);
+            }
             if (!u.remark.empty()) add_str_field(doc, obj, "remark", u.remark);
 
             if (opts.write_win32_blobs && !u.properties.empty()) {
@@ -1396,12 +1439,20 @@ bool build_and_write_form_ui(const eobjparse::Project& proj,
             }
 
             if (!u.childIds.empty()) {
+                const bool has_tab_seps =
+                    std::find(u.childIds.begin(), u.childIds.end(), 0u) != u.childIds.end();
+                int32_t cur_tab_page = 0;
                 yyjson_mut_val* children = yyjson_mut_arr(doc);
                 for (uint32_t cid : u.childIds) {
-                    if (cid == 0) continue;
+                    if (cid == 0u) {
+                        ++cur_tab_page;
+                        continue;
+                    }
                     for (const auto& cand : form.units) {
                         if (cand.id == cid) {
-                            yyjson_mut_val* cobj = self(self, cand, false);
+                            yyjson_mut_val* cobj = self(
+                                self, cand, false,
+                                has_tab_seps ? std::optional<int32_t>(cur_tab_page) : std::nullopt);
                             if (!cobj) return nullptr;
                             yyjson_mut_arr_append(children, cobj);
                             break;
@@ -1422,7 +1473,7 @@ bool build_and_write_form_ui(const eobjparse::Project& proj,
                     if (cid != 0) referenced_children.insert(cid);
                 }
             }
-            if (!emit_unit(emit_unit, form.units.front(), true)) {
+            if (!emit_unit(emit_unit, form.units.front(), true, std::nullopt)) {
                 yyjson_mut_doc_free(doc);
                 return false;
             }
@@ -1434,7 +1485,7 @@ bool build_and_write_form_ui(const eobjparse::Project& proj,
                     existing_children = yyjson_mut_arr(doc);
                     yyjson_mut_obj_add_val(doc, win_obj, "children", existing_children);
                 }
-                yyjson_mut_val* cobj = emit_unit(emit_unit, form.units[ui], false);
+                yyjson_mut_val* cobj = emit_unit(emit_unit, form.units[ui], false, std::nullopt);
                 if (!cobj) {
                     yyjson_mut_doc_free(doc);
                     return false;
@@ -1801,6 +1852,16 @@ bool export_project_to_ez_dir(const eobjparse::Project& proj,
     {
         std::ostringstream out;
         bool any_const = false;
+        std::unordered_set<std::string> used_asset_paths;
+        auto alloc_asset_rel = [&](std::string_view raw_name, std::string_view fallback, std::string_view ext) {
+            const std::string base = sanitize_filename_component(raw_name, fallback);
+            std::string rel = assets_dir + "/" + base + std::string(ext);
+            for (int suffix = 2; used_asset_paths.contains(rel); ++suffix) {
+                rel = assets_dir + "/" + base + "_" + std::to_string(suffix) + std::string(ext);
+            }
+            used_asset_paths.insert(rel);
+            return rel;
+        };
         for (const auto& rc : proj.resource.constants) {
             if (algui_internal_const_ids.contains(rc.id)) continue;
             if (!any_const) {
@@ -1811,13 +1872,52 @@ bool export_project_to_ez_dir(const eobjparse::Project& proj,
             std::string val_text;
             if (rc.kind == edk::ids::ResourceKind::Picture || rc.kind == edk::ids::ResourceKind::Sound) {
                 kw = (rc.kind == edk::ids::ResourceKind::Picture) ? ".图片" : ".声音";
-                const auto& bin = !rc.decodedValue.binary.empty() ? rc.decodedValue.binary : rc.rawValue;
-                if (opts.write_assets && !bin.empty()) {
-                    const std::string ext = infer_asset_extension(bin, rc.kind);
-                    const std::string asset_rel =
-                        assets_dir + "/" + sanitize_filename_component(rc.name, "res") + ext;
+                const uint8_t* bin_ptr = nullptr;
+                size_t bin_size = 0u;
+                if (rc.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Binary) {
+                    bin_ptr = rc.decodedValue.binary.data();
+                    bin_size = rc.decodedValue.binary.size();
+                } else if (!rc.rawValue.empty()) {
+                    bin_ptr = rc.rawValue.data();
+                    bin_size = rc.rawValue.size();
+                    if (bin_size >= 4u) {
+                        const uint32_t declared =
+                            static_cast<uint32_t>(bin_ptr[0]) |
+                            (static_cast<uint32_t>(bin_ptr[1]) << 8u) |
+                            (static_cast<uint32_t>(bin_ptr[2]) << 16u) |
+                            (static_cast<uint32_t>(bin_ptr[3]) << 24u);
+                        if (declared == bin_size - 4u) {
+                            bin_ptr += 4u;
+                            bin_size -= 4u;
+                        }
+                    }
+                }
+                if (opts.write_assets && bin_ptr && bin_size > 0u) {
+                    const std::string ext = infer_asset_extension(bin_ptr, bin_size, rc.kind);
+                    const std::string asset_rel = alloc_asset_rel(rc.name, "res", ext);
                     if (!write_bytes_file(out_dir / utf8_to_fs_path(asset_rel),
-                                          bin.data(), bin.size(), err)) {
+                                          bin_ptr, bin_size, err)) {
+                        return false;
+                    }
+                    val_text = "\"@file:" + asset_rel + "\"";
+                } else {
+                    val_text = format_constant_literal(rc.decodedValue);
+                }
+            } else if (opts.write_assets &&
+                       rc.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Text) {
+                const std::string& txt = rc.decodedValue.text;
+                const bool externalize_text =
+                    (rc.type & eobjparse::sections::kConstantLongTextFlag) != 0u ||
+                    txt.size() > 200u ||
+                    txt.find('\r') != std::string::npos ||
+                    txt.find('\n') != std::string::npos ||
+                    txt.find('"') != std::string::npos ||
+                    txt.find('\0') != std::string::npos ||
+                    txt.starts_with("@file:");
+                if (externalize_text) {
+                    const std::string asset_rel = alloc_asset_rel(rc.name, "const", ".txt");
+                    if (!write_bytes_file(out_dir / utf8_to_fs_path(asset_rel),
+                                          txt.data(), txt.size(), err)) {
                         return false;
                     }
                     val_text = "\"@file:" + asset_rel + "\"";
@@ -2767,7 +2867,7 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
 
             if (starts_with_directive(t, ".常量") || starts_with_directive(t, ".图片资源") ||
                 starts_with_directive(t, ".图片") || starts_with_directive(t, ".声音资源") ||
-                starts_with_directive(t, ".声音")) {
+                starts_with_directive(t, ".声音") || starts_with_directive(t, ".资源")) {
                 edk::ids::ResourceKind rkind = edk::ids::ResourceKind::Constant;
                 uint32_t prefix = edk::ids::kScopeVariable | edk::ids::kKindResource;
                 size_t kw_len = std::string_view(".常量").size();
@@ -2779,6 +2879,10 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                     rkind = edk::ids::ResourceKind::Picture;
                     prefix = (2u << 28u) | edk::ids::kKindResource;
                     kw_len = std::string_view(".图片").size();
+                } else if (starts_with_directive(t, ".资源")) {
+                    rkind = edk::ids::ResourceKind::Picture;
+                    prefix = (2u << 28u) | edk::ids::kKindResource;
+                    kw_len = std::string_view(".资源").size();
                 } else if (starts_with_directive(t, ".声音资源")) {
                     rkind = edk::ids::ResourceKind::Sound;
                     prefix = (3u << 28u) | edk::ids::kKindResource;
@@ -2817,7 +2921,8 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                                 if (read_binary_file(root_dir / utf8_to_fs_path(asset_rel),
                                                      rc.decodedValue.binary, &aerr)) {
                                     rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
-                                    rc.rawValue = rc.decodedValue.binary;
+                                    rc.rawValue = eobjparse::sections::EncodeConstantValue(
+                                        rc.decodedValue, eobjparse::text::Charset::Utf8);
                                 } else {
                                     if (opts.strict_assets) out.ok = false;
                                     out.diagnostics.push_back(EzDiagnostic{
@@ -2845,7 +2950,16 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                     out.diagnostics.push_back(EzDiagnostic{
                         loc, "E2204", "资源 \"" + rc.name + "\" 必须使用 @file: 引用", true});
                 }
-                if (!is_binary_res) {
+                if (is_binary_res) {
+                    if (rc.decodedValue.kind != eobjparse::sections::ConstantValue::Kind::Binary) {
+                        rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
+                        rc.decodedValue.binary.clear();
+                    }
+                    if (rc.rawValue.empty()) {
+                        rc.rawValue = eobjparse::sections::EncodeConstantValue(
+                            rc.decodedValue, eobjparse::text::Charset::Utf8);
+                    }
+                } else {
                     rc.rawValue = eobjparse::sections::EncodeConstantValue(
                         rc.decodedValue, eobjparse::text::Charset::Utf8);
                 }
@@ -3413,7 +3527,7 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
 
             if (starts_with_directive(t, ".常量") || starts_with_directive(t, ".图片资源") ||
                 starts_with_directive(t, ".图片") || starts_with_directive(t, ".声音资源") ||
-                starts_with_directive(t, ".声音")) {
+                starts_with_directive(t, ".声音") || starts_with_directive(t, ".资源")) {
                 last_attr_target = 0;
                 continue;
             }

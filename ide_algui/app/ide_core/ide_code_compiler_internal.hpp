@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -197,6 +198,88 @@ struct LiveExtraScope {
     std::vector<eobjparse::sections::DataType>         datatypes;
 };
 
+// 工程级 O(1) 符号哈希索引（每次 commit_assembly_source / validate_live_statement 构建一次，
+// 替代 O(A²·H + S·H·A) 线性全表扫描，同时统一模块别名/stem 与支持库别名匹配）。
+struct ProjectSymbolIndex {
+    struct ModuleRangeSpan {
+        uint32_t start_low24 = 0u;
+        uint32_t end_low24 = 0u;
+        uint32_t prefix_max_end = 0u;
+        uint32_t mod_index = 0u;
+    };
+
+    struct FormIndex {
+        const eobjparse::sections::Form* form = nullptr;
+        uint32_t window_asm_id = 0u;
+        std::unordered_map<std::string, const eobjparse::sections::FormUnit*> units_by_name;
+        std::unordered_map<std::string, const eobjparse::sections::FormUnit*> non_root_units_by_name;
+        std::unordered_map<std::string, const eobjparse::sections::FormMenu*> menus_by_name;
+    };
+
+    bool windows_enabled = true;
+    bool has_compile_target = false;
+
+    std::unordered_map<uint32_t, const eobjparse::sections::Assembly*> asm_by_id;
+    std::unordered_map<std::string, const eobjparse::sections::Assembly*> class_by_name;
+    std::unordered_map<uint32_t, uint32_t> form_window_asm_id;
+
+    std::vector<ModuleRangeSpan> sorted_module_ranges;
+    // assembly.id -> module index in proj.moduleRecords.modules, or -1 for orphan __HIDDEN_TEMP_MOD__
+    std::unordered_map<uint32_t, int32_t> imported_asm_mod_index;
+    std::unordered_map<std::string, std::vector<size_t>> mod_indices_by_alias;
+
+    std::unordered_map<uint32_t, std::vector<const eobjparse::sections::ExtendedAttribute*>> top_attrs_by_target;
+    std::unordered_set<uint32_t> targets_with_enable_cond;
+    std::unordered_set<uint32_t> targets_cond_disabled;
+
+    std::unordered_map<std::string, std::vector<const eobjparse::sections::Handler*>> handlers_by_low_name;
+    std::unordered_map<std::string, std::vector<const eobjparse::sections::Handler*>> cur_asm_handlers_by_low_name;
+    std::unordered_map<std::string, const eobjparse::sections::Variable*> cur_asm_vars_by_name;
+    std::unordered_set<uint32_t> pending_enable_cond_targets;
+    std::unordered_set<uint32_t> pending_cond_disabled_targets;
+
+    std::unordered_map<std::string, std::vector<const eobjparse::sections::DllCommand*>> dlls_by_low_name;
+    std::unordered_map<std::string, std::vector<const ModuleCommand*>> sdk_mod_cmds_by_low_name;
+    std::unordered_map<std::string, const eobjparse::sections::Variable*> globals_by_name;
+    std::unordered_map<uint32_t, const eobjparse::sections::DataType*> datatype_by_id;
+    std::unordered_map<std::string, const eobjparse::sections::DataType*> datatype_by_name;
+    std::unordered_map<std::string, const eobjparse::sections::ResourceConstant*> const_by_name;
+    std::unordered_map<std::string, std::vector<const eobjparse::sections::ResourceConstant*>> hidden_consts_by_low_name;
+
+    std::unordered_map<uint32_t, const eobjparse::sections::Form*> all_forms_by_id;
+    std::unordered_map<uint32_t, FormIndex> visible_forms_by_id;
+    std::unordered_map<std::string, const eobjparse::sections::Form*> visible_forms_by_name;
+    std::unordered_set<std::string> all_form_names;
+
+    std::unordered_map<std::string, std::vector<uint16_t>> lib_slots_by_alias;
+
+    void build_project(const eobjparse::Project& proj, const SdkMetadataIndex& sdk);
+    void bind_current_assembly(const eobjparse::Project& proj,
+                               const eobjparse::sections::Assembly& cur_asm,
+                               const std::vector<eobjparse::sections::Handler>& cur_handlers,
+                               const std::vector<eobjparse::sections::ExtendedAttribute>* pending_attrs = nullptr);
+
+    [[nodiscard]] const eobjparse::sections::Assembly* find_assembly(uint32_t id) const noexcept;
+    [[nodiscard]] const eobjparse::sections::ModuleRecord* find_module_for_id(
+        const eobjparse::Project& proj, uint32_t id, size_t* out_index = nullptr) const noexcept;
+    [[nodiscard]] bool is_imported_handler(
+        const eobjparse::Project& proj,
+        const eobjparse::sections::Handler& h,
+        const eobjparse::sections::Assembly* owner,
+        std::string_view* out_module_name = nullptr,
+        const eobjparse::sections::ModuleRecord** out_module_record = nullptr,
+        size_t* out_module_index = nullptr) const noexcept;
+    [[nodiscard]] bool is_decl_enabled(const eobjparse::Project& proj,
+                                       const eobjparse::sections::Assembly& a) const noexcept;
+    [[nodiscard]] bool is_decl_enabled(const eobjparse::Project& proj,
+                                       const eobjparse::sections::Handler& h) const noexcept;
+    [[nodiscard]] bool is_decl_enabled(const eobjparse::Project& proj,
+                                       const eobjparse::sections::DllCommand& d) const noexcept;
+    [[nodiscard]] bool matches_module_source_alias(std::string_view mod_source,
+                                                   std::string_view qualifier_low,
+                                                   std::string& out_canonical_mod_key) const;
+};
+
 class IdeStatementCompileEnv final : public easy_lang::StatementCompileEnv {
 public:
     IdeStatementCompileEnv(
@@ -209,7 +292,8 @@ public:
         LayoutReferences* layout_in = nullptr,
         const LiveExtraScope* live_extra_in = nullptr,
         eobjparse::sections::Handler* mutable_handler_in = nullptr,
-        uint32_t* alloc_cursor_in = nullptr);
+        uint32_t* alloc_cursor_in = nullptr,
+        const ProjectSymbolIndex* sym_index_in = nullptr);
 
     std::optional<easy_lang::ResolvedCall> find_call(std::string_view spelling,
                                                      std::string& out_error) override;
@@ -285,7 +369,11 @@ private:
     const LiveExtraScope*                                  live_extra_ = nullptr;
     eobjparse::sections::Handler*                          mutable_handler_ = nullptr;
     uint32_t*                                              alloc_cursor_ = nullptr;
+    const ProjectSymbolIndex*                              sym_index_ = nullptr;
+    mutable std::optional<ProjectSymbolIndex>              owned_sym_index_;
     std::vector<easy_lang::StatementWarning>               env_warnings_;
+
+    const ProjectSymbolIndex& symbols() const;
 };
 
 void parse_array_bounds(std::string_view text, eobjparse::sections::Variable& v);
@@ -293,7 +381,8 @@ void parse_array_bounds(std::string_view text, eobjparse::sections::Variable& v)
 uint32_t declaration_type(const eobjparse::Project& proj,
                           const SdkMetadataIndex& sdk,
                           std::string_view name,
-                          std::string* error);
+                          std::string* error,
+                          const ProjectSymbolIndex* sym_index = nullptr);
 
 bool parse_attr_directive_line(std::string_view trimmed,
                                const SdkMetadataIndex& sdk,

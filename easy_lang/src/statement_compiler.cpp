@@ -272,6 +272,23 @@ bool is_space_at(std::string_view s, size_t offset, bool legacy_compat) noexcept
     return s.substr(offset).starts_with("\xE3\x80\x80"); // U+3000
 }
 
+bool peek_scope_op(std::string_view s, size_t offset, size_t& out_len) noexcept {
+    const std::string_view r = s.substr(offset);
+    if (r.starts_with("::")) {
+        out_len = 2u;
+        return true;
+    }
+    if (r.starts_with("\xEF\xBC\x9A\xEF\xBC\x9A")) { // ：：
+        out_len = 6u;
+        return true;
+    }
+    if (r.starts_with(":\xEF\xBC\x9A") || r.starts_with("\xEF\xBC\x9A:")) { // :： or ：:
+        out_len = 4u;
+        return true;
+    }
+    return false;
+}
+
 std::string_view trim_line_sv(std::string_view sv) noexcept {
     while (!sv.empty()) {
         if (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r') {
@@ -832,6 +849,27 @@ StatementLexResult lex_statement_tokens(std::string_view line_utf8,
         return res.tokens.empty() ? StatementTokenKind::End : res.tokens.back().kind;
     };
 
+    auto peek_qualified_next = [&](size_t pos, size_t& out_next_ident) noexcept -> bool {
+        size_t op_len = 0u;
+        if (!peek_scope_op(line_utf8, pos, op_len)) return false;
+        size_t next = pos + op_len;
+        while (next < n) {
+            const char ch = line_utf8[next];
+            if (ch == ' ' || ch == '\t') {
+                ++next;
+            } else if (line_utf8.substr(next).starts_with("\xE3\x80\x80")) { // U+3000
+                next += 3u;
+            } else {
+                break;
+            }
+        }
+        if (next < n && is_ident_start_at(line_utf8, next, opts.legacy_compat)) {
+            out_next_ident = next;
+            return true;
+        }
+        return false;
+    };
+
     while (i < n) {
         const std::string_view rest = line_utf8.substr(i);
         const auto c = static_cast<unsigned char>(line_utf8[i]);
@@ -1040,15 +1078,9 @@ StatementLexResult lex_statement_tokens(std::string_view line_utf8,
                     cname.push_back('.');
                     i += 3u;
                     need_segment = true;
-                } else if (line_utf8.substr(i).starts_with("::") &&
-                           i + 2u < n && is_ident_start_at(line_utf8, i + 2u, opts.legacy_compat)) {
+                } else if (size_t next_ident = 0u; peek_qualified_next(i, next_ident)) {
                     cname += "::";
-                    i += 2u;
-                    need_segment = true;
-                } else if (line_utf8.substr(i).starts_with("\xEF\xBC\x9A\xEF\xBC\x9A") && // ：：
-                           i + 6u < n && is_ident_start_at(line_utf8, i + 6u, opts.legacy_compat)) {
-                    cname += "::";
-                    i += 6u;
+                    i = next_ident;
                     need_segment = true;
                 } else {
                     break;
@@ -1089,15 +1121,9 @@ StatementLexResult lex_statement_tokens(std::string_view line_utf8,
                         i += clen;
                     }
                     need_segment = false;
-                } else if (line_utf8.substr(i).starts_with("::") &&
-                           i + 2u < n && is_ident_start_at(line_utf8, i + 2u, opts.legacy_compat)) {
+                } else if (size_t next_ident = 0u; peek_qualified_next(i, next_ident)) {
                     sub_name += "::";
-                    i += 2u;
-                    need_segment = true;
-                } else if (line_utf8.substr(i).starts_with("\xEF\xBC\x9A\xEF\xBC\x9A") &&
-                           i + 6u < n && is_ident_start_at(line_utf8, i + 6u, opts.legacy_compat)) {
-                    sub_name += "::";
-                    i += 6u;
+                    i = next_ident;
                     need_segment = true;
                 } else {
                     break;
@@ -1459,17 +1485,9 @@ StatementLexResult lex_statement_tokens(std::string_view line_utf8,
                     word.append(line_utf8.substr(i, clen));
                     i += clen;
                 }
-                if (line_utf8.substr(i).starts_with("::") &&
-                    i + 2u < n && is_ident_start_at(line_utf8, i + 2u, opts.legacy_compat)) {
+                if (size_t next_ident = 0u; peek_qualified_next(i, next_ident)) {
                     word += "::";
-                    i += 2u;
-                    has_qual = true;
-                    continue;
-                }
-                if (line_utf8.substr(i).starts_with("\xEF\xBC\x9A\xEF\xBC\x9A") && // ：：
-                    i + 6u < n && is_ident_start_at(line_utf8, i + 6u, opts.legacy_compat)) {
-                    word += "::";
-                    i += 6u;
+                    i = next_ident;
                     has_qual = true;
                     continue;
                 }

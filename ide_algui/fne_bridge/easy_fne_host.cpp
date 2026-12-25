@@ -33,6 +33,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #pragma comment(lib, "user32.lib")
@@ -57,6 +58,10 @@ constexpr uint32_t kPropColorDefault    = 0xFF000000u;
 constexpr uint32_t kPropColorUnset      = 0xFE000000u;
 // 原版 e.exe 0x519A00：核心库画完窗体底色后向宿主画布发此消息以绘制 8x8 点阵
 constexpr UINT     kDesignerPaintMsg    = 0x83E8u;
+// 原版 e.exe / ert 选择夹设计态切换子夹后向设计宿主发此消息同步子组件可见性
+constexpr UINT     kDesignerChkTabVisibleMsg = 0x83F2u;
+
+void on_host_chk_tab_visible_by_id(uint32_t form_id, uint32_t tab_unit_id);
 
 std::string file_name_from_utf8(std::string_view path_utf8) {
     const size_t pos = path_utf8.find_last_of("/\\");
@@ -476,6 +481,9 @@ abi::notify_ret_t WINAPI host_notify_sys(abi::NotifySys cmd, abi::notify_param_t
         case abi::NotifySys::NasGetHwndOfCwndObject:
         case abi::NotifySys::NasAttachCwndObject:
             return notify_window(static_cast<abi::NotifyLib>(abi::Raw(cmd)), a0, a1);
+        case abi::NotifySys::NrsChkTabVisible:
+            on_host_chk_tab_visible_by_id(static_cast<uint32_t>(a0), static_cast<uint32_t>(a1));
+            return 0;
         default:
             return 0;
     }
@@ -683,6 +691,9 @@ struct LiveUnit {
     std::vector<uint8_t> cursor_data = {0, 0, 0, 0};
     bool                 is_placeholder = false;
     std::vector<uint8_t> raw_props;
+    int32_t              tab_page = 0;       // 所在父选择夹的子夹页索引（0 起）
+    int32_t              tab_page_count = 0; // 选择夹自身的子夹总数（非选择夹为 0）
+    bool                 design_visible = true; // 设计态有效可见性（处于非当前子夹时为 false）
 };
 
 constexpr wchar_t kMissingUnitPlaceholderClass[] = L"EasyCoreMissingUnitPlaceholder";
@@ -746,6 +757,8 @@ struct LiveForm {
     bool                      has_loaded_props = false;
     bool                      client_changed = false;
     bool                      flushing_children = false;
+    bool                      syncing_tab_vis = false;
+    std::string               title;
     std::vector<std::wstring> design_menu_titles;
 
     void destroy();
@@ -842,14 +855,17 @@ LRESULT CALLBACK design_form_menu_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, 
     return ::DefSubclassProc(hwnd, msg, wp, lp);
 }
 
-void install_or_refresh_design_menu_bar(LiveForm& form) {
+void install_or_refresh_design_menu_bar(LiveForm& form, bool repaint = true) {
     if (form.units.empty() || !form.units.front().hwnd || !::IsWindow(form.units.front().hwnd)) return;
     HWND fhwnd = form.units.front().hwnd;
     ::SetWindowSubclass(fhwnd, design_form_menu_subclass_proc, kDesignMenuSubclassId,
                         reinterpret_cast<DWORD_PTR>(&form));
-    ::SetWindowPos(fhwnd, nullptr, 0, 0, 0, 0,
-                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    ::RedrawWindow(fhwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    const UINT swp_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED |
+                           (repaint ? 0u : SWP_NOREDRAW);
+    ::SetWindowPos(fhwnd, nullptr, 0, 0, 0, 0, swp_flags);
+    if (repaint) {
+        ::RedrawWindow(fhwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    }
 }
 
 void LiveForm::destroy() {
@@ -907,21 +923,18 @@ void sync_child_rects_from_hwnds(LiveForm& form) {
     if (form.units.size() <= 1) return;
     HWND root_hwnd = form.units.front().hwnd;
     if (!root_hwnd || !::IsWindow(root_hwnd)) return;
+    std::unordered_set<HWND> owned_hwnds;
+    owned_hwnds.reserve(form.units.size());
+    owned_hwnds.insert(root_hwnd);
+    for (size_t i = 1; i < form.units.size(); ++i) {
+        if (form.units[i].hwnd) owned_hwnds.insert(form.units[i].hwnd);
+    }
     for (size_t i = 1; i < form.units.size(); ++i) {
         auto& u = form.units[i];
         if (!visible_in_design_form(u.hwnd, root_hwnd)) continue;
         HWND parent_hwnd = ::GetParent(u.hwnd);
         if (!parent_hwnd || !::IsWindow(parent_hwnd)) continue;
-        bool owned_parent = (parent_hwnd == root_hwnd);
-        if (!owned_parent) {
-            for (size_t k = 1; k < form.units.size(); ++k) {
-                if (form.units[k].hwnd == parent_hwnd) {
-                    owned_parent = true;
-                    break;
-                }
-            }
-        }
-        if (!owned_parent) continue;
+        if (owned_hwnds.find(parent_hwnd) == owned_hwnds.end()) continue;
         RECT wr{};
         if (!::GetWindowRect(u.hwnd, &wr)) continue;
         const int32_t rw = static_cast<int32_t>(wr.right - wr.left);
@@ -940,6 +953,7 @@ void sync_form_zorder(const LiveForm& form) {
     // Align Win32 child Z-order with .e form.units order and ert runtime:
     // smaller index = higher Z-order (GW_CHILD / topmost), larger index = lower (bottommost).
     std::unordered_map<HWND, HWND> prev_by_parent;
+    prev_by_parent.reserve(form.units.size());
     for (size_t i = 1; i < form.units.size(); ++i) {
         HWND chwnd = form.units[i].hwnd;
         if (!chwnd || !::IsWindow(chwnd)) continue;
@@ -948,7 +962,7 @@ void sync_form_zorder(const LiveForm& form) {
         auto it = prev_by_parent.find(parent);
         HWND insert_after = (it != prev_by_parent.end()) ? it->second : HWND_TOP;
         ::SetWindowPos(chwnd, insert_after, 0, 0, 0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
         prev_by_parent[parent] = chwnd;
     }
 }
@@ -982,6 +996,159 @@ std::vector<uint32_t> compute_unit_zorder_ranks(const LiveForm& form) {
     return ranks;
 }
 
+bool is_tab_unit_type(uint32_t data_type) {
+    const abi::lib_data_type_info* dt = core_type_for(data_type);
+    return dt && abi::HasFlag(dt->m_dwState, abi::DataTypeState::TabUnit);
+}
+
+bool is_tab_cur_prop(const abi::lib_data_type_info* dt, int32_t prop_index) {
+    if (!dt || !abi::HasFlag(dt->m_dwState, abi::DataTypeState::TabUnit)) return false;
+    if (!dt->m_pPropertyBegin || prop_index < kHostPublicPropCount || prop_index >= dt->m_nPropertyCount) {
+        return false;
+    }
+    const auto& p = dt->m_pPropertyBegin[prop_index];
+    if (p.m_shtType != abi::PropertyKind::Int) return false;
+    if (prop_index == kHostPublicPropCount + 4) return true;
+    const char* eg = p.m_szEgName;
+    return eg && seh_touch_cstr(eg) && (std::strcmp(eg, "CurTab") == 0 || std::strcmp(eg, "PageIndex") == 0);
+}
+
+int32_t query_tab_count(const LiveUnit& u) {
+    int32_t cnt = 0;
+    if (u.hwnd && ::IsWindow(u.hwnd)) {
+        cnt = static_cast<int32_t>(::SendMessageW(u.hwnd, TCM_GETITEMCOUNT, 0, 0));
+    }
+    if (cnt <= 0) cnt = u.tab_page_count;
+    return std::max<int32_t>(0, cnt);
+}
+
+int32_t query_tab_cur_sel(const LiveUnit& u) {
+    const abi::lib_data_type_info* dt = core_type_for(u.data_type);
+    if (dt && u.hunit && is_tab_cur_prop(dt, kHostPublicPropCount + 4)) {
+        if (auto get_prop = seh_get_interface<abi::pfn_get_property_data_t>(dt, abi::InterfaceId::GetPropertyData)) {
+            abi::unit_property_value val{};
+            DWORD exc = 0;
+            if (seh_get_property_data(get_prop, u.hunit, 4, &val, &exc) && val.m_int >= 0) {
+                return val.m_int;
+            }
+        }
+    }
+    if (u.hwnd && ::IsWindow(u.hwnd)) {
+        const int32_t sel = static_cast<int32_t>(::SendMessageW(u.hwnd, TCM_GETCURSEL, 0, 0));
+        if (sel >= 0) return sel;
+    }
+    return 0;
+}
+
+void sync_tab_children_visibility(LiveForm& form) {
+    if (form.units.size() <= 1 || form.syncing_tab_vis) return;
+    form.syncing_tab_vis = true;
+    std::unordered_map<uint32_t, size_t> id_to_idx;
+    id_to_idx.reserve(form.units.size());
+    for (size_t i = 0; i < form.units.size(); ++i) {
+        if (form.units[i].id != 0u) id_to_idx[form.units[i].id] = i;
+    }
+    std::unordered_map<size_t, int32_t> tab_cur_sel;
+    for (size_t i = 1; i < form.units.size(); ++i) {
+        if (is_tab_unit_type(form.units[i].data_type)) {
+            const int32_t cnt = query_tab_count(form.units[i]);
+            if (cnt > 0) form.units[i].tab_page_count = cnt;
+            tab_cur_sel[i] = query_tab_cur_sel(form.units[i]);
+        }
+    }
+    form.units[0].design_visible = true;
+    if (tab_cur_sel.empty()) {
+        for (size_t i = 1; i < form.units.size(); ++i) form.units[i].design_visible = true;
+        form.syncing_tab_vis = false;
+        return;
+    }
+    std::unordered_set<HWND> dirty_tabs;
+    for (size_t i = 1; i < form.units.size(); ++i) {
+        auto& u = form.units[i];
+        auto pit = id_to_idx.find(u.parent_id);
+        if (pit == id_to_idx.end()) continue;
+        auto tit = tab_cur_sel.find(pit->second);
+        if (tit == tab_cur_sel.end()) continue;
+        const bool on_cur = (std::max<int32_t>(0, u.tab_page) == tit->second);
+        if (u.hwnd && ::IsWindow(u.hwnd)) {
+            const bool is_vis = (::GetWindowLongW(u.hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
+            if (is_vis != on_cur) {
+                ::ShowWindow(u.hwnd, on_cur ? SW_SHOWNA : SW_HIDE);
+                HWND th = form.units[pit->second].hwnd;
+                if (th && ::IsWindow(th)) dirty_tabs.insert(th);
+            }
+        }
+    }
+    for (HWND th : dirty_tabs) {
+        ::InvalidateRect(th, nullptr, TRUE);
+    }
+    for (size_t i = 1; i < form.units.size(); ++i) {
+        bool vis = true;
+        size_t cur = i;
+        for (int hop = 0; hop < 32; ++hop) {
+            const uint32_t pid = form.units[cur].parent_id;
+            if (pid == 0u || pid == form.units[0].id) break;
+            auto pit = id_to_idx.find(pid);
+            if (pit == id_to_idx.end() || pit->second == cur) break;
+            const size_t pidx = pit->second;
+            if (auto tit = tab_cur_sel.find(pidx); tit != tab_cur_sel.end()) {
+                if (std::max<int32_t>(0, form.units[cur].tab_page) != tit->second) {
+                    vis = false;
+                    break;
+                }
+            }
+            cur = pidx;
+        }
+        form.units[i].design_visible = vis;
+    }
+    form.syncing_tab_vis = false;
+}
+
+std::vector<uint32_t> build_tab_child_ids(const LiveForm& form, size_t tab_idx,
+                                          const std::vector<uint32_t>& ranks) {
+    const auto& tab = form.units[tab_idx];
+    const int32_t live_cnt = query_tab_count(tab);
+    int32_t total_pages = std::max<int32_t>(1, std::max(live_cnt, tab.tab_page_count));
+    std::vector<size_t> direct_children;
+    for (size_t i = 1; i < form.units.size(); ++i) {
+        if (form.units[i].parent_id == tab.id) {
+            direct_children.push_back(i);
+            const int32_t p = std::max<int32_t>(0, form.units[i].tab_page);
+            if (p + 1 > total_pages) total_pages = p + 1;
+        }
+    }
+    std::stable_sort(direct_children.begin(), direct_children.end(), [&](size_t a, size_t b) {
+        const uint32_t za = a < ranks.size() ? ranks[a] : static_cast<uint32_t>(a);
+        const uint32_t zb = b < ranks.size() ? ranks[b] : static_cast<uint32_t>(b);
+        return za < zb;
+    });
+    std::vector<uint32_t> out;
+    for (int32_t p = 0; p < total_pages; ++p) {
+        if (p > 0) out.push_back(0u);
+        for (size_t ci : direct_children) {
+            if (std::max<int32_t>(0, form.units[ci].tab_page) == p) {
+                out.push_back(form.units[ci].id);
+            }
+        }
+    }
+    return out;
+}
+
+void write_tab_child_ids_trailer(WireWriter& rep, const LiveForm& form,
+                                 const std::vector<uint32_t>& ranks) {
+    std::vector<std::pair<uint32_t, std::vector<uint32_t>>> tab_entries;
+    for (size_t i = 1; i < form.units.size(); ++i) {
+        if (!is_tab_unit_type(form.units[i].data_type)) continue;
+        tab_entries.emplace_back(static_cast<uint32_t>(i), build_tab_child_ids(form, i, ranks));
+    }
+    rep.u32(static_cast<uint32_t>(tab_entries.size()));
+    for (const auto& [uidx, cids] : tab_entries) {
+        rep.u32(uidx);
+        rep.u32(static_cast<uint32_t>(cids.size()));
+        for (uint32_t cid : cids) rep.u32(cid);
+    }
+}
+
 void write_live_units(WireWriter& w, const LiveForm& form) {
     w.u32(form.form_id);
     w.i32(form.width);
@@ -1000,7 +1167,42 @@ void write_live_units(WireWriter& w, const LiveForm& form) {
     }
     const auto ranks = compute_unit_zorder_ranks(form);
     for (uint32_t r : ranks) w.u32(r);
+    for (const auto& u : form.units) w.u8(u.design_visible ? 1u : 0u);
 }
+
+struct GridDotBrushCache {
+    int    step_x = 0;
+    int    step_y = 0;
+    HBRUSH brush = nullptr;
+
+    HBRUSH get(int sx, int sy) {
+        if (brush && step_x == sx && step_y == sy) return brush;
+        if (brush) {
+            ::DeleteObject(brush);
+            brush = nullptr;
+        }
+        step_x = sx;
+        step_y = sy;
+        const size_t pixel_count = static_cast<size_t>(sx) * static_cast<size_t>(sy);
+        std::vector<uint8_t> dib(sizeof(BITMAPINFOHEADER) + pixel_count * sizeof(uint32_t), 0u);
+        auto* bih = reinterpret_cast<BITMAPINFOHEADER*>(dib.data());
+        bih->biSize = sizeof(BITMAPINFOHEADER);
+        bih->biWidth = sx;
+        bih->biHeight = sy; // Bottom-up DIB: visual (0, 0) is row (sy - 1), col 0
+        bih->biPlanes = 1;
+        bih->biBitCount = 32;
+        bih->biCompression = BI_RGB;
+        auto* px = reinterpret_cast<uint32_t*>(dib.data() + sizeof(BITMAPINFOHEADER));
+        std::fill(px, px + pixel_count, 0xFFFFFFFFu);
+        px[static_cast<size_t>(sy - 1) * static_cast<size_t>(sx)] = 0xFF000000u;
+        brush = ::CreateDIBPatternBrushPt(dib.data(), DIB_RGB_COLORS);
+        return brush;
+    }
+
+    ~GridDotBrushCache() {
+        if (brush) ::DeleteObject(brush);
+    }
+};
 
 LRESULT CALLBACK offscreen_form_host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == kDesignerPaintMsg) {
@@ -1028,14 +1230,36 @@ LRESULT CALLBACK offscreen_form_host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
             if (dc && !::IsRectEmpty(&clip)) {
                 const int stepX = std::clamp(form->grid_w, 2, 64);
                 const int stepY = std::clamp(form->grid_h, 2, 64);
-                for (int y = clip.top - (clip.top % stepY); y <= clip.bottom; y += stepY) {
-                    for (int x = clip.left - (clip.left % stepX); x <= clip.right; x += stepX) {
-                        if (x >= clip.left && y >= clip.top) {
-                            ::SetPixelV(dc, x, y, RGB(0, 0, 0));
+                static GridDotBrushCache s_grid_brush;
+                if (HBRUSH br = s_grid_brush.get(stepX, stepY)) {
+                    const int saved = ::SaveDC(dc);
+                    POINT org{0, 0};
+                    ::LPtoDP(dc, &org, 1);
+                    ::SetBrushOrgEx(dc, org.x, org.y, nullptr);
+                    ::SelectObject(dc, br);
+                    // DPa (Dest AND Pattern): 0xFFFFFFFF preserves any custom form background/image,
+                    // while 0xFF000000 at pattern (0,0) stamps crisp black grid dots in 1 GDI call.
+                    ::PatBlt(dc, clip.left, clip.top,
+                             clip.right - clip.left, clip.bottom - clip.top,
+                             0x00A000C9u);
+                    if (saved) ::RestoreDC(dc, saved);
+                } else {
+                    for (int y = clip.top - (clip.top % stepY); y <= clip.bottom; y += stepY) {
+                        for (int x = clip.left - (clip.left % stepX); x <= clip.right; x += stepX) {
+                            if (x >= clip.left && y >= clip.top) {
+                                ::SetPixelV(dc, x, y, RGB(0, 0, 0));
+                            }
                         }
                     }
                 }
             }
+        }
+        return 0;
+    }
+    if (msg == kDesignerChkTabVisibleMsg) {
+        auto* form = reinterpret_cast<LiveForm*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (form) {
+            sync_tab_children_visibility(*form);
         }
         return 0;
     }
@@ -1048,16 +1272,22 @@ LRESULT CALLBACK offscreen_form_host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
     return ::DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// 仅跟踪 IDE 最近显示的窗体。一次通知只请求一次取帧，直到下一次 RenderForm。
+// 仅跟踪 IDE 最近显示的窗体。一次通知只请求一次取帧，直到下一次 RenderForm，并限频避免动画刷屏。
 struct FrameWatch {
     HWND target = nullptr;
     HWND root = nullptr;
     uint32_t form_id = 0;
     bool pending = false;
+    ULONGLONG last_post_ms = 0;
 
     void painted() {
-        if (!pending && target)
-            pending = ::PostMessageW(target, kDesignerFrameDirty, ::GetCurrentProcessId(), form_id) != FALSE;
+        if (pending || !target) return;
+        const ULONGLONG now = ::GetTickCount64();
+        if (last_post_ms != 0 && now - last_post_ms < 33u) return;
+        if (::PostMessageW(target, kDesignerFrameDirty, ::GetCurrentProcessId(), form_id) != FALSE) {
+            pending = true;
+            last_post_ms = now;
+        }
     }
 };
 
@@ -1156,10 +1386,16 @@ struct TabManageDlgState {
     HFONT font = nullptr;
     std::wstring title;
     std::vector<std::string> items;
+    std::vector<int> orig_indices;
     int current = -1;
     bool loading = false;
 
     static constexpr int kList = 1001, kEdit = 1002, kAdd = 1003, kDel = 1004, kUp = 1005, kDown = 1006;
+
+    std::wstring format_row(size_t i) const {
+        return std::to_wstring(i) + L": " +
+               (items[i].empty() ? L"(无标题)" : utf8_to_wide(items[i]));
+    }
 
     void save_cur(HWND dlg) {
         if (loading || current < 0 || current >= static_cast<int>(items.size())) return;
@@ -1179,12 +1415,28 @@ struct TabManageDlgState {
         loading = false;
     }
 
+    void update_row_label(HWND dlg, int idx) {
+        if (idx < 0 || idx >= static_cast<int>(items.size())) return;
+        HWND lb = ::GetDlgItem(dlg, kList);
+        if (!lb) return;
+        const int count = static_cast<int>(::SendMessageW(lb, LB_GETCOUNT, 0, 0));
+        if (idx >= count) return;
+        const int top = static_cast<int>(::SendMessageW(lb, LB_GETTOPINDEX, 0, 0));
+        ::SendMessageW(lb, WM_SETREDRAW, FALSE, 0);
+        ::SendMessageW(lb, LB_DELETESTRING, static_cast<WPARAM>(idx), 0);
+        const std::wstring row = format_row(static_cast<size_t>(idx));
+        ::SendMessageW(lb, LB_INSERTSTRING, static_cast<WPARAM>(idx), reinterpret_cast<LPARAM>(row.c_str()));
+        ::SendMessageW(lb, LB_SETCURSEL, static_cast<WPARAM>(idx), 0);
+        if (top >= 0) ::SendMessageW(lb, LB_SETTOPINDEX, static_cast<WPARAM>(top), 0);
+        ::SendMessageW(lb, WM_SETREDRAW, TRUE, 0);
+        ::InvalidateRect(lb, nullptr, FALSE);
+    }
+
     void refresh(HWND dlg, int sel) {
         HWND lb = ::GetDlgItem(dlg, kList);
         ::SendMessageW(lb, LB_RESETCONTENT, 0, 0);
         for (size_t i = 0; i < items.size(); ++i) {
-            std::wstring row = std::to_wstring(i) + L": " +
-                               (items[i].empty() ? L"(无标题)" : utf8_to_wide(items[i]));
+            const std::wstring row = format_row(i);
             ::SendMessageW(lb, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
         }
         current = items.empty() ? -1 : std::clamp(sel, 0, static_cast<int>(items.size()) - 1);
@@ -1250,8 +1502,7 @@ INT_PTR CALLBACK tab_manage_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (id == TabManageDlgState::kEdit && code == EN_CHANGE && !st->loading && st->current >= 0) {
         st->save_cur(dlg);
-        const int cur = st->current;
-        st->refresh(dlg, cur);
+        st->update_row_label(dlg, st->current);
         return TRUE;
     }
     switch (id) {
@@ -1260,6 +1511,7 @@ INT_PTR CALLBACK tab_manage_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             const std::string nm = "子夹" + std::to_string(st->items.size() + 1);
             const int pos = st->current >= 0 ? st->current + 1 : static_cast<int>(st->items.size());
             st->items.insert(st->items.begin() + pos, nm);
+            st->orig_indices.insert(st->orig_indices.begin() + pos, -1);
             st->refresh(dlg, pos);
             return TRUE;
         }
@@ -1267,6 +1519,7 @@ INT_PTR CALLBACK tab_manage_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (st->items.size() > 1 && st->current >= 0 && st->current < static_cast<int>(st->items.size())) {
                 const int pos = st->current;
                 st->items.erase(st->items.begin() + pos);
+                st->orig_indices.erase(st->orig_indices.begin() + pos);
                 st->refresh(dlg, pos);
             }
             return TRUE;
@@ -1274,6 +1527,7 @@ INT_PTR CALLBACK tab_manage_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             st->save_cur(dlg);
             if (st->current > 0) {
                 std::swap(st->items[static_cast<size_t>(st->current)], st->items[static_cast<size_t>(st->current - 1)]);
+                std::swap(st->orig_indices[static_cast<size_t>(st->current)], st->orig_indices[static_cast<size_t>(st->current - 1)]);
                 st->refresh(dlg, st->current - 1);
             }
             return TRUE;
@@ -1281,12 +1535,16 @@ INT_PTR CALLBACK tab_manage_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             st->save_cur(dlg);
             if (st->current >= 0 && st->current + 1 < static_cast<int>(st->items.size())) {
                 std::swap(st->items[static_cast<size_t>(st->current)], st->items[static_cast<size_t>(st->current + 1)]);
+                std::swap(st->orig_indices[static_cast<size_t>(st->current)], st->orig_indices[static_cast<size_t>(st->current + 1)]);
                 st->refresh(dlg, st->current + 1);
             }
             return TRUE;
         case IDOK:
             st->save_cur(dlg);
-            if (st->items.empty()) st->items.push_back("子夹1");
+            if (st->items.empty()) {
+                st->items.push_back("子夹1");
+                st->orig_indices.push_back(-1);
+            }
             ::EndDialog(dlg, IDOK);
             return TRUE;
         case IDCANCEL:
@@ -1296,12 +1554,16 @@ INT_PTR CALLBACK tab_manage_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     return FALSE;
 }
 
-bool run_tab_manage_dialog(HWND owner, const std::string& prop_name_utf8, std::vector<std::string>& io_items) {
+bool run_tab_manage_dialog(HWND owner, const std::string& prop_name_utf8,
+                           std::vector<std::string>& io_items,
+                           std::vector<int>* out_orig_indices = nullptr) {
     if (io_items.empty()) io_items.push_back("子夹1");
     TabManageDlgState st{};
     st.owner = owner;
     st.title = prop_name_utf8.empty() ? L"子夹管理" : utf8_to_wide(prop_name_utf8);
     st.items = io_items;
+    st.orig_indices.resize(st.items.size());
+    for (size_t i = 0; i < st.orig_indices.size(); ++i) st.orig_indices[i] = static_cast<int>(i);
     alignas(4) struct {
         DLGTEMPLATE tmpl;
         WORD menu;
@@ -1314,6 +1576,7 @@ bool run_tab_manage_dialog(HWND owner, const std::string& prop_name_utf8, std::v
     if (::DialogBoxIndirectParamW(::GetModuleHandleW(nullptr), &mem.tmpl, owner, tab_manage_dlg_proc,
                                   reinterpret_cast<LPARAM>(&st)) == IDOK) {
         io_items = std::move(st.items);
+        if (out_orig_indices) *out_orig_indices = std::move(st.orig_indices);
         return true;
     }
     return false;
@@ -1363,6 +1626,15 @@ struct ServerState {
         if (mem_dc) ::DeleteDC(mem_dc);
     }
 };
+
+ServerState* g_server_state = nullptr;
+
+void on_host_chk_tab_visible_by_id(uint32_t form_id, uint32_t /*tab_unit_id*/) {
+    if (!g_server_state) return;
+    if (LiveForm* form = g_server_state->find_form(form_id)) {
+        sync_tab_children_visibility(*form);
+    }
+}
 
 uint32_t find_window_type_by_name(std::string_view name_utf8) {
     const uint32_t root = window_root_type();
@@ -1510,6 +1782,7 @@ bool add_unit_to_form(LiveForm& form, uint32_t data_type, int32_t x, int32_t y, 
     }
     HWND parent_hwnd = form.units.front().hwnd;
     uint32_t actual_parent_id = form.units.front().id;
+    int32_t new_tab_page = 0;
     const bool is_func_provider = abi::HasFlag(dt->m_dwState, abi::DataTypeState::FunctionProvider);
     if (!is_func_provider && requested_parent_id != 0 && requested_parent_id != actual_parent_id) {
         for (size_t i = 1; i < form.units.size(); ++i) {
@@ -1519,6 +1792,9 @@ bool add_unit_to_form(LiveForm& form, uint32_t data_type, int32_t x, int32_t y, 
             if (cdt && abi::HasFlag(cdt->m_dwState, abi::DataTypeState::Container)) {
                 parent_hwnd = cand.hwnd;
                 actual_parent_id = cand.id;
+                if (abi::HasFlag(cdt->m_dwState, abi::DataTypeState::TabUnit)) {
+                    new_tab_page = std::max<int32_t>(0, query_tab_cur_sel(cand));
+                }
                 ensure_container_clip_children(parent_hwnd, cdt, cand.data_type);
                 break;
             }
@@ -1579,7 +1855,12 @@ bool add_unit_to_form(LiveForm& form, uint32_t data_type, int32_t x, int32_t y, 
     lu.top = y;
     lu.width = w;
     lu.height = h;
+    lu.tab_page = new_tab_page;
+    if (is_tab_unit_type(data_type)) {
+        lu.tab_page_count = std::max<int32_t>(1, query_tab_count(lu));
+    }
     form.units.push_back(std::move(lu));
+    sync_tab_children_visibility(form);
     pump_messages_brief();
     if (::GetClientRect(form.units.front().hwnd, &after) && !::EqualRect(&before, &after))
         form.client_changed = true;
@@ -1683,6 +1964,7 @@ bool recreate_live_unit(LiveForm& form, size_t unit_index) {
                 ::ShowWindow(it->hwnd, SW_SHOWNA);
             }
         }
+        sync_tab_children_visibility(form);
         ::InvalidateRect(new_hwnd, nullptr, TRUE);
         ::UpdateWindow(new_hwnd);
     }
@@ -1745,6 +2027,340 @@ bool send_error(HANDLE pipe, uint32_t op, uint32_t seq, int32_t status, uint32_t
     return send_reply(pipe, op, seq, status, us, msg.data(), static_cast<uint32_t>(msg.size()));
 }
 
+void write_unit_properties_wire(const LiveForm& form, uint32_t unit_index, WireWriter& rep,
+                                std::unordered_map<const abi::lib_data_type_info*, bool>* probe_cache = nullptr) {
+    const auto& u = form.units[unit_index];
+    const abi::lib_data_type_info* dt = core_type_for(u.data_type);
+    bool table_ok = false;
+    if (dt) {
+        if (probe_cache) {
+            auto it = probe_cache->find(dt);
+            if (it != probe_cache->end()) {
+                table_ok = it->second;
+            } else {
+                table_ok = seh_probe_property_table(dt);
+                probe_cache->emplace(dt, table_ok);
+            }
+        } else {
+            table_ok = seh_probe_property_table(dt);
+        }
+    }
+    const bool placeholder_mode = (u.is_placeholder || !dt || !table_ok ||
+                                   !dt->m_pPropertyBegin || dt->m_nPropertyCount <= 0);
+    auto get_prop = (!placeholder_mode && dt)
+        ? seh_get_interface<abi::pfn_get_property_data_t>(dt, abi::InterfaceId::GetPropertyData)
+        : nullptr;
+    struct PropOut {
+        int32_t index;
+        int16_t kind;
+        uint16_t state;
+        std::string name, desc, val, extra;
+        uint32_t color_argb = kPropColorDefault;
+        std::vector<std::string> choices;
+        std::vector<int32_t> choice_vals;
+        bool is_cust = false, is_ro = false;
+    };
+    const abi::lang unit_lang = lang_for_data_type(u.data_type);
+    std::vector<PropOut> items;
+    // 原版 e.exe / MFC 属性表第 0 行恒为合成宿主行「名称」(index = -1)，其后才是 m_pPropertyBegin[0..7] (左边/顶边/宽度/高度/标记/可视/禁止/鼠标指针)
+    {
+        PropOut name_item{};
+        name_item.index = -1;
+        name_item.kind = static_cast<int16_t>(abi::PropertyKind::Text);
+        name_item.state = 0;
+        name_item.name = "名称";
+        name_item.desc = "窗口或组件在代码中的唯一标识名称。";
+        name_item.val = u.name;
+        name_item.is_ro = (unit_index == 0);
+        items.push_back(std::move(name_item));
+    }
+    if (placeholder_mode) {
+        const char* host_names[8] = {"左边", "顶边", "宽度", "高度", "标记", "可视", "禁止", "鼠标指针"};
+        const int16_t host_kinds[8] = {
+            static_cast<int16_t>(abi::PropertyKind::Int),
+            static_cast<int16_t>(abi::PropertyKind::Int),
+            static_cast<int16_t>(abi::PropertyKind::Int),
+            static_cast<int16_t>(abi::PropertyKind::Int),
+            static_cast<int16_t>(abi::PropertyKind::Text),
+            static_cast<int16_t>(abi::PropertyKind::Bool),
+            static_cast<int16_t>(abi::PropertyKind::Bool),
+            static_cast<int16_t>(abi::PropertyKind::Cursor),
+        };
+        for (int32_t i = 0; i < 8; ++i) {
+            PropOut item{};
+            item.index = i;
+            item.kind = host_kinds[i];
+            item.name = host_names[i];
+            item.desc = "该组件所在支持库未能载入，当前仅保留基础几何与原始属性数据。";
+            item.is_ro = false;
+            if (i == 0) item.val = std::to_string(u.left);
+            else if (i == 1) item.val = std::to_string(u.top);
+            else if (i == 2) item.val = std::to_string(u.width);
+            else if (i == 3) item.val = std::to_string(u.height);
+            else if (i == 4) item.val = u.tag;
+            else if (i == 5) item.val = u.visible ? "真" : "假";
+            else if (i == 6) item.val = u.disabled ? "真" : "假";
+            else if (i == 7) {
+                for (const auto& ce : easycore_ide::fne_codec::kPropertyCursors) {
+                    item.choices.emplace_back(ce.name);
+                    item.choice_vals.push_back(ce.id);
+                }
+                item.val = easycore_ide::fne_codec::cursor_display_from_bytes(u.cursor_data);
+                item.extra = std::to_string(u.cursor_data.size());
+            }
+            items.push_back(std::move(item));
+        }
+        PropOut status_item{};
+        status_item.index = 8;
+        status_item.kind = static_cast<int16_t>(abi::PropertyKind::Text);
+        status_item.name = "载入状态";
+        status_item.desc = "组件所在支持库缺失或载入失败，原有扩展属性字节已完整保留，不会在保存时丢失。";
+        status_item.val = "因所在支持库载入出错而无法创建";
+        status_item.is_ro = true;
+        items.push_back(std::move(status_item));
+    }
+    for (int32_t i = 0; !placeholder_mode && i < dt->m_nPropertyCount; ++i) {
+        const auto& p = dt->m_pPropertyBegin[i];
+        if (abi::HasFlag(p.m_wState, abi::PropertyState::Hidden)) continue;
+        PropOut item{};
+        item.index = i;
+        item.kind = static_cast<int16_t>(p.m_shtType);
+        item.state = abi::Raw(p.m_wState);
+        item.name = decode_lib_str(p.m_szName, unit_lang);
+        item.desc = decode_lib_str(p.m_szExplain, unit_lang);
+        item.is_cust = (p.m_shtType == abi::PropertyKind::Customize);
+        const bool allow_cannot_init = is_tab_cur_prop(dt, i);
+        const bool design_ro = abi::HasFlag(p.m_wState, abi::PropertyState::ReadOnly) ||
+                               (abi::HasFlag(p.m_wState, abi::PropertyState::CannotInit) && !allow_cannot_init);
+        const bool can_edit_kind = item.is_cust || is_property_kind_editable(p.m_shtType) ||
+                                   is_property_kind_blob_editable(p.m_shtType);
+        item.is_ro = design_ro || !can_edit_kind;
+        parse_pick_options(p.m_shtType, p.m_szzPickStr, unit_lang, item.choices, item.choice_vals);
+
+        if (i < kHostPublicPropCount) {
+            const bool editable_host_prop =
+                ((i == 0 || i == 1) && unit_index > 0) ||
+                (i >= 2 && i <= 7);
+            item.is_ro = !editable_host_prop;
+            if (i == 0) item.val = std::to_string(u.left);
+            else if (i == 1) item.val = std::to_string(u.top);
+            else if (i == 2) item.val = std::to_string(u.width);
+            else if (i == 3) item.val = std::to_string(u.height);
+            else if (i == 4) item.val = u.tag;
+            else if (i == 5) item.val = u.visible ? "真" : "假";
+            else if (i == 6) item.val = u.disabled ? "真" : "假";
+            else if (i == 7) {
+                item.choices.clear();
+                item.choice_vals.clear();
+                for (const auto& ce : easycore_ide::fne_codec::kPropertyCursors) {
+                    item.choices.emplace_back(ce.name);
+                    item.choice_vals.push_back(ce.id);
+                }
+                item.val = easycore_ide::fne_codec::cursor_display_from_bytes(u.cursor_data);
+                item.extra = std::to_string(u.cursor_data.size());
+            }
+        } else if (get_prop && u.hunit) {
+            if (!can_edit_kind) {
+                item.val = unimplemented_kind_label(p.m_shtType);
+            } else {
+                abi::unit_property_value val{};
+                DWORD exc_code = 0;
+                if (seh_get_property_data(get_prop, u.hunit, i - kHostPublicPropCount, &val, &exc_code)) {
+                    switch (p.m_shtType) {
+                        case abi::PropertyKind::Bool:
+                            item.val = val.m_bool ? "真" : "假";
+                            break;
+                        case abi::PropertyKind::Int:
+                            item.val = std::to_string(val.m_int);
+                            break;
+                        case abi::PropertyKind::Double: {
+                            char buf[64]{};
+                            std::snprintf(buf, sizeof(buf), "%.12g", val.m_double);
+                            item.val = buf;
+                            break;
+                        }
+                        case abi::PropertyKind::DateTime:
+                            item.val = easycore_ide::fne_codec::format_ole_date_utf8(val.m_dtDateTime);
+                            break;
+                        case abi::PropertyKind::FileName:
+                            if (seh_touch_cstr(val.m_szFileName))
+                                item.val = decode_lib_str(val.m_szFileName, unit_lang);
+                            break;
+                        case abi::PropertyKind::Font: {
+                            easycore_ide::fne_codec::UnitFontSpec fs{};
+                            const bool data_ok = val.m_data.m_pData && val.m_data.m_nDataSize > 0 &&
+                                seh_touch_bytes(val.m_data.m_pData, static_cast<size_t>(val.m_data.m_nDataSize));
+                            if (data_ok && decode_logfont_bytes(val.m_data.m_pData, val.m_data.m_nDataSize, unit_lang, fs)) {
+                                item.val = easycore_ide::fne_codec::format_unit_font_display(fs);
+                                item.extra = easycore_ide::fne_codec::encode_unit_font_spec(fs);
+                            } else {
+                                item.val = "(默认字体)";
+                                item.extra = "__DEFAULT__";
+                            }
+                            break;
+                        }
+                        case abi::PropertyKind::Pic:
+                        case abi::PropertyKind::Icon:
+                        case abi::PropertyKind::Cursor:
+                        case abi::PropertyKind::Music:
+                        case abi::PropertyKind::ImageList: {
+                            const bool data_ok = val.m_data.m_pData && val.m_data.m_nDataSize > 0 &&
+                                seh_touch_bytes(val.m_data.m_pData, static_cast<size_t>(val.m_data.m_nDataSize));
+                            const size_t nbytes = data_ok ? static_cast<size_t>(val.m_data.m_nDataSize) : 0u;
+                            item.val = easycore_ide::fne_codec::format_binary_prop_summary(
+                                data_ok ? val.m_data.m_pData : nullptr, nbytes, p.m_shtType);
+                            item.extra = std::to_string(nbytes);
+                            break;
+                        }
+                        case abi::PropertyKind::PickInt:
+                            if (val.m_int >= 0 && static_cast<size_t>(val.m_int) < item.choices.size())
+                                item.val = item.choices[static_cast<size_t>(val.m_int)];
+                            else item.val = std::to_string(val.m_int);
+                            break;
+                        case abi::PropertyKind::PickSpecInt: {
+                            bool matched = false;
+                            for (size_t k = 0; k < item.choice_vals.size() && k < item.choices.size(); ++k) {
+                                if (item.choice_vals[k] == val.m_int) {
+                                    item.val = item.choices[k];
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                            if (!matched) item.val = std::to_string(val.m_int);
+                            break;
+                        }
+                        case abi::PropertyKind::Color:
+                        case abi::PropertyKind::ColorTrans:
+                        case abi::PropertyKind::ColorBack:
+                            item.color_argb = rgb_from_colorref(val.m_clr);
+                            if (item.color_argb == kPropColorDefault)
+                                item.val = (p.m_shtType == abi::PropertyKind::ColorTrans) ? "透明色" : "默认底色";
+                            break;
+                        case abi::PropertyKind::Customize:
+                            item.val = "(点击 ... 自定义)";
+                            break;
+                        default:
+                            if (abi::IsUnitTextProperty(p.m_shtType)) {
+                                if (seh_touch_cstr(val.m_szText))
+                                    item.val = decode_lib_str(val.m_szText, unit_lang);
+                            } else {
+                                item.val = unimplemented_kind_label(p.m_shtType);
+                                item.is_ro = true;
+                            }
+                            break;
+                    }
+                } else if (exc_code != 0) {
+                    item.is_ro = true;
+                }
+            }
+        }
+        items.push_back(std::move(item));
+    }
+    rep.u32(static_cast<uint32_t>(items.size()));
+    for (const auto& it : items) {
+        rep.i32(it.index);
+        rep.u16(static_cast<uint16_t>(it.kind));
+        rep.u16(it.state);
+        rep.str(it.name);
+        rep.str(it.desc);
+        rep.str(it.val);
+        rep.u32(it.color_argb);
+        rep.u32(static_cast<uint32_t>(it.choices.size()));
+        for (const auto& ch : it.choices) rep.str(ch);
+        rep.u32(static_cast<uint32_t>(it.choice_vals.size()));
+        for (int32_t cv : it.choice_vals) rep.i32(cv);
+        rep.b(it.is_cust);
+        rep.b(it.is_ro);
+        rep.str(it.extra);
+    }
+}
+
+void write_unit_dsl_props_wire(const LiveForm& form, uint32_t unit_index, WireWriter& rep,
+                               std::unordered_map<const abi::lib_data_type_info*, bool>& probe_cache) {
+    const auto& u = form.units[unit_index];
+    const abi::lib_data_type_info* dt = core_type_for(u.data_type);
+    bool table_ok = false;
+    if (dt) {
+        auto it = probe_cache.find(dt);
+        if (it != probe_cache.end()) {
+            table_ok = it->second;
+        } else {
+            table_ok = seh_probe_property_table(dt);
+            probe_cache.emplace(dt, table_ok);
+        }
+    }
+    if (u.is_placeholder || !u.hunit || !dt || !table_ok ||
+        !dt->m_pPropertyBegin || dt->m_nPropertyCount <= kHostPublicPropCount) {
+        rep.u32(0u);
+        return;
+    }
+    auto get_prop = seh_get_interface<abi::pfn_get_property_data_t>(dt, abi::InterfaceId::GetPropertyData);
+    if (!get_prop) {
+        rep.u32(0u);
+        return;
+    }
+    const abi::lang unit_lang = lang_for_data_type(u.data_type);
+    std::vector<std::pair<std::string, std::string>> dsl_props;
+    for (int32_t i = kHostPublicPropCount; i < dt->m_nPropertyCount; ++i) {
+        const auto& p = dt->m_pPropertyBegin[i];
+        if (abi::HasFlag(p.m_wState, abi::PropertyState::Hidden) ||
+            abi::HasFlag(p.m_wState, abi::PropertyState::ReadOnly) ||
+            abi::HasFlag(p.m_wState, abi::PropertyState::CannotInit)) {
+            continue;
+        }
+        const auto kind = p.m_shtType;
+        if (kind != abi::PropertyKind::Text &&
+            kind != abi::PropertyKind::EditPickText &&
+            kind != abi::PropertyKind::Bool &&
+            kind != abi::PropertyKind::PickInt &&
+            kind != abi::PropertyKind::PickText) {
+            continue;
+        }
+        std::string name = decode_lib_str(p.m_szName, unit_lang);
+        if (kind == abi::PropertyKind::Bool) {
+            if (name != "是否允许多行" && name != "选中" && name != "默认按钮" &&
+                name != "文件必须存在" && name != "文件覆盖提示" &&
+                name != "最大化按钮" && name != "最小化按钮") {
+                continue;
+            }
+        } else if (kind == abi::PropertyKind::PickInt || kind == abi::PropertyKind::PickText) {
+            if (name != "边框" && name != "位置" && name != "滚动条" &&
+                name != "对齐方式" && name != "输入方式" && name != "类型") {
+                continue;
+            }
+        }
+        abi::unit_property_value val{};
+        DWORD exc_code = 0;
+        if (!seh_get_property_data(get_prop, u.hunit, i - kHostPublicPropCount, &val, &exc_code)) {
+            continue;
+        }
+        std::string val_utf8;
+        if (kind == abi::PropertyKind::Bool) {
+            val_utf8 = val.m_bool ? "真" : "假";
+        } else if (kind == abi::PropertyKind::PickInt) {
+            std::vector<std::string> choices;
+            std::vector<int32_t> choice_vals;
+            parse_pick_options(kind, p.m_szzPickStr, unit_lang, choices, choice_vals);
+            if (val.m_int >= 0 && static_cast<size_t>(val.m_int) < choices.size())
+                val_utf8 = std::move(choices[static_cast<size_t>(val.m_int)]);
+            else
+                val_utf8 = std::to_string(val.m_int);
+        } else if (abi::IsUnitTextProperty(kind)) {
+            if (seh_touch_cstr(val.m_szText)) {
+                val_utf8 = decode_lib_str(val.m_szText, unit_lang);
+            }
+        }
+        if (!val_utf8.empty()) {
+            dsl_props.emplace_back(std::move(name), std::move(val_utf8));
+        }
+    }
+    rep.u32(static_cast<uint32_t>(dsl_props.size()));
+    for (const auto& kv : dsl_props) {
+        rep.str(kv.first);
+        rep.str(kv.second);
+    }
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
@@ -1802,6 +2418,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
     ServerState state;
     state.hinst = hinst;
     state.shm_base = shm_base;
+    g_server_state = &state;
     std::vector<uint8_t> req_buf;
     WireWriter rep;
     bool running = true;
@@ -2111,7 +2728,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     break;
                 }
                 ::MoveWindow(fhwnd, 0, 0, w, h, TRUE);
-                if (!title.empty()) ::SetWindowTextW(fhwnd, utf8_to_wide(title).c_str());
+                if (!title.empty()) {
+                    form->title = title;
+                    ::SetWindowTextW(fhwnd, utf8_to_wide(title).c_str());
+                }
                 ::ShowWindow(fhwnd, SW_SHOWNA);
                 ::SendMessageW(fhwnd, WM_NCACTIVATE, TRUE, 0);
 
@@ -2186,6 +2806,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     bool visible = true;
                     bool disabled = false;
                     std::vector<uint8_t> cursor_data;
+                    std::vector<uint32_t> child_ids;
                 };
                 std::vector<InUnit> in_units;
                 in_units.reserve(unit_count);
@@ -2215,6 +2836,19 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         for (uint32_t mi = 0; mi < mcnt && rd.ok(); ++mi) {
                             const std::string mt = rd.str();
                             if (!mt.empty()) menu_titles.push_back(utf8_to_wide(mt));
+                        }
+                    }
+                }
+                if (rd.ok() && rd.remaining() >= 4) {
+                    const uint32_t cid_units = rd.u32();
+                    if (cid_units == in_units.size()) {
+                        for (uint32_t i = 0; i < cid_units && rd.ok(); ++i) {
+                            const uint32_t ccnt = rd.u32();
+                            if (ccnt > 65536u) break;
+                            in_units[i].child_ids.reserve(ccnt);
+                            for (uint32_t k = 0; k < ccnt && rd.ok(); ++k) {
+                                in_units[i].child_ids.push_back(rd.u32());
+                            }
                         }
                     }
                 }
@@ -2263,7 +2897,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     break;
                 }
                 ::SetWindowLongPtrW(form->host_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(form.get()));
-                ::ShowWindow(form->host_hwnd, SW_SHOWNOACTIVATE);
+                // Keep host_hwnd hidden while creating & Z-ordering all children so Win32 does not
+                // synchronously paint 79+ controls one-by-one before the form layout is complete.
 
                 const abi::hunit_t fhu = create_form_fn(
                     root.props.empty() ? nullptr : const_cast<abi::byte_t*>(root.props.data()),
@@ -2276,13 +2911,15 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     send_error(pipe, hdr.op, hdr.seq, -4, elapsed_us(), "核心库载入工程设计窗口失败");
                     break;
                 }
-                ::MoveWindow(fhwnd, 0, 0, rw, rh, TRUE);
+                ::MoveWindow(fhwnd, 0, 0, rw, rh, FALSE);
                 if (root.props.empty()) {
                     const std::string ft = root.name.empty() ? form_name : root.name;
-                    if (!ft.empty()) ::SetWindowTextW(fhwnd, utf8_to_wide(ft).c_str());
+                    if (!ft.empty()) {
+                        form->title = ft;
+                        ::SetWindowTextW(fhwnd, utf8_to_wide(ft).c_str());
+                    }
                 }
                 ::ShowWindow(fhwnd, SW_SHOWNA);
-                ::SendMessageW(fhwnd, WM_NCACTIVATE, TRUE, 0);
 
                 std::unordered_map<uint32_t, HWND> id_to_hwnd;
                 id_to_hwnd[root_id] = fhwnd;
@@ -2307,10 +2944,27 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 form->units.resize(in_units.empty() ? 1u : in_units.size());
                 form->units[0] = std::move(form_u);
                 form->design_menu_titles = std::move(menu_titles);
-                install_or_refresh_design_menu_bar(*form);
+                install_or_refresh_design_menu_bar(*form, false);
 
                 RECT before{}, after{};
                 ::GetClientRect(fhwnd, &before);
+                // 解析各选择夹 childIds 中的 0 分页分隔符，还原每个子组件所属子夹页索引
+                std::unordered_map<uint32_t, int32_t> child_tab_page;
+                std::unordered_map<uint32_t, int32_t> tab_sep_pages;
+                for (const auto& src : in_units) {
+                    if (src.child_ids.empty()) continue;
+                    const bool has_zero = std::find(src.child_ids.begin(), src.child_ids.end(), 0u) != src.child_ids.end();
+                    if (!has_zero && !is_tab_unit_type(src.data_type)) continue;
+                    int32_t page = 0;
+                    for (uint32_t cid : src.child_ids) {
+                        if (cid == 0u) {
+                            ++page;
+                        } else {
+                            child_tab_page[cid] = page;
+                        }
+                    }
+                    tab_sep_pages[src.id] = page + 1;
+                }
                 // 按父容器优先拓扑序创建子组件（避免 .e 文件中子组件排在容器前导致挂错父窗口），
                 // 同时保持 form->units 与 .e 原始索引一一对应，创建完成后按 .e 序（units[1] 最顶层，
                 // units[N-1] 最底层）统一同步 Win32 同级 Z 序，与原版 e.exe 及 ert 运行时完全一致。
@@ -2361,7 +3015,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                                 state.hinst, nullptr);
                             if (ph_hwnd && ::IsWindow(ph_hwnd)) {
                                 ::ShowWindow(ph_hwnd, SW_SHOWNA);
-                                ::UpdateWindow(ph_hwnd);
                                 id_to_hwnd[src.id] = ph_hwnd;
                             }
                             LiveUnit lu{};
@@ -2383,6 +3036,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                             lu.cursor_data = src.cursor_data.empty() ? std::vector<uint8_t>(4u, 0u) : src.cursor_data;
                             lu.is_placeholder = true;
                             lu.raw_props = src.props;
+                            if (auto pit = child_tab_page.find(src.id); pit != child_tab_page.end()) {
+                                lu.tab_page = pit->second;
+                            }
+                            if (auto sit = tab_sep_pages.find(src.id); sit != tab_sep_pages.end()) {
+                                lu.tab_page_count = sit->second;
+                            }
                             form->units[i] = std::move(lu);
                             continue;
                         }
@@ -2390,9 +3049,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         if (chwnd && ::IsWindow(chwnd)) {
                             ensure_container_clip_children(chwnd, dt, src.data_type);
                             install_nonvisual_icon_if_needed(chwnd, src.data_type, dt);
-                            ::MoveWindow(chwnd, src.left, src.top, uw, uh, TRUE);
+                            ::MoveWindow(chwnd, src.left, src.top, uw, uh, FALSE);
                             ::ShowWindow(chwnd, SW_SHOWNA);
-                            ::UpdateWindow(chwnd);
                             id_to_hwnd[src.id] = chwnd;
                         }
                         LiveUnit lu{};
@@ -2411,6 +3069,16 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         lu.visible = src.visible;
                         lu.disabled = src.disabled;
                         lu.cursor_data = src.cursor_data.empty() ? std::vector<uint8_t>(4u, 0u) : src.cursor_data;
+                        if (auto pit = child_tab_page.find(src.id); pit != child_tab_page.end()) {
+                            lu.tab_page = pit->second;
+                        }
+                        if (is_tab_unit_type(src.data_type)) {
+                            int32_t sep_cnt = 1;
+                            if (auto sit = tab_sep_pages.find(src.id); sit != tab_sep_pages.end()) {
+                                sep_cnt = sit->second;
+                            }
+                            lu.tab_page_count = std::max<int32_t>(1, std::max(query_tab_count(lu), sep_cnt));
+                        }
                         form->units[i] = std::move(lu);
                     }
                     if (!progressed && !force_remaining) {
@@ -2421,8 +3089,11 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     }
                 }
                 sync_form_zorder(*form);
+                sync_tab_children_visibility(*form);
                 form->next_unit_id = edk::ids::kKindFormUnit | ((max_low24 + 1u) & edk::ids::kLow24Mask);
                 reposition_docked_children(*form);
+                ::ShowWindow(form->host_hwnd, SW_SHOWNOACTIVATE);
+                ::SendMessageW(fhwnd, WM_NCACTIVATE, TRUE, 0);
                 pump_messages_brief();
                 form->client_changed = ::GetClientRect(fhwnd, &after) && !::EqualRect(&before, &after);
                 sync_child_rects_from_hwnds(*form);
@@ -2444,23 +3115,39 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "设计窗体不存在");
                     break;
                 }
+                const int32_t eff_gw = grid_w > 0 ? grid_w : 8;
+                const int32_t eff_gh = grid_h > 0 ? grid_h : 8;
+                const bool size_changed = (form->width != w || form->height != h);
+                const bool grid_changed = (form->show_grid != show_grid || form->grid_w != eff_gw || form->grid_h != eff_gh);
+                const bool title_changed = (!title.empty() && !form->has_loaded_props && form->title != title);
                 form->width = w;
                 form->height = h;
                 form->show_grid = show_grid;
-                form->grid_w = grid_w > 0 ? grid_w : 8;
-                form->grid_h = grid_h > 0 ? grid_h : 8;
-                ::MoveWindow(form->host_hwnd, -32000, -32000, w, h, TRUE);
-                HWND fhwnd = form->units.front().hwnd;
-                if (fhwnd && ::IsWindow(fhwnd)) {
-                    ::MoveWindow(fhwnd, 0, 0, w, h, TRUE);
-                    if (!title.empty() && !form->has_loaded_props) ::SetWindowTextW(fhwnd, utf8_to_wide(title).c_str());
-                    ::InvalidateRect(fhwnd, nullptr, TRUE);
+                form->grid_w = eff_gw;
+                form->grid_h = eff_gh;
+                if (size_changed || grid_changed || title_changed) {
+                    if (size_changed) {
+                        ::MoveWindow(form->host_hwnd, -32000, -32000, w, h, TRUE);
+                    }
+                    HWND fhwnd = form->units.front().hwnd;
+                    if (fhwnd && ::IsWindow(fhwnd)) {
+                        if (size_changed) {
+                            ::MoveWindow(fhwnd, 0, 0, w, h, TRUE);
+                        }
+                        if (title_changed) {
+                            form->title = title;
+                            ::SetWindowTextW(fhwnd, utf8_to_wide(title).c_str());
+                        }
+                        ::InvalidateRect(fhwnd, nullptr, TRUE);
+                    }
+                    form->units.front().width = w;
+                    form->units.front().height = h;
+                    if (size_changed) {
+                        reposition_docked_children(*form);
+                        pump_messages_brief();
+                        sync_child_rects_from_hwnds(*form);
+                    }
                 }
-                form->units.front().width = w;
-                form->units.front().height = h;
-                reposition_docked_children(*form);
-                pump_messages_brief();
-                sync_child_rects_from_hwnds(*form);
                 write_live_units(rep, *form);
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
                 break;
@@ -2644,6 +3331,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 }
                 const auto ranks = compute_unit_zorder_ranks(*form);
                 for (uint32_t r : ranks) rep.u32(r);
+                write_tab_child_ids_trailer(rep, *form, ranks);
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
                 break;
             }
@@ -2655,236 +3343,80 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "控件索引越界");
                     break;
                 }
-                const auto& u = form->units[unit_index];
-                const abi::lib_data_type_info* dt = core_type_for(u.data_type);
-                const bool table_ok = seh_probe_property_table(dt);
-                const bool placeholder_mode = (u.is_placeholder || !dt || !table_ok ||
-                                               !dt->m_pPropertyBegin || dt->m_nPropertyCount <= 0);
-                auto get_prop = (!placeholder_mode && dt)
-                    ? seh_get_interface<abi::pfn_get_property_data_t>(dt, abi::InterfaceId::GetPropertyData)
-                    : nullptr;
-                struct PropOut {
-                    int32_t index;
-                    int16_t kind;
-                    uint16_t state;
-                    std::string name, desc, val, extra;
-                    uint32_t color_argb = kPropColorDefault;
-                    std::vector<std::string> choices;
-                    std::vector<int32_t> choice_vals;
-                    bool is_cust = false, is_ro = false;
-                };
-                const abi::lang unit_lang = lang_for_data_type(u.data_type);
-                std::vector<PropOut> items;
-                // 原版 e.exe / MFC 属性表第 0 行恒为合成宿主行「名称」(index = -1)，其后才是 m_pPropertyBegin[0..7] (左边/顶边/宽度/高度/标记/可视/禁止/鼠标指针)
-                {
-                    PropOut name_item{};
-                    name_item.index = -1;
-                    name_item.kind = static_cast<int16_t>(abi::PropertyKind::Text);
-                    name_item.state = 0;
-                    name_item.name = "名称";
-                    name_item.desc = "窗口或组件在代码中的唯一标识名称。";
-                    name_item.val = u.name;
-                    name_item.is_ro = (unit_index == 0);
-                    items.push_back(std::move(name_item));
+                write_unit_properties_wire(*form, unit_index, rep);
+                send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
+                break;
+            }
+            case RpcOp::ReadPropertiesBatch: {
+                const uint32_t form_id = rd.u32();
+                const uint32_t req_count = rd.u32();
+                LiveForm* form = state.find_form(form_id);
+                if (!rd.ok() || !form || form->units.empty()) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "设计窗体不存在");
+                    break;
                 }
-                if (placeholder_mode) {
-                    const char* host_names[8] = {"左边", "顶边", "宽度", "高度", "标记", "可视", "禁止", "鼠标指针"};
-                    const int16_t host_kinds[8] = {
-                        static_cast<int16_t>(abi::PropertyKind::Int),
-                        static_cast<int16_t>(abi::PropertyKind::Int),
-                        static_cast<int16_t>(abi::PropertyKind::Int),
-                        static_cast<int16_t>(abi::PropertyKind::Int),
-                        static_cast<int16_t>(abi::PropertyKind::Text),
-                        static_cast<int16_t>(abi::PropertyKind::Bool),
-                        static_cast<int16_t>(abi::PropertyKind::Bool),
-                        static_cast<int16_t>(abi::PropertyKind::Cursor),
-                    };
-                    for (int32_t i = 0; i < 8; ++i) {
-                        PropOut item{};
-                        item.index = i;
-                        item.kind = host_kinds[i];
-                        item.name = host_names[i];
-                        item.desc = "该组件所在支持库未能载入，当前仅保留基础几何与原始属性数据。";
-                        item.is_ro = false;
-                        if (i == 0) item.val = std::to_string(u.left);
-                        else if (i == 1) item.val = std::to_string(u.top);
-                        else if (i == 2) item.val = std::to_string(u.width);
-                        else if (i == 3) item.val = std::to_string(u.height);
-                        else if (i == 4) item.val = u.tag;
-                        else if (i == 5) item.val = u.visible ? "真" : "假";
-                        else if (i == 6) item.val = u.disabled ? "真" : "假";
-                        else if (i == 7) {
-                            for (const auto& ce : easycore_ide::fne_codec::kPropertyCursors) {
-                                item.choices.emplace_back(ce.name);
-                                item.choice_vals.push_back(ce.id);
-                            }
-                            item.val = easycore_ide::fne_codec::cursor_display_from_bytes(u.cursor_data);
-                            item.extra = std::to_string(u.cursor_data.size());
-                        }
-                        items.push_back(std::move(item));
+                std::vector<uint32_t> indices;
+                if (req_count == 0u) {
+                    indices.resize(form->units.size());
+                    for (uint32_t i = 0; i < static_cast<uint32_t>(form->units.size()); ++i) {
+                        indices[i] = i;
                     }
-                    PropOut status_item{};
-                    status_item.index = 8;
-                    status_item.kind = static_cast<int16_t>(abi::PropertyKind::Text);
-                    status_item.name = "载入状态";
-                    status_item.desc = "组件所在支持库缺失或载入失败，原有扩展属性字节已完整保留，不会在保存时丢失。";
-                    status_item.val = "因所在支持库载入出错而无法创建";
-                    status_item.is_ro = true;
-                    items.push_back(std::move(status_item));
-                }
-                for (int32_t i = 0; !placeholder_mode && i < dt->m_nPropertyCount; ++i) {
-                    const auto& p = dt->m_pPropertyBegin[i];
-                    if (abi::HasFlag(p.m_wState, abi::PropertyState::Hidden)) continue;
-                    PropOut item{};
-                    item.index = i;
-                    item.kind = static_cast<int16_t>(p.m_shtType);
-                    item.state = abi::Raw(p.m_wState);
-                    item.name = decode_lib_str(p.m_szName, unit_lang);
-                    item.desc = decode_lib_str(p.m_szExplain, unit_lang);
-                    item.is_cust = (p.m_shtType == abi::PropertyKind::Customize);
-                    const bool design_ro = abi::HasFlag(p.m_wState, abi::PropertyState::ReadOnly) ||
-                                           abi::HasFlag(p.m_wState, abi::PropertyState::CannotInit);
-                    const bool can_edit_kind = item.is_cust || is_property_kind_editable(p.m_shtType) ||
-                                               is_property_kind_blob_editable(p.m_shtType);
-                    item.is_ro = design_ro || !can_edit_kind;
-                    parse_pick_options(p.m_shtType, p.m_szzPickStr, unit_lang, item.choices, item.choice_vals);
-
-                    if (i < kHostPublicPropCount) {
-                        const bool editable_host_prop =
-                            ((i == 0 || i == 1) && unit_index > 0) ||
-                            (i >= 2 && i <= 7);
-                        item.is_ro = !editable_host_prop;
-                        if (i == 0) item.val = std::to_string(u.left);
-                        else if (i == 1) item.val = std::to_string(u.top);
-                        else if (i == 2) item.val = std::to_string(u.width);
-                        else if (i == 3) item.val = std::to_string(u.height);
-                        else if (i == 4) item.val = u.tag;
-                        else if (i == 5) item.val = u.visible ? "真" : "假";
-                        else if (i == 6) item.val = u.disabled ? "真" : "假";
-                        else if (i == 7) {
-                            item.choices.clear();
-                            item.choice_vals.clear();
-                            for (const auto& ce : easycore_ide::fne_codec::kPropertyCursors) {
-                                item.choices.emplace_back(ce.name);
-                                item.choice_vals.push_back(ce.id);
-                            }
-                            item.val = easycore_ide::fne_codec::cursor_display_from_bytes(u.cursor_data);
-                            item.extra = std::to_string(u.cursor_data.size());
-                        }
-                    } else if (get_prop && u.hunit) {
-                        if (!can_edit_kind) {
-                            item.val = unimplemented_kind_label(p.m_shtType);
-                        } else {
-                            abi::unit_property_value val{};
-                            DWORD exc_code = 0;
-                            if (seh_get_property_data(get_prop, u.hunit, i - kHostPublicPropCount, &val, &exc_code)) {
-                                switch (p.m_shtType) {
-                                    case abi::PropertyKind::Bool:
-                                        item.val = val.m_bool ? "真" : "假";
-                                        break;
-                                    case abi::PropertyKind::Int:
-                                        item.val = std::to_string(val.m_int);
-                                        break;
-                                    case abi::PropertyKind::Double: {
-                                        char buf[64]{};
-                                        std::snprintf(buf, sizeof(buf), "%.12g", val.m_double);
-                                        item.val = buf;
-                                        break;
-                                    }
-                                    case abi::PropertyKind::DateTime:
-                                        item.val = easycore_ide::fne_codec::format_ole_date_utf8(val.m_dtDateTime);
-                                        break;
-                                    case abi::PropertyKind::FileName:
-                                        if (seh_touch_cstr(val.m_szFileName))
-                                            item.val = decode_lib_str(val.m_szFileName, unit_lang);
-                                        break;
-                                    case abi::PropertyKind::Font: {
-                                        easycore_ide::fne_codec::UnitFontSpec fs{};
-                                        const bool data_ok = val.m_data.m_pData && val.m_data.m_nDataSize > 0 &&
-                                            seh_touch_bytes(val.m_data.m_pData, static_cast<size_t>(val.m_data.m_nDataSize));
-                                        if (data_ok && decode_logfont_bytes(val.m_data.m_pData, val.m_data.m_nDataSize, unit_lang, fs)) {
-                                            item.val = easycore_ide::fne_codec::format_unit_font_display(fs);
-                                            item.extra = easycore_ide::fne_codec::encode_unit_font_spec(fs);
-                                        } else {
-                                            item.val = "(默认字体)";
-                                            item.extra = "__DEFAULT__";
-                                        }
-                                        break;
-                                    }
-                                    case abi::PropertyKind::Pic:
-                                    case abi::PropertyKind::Icon:
-                                    case abi::PropertyKind::Cursor:
-                                    case abi::PropertyKind::Music:
-                                    case abi::PropertyKind::ImageList: {
-                                        const bool data_ok = val.m_data.m_pData && val.m_data.m_nDataSize > 0 &&
-                                            seh_touch_bytes(val.m_data.m_pData, static_cast<size_t>(val.m_data.m_nDataSize));
-                                        const size_t nbytes = data_ok ? static_cast<size_t>(val.m_data.m_nDataSize) : 0u;
-                                        item.val = easycore_ide::fne_codec::format_binary_prop_summary(
-                                            data_ok ? val.m_data.m_pData : nullptr, nbytes, p.m_shtType);
-                                        item.extra = std::to_string(nbytes);
-                                        break;
-                                    }
-                                    case abi::PropertyKind::PickInt:
-                                        if (val.m_int >= 0 && static_cast<size_t>(val.m_int) < item.choices.size())
-                                            item.val = item.choices[static_cast<size_t>(val.m_int)];
-                                        else item.val = std::to_string(val.m_int);
-                                        break;
-                                    case abi::PropertyKind::PickSpecInt: {
-                                        bool matched = false;
-                                        for (size_t k = 0; k < item.choice_vals.size() && k < item.choices.size(); ++k) {
-                                            if (item.choice_vals[k] == val.m_int) {
-                                                item.val = item.choices[k];
-                                                matched = true;
-                                                break;
-                                            }
-                                        }
-                                        if (!matched) item.val = std::to_string(val.m_int);
-                                        break;
-                                    }
-                                    case abi::PropertyKind::Color:
-                                    case abi::PropertyKind::ColorTrans:
-                                    case abi::PropertyKind::ColorBack:
-                                        item.color_argb = rgb_from_colorref(val.m_clr);
-                                        if (item.color_argb == kPropColorDefault)
-                                            item.val = (p.m_shtType == abi::PropertyKind::ColorTrans) ? "透明色" : "默认底色";
-                                        break;
-                                    case abi::PropertyKind::Customize:
-                                        item.val = "(点击 ... 自定义)";
-                                        break;
-                                    default:
-                                        if (abi::IsUnitTextProperty(p.m_shtType)) {
-                                            if (seh_touch_cstr(val.m_szText))
-                                                item.val = decode_lib_str(val.m_szText, unit_lang);
-                                        } else {
-                                            item.val = unimplemented_kind_label(p.m_shtType);
-                                            item.is_ro = true;
-                                        }
-                                        break;
-                                }
-                            } else if (exc_code != 0) {
-                                item.is_ro = true;
-                            }
-                        }
+                } else {
+                    if (req_count > 4096u) {
+                        send_error(pipe, hdr.op, hdr.seq, -2, elapsed_us(), "批量属性请求数量超限");
+                        break;
                     }
-                    items.push_back(std::move(item));
+                    indices.reserve(req_count);
+                    bool valid = true;
+                    for (uint32_t i = 0; i < req_count && rd.ok(); ++i) {
+                        const uint32_t uidx = rd.u32();
+                        if (uidx >= form->units.size()) {
+                            valid = false;
+                            break;
+                        }
+                        indices.push_back(uidx);
+                    }
+                    if (!rd.ok() || !valid) {
+                        send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "控件索引越界");
+                        break;
+                    }
                 }
-                rep.u32(static_cast<uint32_t>(items.size()));
-                for (const auto& it : items) {
-                    rep.i32(it.index);
-                    rep.u16(static_cast<uint16_t>(it.kind));
-                    rep.u16(it.state);
-                    rep.str(it.name);
-                    rep.str(it.desc);
-                    rep.str(it.val);
-                    rep.u32(it.color_argb);
-                    rep.u32(static_cast<uint32_t>(it.choices.size()));
-                    for (const auto& ch : it.choices) rep.str(ch);
-                    rep.u32(static_cast<uint32_t>(it.choice_vals.size()));
-                    for (int32_t cv : it.choice_vals) rep.i32(cv);
-                    rep.b(it.is_cust);
-                    rep.b(it.is_ro);
-                    rep.str(it.extra);
+                std::unordered_map<const abi::lib_data_type_info*, bool> probe_cache;
+                rep.u32(static_cast<uint32_t>(indices.size()));
+                for (uint32_t uidx : indices) {
+                    write_unit_properties_wire(*form, uidx, rep, &probe_cache);
                 }
+                send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
+                break;
+            }
+            case RpcOp::ExportDslSnapshot: {
+                const uint32_t form_id = rd.u32();
+                LiveForm* form = state.find_form(form_id);
+                if (!rd.ok() || !form || form->units.empty()) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "设计窗体不存在");
+                    break;
+                }
+                sync_child_rects_from_hwnds(*form);
+                std::unordered_map<const abi::lib_data_type_info*, bool> probe_cache;
+                rep.u32(static_cast<uint32_t>(form->units.size()));
+                for (uint32_t ui = 0; ui < static_cast<uint32_t>(form->units.size()); ++ui) {
+                    const auto& u = form->units[ui];
+                    rep.u32(u.id);
+                    rep.u32(u.data_type);
+                    rep.u32(u.parent_id);
+                    rep.str(u.name);
+                    rep.i32(u.left);
+                    rep.i32(u.top);
+                    rep.i32(u.width);
+                    rep.i32(u.height);
+                    rep.str(u.tag);
+                    rep.b(u.visible);
+                    rep.b(u.disabled);
+                    write_unit_dsl_props_wire(*form, ui, rep, probe_cache);
+                }
+                const auto ranks = compute_unit_zorder_ranks(*form);
+                for (uint32_t r : ranks) rep.u32(r);
+                write_tab_child_ids_trailer(rep, *form, ranks);
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
                 break;
             }
@@ -2992,8 +3524,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     break;
                 }
                 const auto& p = dt->m_pPropertyBegin[prop_index];
+                const bool allow_cannot_init = is_tab_cur_prop(dt, prop_index);
                 if (abi::HasFlag(p.m_wState, abi::PropertyState::ReadOnly) ||
-                    abi::HasFlag(p.m_wState, abi::PropertyState::CannotInit) ||
+                    (abi::HasFlag(p.m_wState, abi::PropertyState::CannotInit) && !allow_cannot_init) ||
                     abi::HasFlag(p.m_wState, abi::PropertyState::Hidden) ||
                     !is_property_kind_editable(p.m_shtType)) {
                     send_error(pipe, hdr.op, hdr.seq, -3, elapsed_us(), "属性不可写");
@@ -3128,9 +3661,14 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 bool recreated = false;
                 if (need_recreate != 0 && unit_index > 0) {
                     recreated = recreate_live_unit(*form, unit_index);
-                } else if (u.hwnd && ::IsWindow(u.hwnd)) {
-                    ::InvalidateRect(u.hwnd, nullptr, TRUE);
-                    ::UpdateWindow(u.hwnd);
+                } else {
+                    if (is_tab_unit_type(u.data_type)) {
+                        sync_tab_children_visibility(*form);
+                    }
+                    if (u.hwnd && ::IsWindow(u.hwnd)) {
+                        ::InvalidateRect(u.hwnd, nullptr, TRUE);
+                        ::UpdateWindow(u.hwnd);
+                    }
                 }
                 if (form->units.front().hwnd && ::IsWindow(form->units.front().hwnd)) {
                     ::InvalidateRect(form->units.front().hwnd, nullptr, TRUE);
@@ -3258,20 +3796,46 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         pname = decode_lib_str(dt->m_pPropertyBegin[prop_index].m_szName, unit_lang);
                     }
                     const auto before_captions = captions;
-                    if (run_tab_manage_dialog(g_ide_main_hwnd, pname, captions) && captions != before_captions && set_prop) {
-                        std::vector<uint8_t> blob = encode_tab_string_array(captions, unit_lang);
-                        abi::unit_property_value nv{};
-                        nv.m_data.m_pData = blob.empty() ? nullptr : blob.data();
-                        nv.m_data.m_nDataSize = static_cast<int32_t>(blob.size());
-                        char* tip_raw = nullptr;
-                        const abi::bool_t need_recreate = set_prop(u.hunit, prop_index - kHostPublicPropCount, &nv, &tip_raw);
-                        modified = 1;
-                        if (need_recreate != 0 && unit_index > 0) {
-                            (void)recreate_live_unit(*form, unit_index);
+                    std::vector<int> orig_indices;
+                    if (run_tab_manage_dialog(g_ide_main_hwnd, pname, captions, &orig_indices) && set_prop) {
+                        bool order_changed = (orig_indices.size() != before_captions.size());
+                        for (size_t k = 0; !order_changed && k < orig_indices.size(); ++k) {
+                            if (orig_indices[k] != static_cast<int>(k)) order_changed = true;
+                        }
+                        if (captions != before_captions || order_changed) {
+                            const int32_t new_cnt = std::max<int32_t>(1, static_cast<int32_t>(captions.size()));
+                            std::unordered_map<int32_t, int32_t> old_to_new;
+                            for (size_t ni = 0; ni < orig_indices.size(); ++ni) {
+                                if (orig_indices[ni] >= 0) {
+                                    old_to_new[orig_indices[ni]] = static_cast<int32_t>(ni);
+                                }
+                            }
+                            const uint32_t tab_id = form->units[unit_index].id;
+                            for (size_t ci = 1; ci < form->units.size(); ++ci) {
+                                if (form->units[ci].parent_id != tab_id) continue;
+                                const int32_t old_p = std::max<int32_t>(0, form->units[ci].tab_page);
+                                if (auto mit = old_to_new.find(old_p); mit != old_to_new.end()) {
+                                    form->units[ci].tab_page = mit->second;
+                                } else {
+                                    form->units[ci].tab_page = std::clamp(old_p, 0, new_cnt - 1);
+                                }
+                            }
+                            form->units[unit_index].tab_page_count = new_cnt;
+                            std::vector<uint8_t> blob = encode_tab_string_array(captions, unit_lang);
+                            abi::unit_property_value nv{};
+                            nv.m_data.m_pData = blob.empty() ? nullptr : blob.data();
+                            nv.m_data.m_nDataSize = static_cast<int32_t>(blob.size());
+                            char* tip_raw = nullptr;
+                            const abi::bool_t need_recreate = set_prop(u.hunit, prop_index - kHostPublicPropCount, &nv, &tip_raw);
+                            modified = 1;
+                            if (need_recreate != 0 && unit_index > 0) {
+                                (void)recreate_live_unit(*form, unit_index);
+                            }
                         }
                     }
                 }
                 if (modified != 0) {
+                    sync_tab_children_visibility(*form);
                     if (unit_index < form->units.size() && form->units[unit_index].hwnd && ::IsWindow(form->units[unit_index].hwnd)) {
                         ::InvalidateRect(form->units[unit_index].hwnd, nullptr, TRUE);
                         ::UpdateWindow(form->units[unit_index].hwnd);
@@ -3288,6 +3852,122 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 }
                 rep.b(true);
                 rep.b(modified != 0);
+                if (modified != 0) {
+                    write_live_units(rep, *form);
+                }
+                send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
+                break;
+            }
+            case RpcOp::ClickTabHeader: {
+                const uint32_t form_id = rd.u32();
+                const uint32_t unit_index = rd.u32();
+                const int32_t local_x = rd.i32();
+                const int32_t local_y = rd.i32();
+                LiveForm* form = state.find_form(form_id);
+                if (!rd.ok() || !form || unit_index == 0u || unit_index >= form->units.size()) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "选择夹点击参数无效");
+                    break;
+                }
+                auto& u = form->units[unit_index];
+                if (!is_tab_unit_type(u.data_type) || !u.hwnd || !::IsWindow(u.hwnd)) {
+                    rep.b(false);
+                    rep.b(false);
+                    rep.i32(-1);
+                    send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
+                    break;
+                }
+                POINT pt{local_x, local_y};
+                RECT wr{};
+                if (::GetWindowRect(u.hwnd, &wr)) {
+                    pt.x = wr.left + local_x;
+                    pt.y = wr.top + local_y;
+                    ::ScreenToClient(u.hwnd, &pt);
+                }
+                const CoreSlot* tab_lib = lib_for_data_type(u.data_type);
+                const bool is_core_tab = (tab_lib == &g_core) || (tab_lib && is_win32_provider(tab_lib->info));
+                const int32_t prev = query_tab_cur_sel(u);
+                const int32_t cur_tcm = static_cast<int32_t>(::SendMessageW(u.hwnd, TCM_GETCURSEL, 0, 0));
+                TCHITTESTINFO hti{};
+                hti.pt = pt;
+                const int32_t hit = static_cast<int32_t>(
+                    ::SendMessageW(u.hwnd, TCM_HITTEST, 0, reinterpret_cast<LPARAM>(&hti)));
+                bool hit_header = (hit >= 0);
+                bool switched = false;
+                auto apply_prop_or_tcm = [&](int32_t target_idx) {
+                    const abi::lib_data_type_info* dt = core_type_for(u.data_type);
+                    auto set_fn = (dt && u.hunit)
+                        ? seh_get_interface<abi::pfn_notify_property_changed_t>(
+                              dt, abi::InterfaceId::NotifyPropertyChanged)
+                        : nullptr;
+                    if (set_fn && is_tab_cur_prop(dt, kHostPublicPropCount + 4)) {
+                        abi::unit_property_value val{};
+                        val.m_int = target_idx;
+                        char* tip_raw = nullptr;
+                        abi::bool_t need_recreate = 0;
+                        DWORD set_exc = 0;
+                        (void)seh_set_property_data(set_fn, u.hunit, 4, &val, &tip_raw, &need_recreate, &set_exc);
+                    }
+                    if (query_tab_cur_sel(u) != target_idx) {
+                        ::SendMessageW(u.hwnd, TCM_SETCURSEL, static_cast<WPARAM>(target_idx), 0);
+                    }
+                };
+                auto send_lclick = [&]() {
+                    const LPARAM lpt = MAKELPARAM(static_cast<short>(pt.x), static_cast<short>(pt.y));
+                    ::SendMessageW(u.hwnd, WM_LBUTTONDOWN, MK_LBUTTON, lpt);
+                    ::SendMessageW(u.hwnd, WM_LBUTTONUP, 0, lpt);
+                    if (::GetCapture() == u.hwnd) ::ReleaseCapture();
+                };
+                if (hit >= 0) {
+                    if (is_core_tab) {
+                        if (hit != prev) {
+                            apply_prop_or_tcm(hit);
+                        }
+                    } else {
+                        // 非核心 TabUnit（如 iext3 高级选择夹含隐藏页或第三方 .fne 选择夹）优先走控件自身点击逻辑，
+                        // 以正确映射可见表头索引 -> 逻辑子夹索引并触发 NrsChkTabVisible；若未响应再回退属性/TCM_SETCURSEL。
+                        send_lclick();
+                        const int32_t after_click = query_tab_cur_sel(u);
+                        const int32_t after_tcm = static_cast<int32_t>(::SendMessageW(u.hwnd, TCM_GETCURSEL, 0, 0));
+                        if (after_click == prev && after_tcm == cur_tcm && hit != cur_tcm) {
+                            apply_prop_or_tcm(hit);
+                        }
+                    }
+                    switched = (query_tab_cur_sel(u) != prev);
+                } else if (!is_core_tab) {
+                    // 非 SysTabControl32 自绘第三方 TabUnit：TCM_HITTEST 无效时尝试派发点击检测是否切换了现行子夹
+                    wchar_t cls[64]{};
+                    const int clen = ::GetClassNameW(u.hwnd, cls, 64);
+                    const bool is_sys_tab = (clen > 0 && _wcsicmp(cls, WC_TABCONTROLW) == 0);
+                    const int32_t tcm_cnt = is_sys_tab
+                        ? static_cast<int32_t>(::SendMessageW(u.hwnd, TCM_GETITEMCOUNT, 0, 0))
+                        : 0;
+                    if (!is_sys_tab || tcm_cnt <= 0) {
+                        send_lclick();
+                        if (query_tab_cur_sel(u) != prev) {
+                            hit_header = true;
+                            switched = true;
+                        }
+                    }
+                }
+                if (switched) {
+                    sync_tab_children_visibility(*form);
+                    if (u.hwnd && ::IsWindow(u.hwnd)) {
+                        ::InvalidateRect(u.hwnd, nullptr, TRUE);
+                        ::UpdateWindow(u.hwnd);
+                    }
+                    if (!form->units.empty() && form->units.front().hwnd && ::IsWindow(form->units.front().hwnd)) {
+                        ::InvalidateRect(form->units.front().hwnd, nullptr, TRUE);
+                    }
+                    pump_messages_brief();
+                    sync_child_rects_from_hwnds(*form);
+                }
+                const int32_t cur_after = query_tab_cur_sel(u);
+                rep.b(hit_header);
+                rep.b(switched);
+                rep.i32(cur_after);
+                if (hit_header) {
+                    write_live_units(rep, *form);
+                }
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
                 break;
             }
@@ -3317,7 +3997,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 bool hide_nonvisual = preview;
                 if (!preview) {
                     const auto sink = rd.remaining() >= 8 ? static_cast<UINT_PTR>(rd.u64()) : 0;
-                    state.watch = {reinterpret_cast<HWND>(sink), form->host_hwnd, form_id};
+                    state.watch.target = reinterpret_cast<HWND>(sink);
+                    state.watch.root = form->host_hwnd;
+                    state.watch.form_id = form_id;
+                    state.watch.pending = false;
                     if (rd.remaining() >= 1) hide_nonvisual = rd.b();
                 }
                 if (form->client_changed) {
@@ -3804,6 +4487,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
         }
     }
 
+    g_server_state = nullptr;
     state.forms.clear();
     for (auto& kv : g_extra_libs) {
         if (kv.second.module) ::FreeLibrary(kv.second.module);

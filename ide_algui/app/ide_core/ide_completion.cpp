@@ -553,6 +553,70 @@ void collect_constant_completions(const CompletionRequest& req,
         }
     }
 
+    // `#前缀::常量` / `#前缀::枚举` 限定补全（支持支持库别名/stem/去空格显示名 与 易模块名/文件名stem）
+    const CallName hash_call(raw_after_hash);
+    if (!hash_call.source.empty()) {
+        res.context_label = "#" + std::string(hash_call.source) + "::";
+        res.replace_start += 1u + hash_call.source.size() + 2u;
+        std::string_view q_bare = hash_call.name;
+        if (!q_bare.empty() && (q_bare.front() == ';' || q_bare.front() == ':')) {
+            explicit_pinyin = true;
+            q_bare.remove_prefix(1);
+        }
+        res.query_display = std::string(q_bare);
+        auto try_add_bare = [&](std::string name, std::string eng, std::string detail,
+                                std::string kind_tag, int32_t bonus) {
+            SymbolMatchResult m{SymbolMatchKind::Prefix, 600};
+            if (!q_bare.empty()) {
+                m = match_symbol_utf8(name, eng, q_bare, explicit_pinyin, false);
+                if (!m) return;
+            }
+            CompletionCandidate c;
+            c.label = name;
+            c.insert_text = std::move(name);
+            c.detail = std::move(detail);
+            c.kind_tag = std::move(kind_tag);
+            c.kind = CompletionKind::Constant;
+            c.score = m.score + bonus;
+            c.match_kind = m.kind;
+            push_unique_candidate(res.items, seen, std::move(c));
+        };
+        if (req.project) {
+            for (const auto& c : req.project->resource.constants) {
+                if (c.name.empty() || !c.hidden) continue;
+                const auto* mod = find_module_record_for_id(*req.project, c.id);
+                if (!mod || !module_record_matches_qualifier(*mod, hash_call.source)) continue;
+                try_add_bare(c.name, {}, ec::core::format_constant_display(c),
+                             "模块常量 · " + (!mod->name.empty() ? mod->name : std::string(module_path_stem(mod->path))), 48);
+            }
+        }
+        if (req.sdk) {
+            auto lib_slot_matches = [&](uint16_t slot) -> bool {
+                if (req.sdk->matches_library(slot, hash_call.source)) return true;
+                if (req.project && slot < req.project->program.libraries.size()) {
+                    return matches_library_descriptor_qualifier(slot, req.project->program.libraries[slot], hash_call.source);
+                }
+                return false;
+            };
+            for (const auto& lc : req.sdk->constants()) {
+                if (!lib_slot_matches(lc.library_slot)) continue;
+                std::string det = !lc.explain.empty()
+                    ? lc.explain
+                    : (!lc.english.empty() ? lc.english
+                                           : (resolve_sdk_lib_display_name(req.sdk, lc.library_slot) + "常量"));
+                try_add_bare(lc.name, lc.english, std::move(det), "库常量", 30);
+            }
+            for (const auto& t : req.sdk->types()) {
+                if (!t.is_enum || !sdk_type_allowed(req, t)) continue;
+                if (!lib_slot_matches(t.library_slot)) continue;
+                try_add_bare(t.name, t.english, "枚举数据类型", "枚举类型", 25);
+            }
+        }
+        finalize_candidates(res.items, req.max_items, q_bare.empty());
+        suppress_noop_exact_match(res.items, q_bare, {}, req.manual_trigger);
+        return;
+    }
+
     res.context_label = "工程与支持库常量";
     const std::string_view q = raw_after_hash;
     auto try_add = [&](std::string name, std::string eng, std::string detail,
@@ -887,17 +951,24 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
         return res;
     }
 
-    // 2b. `&` 子程序地址补全
+    // 2b. `&` 子程序地址补全（支持 `&程序集名::子程序` / `&窗口程序集::子程序` / `&模块名::子程序`）
     if (!chain.empty() && chain.front() == '&') {
         res.replace_start = chain_start;
         res.context_label = "子程序地址";
         std::string_view q = chain.substr(1);
+        const CallName sub_call(q);
+        const bool qualified = !sub_call.source.empty();
+        if (qualified) {
+            res.replace_start = chain_start + 1u + sub_call.source.size() + 2u;
+            res.context_label = "&" + std::string(sub_call.source) + "::";
+            q = sub_call.name;
+        }
         bool explicit_py = false;
         if (!q.empty() && (q.front() == ';' || q.front() == ':')) {
             explicit_py = true;
             q.remove_prefix(1);
         }
-        res.query_display = "&" + std::string(q);
+        res.query_display = qualified ? std::string(q) : ("&" + std::string(q));
         std::unordered_set<std::string> seen;
 
         auto add_sub_ptr = [&](const std::string& name, std::string detail, std::string ret_type, int32_t bonus) {
@@ -907,8 +978,8 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
                 if (!m) return;
             }
             CompletionCandidate c;
-            c.label = "&" + name;
-            c.insert_text = "&" + name;
+            c.label = qualified ? name : ("&" + name);
+            c.insert_text = c.label;
             c.detail = std::move(detail);
             c.return_type = std::move(ret_type);
             c.kind_tag = "子程序指针";
@@ -918,19 +989,38 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
             push_unique_candidate(res.items, seen, std::move(c));
         };
 
+        const bool windows_on = !req.project || project_windows_enabled(*req.project);
         for (const auto& s : live.subs) {
+            if (!s.owner_class.empty() || s.owner_assembly == "__HIDDEN_TEMP_MOD__") continue;
+            if (s.owner_is_window && !windows_on) continue;
+            if (qualified && !ascii_iequal(s.owner_assembly, sub_call.source)) continue;
             add_sub_ptr(s.name, format_live_sub_sig(s), s.return_type, 44);
         }
         if (req.project) {
             for (const auto& h : req.project->program.handlers) {
-                if (h.assembly != 0u && edk::ids::AssemblyKindOf(h.assembly) == edk::ids::AssemblyKind::Class)
-                    continue;
+                const auto* owner = req.project->program.FindAssembly(h.assembly);
+                const bool is_class = (owner && owner->IsClass()) ||
+                    (h.assembly != 0u && edk::ids::AssemblyKindOf(h.assembly) == edk::ids::AssemblyKind::Class);
+                if (is_class) continue;
+                if (owner && owner->IsWindow() && !windows_on) continue;
+                if (qualified) {
+                    const eobjparse::sections::ModuleRecord* mod = nullptr;
+                    std::string_view mod_name;
+                    if (is_imported_module_handler(*req.project, h, owner, &mod_name, &mod)) {
+                        const bool match_mod = mod
+                            ? module_record_matches_qualifier(*mod, sub_call.source)
+                            : (!mod_name.empty() && ascii_iequal(mod_name, sub_call.source));
+                        if (!match_mod) continue;
+                    } else if (!owner || !ascii_iequal(owner->name, sub_call.source)) {
+                        continue;
+                    }
+                }
                 add_sub_ptr(h.name, format_handler_sig(h, req.project, req.sdk),
                             describe_type(req.project, req.sdk, h.resultType), 40);
             }
         }
         finalize_candidates(res.items, req.max_items, q.empty());
-        suppress_noop_exact_match(res.items, q, "&", req.manual_trigger);
+        suppress_noop_exact_match(res.items, q, qualified ? std::string_view{} : std::string_view("&"), req.manual_trigger);
         return res;
     }
 
@@ -1035,22 +1125,21 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
 
     if (!call.source.empty()) {
         res.context_label = std::string(call.source) + "::";
+        const bool windows_on_qual = !req.project || project_windows_enabled(*req.project);
         for (const auto& sub : live.subs) {
-            if (sub.owner_assembly == "__HIDDEN_TEMP_MOD__") continue;
-            const bool is_cur = sub.in_active_assembly || is_current_assembly_name(sub.owner_assembly);
-            if (sub.is_ordinary() && ascii_iequal(sub.owner_assembly, call.source) &&
-                (sub.is_public || is_cur)) {
+            if (!sub.owner_class.empty() || sub.owner_assembly == "__HIDDEN_TEMP_MOD__") continue;
+            if (sub.owner_is_window && !windows_on_qual) continue;
+            if (ascii_iequal(sub.owner_assembly, call.source)) {
                 try_add(sub.name, {}, format_live_sub_sig(sub), sub.return_type, "子程序",
                         CompletionKind::Command, true, 40);
             }
         }
         if (req.project) for (const auto& a : req.project->program.assemblies) {
             if (is_imported_module_assembly(*req.project, a)) continue;
-            if (!a.IsOrdinary() || !ascii_iequal(a.name, call.source) || !declaration_enabled(*req.project, a)) continue;
-            const bool is_cur = (req.assembly && req.assembly->id == a.id) || is_current_assembly_name(a.name);
+            if (a.IsClass() || (a.IsWindow() && !windows_on_qual) || !ascii_iequal(a.name, call.source) ||
+                !declaration_enabled(*req.project, a)) continue;
             for (const auto& h : req.project->program.handlers) {
-                if (h.assembly != a.id || (!h.IsPublic() && !is_cur) ||
-                    !declaration_enabled(*req.project, h)) continue;
+                if (h.assembly != a.id || !declaration_enabled(*req.project, h)) continue;
                 try_add(h.name, {}, format_handler_sig(h, req.project, req.sdk),
                         describe_type(req.project, req.sdk, h.resultType), "子程序", CompletionKind::Command, true, 40);
             }
@@ -1062,8 +1151,12 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
                 if (owner && owner->IsClass()) continue;
                 if (h.assembly != 0u && edk::ids::AssemblyKindOf(h.assembly) == edk::ids::AssemblyKind::Class) continue;
                 std::string_view mod_name;
-                if (!is_imported_module_handler(*req.project, h, owner, &mod_name) || mod_name.empty()) continue;
-                if (!ascii_iequal(mod_name, call.source)) continue;
+                const eobjparse::sections::ModuleRecord* mod_rec = nullptr;
+                if (!is_imported_module_handler(*req.project, h, owner, &mod_name, &mod_rec)) continue;
+                const bool matched_mod = mod_rec
+                    ? module_record_matches_qualifier(*mod_rec, call.source)
+                    : (!mod_name.empty() && ascii_iequal(mod_name, call.source));
+                if (!matched_mod) continue;
                 if (owner && !declaration_enabled(*req.project, *owner)) continue;
                 if (!declaration_enabled(*req.project, h)) continue;
                 if (!seen_prefix_mod_cmds.insert(fold_ident_key(h.name)).second) continue;
@@ -1072,8 +1165,8 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
             }
             for (const auto& d : req.project->program.dllCommands) {
                 if (!d.IsHidden() || d.name.empty() || !declaration_enabled(*req.project, d)) continue;
-                const std::string_view mod_name = find_module_name_for_id(*req.project, d.id);
-                if (mod_name.empty() || !ascii_iequal(mod_name, call.source)) continue;
+                const auto* mod_rec = find_module_record_for_id(*req.project, d.id);
+                if (!mod_rec || !module_record_matches_qualifier(*mod_rec, call.source)) continue;
                 if (!seen_prefix_mod_cmds.insert(fold_ident_key(d.name)).second) continue;
                 std::string det = d.library.empty() ? d.api : (d.library + "!" + d.api);
                 try_add(d.name, d.api, std::move(det),
@@ -1081,15 +1174,34 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
             }
         }
         if (req.sdk) {
+            auto mod_source_matches = [&](std::string_view src) -> bool {
+                if (ascii_iequal(src, call.source)) return true;
+                if (req.project) {
+                    for (const auto& mod : req.project->moduleRecords.modules) {
+                        if (module_record_matches_qualifier(mod, src) &&
+                            module_record_matches_qualifier(mod, call.source)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
             for (const auto& sub : req.sdk->module_commands()) {
-                if (ascii_iequal(sub.source, call.source)) {
+                if (mod_source_matches(sub.source)) {
                     if (!seen_prefix_mod_cmds.insert(fold_ident_key(sub.name)).second) continue;
                     try_add(sub.name, {}, sub.signature, {}, "易模块", CompletionKind::Command, true, 32);
                 }
             }
+            auto lib_slot_matches = [&](uint16_t slot) -> bool {
+                if (req.sdk->matches_library(slot, call.source)) return true;
+                if (req.project && slot < req.project->program.libraries.size()) {
+                    return matches_library_descriptor_qualifier(slot, req.project->program.libraries[slot], call.source);
+                }
+                return false;
+            };
             for (const auto& cmd : req.sdk->commands()) {
                 if (cmd.hidden || cmd.category == -1 || is_algui_internal_cmd(cmd) ||
-                    !req.sdk->matches_library(cmd.library_slot, call.source) ||
+                    !lib_slot_matches(cmd.library_slot) ||
                     !sdk_cmd_allowed(req, cmd)) continue;
                 try_add(cmd.name, cmd.english, format_sdk_cmd_detail(cmd),
                         describe_type(req.project, req.sdk, cmd.return_type), "支持库命令", CompletionKind::Command, true, 30);
@@ -1269,10 +1381,8 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
         std::string qualified;
         if (is_callable_ambiguous(s.name)) {
             if (!owner_nm.empty()) kind_tag = "子程序 · " + owner_nm;
-            if (s.is_ordinary() && !owner_nm.empty() && (s.is_public || is_cur)) {
+            if (s.owner_class.empty() && !owner_nm.empty()) {
                 qualified = owner_nm + "::" + s.name;
-            } else if (s.is_ordinary() && !s.is_public && !owner_nm.empty()) {
-                det += "  [" + owner_nm + " · 非公开]";
             }
         }
         try_add(s.name, {}, std::move(det), s.return_type,
@@ -1347,16 +1457,13 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
                         "类方法", CompletionKind::Command, true, bonus);
                 continue;
             }
-            const bool is_ordinary = owner ? owner->IsOrdinary() : (!is_class && !is_window);
             std::string det = format_handler_sig(h, req.project, req.sdk);
             std::string kind_tag = "子程序";
             std::string qualified;
             if (is_callable_ambiguous(h.name)) {
                 if (!owner_nm.empty()) kind_tag = "子程序 · " + owner_nm;
-                if (is_ordinary && !owner_nm.empty() && (h.IsPublic() || is_cur)) {
+                if (!owner_nm.empty()) {
                     qualified = owner_nm + "::" + h.name;
-                } else if (is_ordinary && !h.IsPublic() && !owner_nm.empty()) {
-                    det += "  [" + owner_nm + " · 非公开]";
                 }
             }
             try_add(h.name, {}, std::move(det),
@@ -1510,7 +1617,9 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
             c.kind_tag = cmd.library_slot == 0u ? "核心命令" : "支持库命令";
             if (is_callable_ambiguous(cmd.name) || !req.sdk->find_global_command(cmd.name, target_os)) {
                 const auto* lib = req.sdk->find_library_info(cmd.library_slot);
-                const std::string qual = lib ? (!lib->file_stem.empty() ? lib->file_stem : lib->name) : std::string{};
+                const std::string qual = lib
+                    ? (!lib->file_stem.empty() ? lib->file_stem : strip_spaces_utf8(lib->name))
+                    : std::string{};
                 if (!qual.empty()) {
                     c.label = c.insert_text = qual + "::" + cmd.name;
                     c.kind_tag += " · " + qual;

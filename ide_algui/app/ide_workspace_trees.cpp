@@ -1,10 +1,12 @@
 #include "ide_app.hpp"
 #include <eobjparse/universal_controls.hpp>
+#include "ide_core/ide_ez_project_io.hpp"
 #include "ide_core/ide_lib_discovery.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
 #include "ide_core/ide_user_hint_table.hpp"
 #include "ide_core/ide_text_utils.hpp"
 
+#include <algorithm>
 #include <set>
 #include <unordered_set>
 
@@ -43,12 +45,45 @@ bool ide_hint_pane_active(const IdeApp& app) {
 }
 
 
+static std::string render_hint_doc_plain_text(const core::HintTableDoc& doc) {
+    std::string out;
+    for (size_t si = 0; si < doc.segs.size(); ++si) {
+        if (si > 0 && !out.empty()) out += "\n";
+        for (const auto& r : doc.segs[si].rows) {
+            if (r.kind == 4) continue;
+            std::string line;
+            for (const auto& c : r.cells) {
+                if (c.text.empty()) continue;
+                if (!line.empty()) line += "  ";
+                line += c.text;
+            }
+            if (!line.empty()) {
+                if (!out.empty()) out += "\n";
+                out += line;
+            }
+        }
+    }
+    return out;
+}
+
 void show_ide_hint_doc(IdeApp& app, const std::string& hint_utf8, core::HintTableDoc doc,
                        bool activate_tab, bool update_status) {
-    show_ide_hint(app, hint_utf8, activate_tab, update_status);
+    std::string effective = hint_utf8;
+    if (!doc.empty()) {
+        const bool looks_bare =
+            effective.find('\n') == std::string::npos &&
+            effective.find("：") == std::string::npos &&
+            effective.find(':') == std::string::npos &&
+            effective.find('(') == std::string::npos;
+        if (looks_bare) {
+            std::string rendered = render_hint_doc_plain_text(doc);
+            if (!rendered.empty()) effective = std::move(rendered);
+        }
+    }
+    show_ide_hint(app, effective, activate_tab, update_status);
     if (!doc.empty()) {
         app.hint_doc = doc;
-        hint_table_set_doc(app, hint_utf8, app.hint_doc);
+        hint_table_set_doc(app, effective, app.hint_doc);
     }
 }
 
@@ -116,12 +151,35 @@ void populate_library_tree(IdeApp& app) {
     const std::string q_const = (!raw_q.empty() && raw_q.front() == '#') ? raw_q.substr(1) : raw_q;
     std::vector<int32_t> expand_roots;
 
-    auto match_entry = [](const std::string& q, std::string_view name,
-                          std::string_view eng, std::string_view exp) -> bool {
+    auto contains_icase_sv = [](std::string_view hay, std::string_view needle) -> bool {
+        if (needle.empty()) return true;
+        if (hay.size() < needle.size()) return false;
+        auto low = [](unsigned char c) -> unsigned char {
+            return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c - 'A' + 'a') : c;
+        };
+        const size_t limit = hay.size() - needle.size();
+        const unsigned char first = low(static_cast<unsigned char>(needle[0]));
+        for (size_t i = 0; i <= limit; ++i) {
+            if (low(static_cast<unsigned char>(hay[i])) != first) continue;
+            bool ok = true;
+            for (size_t j = 1; j < needle.size(); ++j) {
+                if (low(static_cast<unsigned char>(hay[i + j])) !=
+                    low(static_cast<unsigned char>(needle[j]))) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) return true;
+        }
+        return false;
+    };
+
+    auto match_entry = [&](const std::string& q, std::string_view name,
+                           std::string_view eng, std::string_view exp) -> bool {
         if (q.empty()) return true;
-        if (CheckedListModel::contains_icase(std::string(name), q) ||
-            CheckedListModel::contains_icase(std::string(eng), q) ||
-            CheckedListModel::contains_icase(std::string(exp), q)) {
+        if (contains_icase_sv(name, q) ||
+            contains_icase_sv(eng, q) ||
+            contains_icase_sv(exp, q)) {
             return true;
         }
         return static_cast<bool>(core::match_symbol_utf8(name, eng, q));
@@ -150,6 +208,36 @@ void populate_library_tree(IdeApp& app) {
         app.lib_model.add(-1, "未加载核心支持库（请配置支持库目录）", CompIcon::Folder,
                           -1, "", -1, tip.c_str());
     }
+
+    // 预按支持库槽位分组一次（O(C+T+K) 替代 O(L*(C+T+K))）
+    std::unordered_map<uint16_t, std::vector<const core::SdkCommandMeta*>> cmds_by_slot;
+    std::unordered_map<uint16_t, std::vector<const core::SdkTypeMeta*>> types_by_slot;
+    std::unordered_map<uint16_t, std::vector<const core::SdkConstMeta*>> consts_by_slot;
+    if (!slots.empty()) {
+        for (const auto& cmd : app.sdk_meta.commands()) {
+            cmds_by_slot[cmd.library_slot].push_back(&cmd);
+        }
+        for (const auto& t : app.sdk_meta.types()) {
+            types_by_slot[t.library_slot].push_back(&t);
+        }
+        for (const auto& c : app.sdk_meta.constants()) {
+            consts_by_slot[c.library_slot].push_back(&c);
+        }
+        if (raw_q.empty()) {
+            app.lib_model.nodes.reserve(
+                app.sdk_meta.commands().size() +
+                app.sdk_meta.types().size() * 4u +
+                app.sdk_meta.constants().size() + 64u);
+        }
+    }
+    static const std::unordered_map<std::string_view, CompIcon> kCompIconByName = [] {
+        std::unordered_map<std::string_view, CompIcon> m;
+        m.reserve(std::size(kComponents) * 2u);
+        for (const auto& c : kComponents) {
+            if (c.name && *c.name) m.emplace(c.name, c.icon);
+        }
+        return m;
+    }();
 
     const edk::abi::OsFlag target_os = active_project_target_os(app);
 
@@ -185,15 +273,17 @@ void populate_library_tree(IdeApp& app) {
         std::vector<std::vector<const core::SdkCommandMeta*>> by_cat(li.categories.size());
         int32_t total_cmds = 0;
         size_t matched_cmds = 0;
-        for (const auto& cmd : app.sdk_meta.commands()) {
-            if (cmd.library_slot != slot) continue;
-            ++total_cmds;
-            if (cmd.hidden || cmd.category <= 0 || static_cast<size_t>(cmd.category) > li.categories.size()) {
-                continue;
+        if (auto it = cmds_by_slot.find(slot); it != cmds_by_slot.end()) {
+            for (const auto* cmd_p : it->second) {
+                const auto& cmd = *cmd_p;
+                ++total_cmds;
+                if (cmd.hidden || cmd.category <= 0 || static_cast<size_t>(cmd.category) > li.categories.size()) {
+                    continue;
+                }
+                if (!match_entry(raw_q, cmd.name, cmd.english, cmd.explain)) continue;
+                by_cat[static_cast<size_t>(cmd.category - 1)].push_back(&cmd);
+                ++matched_cmds;
             }
-            if (!match_entry(raw_q, cmd.name, cmd.english, cmd.explain)) continue;
-            by_cat[static_cast<size_t>(cmd.category - 1)].push_back(&cmd);
-            ++matched_cmds;
         }
 
         // 2) 数据类型（排除 Hidden/Error，并按原版顺序装配子节点：方法 -> 属性 -> 成员/枚举值 -> 事件）
@@ -206,65 +296,71 @@ void populate_library_tree(IdeApp& app) {
         };
         std::vector<TypeBranch> matched_types;
         int32_t total_types = 0;
-        for (const auto& t : app.sdk_meta.types()) {
-            if (t.library_slot != slot) continue;
-            ++total_types;
-            if (t.hidden || t.name.empty()) continue;
+        if (auto it = types_by_slot.find(slot); it != types_by_slot.end()) {
+            matched_types.reserve(it->second.size());
+            for (const auto* t_p : it->second) {
+                const auto& t = *t_p;
+                ++total_types;
+                if (t.hidden || t.name.empty()) continue;
 
-            const bool type_self_match = match_entry(raw_q, t.name, t.english, t.explain);
-            TypeBranch tb;
-            tb.type = &t;
+                const bool type_self_match = match_entry(raw_q, t.name, t.english, t.explain);
+                TypeBranch tb;
+                tb.type = &t;
 
-            // (a) 成员命令（对象方法）
-            for (uint32_t mid : t.method_cmd_ids) {
-                const auto* mc = app.sdk_meta.find_command_by_id(slot, mid);
-                if (!mc || mc->name.empty()) continue;
-                const auto st = static_cast<edk::abi::CommandState>(mc->state);
-                if (edk::abi::HasFlag(st, edk::abi::CommandState::Hidden | edk::abi::CommandState::Error)) {
-                    continue;
+                // (a) 成员命令（对象方法）
+                for (uint32_t mid : t.method_cmd_ids) {
+                    const auto* mc = app.sdk_meta.find_command_by_id(slot, mid);
+                    if (!mc || mc->name.empty()) continue;
+                    const auto st = static_cast<edk::abi::CommandState>(mc->state);
+                    if (edk::abi::HasFlag(st, edk::abi::CommandState::Hidden | edk::abi::CommandState::Error)) {
+                        continue;
+                    }
+                    if (type_self_match || match_entry(raw_q, mc->name, mc->english, mc->explain)) {
+                        tb.methods.push_back(mc);
+                    }
                 }
-                if (type_self_match || match_entry(raw_q, mc->name, mc->english, mc->explain)) {
-                    tb.methods.push_back(mc);
+                // (b) 成员属性（窗口组件跳过前 8 个固定通用属性 左边..鼠标指针，对齐原版 PopulateWorkTree:1540）
+                for (const auto& p : t.properties) {
+                    if (p.is_element || p.name.empty()) continue;
+                    if (t.is_window_unit && p.member_id <= 8u) continue;
+                    if (type_self_match || match_entry(raw_q, p.name, p.english, p.explain)) {
+                        tb.props.push_back(&p);
+                    }
                 }
-            }
-            // (b) 成员属性（窗口组件跳过前 8 个固定通用属性 左边..鼠标指针，对齐原版 PopulateWorkTree:1540）
-            for (const auto& p : t.properties) {
-                if (p.is_element || p.name.empty()) continue;
-                if (t.is_window_unit && p.member_id <= 8u) continue;
-                if (type_self_match || match_entry(raw_q, p.name, p.english, p.explain)) {
-                    tb.props.push_back(&p);
+                // (c) 子数据成员 / 枚举常量值
+                for (const auto& el : t.properties) {
+                    if (!el.is_element || el.name.empty()) continue;
+                    if (type_self_match || match_entry(raw_q, el.name, el.english, el.explain)) {
+                        tb.elements.push_back(&el);
+                    }
                 }
-            }
-            // (c) 子数据成员 / 枚举常量值
-            for (const auto& el : t.properties) {
-                if (!el.is_element || el.name.empty()) continue;
-                if (type_self_match || match_entry(raw_q, el.name, el.english, el.explain)) {
-                    tb.elements.push_back(&el);
+                // (d) 组件事件
+                for (const auto& ev : t.events) {
+                    if (ev.name.empty()) continue;
+                    if (type_self_match || match_entry(raw_q, ev.name, "", ev.explain)) {
+                        tb.events.push_back(&ev);
+                    }
                 }
-            }
-            // (d) 组件事件
-            for (const auto& ev : t.events) {
-                if (ev.name.empty()) continue;
-                if (type_self_match || match_entry(raw_q, ev.name, "", ev.explain)) {
-                    tb.events.push_back(&ev);
-                }
-            }
 
-            if (type_self_match || !tb.methods.empty() || !tb.props.empty() ||
-                !tb.elements.empty() || !tb.events.empty()) {
-                matched_types.push_back(std::move(tb));
+                if (type_self_match || !tb.methods.empty() || !tb.props.empty() ||
+                    !tb.elements.empty() || !tb.events.empty()) {
+                    matched_types.push_back(std::move(tb));
+                }
             }
         }
 
         // 3) 库常量
         std::vector<const core::SdkConstMeta*> matched_consts;
         int32_t total_consts = 0;
-        for (const auto& c : app.sdk_meta.constants()) {
-            if (c.library_slot != slot) continue;
-            ++total_consts;
-            if (c.name.empty()) continue;
-            if (!match_entry(q_const, c.name, c.english, c.explain)) continue;
-            matched_consts.push_back(&c);
+        if (auto it = consts_by_slot.find(slot); it != consts_by_slot.end()) {
+            matched_consts.reserve(it->second.size());
+            for (const auto* c_p : it->second) {
+                const auto& c = *c_p;
+                ++total_consts;
+                if (c.name.empty()) continue;
+                if (!match_entry(q_const, c.name, c.english, c.explain)) continue;
+                matched_consts.push_back(&c);
+            }
         }
 
         if (!raw_q.empty() && matched_cmds == 0 && matched_types.empty() && matched_consts.empty() &&
@@ -338,11 +434,10 @@ void populate_library_tree(IdeApp& app) {
                 if (tm.is_window_unit) {
                     if (tm.name == "窗口" || tm.name == "页面") {
                         ticon = CompIcon::ProgForm;
+                    } else if (auto it = kCompIconByName.find(tm.name); it != kCompIconByName.end()) {
+                        ticon = it->second;
                     } else {
                         ticon = guess_extra_unit_icon(tm.name);
-                        for (const auto& c : kComponents) {
-                            if (tm.name == c.name) { ticon = c.icon; break; }
-                        }
                     }
                 } else if (tm.is_enum) {
                     ticon = CompIcon::LibConstGroup;
@@ -447,6 +542,7 @@ void populate_library_tree(IdeApp& app) {
 
     if (app.lib_tree) {
         const bool expand_all = !raw_q.empty();
+        algui_tree_begin_update(app.lib_tree);
         bind_tree_model(app.lib_tree, app.lib_model, app, expand_all);
         if (!expand_all) {
             const size_t max_auto_expand = (expand_roots.size() <= 3u) ? expand_roots.size() : 1u;
@@ -454,6 +550,7 @@ void populate_library_tree(IdeApp& app) {
                 algui_tree_expand(app.lib_tree, expand_roots[i], 1);
             }
         }
+        algui_tree_end_update(app.lib_tree);
     }
 }
 
@@ -472,7 +569,7 @@ static void refresh_module_symbols(IdeApp& app) {
     std::string key = doc.path_utf8;
     for (const auto& ref : refs) {
         if (ref.path.empty()) continue;
-        const std::string resolved = core::resolve_module_reference_path(
+        const std::string resolved = core::resolve_module_reference_path_cached(
             ref.path, doc.path_utf8, app.general_settings.module_dirs);
         if (resolved.empty()) continue;
         const auto password = core::lookup_module_password(doc, ref.path, ref.name);
@@ -483,6 +580,10 @@ static void refresh_module_symbols(IdeApp& app) {
              + (password.empty() ? "-" : "+");
     }
     if (app.sdk_meta.has_module_index(key)) return;
+    if (inputs.empty()) {
+        app.sdk_meta.set_module_index(std::move(key), {});
+        return;
+    }
     app.sdk_meta.set_module_index(std::move(key), std::async(std::launch::async, [inputs = std::move(inputs)] {
         core::SdkMetadataIndex::ModuleIndex commands;
         for (const auto& input : inputs) {
@@ -564,8 +665,21 @@ void populate_program_tree(IdeApp& app) {
         app.prog_model.add(r_data, "模块引用表 (0)", CompIcon::ProgModGroup, -1, "dialog:module_manager");
     } else {
         const auto& raw = app.project_doc.raw;
-        const auto pic_res = core::list_binary_resources(raw, edk::ids::ResourceKind::Picture);
-        const auto snd_res = core::list_binary_resources(raw, edk::ids::ResourceKind::Sound);
+        struct BinaryResHeader {
+            uint32_t    id = 0;
+            std::string name;
+            size_t      byte_size = 0;
+        };
+        std::vector<BinaryResHeader> pic_res;
+        std::vector<BinaryResHeader> snd_res;
+        for (const auto& c : raw.resource.constants) {
+            if (c.hidden) continue;
+            if (c.kind == edk::ids::ResourceKind::Picture) {
+                pic_res.push_back({c.id, c.name, core::binary_resource_payload_span(c).size()});
+            } else if (c.kind == edk::ids::ResourceKind::Sound) {
+                snd_res.push_back({c.id, c.name, core::binary_resource_payload_span(c).size()});
+            }
+        }
 
         // Match the MFC program tree: hide imported-module declaration stubs
         // covered by raw.moduleRecords (ID range or consecutive assembly-table
@@ -597,7 +711,7 @@ void populate_program_tree(IdeApp& app) {
         auto add_pic_node = [&](int32_t parent_id, size_t pi) {
             const auto& pic = pic_res[pi];
             const std::string lbl = "图片资源: " + (pic.name.empty() ? "未命名图片" : pic.name) +
-                                    " (" + std::to_string(pic.data.size()) + "B)";
+                                    " (" + std::to_string(pic.byte_size) + "B)";
             const std::string rk = "res:pic:" + std::to_string(pic.id);
             app.prog_model.add(parent_id, lbl.c_str(), CompIcon::ProgResPic, -1, rk.c_str(),
                                -1, "", "", TreeNodeKind::PicResource, -1, pic.id);
@@ -605,7 +719,7 @@ void populate_program_tree(IdeApp& app) {
         auto add_snd_node = [&](int32_t parent_id, size_t si) {
             const auto& snd = snd_res[si];
             const std::string lbl = "声音资源: " + (snd.name.empty() ? "未命名声音" : snd.name) +
-                                    " (" + std::to_string(snd.data.size()) + "B)";
+                                    " (" + std::to_string(snd.byte_size) + "B)";
             const std::string rk = "res:snd:" + std::to_string(snd.id);
             app.prog_model.add(parent_id, lbl.c_str(), CompIcon::ProgResSnd, -1, rk.c_str(),
                                -1, "", "", TreeNodeKind::SoundResource, -1, snd.id);
@@ -817,28 +931,117 @@ void populate_program_tree(IdeApp& app) {
         const auto& mods = raw.moduleRecords.modules;
         const std::string mod_hdr = "模块引用表 (" + std::to_string(mods.size()) + ")";
         const int32_t r_mod = app.prog_model.add(r_data, mod_hdr.c_str(), CompIcon::ProgModGroup, -1, "dialog:module_manager");
-        auto id_in_mod_ranges = [](const eobjparse::sections::ModuleRecord& mr, uint32_t id) -> bool {
-            if (id == 0u) return false;
-            const uint32_t hi = id & 0xFF000000u;
-            const uint32_t lo = id & 0x00FFFFFFu;
-            for (const auto& r : mr.ranges) {
-                if ((r.id & 0xFF000000u) != hi) continue;
+
+        // 预建按高字节分桶的排序区间表，一次线性扫描把全部模块声明桩归入对应模块（O((A+H+D+G+L+C) log R)）
+        struct ModIdRangeEntry {
+            uint32_t base = 0;
+            uint32_t end = 0;
+            uint32_t prefix_max_end = 0;
+            size_t   mod_idx = 0;
+        };
+        struct ModSymbolBucket {
+            std::vector<const eobjparse::sections::Assembly*> classes;
+            std::unordered_set<uint32_t> class_ids;
+            std::vector<const eobjparse::sections::Handler*> subs;
+            std::unordered_map<uint32_t, std::vector<const eobjparse::sections::Handler*>> cls_methods;
+            std::vector<const eobjparse::sections::DataType*> dts;
+            std::vector<const eobjparse::sections::Variable*> globals;
+            std::vector<const eobjparse::sections::DllCommand*> dlls;
+            std::vector<const eobjparse::sections::ResourceConstant*> consts;
+        };
+        std::vector<ModSymbolBucket> mod_buckets(mods.size());
+        std::unordered_map<uint32_t, std::vector<ModIdRangeEntry>> mod_ranges_by_hi;
+        for (size_t mi = 0; mi < mods.size(); ++mi) {
+            for (const auto& r : mods[mi].ranges) {
+                if (r.count == 0u) continue;
+                const uint32_t hi = r.id & 0xFF000000u;
                 const uint32_t base = r.id & 0x00FFFFFFu;
-                if (lo >= base && lo < base + r.count) return true;
+                const uint32_t end = (r.count > 0x01000000u - base) ? 0x01000000u : (base + r.count);
+                mod_ranges_by_hi[hi].push_back({base, end, 0u, mi});
             }
-            return false;
+        }
+        for (auto& [hi, vec] : mod_ranges_by_hi) {
+            std::sort(vec.begin(), vec.end(), [](const ModIdRangeEntry& a, const ModIdRangeEntry& b) {
+                return a.base < b.base || (a.base == b.base && a.mod_idx < b.mod_idx);
+            });
+            uint32_t cur_max = 0u;
+            for (auto& e : vec) {
+                if (e.end > cur_max) cur_max = e.end;
+                e.prefix_max_end = cur_max;
+            }
+        }
+        auto for_each_owner_mod = [&](uint32_t id, auto&& on_mod) {
+            if (id == 0u || mod_ranges_by_hi.empty()) return;
+            const auto it = mod_ranges_by_hi.find(id & 0xFF000000u);
+            if (it == mod_ranges_by_hi.end()) return;
+            const uint32_t lo = id & 0x00FFFFFFu;
+            const auto& vec = it->second;
+            auto hi_it = std::upper_bound(vec.begin(), vec.end(), lo,
+                [](uint32_t v, const ModIdRangeEntry& e) { return v < e.base; });
+            size_t pos = static_cast<size_t>(hi_it - vec.begin());
+            while (pos > 0) {
+                --pos;
+                if (vec[pos].prefix_max_end <= lo) break;
+                if (lo < vec[pos].end) {
+                    on_mod(vec[pos].mod_idx);
+                }
+            }
         };
-        auto mod_type_name = [&](uint32_t dt) -> std::string {
-            if (dt == 0u) return {};
-            std::string t = ec::core::type_name(raw, dt);
-            if (!t.empty() && !t.starts_with("类型_")) return t;
-            t = app.sdk_meta.resolve_type_name(dt);
-            if (!t.empty()) return t;
-            return ec::core::type_name(raw, dt);
-        };
+        if (!mod_ranges_by_hi.empty()) {
+            for (const auto& a : raw.program.assemblies) {
+                if (!a.IsClass()) continue;
+                for_each_owner_mod(a.id, [&](size_t mi) {
+                    auto& b = mod_buckets[mi];
+                    if (b.class_ids.insert(a.id).second) b.classes.push_back(&a);
+                });
+            }
+            for (const auto& h : raw.program.handlers) {
+                if (h.name.empty()) continue;
+                for_each_owner_mod(h.id, [&](size_t mi) {
+                    auto& b = mod_buckets[mi];
+                    if (b.class_ids.contains(h.assembly)) {
+                        if (h.name != "_初始化" && h.name != "_销毁") {
+                            auto& mv = b.cls_methods[h.assembly];
+                            if (mv.empty() || mv.back() != &h) mv.push_back(&h);
+                        }
+                    } else {
+                        if (b.subs.empty() || b.subs.back() != &h) b.subs.push_back(&h);
+                    }
+                });
+            }
+            for (const auto& dt : raw.program.dataTypes) {
+                if (dt.name.empty()) continue;
+                for_each_owner_mod(dt.id, [&](size_t mi) {
+                    auto& v = mod_buckets[mi].dts;
+                    if (v.empty() || v.back() != &dt) v.push_back(&dt);
+                });
+            }
+            for (const auto& g : raw.program.globals) {
+                if (g.name.empty()) continue;
+                for_each_owner_mod(g.id, [&](size_t mi) {
+                    auto& v = mod_buckets[mi].globals;
+                    if (v.empty() || v.back() != &g) v.push_back(&g);
+                });
+            }
+            for (const auto& d : raw.program.dllCommands) {
+                if (d.name.empty()) continue;
+                for_each_owner_mod(d.id, [&](size_t mi) {
+                    auto& v = mod_buckets[mi].dlls;
+                    if (v.empty() || v.back() != &d) v.push_back(&d);
+                });
+            }
+            for (const auto& c : raw.resource.constants) {
+                if (c.name.empty()) continue;
+                for_each_owner_mod(c.id, [&](size_t mi) {
+                    auto& v = mod_buckets[mi].consts;
+                    if (v.empty() || v.back() != &c) v.push_back(&c);
+                });
+            }
+        }
+
         for (size_t mi = 0; mi < mods.size(); ++mi) {
             const auto& m = mods[mi];
-            const std::string resolved = core::resolve_module_reference_path(
+            const std::string resolved = core::resolve_module_reference_path_cached(
                 m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
             const std::string base_name = m.name.empty() ? ("模块" + std::to_string(mi + 1)) : m.name;
             std::string ml = base_name;
@@ -865,41 +1068,14 @@ void populate_program_tree(IdeApp& app) {
                 }
             }
 
-            // 收集属于该易模块的公开声明桩（全部来自内存已同步声明，零额外磁盘开销）
-            std::vector<const eobjparse::sections::Assembly*> mod_classes;
-            std::unordered_set<uint32_t> mod_class_ids;
-            for (const auto& a : raw.program.assemblies) {
-                if (a.IsClass() && id_in_mod_ranges(m, a.id)) {
-                    mod_classes.push_back(&a);
-                    mod_class_ids.insert(a.id);
-                }
-            }
-            std::vector<const eobjparse::sections::Handler*> mod_subs;
-            std::unordered_map<uint32_t, std::vector<const eobjparse::sections::Handler*>> mod_cls_methods;
-            for (const auto& h : raw.program.handlers) {
-                if (!id_in_mod_ranges(m, h.id) || h.name.empty()) continue;
-                if (mod_class_ids.contains(h.assembly)) {
-                    if (h.name != "_初始化" && h.name != "_销毁") mod_cls_methods[h.assembly].push_back(&h);
-                } else {
-                    mod_subs.push_back(&h);
-                }
-            }
-            std::vector<const eobjparse::sections::DataType*> mod_dts;
-            for (const auto& dt : raw.program.dataTypes) {
-                if (id_in_mod_ranges(m, dt.id) && !dt.name.empty()) mod_dts.push_back(&dt);
-            }
-            std::vector<const eobjparse::sections::Variable*> mod_globals;
-            for (const auto& g : raw.program.globals) {
-                if (id_in_mod_ranges(m, g.id) && !g.name.empty()) mod_globals.push_back(&g);
-            }
-            std::vector<const eobjparse::sections::DllCommand*> mod_dlls;
-            for (const auto& d : raw.program.dllCommands) {
-                if (id_in_mod_ranges(m, d.id) && !d.name.empty()) mod_dlls.push_back(&d);
-            }
-            std::vector<const eobjparse::sections::ResourceConstant*> mod_consts;
-            for (const auto& c : raw.resource.constants) {
-                if (id_in_mod_ranges(m, c.id) && !c.name.empty()) mod_consts.push_back(&c);
-            }
+            const auto& bucket = mod_buckets[mi];
+            const auto& mod_classes = bucket.classes;
+            const auto& mod_subs = bucket.subs;
+            const auto& mod_cls_methods = bucket.cls_methods;
+            const auto& mod_dts = bucket.dts;
+            const auto& mod_globals = bucket.globals;
+            const auto& mod_dlls = bucket.dlls;
+            const auto& mod_consts = bucket.consts;
 
             std::string mod_detail = "易模块：" + base_name + "  [" + status_tag + "]\n";
             mod_detail += "路径：" + (!resolved.empty() ? resolved : m.path) + "\n";
@@ -928,32 +1104,15 @@ void populate_program_tree(IdeApp& app) {
                     -1, "", "", TreeNodeKind::ModuleSymbol, -1, 0,
                     static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
             };
-            auto format_sub_detail = [&](const eobjparse::sections::Handler& h, const std::string& cls_name) {
-                std::string s = "[" + base_name;
-                if (!cls_name.empty()) s += " -> " + cls_name;
-                s += "] " + h.name + " (";
-                for (size_t ai = 0; ai < h.argumentVariables.size(); ++ai) {
-                    if (ai > 0) s += ", ";
-                    const auto& a = h.argumentVariables[ai];
-                    s += a.name.empty() ? ("参数" + std::to_string(ai + 1)) : a.name;
-                    const std::string tn = mod_type_name(a.type);
-                    if (!tn.empty()) s += ": " + tn;
-                }
-                s += ")";
-                const std::string rt = mod_type_name(h.resultType);
-                if (!rt.empty()) s += " -> " + rt;
-                if (!h.remark.empty()) s += "\n" + h.remark;
-                return s;
-            };
 
+            // 模块公开符号叶子节点的 detail_text 保持空串，选中时按需通过 build_prog_module_node_doc 惰性生成
             if (!mod_subs.empty()) {
                 const int32_t g_sub = add_mod_folder("公开子程序 (" + std::to_string(mod_subs.size()) + ")");
                 for (const auto* h : mod_subs) {
-                    const std::string det = format_sub_detail(*h, {});
                     const std::string ins = h->name + " ()";
                     const int32_t nid = app.prog_model.add(
                         g_sub, h->name.c_str(), CompIcon::LibCmd, -1, "",
-                        -1, det.c_str(), ins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        -1, "", ins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
                         static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
                     auto& nd = app.prog_model.nodes[static_cast<size_t>(nid)];
                     nd.hint_kind = 11;
@@ -965,12 +1124,9 @@ void populate_program_tree(IdeApp& app) {
                 const int32_t g_cls = add_mod_folder("类模块 (" + std::to_string(mod_classes.size()) + ")");
                 for (const auto* cls : mod_classes) {
                     const auto mit = mod_cls_methods.find(cls->id);
-                    const size_t mcnt = (mit != mod_cls_methods.end()) ? mit->second.size() : 0u;
-                    std::string cdet = "[" + base_name + "] 类模块 " + cls->name + "（公开方法 " + std::to_string(mcnt) + "）";
-                    if (!cls->remark.empty()) cdet += "\n" + cls->remark;
                     const int32_t cid = app.prog_model.add(
                         g_cls, cls->name.c_str(), CompIcon::ProgClass, -1, "",
-                        -1, cdet.c_str(), cls->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        -1, "", cls->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
                         static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
                     {
                         auto& nd = app.prog_model.nodes[static_cast<size_t>(cid)];
@@ -980,11 +1136,10 @@ void populate_program_tree(IdeApp& app) {
                     }
                     if (mit != mod_cls_methods.end()) {
                         for (const auto* mh : mit->second) {
-                            const std::string mdet = format_sub_detail(*mh, cls->name);
                             const std::string mins = mh->name + " ()";
                             const int32_t mid = app.prog_model.add(
                                 cid, mh->name.c_str(), CompIcon::LibMethod, -1, "",
-                                -1, mdet.c_str(), mins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                                -1, "", mins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
                                 static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
                             auto& nd = app.prog_model.nodes[static_cast<size_t>(mid)];
                             nd.hint_kind = 11;
@@ -998,12 +1153,9 @@ void populate_program_tree(IdeApp& app) {
             if (!mod_dts.empty()) {
                 const int32_t g_dt = add_mod_folder("自定义数据类型 (" + std::to_string(mod_dts.size()) + ")");
                 for (const auto* dt : mod_dts) {
-                    std::string ddet = "[" + base_name + "] 数据类型 " + dt->name +
-                                       "（成员 " + std::to_string(dt->memberList.size()) + "）";
-                    if (!dt->remark.empty()) ddet += "\n" + dt->remark;
                     const int32_t did = app.prog_model.add(
                         g_dt, dt->name.c_str(), CompIcon::ProgDataType, -1, "",
-                        -1, ddet.c_str(), dt->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        -1, "", dt->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
                         static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
                     {
                         auto& nd = app.prog_model.nodes[static_cast<size_t>(did)];
@@ -1013,13 +1165,9 @@ void populate_program_tree(IdeApp& app) {
                     }
                     for (const auto& mem : dt->memberList) {
                         if (mem.name.empty()) continue;
-                        const std::string mt = mod_type_name(mem.type);
-                        std::string mdet = "[" + base_name + " -> " + dt->name + "] 成员 " + mem.name;
-                        if (!mt.empty()) mdet += " : " + mt;
-                        if (!mem.remark.empty()) mdet += "\n" + mem.remark;
                         const int32_t mid = app.prog_model.add(
                             did, mem.name.c_str(), CompIcon::LibProp, -1, "",
-                            -1, mdet.c_str(), mem.name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                            -1, "", mem.name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
                             static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
                         auto& nd = app.prog_model.nodes[static_cast<size_t>(mid)];
                         nd.hint_kind = 14;
@@ -1032,13 +1180,9 @@ void populate_program_tree(IdeApp& app) {
             if (!mod_globals.empty()) {
                 const int32_t g_glb = add_mod_folder("全局变量 (" + std::to_string(mod_globals.size()) + ")");
                 for (const auto* g : mod_globals) {
-                    const std::string gt = mod_type_name(g->type);
-                    std::string gdet = "[" + base_name + "] 全局变量 " + g->name;
-                    if (!gt.empty()) gdet += " : " + gt;
-                    if (!g->remark.empty()) gdet += "\n" + g->remark;
                     const int32_t gid = app.prog_model.add(
                         g_glb, g->name.c_str(), CompIcon::ProgGlobal, -1, "",
-                        -1, gdet.c_str(), g->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        -1, "", g->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
                         static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
                     auto& nd = app.prog_model.nodes[static_cast<size_t>(gid)];
                     nd.hint_kind = 15;
@@ -1049,15 +1193,10 @@ void populate_program_tree(IdeApp& app) {
             if (!mod_dlls.empty()) {
                 const int32_t g_dll = add_mod_folder("动态库命令 (" + std::to_string(mod_dlls.size()) + ")");
                 for (const auto* d : mod_dlls) {
-                    std::string ddet = "[" + base_name + "] 动态库命令 " + d->name;
-                    if (!d->library.empty() || !d->api.empty()) {
-                        ddet += " (" + d->library + (d->api.empty() ? "" : ("!" + d->api)) + ")";
-                    }
-                    if (!d->remark.empty()) ddet += "\n" + d->remark;
                     const std::string dins = d->name + " ()";
                     const int32_t did = app.prog_model.add(
                         g_dll, d->name.c_str(), CompIcon::ProgDll, -1, "",
-                        -1, ddet.c_str(), dins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        -1, "", dins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
                         static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
                     auto& nd = app.prog_model.nodes[static_cast<size_t>(did)];
                     nd.hint_kind = 16;
@@ -1068,14 +1207,10 @@ void populate_program_tree(IdeApp& app) {
             if (!mod_consts.empty()) {
                 const int32_t g_cst = add_mod_folder("公开常量 (" + std::to_string(mod_consts.size()) + ")");
                 for (const auto* c : mod_consts) {
-                    const std::string val = ec::core::format_constant_display(*c);
-                    std::string cdet = "[" + base_name + "] 常量 #" + c->name;
-                    if (!val.empty()) cdet += " = " + val;
-                    if (!c->remark.empty()) cdet += "\n" + c->remark;
                     const std::string cins = "#" + c->name;
                     const int32_t cid = app.prog_model.add(
                         g_cst, c->name.c_str(), CompIcon::ProgConst, -1, "",
-                        -1, cdet.c_str(), cins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        -1, "", cins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
                         static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
                     auto& nd = app.prog_model.nodes[static_cast<size_t>(cid)];
                     nd.hint_kind = 17;
@@ -1233,7 +1368,7 @@ bool build_prog_module_node_doc(const IdeApp& app, const TreeNode& nd, core::Hin
         case 10: { // 易模块根概要
             if (nd.mod_index < 0 || static_cast<size_t>(nd.mod_index) >= raw.moduleRecords.modules.size()) return false;
             const auto& m = raw.moduleRecords.modules[static_cast<size_t>(nd.mod_index)];
-            const std::string resolved = core::resolve_module_reference_path(
+            const std::string resolved = core::resolve_module_reference_path_cached(
                 m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
             auto in_ranges = [&](uint32_t id) {
                 const uint32_t hi = id & 0xFF000000u, lo = id & 0x00FFFFFFu;

@@ -6,8 +6,10 @@
 #include "edk/runtime_identity.hpp"
 #include "edk/universal_event.hpp"
 #include "edk/ids.hpp"
+#include "eobjparse/library_identity.hpp"
 #include "eobjparse/project.hpp"
 #include "eobjparse/sections/compile_conditions.hpp"
+#include "eobjparse/text.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -242,10 +244,39 @@ struct ModuleCommand {
 
 class SdkMetadataIndex {
 public:
+    class BatchGuard {
+    public:
+        explicit BatchGuard(SdkMetadataIndex& sdk) noexcept : sdk_(&sdk) {
+            sdk_->begin_batch();
+        }
+        ~BatchGuard() {
+            if (sdk_) sdk_->end_batch();
+        }
+        BatchGuard(const BatchGuard&) = delete;
+        BatchGuard& operator=(const BatchGuard&) = delete;
+        BatchGuard(BatchGuard&& other) noexcept : sdk_(other.sdk_) { other.sdk_ = nullptr; }
+        BatchGuard& operator=(BatchGuard&& other) noexcept {
+            if (this != &other) {
+                if (sdk_) sdk_->end_batch();
+                sdk_ = other.sdk_;
+                other.sdk_ = nullptr;
+            }
+            return *this;
+        }
+
+    private:
+        SdkMetadataIndex* sdk_ = nullptr;
+    };
+
     SdkMetadataIndex();
 
+    void begin_batch() noexcept;
+    void end_batch();
+    [[nodiscard]] BatchGuard scoped_batch() noexcept { return BatchGuard(*this); }
+    void flush_lookup_tables();
+
     // Rebuild only the project view. Numeric lookup stays available to format existing code.
-    void set_ui_kind(edk::runtime::UiKind kind);
+    void set_ui_kind(edk::runtime::UiKind kind, bool rebuild_now = true);
     edk::runtime::UiKind ui_kind() const noexcept { return ui_kind_; }
 
     void clear();
@@ -254,7 +285,8 @@ public:
     void add_library_metadata(uint16_t lib_slot,
                               const edk::abi::lib_info* info,
                               eobjparse::text::Charset project_charset = eobjparse::text::Charset::Gbk,
-                              const std::string& file_path_utf8 = {});
+                              const std::string& file_path_utf8 = {},
+                              bool rebuild_now = true);
 
     // 从跨进程 32 位 .fne 桥接流直接注入某支持库槽位的已解码 UTF-8 元数据
     void replace_library_metadata(uint16_t lib_slot,
@@ -263,11 +295,12 @@ public:
                                   std::vector<SdkConstMeta> consts,
                                   SdkLibraryInfo lib_info = {},
                                   std::vector<SdkAttrSchemaMeta> attr_schemas = {},
-                                  std::optional<edk::platform::TableSnapshot> platform_table = std::nullopt);
+                                  std::optional<edk::platform::TableSnapshot> platform_table = std::nullopt,
+                                  bool rebuild_now = true);
 
     // 移除单个非核心支持库槽位或清空全部扩展支持库（slot >= 1）
-    void remove_library_metadata(uint16_t lib_slot);
-    void clear_extra_libraries();
+    void remove_library_metadata(uint16_t lib_slot, bool rebuild_now = true);
+    void clear_extra_libraries(bool rebuild_now = true);
 
     const SdkLibraryInfo* find_library_info(uint16_t lib_slot) const;
     const std::unordered_map<uint16_t, SdkLibraryInfo>& library_infos() const noexcept { return lib_infos_; }
@@ -298,6 +331,13 @@ public:
     const SdkTypeMeta*     find_type_by_id(uint32_t type_id) const;
     const SdkPropertyMeta* find_property(uint32_t owner_type_id, std::string_view name_utf8) const;
     const SdkConstMeta*    find_const(std::string_view name_utf8) const;
+    const SdkConstMeta*    find_qualified_const(std::string_view qualifier_utf8,
+                                                std::string_view bare_name_utf8) const;
+    const SdkConstMeta*    find_const_in_slot(uint16_t lib_slot, std::string_view bare_name_utf8) const;
+    const SdkCommandMeta*  find_global_command_in_slot(uint16_t lib_slot,
+                                                       std::string_view bare_name_utf8,
+                                                       edk::platform::ExtOs os,
+                                                       bool* out_unavailable = nullptr) const;
 
     // 供反编译/格式化器反向查名（空字符串表示未命中）
     std::string resolve_command_name(uint16_t lib_slot, uint32_t cmd_id) const;
@@ -315,6 +355,10 @@ public:
 
 private:
     edk::runtime::UiKind ui_kind_ = edk::runtime::UiKind::Win32;
+    uint32_t             batch_depth_ = 0u;
+    bool                 lookup_dirty_ = false;
+    bool                 window_refs_applied_ = false;
+    void maybe_rebuild_lookup_tables(bool rebuild_now);
     void rebuild_lookup_tables();
     void seed_builtin_attr_schemas();
 
@@ -333,8 +377,10 @@ private:
     std::shared_future<ModuleIndex> module_index_;
     std::unordered_map<uint64_t, size_t>    cmd_by_slot_id_;
     std::unordered_map<std::string, size_t> type_by_name_;
+    std::unordered_multimap<std::string, size_t> type_by_low_name_;
     std::unordered_map<uint32_t, size_t>    type_by_id_;
     std::unordered_map<std::string, size_t> const_by_name_;
+    std::unordered_multimap<std::string, size_t> const_by_low_name_;
     std::unordered_map<uint32_t, size_t>    const_by_id_;
 };
 
@@ -414,28 +460,104 @@ inline std::span<const eobjparse::sections::Form> visible_forms(const eobjparse:
     return project.resource.forms;
 }
 
-// 查找某 ID（handler 或 assembly）所属的导入易模块名（基于 moduleRecords.ranges 的 Low24 区间）
-inline std::string_view find_module_name_for_id(const eobjparse::Project& proj, uint32_t id) noexcept {
-    if (id == 0u || proj.moduleRecords.modules.empty()) return {};
+inline std::string strip_spaces_utf8(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        if (s[i] == ' ' || s[i] == '\t') {
+            ++i;
+        } else if (s.substr(i).starts_with("\xE3\x80\x80")) { // U+3000
+            i += 3u;
+        } else {
+            out.push_back(s[i++]);
+        }
+    }
+    return out;
+}
+
+inline bool is_core_runtime_qualifier(std::string_view source) noexcept {
+    return eobjparse::text::CaseInsensitiveEqualUtf8(source, "ert") ||
+           eobjparse::text::CaseInsensitiveEqualUtf8(source, "krnln") ||
+           source == "系统核心支持库" ||
+           source == "核心支持库";
+}
+
+inline bool matches_name_or_compact_utf8(std::string_view source, std::string_view candidate) {
+    if (candidate.empty()) return false;
+    if (eobjparse::text::CaseInsensitiveEqualUtf8(source, candidate)) return true;
+    const std::string compact = strip_spaces_utf8(candidate);
+    return compact.size() != candidate.size() &&
+           eobjparse::text::CaseInsensitiveEqualUtf8(source, compact);
+}
+
+inline bool matches_library_descriptor_qualifier(uint16_t slot,
+                                                 const eobjparse::sections::LibraryDescriptor& desc,
+                                                 std::string_view source) {
+    if (source.empty()) return true;
+    if (slot == 0u && is_core_runtime_qualifier(source)) return true;
+    const std::string_view file_stem = eobjparse::library_identity::stem(desc.file);
+    return matches_name_or_compact_utf8(source, file_stem) ||
+           matches_name_or_compact_utf8(source, desc.name);
+}
+
+inline std::string_view module_path_stem(std::string_view path) noexcept {
+    while (!path.empty() && (path.front() == ' ' || path.front() == '\t')) path.remove_prefix(1);
+    while (!path.empty() && (path.back() == ' ' || path.back() == '\t')) path.remove_suffix(1);
+    if (!path.empty() && path.front() == '$') path.remove_prefix(1);
+    if (const size_t slash = path.find_last_of("/\\"); slash != std::string_view::npos) {
+        path.remove_prefix(slash + 1u);
+    }
+    if (path.size() >= 3u &&
+        path[path.size() - 3u] == '.' &&
+        (path[path.size() - 2u] == 'e' || path[path.size() - 2u] == 'E') &&
+        (path[path.size() - 1u] == 'c' || path[path.size() - 1u] == 'C')) {
+        path.remove_suffix(3u);
+    }
+    return path;
+}
+
+inline bool module_record_matches_qualifier(const eobjparse::sections::ModuleRecord& mod,
+                                            std::string_view qualifier) noexcept {
+    if (qualifier.empty()) return false;
+    if (!mod.name.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(qualifier, mod.name)) {
+        return true;
+    }
+    const std::string_view stem = module_path_stem(mod.path);
+    return !stem.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(qualifier, stem);
+}
+
+// 查找某 ID（handler 或 assembly）所属的导入易模块记录（基于 moduleRecords.ranges 的 Low24 区间）
+inline const eobjparse::sections::ModuleRecord* find_module_record_for_id(
+    const eobjparse::Project& proj,
+    uint32_t id) noexcept {
+    if (id == 0u || proj.moduleRecords.modules.empty()) return nullptr;
     const uint32_t low = edk::ids::Low24(id);
     for (const auto& mod : proj.moduleRecords.modules) {
         for (const auto& r : mod.ranges) {
             const uint32_t start = edk::ids::Low24(r.id);
             if (low >= start && low - start < r.count) {
-                return mod.name;
+                return &mod;
             }
         }
     }
+    return nullptr;
+}
+
+// 查找某 ID（handler 或 assembly）所属的导入易模块名（基于 moduleRecords.ranges 的 Low24 区间）
+inline std::string_view find_module_name_for_id(const eobjparse::Project& proj, uint32_t id) noexcept {
+    if (const auto* mod = find_module_record_for_id(proj, id)) return mod->name;
     return {};
 }
 
 // 判断一个 Assembly 是否为导入易模块声明桩（__HIDDEN_TEMP_MOD__、ID 区间或程序集表连续区间），
-// 并尽量返回其所属模块名（空串表示未在 moduleRecords 中登记的孤立内部桩）。
+// 并尽量返回其所属模块名与模块记录（空串/nullptr 表示未在 moduleRecords 中登记的孤立内部桩）。
 inline bool is_imported_module_assembly(const eobjparse::Project& proj,
                                         const eobjparse::sections::Assembly& asm_obj,
-                                        std::string_view* out_module_name = nullptr) noexcept {
-    if (auto mn = find_module_name_for_id(proj, asm_obj.id); !mn.empty()) {
-        if (out_module_name) *out_module_name = mn;
+                                        std::string_view* out_module_name = nullptr,
+                                        const eobjparse::sections::ModuleRecord** out_module_record = nullptr) noexcept {
+    if (const auto* mod = find_module_record_for_id(proj, asm_obj.id)) {
+        if (out_module_name) *out_module_name = mod->name;
+        if (out_module_record) *out_module_record = mod;
         return true;
     }
     const auto& assemblies = proj.program.assemblies;
@@ -447,6 +569,7 @@ inline bool is_imported_module_assembly(const eobjparse::Project& proj,
                     for (size_t k = i; k < end; ++k) {
                         if (assemblies[k].id == asm_obj.id) {
                             if (out_module_name) *out_module_name = mod.name;
+                            if (out_module_record) *out_module_record = &mod;
                             return true;
                         }
                     }
@@ -457,30 +580,36 @@ inline bool is_imported_module_assembly(const eobjparse::Project& proj,
     }
     if (asm_obj.name == "__HIDDEN_TEMP_MOD__") {
         if (out_module_name) *out_module_name = {};
+        if (out_module_record) *out_module_record = nullptr;
         return true;
     }
     return false;
 }
 
-// 判断一个 Handler 是否为导入易模块的公开子程序桩，并提取其所属模块名。
+// 判断一个 Handler 是否为导入易模块的公开子程序桩，并提取其所属模块名与模块记录。
 inline bool is_imported_module_handler(const eobjparse::Project& proj,
                                        const eobjparse::sections::Handler& h,
                                        const eobjparse::sections::Assembly* owner,
-                                       std::string_view* out_module_name = nullptr) noexcept {
-    if (auto mn = find_module_name_for_id(proj, h.id); !mn.empty()) {
-        if (out_module_name) *out_module_name = mn;
+                                       std::string_view* out_module_name = nullptr,
+                                       const eobjparse::sections::ModuleRecord** out_module_record = nullptr) noexcept {
+    if (const auto* mod = find_module_record_for_id(proj, h.id)) {
+        if (out_module_name) *out_module_name = mod->name;
+        if (out_module_record) *out_module_record = mod;
         return true;
     }
     if (owner) {
         std::string_view mn;
-        if (is_imported_module_assembly(proj, *owner, &mn)) {
+        const eobjparse::sections::ModuleRecord* mr = nullptr;
+        if (is_imported_module_assembly(proj, *owner, &mn, &mr)) {
             if (out_module_name) *out_module_name = mn;
+            if (out_module_record) *out_module_record = mr;
             return true;
         }
     }
     if (h.assembly != 0u) {
-        if (auto mn = find_module_name_for_id(proj, h.assembly); !mn.empty()) {
-            if (out_module_name) *out_module_name = mn;
+        if (const auto* mod = find_module_record_for_id(proj, h.assembly)) {
+            if (out_module_name) *out_module_name = mod->name;
+            if (out_module_record) *out_module_record = mod;
             return true;
         }
     }

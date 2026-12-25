@@ -172,7 +172,13 @@ ConstantValue DecodeConstantValue(edk::ids::ResourceKind kind,
     ConstantValue val;
     if (kind != edk::ids::ResourceKind::Constant) {
         val.kind = ConstantValue::Kind::Binary;
-        val.binary.assign(raw.data(), raw.size());
+        // 原版 .e/.ec 中图片 (0x28) 与声音 (0x38) 载荷采用 [u32 payload_len][payload_bytes] 封装；
+        // 兼容历史上未写长度前缀的草稿文件：仅当首 4 字节恰好等于剩余字节数时剥离前缀。
+        if (raw.size() >= 4u && ReadU32At(raw, 0u) == raw.size() - 4u) {
+            val.binary.assign(raw.data() + 4u, raw.size() - 4u);
+        } else {
+            val.binary.assign(raw.data(), raw.size());
+        }
         return val;
     }
     if (raw.empty()) {
@@ -265,6 +271,9 @@ bytes EncodeConstantValue(const ConstantValue& value, text::Charset charset) {
             break;
         }
         case ConstantValue::Kind::Binary:
+            // 0x28 图片 / 0x38 声音在 .e/.ec 归档中以 [u32 payload_len][payload_bytes] 编码。
+            w.Blob(value.binary);
+            break;
         case ConstantValue::Kind::Raw:
             w.Raw(value.binary);
             break;

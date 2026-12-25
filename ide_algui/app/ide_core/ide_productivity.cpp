@@ -463,11 +463,14 @@ bool execute_batch_resource_import(
         }
         const std::string file_note = "批量导入自 " + fs_path_to_utf8(utf8_to_fs_path(item.source_path_utf8).filename());
 
-        if (item.kind == BatchResourceKind::Picture || item.kind == BatchResourceKind::Sound) {
+        if (item.kind == BatchResourceKind::Picture ||
+            item.kind == BatchResourceKind::Sound ||
+            item.kind == BatchResourceKind::BinaryConstant) {
             BinaryResourceItem bin;
-            bin.kind = (item.kind == BatchResourceKind::Picture)
-                           ? edk::ids::ResourceKind::Picture
-                           : edk::ids::ResourceKind::Sound;
+            // 任意二进制资源统一落入 0x28 (Picture) 资源槽，确保 easycl 编译期按 sdt_bin 字节集正常加载
+            bin.kind = (item.kind == BatchResourceKind::Sound)
+                           ? edk::ids::ResourceKind::Sound
+                           : edk::ids::ResourceKind::Picture;
             bin.name = item.resource_name;
             bin.remark = file_note;
             bin.is_public = false;
@@ -476,14 +479,15 @@ bool execute_batch_resource_import(
             std::string err;
             if (upsert_binary_resource(proj, bin, new_id, err)) {
                 if (item.kind == BatchResourceKind::Picture) ++out_summary.pictures_added;
-                else ++out_summary.sounds_added;
+                else if (item.kind == BatchResourceKind::Sound) ++out_summary.sounds_added;
+                else ++out_summary.constants_added;
                 out_summary.imported_names.push_back(item.resource_name);
             } else {
                 ++out_summary.failed;
                 out_summary.errors.push_back(item.resource_name + ": " + err);
             }
         } else {
-            // 常量资源（文本常量或二进制字节集常量）
+            // 文本常量资源
             const bool dup = std::any_of(
                 proj.resource.constants.begin(), proj.resource.constants.end(),
                 [&](const eobjparse::sections::ResourceConstant& c) {
@@ -503,28 +507,23 @@ bool execute_batch_resource_import(
             rc.name = item.resource_name;
             rc.remark = file_note;
             rc.complete = true;
-            if (item.kind == BatchResourceKind::TextConstant) {
-                std::string text(reinterpret_cast<const char*>(data.data()), data.size());
-                if (text.size() >= 3 &&
-                    static_cast<unsigned char>(text[0]) == 0xEF &&
-                    static_cast<unsigned char>(text[1]) == 0xBB &&
-                    static_cast<unsigned char>(text[2]) == 0xBF) {
-                    text.erase(0, 3);
-                }
-                rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
-                rc.decodedValue.text = std::move(text);
-                rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, proj.Charset());
-            } else {
-                rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
-                if (!data.empty()) {
-                    rc.decodedValue.binary.assign(data.data(), data.size());
-                    rc.rawValue.assign(data.data(), data.size());
-                } else {
-                    rc.decodedValue.binary.clear();
-                    rc.rawValue.clear();
-                }
+            std::string text(reinterpret_cast<const char*>(data.data()), data.size());
+            if (text.size() >= 3 &&
+                static_cast<unsigned char>(text[0]) == 0xEF &&
+                static_cast<unsigned char>(text[1]) == 0xBB &&
+                static_cast<unsigned char>(text[2]) == 0xBF) {
+                text.erase(0, 3);
             }
+            if (text.size() > 200u ||
+                text.find('\n') != std::string::npos ||
+                text.find('\r') != std::string::npos) {
+                rc.type |= eobjparse::sections::kConstantLongTextFlag;
+            }
+            rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
+            rc.decodedValue.text = std::move(text);
+            rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, proj.Charset());
             proj.resource.constants.push_back(std::move(rc));
+            proj.resource.rawConstantCollection.clear();
             ensure_resource_section_slot(proj);
             ++out_summary.constants_added;
             out_summary.imported_names.push_back(item.resource_name);

@@ -123,17 +123,26 @@ void Win32DesignerProvider::sync(IdeApp& app) const {
         // 桥接模式隐藏 native_host，由共享内存纹理渲染
         if (app.native_host) alg_widget_set_visible(app.native_host, 0);
         if (is_ready(app)) {
-            app.fne_host.set_grid_options(app.show_grid, 8, 8);
+            app.fne_host.set_grid_options(app.show_grid,
+                                          std::clamp(app.general_settings.grid_width, 2, 64),
+                                          std::clamp(app.general_settings.grid_height, 2, 64));
             app.fne_host.sync_form_bounds(alg_native_handle{}, app.form_w, app.form_h, app.form_title);
-            refresh_designer_frame(app);
+            const bool hide_nv = app.general_settings.nonvisual_component_tray;
+            if (!app.fne_host.is_rendered_frame_fresh(app.designer_frame_img, false, hide_nv)) {
+                // refresh_designer_frame() already triggers sync_win32_dsl_panel(app) once.
+                refresh_designer_frame(app);
+            } else {
+                alg_widget_invalidate(canvas);
+                sync_win32_dsl_panel(app);
+            }
         } else {
             if (app.designer_frame_img) {
                 alg_image_destroy(app.designer_frame_img);
                 app.designer_frame_img = 0;
             }
             alg_widget_invalidate(canvas);
+            sync_win32_dsl_panel(app);
         }
-        sync_win32_dsl_panel(app);
         return;
     }
     if (!app.native_host) return;
@@ -299,13 +308,45 @@ bool Win32DesignerProvider::apply_property(IdeApp& app, int32_t row, const std::
     return true;
 }
 
+static std::string collect_active_form_sub_headers_utf8(IdeApp& app) {
+    int32_t assembly = -1;
+    std::string headers;
+    if (alg_widget ed = resolve_active_form_code_editor(app, false, &assembly, false)) {
+        const int32_t rows = algui_code_editor_row_count(ed);
+        headers.reserve(static_cast<size_t>(std::max<int32_t>(0, rows)) * 8u);
+        for (int32_t r = 0; r < rows; ++r) {
+            if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_SUB) continue;
+            const char* cname = algui_code_editor_cell_text(ed, r, 0);
+            if (cname && cname[0] != '\0') {
+                headers += ".子程序 ";
+                headers += cname;
+                headers.push_back('\n');
+            }
+        }
+        return headers;
+    }
+    if (assembly >= 0 && app.project_doc.loaded &&
+        static_cast<size_t>(assembly) < app.project_doc.raw.program.assemblies.size()) {
+        const uint32_t asm_id = app.project_doc.raw.program.assemblies[static_cast<size_t>(assembly)].id;
+        for (const auto& h : app.project_doc.raw.program.handlers) {
+            if (h.assembly == asm_id && !h.name.empty()) {
+                headers += ".子程序 ";
+                headers += h.name;
+                headers.push_back('\n');
+            }
+        }
+        return headers;
+    }
+    return {};
+}
+
 std::vector<core::UnitEventOption> Win32DesignerProvider::unit_events(IdeApp& app,
                                                                       size_t unit_index) const {
     const auto& live = units(app);
     if (!app.fne_host.core_loaded() || unit_index >= live.size()) return {};
     const auto& u = live[unit_index];
     return core::collect_unit_events(app.sdk_meta, u.data_type, u.name,
-                                     active_form_assembly_source_utf8(app));
+                                     collect_active_form_sub_headers_utf8(app));
 }
 
 bool Win32DesignerProvider::place_unit(IdeApp& app, const char* comp_name_utf8, uint32_t explicit_data_type,

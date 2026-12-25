@@ -2,6 +2,16 @@
 #include "ide_core/ide_lib_discovery.hpp"
 #include "ide_core/ide_window_types.hpp"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <set>
 #include <unordered_set>
 
@@ -347,9 +357,60 @@ void ALG_CALL poll_async_fne_probe(alg_engine engine, alg_timer id, void* user) 
     }
 
     if (ui_changed) {
-        populate_library_tree(*app);
+        if (is_finished) populate_library_tree(*app);
         if (app->lib_config_refresh_cb) app->lib_config_refresh_cb();
     }
+}
+
+void cancel_async_probe_nonblocking(IdeApp& app) {
+    ++app.fne_probe_gen;
+    if (app.fne_probe_job) {
+        app.fne_probe_job->cancel.store(true, std::memory_order_release);
+        app.fne_probe_retiring.push_back(std::move(app.fne_probe_job));
+    }
+    sweep_retiring_probe_jobs(app);
+    if (app.fne_probe_retiring.empty()) {
+        if (app.fne_probe_timer && app.engine) {
+            alg_timer_cancel(app.engine, app.fne_probe_timer);
+            app.fne_probe_timer = 0;
+        }
+    } else if (app.engine && !app.fne_probe_timer) {
+        app.fne_probe_timer = alg_timer_start(app.engine, 60, 60, poll_async_fne_probe, &app);
+    }
+    if (app.fne_probe_cache_dirty) {
+        (void)core::save_ide_lib_meta_cache(app.lib_meta_cache);
+        app.fne_probe_cache_dirty = false;
+    }
+}
+
+struct MetaCatalogScanCache {
+    const IdeApp* app_ptr = nullptr;
+    std::string   lib_dir;
+    std::string   proj_dir;
+    bool          had_proj_meta = false;
+};
+MetaCatalogScanCache g_meta_catalog_cache;
+std::unordered_map<const IdeApp*, std::unordered_map<uint16_t, eobjparse::text::Charset>> g_slot_meta_charset;
+
+bool project_dir_has_local_meta(const std::string& proj_dir) {
+    if (proj_dir.empty()) return false;
+    std::error_code ec;
+    const auto pdir = core::utf8_to_fs_path(proj_dir);
+    if (!std::filesystem::is_directory(pdir, ec) || ec) return false;
+    if (std::filesystem::is_directory(pdir / "libs", ec) && !ec) return true;
+    ec.clear();
+    if (std::filesystem::is_directory(pdir / "lib", ec) && !ec) return true;
+    ec.clear();
+    for (const auto& entry : std::filesystem::directory_iterator(pdir, ec)) {
+        if (ec) break;
+        if (!entry.is_regular_file(ec) || ec) { ec.clear(); continue; }
+        std::string name = core::fs_path_to_utf8(entry.path().filename());
+        for (char& ch : name) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        if (name.ends_with(".meta.json")) return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -465,28 +526,33 @@ void refresh_offline_meta_catalog(IdeApp& app) {
         (void)app.meta_catalog.scan_directory(core::utf8_to_fs_path(lib_dir), /*recursive=*/true);
     }
     const std::string& proj_dir = app.fne_host.project_lib_dir_utf8();
+    bool had_proj_meta = false;
     if (!proj_dir.empty() && !core::are_same_directory_path(lib_dir, proj_dir)) {
         // Project-local `libs/`, `lib/`, or root `*.meta.json` (skip recursive scan of huge project subtrees)
-        const auto pdir = core::utf8_to_fs_path(proj_dir);
-        (void)app.meta_catalog.scan_directory(pdir, /*recursive=*/false);
-        std::error_code ec;
-        const auto plibs = pdir / "libs";
-        if (std::filesystem::is_directory(plibs, ec) && !ec) {
-            (void)app.meta_catalog.scan_directory(plibs, /*recursive=*/true);
-        }
-        ec.clear();
-        const auto plib = pdir / "lib";
-        if (std::filesystem::is_directory(plib, ec) && !ec) {
-            (void)app.meta_catalog.scan_directory(plib, /*recursive=*/true);
+        had_proj_meta = project_dir_has_local_meta(proj_dir);
+        if (had_proj_meta) {
+            const auto pdir = core::utf8_to_fs_path(proj_dir);
+            (void)app.meta_catalog.scan_directory(pdir, /*recursive=*/false);
+            std::error_code ec;
+            const auto plibs = pdir / "libs";
+            if (std::filesystem::is_directory(plibs, ec) && !ec) {
+                (void)app.meta_catalog.scan_directory(plibs, /*recursive=*/true);
+            }
+            ec.clear();
+            const auto plib = pdir / "lib";
+            if (std::filesystem::is_directory(plib, ec) && !ec) {
+                (void)app.meta_catalog.scan_directory(plib, /*recursive=*/true);
+            }
         }
     }
+    g_meta_catalog_cache = MetaCatalogScanCache{&app, lib_dir, proj_dir, had_proj_meta};
     rebuild_insert_menu(app);
 }
 
 
 void rescan_support_library_directory(IdeApp& app, const std::string& dir_utf8) {
     if (dir_utf8.empty()) return;
-    stop_async_probe_libraries(app);
+    cancel_async_probe_nonblocking(app);
     const auto before = app.fne_host.active_libraries();
     app.fne_host.scan_library_directory(dir_utf8);
     enrich_scanned_from_cache(app);
@@ -556,10 +622,24 @@ bool sync_project_library_directory(IdeApp& app, const std::string& project_path
     }
     const bool dir_changed = !core::are_same_directory_path(app.fne_host.project_lib_dir_utf8(), proj_dir);
     if (!dir_changed && !force_rescan) return false;
-    stop_async_probe_libraries(app);
+    cancel_async_probe_nonblocking(app);
     app.fne_host.set_project_library_directory(proj_dir);
     enrich_scanned_from_cache(app);
-    refresh_offline_meta_catalog(app);
+    const std::string& lib_dir = app.fne_host.lib_dir_utf8();
+    const bool new_has_proj_meta =
+        !proj_dir.empty() && !core::are_same_directory_path(lib_dir, proj_dir) &&
+        project_dir_has_local_meta(proj_dir);
+    const bool catalog_still_valid =
+        !app.meta_catalog.empty() &&
+        g_meta_catalog_cache.app_ptr == &app &&
+        core::are_same_directory_path(g_meta_catalog_cache.lib_dir, lib_dir) &&
+        !g_meta_catalog_cache.had_proj_meta &&
+        !new_has_proj_meta;
+    if (catalog_still_valid) {
+        g_meta_catalog_cache.proj_dir = proj_dir;
+    } else {
+        refresh_offline_meta_catalog(app);
+    }
     return dir_changed;
 }
 
@@ -618,8 +698,10 @@ bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::str
             !(active = app.sdk_meta.find_library_info(slot))) {
             host.unload_library_slot(slot);
             app.sdk_meta.remove_library_metadata(slot);
+            g_slot_meta_charset[&app].erase(slot);
             return fail("界面库标识不匹配或元数据不可用：" + stem);
         }
+        g_slot_meta_charset[&app][slot] = doc.raw.Charset();
     }
     if (target == libs.size()) {
         auto& dep = libs.emplace_back();
@@ -658,9 +740,14 @@ bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>
             if (edk::runtime::same_id(lib.guid, edk::abi::kWin32LibraryGuid))
                 want_set.insert(lib_stem_lower(lib.file));
     }
+    bool any_lib_changed = false;
+    const size_t active_before_ui_provider = app.fne_host.active_libraries().size();
     if (!required.empty() && !dormant_form) {
         std::string error;
         if (!ensure_project_ui_provider(app, required, error)) return reject(error);
+        if (app.fne_host.active_libraries().size() != active_before_ui_provider) {
+            any_lib_changed = true;
+        }
         want_set.emplace(required);
         ordered_stems.emplace_back(required);
     }
@@ -675,144 +762,153 @@ bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>
     const eobjparse::text::Charset proj_cs =
         app.project_doc.loaded ? app.project_doc.raw.Charset() : eobjparse::text::Charset::Gbk;
 
-    // Preserve all retained slots, including the mandatory window provider.
-    std::unordered_map<std::string, uint16_t> kept_slot_by_stem;
-    std::set<uint16_t> used_slots;
-    used_slots.insert(0u);
-    for (const auto& [slot, summary] : app.fne_host.active_libraries()) {
-        if (slot == 0u) continue;
-        const std::string stem = lib_stem_lower(summary.file_name);
-        bool shadowed_or_moved = false;
-        if (want_set.count(stem) > 0) {
-            const size_t sidx = app.fne_host.find_scanned_index(stem);
-            if (sidx != static_cast<size_t>(-1)) {
-                const auto& sc = app.fne_host.scanned_libraries()[sidx];
-                if (summary.from_project_dir && !sc.from_project_dir) {
-                    shadowed_or_moved = true;
-                } else if (!sc.path_utf8.empty() && !summary.path_utf8.empty() &&
-                           !core::are_same_fs_path(sc.path_utf8, summary.path_utf8)) {
-                    shadowed_or_moved = true;
-                }
-            }
-        }
-        if (want_set.count(stem) == 0 || shadowed_or_moved) {
-            app.fne_host.unload_library_slot(slot);
-            app.sdk_meta.remove_library_metadata(slot);
-        } else {
-            kept_slot_by_stem[stem] = slot;
-            used_slots.insert(slot);
-        }
-    }
-
-    // 已有工程时复用 libraries[] 既有槽位，不重排索引
-    std::unordered_map<std::string, uint16_t> proj_slot_by_stem;
-    if (app.project_doc.loaded) {
-        auto& libs = app.project_doc.raw.program.libraries;
-        for (size_t i = 1; i < libs.size(); ++i) {
-            const std::string stem = lib_stem_lower(libs[i].file);
-            if (!stem.empty()) {
-                proj_slot_by_stem[stem] = static_cast<uint16_t>(i);
-                used_slots.insert(static_cast<uint16_t>(i));
-            }
-        }
-    }
-
-    auto alloc_next_slot = [&]() -> uint16_t {
-        if (app.project_doc.loaded && sync_project) {
-            const uint16_t next_idx = static_cast<uint16_t>(
-                std::max<size_t>(1u, app.project_doc.raw.program.libraries.size()));
-            uint16_t s = next_idx;
-            while (used_slots.count(s) > 0 && s < 0xFFFEu) ++s;
-            used_slots.insert(s);
-            return s;
-        }
-        uint16_t s = 1u;
-        while (used_slots.count(s) > 0 && s < 0xFFFEu) ++s;
-        used_slots.insert(s);
-        return s;
-    };
-
     int loaded_ok = app.fne_host.core_loaded() ? 1 : 0;
     int load_fail = 0;
     bool cache_dirty = false;
     std::string loaded_names = active_core;
     std::string first_error;
 
-    for (const auto& stem : ordered_stems) {
-        if (core::is_core_lib_stem(stem)) continue;
-        if (kept_slot_by_stem.count(stem) > 0) {
-            ++loaded_ok;
-            loaded_names += ", " + stem;
-            continue;
-        }
-        const size_t sidx = app.fne_host.find_scanned_index(stem);
-        if (sidx == static_cast<size_t>(-1)) {
-            ++load_fail;
-            if (first_error.empty()) first_error = "未找到支持库文件: " + stem;
-            continue;
-        }
-        const auto& scanned_entry = app.fne_host.scanned_libraries()[sidx];
-        if (scanned_entry.from_project_dir && (app.safe_view_only || !allow_project_dir)) {
-            ++load_fail;
-            const std::string err = app.safe_view_only
-                ? "安全查看模式下禁止载入当前工程目录中的支持库"
-                : "安全策略：禁止自动载入工程目录内自带支持库，请安装到支持库目录后在支持库配置中启用";
-            if (first_error.empty()) first_error = stem + ": " + err;
-            log_out(app, ALG_CONSOLE_WARN, "载入第三方支持库失败 [" + stem + "]: " + err);
-            continue;
-        }
-        std::string sha = scanned_entry.sha256;
-        if (sha.empty() && !scanned_entry.path_utf8.empty()) {
-            sha = ec::platform::sha256_file_hex(scanned_entry.path_utf8);
-        }
-        uint16_t slot = 0;
-        const auto pit = proj_slot_by_stem.find(stem);
-        if (pit != proj_slot_by_stem.end()) {
-            slot = pit->second;
-        } else {
-            slot = alloc_next_slot();
-        }
-        std::string err;
-        if (app.fne_host.load_authorized_library_slot(sidx, slot, sha, err)) {
-            const auto& updated = app.fne_host.scanned_libraries()[sidx];
-            if (!app.fne_host.populate_library_metadata(slot, app.sdk_meta, proj_cs)) {
+    {
+        auto sdk_batch = app.sdk_meta.scoped_batch();
+
+        // Preserve all retained slots, including the mandatory window provider.
+        std::unordered_map<std::string, uint16_t> kept_slot_by_stem;
+        std::set<uint16_t> used_slots;
+        used_slots.insert(0u);
+        for (const auto& [slot, summary] : app.fne_host.active_libraries()) {
+            if (slot == 0u) continue;
+            const std::string stem = lib_stem_lower(summary.file_name);
+            bool shadowed_or_moved = false;
+            if (want_set.count(stem) > 0) {
+                const size_t sidx = app.fne_host.find_scanned_index(stem);
+                if (sidx != static_cast<size_t>(-1)) {
+                    const auto& sc = app.fne_host.scanned_libraries()[sidx];
+                    if (summary.from_project_dir && !sc.from_project_dir) {
+                        shadowed_or_moved = true;
+                    } else if (!sc.path_utf8.empty() && !summary.path_utf8.empty() &&
+                               !core::are_same_fs_path(sc.path_utf8, summary.path_utf8)) {
+                        shadowed_or_moved = true;
+                    }
+                }
+            }
+            if (want_set.count(stem) == 0 || shadowed_or_moved) {
                 app.fne_host.unload_library_slot(slot);
                 app.sdk_meta.remove_library_metadata(slot);
-                err = "支持库元数据不可用：" + stem;
-                ++load_fail;
-                if (first_error.empty()) first_error = err;
+                g_slot_meta_charset[&app].erase(slot);
+                any_lib_changed = true;
+            } else {
+                kept_slot_by_stem[stem] = slot;
+                used_slots.insert(slot);
+            }
+        }
+
+        // 已有工程时复用 libraries[] 既有槽位，不重排索引
+        std::unordered_map<std::string, uint16_t> proj_slot_by_stem;
+        if (app.project_doc.loaded) {
+            auto& libs = app.project_doc.raw.program.libraries;
+            for (size_t i = 1; i < libs.size(); ++i) {
+                const std::string stem = lib_stem_lower(libs[i].file);
+                if (!stem.empty()) {
+                    proj_slot_by_stem[stem] = static_cast<uint16_t>(i);
+                    used_slots.insert(static_cast<uint16_t>(i));
+                }
+            }
+        }
+
+        auto alloc_next_slot = [&]() -> uint16_t {
+            if (app.project_doc.loaded && sync_project) {
+                const uint16_t next_idx = static_cast<uint16_t>(
+                    std::max<size_t>(1u, app.project_doc.raw.program.libraries.size()));
+                uint16_t s = next_idx;
+                while (used_slots.count(s) > 0 && s < 0xFFFEu) ++s;
+                used_slots.insert(s);
+                return s;
+            }
+            uint16_t s = 1u;
+            while (used_slots.count(s) > 0 && s < 0xFFFEu) ++s;
+            used_slots.insert(s);
+            return s;
+        };
+
+        for (const auto& stem : ordered_stems) {
+            if (core::is_core_lib_stem(stem)) continue;
+            if (kept_slot_by_stem.count(stem) > 0) {
+                ++loaded_ok;
+                loaded_names += ", " + stem;
                 continue;
             }
-            if (!updated.sha256.empty()) {
-                app.lib_meta_cache[updated.sha256] = make_lib_cache_entry(updated, /*trusted=*/true);
-                cache_dirty = true;
+            const size_t sidx = app.fne_host.find_scanned_index(stem);
+            if (sidx == static_cast<size_t>(-1)) {
+                ++load_fail;
+                if (first_error.empty()) first_error = "未找到支持库文件: " + stem;
+                continue;
             }
-            if (sync_project && app.project_doc.loaded) {
-                auto& libs = app.project_doc.raw.program.libraries;
-                if (libs.empty()) {
-                    eobjparse::sections::LibraryDescriptor l0;
-                    l0.file = active_core;
-                    l0.guid = app.fne_host.core().guid;
-                    l0.name = app.fne_host.core().name.empty() ? "系统核心支持库" : app.fne_host.core().name;
-                    l0.major = app.fne_host.core().major_ver;
-                    l0.minor = app.fne_host.core().minor_ver > 0 ? app.fne_host.core().minor_ver : 9;
-                    libs.push_back(std::move(l0));
+            const auto& scanned_entry = app.fne_host.scanned_libraries()[sidx];
+            if (scanned_entry.from_project_dir && (app.safe_view_only || !allow_project_dir)) {
+                ++load_fail;
+                const std::string err = app.safe_view_only
+                    ? "安全查看模式下禁止载入当前工程目录中的支持库"
+                    : "安全策略：禁止自动载入工程目录内自带支持库，请安装到支持库目录后在支持库配置中启用";
+                if (first_error.empty()) first_error = stem + ": " + err;
+                log_out(app, ALG_CONSOLE_WARN, "载入第三方支持库失败 [" + stem + "]: " + err);
+                continue;
+            }
+            std::string sha = scanned_entry.sha256;
+            if (sha.empty() && !scanned_entry.path_utf8.empty()) {
+                sha = ec::platform::sha256_file_hex(scanned_entry.path_utf8);
+            }
+            uint16_t slot = 0;
+            const auto pit = proj_slot_by_stem.find(stem);
+            if (pit != proj_slot_by_stem.end()) {
+                slot = pit->second;
+            } else {
+                slot = alloc_next_slot();
+            }
+            std::string err;
+            if (app.fne_host.load_authorized_library_slot(sidx, slot, sha, err)) {
+                const auto& updated = app.fne_host.scanned_libraries()[sidx];
+                if (!app.fne_host.populate_library_metadata(slot, app.sdk_meta, proj_cs)) {
+                    app.fne_host.unload_library_slot(slot);
+                    app.sdk_meta.remove_library_metadata(slot);
+                    g_slot_meta_charset[&app].erase(slot);
+                    err = "支持库元数据不可用：" + stem;
+                    ++load_fail;
+                    if (first_error.empty()) first_error = err;
+                    continue;
                 }
-                if (libs.size() <= slot) libs.resize(static_cast<size_t>(slot) + 1u);
-                auto& dst = libs[slot];
-                dst.file = stem;
-                dst.guid = updated.guid;
-                dst.name = updated.name.empty() ? stem : updated.name;
-                dst.major = updated.major_ver;
-                dst.minor = updated.minor_ver;
-                app.project_doc.dirty = true;
+                g_slot_meta_charset[&app][slot] = proj_cs;
+                any_lib_changed = true;
+                if (!updated.sha256.empty()) {
+                    app.lib_meta_cache[updated.sha256] = make_lib_cache_entry(updated, /*trusted=*/true);
+                    cache_dirty = true;
+                }
+                if (sync_project && app.project_doc.loaded) {
+                    auto& libs = app.project_doc.raw.program.libraries;
+                    if (libs.empty()) {
+                        eobjparse::sections::LibraryDescriptor l0;
+                        l0.file = active_core;
+                        l0.guid = app.fne_host.core().guid;
+                        l0.name = app.fne_host.core().name.empty() ? "系统核心支持库" : app.fne_host.core().name;
+                        l0.major = app.fne_host.core().major_ver;
+                        l0.minor = app.fne_host.core().minor_ver > 0 ? app.fne_host.core().minor_ver : 9;
+                        libs.push_back(std::move(l0));
+                    }
+                    if (libs.size() <= slot) libs.resize(static_cast<size_t>(slot) + 1u);
+                    auto& dst = libs[slot];
+                    dst.file = stem;
+                    dst.guid = updated.guid;
+                    dst.name = updated.name.empty() ? stem : updated.name;
+                    dst.major = updated.major_ver;
+                    dst.minor = updated.minor_ver;
+                    app.project_doc.dirty = true;
+                }
+                ++loaded_ok;
+                loaded_names += ", " + stem;
+            } else {
+                ++load_fail;
+                if (first_error.empty()) first_error = stem + ": " + err;
+                log_out(app, ALG_CONSOLE_WARN, "载入第三方支持库失败 [" + stem + "]: " + err);
             }
-            ++loaded_ok;
-            loaded_names += ", " + stem;
-        } else {
-            ++load_fail;
-            if (first_error.empty()) first_error = stem + ": " + err;
-            log_out(app, ALG_CONSOLE_WARN, "载入第三方支持库失败 [" + stem + "]: " + err);
         }
     }
 
@@ -857,18 +953,20 @@ bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>
         (void)core::save_ide_support_lib_settings(app.support_lib_settings);
     }
 
-    populate_library_tree(app);
-    rebuild_toolbox(app);
-    refresh_all_code_editor_syntax_words(app);
-    rebuild_insert_menu(app);
-    if (!app.fne_host.live_units().empty()) {
-        if (app.selected_live_unit >= app.fne_host.live_units().size()) {
-            app.selected_live_unit = 0;
+    if (any_lib_changed || persist_settings || sync_project || app.lib_model.nodes.empty()) {
+        populate_library_tree(app);
+        rebuild_toolbox(app);
+        refresh_all_code_editor_syntax_words(app);
+        rebuild_insert_menu(app);
+        if (!app.fne_host.live_units().empty()) {
+            if (app.selected_live_unit >= app.fne_host.live_units().size()) {
+                app.selected_live_unit = 0;
+            }
+            refresh_prop_target_combo(app, app.selected_live_unit);
+            refresh_designer_frame(app);
         }
-        refresh_prop_target_combo(app, app.selected_live_unit);
-        refresh_designer_frame(app);
+        sync_status_and_title(app);
     }
-    sync_status_and_title(app);
 
     if (out_summary) {
         std::string s = "支持库配置已应用：当前实载 " + std::to_string(loaded_ok) + " 个 (" + loaded_names + ")";
@@ -886,91 +984,152 @@ void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, 
                                     std::vector<MissingLibIssue>* out_missing) {
     if (out_missing) out_missing->clear();
     sync_design_property_visibility(app);
-    app.sdk_meta.set_ui_kind(win32_design_inactive(app) ? edk::runtime::UiKind::None
-        : core::project_ui_kind(raw.systemInfo.target));
-    app.fne_host.unload_all_extra_libraries();
-    app.sdk_meta.clear_extra_libraries();
+    const auto want_ui = win32_design_inactive(app)
+        ? edk::runtime::UiKind::None
+        : core::project_ui_kind(raw.systemInfo.target);
     if (!trusted || !app.fne_host.core_loaded()) {
+        {
+            auto sdk_batch = app.sdk_meta.scoped_batch();
+            app.sdk_meta.set_ui_kind(want_ui);
+            app.fne_host.unload_all_extra_libraries();
+            app.sdk_meta.clear_extra_libraries();
+            g_slot_meta_charset[&app].clear();
+        }
         rebuild_toolbox(app);
         refresh_all_code_editor_syntax_words(app);
         rebuild_insert_menu(app);
         return;
     }
+
     const auto& libs = raw.program.libraries;
     const auto proj_cs = raw.Charset();
     bool cache_dirty = false;
     int loaded_extra = 0;
-    for (size_t slot = 1; slot < libs.size(); ++slot) {
-        const auto& lib = libs[slot];
-        const size_t sidx = app.fne_host.find_scanned_index(lib.file, lib.guid);
-        if (sidx == static_cast<size_t>(-1)) {
-            // 离线 lib.meta.json 回退：无需本地 .fne 二进制即可注入跨平台支持库元数据（零 DLL 执行）
-            const easy_libmeta::LibraryMeta* offline_meta = nullptr;
-            if (!lib.guid.empty()) {
-                offline_meta = app.meta_catalog.find_by_guid(lib.guid, lib.file);
+
+    {
+        auto sdk_batch = app.sdk_meta.scoped_batch();
+        app.sdk_meta.set_ui_kind(want_ui);
+
+        // 保留已实载且槽位与文件路径完全匹配的支持库，避免每次打开工程把 win32/iext 等全卸载重做 IPC + SHA-256
+        const auto prev_active = app.fne_host.active_libraries();
+        std::unordered_set<uint16_t> keep_slots;
+        for (size_t slot = 1; slot < libs.size(); ++slot) {
+            const auto& lib = libs[slot];
+            const size_t sidx = app.fne_host.find_scanned_index(lib.file, lib.guid);
+            if (sidx == static_cast<size_t>(-1)) continue;
+            const auto& sc = app.fne_host.scanned_libraries()[sidx];
+            if (sc.from_project_dir || !sc.loaded || sc.loaded_slot != static_cast<uint16_t>(slot)) continue;
+            const auto ait = std::find_if(
+                prev_active.begin(), prev_active.end(),
+                [want_slot = static_cast<uint16_t>(slot)](const auto& p) { return p.first == want_slot; });
+            if (ait != prev_active.end() && !ait->second.from_project_dir &&
+                paths_same_lib(ait->second.path_utf8, sc.path_utf8)) {
+                keep_slots.insert(static_cast<uint16_t>(slot));
             }
-            if (!offline_meta && !lib.file.empty()) {
-                offline_meta = app.meta_catalog.find_by_stem(lib.file);
+        }
+        for (const auto& [slot, summary] : prev_active) {
+            if (slot == 0u || keep_slots.count(slot) > 0u) continue;
+            app.fne_host.unload_library_slot(slot);
+            app.sdk_meta.remove_library_metadata(slot);
+            g_slot_meta_charset[&app].erase(slot);
+        }
+        std::vector<uint16_t> stale_meta_slots;
+        for (const auto& [slot, info] : app.sdk_meta.library_infos()) {
+            if (slot >= 1u && keep_slots.count(slot) == 0u) {
+                stale_meta_slots.push_back(slot);
             }
-            if (offline_meta) {
-                core::inject_library_meta_into_sdk(
-                    app.sdk_meta, static_cast<uint16_t>(slot), *offline_meta, proj_cs, "x64");
-                log_out(app, ALG_CONSOLE_INFO,
-                        "已离线加载支持库元数据 (lib.meta.json) [槽" + std::to_string(slot) + "]: " +
-                            (offline_meta->name.empty() ? offline_meta->file_stem : offline_meta->name));
+        }
+        for (uint16_t slot : stale_meta_slots) {
+            app.sdk_meta.remove_library_metadata(slot);
+            g_slot_meta_charset[&app].erase(slot);
+        }
+
+        auto& cs_map = g_slot_meta_charset[&app];
+        for (size_t slot = 1; slot < libs.size(); ++slot) {
+            const uint16_t slot16 = static_cast<uint16_t>(slot);
+            if (keep_slots.count(slot16) > 0u) {
+                const auto cs_it = cs_map.find(slot16);
+                const bool meta_fresh = app.sdk_meta.has_live_lib_info(slot16) &&
+                                        cs_it != cs_map.end() && cs_it->second == proj_cs;
+                if (!meta_fresh) {
+                    (void)app.fne_host.populate_library_metadata(slot16, app.sdk_meta, proj_cs);
+                    cs_map[slot16] = proj_cs;
+                }
+                ++loaded_extra;
                 continue;
             }
-            const std::string fname = lib.file.empty()
-                ? std::string{}
-                : (lib.file.find('.') != std::string::npos ? lib.file : (lib.file + ".fne"));
-            log_out(app, ALG_CONSOLE_ERROR,
-                    "工程引用支持库未在本地 lib/ 或工程目录中找到 [槽" + std::to_string(slot) + "]: " +
-                        (lib.name.empty() ? fname : (lib.name + " (" + fname + ")")));
-            if (out_missing) {
-                out_missing->push_back(MissingLibIssue{
-                    slot, lib.name, fname, lib.guid, lib.major, lib.minor,
-                    "本地 lib/ 或工程目录中未找到该支持库文件"});
+            const auto& lib = libs[slot];
+            const size_t sidx = app.fne_host.find_scanned_index(lib.file, lib.guid);
+            if (sidx == static_cast<size_t>(-1)) {
+                // 离线 lib.meta.json 回退：无需本地 .fne 二进制即可注入跨平台支持库元数据（零 DLL 执行）
+                const easy_libmeta::LibraryMeta* offline_meta = nullptr;
+                if (!lib.guid.empty()) {
+                    offline_meta = app.meta_catalog.find_by_guid(lib.guid, lib.file);
+                }
+                if (!offline_meta && !lib.file.empty()) {
+                    offline_meta = app.meta_catalog.find_by_stem(lib.file);
+                }
+                if (offline_meta) {
+                    core::inject_library_meta_into_sdk(
+                        app.sdk_meta, slot16, *offline_meta, proj_cs, "x64");
+                    log_out(app, ALG_CONSOLE_INFO,
+                            "已离线加载支持库元数据 (lib.meta.json) [槽" + std::to_string(slot) + "]: " +
+                                (offline_meta->name.empty() ? offline_meta->file_stem : offline_meta->name));
+                    continue;
+                }
+                const std::string fname = lib.file.empty()
+                    ? std::string{}
+                    : (lib.file.find('.') != std::string::npos ? lib.file : (lib.file + ".fne"));
+                log_out(app, ALG_CONSOLE_ERROR,
+                        "工程引用支持库未在本地 lib/ 或工程目录中找到 [槽" + std::to_string(slot) + "]: " +
+                            (lib.name.empty() ? fname : (lib.name + " (" + fname + ")")));
+                if (out_missing) {
+                    out_missing->push_back(MissingLibIssue{
+                        slot, lib.name, fname, lib.guid, lib.major, lib.minor,
+                        "本地 lib/ 或工程目录中未找到该支持库文件"});
+                }
+                continue;
             }
-            continue;
-        }
-        const auto& sc = app.fne_host.scanned_libraries()[sidx];
-        if (sc.from_project_dir) {
-            // 安全策略：不再弹信任框，但不自动执行工程目录里附带的 DLL。
-            log_out(app, ALG_CONSOLE_WARN,
-                    "安全策略：未自动加载工程目录内自带支持库 [槽" + std::to_string(slot) + "]: " +
-                        sc.file_name + " (" + sc.path_utf8 + ")，请安装到支持库目录后在支持库配置中启用");
-            if (out_missing) {
-                out_missing->push_back(MissingLibIssue{
-                    slot, lib.name.empty() ? sc.name : lib.name, sc.file_name,
-                    lib.guid.empty() ? sc.guid : lib.guid, lib.major, lib.minor,
-                    "工程目录内自带支持库未自动加载（安全策略）"});
+            const auto& sc = app.fne_host.scanned_libraries()[sidx];
+            if (sc.from_project_dir) {
+                // 安全策略：不再弹信任框，但不自动执行工程目录里附带的 DLL。
+                log_out(app, ALG_CONSOLE_WARN,
+                        "安全策略：未自动加载工程目录内自带支持库 [槽" + std::to_string(slot) + "]: " +
+                            sc.file_name + " (" + sc.path_utf8 + ")，请安装到支持库目录后在支持库配置中启用");
+                if (out_missing) {
+                    out_missing->push_back(MissingLibIssue{
+                        slot, lib.name.empty() ? sc.name : lib.name, sc.file_name,
+                        lib.guid.empty() ? sc.guid : lib.guid, lib.major, lib.minor,
+                        "工程目录内自带支持库未自动加载（安全策略）"});
+                }
+                continue;
             }
-            continue;
-        }
-        std::string sha = sc.sha256;
-        if (sha.empty() && !sc.path_utf8.empty()) sha = ec::platform::sha256_file_hex(sc.path_utf8);
-        std::string err;
-        if (app.fne_host.load_authorized_library_slot(sidx, static_cast<uint16_t>(slot), sha, err)) {
-            (void)app.fne_host.populate_library_metadata(static_cast<uint16_t>(slot), app.sdk_meta, proj_cs);
-            const auto& updated = app.fne_host.scanned_libraries()[sidx];
-            if (updated.from_project_dir) {
-                log_out(app, ALG_CONSOLE_INFO,
-                        "已从工程目录回退载入支持库 [槽" + std::to_string(slot) + "]: " +
-                            updated.file_name + " (" + updated.path_utf8 + ")");
-            }
-            if (!updated.sha256.empty()) {
-                app.lib_meta_cache[updated.sha256] = make_lib_cache_entry(updated, /*trusted=*/true);
-                cache_dirty = true;
-            }
-            ++loaded_extra;
-        } else {
-            log_out(app, ALG_CONSOLE_ERROR,
-                    "工程引用支持库载入失败 [" + sc.file_name + "]: " + err);
-            if (out_missing) {
-                out_missing->push_back(MissingLibIssue{
-                    slot, lib.name.empty() ? sc.name : lib.name, sc.file_name,
-                    lib.guid.empty() ? sc.guid : lib.guid, lib.major, lib.minor,
-                    err.empty() ? std::string("支持库动态载入失败") : err});
+            std::string sha = sc.sha256;
+            if (sha.empty() && !sc.path_utf8.empty()) sha = ec::platform::sha256_file_hex(sc.path_utf8);
+            std::string err;
+            if (app.fne_host.load_authorized_library_slot(sidx, slot16, sha, err)) {
+                (void)app.fne_host.populate_library_metadata(slot16, app.sdk_meta, proj_cs);
+                cs_map[slot16] = proj_cs;
+                const auto& updated = app.fne_host.scanned_libraries()[sidx];
+                if (updated.from_project_dir) {
+                    log_out(app, ALG_CONSOLE_INFO,
+                            "已从工程目录回退载入支持库 [槽" + std::to_string(slot) + "]: " +
+                                updated.file_name + " (" + updated.path_utf8 + ")");
+                }
+                if (!updated.sha256.empty()) {
+                    app.lib_meta_cache[updated.sha256] = make_lib_cache_entry(updated, /*trusted=*/true);
+                    cache_dirty = true;
+                }
+                ++loaded_extra;
+            } else {
+                log_out(app, ALG_CONSOLE_ERROR,
+                        "工程引用支持库载入失败 [" + sc.file_name + "]: " + err);
+                if (out_missing) {
+                    out_missing->push_back(MissingLibIssue{
+                        slot, lib.name.empty() ? sc.name : lib.name, sc.file_name,
+                        lib.guid.empty() ? sc.guid : lib.guid, lib.major, lib.minor,
+                        err.empty() ? std::string("支持库动态载入失败") : err});
+                }
             }
         }
     }
@@ -996,6 +1155,7 @@ void load_trusted_project_libraries(IdeApp& app, bool trusted,
 
 
 void load_startup_trusted_default_libraries(IdeApp& app) {
+    if (app.has_loaded_project) return;
     if (!app.fne_host.core_loaded() || app.support_lib_settings.default_enabled.size() <= 1) return;
     std::vector<std::string> trusted_stems;
     trusted_stems.push_back(app.fne_host.core_stem());
@@ -1023,6 +1183,194 @@ void load_startup_trusted_default_libraries(IdeApp& app) {
             log_out(app, ALG_CONSOLE_INFO, "已恢复上次启用的已信任支持库 — " + summary);
         }
     }
+}
+
+std::string format_install_fs_error_utf8(const std::error_code& ec) {
+    if (!ec) return {};
+#ifdef _WIN32
+    auto wide_to_utf8 = [](const wchar_t* w, int len) -> std::string {
+        if (!w || len <= 0) return {};
+        const int need = ::WideCharToMultiByte(CP_UTF8, 0, w, len, nullptr, 0, nullptr, nullptr);
+        if (need <= 0) return {};
+        std::string out(static_cast<size_t>(need), '\0');
+        ::WideCharToMultiByte(CP_UTF8, 0, w, len, out.data(), need, nullptr, nullptr);
+        return out;
+    };
+    if (ec.category() == std::system_category()) {
+        const DWORD code = static_cast<DWORD>(ec.value());
+        wchar_t wbuf[512]{};
+        DWORD n = ::FormatMessageW(
+            FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            nullptr, code, 0, wbuf, static_cast<DWORD>(sizeof(wbuf) / sizeof(wbuf[0])), nullptr);
+        while (n > 0 && (wbuf[n - 1] == L'\r' || wbuf[n - 1] == L'\n' ||
+                         wbuf[n - 1] == L' ' || wbuf[n - 1] == L'\t')) {
+            --n;
+        }
+        std::string msg = wide_to_utf8(wbuf, static_cast<int>(n));
+        if (msg.empty()) msg = "系统文件操作失败";
+        msg += " (错误码 " + std::to_string(static_cast<unsigned long>(code)) + ")";
+        if (code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION ||
+            code == ERROR_USER_MAPPED_FILE || code == ERROR_ACCESS_DENIED) {
+            msg += "（目标文件可能正被其他进程占用或为只读属性）";
+        }
+        return msg;
+    }
+    const std::string raw = ec.message();
+    if (raw.empty()) return "未知错误 (" + std::to_string(ec.value()) + ")";
+    if (::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
+                              static_cast<int>(raw.size()), nullptr, 0) > 0) {
+        return raw;
+    }
+    const int wneed = ::MultiByteToWideChar(CP_ACP, 0, raw.data(),
+                                            static_cast<int>(raw.size()), nullptr, 0);
+    if (wneed > 0) {
+        std::wstring ws(static_cast<size_t>(wneed), L'\0');
+        ::MultiByteToWideChar(CP_ACP, 0, raw.data(), static_cast<int>(raw.size()), ws.data(), wneed);
+        std::string utf8 = wide_to_utf8(ws.data(), wneed);
+        if (!utf8.empty()) return utf8;
+    }
+    return "文件操作错误 (" + std::to_string(ec.value()) + ")";
+#else
+    const std::string raw = ec.message();
+    return raw.empty() ? ("文件操作错误 (" + std::to_string(ec.value()) + ")") : raw;
+#endif
+}
+
+void clear_file_readonly_if_needed(const std::filesystem::path& path) {
+#ifdef _WIN32
+    const std::wstring wpath = path.wstring();
+    if (wpath.empty()) return;
+    const DWORD attrs = ::GetFileAttributesW(wpath.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+        ::SetFileAttributesW(wpath.c_str(), attrs & ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY));
+    }
+#else
+    std::error_code ec;
+    const auto st = std::filesystem::status(path, ec);
+    if (!ec && std::filesystem::is_regular_file(st)) {
+        std::filesystem::permissions(
+            path, std::filesystem::perms::owner_write,
+            std::filesystem::perm_options::add, ec);
+    }
+#endif
+}
+
+std::filesystem::path resolve_install_lib_target_path(
+    const std::filesystem::path& lib_dir,
+    const std::filesystem::path& src_p,
+    std::string_view ext_lower,
+    bool& out_is_package_layout) {
+    out_is_package_layout = false;
+    const bool is_native = (ext_lower == ".fne" || ext_lower == ".fnl" || ext_lower == ".fnr");
+    if (is_native && edk::pkg::is_package_libs_root(lib_dir)) {
+        const std::string fname_utf8 = core::fs_path_to_utf8(src_p.filename());
+        const std::string stem = edk::pkg::strip_lib_extension(fname_utf8);
+        if (!stem.empty() && stem != "." && stem != "..") {
+            std::filesystem::path pkg_dir = edk::pkg::find_package_dir(lib_dir, stem);
+            if (pkg_dir.empty()) {
+                pkg_dir = lib_dir / core::utf8_to_fs_path(stem);
+            }
+#ifdef _WIN32
+            constexpr std::string_view kArchSubdir = "win32";
+#else
+            constexpr std::string_view kArchSubdir = "linux-x64-glibc";
+#endif
+            out_is_package_layout = true;
+            return pkg_dir / edk::pkg::utf8_to_path(edk::pkg::kNativeDirName) /
+                   edk::pkg::utf8_to_path(kArchSubdir) / src_p.filename();
+        }
+    }
+    return lib_dir / src_p.filename();
+}
+
+std::filesystem::path find_stale_flat_lib_file(
+    const std::filesystem::path& lib_dir,
+    std::string_view file_name_utf8) {
+    return edk::pkg::find_file_in_dir_ci(lib_dir, file_name_utf8);
+}
+
+bool prepare_library_for_install_overwrite(
+    IdeApp& app,
+    const std::string& target_path_utf8,
+    std::string_view file_or_stem,
+    bool wait_for_probes,
+    uint16_t& out_unloaded_slot,
+    std::string& out_error) {
+    out_unloaded_slot = 0xFFFFu;
+    out_error.clear();
+    cancel_async_probe_nonblocking(app);
+    if (wait_for_probes && (app.fne_probe_job || !app.fne_probe_retiring.empty())) {
+        stop_async_probe_libraries(app);
+    }
+    const std::string target_stem = file_or_stem.empty() ? std::string{} : lib_stem_lower(file_or_stem);
+    std::vector<uint16_t> slots_to_unload;
+    for (const auto& [slot, summary] : app.fne_host.active_libraries()) {
+        const bool same_path = !target_path_utf8.empty() && !summary.path_utf8.empty() &&
+                               core::are_same_fs_path(summary.path_utf8, target_path_utf8);
+        const bool same_stem = !target_stem.empty() && !summary.file_name.empty() &&
+                               lib_stem_lower(summary.file_name) == target_stem;
+        if (!same_path && !same_stem) continue;
+        if (slot == 0u) {
+            out_error = "核心支持库正在运行中，无法在运行期间直接覆盖，请关闭 IDE 后手动替换。";
+            return false;
+        }
+        slots_to_unload.push_back(slot);
+    }
+    for (uint16_t slot : slots_to_unload) {
+        app.fne_host.unload_library_slot(slot);
+        app.sdk_meta.remove_library_metadata(slot);
+        g_slot_meta_charset[&app].erase(slot);
+        if (out_unloaded_slot == 0xFFFFu) out_unloaded_slot = slot;
+    }
+    return true;
+}
+
+bool reload_library_slot_after_install(
+    IdeApp& app,
+    std::string_view file_or_stem,
+    uint16_t slot,
+    std::string& out_error) {
+    out_error.clear();
+    if (slot == 0u || slot == 0xFFFFu) return true;
+    const size_t sidx = app.fne_host.find_scanned_index(file_or_stem);
+    if (sidx == static_cast<size_t>(-1)) {
+        out_error = "刷新支持库目录后未找到待热重载的支持库";
+        return false;
+    }
+    const auto& sc = app.fne_host.scanned_libraries()[sidx];
+    std::string sha = sc.sha256;
+    if (sha.empty() && !sc.path_utf8.empty()) {
+        sha = ec::platform::sha256_file_hex(sc.path_utf8);
+    }
+    if (!app.fne_host.load_authorized_library_slot(sidx, slot, sha, out_error)) {
+        return false;
+    }
+    const eobjparse::text::Charset proj_cs =
+        app.project_doc.loaded ? app.project_doc.raw.Charset() : eobjparse::text::Charset::Gbk;
+    if (!app.fne_host.populate_library_metadata(slot, app.sdk_meta, proj_cs)) {
+        app.fne_host.unload_library_slot(slot);
+        app.sdk_meta.remove_library_metadata(slot);
+        g_slot_meta_charset[&app].erase(slot);
+        out_error = "支持库元数据导出失败";
+        return false;
+    }
+    g_slot_meta_charset[&app][slot] = proj_cs;
+    const auto& updated = app.fne_host.scanned_libraries()[sidx];
+    if (!updated.sha256.empty()) {
+        app.lib_meta_cache[updated.sha256] = make_lib_cache_entry(updated, /*trusted=*/true);
+        (void)core::save_ide_lib_meta_cache(app.lib_meta_cache);
+    }
+    rebuild_toolbox(app);
+    refresh_all_code_editor_syntax_words(app);
+    rebuild_insert_menu(app);
+    if (!app.fne_host.live_units().empty()) {
+        if (app.selected_live_unit >= app.fne_host.live_units().size()) {
+            app.selected_live_unit = 0;
+        }
+        refresh_prop_target_combo(app, app.selected_live_unit);
+        refresh_designer_frame(app);
+    }
+    return true;
 }
 
 } // namespace easycore_ide

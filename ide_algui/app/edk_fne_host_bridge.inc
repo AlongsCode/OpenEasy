@@ -169,6 +169,11 @@ bool br_read_live_units(fb::WireReader& rd, uint32_t& out_form_id, int32_t& out_
             parsed[i].z_order = rd.u32();
         }
     }
+    if (rd.ok() && rd.remaining() >= static_cast<size_t>(n)) {
+        for (uint32_t i = 0; i < n && rd.ok(); ++i) {
+            parsed[i].design_visible = (rd.u8() != 0u);
+        }
+    }
     if (!rd.ok()) return false;
     out_units = std::move(parsed);
     return true;
@@ -247,6 +252,13 @@ struct BridgedFormCache {
     int32_t                        width = 360;
     int32_t                        height = 236;
     bool                           is_demo = false;
+    bool                           has_loaded_props = false;
+    bool                           synced_valid = false;
+    bool                           synced_show_grid = true;
+    int32_t                        synced_grid_w = 8;
+    int32_t                        synced_grid_h = 8;
+    uint64_t                       content_revision = 1;
+    uint64_t                       visual_revision = 1;
     eobjparse::sections::Form      replay_form{};
     std::vector<FneLiveUnit>       units;
 };
@@ -270,6 +282,12 @@ struct FneBridgeImpl {
     const std::atomic<bool>* cancel_flag = nullptr;
     std::atomic<bool> modal_rpc_active{false};
     uint32_t recovery_count = 0;
+    uint64_t rev_seq = 1;
+    uint32_t last_rendered_form_id = 0;
+    uint64_t last_rendered_visual_rev = 0;
+    bool     last_rendered_preview = false;
+    bool     last_rendered_hide_nonvisual = false;
+    bool     has_rendered_frame = false;
 
     std::string                                        core_path_utf8;
     std::unordered_map<uint32_t, BridgedFormCache>     forms;
@@ -1497,6 +1515,11 @@ bool EdkFneHost::is_unit_type_function_provider(uint32_t data_type) const noexce
     return info && info->is_function_provider;
 }
 
+bool EdkFneHost::is_unit_type_tab(uint32_t data_type) const noexcept {
+    const auto* info = find_unit_type_info(data_type);
+    return info && info->is_tab_unit;
+}
+
 bool EdkFneHost::create_demo_form(alg_native_handle /*host_handle*/, int32_t w, int32_t h,
                                   const std::string& title_utf8, std::string& out_error) {
     if (!core_.loaded || !bridge_) {
@@ -1530,6 +1553,14 @@ bool EdkFneHost::create_demo_form(alg_native_handle /*host_handle*/, int32_t w, 
     cache.width = rw;
     cache.height = rh_v;
     cache.is_demo = true;
+    cache.has_loaded_props = false;
+    cache.synced_valid = true;
+    cache.synced_show_grid = show_grid_;
+    cache.synced_grid_w = grid_w_;
+    cache.synced_grid_h = grid_h_;
+    const uint64_t rev = ++bridge_->rev_seq;
+    cache.content_revision = rev;
+    cache.visual_revision = rev;
     cache.units = units;
     bridge_->forms[rfid] = std::move(cache);
     form_id_ = rfid;
@@ -1575,6 +1606,12 @@ bool EdkFneHost::load_form_from_project(alg_native_handle /*host_handle*/,
     }
     wr.u32(static_cast<uint32_t>(top_menus.size()));
     for (const auto& mt : top_menus) wr.str(mt);
+    // 尾段附加各组件 childIds（含选择夹 0 分页分隔符，向后兼容旧版宿主）
+    wr.u32(static_cast<uint32_t>(form.units.size()));
+    for (const auto& u : form.units) {
+        wr.u32(static_cast<uint32_t>(u.childIds.size()));
+        for (uint32_t cid : u.childIds) wr.u32(cid);
+    }
     fb::RpcReplyHeader rh{};
     std::vector<uint8_t> rp;
     if (!bridge_->call_raw(fb::RpcOp::LoadForm, wr.data(), wr.size(), rh, rp, &out_error)) {
@@ -1593,6 +1630,14 @@ bool EdkFneHost::load_form_from_project(alg_native_handle /*host_handle*/,
     cache.width = rw;
     cache.height = rh_v;
     cache.is_demo = false;
+    cache.has_loaded_props = (!form.units.empty() && !form.units.front().properties.empty());
+    cache.synced_valid = true;
+    cache.synced_show_grid = show_grid_;
+    cache.synced_grid_w = grid_w_;
+    cache.synced_grid_h = grid_h_;
+    const uint64_t rev = ++bridge_->rev_seq;
+    cache.content_revision = rev;
+    cache.visual_revision = rev;
     cache.replay_form = form;
     cache.units = units;
     bridge_->forms[rfid] = std::move(cache);
@@ -1645,6 +1690,10 @@ bool EdkFneHost::set_form_menus(const std::vector<eobjparse::sections::FormMenu>
         if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
             it->second.units = std::move(units);
             it->second.replay_form.menus = menus;
+            it->second.synced_valid = false;
+            const uint64_t rev = ++bridge_->rev_seq;
+            it->second.content_revision = rev;
+            it->second.visual_revision = rev;
         }
     }
     return true;
@@ -1653,10 +1702,25 @@ bool EdkFneHost::set_form_menus(const std::vector<eobjparse::sections::FormMenu>
 void EdkFneHost::sync_form_bounds(alg_native_handle /*host_handle*/, int32_t w, int32_t h,
                                   const std::string& title_utf8) {
     if (!bridge_ || bridge_->pipe == INVALID_HANDLE_VALUE || live_units_.empty()) return;
+    const int32_t eff_w = std::max<int32_t>(120, w);
+    const int32_t eff_h = std::max<int32_t>(100, h);
+    bool size_same = false;
+    bool grid_same = false;
+    bool title_same = false;
+    if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+        size_same = (it->second.width == eff_w && it->second.height == eff_h);
+        grid_same = (it->second.synced_show_grid == show_grid_ &&
+                     it->second.synced_grid_w == grid_w_ &&
+                     it->second.synced_grid_h == grid_h_);
+        title_same = (title_utf8.empty() || it->second.has_loaded_props || it->second.title == title_utf8);
+        if (it->second.synced_valid && size_same && grid_same && title_same) {
+            return;
+        }
+    }
     fb::WireWriter wr;
     wr.u32(form_id_);
-    wr.i32(w);
-    wr.i32(h);
+    wr.i32(eff_w);
+    wr.i32(eff_h);
     wr.str(title_utf8);
     wr.b(show_grid_);
     wr.i32(grid_w_);
@@ -1673,24 +1737,42 @@ void EdkFneHost::sync_form_bounds(alg_native_handle /*host_handle*/, int32_t w, 
             if (br_read_live_units(rd, rfid, rw, rh_v, units) && !units.empty()) {
                 live_units_ = units;
                 if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
-                    it->second.width = w;
-                    it->second.height = h;
+                    it->second.width = eff_w;
+                    it->second.height = eff_h;
                     if (!title_utf8.empty()) it->second.title = title_utf8;
+                    it->second.synced_valid = true;
+                    it->second.synced_show_grid = show_grid_;
+                    it->second.synced_grid_w = grid_w_;
+                    it->second.synced_grid_h = grid_h_;
+                    if (!size_same || !grid_same || !title_same) {
+                        const uint64_t rev = ++bridge_->rev_seq;
+                        it->second.visual_revision = rev;
+                        if (!size_same || !title_same) it->second.content_revision = rev;
+                    }
                     it->second.units = std::move(units);
                 }
                 synced_units = true;
             }
         }
         if (!synced_units) {
-            live_units_.front().width = w;
-            live_units_.front().height = h;
+            live_units_.front().width = eff_w;
+            live_units_.front().height = eff_h;
             if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
-                it->second.width = w;
-                it->second.height = h;
+                it->second.width = eff_w;
+                it->second.height = eff_h;
                 if (!title_utf8.empty()) it->second.title = title_utf8;
+                it->second.synced_valid = true;
+                it->second.synced_show_grid = show_grid_;
+                it->second.synced_grid_w = grid_w_;
+                it->second.synced_grid_h = grid_h_;
+                if (!size_same || !grid_same || !title_same) {
+                    const uint64_t rev = ++bridge_->rev_seq;
+                    it->second.visual_revision = rev;
+                    if (!size_same || !title_same) it->second.content_revision = rev;
+                }
                 if (!it->second.units.empty()) {
-                    it->second.units.front().width = w;
-                    it->second.units.front().height = h;
+                    it->second.units.front().width = eff_w;
+                    it->second.units.front().height = eff_h;
                 }
             }
         }
@@ -1726,6 +1808,9 @@ bool EdkFneHost::add_unit_by_type(uint32_t data_type, int32_t x, int32_t y, int3
     live_units_ = units;
     if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
         it->second.units = std::move(units);
+        const uint64_t rev = ++bridge_->rev_seq;
+        it->second.content_revision = rev;
+        it->second.visual_revision = rev;
     }
     return true;
 }
@@ -1763,6 +1848,9 @@ bool EdkFneHost::add_unit_with_data(uint32_t data_type, const std::string& prefe
     live_units_ = units;
     if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
         it->second.units = std::move(units);
+        const uint64_t rev = ++bridge_->rev_seq;
+        it->second.content_revision = rev;
+        it->second.visual_revision = rev;
     }
     return true;
 }
@@ -1782,6 +1870,9 @@ bool EdkFneHost::remove_unit(size_t unit_index) {
     live_units_ = units;
     if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
         it->second.units = std::move(units);
+        const uint64_t rev = ++bridge_->rev_seq;
+        it->second.content_revision = rev;
+        it->second.visual_revision = rev;
     }
     return true;
 }
@@ -1805,8 +1896,32 @@ bool EdkFneHost::move_unit(size_t unit_index, int32_t left, int32_t top, int32_t
     live_units_ = units;
     if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
         it->second.units = std::move(units);
+        const uint64_t rev = ++bridge_->rev_seq;
+        it->second.content_revision = rev;
+        it->second.visual_revision = rev;
     }
     return true;
+}
+
+static void br_read_tab_child_ids_trailer(fb::WireReader& rd,
+                                          std::vector<core::FormUnitSnapshot>& out_units) {
+    if (!rd.ok() || rd.remaining() < 4u) return;
+    const uint32_t tab_cnt = rd.u32();
+    if (!rd.ok() || tab_cnt > out_units.size()) return;
+    for (uint32_t t = 0; t < tab_cnt && rd.ok(); ++t) {
+        const uint32_t uidx = rd.u32();
+        const uint32_t ccnt = rd.u32();
+        if (!rd.ok() || ccnt > 65536u) break;
+        std::vector<uint32_t> cids;
+        cids.reserve(ccnt);
+        for (uint32_t k = 0; k < ccnt && rd.ok(); ++k) {
+            cids.push_back(rd.u32());
+        }
+        if (rd.ok() && uidx < out_units.size()) {
+            out_units[uidx].has_tab_child_ids = true;
+            out_units[uidx].child_ids = std::move(cids);
+        }
+    }
 }
 
 bool EdkFneHost::export_form_snapshot(std::vector<core::FormUnitSnapshot>& out_units) const {
@@ -1841,21 +1956,63 @@ bool EdkFneHost::export_form_snapshot(std::vector<core::FormUnitSnapshot>& out_u
         for (uint32_t i = 0; i < n && rd.ok(); ++i) {
             out_units[i].z_order = rd.u32();
         }
+        br_read_tab_child_ids_trailer(rd, out_units);
     }
     return rd.ok() && !out_units.empty();
 }
 
-bool EdkFneHost::read_unit_properties(size_t unit_index, std::vector<FnePropertyItem>& out) const {
-    out.clear();
-    if (!bridge_ || unit_index >= live_units_.size()) return false;
+bool EdkFneHost::export_dsl_snapshot(
+    std::vector<core::FormUnitSnapshot>& out_units,
+    std::vector<std::vector<std::pair<std::string, std::string>>>& out_props) const {
+    out_units.clear();
+    out_props.clear();
+    if (!bridge_ || live_units_.empty()) return false;
     fb::WireWriter wr;
     wr.u32(form_id_);
-    wr.u32(static_cast<uint32_t>(unit_index));
     fb::RpcReplyHeader rh{};
     std::vector<uint8_t> rp;
-    if (!bridge_->call_raw(fb::RpcOp::ReadProperties, wr.data(), wr.size(), rh, rp, nullptr)) return false;
+    if (!bridge_->call_raw(fb::RpcOp::ExportDslSnapshot, wr.data(), wr.size(), rh, rp, nullptr)) return false;
     fb::WireReader rd(rp.data(), rp.size());
     const uint32_t n = rd.u32();
+    out_units.reserve(n);
+    out_props.reserve(n);
+    for (uint32_t i = 0; i < n && rd.ok(); ++i) {
+        core::FormUnitSnapshot s;
+        s.id = rd.u32();
+        s.data_type = rd.u32();
+        s.parent_id = rd.u32();
+        s.name = rd.str();
+        s.left = rd.i32();
+        s.top = rd.i32();
+        s.width = rd.i32();
+        s.height = rd.i32();
+        s.tag = rd.str();
+        s.visible = rd.b();
+        s.disabled = rd.b();
+        const uint32_t pcnt = rd.u32();
+        std::vector<std::pair<std::string, std::string>> plist;
+        plist.reserve(pcnt);
+        for (uint32_t k = 0; k < pcnt && rd.ok(); ++k) {
+            std::string pk = rd.str();
+            std::string pv = rd.str();
+            plist.emplace_back(std::move(pk), std::move(pv));
+        }
+        out_units.push_back(std::move(s));
+        out_props.push_back(std::move(plist));
+    }
+    if (rd.ok() && rd.remaining() >= static_cast<size_t>(n) * 4u) {
+        for (uint32_t i = 0; i < n && rd.ok(); ++i) {
+            out_units[i].z_order = rd.u32();
+        }
+        br_read_tab_child_ids_trailer(rd, out_units);
+    }
+    return rd.ok() && !out_units.empty();
+}
+
+static bool br_read_property_list(fb::WireReader& rd, std::vector<FnePropertyItem>& out) {
+    out.clear();
+    const uint32_t n = rd.u32();
+    if (!rd.ok()) return false;
     out.reserve(n);
     for (uint32_t i = 0; i < n && rd.ok(); ++i) {
         FnePropertyItem it{};
@@ -1878,6 +2035,61 @@ bool EdkFneHost::read_unit_properties(size_t unit_index, std::vector<FneProperty
         out.push_back(std::move(it));
     }
     return rd.ok();
+}
+
+bool EdkFneHost::read_unit_properties(size_t unit_index, std::vector<FnePropertyItem>& out) const {
+    out.clear();
+    if (!bridge_ || unit_index >= live_units_.size()) return false;
+    fb::WireWriter wr;
+    wr.u32(form_id_);
+    wr.u32(static_cast<uint32_t>(unit_index));
+    fb::RpcReplyHeader rh{};
+    std::vector<uint8_t> rp;
+    if (!bridge_->call_raw(fb::RpcOp::ReadProperties, wr.data(), wr.size(), rh, rp, nullptr)) return false;
+    fb::WireReader rd(rp.data(), rp.size());
+    return br_read_property_list(rd, out);
+}
+
+bool EdkFneHost::read_units_properties_batch(const std::vector<size_t>& unit_indices,
+                                             std::vector<std::vector<FnePropertyItem>>& out) const {
+    out.clear();
+    if (!bridge_ || live_units_.empty() || unit_indices.empty()) return false;
+    for (size_t uidx : unit_indices) {
+        if (uidx >= live_units_.size()) return false;
+    }
+    fb::WireWriter wr;
+    wr.u32(form_id_);
+    wr.u32(static_cast<uint32_t>(unit_indices.size()));
+    for (size_t uidx : unit_indices) {
+        wr.u32(static_cast<uint32_t>(uidx));
+    }
+    fb::RpcReplyHeader rh{};
+    std::vector<uint8_t> rp;
+    if (bridge_->call_raw(fb::RpcOp::ReadPropertiesBatch, wr.data(), wr.size(), rh, rp, nullptr)) {
+        fb::WireReader rd(rp.data(), rp.size());
+        const uint32_t n = rd.u32();
+        if (rd.ok() && n == unit_indices.size()) {
+            out.resize(n);
+            bool all_ok = true;
+            for (uint32_t i = 0; i < n; ++i) {
+                if (!br_read_property_list(rd, out[i])) {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if (all_ok) return true;
+        }
+        out.clear();
+    }
+    // Fallback for older host binaries without ReadPropertiesBatch
+    out.resize(unit_indices.size());
+    for (size_t i = 0; i < unit_indices.size(); ++i) {
+        if (!read_unit_properties(unit_indices[i], out[i])) {
+            out.clear();
+            return false;
+        }
+    }
+    return true;
 }
 
 bool EdkFneHost::set_unit_property(size_t unit_index, int32_t prop_index,
@@ -1912,6 +2124,10 @@ bool EdkFneHost::set_unit_property(size_t unit_index, int32_t prop_index,
                 it->second.width = rw;
                 it->second.height = rh_v;
                 it->second.units = std::move(units);
+                it->second.synced_valid = false;
+                const uint64_t rev = ++bridge_->rev_seq;
+                it->second.content_revision = rev;
+                it->second.visual_revision = rev;
             }
             return true;
         }
@@ -1942,6 +2158,12 @@ bool EdkFneHost::set_unit_property(size_t unit_index, int32_t prop_index,
                 it->second.height = lu.height;
             }
         }
+    }
+    if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+        it->second.synced_valid = false;
+        const uint64_t rev = ++bridge_->rev_seq;
+        it->second.content_revision = rev;
+        it->second.visual_revision = rev;
     }
     return true;
 }
@@ -1980,11 +2202,17 @@ bool EdkFneHost::set_unit_property_blob(size_t unit_index, int32_t prop_index,
             }
         }
     }
+    if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+        it->second.synced_valid = false;
+        const uint64_t rev = ++bridge_->rev_seq;
+        it->second.content_revision = rev;
+        it->second.visual_revision = rev;
+    }
     return true;
 }
 
 bool EdkFneHost::invoke_customize_dialog(size_t unit_index, int32_t prop_index, bool& out_modified,
-                                         uintptr_t owner_hwnd) const {
+                                         uintptr_t owner_hwnd) {
     out_modified = false;
     if (!bridge_ || unit_index >= live_units_.size()) return false;
     if (bridge_->child_pid != 0) {
@@ -2006,7 +2234,98 @@ bool EdkFneHost::invoke_customize_dialog(size_t unit_index, int32_t prop_index, 
     const bool mod = rd.b();
     if (!rd.ok()) return false;
     out_modified = mod;
+    if (rd.remaining() > 0) {
+        uint32_t rfid = 0;
+        int32_t rw = 0, rh_v = 0;
+        std::vector<FneLiveUnit> units;
+        if (br_read_live_units(rd, rfid, rw, rh_v, units) && !units.empty()) {
+            live_units_ = units;
+            if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+                it->second.width = rw;
+                it->second.height = rh_v;
+                it->second.units = std::move(units);
+            }
+        }
+    }
+    if (mod) {
+        if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+            it->second.synced_valid = false;
+            const uint64_t rev = ++bridge_->rev_seq;
+            it->second.content_revision = rev;
+            it->second.visual_revision = rev;
+        }
+    }
     return ok;
+}
+
+bool EdkFneHost::click_tab_header(size_t unit_index, int32_t local_x, int32_t local_y,
+                                  bool& out_hit_header, bool& out_switched,
+                                  int32_t* out_tab_index) {
+    out_hit_header = false;
+    out_switched = false;
+    if (out_tab_index) *out_tab_index = -1;
+    if (!bridge_ || unit_index >= live_units_.size()) return false;
+    fb::WireWriter wr;
+    wr.u32(form_id_);
+    wr.u32(static_cast<uint32_t>(unit_index));
+    wr.i32(local_x);
+    wr.i32(local_y);
+    fb::RpcReplyHeader rh{};
+    std::vector<uint8_t> rp;
+    if (!bridge_->call_raw(fb::RpcOp::ClickTabHeader, wr.data(), wr.size(), rh, rp, nullptr)) {
+        return false;
+    }
+    fb::WireReader rd(rp.data(), rp.size());
+    const bool hit_header = rd.b();
+    const bool switched = rd.b();
+    const int32_t tab_index = rd.i32();
+    if (!rd.ok()) return false;
+    out_hit_header = hit_header;
+    out_switched = switched;
+    if (out_tab_index) *out_tab_index = tab_index;
+    if (rd.remaining() > 0) {
+        uint32_t rfid = 0;
+        int32_t rw = 0, rh_v = 0;
+        std::vector<FneLiveUnit> units;
+        if (br_read_live_units(rd, rfid, rw, rh_v, units) && !units.empty()) {
+            live_units_ = units;
+            if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+                it->second.width = rw;
+                it->second.height = rh_v;
+                it->second.units = std::move(units);
+            }
+        }
+    }
+    if (switched) {
+        if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+            it->second.synced_valid = false;
+            const uint64_t rev = ++bridge_->rev_seq;
+            it->second.content_revision = rev;
+            it->second.visual_revision = rev;
+        }
+    }
+    return true;
+}
+
+uint64_t EdkFneHost::active_form_content_revision() const noexcept {
+    if (!bridge_) return 0;
+    const auto it = bridge_->forms.find(form_id_);
+    return it != bridge_->forms.end() ? it->second.content_revision : 0;
+}
+
+uint64_t EdkFneHost::active_form_visual_revision() const noexcept {
+    if (!bridge_) return 0;
+    const auto it = bridge_->forms.find(form_id_);
+    return it != bridge_->forms.end() ? it->second.visual_revision : 0;
+}
+
+bool EdkFneHost::is_rendered_frame_fresh(alg_image current_image, bool preview,
+                                         bool hide_nonvisual) const noexcept {
+    if (!bridge_ || !current_image || !bridge_->has_rendered_frame) return false;
+    return bridge_->last_rendered_form_id == form_id_ &&
+           bridge_->last_rendered_visual_rev == active_form_visual_revision() &&
+           bridge_->last_rendered_preview == preview &&
+           bridge_->last_rendered_hide_nonvisual == hide_nonvisual;
 }
 
 #ifndef EASY_FNE_METADATA_ONLY
@@ -2054,6 +2373,11 @@ bool EdkFneHost::render_active_form(alg_engine engine, alg_image& in_out_image, 
     if (!next_img) return false;
     if (in_out_image) alg_image_destroy(in_out_image);
     in_out_image = next_img;
+    bridge_->last_rendered_form_id = form_id_;
+    bridge_->last_rendered_visual_rev = active_form_visual_revision();
+    bridge_->last_rendered_preview = preview;
+    bridge_->last_rendered_hide_nonvisual = hide_nonvisual;
+    bridge_->has_rendered_frame = true;
     return true;
 }
 #endif
@@ -2069,6 +2393,7 @@ bool EdkFneHost::recover_bridge_after_crash(std::string& out_error) {
     const uint32_t saved_active = form_id_;
     bridge_->shutdown(false);
     bridge_->forms.clear();
+    bridge_->has_rendered_frame = false;
     if (!load_core_library(core_saved, out_error)) return false;
     for (const auto& kv : saved_extras) {
         fb::WireWriter w;
@@ -2125,6 +2450,9 @@ bool EdkFneHost::simulate_bridge_crash_and_recover(std::string& out_error) {
                            (s.disabled ? static_cast<uint32_t>(edk::form::UnitFlag::Disabled) : 0u);
                 if (!s.cursor_data.empty()) fu.cursorData.assign(s.cursor_data.data(), s.cursor_data.size());
                 if (!s.properties.empty()) fu.properties.assign(s.properties.data(), s.properties.size());
+                if (s.has_tab_child_ids) {
+                    for (uint32_t cid : s.child_ids) fu.childIds.push_back(cid);
+                }
                 f.units.push_back(std::move(fu));
             }
             replay_list.emplace_back(kv.first, std::move(f));
@@ -2146,6 +2474,7 @@ bool EdkFneHost::simulate_bridge_crash_and_recover(std::string& out_error) {
     const auto saved_extras = active_extra_;
     bridge_->shutdown(false);
     bridge_->forms.clear();
+    bridge_->has_rendered_frame = false;
     if (!load_core_library(core_saved, out_error)) return false;
     for (const auto& kv : saved_extras) {
         fb::WireWriter w;
@@ -2174,6 +2503,9 @@ void EdkFneHost::destroy_form() {
         bridge_->call_raw(fb::RpcOp::DestroyForm, wr.data(), wr.size(), rh, rp, nullptr);
         bridge_->forms.erase(form_id_);
     }
+    if (bridge_ && bridge_->last_rendered_form_id == form_id_) {
+        bridge_->has_rendered_frame = false;
+    }
     live_units_.clear();
 }
 
@@ -2186,6 +2518,7 @@ void EdkFneHost::destroy_all_forms() {
         bridge_->call_raw(fb::RpcOp::DestroyForm, wr.data(), wr.size(), rh, rp, nullptr);
         bridge_->forms.clear();
     }
+    if (bridge_) bridge_->has_rendered_frame = false;
     live_units_.clear();
 }
 

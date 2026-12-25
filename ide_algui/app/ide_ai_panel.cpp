@@ -273,7 +273,9 @@ void style_ai_input_edit(alg_widget ed, bool lt) {
 void style_ai_model_combo(alg_widget cb, bool lt, bool configured) {
     if (!cb) return;
     const alg_color bg = lt ? alg_color{255, 255, 255, 255} : alg_color{46, 46, 51, 255};
-    const alg_color hbg = lt ? alg_color{244, 244, 250, 255} : alg_color{56, 56, 62, 255};
+    const alg_color hbg = lt ? alg_color{244, 244, 250, 255} : alg_color{56, 56, 64, 255};
+    const alg_color pbg = lt ? alg_color{235, 233, 248, 255} : alg_color{60, 56, 82, 255};
+    const alg_color fbg = lt ? alg_color{250, 250, 255, 255} : alg_color{52, 52, 60, 255};
     const alg_color dis_bg = lt ? alg_color{239, 239, 244, 255} : alg_color{40, 40, 44, 255};
     const alg_color bd = lt ? alg_color{198, 198, 210, 255} : alg_color{68, 68, 76, 255};
     const alg_color hbd = lt ? alg_color{150, 146, 196, 255} : alg_color{104, 98, 152, 255};
@@ -288,16 +290,19 @@ void style_ai_model_combo(alg_widget cb, bool lt, bool configured) {
     const alg_color hover_bg = lt ? alg_color{238, 238, 246, 255} : alg_color{58, 58, 66, 255};
     const alg_color sel_bg = lt ? alg_color{232, 229, 247, 255} : alg_color{66, 58, 108, 255};
 
-    alg_widget_set_style_color(cb, ALG_STYLE_BACKGROUND, bg, ALG_STATE_NORMAL);
+    alg_widget_set_style_color_all(cb, ALG_STYLE_BACKGROUND, bg);
     alg_widget_set_style_color(cb, ALG_STYLE_BACKGROUND, hbg, ALG_STATE_HOVER);
+    alg_widget_set_style_color(cb, ALG_STYLE_BACKGROUND, pbg, ALG_STATE_PRESSED);
+    alg_widget_set_style_color(cb, ALG_STYLE_BACKGROUND, fbg, ALG_STATE_FOCUSED);
     alg_widget_set_style_color(cb, ALG_STYLE_BACKGROUND, dis_bg, ALG_STATE_DISABLED);
-    alg_widget_set_style_color(cb, ALG_STYLE_BORDER_COLOR, bd, ALG_STATE_NORMAL);
+    alg_widget_set_style_color_all(cb, ALG_STYLE_BORDER_COLOR, bd);
     alg_widget_set_style_color(cb, ALG_STYLE_BORDER_COLOR, hbd, ALG_STATE_HOVER);
+    alg_widget_set_style_color(cb, ALG_STYLE_BORDER_COLOR, fbd, ALG_STATE_PRESSED);
     alg_widget_set_style_color(cb, ALG_STYLE_BORDER_COLOR, fbd, ALG_STATE_FOCUSED);
-    alg_widget_set_style_color(cb, ALG_STYLE_TEXT_COLOR, fg, ALG_STATE_NORMAL);
-    alg_widget_set_style_color(cb, ALG_STYLE_TEXT_COLOR, fg, ALG_STATE_HOVER);
+    alg_widget_set_style_color_all(cb, ALG_STYLE_TEXT_COLOR, fg);
     alg_widget_set_style_color(cb, ALG_STYLE_TEXT_COLOR, dis_fg, ALG_STATE_DISABLED);
     alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_TEXT, fg);
+    alg_widget_set_style_color(cb, ALGUI_STYLE_COMBO_TEXT, dis_fg, ALG_STATE_DISABLED);
     alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_ARROW, arrow);
     alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_POPUP_BG, pop_bg);
     alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_POPUP_BORDER, pop_bd);
@@ -2857,7 +2862,8 @@ void layout_ai_panel(IdeApp& app) {
     const float right_edge = show_cont ? (send_x - cont_w - 12.0f) : (send_x - 6.0f);
     const float hint_w = std::max(0.0f, right_edge - left_after_img);
     if (st.hint_lbl) {
-        alg_widget_set_visible(st.hint_lbl, hint_w >= 46.0f ? 1 : 0);
+        const bool show_status = (st.running || st.hit_max_turns) && hint_w >= 46.0f;
+        alg_widget_set_visible(st.hint_lbl, show_status ? 1 : 0);
         set_widget_bounds_if_changed(st.hint_lbl, {left_after_img, act_y, hint_w, 26.0f});
     }
     set_widget_bounds_if_changed(st.btn_send, {send_x, act_y, send_w, 26.0f});
@@ -3042,11 +3048,14 @@ void refresh_ai_panel_header(IdeApp& app) {
     if (st.btn_send) {
         alg_widget_set_text(st.btn_send, st.running ? "停止" : "发送");
         style_ai_compact_btn(st.btn_send, lt, !st.running && !st.hit_max_turns, st.running);
+        algui_tooltip_attach(st.btn_send,
+                             st.running ? "停止当前生成（Ctrl+Enter）"
+                                        : "发送消息（Ctrl+Enter）\n输入框支持 Ctrl+V 直接粘贴截图");
     }
     if (st.hint_lbl) {
         alg_widget_set_text(st.hint_lbl,
                             st.running ? (st.compacting ? "压缩历史中…" : "AI 运行中")
-                                       : (st.hit_max_turns ? "已到轮数上限" : "Ctrl+Enter 发送 · Ctrl+V 贴图"));
+                                       : (st.hit_max_turns ? "已到轮数上限" : ""));
     }
     refresh_ai_telemetry_ui(app);
     refresh_ai_pending_images_ui(app);
@@ -3231,9 +3240,10 @@ void mount_ai_panel(IdeApp& app) {
         open_ai_image_picker(*static_cast<IdeApp*>(u));
     }, &app);
 
-    st->hint_lbl = alg_label_create(st->root, &kZeroRect, "Ctrl+Enter 发送 · Ctrl+V 贴图");
+    st->hint_lbl = alg_label_create(st->root, &kZeroRect, "");
     alg_widget_set_font_size(st->hint_lbl, 11.0f);
     alg_widget_set_text_align(st->hint_lbl, ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE);
+    alg_widget_set_visible(st->hint_lbl, 0);
 
     st->btn_continue = alg_button_create(st->root, &kZeroRect, "继续");
     alg_widget_set_font_size(st->btn_continue, 12.0f);
@@ -3249,6 +3259,7 @@ void mount_ai_panel(IdeApp& app) {
     alg_widget_set_font_size(st->btn_send, 12.0f);
     alg_widget_set_font_weight(st->btn_send, 600);
     alg_widget_set_focusable(st->btn_send, 0);
+    algui_tooltip_attach(st->btn_send, "发送消息（Ctrl+Enter）\n输入框支持 Ctrl+V 直接粘贴截图");
     alg_widget_on_click(st->btn_send, [](alg_widget, void* u) {
         trigger_send_or_stop(*static_cast<IdeApp*>(u));
     }, &app);

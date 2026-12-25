@@ -58,6 +58,20 @@ struct EzSaveOptions {
     std::string& out_err,
     StatementPolicy stmt_policy = StatementPolicy::RequireCompiled);
 
+// 带短 TTL 缓存的易模块路径解析（同时缓存命中与缺失，避免项目打开/刷新树重复探测磁盘）
+[[nodiscard]] std::string resolve_module_reference_path_cached(
+    std::string_view recorded_path_utf8,
+    std::string_view project_file_or_dir_utf8 = {},
+    const std::vector<std::string>& configured_module_dirs = {});
+void clear_module_reference_path_cache();
+
+// e26 惰性编译程序集追踪表（PreservePending 打开大工程时仅预编译首程序集，其余按需/保存/构建时实体化）
+void register_deferred_ez_assembly(std::string_view project_path_utf8, uint32_t assembly_id);
+void clear_deferred_ez_assembly(std::string_view project_path_utf8, uint32_t assembly_id);
+void clear_deferred_ez_project(std::string_view project_path_utf8);
+[[nodiscard]] bool is_deferred_ez_assembly(std::string_view project_path_utf8, uint32_t assembly_id);
+[[nodiscard]] bool has_deferred_ez_assemblies(std::string_view project_path_utf8);
+
 // Win32 窗口 <-> .ui.ez 界面源码实时转换（供设计器侧栏与 AI 助手共用）
 using Win32UnitPropList = std::vector<std::pair<std::string, std::string>>;
 

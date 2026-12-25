@@ -86,6 +86,7 @@ struct FneLiveUnit {
     uintptr_t         hwnd = 0;
     int32_t           left = 0, top = 0, width = 0, height = 0;
     uint32_t          z_order = 0; // Live Win32 Z-order rank within parent (0 = topmost)
+    bool              design_visible = true; // false when hidden under an inactive TabUnit page
     alg_widget        widget = 0; // AlGUI 设计页当前实例，重建布局后重新取得
 };
 
@@ -160,6 +161,9 @@ public:
                                 const eobjparse::sections::Form& form,
                                 std::string& out_error);
     bool export_form_snapshot(std::vector<core::FormUnitSnapshot>& out_units) const;
+    bool export_dsl_snapshot(
+        std::vector<core::FormUnitSnapshot>& out_units,
+        std::vector<std::vector<std::pair<std::string, std::string>>>& out_props) const;
     void sync_form_bounds(alg_native_handle host_handle, int32_t w, int32_t h,
                           const std::string& title_utf8);
     bool add_unit_by_type(uint32_t data_type, int32_t x, int32_t y, int32_t w, int32_t h,
@@ -181,6 +185,10 @@ public:
     bool     set_form_menus(const std::vector<eobjparse::sections::FormMenu>& menus);
     bool     render_active_form(alg_engine engine, alg_image& in_out_image, bool preview = false,
                                 bool hide_nonvisual = false);
+    uint64_t active_form_content_revision() const noexcept;
+    uint64_t active_form_visual_revision() const noexcept;
+    bool     is_rendered_frame_fresh(alg_image current_image, bool preview = false,
+                                     bool hide_nonvisual = false) const noexcept;
 #ifdef _WIN32
     void set_designer_notify_window(uintptr_t window) noexcept { designer_notify_window_ = window; }
 #endif
@@ -197,6 +205,8 @@ public:
     static bool is_property_kind_blob_editable(edk::abi::PropertyKind kind) noexcept;
 
     bool read_unit_properties(size_t unit_index, std::vector<FnePropertyItem>& out) const;
+    bool read_units_properties_batch(const std::vector<size_t>& unit_indices,
+                                     std::vector<std::vector<FnePropertyItem>>& out) const;
     bool set_unit_property(size_t unit_index, int32_t prop_index,
                            const std::string& value_utf8, uint32_t color_argb,
                            std::string* out_tip_utf8 = nullptr,
@@ -206,7 +216,10 @@ public:
                                 std::string* out_tip_utf8 = nullptr,
                                 bool* out_recreated = nullptr);
     bool invoke_customize_dialog(size_t unit_index, int32_t prop_index, bool& out_modified,
-                                 uintptr_t owner_hwnd = 0) const;
+                                 uintptr_t owner_hwnd = 0);
+    bool click_tab_header(size_t unit_index, int32_t local_x, int32_t local_y,
+                          bool& out_hit_header, bool& out_switched,
+                          int32_t* out_tab_index = nullptr);
 
     bool                                  core_loaded() const noexcept { return core_.loaded; }
     std::string                           core_stem() const;
@@ -225,6 +238,7 @@ public:
     const FneUnitTypeInfo* find_unit_type_info(uint32_t data_type) const noexcept;
     bool is_unit_type_container(uint32_t data_type) const noexcept;
     bool is_unit_type_function_provider(uint32_t data_type) const noexcept;
+    bool is_unit_type_tab(uint32_t data_type) const noexcept;
 
 private:
 #ifdef _WIN32

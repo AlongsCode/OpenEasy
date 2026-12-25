@@ -373,6 +373,26 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
     callee_expr = trim_easy_ws_sv(callee_expr);
     if (callee_expr.empty()) return false;
 
+    std::string norm_callee_buf;
+    if (callee_expr.find("：") != std::string_view::npos) {
+        norm_callee_buf.reserve(callee_expr.size());
+        for (size_t i = 0; i < callee_expr.size(); ) {
+            if (callee_expr.substr(i).starts_with("：：")) {
+                norm_callee_buf += "::";
+                i += 6u;
+            } else if (callee_expr.substr(i).starts_with("：:")) {
+                norm_callee_buf += "::";
+                i += 4u;
+            } else if (callee_expr.substr(i).starts_with(":：")) {
+                norm_callee_buf += "::";
+                i += 4u;
+            } else {
+                norm_callee_buf.push_back(callee_expr[i++]);
+            }
+        }
+        callee_expr = norm_callee_buf;
+    }
+
     // 3a) 对象方法 / 类方法调用：`recv.方法 (...)`
     size_t dot_pos = 0, dot_len = 0;
     if (find_last_dot_utf8(callee_expr, dot_pos, dot_len) && dot_pos > 0) {
@@ -421,19 +441,21 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
 
     // 3b) 直接调用：实时子程序 -> 实时 DLL -> 已保存子程序 -> 已保存 DLL -> 流程关键字 -> SDK 命令
     const CallName key(callee_expr);
+    const bool windows_on = !req.project || project_windows_enabled(*req.project);
     for (const auto& s : live.subs) {
+        if (!s.owner_class.empty() || s.owner_assembly == "__HIDDEN_TEMP_MOD__") continue;
+        if (s.owner_is_window && !windows_on) continue;
         const bool is_cur_live = s.in_active_assembly ||
             (!s.owner_assembly.empty() && req.assembly && ascii_iequal(s.owner_assembly, req.assembly->name)) ||
             (!s.owner_assembly.empty() && !live.active_asm_name.empty() && ascii_iequal(s.owner_assembly, live.active_asm_name));
-        if (s.owner_is_window && !s.is_public && !is_cur_live) continue;
-        if (ascii_iequal(s.name, key.name) && (key.source.empty() ||
-            (s.is_ordinary() && ascii_iequal(s.owner_assembly, key.source) && (s.is_public || is_cur_live)))) {
+        if (key.source.empty() && s.owner_is_window && !s.is_public && !is_cur_live) continue;
+        if (ascii_iequal(s.name, key.name) && (key.source.empty() || ascii_iequal(s.owner_assembly, key.source))) {
             fill_sig_from_live_sub(s, "子程序", out);
             if (!key.source.empty()) out.callee_name = std::string(callee_expr);
             return true;
         }
     }
-    if (live.active_is_class) {
+    if (key.source.empty() && live.active_is_class) {
         for (const auto& cls : live.classes) {
             if (cls.name == live.active_asm_name) {
                 for (const auto& m : cls.methods) {
@@ -445,82 +467,114 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
             }
         }
     }
-    for (const auto& d : live.dll_cmds) {
-        if (d.name == callee_expr || (!d.api.empty() && ascii_iequal(d.api, callee_expr))) {
-            out.active = true;
-            out.callee_name = d.name;
-            out.return_type = d.return_type;
-            out.english = d.api;
-            out.kind_tag = "动态库";
-            for (const auto& p : d.params) {
-                std::string fl = p.flags;
-                if (!p.array_spec.empty() && fl.find(p.array_spec) == std::string::npos) {
-                    if (!fl.empty()) fl += " ";
-                    fl += p.array_spec;
+    if (key.source.empty()) {
+        for (const auto& d : live.dll_cmds) {
+            if (d.name == callee_expr || (!d.api.empty() && ascii_iequal(d.api, callee_expr))) {
+                out.active = true;
+                out.callee_name = d.name;
+                out.return_type = d.return_type;
+                out.english = d.api;
+                out.kind_tag = "动态库";
+                for (const auto& p : d.params) {
+                    std::string fl = p.flags;
+                    if (!p.array_spec.empty() && fl.find(p.array_spec) == std::string::npos) {
+                        if (!fl.empty()) fl += " ";
+                        fl += p.array_spec;
+                    }
+                    const bool opt = (fl.find("可空") != std::string::npos);
+                    out.params.push_back(SignatureParam{p.name, p.type_name, std::move(fl), p.remark, opt});
                 }
-                const bool opt = (fl.find("可空") != std::string::npos);
-                out.params.push_back(SignatureParam{p.name, p.type_name, std::move(fl), p.remark, opt});
+                return true;
             }
-            return true;
         }
     }
 
     if (req.project) {
-        // 先匹配当前程序集子程序，再匹配其他程序集（导入模块桩统一归属真实模块名，跳过 __HIDDEN_TEMP_MOD__::）
+        // 先匹配当前程序集子程序，再匹配其他程序集（导入模块桩统一归属真实模块名与文件名 stem，跳过 __HIDDEN_TEMP_MOD__::）
         const eobjparse::sections::Handler* fallback_h = nullptr;
-        std::string fallback_mod_name;
+        std::string fallback_mod_key;
+        std::string fallback_mod_display;
         for (const auto& h : req.project->program.handlers) {
             if (!ascii_iequal(h.name, key.name) || !declaration_enabled(*req.project, h)) continue;
             const auto* owner = req.project->program.FindAssembly(h.assembly);
             if (owner && !declaration_enabled(*req.project, *owner)) continue;
             std::string_view mod_name;
-            if (is_imported_module_handler(*req.project, h, owner, &mod_name)) {
+            const eobjparse::sections::ModuleRecord* mod_rec = nullptr;
+            if (is_imported_module_handler(*req.project, h, owner, &mod_name, &mod_rec)) {
                 if (owner && owner->IsClass()) continue;
                 if (h.assembly != 0u && edk::ids::AssemblyKindOf(h.assembly) == edk::ids::AssemblyKind::Class) continue;
-                if (!key.source.empty() && (mod_name.empty() || !ascii_iequal(mod_name, key.source))) continue;
+                if (!key.source.empty()) {
+                    const bool matched_mod = mod_rec
+                        ? module_record_matches_qualifier(*mod_rec, key.source)
+                        : (!mod_name.empty() && ascii_iequal(mod_name, key.source));
+                    if (!matched_mod) continue;
+                }
+                const std::string cur_mod_key = mod_rec
+                    ? ("#" + std::to_string(static_cast<size_t>(mod_rec - req.project->moduleRecords.modules.data())))
+                    : fold_ident_key(mod_name);
+                const std::string cur_mod_disp = !mod_name.empty()
+                    ? std::string(mod_name)
+                    : (mod_rec ? std::string(module_path_stem(mod_rec->path)) : std::string{});
                 if (fallback_h) {
-                    if (fallback_mod_name.empty() || mod_name.empty() || !ascii_iequal(fallback_mod_name, mod_name)) {
+                    if (fallback_mod_key.empty() || cur_mod_key.empty() || fallback_mod_key != cur_mod_key) {
                         return false;
                     }
                 } else {
                     fallback_h = &h;
-                    fallback_mod_name.assign(mod_name);
+                    fallback_mod_key = cur_mod_key;
+                    fallback_mod_display = cur_mod_disp;
                 }
                 continue;
             }
-            if (!key.source.empty() && (!owner || !owner->IsOrdinary() || !ascii_iequal(owner->name, key.source) ||
-                (!h.IsPublic() && (!req.assembly || req.assembly->id != owner->id)))) continue;
+            const bool is_class = (owner && owner->IsClass()) ||
+                (h.assembly != 0u && edk::ids::AssemblyKindOf(h.assembly) == edk::ids::AssemblyKind::Class);
+            if (!key.source.empty()) {
+                if (!owner || is_class || (owner->IsWindow() && !windows_on) ||
+                    !ascii_iequal(owner->name, key.source)) {
+                    continue;
+                }
+            }
             if (req.assembly && h.assembly == req.assembly->id) {
                 fill_sig_from_handler(h, req.project, req.sdk,
                                       req.assembly->IsClass() ? "类方法" : "子程序", out);
+                if (!key.source.empty()) out.callee_name = std::string(callee_expr);
                 return true;
             }
-            if (h.assembly == 0u || edk::ids::AssemblyKindOf(h.assembly) != edk::ids::AssemblyKind::Class) {
+            if (!is_class) {
+                if (key.source.empty() && owner && owner->IsWindow() && !h.IsPublic()) continue;
                 if (fallback_h) return false;
                 fallback_h = &h;
             }
         }
         if (fallback_h) {
             fill_sig_from_handler(*fallback_h, req.project, req.sdk,
-                                  fallback_mod_name.empty() ? "子程序" : "易模块", out);
-            if (!fallback_mod_name.empty()) {
-                out.library_name = fallback_mod_name;
+                                  fallback_mod_display.empty() ? "子程序" : "易模块", out);
+            if (!fallback_mod_display.empty()) {
+                out.library_name = fallback_mod_display;
                 if (!key.source.empty()) out.callee_name = std::string(callee_expr);
+            } else if (!key.source.empty()) {
+                out.callee_name = std::string(callee_expr);
             }
             return true;
         }
         for (const auto& d : req.project->program.dllCommands) {
             if (!declaration_enabled(*req.project, d)) continue;
-            const std::string_view mod_name = d.IsHidden()
-                ? find_module_name_for_id(*req.project, d.id) : std::string_view{};
-            if (!key.source.empty() && (mod_name.empty() || !ascii_iequal(mod_name, key.source))) continue;
+            const eobjparse::sections::ModuleRecord* mod_rec = d.IsHidden()
+                ? find_module_record_for_id(*req.project, d.id) : nullptr;
+            const std::string_view mod_name = mod_rec ? std::string_view(mod_rec->name) : std::string_view{};
+            if (!key.source.empty()) {
+                if (!mod_rec || !module_record_matches_qualifier(*mod_rec, key.source)) continue;
+            }
             if (ascii_iequal(d.name, key.name) || (key.source.empty() && !d.api.empty() && ascii_iequal(d.api, callee_expr))) {
+                const std::string mod_disp = !mod_name.empty()
+                    ? std::string(mod_name)
+                    : (mod_rec ? std::string(module_path_stem(mod_rec->path)) : std::string{});
                 out.active = true;
                 out.callee_name = !key.source.empty() ? std::string(callee_expr) : d.name;
                 out.return_type = describe_type(req.project, req.sdk, d.returnType);
                 out.english = d.api;
-                out.kind_tag = !mod_name.empty() ? "易模块" : "动态库";
-                if (!mod_name.empty()) out.library_name.assign(mod_name);
+                out.kind_tag = !mod_disp.empty() ? "易模块" : "动态库";
+                if (!mod_disp.empty()) out.library_name = mod_disp;
                 for (const auto& p : d.parameterList) {
                     std::string fl;
                     if (p.flags & 0x0002u) fl += "传址";
@@ -552,16 +606,48 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
     }
 
     if (req.sdk) {
-        const auto* cmd = find_sdk_command_for_req(req, callee_expr);
+        const auto ext_os = edk::platform::from_legacy_os(request_target_os(req));
+        const SdkCommandMeta* cmd = find_sdk_command_for_req(req, callee_expr);
+        if (!cmd && !key.source.empty() && req.project) {
+            bool any_amb = false;
+            for (size_t li = 0; li < req.project->program.libraries.size(); ++li) {
+                const uint16_t slot = static_cast<uint16_t>(li);
+                if (!matches_library_descriptor_qualifier(slot, req.project->program.libraries[li], key.source)) {
+                    continue;
+                }
+                if (const auto* sc = req.sdk->find_global_command_in_slot(slot, key.name, ext_os)) {
+                    if (cmd && cmd != sc) {
+                        cmd = nullptr;
+                        any_amb = true;
+                        break;
+                    }
+                    cmd = sc;
+                }
+            }
+            if (any_amb) return false;
+        }
+        auto mod_source_matches = [&](std::string_view src) -> bool {
+            if (key.source.empty()) return true;
+            if (ascii_iequal(src, key.source)) return true;
+            if (req.project) {
+                for (const auto& mod : req.project->moduleRecords.modules) {
+                    if (module_record_matches_qualifier(mod, src) &&
+                        module_record_matches_qualifier(mod, key.source)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
         const ModuleCommand* module = nullptr;
         for (const auto& entry : req.sdk->module_commands()) {
-            if (!ascii_iequal(entry.name, key.name) || (!key.source.empty() && !ascii_iequal(entry.source, key.source))) continue;
+            if (!ascii_iequal(entry.name, key.name) || !mod_source_matches(entry.source)) continue;
             if (module || cmd) return false;
             module = &entry;
         }
         if (module) {
             out.active = true;
-            out.callee_name = module->source + "::" + module->name;
+            out.callee_name = !key.source.empty() ? std::string(callee_expr) : (module->source + "::" + module->name);
             out.kind_tag = "易模块";
             out.library_name = module->source;
             out.explain = module->signature + " " + module->remark;
@@ -571,6 +657,24 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
             fill_sig_from_sdk_cmd(*cmd, req.project, req.sdk,
                                   cmd->library_slot == 0u ? "核心命令" : "支持库命令", out);
             if (!key.source.empty()) out.callee_name = std::string(callee_expr);
+            return true;
+        }
+    }
+
+    // 回退：跨窗口非公开子程序在唯一命中时允许裸调（与 IdeStatementCompileEnv::find_call 保持一致）
+    if (req.project && key.source.empty() && windows_on) {
+        const eobjparse::sections::Handler* win_fallback = nullptr;
+        for (const auto& h : req.project->program.handlers) {
+            if (!ascii_iequal(h.name, key.name) || h.IsPublic() || !declaration_enabled(*req.project, h)) continue;
+            if (req.assembly && h.assembly == req.assembly->id) continue;
+            const auto* owner = req.project->program.FindAssembly(h.assembly);
+            if (!owner || !owner->IsWindow() || !declaration_enabled(*req.project, *owner)) continue;
+            if (is_imported_module_handler(*req.project, h, owner)) continue;
+            if (win_fallback) return false;
+            win_fallback = &h;
+        }
+        if (win_fallback) {
+            fill_sig_from_handler(*win_fallback, req.project, req.sdk, "子程序", out);
             return true;
         }
     }

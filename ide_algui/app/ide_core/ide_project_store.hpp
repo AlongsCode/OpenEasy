@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -69,6 +70,8 @@ struct FormUnitSnapshot {
     std::vector<uint8_t> cursor_data;
     std::vector<uint8_t> properties;
     uint32_t z_order = 0xFFFFFFFFu; // 0 = topmost sibling; 0xFFFFFFFFu = preserve snapshot array order
+    bool has_tab_child_ids = false;
+    std::vector<uint32_t> child_ids; // Optional authoritative 0-delimited childIds for TabUnit containers
 };
 
 enum class ProjectFormat : uint8_t {
@@ -334,8 +337,31 @@ struct BinaryResourceItem {
     std::vector<uint8_t>   data;
 };
 
+// 返回图片/声音/二进制资源的纯载荷字节视图（已剥离 .e 资源段中的 [u32 len] 前缀）
+inline std::span<const uint8_t> binary_resource_payload_span(
+    const eobjparse::sections::ResourceConstant& c) noexcept {
+    if (c.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Binary) {
+        return {c.decodedValue.binary.data(), c.decodedValue.binary.size()};
+    }
+    const uint8_t* p = c.rawValue.data();
+    const size_t n = c.rawValue.size();
+    if (p && n >= 4u) {
+        const uint32_t declared =
+            static_cast<uint32_t>(p[0]) |
+            (static_cast<uint32_t>(p[1]) << 8u) |
+            (static_cast<uint32_t>(p[2]) << 16u) |
+            (static_cast<uint32_t>(p[3]) << 24u);
+        if (declared == n - 4u) {
+            return {p + 4u, n - 4u};
+        }
+    }
+    return {p, n};
+}
+
 std::vector<BinaryResourceItem> list_binary_resources(const eobjparse::Project& raw,
                                                       edk::ids::ResourceKind kind);
+
+std::vector<BinaryResourceItem> list_all_binary_resources(const eobjparse::Project& raw);
 
 bool upsert_binary_resource(eobjparse::Project& raw,
                             const BinaryResourceItem& item,

@@ -217,16 +217,84 @@ namespace easyc::codegen
             candidate = &found;
         }
 
+        std::string stripSpaces(std::string_view s)
+        {
+            std::string out;
+            out.reserve(s.size());
+            for (size_t i = 0; i < s.size();)
+            {
+                if (s[i] == ' ' || s[i] == '\t')
+                {
+                    ++i;
+                }
+                else if (s.substr(i).starts_with("\xE3\x80\x80")) // U+3000
+                {
+                    i += 3u;
+                }
+                else
+                {
+                    out.push_back(s[i++]);
+                }
+            }
+            return out;
+        }
+
+        bool sameOrCompact(std::string_view qualifier, std::string_view candidate)
+        {
+            if (candidate.empty())
+                return false;
+            if (same(qualifier, candidate))
+                return true;
+            const std::string compact = stripSpaces(candidate);
+            return compact.size() != candidate.size() && same(qualifier, compact);
+        }
+
         bool matchesLibraryQualifier(const Names &ctx, size_t l, std::string_view qualifier)
         {
             if (qualifier.empty())
                 return true;
-            const auto &lib = *ctx.libraries[l];
-            if (l < ctx.program.libraries.size() &&
-                (same(qualifier, eobjparse::library_identity::stem(ctx.program.libraries[l].file)) ||
-                 same(qualifier, ctx.program.libraries[l].name)))
+            if (l == 0u &&
+                (same(qualifier, "ert") || same(qualifier, "krnln") ||
+                 qualifier == "系统核心支持库" || qualifier == "核心支持库"))
                 return true;
-            return lib.m_szName && same(qualifier, text::DecodeLibraryText(lib.m_szName, lib.m_nLanguage));
+            const auto &lib = *ctx.libraries[l];
+            if (l < ctx.program.libraries.size())
+            {
+                const auto &desc = ctx.program.libraries[l];
+                if (sameOrCompact(qualifier, eobjparse::library_identity::stem(desc.file)) ||
+                    sameOrCompact(qualifier, desc.name))
+                    return true;
+            }
+            return lib.m_szName && sameOrCompact(qualifier, text::DecodeLibraryText(lib.m_szName, lib.m_nLanguage));
+        }
+
+        bool matchesModuleQualifier(const Names &ctx, u32 declId, std::string_view primaryName,
+                                    const std::map<u32, std::vector<std::string>> *perIdAliases,
+                                    std::string_view qualifier)
+        {
+            if (same(qualifier, primaryName))
+                return true;
+            if (perIdAliases)
+            {
+                if (const auto ait = perIdAliases->find(declId); ait != perIdAliases->end())
+                {
+                    for (const auto &alias : ait->second)
+                        if (same(qualifier, alias))
+                            return true;
+                    return false;
+                }
+            }
+            if (ctx.importedDecls)
+            {
+                if (const auto mit = ctx.importedDecls->moduleAliases.find(std::string(primaryName));
+                    mit != ctx.importedDecls->moduleAliases.end())
+                {
+                    for (const auto &alias : mit->second)
+                        if (same(qualifier, alias))
+                            return true;
+                }
+            }
+            return false;
         }
 
         std::optional<easy_lang::ResolvedCall> findClassMethod(Names &ctx, u32 startOwner,
@@ -337,7 +405,8 @@ namespace easyc::codegen
                         if (!qualifier.empty())
                         {
                             const auto it = ctx.importedDecls->dllCommands.find(d.id);
-                            if (it == ctx.importedDecls->dllCommands.end() || !same(qualifier, it->second))
+                            if (it == ctx.importedDecls->dllCommands.end() ||
+                                !matchesModuleQualifier(ctx, d.id, it->second, &ctx.importedDecls->dllCommandAliases, qualifier))
                                 continue;
                         }
                         addCandidate(importedDllCandidate, d, ctx.lastName);
@@ -356,11 +425,20 @@ namespace easyc::codegen
                     const bool isPublic = imported && ctx.importedPublicHandlers
                         ? ctx.importedPublicHandlers->contains(h.id)
                         : h.IsPublic();
-                    if (!isPublic && (imported ||
-                        (!qualifier.empty() && h.assembly != ctx.handler.assembly))) continue;
+                    if (imported && !isPublic) continue;
                     if (!qualifier.empty())
                     {
-                        if (!same(qualifier, it == ctx.importedHandlers.end() ? a->name : it->second)) continue;
+                        if (imported)
+                        {
+                            if (!matchesModuleQualifier(ctx, h.id, it->second,
+                                                        ctx.importedDecls ? &ctx.importedDecls->handlerAliases : nullptr,
+                                                        qualifier))
+                                continue;
+                        }
+                        else if (!same(qualifier, a->name))
+                        {
+                            continue;
+                        }
                     }
                     addCandidate(candidate, h, ctx.lastName);
                 }
@@ -988,7 +1066,9 @@ namespace easyc::codegen
                         {
                             if (!ctx.importedDecls->publicConstants.contains(v.id)) continue;
                             const auto it = ctx.importedDecls->constants.find(v.id);
-                            if (it == ctx.importedDecls->constants.end() || !same(qualifier, it->second)) continue;
+                            if (it == ctx.importedDecls->constants.end() ||
+                                !matchesModuleQualifier(ctx, v.id, it->second, &ctx.importedDecls->constantAliases, qualifier))
+                                continue;
                             if (same(name, v.name))
                                 addCandidate(modConst, v, ctx.lastName);
                         }
@@ -1058,9 +1138,17 @@ namespace easyc::codegen
                     else if (a->IsOrdinary() || a->IsWindow())
                     {
                         const auto it = ctx.importedHandlers.find(h.id);
-                        if (!h.IsPublic() && (it != ctx.importedHandlers.end() || h.assembly != ctx.handler.assembly))
+                        const bool imported = (it != ctx.importedHandlers.end());
+                        const bool isPublic = imported && ctx.importedPublicHandlers
+                            ? ctx.importedPublicHandlers->contains(h.id)
+                            : h.IsPublic();
+                        if (imported && !isPublic)
                             continue;
-                        if (same(qualifier, it == ctx.importedHandlers.end() ? a->name : it->second))
+                        if (imported
+                                ? matchesModuleQualifier(ctx, h.id, it->second,
+                                                         ctx.importedDecls ? &ctx.importedDecls->handlerAliases : nullptr,
+                                                         qualifier)
+                                : same(qualifier, a->name))
                             return h.id;
                     }
                 }

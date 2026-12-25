@@ -22,6 +22,417 @@ namespace easycore_ide::core {
 
 namespace detail {
 
+// ProjectSymbolIndex（工程级 O(1) 符号哈希索引）
+
+void ProjectSymbolIndex::build_project(const eobjparse::Project& proj, const SdkMetadataIndex& sdk) {
+    windows_enabled = project_windows_enabled(proj);
+    has_compile_target = static_cast<bool>(proj.compileConditions.target);
+
+    asm_by_id.clear();
+    class_by_name.clear();
+    form_window_asm_id.clear();
+    sorted_module_ranges.clear();
+    imported_asm_mod_index.clear();
+    mod_indices_by_alias.clear();
+    top_attrs_by_target.clear();
+    targets_with_enable_cond.clear();
+    targets_cond_disabled.clear();
+    handlers_by_low_name.clear();
+    cur_asm_handlers_by_low_name.clear();
+    cur_asm_vars_by_name.clear();
+    pending_enable_cond_targets.clear();
+    pending_cond_disabled_targets.clear();
+    dlls_by_low_name.clear();
+    sdk_mod_cmds_by_low_name.clear();
+    globals_by_name.clear();
+    datatype_by_id.clear();
+    datatype_by_name.clear();
+    const_by_name.clear();
+    hidden_consts_by_low_name.clear();
+    all_forms_by_id.clear();
+    visible_forms_by_id.clear();
+    visible_forms_by_name.clear();
+    all_form_names.clear();
+    lib_slots_by_alias.clear();
+
+    // 1. Assemblies by id + index map
+    const auto& assemblies = proj.program.assemblies;
+    asm_by_id.reserve(assemblies.size() + 4u);
+    std::unordered_map<uint32_t, size_t> asm_pos_by_id;
+    asm_pos_by_id.reserve(assemblies.size() + 4u);
+    for (size_t i = 0; i < assemblies.size(); ++i) {
+        const auto& a = assemblies[i];
+        asm_by_id.emplace(a.id, &a);
+        asm_pos_by_id.emplace(a.id, i);
+        if (a.IsWindow() && a.owner != 0u) {
+            form_window_asm_id.try_emplace(a.owner, a.id);
+        }
+    }
+
+    // 2. Module ranges, aliases (name + filename stem), and imported assemblies
+    const auto& mods = proj.moduleRecords.modules;
+    if (!mods.empty()) {
+        size_t total_ranges = 0u;
+        for (const auto& m : mods) total_ranges += m.ranges.size();
+        sorted_module_ranges.reserve(total_ranges);
+        mod_indices_by_alias.reserve(mods.size() * 2u + 4u);
+        auto push_mod_alias = [&](std::string_view alias, size_t mi) {
+            if (alias.empty()) return;
+            auto& vec = mod_indices_by_alias[to_lower_ascii(alias)];
+            if (std::find(vec.begin(), vec.end(), mi) == vec.end()) {
+                vec.push_back(mi);
+            }
+        };
+        for (size_t mi = 0; mi < mods.size(); ++mi) {
+            const auto& mod = mods[mi];
+            push_mod_alias(mod.name, mi);
+            push_mod_alias(module_path_stem(mod.path), mi);
+            for (const auto& r : mod.ranges) {
+                if (r.count == 0u) continue;
+                const uint32_t start = edk::ids::Low24(r.id);
+                const uint64_t end64 = static_cast<uint64_t>(start) + static_cast<uint64_t>(r.count);
+                const uint32_t end32 = end64 > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<uint32_t>(end64);
+                sorted_module_ranges.push_back(ModuleRangeSpan{start, end32, end32, static_cast<uint32_t>(mi)});
+                if (auto ait = asm_pos_by_id.find(r.id); ait != asm_pos_by_id.end()) {
+                    const size_t end_pos = std::min(assemblies.size(), ait->second + static_cast<size_t>(r.count));
+                    for (size_t k = ait->second; k < end_pos; ++k) {
+                        imported_asm_mod_index.try_emplace(assemblies[k].id, static_cast<int32_t>(mi));
+                    }
+                }
+            }
+        }
+        std::stable_sort(sorted_module_ranges.begin(), sorted_module_ranges.end(),
+                         [](const ModuleRangeSpan& a, const ModuleRangeSpan& b) {
+                             return a.start_low24 < b.start_low24;
+                         });
+        uint32_t running_max = 0u;
+        for (auto& sp : sorted_module_ranges) {
+            if (sp.end_low24 > running_max) running_max = sp.end_low24;
+            sp.prefix_max_end = running_max;
+        }
+    }
+    for (const auto& a : assemblies) {
+        if (imported_asm_mod_index.contains(a.id)) continue;
+        size_t mi = 0u;
+        if (find_module_for_id(proj, a.id, &mi) != nullptr) {
+            imported_asm_mod_index.emplace(a.id, static_cast<int32_t>(mi));
+        } else if (a.name == "__HIDDEN_TEMP_MOD__") {
+            imported_asm_mod_index.emplace(a.id, -1);
+        }
+    }
+
+    // Class lookup (host non-hidden non-module classes take precedence over hidden/module stubs)
+    class_by_name.reserve(assemblies.size() + 4u);
+    for (const auto& a : assemblies) {
+        if (a.IsClass() && !a.name.empty() && !(a.classFlags & 2u) && !imported_asm_mod_index.contains(a.id)) {
+            class_by_name.try_emplace(a.name, &a);
+        }
+    }
+    for (const auto& a : assemblies) {
+        if (a.IsClass() && !a.name.empty()) {
+            class_by_name.try_emplace(a.name, &a);
+        }
+    }
+
+    // 3. Extended attributes (ownerId == 0) & pre-evaluated enable conditions
+    if (!proj.extendedAttributes.entries.empty()) {
+        top_attrs_by_target.reserve(proj.extendedAttributes.entries.size());
+        for (const auto& ea : proj.extendedAttributes.entries) {
+            if (ea.ownerId == 0u) {
+                top_attrs_by_target[ea.targetId].push_back(&ea);
+            }
+            if (eobjparse::sections::IsEnableCondition(ea.name)) {
+                targets_with_enable_cond.insert(ea.targetId);
+                if (has_compile_target && !proj.compileConditions.Evaluate(ea.value).value_or(false)) {
+                    targets_cond_disabled.insert(ea.targetId);
+                }
+            }
+        }
+    }
+
+    // 4. Handlers by lowercase name
+    handlers_by_low_name.reserve(proj.program.handlers.size() + 8u);
+    for (const auto& h : proj.program.handlers) {
+        if (!h.name.empty()) {
+            handlers_by_low_name[to_lower_ascii(h.name)].push_back(&h);
+        }
+    }
+
+    // 5. DLL commands by lowercase name
+    dlls_by_low_name.reserve(proj.program.dllCommands.size() + 4u);
+    for (const auto& d : proj.program.dllCommands) {
+        if (!d.name.empty()) {
+            dlls_by_low_name[to_lower_ascii(d.name)].push_back(&d);
+        }
+    }
+
+    // 6. SDK module commands (only when project references .ec modules)
+    if (!mods.empty()) {
+        const auto& mcmds = sdk.module_commands();
+        sdk_mod_cmds_by_low_name.reserve(mcmds.size() + 4u);
+        for (const auto& mc : mcmds) {
+            if (!mc.name.empty()) {
+                sdk_mod_cmds_by_low_name[to_lower_ascii(mc.name)].push_back(&mc);
+            }
+        }
+    }
+
+    // 7. Globals (host non-module globals take precedence over module globals)
+    globals_by_name.reserve(proj.program.globals.size() + 4u);
+    for (const auto& g : proj.program.globals) {
+        if (!(g.flags & 0x0200u) && !g.name.empty()) {
+            globals_by_name.try_emplace(g.name, &g);
+        }
+    }
+    for (const auto& g : proj.program.globals) {
+        if ((g.flags & 0x0200u) && !g.name.empty()) {
+            globals_by_name.try_emplace(g.name, &g);
+        }
+    }
+
+    // 8. User DataTypes
+    datatype_by_id.reserve(proj.program.dataTypes.size() + 4u);
+    datatype_by_name.reserve(proj.program.dataTypes.size() + 4u);
+    for (const auto& dt : proj.program.dataTypes) {
+        datatype_by_id.emplace(dt.id, &dt);
+        if (!(dt.flags & 0x02u) && !dt.name.empty()) {
+            datatype_by_name.try_emplace(dt.name, &dt);
+        }
+    }
+    for (const auto& dt : proj.program.dataTypes) {
+        if (!dt.name.empty()) {
+            datatype_by_name.try_emplace(dt.name, &dt);
+        }
+    }
+
+    // 9. Project constants (visible before hidden; hidden also indexed by lowercase name for `#模块::常量`)
+    const_by_name.reserve(proj.resource.constants.size() + 4u);
+    for (const auto& c : proj.resource.constants) {
+        if (!c.hidden && !c.name.empty()) {
+            const_by_name.try_emplace(c.name, &c);
+        }
+    }
+    for (const auto& c : proj.resource.constants) {
+        if (c.hidden && !c.name.empty()) {
+            const_by_name.try_emplace(c.name, &c);
+            hidden_consts_by_low_name[to_lower_ascii(c.name)].push_back(&c);
+        }
+    }
+
+    // 10. Forms, Units, Menus
+    all_forms_by_id.reserve(proj.resource.forms.size() + 4u);
+    all_form_names.reserve(proj.resource.forms.size() + 4u);
+    for (const auto& f : proj.resource.forms) {
+        all_forms_by_id.emplace(f.id, &f);
+        if (!f.name.empty()) all_form_names.insert(f.name);
+    }
+    if (windows_enabled) {
+        visible_forms_by_id.reserve(proj.resource.forms.size() + 4u);
+        visible_forms_by_name.reserve(proj.resource.forms.size() + 4u);
+        for (const auto& f : proj.resource.forms) {
+            if (!f.name.empty()) visible_forms_by_name.try_emplace(f.name, &f);
+            FormIndex fi;
+            fi.form = &f;
+            fi.window_asm_id = f.record.assemblyId;
+            if (fi.window_asm_id == 0u) {
+                if (auto it = form_window_asm_id.find(f.id); it != form_window_asm_id.end()) {
+                    fi.window_asm_id = it->second;
+                }
+            }
+            fi.units_by_name.reserve(f.units.size() + 2u);
+            fi.non_root_units_by_name.reserve(f.units.size() + 2u);
+            for (size_t ui = 0u; ui < f.units.size(); ++ui) {
+                const auto& u = f.units[ui];
+                if (u.name.empty()) continue;
+                fi.units_by_name.try_emplace(u.name, &u);
+                if (!(ui == 0u && u.name == f.name)) {
+                    fi.non_root_units_by_name.try_emplace(u.name, &u);
+                }
+            }
+            fi.menus_by_name.reserve(f.menus.size() + 2u);
+            for (const auto& m : f.menus) {
+                if (!m.name.empty()) fi.menus_by_name.try_emplace(m.name, &m);
+            }
+            visible_forms_by_id.emplace(f.id, std::move(fi));
+        }
+    }
+
+    // 11. Library qualifier aliases (project descriptors + live SDK info + core slot-0 aliases)
+    auto add_lib_alias = [&](uint16_t slot, std::string_view alias) {
+        if (alias.empty()) return;
+        auto push_key = [&](std::string key) {
+            auto& slots = lib_slots_by_alias[std::move(key)];
+            if (std::find(slots.begin(), slots.end(), slot) == slots.end()) {
+                slots.push_back(slot);
+            }
+        };
+        push_key(to_lower_ascii(alias));
+        const std::string compact = strip_spaces_utf8(alias);
+        if (compact.size() != alias.size() && !compact.empty()) {
+            push_key(to_lower_ascii(compact));
+        }
+    };
+    if (!proj.program.libraries.empty() || sdk.find_library_info(0u) != nullptr) {
+        add_lib_alias(0u, "ert");
+        add_lib_alias(0u, "krnln");
+        add_lib_alias(0u, "系统核心支持库");
+        add_lib_alias(0u, "核心支持库");
+    }
+    for (size_t li = 0; li < proj.program.libraries.size(); ++li) {
+        const uint16_t slot = static_cast<uint16_t>(li);
+        const auto& desc = proj.program.libraries[li];
+        add_lib_alias(slot, eobjparse::library_identity::stem(desc.file));
+        add_lib_alias(slot, desc.name);
+    }
+    for (const auto& [slot, info] : sdk.library_infos()) {
+        add_lib_alias(slot, info.file_stem);
+        if (!info.file_path.empty()) {
+            add_lib_alias(slot, eobjparse::library_identity::stem(info.file_path));
+        }
+        add_lib_alias(slot, info.name);
+    }
+}
+
+void ProjectSymbolIndex::bind_current_assembly(
+    const eobjparse::Project& proj,
+    const eobjparse::sections::Assembly& cur_asm,
+    const std::vector<eobjparse::sections::Handler>& cur_handlers,
+    const std::vector<eobjparse::sections::ExtendedAttribute>* pending_attrs) {
+    cur_asm_handlers_by_low_name.clear();
+    cur_asm_handlers_by_low_name.reserve(cur_handlers.size() + 4u);
+    for (const auto& h : cur_handlers) {
+        if (!h.name.empty()) {
+            cur_asm_handlers_by_low_name[to_lower_ascii(h.name)].push_back(&h);
+        }
+    }
+    cur_asm_vars_by_name.clear();
+    cur_asm_vars_by_name.reserve(cur_asm.variableList.size() + 4u);
+    for (const auto& v : cur_asm.variableList) {
+        if (!v.name.empty()) {
+            cur_asm_vars_by_name.try_emplace(v.name, &v);
+        }
+    }
+    pending_enable_cond_targets.clear();
+    pending_cond_disabled_targets.clear();
+    if (pending_attrs && !pending_attrs->empty()) {
+        for (const auto& ea : *pending_attrs) {
+            if (!eobjparse::sections::IsEnableCondition(ea.name)) continue;
+            pending_enable_cond_targets.insert(ea.targetId);
+            if (has_compile_target && !proj.compileConditions.Evaluate(ea.value).value_or(false)) {
+                pending_cond_disabled_targets.insert(ea.targetId);
+            }
+        }
+    }
+}
+
+const eobjparse::sections::Assembly* ProjectSymbolIndex::find_assembly(uint32_t id) const noexcept {
+    const auto it = asm_by_id.find(id);
+    return it != asm_by_id.end() ? it->second : nullptr;
+}
+
+const eobjparse::sections::ModuleRecord* ProjectSymbolIndex::find_module_for_id(
+    const eobjparse::Project& proj, uint32_t id, size_t* out_index) const noexcept {
+    if (id == 0u || sorted_module_ranges.empty()) return nullptr;
+    const uint32_t low = edk::ids::Low24(id);
+    const auto it = std::upper_bound(sorted_module_ranges.begin(), sorted_module_ranges.end(), low,
+                                     [](uint32_t v, const ModuleRangeSpan& s) { return v < s.start_low24; });
+    for (size_t idx = static_cast<size_t>(it - sorted_module_ranges.begin()); idx > 0u; --idx) {
+        const auto& sp = sorted_module_ranges[idx - 1u];
+        if (sp.prefix_max_end <= low) break;
+        if (low < sp.end_low24) {
+            if (out_index) *out_index = sp.mod_index;
+            return &proj.moduleRecords.modules[sp.mod_index];
+        }
+    }
+    return nullptr;
+}
+
+bool ProjectSymbolIndex::is_imported_handler(
+    const eobjparse::Project& proj,
+    const eobjparse::sections::Handler& h,
+    const eobjparse::sections::Assembly* owner,
+    std::string_view* out_module_name,
+    const eobjparse::sections::ModuleRecord** out_module_record,
+    size_t* out_module_index) const noexcept {
+    size_t mi = 0u;
+    if (const auto* mod = find_module_for_id(proj, h.id, &mi)) {
+        if (out_module_name) *out_module_name = mod->name;
+        if (out_module_record) *out_module_record = mod;
+        if (out_module_index) *out_module_index = mi;
+        return true;
+    }
+    if (owner) {
+        if (const auto it = imported_asm_mod_index.find(owner->id); it != imported_asm_mod_index.end()) {
+            if (it->second >= 0 && static_cast<size_t>(it->second) < proj.moduleRecords.modules.size()) {
+                const size_t idx = static_cast<size_t>(it->second);
+                const auto& mod = proj.moduleRecords.modules[idx];
+                if (out_module_name) *out_module_name = mod.name;
+                if (out_module_record) *out_module_record = &mod;
+                if (out_module_index) *out_module_index = idx;
+            } else {
+                if (out_module_name) *out_module_name = {};
+                if (out_module_record) *out_module_record = nullptr;
+            }
+            return true;
+        }
+    }
+    if (h.assembly != 0u) {
+        if (const auto* mod = find_module_for_id(proj, h.assembly, &mi)) {
+            if (out_module_name) *out_module_name = mod->name;
+            if (out_module_record) *out_module_record = mod;
+            if (out_module_index) *out_module_index = mi;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ProjectSymbolIndex::is_decl_enabled(const eobjparse::Project& proj,
+                                         const eobjparse::sections::Assembly& a) const noexcept {
+    if (a.IsWindow() && !windows_enabled) return false;
+    if (!proj.compileConditions.IncludesRemark(a.remark)) return false;
+    return !targets_cond_disabled.contains(a.id);
+}
+
+bool ProjectSymbolIndex::is_decl_enabled(const eobjparse::Project& proj,
+                                         const eobjparse::sections::Handler& h) const noexcept {
+    if (edk::ids::AssemblyKindOf(h.assembly) == edk::ids::AssemblyKind::Window && !windows_enabled) return false;
+    if (!proj.compileConditions.IncludesRemark(h.remark)) return false;
+    return !targets_cond_disabled.contains(h.id);
+}
+
+bool ProjectSymbolIndex::is_decl_enabled(const eobjparse::Project& proj,
+                                         const eobjparse::sections::DllCommand& d) const noexcept {
+    if (!proj.compileConditions.IncludesRemark(d.remark)) return false;
+    return !targets_cond_disabled.contains(d.id);
+}
+
+bool ProjectSymbolIndex::matches_module_source_alias(std::string_view mod_source,
+                                                     std::string_view qualifier_low,
+                                                     std::string& out_canonical_mod_key) const {
+    const std::string src_low = to_lower_ascii(mod_source);
+    const auto sit = mod_indices_by_alias.find(src_low);
+    if (sit != mod_indices_by_alias.end() && !sit->second.empty()) {
+        out_canonical_mod_key = "#" + std::to_string(sit->second.front());
+    } else {
+        out_canonical_mod_key = src_low;
+    }
+    if (qualifier_low.empty()) return true;
+    if (src_low == qualifier_low) return true;
+    if (sit == mod_indices_by_alias.end()) return false;
+    const auto qit = mod_indices_by_alias.find(std::string(qualifier_low));
+    if (qit == mod_indices_by_alias.end()) return false;
+    for (const size_t si : sit->second) {
+        for (const size_t qi : qit->second) {
+            if (si == qi) {
+                out_canonical_mod_key = "#" + std::to_string(si);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // E 语言语句与表达式编译环境适配器（桥接 easy_lang::StatementCompileEnv）
 
 IdeStatementCompileEnv::IdeStatementCompileEnv(
@@ -34,7 +445,8 @@ IdeStatementCompileEnv::IdeStatementCompileEnv(
     LayoutReferences* layout_in,
     const LiveExtraScope* live_extra_in,
     eobjparse::sections::Handler* mutable_handler_in,
-    uint32_t* alloc_cursor_in)
+    uint32_t* alloc_cursor_in,
+    const ProjectSymbolIndex* sym_index_in)
     : proj_(proj_in),
       sdk_(sdk_in),
       cur_asm_(cur_asm_in),
@@ -44,47 +456,60 @@ IdeStatementCompileEnv::IdeStatementCompileEnv(
       layout_(layout_in),
       live_extra_(live_extra_in),
       mutable_handler_(mutable_handler_in),
-      alloc_cursor_(alloc_cursor_in) {}
+      alloc_cursor_(alloc_cursor_in),
+      sym_index_(sym_index_in) {}
+
+const ProjectSymbolIndex& IdeStatementCompileEnv::symbols() const {
+    if (sym_index_) return *sym_index_;
+    if (!owned_sym_index_) {
+        owned_sym_index_.emplace();
+        owned_sym_index_->build_project(proj_, sdk_);
+        owned_sym_index_->bind_current_assembly(
+            proj_, cur_asm_, asm_handlers_, layout_ ? &layout_->pending_attrs : nullptr);
+    }
+    return *owned_sym_index_;
+}
 
 std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::string_view spelling,
                                                                          std::string& out_error) {
+    const ProjectSymbolIndex& sym = symbols();
     const CallName key(spelling);
+    const std::string key_name_low = to_lower_ascii(key.name);
+    const std::string key_source_low = key.source.empty() ? std::string{} : to_lower_ascii(key.source);
     const auto same = eobjparse::text::CaseInsensitiveEqualUtf8;
     const auto preserve = [&] { if (layout_) layout_->used = true; };
     if (!key.source.empty()) preserve();
 
     // Local subprograms, base class methods, and DLL declarations have precedence over imported names.
-    if (key.source.empty() || (cur_asm_.IsOrdinary() && same(key.source, cur_asm_.name))) {
-        for (const auto& h : asm_handlers_) {
-            if (!same(h.name, key.name)) continue;
-            if (layout_ && !layout_->pending_attrs.empty()) {
-                bool enabled = true;
-                for (const auto& attr : layout_->pending_attrs) {
-                    if (attr.targetId != h.id || !eobjparse::sections::IsEnableCondition(attr.name)) continue;
+    // Non-class assemblies (both ordinary and window assemblies) accept `程序集名::子程序名 ()`.
+    if (key.source.empty() || (!cur_asm_.IsClass() && same(key.source, cur_asm_.name))) {
+        if (const auto cit = sym.cur_asm_handlers_by_low_name.find(key_name_low);
+            cit != sym.cur_asm_handlers_by_low_name.end()) {
+            for (const auto* h : cit->second) {
+                if (layout_ && sym.pending_enable_cond_targets.contains(h->id)) {
                     preserve();
-                    if (proj_.compileConditions.target &&
-                        !proj_.compileConditions.Evaluate(attr.value).value_or(false)) {
-                        enabled = false;
-                    }
+                    if (sym.pending_cond_disabled_targets.contains(h->id)) continue;
                 }
-                if (!enabled) continue;
+                return make_user_call(*h);
             }
-            return make_user_call(h);
         }
     }
     if (key.source.empty() && cur_asm_.IsClass() &&
         cur_asm_.baseClass != 0u && cur_asm_.baseClass != 0xFFFFFFFFu) {
-        uint32_t base_id = cur_asm_.baseClass;
-        std::unordered_set<uint32_t> seen_cls{cur_asm_.id};
-        while (base_id != 0u && base_id != 0xFFFFFFFFu && seen_cls.insert(base_id).second) {
-            const auto* base_asm = proj_.program.FindAssembly(base_id);
-            if (!base_asm || !base_asm->IsClass()) break;
-            for (const auto& h : proj_.program.handlers) {
-                if (h.assembly == base_id && same(h.name, key.name)) {
-                    return make_user_call(h);
+        if (const auto hit = sym.handlers_by_low_name.find(key_name_low);
+            hit != sym.handlers_by_low_name.end()) {
+            uint32_t base_id = cur_asm_.baseClass;
+            std::unordered_set<uint32_t> seen_cls{cur_asm_.id};
+            while (base_id != 0u && base_id != 0xFFFFFFFFu && seen_cls.insert(base_id).second) {
+                const auto* base_asm = sym.find_assembly(base_id);
+                if (!base_asm || !base_asm->IsClass()) break;
+                for (const auto* h : hit->second) {
+                    if (h->assembly == base_id) {
+                        return make_user_call(*h);
+                    }
                 }
+                base_id = base_asm->baseClass;
             }
-            base_id = base_asm->baseClass;
         }
     }
     if (live_extra_ && key.source.empty()) {
@@ -94,17 +519,18 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
         }
     }
     if (key.source.empty()) {
-        for (const auto& d : proj_.program.dllCommands) {
-            if (d.IsHidden() || !same(d.name, key.name)) continue;
-            if (!proj_.extendedAttributes.entries.empty()) {
-                if (std::ranges::any_of(proj_.extendedAttributes.entries, [&](const auto& a) {
-                        return a.targetId == d.id && eobjparse::sections::IsEnableCondition(a.name);
-                    })) {
+        if (const auto dit = sym.dlls_by_low_name.find(key_name_low);
+            dit != sym.dlls_by_low_name.end()) {
+            for (const auto* d : dit->second) {
+                if (d->IsHidden()) continue;
+                if (sym.targets_with_enable_cond.contains(d->id)) {
                     preserve();
+                    if (sym.has_compile_target && !sym.is_decl_enabled(proj_, *d)) continue;
+                } else if (sym.has_compile_target && !sym.is_decl_enabled(proj_, *d)) {
+                    continue;
                 }
-                if (proj_.compileConditions.target && !declaration_enabled(proj_, d)) continue;
+                return make_dll_call(*d);
             }
-            return make_dll_call(d);
         }
     }
 
@@ -119,70 +545,100 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
         return true;
     };
 
-    auto mod_cmd_key = [](std::string_view mod_name, std::string_view cmd_name) {
-        std::string k = to_lower_ascii(mod_name);
+    auto make_mod_cmd_key = [&](std::string_view canonical_mod) {
+        std::string k;
+        k.reserve(canonical_mod.size() + key_name_low.size() + 1u);
+        k.append(canonical_mod);
         k.push_back('\x1F');
-        k += to_lower_ascii(cmd_name);
+        k.append(key_name_low);
         return k;
     };
     std::unordered_set<std::string> seen_mod_cmds;
 
-    for (const auto& h : proj_.program.handlers) {
-        if (h.assembly == cur_asm_.id || !same(h.name, key.name)) continue;
-        const auto* owner = proj_.program.FindAssembly(h.assembly);
-        if (!owner || owner->IsClass() || (!h.IsPublic() && owner->IsWindow())) continue;
-        if (owner->IsWindow() && !project_windows_enabled(proj_)) continue;
-        if (proj_.compileConditions.target &&
-            (!declaration_enabled(proj_, *owner) || !declaration_enabled(proj_, h))) {
-            continue;
-        }
-        std::string_view mod_name;
-        if (is_imported_module_handler(proj_, h, owner, &mod_name)) {
-            // 禁止用内部壳名 __HIDDEN_TEMP_MOD__:: 限定；有前缀时仅匹配真实模块名 mod_name::
-            if (!key.source.empty() && (mod_name.empty() || !same(key.source, mod_name))) continue;
-            // 同模块内重名公开子程序桩（如 ExuiFunction 的多份 ATU）只计为单个模块来源，
-            // 并优先使用带完整参数签名的桩，避免被下方无类型 module_commands 覆盖或撞成假歧义。
-            if (!mod_name.empty() && !seen_mod_cmds.insert(mod_cmd_key(mod_name, h.name)).second) {
+    if (const auto hit = sym.handlers_by_low_name.find(key_name_low);
+        hit != sym.handlers_by_low_name.end()) {
+        for (const auto* h : hit->second) {
+            if (h->assembly == cur_asm_.id) continue;
+            const auto* owner = sym.find_assembly(h->assembly);
+            if (!owner || owner->IsClass()) continue;
+            if (key.source.empty() && !h->IsPublic() && owner->IsWindow()) continue;
+            if (owner->IsWindow() && !sym.windows_enabled) continue;
+            if (sym.has_compile_target &&
+                (!sym.is_decl_enabled(proj_, *owner) || !sym.is_decl_enabled(proj_, *h))) {
                 continue;
             }
-            preserve();
-            if (!add(make_user_call(h))) return std::nullopt;
-            continue;
+            std::string_view mod_name;
+            const eobjparse::sections::ModuleRecord* mod_rec = nullptr;
+            size_t mod_idx = 0u;
+            if (sym.is_imported_handler(proj_, *h, owner, &mod_name, &mod_rec, &mod_idx)) {
+                // 禁止用内部壳名 __HIDDEN_TEMP_MOD__:: 限定；有前缀时匹配模块名或模块文件名 stem
+                if (!key.source.empty()) {
+                    const bool matched_mod = mod_rec
+                        ? module_record_matches_qualifier(*mod_rec, key.source)
+                        : (!mod_name.empty() && same(key.source, mod_name));
+                    if (!matched_mod) continue;
+                }
+                const std::string canonical_mod = mod_rec
+                    ? ("#" + std::to_string(mod_idx))
+                    : to_lower_ascii(mod_name);
+                if (!canonical_mod.empty() && !seen_mod_cmds.insert(make_mod_cmd_key(canonical_mod)).second) {
+                    continue;
+                }
+                preserve();
+                if (!add(make_user_call(*h))) return std::nullopt;
+                continue;
+            }
+            // 同工程非类程序集（普通程序集或窗口程序集）无需勾选“公开”即可使用 程序集名::子程序名 ()
+            if (!key.source.empty() && !same(key.source, owner->name)) {
+                continue;
+            }
+            if (!add(make_user_call(*h))) return std::nullopt;
         }
-        if (!key.source.empty() && (!owner->IsOrdinary() || !h.IsPublic() || !same(key.source, owner->name))) {
-            continue;
-        }
-        if (!add(make_user_call(h))) return std::nullopt;
     }
 
-    // 导入易模块的公开 DLL 命令桩（带完整参数/返回类型，支持 模块名::命令 限定）
-    for (const auto& d : proj_.program.dllCommands) {
-        if (!d.IsHidden() || !same(d.name, key.name)) continue;
-        if (proj_.compileConditions.target && !declaration_enabled(proj_, d)) continue;
-        const std::string_view mod_name = find_module_name_for_id(proj_, d.id);
-        if (!key.source.empty() && (mod_name.empty() || !same(key.source, mod_name))) continue;
-        if (!mod_name.empty() && !seen_mod_cmds.insert(mod_cmd_key(mod_name, d.name)).second) {
-            continue;
+    // 导入易模块的公开 DLL 命令桩（带完整参数/返回类型，支持 模块名::命令 与 文件名stem::命令 限定）
+    if (const auto dit = sym.dlls_by_low_name.find(key_name_low);
+        dit != sym.dlls_by_low_name.end()) {
+        for (const auto* d : dit->second) {
+            if (!d->IsHidden()) continue;
+            if (sym.has_compile_target && !sym.is_decl_enabled(proj_, *d)) continue;
+            size_t mod_idx = 0u;
+            const auto* mod_rec = sym.find_module_for_id(proj_, d->id, &mod_idx);
+            if (!key.source.empty() && (!mod_rec || !module_record_matches_qualifier(*mod_rec, key.source))) {
+                continue;
+            }
+            if (mod_rec) {
+                const std::string canonical_mod = "#" + std::to_string(mod_idx);
+                if (!seen_mod_cmds.insert(make_mod_cmd_key(canonical_mod)).second) {
+                    continue;
+                }
+            }
+            preserve();
+            if (!add(make_dll_call(*d))) return std::nullopt;
         }
-        preserve();
-        if (!add(make_dll_call(d))) return std::nullopt;
     }
 
     // Module handler IDs exist only after EasyCL merges the referenced .ec files.
     // Keep module calls as source, without changing how unrelated SDK calls are stored.
     if (!proj_.moduleRecords.modules.empty()) {
-        for (const auto& cmd : sdk_.module_commands()) {
-            if (!same(cmd.name, key.name) || (!key.source.empty() && !same(cmd.source, key.source))) continue;
-            if (!cmd.source.empty() && !seen_mod_cmds.insert(mod_cmd_key(cmd.source, cmd.name)).second) {
-                continue;
+        if (const auto mit = sym.sdk_mod_cmds_by_low_name.find(key_name_low);
+            mit != sym.sdk_mod_cmds_by_low_name.end()) {
+            for (const auto* cmd : mit->second) {
+                std::string canonical_mod;
+                if (!sym.matches_module_source_alias(cmd->source, key_source_low, canonical_mod)) {
+                    continue;
+                }
+                if (!canonical_mod.empty() && !seen_mod_cmds.insert(make_mod_cmd_key(canonical_mod)).second) {
+                    continue;
+                }
+                preserve();
+                easy_lang::ResolvedCall pending_call;
+                pending_call.command_id = 0u;
+                pending_call.library_slot = eobjparse::program::CallLibrary::kPendingText;
+                pending_call.expected_args = -1;
+                pending_call.varargs = true;
+                if (!add(std::move(pending_call))) return std::nullopt;
             }
-            preserve();
-            easy_lang::ResolvedCall pending_call;
-            pending_call.command_id = 0u;
-            pending_call.library_slot = eobjparse::program::CallLibrary::kPendingText;
-            pending_call.expected_args = -1;
-            pending_call.varargs = true;
-            if (!add(std::move(pending_call))) return std::nullopt;
         }
     }
 
@@ -190,19 +646,53 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
         for (const auto& es : live_extra_->subs) {
             if (!same(es.handler.name, key.name)) continue;
             if (!key.source.empty() && !same(es.assembly_name, key.source)) continue;
-            bool dup_in_proj = false;
-            for (const auto& ph : proj_.program.handlers) {
-                if (same(ph.name, es.handler.name)) { dup_in_proj = true; break; }
+            bool already_saved = false;
+            if (const auto hit = sym.handlers_by_low_name.find(key_name_low);
+                hit != sym.handlers_by_low_name.end()) {
+                for (const auto* ph : hit->second) {
+                    const auto* oa = sym.find_assembly(ph->assembly);
+                    if (es.assembly_name.empty() || (oa && same(oa->name, es.assembly_name))) {
+                        already_saved = true;
+                        break;
+                    }
+                }
             }
-            if (dup_in_proj) continue;
+            if (already_saved) continue;
             if (!add(make_user_call(es.handler))) return std::nullopt;
         }
     }
 
     std::string reason;
     bool sdk_ambiguous = false;
-    if (const auto* cmd = sdk_.find_global_command(spelling, project_target_os(proj_), &reason, &sdk_ambiguous)) {
-        if (!add(make_sdk_call(*cmd))) return std::nullopt;
+    const auto target_os = project_target_os(proj_);
+    const SdkCommandMeta* sdk_cmd = sdk_.find_global_command(spelling, target_os, &reason, &sdk_ambiguous);
+    if (!sdk_cmd && !sdk_ambiguous && !key.source.empty()) {
+        if (const auto lit = sym.lib_slots_by_alias.find(key_source_low);
+            lit != sym.lib_slots_by_alias.end()) {
+            const auto ext_os = edk::platform::from_legacy_os(target_os);
+            bool any_unavailable = false;
+            for (const uint16_t slot : lit->second) {
+                bool slot_unavail = false;
+                if (const auto* sc = sdk_.find_global_command_in_slot(slot, key.name, ext_os, &slot_unavail)) {
+                    if (sdk_cmd) {
+                        sdk_cmd = nullptr;
+                        sdk_ambiguous = true;
+                        reason = "命令“" + std::string(spelling) + "”有多个定义，请使用 支持库名::命令。";
+                        break;
+                    }
+                    sdk_cmd = sc;
+                } else if (slot_unavail) {
+                    any_unavailable = true;
+                }
+            }
+            if (!sdk_cmd && !sdk_ambiguous && any_unavailable && reason.empty()) {
+                reason = "命令「" + std::string(spelling) + "」不支持当前 " +
+                         std::string(target_os_display_name(ext_os)) + " 目标平台";
+            }
+        }
+    }
+    if (sdk_cmd) {
+        if (!add(make_sdk_call(*sdk_cmd))) return std::nullopt;
     } else if (candidate && sdk_ambiguous) {
         out_error = "命令“" + std::string(spelling) +
                     "”有多个定义，请用 程序集名::子程序、模块名::命令 或 支持库名::命令。";
@@ -215,7 +705,6 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
         const eobjparse::sections::Form* cur_form = nullptr;
         const bool classic_window =
             key.source.empty() && is_classic_window_assembly(&cur_form) && cur_form != nullptr;
-        const auto target_os = project_target_os(proj_);
         const uint32_t root_type = classic_window ? window_root_type(&sdk_) : 0u;
         const auto* root_tm = root_type != 0u ? sdk_.find_type_by_id(root_type) : nullptr;
         const auto* method = (root_tm && sdk_.type_available(*root_tm, target_os))
@@ -240,17 +729,20 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
     // (公开 only controls .ec/.dll export). Keep this as a fallback after
     // public/ordinary handlers, module/SDK commands, and own-form methods
     // so private window event handlers never collide with them.
-    if (!candidate && !sdk_ambiguous && out_error.empty() && key.source.empty() && project_windows_enabled(proj_)) {
-        for (const auto& h : proj_.program.handlers) {
-            if (h.assembly == cur_asm_.id || !same(h.name, key.name)) continue;
-            const auto* owner = proj_.program.FindAssembly(h.assembly);
-            if (!owner || !owner->IsWindow() || h.IsPublic()) continue;
-            if (is_imported_module_handler(proj_, h, owner, nullptr)) continue;
-            if (proj_.compileConditions.target &&
-                (!declaration_enabled(proj_, *owner) || !declaration_enabled(proj_, h))) {
-                continue;
+    if (!candidate && !sdk_ambiguous && out_error.empty() && key.source.empty() && sym.windows_enabled) {
+        if (const auto hit = sym.handlers_by_low_name.find(key_name_low);
+            hit != sym.handlers_by_low_name.end()) {
+            for (const auto* h : hit->second) {
+                if (h->assembly == cur_asm_.id || h->IsPublic()) continue;
+                const auto* owner = sym.find_assembly(h->assembly);
+                if (!owner || !owner->IsWindow()) continue;
+                if (sym.is_imported_handler(proj_, *h, owner)) continue;
+                if (sym.has_compile_target &&
+                    (!sym.is_decl_enabled(proj_, *owner) || !sym.is_decl_enabled(proj_, *h))) {
+                    continue;
+                }
+                if (!add(make_user_call(*h))) return std::nullopt;
             }
-            if (!add(make_user_call(h))) return std::nullopt;
         }
     }
     return candidate;
@@ -261,6 +753,7 @@ std::optional<easy_lang::ResolvedReference> IdeStatementCompileEnv::find_referen
     bool is_assignment_lhs,
     bool speculative,
     std::string& out_error) {
+    const ProjectSymbolIndex& sym = symbols();
     for (const auto& v : cur_handler_.localVariables) {
         if (v.name == name_utf8) {
             return easy_lang::ResolvedReference{v.id, v.type, v.dimensions != 0u, v.dimensions};
@@ -271,16 +764,16 @@ std::optional<easy_lang::ResolvedReference> IdeStatementCompileEnv::find_referen
             return easy_lang::ResolvedReference{v.id, v.type, v.dimensions != 0u || (v.flags & 8u) != 0u, v.dimensions};
         }
     }
-    for (const auto& v : cur_asm_.variableList) {
-        if (v.name == name_utf8) {
-            return easy_lang::ResolvedReference{v.id, v.type, v.dimensions != 0u, v.dimensions};
-        }
+    const std::string name_key(name_utf8);
+    if (const auto vit = sym.cur_asm_vars_by_name.find(name_key); vit != sym.cur_asm_vars_by_name.end()) {
+        const auto& v = *vit->second;
+        return easy_lang::ResolvedReference{v.id, v.type, v.dimensions != 0u, v.dimensions};
     }
     if (cur_asm_.IsClass() && cur_asm_.baseClass != 0u && cur_asm_.baseClass != 0xFFFFFFFFu) {
         uint32_t base_id = cur_asm_.baseClass;
         std::unordered_set<uint32_t> seen_cls{cur_asm_.id};
         while (base_id != 0u && base_id != 0xFFFFFFFFu && seen_cls.insert(base_id).second) {
-            const auto* base_asm = proj_.program.FindAssembly(base_id);
+            const auto* base_asm = sym.find_assembly(base_id);
             if (!base_asm || !base_asm->IsClass()) break;
             for (const auto& v : base_asm->variableList) {
                 if (v.name == name_utf8) {
@@ -290,26 +783,26 @@ std::optional<easy_lang::ResolvedReference> IdeStatementCompileEnv::find_referen
             base_id = base_asm->baseClass;
         }
     }
-    if (cur_asm_.owner != 0u) {
-        for (const auto& f : visible_forms(proj_)) {
-            if (f.id == cur_asm_.owner) {
-                if (layout_ && eobjparse::universal::is_form(f)) {
-                    for (const auto& symbol : layout_->controls) {
-                        if (symbol.name == name_utf8 && symbol.window == f.name) {
-                            if (!speculative) layout_->used = true;
-                            return easy_lang::ResolvedReference{symbol.id, symbol.type};
-                        }
+    if (cur_asm_.owner != 0u && sym.windows_enabled) {
+        if (const auto fit = sym.visible_forms_by_id.find(cur_asm_.owner); fit != sym.visible_forms_by_id.end()) {
+            const auto& fi = fit->second;
+            const auto& f = *fi.form;
+            if (layout_ && eobjparse::universal::is_form(f)) {
+                for (const auto& symbol : layout_->controls) {
+                    if (symbol.name == name_utf8 && symbol.window == f.name) {
+                        if (!speculative) layout_->used = true;
+                        return easy_lang::ResolvedReference{symbol.id, symbol.type};
                     }
-                    break;
                 }
+            } else {
                 // 先匹配窗口名 f.name 返回 Form ID (0x52xxxxxx)，避免同名根单元 units[0] 抢先返回
                 // 0x06xxxxxx/窗口SDK类型 导致 `_启动窗口.子控件` / `_启动窗口.程序集变量` 无法走 Form 成员查找。
                 if (f.name == name_utf8) return easy_lang::ResolvedReference{f.id, f.id};
-                for (const auto& u : f.units) {
-                    if (u.name == name_utf8) return easy_lang::ResolvedReference{u.id, u.dataType};
+                if (const auto uit = fi.units_by_name.find(name_key); uit != fi.units_by_name.end()) {
+                    return easy_lang::ResolvedReference{uit->second->id, uit->second->dataType};
                 }
-                for (const auto& m : f.menus) {
-                    if (m.name == name_utf8) return easy_lang::ResolvedReference{m.id, resolve_menu_type(m)};
+                if (const auto mit = fi.menus_by_name.find(name_key); mit != fi.menus_by_name.end()) {
+                    return easy_lang::ResolvedReference{mit->second->id, resolve_menu_type(*mit->second)};
                 }
             }
         }
@@ -321,15 +814,9 @@ std::optional<easy_lang::ResolvedReference> IdeStatementCompileEnv::find_referen
             }
         }
     }
-    for (const auto& g : proj_.program.globals) {
-        if (!(g.flags & 0x0200u) && g.name == name_utf8) {
-            return easy_lang::ResolvedReference{g.id, g.type, g.dimensions != 0u, g.dimensions};
-        }
-    }
-    for (const auto& g : proj_.program.globals) {
-        if ((g.flags & 0x0200u) && g.name == name_utf8) {
-            return easy_lang::ResolvedReference{g.id, g.type, g.dimensions != 0u, g.dimensions};
-        }
+    if (const auto git = sym.globals_by_name.find(name_key); git != sym.globals_by_name.end()) {
+        const auto& g = *git->second;
+        return easy_lang::ResolvedReference{g.id, g.type, g.dimensions != 0u, g.dimensions};
     }
     if (layout_) {
         for (const auto& component : layout_->controls) {
@@ -339,8 +826,10 @@ std::optional<easy_lang::ResolvedReference> IdeStatementCompileEnv::find_referen
             }
         }
     }
-    for (const auto& f : visible_forms(proj_)) {
-        if (f.name == name_utf8) return easy_lang::ResolvedReference{f.id, f.id};
+    if (sym.windows_enabled) {
+        if (const auto fit = sym.visible_forms_by_name.find(name_key); fit != sym.visible_forms_by_name.end()) {
+            return easy_lang::ResolvedReference{fit->second->id, fit->second->id};
+        }
     }
 
     // 传统 Win32 窗口程序集内允许省略窗口名直接读写根窗口属性（如 宽度/高度/标题/左边/顶边/可视），
@@ -377,8 +866,7 @@ std::optional<easy_lang::ResolvedReference> IdeStatementCompileEnv::find_referen
         }
     }
 
-    if (!project_windows_enabled(proj_) &&
-        std::ranges::any_of(proj_.resource.forms, [&](const auto& f) { return f.name == name_utf8; })) {
+    if (!sym.windows_enabled && sym.all_form_names.contains(name_key)) {
         out_error = "Win32 窗口“" + std::string(name_utf8) + "”未在 Linux 目标启用";
     } else {
         out_error = "未定义的变量或组件: " + std::string(name_utf8);
@@ -393,6 +881,8 @@ std::optional<easy_lang::ResolvedMember> IdeStatementCompileEnv::find_member(
     bool speculative,
     std::string& out_error) {
     (void)speculative;
+    const ProjectSymbolIndex& sym = symbols();
+    const std::string member_key(member_utf8);
     if (edk::ids::IsUserDataType(owner_type)) {
         if (live_extra_) {
             for (const auto& dt : live_extra_->datatypes) {
@@ -405,51 +895,42 @@ std::optional<easy_lang::ResolvedMember> IdeStatementCompileEnv::find_member(
                 }
             }
         }
-        for (const auto& dt : proj_.program.dataTypes) {
-            if (dt.id == owner_type) {
-                for (const auto& m : dt.memberList) {
-                    if (m.name == member_utf8) {
-                        return easy_lang::ResolvedMember{m.id, owner_type, m.type, m.dimensions != 0u, m.dimensions};
-                    }
+        if (const auto dtit = sym.datatype_by_id.find(owner_type); dtit != sym.datatype_by_id.end()) {
+            for (const auto& m : dtit->second->memberList) {
+                if (m.name == member_utf8) {
+                    return easy_lang::ResolvedMember{m.id, owner_type, m.type, m.dimensions != 0u, m.dimensions};
                 }
             }
         }
     }
     if (edk::ids::AllType(owner_type) == edk::ids::kKindForm) {
-        for (const auto& f : visible_forms(proj_)) {
-            if (f.id != owner_type) continue;
-            for (size_t ui = 0u; ui < f.units.size(); ++ui) {
-                const auto& u = f.units[ui];
-                if (ui == 0u && u.name == f.name) continue;
-                if (u.name == member_utf8) return easy_lang::ResolvedMember{u.id, owner_type, u.dataType};
-            }
-            for (const auto& m : f.menus) {
-                if (m.name == member_utf8) return easy_lang::ResolvedMember{m.id, owner_type, resolve_menu_type(m)};
-            }
-            auto find_in_asm_vars = [&](const eobjparse::sections::Assembly& a)
-                -> std::optional<easy_lang::ResolvedMember> {
-                for (const auto& v : a.variableList) {
-                    if (v.name == member_utf8) {
+        if (sym.windows_enabled) {
+            if (const auto fit = sym.visible_forms_by_id.find(owner_type); fit != sym.visible_forms_by_id.end()) {
+                const auto& fi = fit->second;
+                const auto& f = *fi.form;
+                if (const auto uit = fi.non_root_units_by_name.find(member_key);
+                    uit != fi.non_root_units_by_name.end()) {
+                    return easy_lang::ResolvedMember{uit->second->id, owner_type, uit->second->dataType};
+                }
+                if (const auto mit = fi.menus_by_name.find(member_key); mit != fi.menus_by_name.end()) {
+                    return easy_lang::ResolvedMember{mit->second->id, owner_type, resolve_menu_type(*mit->second)};
+                }
+                if (is_form_assembly_match(f, cur_asm_)) {
+                    if (const auto vit = sym.cur_asm_vars_by_name.find(member_key);
+                        vit != sym.cur_asm_vars_by_name.end()) {
+                        const auto& v = *vit->second;
                         return easy_lang::ResolvedMember{v.id, owner_type, v.type, v.dimensions != 0u, v.dimensions};
                     }
-                }
-                return std::nullopt;
-            };
-            if (is_form_assembly_match(f, cur_asm_)) {
-                if (auto mv = find_in_asm_vars(cur_asm_)) return mv;
-            } else if (f.record.assemblyId != 0u) {
-                if (const auto* fasm = proj_.program.FindAssembly(f.record.assemblyId)) {
-                    if (auto mv = find_in_asm_vars(*fasm)) return mv;
-                }
-            } else {
-                for (const auto& a : proj_.program.assemblies) {
-                    if (a.IsWindow() && a.owner == f.id) {
-                        if (auto mv = find_in_asm_vars(a)) return mv;
-                        break;
+                } else if (fi.window_asm_id != 0u) {
+                    if (const auto* fasm = sym.find_assembly(fi.window_asm_id)) {
+                        for (const auto& v : fasm->variableList) {
+                            if (v.name == member_utf8) {
+                                return easy_lang::ResolvedMember{v.id, owner_type, v.type, v.dimensions != 0u, v.dimensions};
+                            }
+                        }
                     }
                 }
             }
-            break;
         }
         if (auto mp = check_sdk_prop(window_root_type(&sdk_), member_utf8, is_assignment_lhs, out_error)) {
             return mp;
@@ -469,6 +950,7 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_member_call(
     uint32_t owner_type,
     std::string_view method_utf8,
     std::string& out_error) {
+    const ProjectSymbolIndex& sym = symbols();
     if (edk::ids::IsLibraryDataType(owner_type)) {
         if (auto rc = check_sdk_method(owner_type, method_utf8, out_error)) return rc;
         if (!out_error.empty()) return std::nullopt;
@@ -476,42 +958,49 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_member_call(
     if (edk::ids::AllType(owner_type) == edk::ids::kKindForm) {
         if (auto rc = check_sdk_method(window_root_type(&sdk_), method_utf8, out_error)) return rc;
         if (!out_error.empty()) return std::nullopt;
-        for (const auto& f : visible_forms(proj_)) {
-            if (f.id != owner_type) continue;
-            if (is_form_assembly_match(f, cur_asm_)) {
-                for (const auto& h : asm_handlers_) {
-                    if (h.name == method_utf8) return make_user_call(h);
-                }
-            } else {
-                uint32_t target_asm = f.record.assemblyId;
-                if (target_asm == 0u) {
-                    for (const auto& a : proj_.program.assemblies) {
-                        if (a.IsWindow() && a.owner == f.id) { target_asm = a.id; break; }
+        if (sym.windows_enabled) {
+            if (const auto fit = sym.visible_forms_by_id.find(owner_type); fit != sym.visible_forms_by_id.end()) {
+                const auto& fi = fit->second;
+                const std::string method_low = to_lower_ascii(method_utf8);
+                if (is_form_assembly_match(*fi.form, cur_asm_)) {
+                    if (const auto cit = sym.cur_asm_handlers_by_low_name.find(method_low);
+                        cit != sym.cur_asm_handlers_by_low_name.end()) {
+                        for (const auto* h : cit->second) {
+                            if (h->name == method_utf8) return make_user_call(*h);
+                        }
                     }
-                }
-                if (target_asm != 0u) {
-                    for (const auto& h : proj_.program.handlers) {
-                        if (h.assembly == target_asm && h.name == method_utf8) return make_user_call(h);
+                } else if (fi.window_asm_id != 0u) {
+                    if (const auto hit = sym.handlers_by_low_name.find(method_low);
+                        hit != sym.handlers_by_low_name.end()) {
+                        for (const auto* h : hit->second) {
+                            if (h->assembly == fi.window_asm_id && h->name == method_utf8) return make_user_call(*h);
+                        }
                     }
                 }
             }
-            break;
         }
     }
     if (edk::ids::AssemblyKindOf(owner_type) == edk::ids::AssemblyKind::Class) {
+        const std::string method_low = to_lower_ascii(method_utf8);
+        const auto cur_it = sym.cur_asm_handlers_by_low_name.find(method_low);
+        const auto all_it = sym.handlers_by_low_name.find(method_low);
         uint32_t cur_cls = owner_type;
         std::unordered_set<uint32_t> seen_cls;
         while (cur_cls != 0u && cur_cls != 0xFFFFFFFFu && seen_cls.insert(cur_cls).second) {
             if (cur_cls == cur_asm_.id) {
-                for (const auto& h : asm_handlers_) {
-                    if (h.name == method_utf8) return make_user_call(h);
+                if (cur_it != sym.cur_asm_handlers_by_low_name.end()) {
+                    for (const auto* h : cur_it->second) {
+                        if (h->name == method_utf8) return make_user_call(*h);
+                    }
                 }
                 cur_cls = cur_asm_.baseClass;
             } else {
-                for (const auto& h : proj_.program.handlers) {
-                    if (h.assembly == cur_cls && h.name == method_utf8) return make_user_call(h);
+                if (all_it != sym.handlers_by_low_name.end()) {
+                    for (const auto* h : all_it->second) {
+                        if (h->assembly == cur_cls && h->name == method_utf8) return make_user_call(*h);
+                    }
                 }
-                const auto* cls_asm = proj_.program.FindAssembly(cur_cls);
+                const auto* cls_asm = sym.find_assembly(cur_cls);
                 cur_cls = (cls_asm && cls_asm->IsClass()) ? cls_asm->baseClass : 0u;
             }
         }
@@ -522,6 +1011,8 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_member_call(
 std::optional<easy_lang::ResolvedConstant> IdeStatementCompileEnv::resolve_constant(
     std::string_view cname,
     std::string& out_error) {
+    const ProjectSymbolIndex& sym = symbols();
+    const auto preserve = [&] { if (layout_) layout_->used = true; };
     const size_t dot = cname.find('.');
     if (dot != std::string_view::npos) {
         const std::string_view type_n = cname.substr(0u, dot);
@@ -537,8 +1028,52 @@ std::optional<easy_lang::ResolvedConstant> IdeStatementCompileEnv::resolve_const
             out_error = format_unsupported_type_os_reason(*tm, target_os, "枚举数据类型");
             return std::nullopt;
         }
+        if (type_n.find("::") != std::string_view::npos) preserve();
         return easy_lang::ResolvedConstant{
             easy_lang::ResolvedConstant::Kind::SdkTypeElement, pm->member_id, tm->type_id, tm->type_id};
+    }
+
+    if (const size_t sep = cname.find("::"); sep != std::string_view::npos) {
+        const std::string_view qual = trim_ascii_sv(cname.substr(0u, sep));
+        const std::string_view bare = trim_ascii_sv(cname.substr(sep + 2u));
+        const std::string low_bare = to_lower_ascii(bare);
+        // 1) 导入易模块公开常量 `#模块名::常量` / `#模块文件名::常量`
+        if (const auto mit = sym.hidden_consts_by_low_name.find(low_bare);
+            mit != sym.hidden_consts_by_low_name.end()) {
+            const eobjparse::sections::ResourceConstant* matched = nullptr;
+            for (const auto* c : mit->second) {
+                const auto* mod = sym.find_module_for_id(proj_, c->id);
+                if (!mod || !module_record_matches_qualifier(*mod, qual)) continue;
+                if (matched) {
+                    out_error = "常量“#" + std::string(cname) + "”有多个定义";
+                    return std::nullopt;
+                }
+                matched = c;
+            }
+            if (matched) {
+                preserve();
+                return easy_lang::ResolvedConstant{
+                    easy_lang::ResolvedConstant::Kind::ProjectConstant, matched->id, 0u, 0u};
+            }
+        }
+        // 2) 支持库常量 `#支持库名::常量` / `#ert::常量` / `#系统核心支持库::常量`
+        if (const auto* lc = sdk_.find_qualified_const(qual, bare)) {
+            preserve();
+            return easy_lang::ResolvedConstant{
+                easy_lang::ResolvedConstant::Kind::LibraryConstant, lc->encoded_id, 0u, 0u};
+        }
+        if (const auto lit = sym.lib_slots_by_alias.find(to_lower_ascii(qual));
+            lit != sym.lib_slots_by_alias.end()) {
+            for (const uint16_t slot : lit->second) {
+                if (const auto* lc = sdk_.find_const_in_slot(slot, bare)) {
+                    preserve();
+                    return easy_lang::ResolvedConstant{
+                        easy_lang::ResolvedConstant::Kind::LibraryConstant, lc->encoded_id, 0u, 0u};
+                }
+            }
+        }
+        out_error = "未找到常量: #" + std::string(cname);
+        return std::nullopt;
     }
 
     if (live_extra_) {
@@ -549,29 +1084,9 @@ std::optional<easy_lang::ResolvedConstant> IdeStatementCompileEnv::resolve_const
             }
         }
     }
-    for (const auto& c : proj_.resource.constants) {
-        if (!c.hidden && c.name == cname) {
-            return easy_lang::ResolvedConstant{
-                easy_lang::ResolvedConstant::Kind::ProjectConstant, c.id, 0u, 0u};
-        }
-    }
-    for (const auto& c : proj_.resource.constants) {
-        if (c.hidden && c.name == cname) {
-            return easy_lang::ResolvedConstant{
-                easy_lang::ResolvedConstant::Kind::ProjectConstant, c.id, 0u, 0u};
-        }
-    }
-    if (const size_t sep = cname.find("::"); sep != std::string_view::npos) {
-        const std::string_view qual = trim_ascii_sv(cname.substr(0u, sep));
-        const std::string_view bare = trim_ascii_sv(cname.substr(sep + 2u));
-        const std::string low_bare = to_lower_ascii(bare);
-        for (const auto& lc : sdk_.constants()) {
-            if (!sdk_.matches_library(lc.library_slot, qual)) continue;
-            if (lc.name == bare || (!lc.english.empty() && to_lower_ascii(lc.english) == low_bare)) {
-                return easy_lang::ResolvedConstant{
-                    easy_lang::ResolvedConstant::Kind::LibraryConstant, lc.encoded_id, 0u, 0u};
-            }
-        }
+    if (const auto cit = sym.const_by_name.find(std::string(cname)); cit != sym.const_by_name.end()) {
+        return easy_lang::ResolvedConstant{
+            easy_lang::ResolvedConstant::Kind::ProjectConstant, cit->second->id, 0u, 0u};
     }
     if (const auto* lc = sdk_.find_const(cname)) {
         return easy_lang::ResolvedConstant{
@@ -584,30 +1099,60 @@ std::optional<easy_lang::ResolvedConstant> IdeStatementCompileEnv::resolve_const
 std::optional<uint32_t> IdeStatementCompileEnv::resolve_subprogram_address(
     std::string_view sub_name,
     std::string& out_error) {
+    const ProjectSymbolIndex& sym = symbols();
     const CallName key(sub_name);
+    const std::string key_name_low = to_lower_ascii(key.name);
     const auto same = eobjparse::text::CaseInsensitiveEqualUtf8;
-    if (key.source.empty() || same(key.source, cur_asm_.name)) {
-        for (const auto& h : asm_handlers_) {
-            if (h.name == key.name) return h.id;
+    const auto preserve = [&] { if (layout_) layout_->used = true; };
+    if (!key.source.empty()) preserve();
+
+    if (!cur_asm_.IsClass() && (key.source.empty() || same(key.source, cur_asm_.name))) {
+        if (const auto cit = sym.cur_asm_handlers_by_low_name.find(key_name_low);
+            cit != sym.cur_asm_handlers_by_low_name.end()) {
+            for (const auto* h : cit->second) {
+                if (layout_ && sym.pending_enable_cond_targets.contains(h->id)) {
+                    preserve();
+                    if (sym.pending_cond_disabled_targets.contains(h->id)) continue;
+                }
+                if (same(h->name, key.name)) return h->id;
+            }
         }
     }
-    for (const auto& h : proj_.program.handlers) {
-        if (h.assembly == cur_asm_.id || h.name != key.name) continue;
-        const auto* owner = proj_.program.FindAssembly(h.assembly);
-        std::string_view mod_name;
-        if (is_imported_module_handler(proj_, h, owner, &mod_name)) {
-            if (!key.source.empty() && (mod_name.empty() || !same(key.source, mod_name))) continue;
-            return h.id;
+    if (const auto hit = sym.handlers_by_low_name.find(key_name_low);
+        hit != sym.handlers_by_low_name.end()) {
+        for (const auto* h : hit->second) {
+            if (h->assembly == cur_asm_.id) continue;
+            const auto* owner = sym.find_assembly(h->assembly);
+            const bool is_class = (owner && owner->IsClass()) ||
+                (h->assembly != 0u && edk::ids::AssemblyKindOf(h->assembly) == edk::ids::AssemblyKind::Class);
+            if (is_class) continue;
+            if (owner && owner->IsWindow() && !sym.windows_enabled) continue;
+            if (sym.has_compile_target &&
+                ((owner && !sym.is_decl_enabled(proj_, *owner)) || !sym.is_decl_enabled(proj_, *h))) {
+                continue;
+            }
+            std::string_view mod_name;
+            const eobjparse::sections::ModuleRecord* mod_rec = nullptr;
+            if (sym.is_imported_handler(proj_, *h, owner, &mod_name, &mod_rec)) {
+                if (!key.source.empty()) {
+                    const bool matched_mod = mod_rec
+                        ? module_record_matches_qualifier(*mod_rec, key.source)
+                        : (!mod_name.empty() && same(key.source, mod_name));
+                    if (!matched_mod) continue;
+                }
+                preserve();
+                return h->id;
+            }
+            if (!key.source.empty()) {
+                if (!owner || !same(key.source, owner->name)) continue;
+            }
+            return h->id;
         }
-        if (!key.source.empty()) {
-            if (!owner || !same(key.source, owner->name)) continue;
-        }
-        return h.id;
     }
     if (live_extra_) {
         for (const auto& es : live_extra_->subs) {
-            if (es.handler.name != key.name) continue;
-            if (!key.source.empty() && !same(key.source, es.assembly_name)) continue;
+            if (!same(es.handler.name, key.name)) continue;
+            if (!key.source.empty() && !same(es.assembly_name, key.source)) continue;
             return es.handler.id;
         }
     }
@@ -686,6 +1231,7 @@ uint32_t IdeStatementCompileEnv::current_handler_return_type() const {
 }
 
 std::string IdeStatementCompileEnv::describe_type(uint32_t dt, bool is_arr) const {
+    const ProjectSymbolIndex& sym = symbols();
     std::string label;
     if (dt == edk::abi::sdt_sub_ptr) {
         label = "“子程序指针”";
@@ -702,32 +1248,21 @@ std::string IdeStatementCompileEnv::describe_type(uint32_t dt, bool is_arr) cons
             }
         }
         if (!found_dt) {
-            for (const auto& d : proj_.program.dataTypes) {
-                if (d.id == dt && !d.name.empty()) {
-                    label = "自定义数据类型“" + d.name + "”";
-                    break;
-                }
+            if (const auto dtit = sym.datatype_by_id.find(dt);
+                dtit != sym.datatype_by_id.end() && !dtit->second->name.empty()) {
+                label = "自定义数据类型“" + dtit->second->name + "”";
             }
         }
-    } else if (const auto* asm_cls = [&]() -> const eobjparse::sections::Assembly* {
-        for (const auto& a : proj_.program.assemblies) {
-            if (a.id == dt && a.IsClass()) return &a;
-        }
-        return nullptr;
-    }()) {
+    } else if (const auto* asm_cls = sym.find_assembly(dt); asm_cls && asm_cls->IsClass()) {
         label = "类模块“" + asm_cls->name + "”";
     } else if (const auto* tm = sdk_.find_type_by_id(dt)) {
         label = "“" + tm->name + "”";
+    } else if (const auto fit = sym.all_forms_by_id.find(dt); fit != sym.all_forms_by_id.end()) {
+        label = "窗口“" + fit->second->name + "”";
     } else {
-        bool found_form = false;
-        for (const auto& f : proj_.resource.forms) {
-            if (f.id == dt) { label = "窗口“" + f.name + "”"; found_form = true; break; }
-        }
-        if (!found_form) {
-            char buf[32]{};
-            std::snprintf(buf, sizeof(buf), "0x%08X", dt);
-            label = std::string("非基础类型(") + buf + ")";
-        }
+        char buf[32]{};
+        std::snprintf(buf, sizeof(buf), "0x%08X", dt);
+        label = std::string("非基础类型(") + buf + ")";
     }
     if (is_arr) label += "数组";
     return label;
@@ -757,12 +1292,13 @@ bool IdeStatementCompileEnv::is_classic_window_assembly(const eobjparse::section
         proj_.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp) {
         return false;
     }
-    for (const auto& f : visible_forms(proj_)) {
-        if (f.id == cur_asm_.owner) {
-            if (eobjparse::universal::is_form(f)) return false;
-            if (out_form) *out_form = &f;
-            return true;
-        }
+    const ProjectSymbolIndex& sym = symbols();
+    if (!sym.windows_enabled) return false;
+    if (const auto fit = sym.visible_forms_by_id.find(cur_asm_.owner); fit != sym.visible_forms_by_id.end()) {
+        const auto* f = fit->second.form;
+        if (eobjparse::universal::is_form(*f)) return false;
+        if (out_form) *out_form = f;
+        return true;
     }
     return false;
 }
@@ -1089,6 +1625,8 @@ LiveStatementDiagnostic validate_live_statement(
     }
     std::vector<eobjparse::sections::Handler> temp_handlers;
     std::unordered_map<uint32_t, detail::HandlerFlowTraits> live_traits;
+    detail::ProjectSymbolIndex sym_index;
+    sym_index.build_project(proj, sdk);
     uint32_t synth_id = 0x7F000001u;
     const auto next_synth_id = [&](uint32_t kind_hi) {
         return (kind_hi & 0xFF000000u) | ((synth_id++) & 0x00FFFFFFu);
@@ -1099,17 +1637,21 @@ LiveStatementDiagnostic validate_live_statement(
         return edk::abi::sdt_int;
     }();
 
+    live_traits.reserve(proj.program.handlers.size() + 8u);
     auto register_proj_handler_traits = [&](const eobjparse::sections::Handler& ph) {
         detail::HandlerFlowTraits tr;
         tr.name = ph.name;
         for (const auto& p : ph.argumentVariables) {
             if ((p.flags & 0x02u) != 0u) { tr.has_byref_param = true; break; }
         }
-        for (const auto* ea : proj.extendedAttributes.FindForTarget(ph.id, 0u)) {
-            if (edk::attrs::matches_attr_name("异步", "async", ea->name)) {
-                tr.is_async = edk::attrs::parse_bool_attr_value(ea->value, true);
-            } else if (edk::attrs::matches_attr_name("可错误", "fallible", ea->name)) {
-                tr.is_fallible = edk::attrs::parse_bool_attr_value(ea->value, true);
+        if (const auto ait = sym_index.top_attrs_by_target.find(ph.id);
+            ait != sym_index.top_attrs_by_target.end()) {
+            for (const auto* ea : ait->second) {
+                if (edk::attrs::matches_attr_name("异步", "async", ea->name)) {
+                    tr.is_async = edk::attrs::parse_bool_attr_value(ea->value, true);
+                } else if (edk::attrs::matches_attr_name("可错误", "fallible", ea->name)) {
+                    tr.is_fallible = edk::attrs::parse_bool_attr_value(ea->value, true);
+                }
             }
         }
         live_traits.insert_or_assign(ph.id, std::move(tr));
@@ -1129,7 +1671,7 @@ LiveStatementDiagnostic validate_live_statement(
         v.id = next_synth_id(id_kind);
         std::string terr;
         v.type = (f.size() > 1 && !f[1].empty())
-                     ? detail::declaration_type(proj, sdk, f[1], &terr)
+                     ? detail::declaration_type(proj, sdk, f[1], &terr, &sym_index)
                      : edk::abi::sdt_int;
         if (v.type == 0u) v.type = edk::abi::sdt_int;
         if (f.size() > 3) detail::parse_array_bounds(f[3], v);
@@ -1145,14 +1687,17 @@ LiveStatementDiagnostic validate_live_statement(
         h.assembly = asm_id;
         h.id = 0u;
         if (reuse_existing_id) {
-            for (const auto& ph : proj.program.handlers) {
-                if (ph.assembly == asm_id && ph.name == h.name) { h.id = ph.id; break; }
+            if (const auto hit = sym_index.handlers_by_low_name.find(to_lower_ascii(h.name));
+                hit != sym_index.handlers_by_low_name.end()) {
+                for (const auto* ph : hit->second) {
+                    if (ph->assembly == asm_id && ph->name == h.name) { h.id = ph->id; break; }
+                }
             }
         }
         if (h.id == 0u) h.id = next_synth_id(edk::ids::kKindSubprogram);
         std::string terr;
         if (f.size() > 1 && !f[1].empty()) {
-            h.resultType = detail::declaration_type(proj, sdk, f[1], &terr);
+            h.resultType = detail::declaration_type(proj, sdk, f[1], &terr, &sym_index);
         }
         if (f.size() > 2 && f[2].find("公开") != std::string::npos) h.flags |= 0x08u;
         live_traits[h.id].name = h.name;
@@ -1180,7 +1725,7 @@ LiveStatementDiagnostic validate_live_statement(
         if (assign_id) v.id = next_synth_id(edk::ids::kScopeLocal | edk::ids::kKindVariable);
         std::string terr;
         v.type = (f.size() > 1 && !f[1].empty())
-                     ? detail::declaration_type(proj, sdk, f[1], &terr)
+                     ? detail::declaration_type(proj, sdk, f[1], &terr, &sym_index)
                      : edk::abi::sdt_int;
         if (v.type == 0u) v.type = edk::abi::sdt_int;
         if (f.size() > 2) {
@@ -1346,7 +1891,7 @@ LiveStatementDiagnostic validate_live_statement(
                 d.name = f[0];
                 d.id = next_synth_id(edk::ids::kKindDllCommand);
                 std::string terr;
-                if (f.size() > 1 && !f[1].empty()) d.returnType = detail::declaration_type(proj, sdk, f[1], &terr);
+                if (f.size() > 1 && !f[1].empty()) d.returnType = detail::declaration_type(proj, sdk, f[1], &terr, &sym_index);
                 extra.dll_cmds.push_back(std::move(d));
                 cur_dll = &extra.dll_cmds.back();
                 cur_dt = nullptr; cur_extra_sub = nullptr;
@@ -1359,7 +1904,7 @@ LiveStatementDiagnostic validate_live_statement(
                 p.decoded = true;
                 p.name = f[0];
                 std::string terr;
-                p.type = (f.size() > 1 && !f[1].empty()) ? detail::declaration_type(proj, sdk, f[1], &terr) : edk::abi::sdt_int;
+                p.type = (f.size() > 1 && !f[1].empty()) ? detail::declaration_type(proj, sdk, f[1], &terr, &sym_index) : edk::abi::sdt_int;
                 if (p.type == 0u) p.type = edk::abi::sdt_int;
                 cur_dll->parameterList.push_back(std::move(p));
                 continue;
@@ -1371,8 +1916,9 @@ LiveStatementDiagnostic validate_live_statement(
                 eobjparse::sections::DataType dt;
                 dt.name = f[0];
                 dt.id = 0u;
-                for (const auto& pdt : proj.program.dataTypes) {
-                    if (pdt.name == dt.name) { dt.id = pdt.id; break; }
+                if (const auto dtit = sym_index.datatype_by_name.find(dt.name);
+                    dtit != sym_index.datatype_by_name.end()) {
+                    dt.id = dtit->second->id;
                 }
                 if (dt.id == 0u) dt.id = next_synth_id(edk::ids::kKindDataType);
                 extra.datatypes.push_back(std::move(dt));
@@ -1474,8 +2020,9 @@ LiveStatementDiagnostic validate_live_statement(
         }
     }
 
+    sym_index.bind_current_assembly(proj, temp_asm, temp_handlers, nullptr);
     detail::IdeStatementCompileEnv env(proj, sdk, temp_asm, *cur_h, temp_handlers,
-                                       &live_traits, layout_ptr, &extra, nullptr, nullptr);
+                                       &live_traits, layout_ptr, &extra, nullptr, nullptr, &sym_index);
     easy_lang::StatementCompileOptions opts;
     opts.target_charset = proj.Charset();
     opts.check_arity_overflow = true;

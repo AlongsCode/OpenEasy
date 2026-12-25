@@ -1,4 +1,6 @@
 #include "ide_app.hpp"
+#include "ide_core/ide_resource_utils.hpp"
+#include "ide_core/ide_text_utils.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 
 #ifdef _WIN32
@@ -16,12 +18,16 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace easycore_ide {
+
+void reload_open_constants_tab(IdeApp& app);
+void reload_open_resources_tab(IdeApp& app);
 
 namespace {
 
@@ -118,23 +124,6 @@ void reload_open_assembly_tab(IdeApp& app, size_t asm_index) {
             if (!algui_code_editor_replace_source_undoable(d.editor, fresh.c_str(), &err_line)) {
                 algui::CodeEditor(d.editor).load_source(fresh.c_str());
             }
-        }
-    }
-}
-
-void reload_open_constants_tab(IdeApp& app) {
-    const std::string fresh = ec::core::format_constants_source(app.project_doc.raw, edk::ids::ResourceKind::Constant);
-    for (auto& d : app.doc_list) {
-        if (d.kind == DocTabInfo::Kind::Code && d.key == "code:constants" && d.editor != 0) {
-            int32_t prev_row = -1, prev_col = -1;
-            (void)algui_code_editor_active_cell(d.editor, &prev_row, &prev_col);
-            algui::CodeEditor(d.editor).load_source(fresh.c_str());
-            if (prev_row >= 0 && prev_row < algui_code_editor_row_count(d.editor)) {
-                algui_code_editor_focus_cell(d.editor, prev_row, prev_col >= 0 ? prev_col : 1, 0);
-                algui_code_editor_scroll_to_row(d.editor, prev_row);
-            }
-            d.dirty = false;
-            d.unsaved = true;
         }
     }
 }
@@ -429,7 +418,7 @@ std::unique_ptr<DialogSession> open_batch_import_resources_dialog(IdeApp& app, b
                 auto alive = st->alive;
                 open_ide_file_dialog(
                     *st->app, ALGUI_FILE_DLG_OPEN, "添加待导入资源文件",
-                    "常见资源 (*.png;*.jpg;*.bmp;*.ico;*.svg;*.wav;*.mp3;*.json;*.txt)|*.png;*.jpg;*.bmp;*.ico;*.svg;*.wav;*.mp3;*.json;*.txt|所有文件 (*.*)|*.*",
+                    "所有文件 (*.*)|*.*|常见资源 (*.png;*.jpg;*.bmp;*.ico;*.svg;*.wav;*.mp3;*.json;*.txt)|*.png;*.jpg;*.bmp;*.ico;*.svg;*.wav;*.mp3;*.json;*.txt",
                     [st, alive](const std::string& p) {
                         if (!alive || !*alive || p.empty()) return;
                         if (std::find(st->source_paths.begin(), st->source_paths.end(), p) == st->source_paths.end()) {
@@ -460,6 +449,7 @@ std::unique_ptr<DialogSession> open_batch_import_resources_dialog(IdeApp& app, b
                     st->app->project_doc.dirty = true;
                     populate_program_tree(*st->app);
                     reload_open_constants_tab(*st->app);
+                    reload_open_resources_tab(*st->app);
                     const std::string msg = "批量导入资源完成：图片 " + std::to_string(sum.pictures_added) +
                                             " 项，声音 " + std::to_string(sum.sounds_added) +
                                             " 项，常量 " + std::to_string(sum.constants_added) + " 项" +
@@ -1235,17 +1225,39 @@ std::unique_ptr<DialogSession> open_screen_color_picker_dialog(IdeApp& app, bool
 
 std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app, alg_widget ce, int32_t row, bool show) {
     if (!ce || row < 0) return nullptr;
+    // 若常量表存在未提交的内联改名/新建行，先同步到 project_doc.raw，避免按名查找落空或回写丢失挂起编辑
+    if (app.has_loaded_project && !app.debug_readonly && !app.safe_view_only) {
+        for (const auto& d : app.doc_list) {
+            if (d.kind == DocTabInfo::Kind::Code && d.key == "code:constants" &&
+                d.editor == ce && d.dirty) {
+                (void)sync_all_code_editors_to_doc(app);
+                break;
+            }
+        }
+    }
     const char* cname_raw = algui_code_editor_cell_text(ce, row, 0);
     const char* cval_raw = algui_code_editor_cell_text(ce, row, 1);
-    const std::string const_name = cname_raw ? std::string(cname_raw) : std::string{};
+    const std::string const_name = cname_raw ? std::string(core::trim_ascii_sv(cname_raw)) : std::string{};
     std::string init_val;
     bool loaded_from_project = false;
+    bool loaded_as_text = true;
+    bool was_long_text = false;
     if (!const_name.empty()) {
         for (const auto& c : app.project_doc.raw.resource.constants) {
-            if (!c.hidden && c.kind == edk::ids::ResourceKind::Constant && c.name == const_name &&
-                c.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Text) {
-                init_val = ec::core::strip_nul(c.decodedValue.text);
+            if (!c.hidden && c.kind == edk::ids::ResourceKind::Constant && c.name == const_name) {
                 loaded_from_project = true;
+                was_long_text = (c.type & eobjparse::sections::kConstantLongTextFlag) != 0u;
+                using CVK = eobjparse::sections::ConstantValue::Kind;
+                if (c.decodedValue.kind == CVK::Text) {
+                    init_val = ec::core::strip_nul(c.decodedValue.text);
+                    loaded_as_text = true;
+                } else if (c.decodedValue.kind == CVK::Empty) {
+                    init_val.clear();
+                    loaded_as_text = true;
+                } else {
+                    init_val = ec::core::format_constant_display(c);
+                    loaded_as_text = false;
+                }
                 break;
             }
         }
@@ -1258,6 +1270,7 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
         while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
         if (core::is_constant_length_placeholder(sv)) {
             init_val.clear();
+            was_long_text = true;
         } else if (sv.size() >= 2 && sv.front() == '"' && sv.back() == '"') {
             had_quotes = true;
             init_val = std::string(sv.substr(1, sv.size() - 2));
@@ -1278,10 +1291,11 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
           "class": "dlg-row",
           "children": [
             { "type": "label", "id": "ce_header", "class": "dlg-label", "text": "常量增强编辑", "style": { "flex": "1" } },
-            { "type": "button", "class": "dlg-btn", "text": "JSON 美化", "command": "json_pretty", "style": { "width": "84px" } },
-            { "type": "button", "class": "dlg-btn", "text": "JSON 压缩", "command": "json_minify", "style": { "width": "84px" } },
-            { "type": "button", "class": "dlg-btn", "text": "校验 JSON", "command": "json_check", "style": { "width": "84px" } },
-            { "type": "button", "class": "dlg-btn", "text": "去首尾空白", "command": "trim", "style": { "width": "86px" } }
+            { "type": "button", "class": "dlg-btn", "text": "导入文本(&I)...", "command": "import_txt", "style": { "width": "98px" } },
+            { "type": "button", "class": "dlg-btn", "text": "JSON 美化", "command": "json_pretty", "style": { "width": "80px" } },
+            { "type": "button", "class": "dlg-btn", "text": "JSON 压缩", "command": "json_minify", "style": { "width": "80px" } },
+            { "type": "button", "class": "dlg-btn", "text": "校验 JSON", "command": "json_check", "style": { "width": "80px" } },
+            { "type": "button", "class": "dlg-btn", "text": "去首尾空白", "command": "trim", "style": { "width": "84px" } }
           ]
         },
         { "type": "edit_box", "id": "ce_text", "class": "dlg-memo", "style": { "flex": "1" } },
@@ -1305,9 +1319,13 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
         alg_widget ce = 0;
         int32_t row = -1;
         std::string const_name;
+        std::string initial_val;
         bool had_quotes = false;
+        bool loaded_as_text = true;
+        bool was_long_text = false;
         alg_widget editor = 0;
         alg_widget status_lbl = 0;
+        std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
         void sync_stats(const std::string& extra = {}) {
             if (!status_lbl || !editor) return;
@@ -1319,21 +1337,21 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
             alg_widget_set_text(status_lbl, s.c_str());
         }
     };
-    auto* st = new State{&app, ce, row, const_name, had_quotes};
+    auto* st = new State{&app, ce, row, const_name, init_val, had_quotes, loaded_as_text, was_long_text};
 
     const std::string title = const_name.empty()
         ? "常量多行 / JSON 增强编辑"
         : ("常量多行 / JSON 增强编辑 — #" + const_name);
 
     return open_inline_decl_dialog(
-        app, title.c_str(), 720, 480, true, kJson,
+        app, title.c_str(), 780, 480, true, kJson,
         [st, init_val](DialogSession& sess) {
             st->editor = sess.find("ce_text");
             st->status_lbl = sess.find("ce_status");
             if (alg_widget h = sess.find("ce_header")) {
                 const std::string ht = st->const_name.empty()
-                    ? "当前常量值（支持多行文本与 JSON 格式化校验）"
-                    : ("常量名：#" + st->const_name + "（支持多行文本与 JSON 格式化校验）");
+                    ? "当前常量值（支持导入文本、多行与 JSON）"
+                    : ("常量名：#" + st->const_name);
                 alg_widget_set_text(h, ht.c_str());
             }
             if (st->editor) {
@@ -1346,11 +1364,40 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
                     st);
             }
             st->sync_stats();
-            sess.cleanup = [st] { delete st; };
+            sess.cleanup = [st] {
+                *st->alive = false;
+                delete st;
+            };
         },
         [st](DialogSession& sess, const char* cmd, const char*) {
             if (!st->editor) return;
-            if (std::strcmp(cmd, "json_pretty") == 0 || std::strcmp(cmd, "json_minify") == 0 ||
+            if (std::strcmp(cmd, "import_txt") == 0 && st->app) {
+                auto alive = st->alive;
+                open_ide_file_dialog(
+                    *st->app, ALGUI_FILE_DLG_OPEN, "导入文本文件",
+                    "文本文件 (*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv)|*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv|所有文件 (*.*)|*.*",
+                    [st, alive](const std::string& p) {
+                        if (!alive || !*alive || p.empty() || !st->editor) return;
+                        std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary);
+                        if (!ifs) {
+                            st->sync_stats("无法打开文件：" + p);
+                            return;
+                        }
+                        std::ostringstream oss;
+                        oss << ifs.rdbuf();
+                        std::string content = oss.str();
+                        if (content.size() >= 3u &&
+                            static_cast<unsigned char>(content[0]) == 0xEFu &&
+                            static_cast<unsigned char>(content[1]) == 0xBBu &&
+                            static_cast<unsigned char>(content[2]) == 0xBFu) {
+                            content.erase(0, 3);
+                        }
+                        alg_widget_set_text(st->editor, content.c_str());
+                        st->was_long_text = true;
+                        st->sync_stats("已导入文本文件");
+                    },
+                    true, sess.win);
+            } else if (std::strcmp(cmd, "json_pretty") == 0 || std::strcmp(cmd, "json_minify") == 0 ||
                 std::strcmp(cmd, "json_check") == 0) {
                 const std::string cur = alg_widget_get_text(st->editor);
                 std::string formatted, err;
@@ -1375,6 +1422,11 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
                     return;
                 }
                 const std::string new_val = alg_widget_get_text(st->editor);
+                // 若原常量为数值/逻辑/日期时间且内容未修改，直接关闭避免误转成文本常量
+                if (!st->loaded_as_text && new_val == st->initial_val) {
+                    sess.request_close();
+                    return;
+                }
                 auto find_const_idx = [&](const eobjparse::Project& proj) -> int64_t {
                     if (st->const_name.empty()) return -1;
                     for (size_t i = 0; i < proj.resource.constants.size(); ++i) {
@@ -1390,9 +1442,38 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
                     (void)sync_all_code_editors_to_doc(*st->app);
                     idx = find_const_idx(st->app->project_doc.raw);
                 }
+                auto& raw = st->app->project_doc.raw;
+                if (idx < 0 && ensure_project_doc_ready(*st->app)) {
+                    // 未命名或刚插入的常量行：自动补齐唯一名称并创建新常量条目
+                    std::string cname = st->const_name;
+                    if (cname.empty()) {
+                        cname = core::generate_unique_res_name(raw, edk::ids::ResourceKind::Constant, "常量");
+                    }
+                    uint32_t max_serial = raw.program.allocatedId;
+                    for (const auto& existing_c : raw.resource.constants) {
+                        const uint32_t low = existing_c.id & 0x00FFFFFFu;
+                        if (low >= max_serial) max_serial = low + 1u;
+                    }
+                    if (max_serial == 0u) max_serial = 1u;
+                    eobjparse::sections::ResourceConstant rc;
+                    rc.id = edk::ids::SetLow24((1u << 28u) | edk::ids::kKindResource, max_serial);
+                    raw.program.allocatedId = max_serial + 1u;
+                    rc.kind = edk::ids::ResourceKind::Constant;
+                    rc.type = 0u;
+                    rc.hidden = false;
+                    rc.name = cname;
+                    rc.complete = true;
+                    st->const_name = cname;
+                    raw.resource.constants.push_back(std::move(rc));
+                    raw.resource.present = true;
+                    idx = static_cast<int64_t>(raw.resource.constants.size() - 1u);
+                }
                 if (idx >= 0) {
-                    auto& raw = st->app->project_doc.raw;
                     auto apply_to = [&](eobjparse::sections::ResourceConstant& c) {
+                        const bool is_long =
+                            st->was_long_text || core::constant_text_uses_length_placeholder(new_val);
+                        if (is_long) c.type |= eobjparse::sections::kConstantLongTextFlag;
+                        else c.type &= static_cast<uint16_t>(~eobjparse::sections::kConstantLongTextFlag);
                         c.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
                         c.decodedValue.text = new_val;
                         c.decodedValue.textHasNul = true;
@@ -1426,6 +1507,7 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
                         apply_to(raw.resource.constants[static_cast<size_t>(idx)]);
                         raw.resource.rawConstantCollection.clear();
                         st->app->project_doc.dirty = true;
+                        populate_program_tree(*st->app);
                         reload_open_constants_tab(*st->app);
                     }
                     show_ide_toast(*st->app, "已写回常量 #" + st->const_name + "（" + std::to_string(new_val.size()) + " 字节）");
@@ -1475,7 +1557,13 @@ void execute_mouse_gesture_action(IdeApp& app, const core::MouseGestureResult& r
     show_ide_toast(app, msg);
 }
 
-void stop_mouse_gesture_timer(IdeApp& app) {
+namespace {
+
+#ifdef _WIN32
+HHOOK   g_gesture_mouse_hook = nullptr;
+IdeApp* g_gesture_app = nullptr;
+
+void cancel_gesture_sampling_timer(IdeApp& app) {
     if (app.gesture_timer && app.engine) {
         alg_timer_cancel(app.engine, app.gesture_timer);
         app.gesture_timer = 0;
@@ -1483,6 +1571,109 @@ void stop_mouse_gesture_timer(IdeApp& app) {
     app.gesture_tracking = false;
     app.gesture_rbtn_was_down = false;
     app.gesture_recognizer.reset();
+}
+
+void start_gesture_sampling_timer(IdeApp& app) {
+    if (!app.engine || !app.window || app.gesture_timer != 0) return;
+    app.gesture_timer = alg_timer_start(
+        app.engine, 20, 20,
+        [](alg_engine, alg_timer, void* u) {
+            auto* a = static_cast<IdeApp*>(u);
+            if (!a || !a->window || !a->general_settings.mouse_gestures_enabled) {
+                if (a) cancel_gesture_sampling_timer(*a);
+                return;
+            }
+            HWND ide_hwnd = reinterpret_cast<HWND>(alg_window_native_handle(a->window));
+            if (!ide_hwnd || ::GetForegroundWindow() != ide_hwnd) {
+                cancel_gesture_sampling_timer(*a);
+                return;
+            }
+            const bool rdown = (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+            POINT pt{};
+            if (!::GetCursorPos(&pt)) {
+                if (!rdown) cancel_gesture_sampling_timer(*a);
+                return;
+            }
+            POINT cl = pt;
+            ::ScreenToClient(ide_hwnd, &cl);
+            const float px = static_cast<float>(cl.x);
+            const float py = static_cast<float>(cl.y);
+
+            if (rdown && a->gesture_tracking) {
+                a->gesture_recognizer.add_point(px, py);
+                if (a->gesture_recognizer.exceeded_threshold()) {
+                    // 拖拽超过 36px 确认进入手势模式：关闭右键按下时可能弹出的菜单并实时提示手势含义
+                    if (alg_widget top = algui_popup_top()) algui_popup_close(top);
+                    const auto cur = a->gesture_recognizer.evaluate();
+                    if (!cur.display_name.empty()) {
+                        const std::string tip = "鼠标手势：" + cur.display_name + "（松开右键执行）";
+                        sync_status_and_title(*a, tip.c_str());
+                    }
+                }
+            } else if (!rdown) {
+                const bool exceeded = a->gesture_tracking && a->gesture_recognizer.exceeded_threshold();
+                const core::MouseGestureResult res = exceeded ? a->gesture_recognizer.evaluate()
+                                                              : core::MouseGestureResult{};
+                cancel_gesture_sampling_timer(*a);
+                if (exceeded) {
+                    if (alg_widget top = algui_popup_top()) algui_popup_close(top);
+                    execute_mouse_gesture_action(*a, res);
+                }
+            } else {
+                cancel_gesture_sampling_timer(*a);
+            }
+        },
+        &app);
+}
+
+LRESULT CALLBACK gesture_mouse_hook_proc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && wParam == WM_RBUTTONDOWN && lParam != 0) {
+        IdeApp* a = g_gesture_app;
+        if (a && a->engine && a->window && a->docs_host &&
+            a->general_settings.mouse_gestures_enabled && !a->gesture_tracking) {
+            HWND ide_hwnd = reinterpret_cast<HWND>(alg_window_native_handle(a->window));
+            const auto* mhs = reinterpret_cast<const MOUSEHOOKSTRUCT*>(lParam);
+            if (ide_hwnd && ::GetForegroundWindow() == ide_hwnd && mhs &&
+                (mhs->hwnd == ide_hwnd || ::IsChild(ide_hwnd, mhs->hwnd))) {
+                POINT cl = mhs->pt;
+                ::ScreenToClient(ide_hwnd, &cl);
+                const float px = static_cast<float>(cl.x);
+                const float py = static_cast<float>(cl.y);
+                const alg_rect dr = alg_widget_get_bounds(a->docs_host);
+                if (px >= dr.x && px <= dr.x + dr.w && py >= dr.y && py <= dr.y + dr.h) {
+                    a->gesture_rbtn_was_down = true;
+                    a->gesture_tracking = true;
+                    a->gesture_recognizer.begin(px, py);
+                    start_gesture_sampling_timer(*a);
+                }
+            }
+        }
+    }
+    return ::CallNextHookEx(g_gesture_mouse_hook, nCode, wParam, lParam);
+}
+#endif
+
+} // namespace
+
+void stop_mouse_gesture_timer(IdeApp& app) {
+#ifdef _WIN32
+    cancel_gesture_sampling_timer(app);
+    if (g_gesture_app == &app) {
+        if (g_gesture_mouse_hook != nullptr) {
+            ::UnhookWindowsHookEx(g_gesture_mouse_hook);
+            g_gesture_mouse_hook = nullptr;
+        }
+        g_gesture_app = nullptr;
+    }
+#else
+    if (app.gesture_timer && app.engine) {
+        alg_timer_cancel(app.engine, app.gesture_timer);
+        app.gesture_timer = 0;
+    }
+    app.gesture_tracking = false;
+    app.gesture_rbtn_was_down = false;
+    app.gesture_recognizer.reset();
+#endif
 }
 
 void sync_mouse_gesture_timer(IdeApp& app) {
@@ -1494,66 +1685,16 @@ void sync_mouse_gesture_timer(IdeApp& app) {
         stop_mouse_gesture_timer(app);
         return;
     }
-    if (app.gesture_timer != 0) return;
-    app.gesture_timer = alg_timer_start(
-        app.engine, 20, 20,
-        [](alg_engine, alg_timer, void* u) {
-            auto* a = static_cast<IdeApp*>(u);
-            if (!a || !a->window || !a->general_settings.mouse_gestures_enabled) return;
-            HWND ide_hwnd = reinterpret_cast<HWND>(alg_window_native_handle(a->window));
-            if (!ide_hwnd || ::GetForegroundWindow() != ide_hwnd) {
-                if (a->gesture_tracking) {
-                    a->gesture_tracking = false;
-                    a->gesture_recognizer.reset();
-                }
-                a->gesture_rbtn_was_down = false;
-                return;
-            }
-            const bool rdown = (::GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-            POINT pt{};
-            if (!::GetCursorPos(&pt)) return;
-            POINT cl = pt;
-            ::ScreenToClient(ide_hwnd, &cl);
-            const float px = static_cast<float>(cl.x);
-            const float py = static_cast<float>(cl.y);
-
-            if (rdown && !a->gesture_rbtn_was_down) {
-                a->gesture_rbtn_was_down = true;
-                // 仅在文档工作区（docs_host）内按住右键才进入手势采样
-                if (a->docs_host) {
-                    const alg_rect dr = alg_widget_get_bounds(a->docs_host);
-                    if (px >= dr.x && px <= dr.x + dr.w && py >= dr.y && py <= dr.y + dr.h) {
-                        a->gesture_tracking = true;
-                        a->gesture_recognizer.begin(px, py);
-                    }
-                }
-            } else if (rdown && a->gesture_tracking) {
-                a->gesture_recognizer.add_point(px, py);
-                if (a->gesture_recognizer.exceeded_threshold()) {
-                    // 拖拽超过 36px 确认进入手势模式：关闭右键按下时可能弹出的菜单并实时提示手势含义
-                    if (alg_widget top = algui_popup_top()) algui_popup_close(top);
-                    const auto cur = a->gesture_recognizer.evaluate();
-                    if (!cur.display_name.empty()) {
-                        const std::string tip = "鼠标手势：" + cur.display_name + "（松开右键执行）";
-                        sync_status_and_title(*a, tip.c_str());
-                    }
-                }
-            } else if (!rdown && a->gesture_rbtn_was_down) {
-                a->gesture_rbtn_was_down = false;
-                if (a->gesture_tracking) {
-                    a->gesture_tracking = false;
-                    if (a->gesture_recognizer.exceeded_threshold()) {
-                        if (alg_widget top = algui_popup_top()) algui_popup_close(top);
-                        const auto res = a->gesture_recognizer.evaluate();
-                        a->gesture_recognizer.reset();
-                        execute_mouse_gesture_action(*a, res);
-                    } else {
-                        a->gesture_recognizer.reset();
-                    }
-                }
-            }
-        },
-        &app);
+    // 仅挂本线程 WH_MOUSE 钩子监听 docs_host 内右键按下；平时零定时器、零轮询 CPU，
+    // 仅在实际右键拖拽手势期间按需开启 20ms 采样定时器并在松开/失焦时立即注销。
+    if (g_gesture_mouse_hook != nullptr && g_gesture_app == &app) return;
+    if (g_gesture_mouse_hook != nullptr) {
+        ::UnhookWindowsHookEx(g_gesture_mouse_hook);
+        g_gesture_mouse_hook = nullptr;
+    }
+    g_gesture_app = &app;
+    g_gesture_mouse_hook = ::SetWindowsHookExW(
+        WH_MOUSE, &gesture_mouse_hook_proc, nullptr, ::GetCurrentThreadId());
 #endif
 }
 

@@ -1755,6 +1755,17 @@ pub fn create_font_from_bytes(font_bytes: &[u8]) -> Handle {
         return ptr::null_mut();
     }
     let lfa: w32::LOGFONTA = unsafe { ptr::read_unaligned(font_bytes.as_ptr() as *const w32::LOGFONTA) };
+    let face_len = lfa.lfFaceName.iter().position(|&b| b == 0).unwrap_or(32);
+    if face_len == 0
+        && lfa.lfHeight == 0
+        && lfa.lfWidth == 0
+        && lfa.lfWeight == 0
+        && lfa.lfItalic == 0
+        && lfa.lfUnderline == 0
+        && lfa.lfStrikeOut == 0
+    {
+        return ptr::null_mut();
+    }
     let mut lfw = w32::LOGFONTW {
         lfHeight: lfa.lfHeight,
         lfWidth: lfa.lfWidth,
@@ -1771,7 +1782,6 @@ pub fn create_font_from_bytes(font_bytes: &[u8]) -> Handle {
         lfPitchAndFamily: w32::DEFAULT_PITCH,
         lfFaceName: [0u16; 32],
     };
-    let face_len = lfa.lfFaceName.iter().position(|&b| b == 0).unwrap_or(32);
     let face_str = decode_utf8_or_gbk(&lfa.lfFaceName[..face_len]);
     let wface: Vec<u16> = face_str.encode_utf16().collect();
     let copy_n = wface.len().min(31);
@@ -2330,5 +2340,28 @@ mod runtime_text_tests {
         assert_eq!(decode_runtime_text("数独计算器 - 提示".as_bytes()), "数独计算器 - 提示");
         // Legacy invalid-UTF-8 GBK bytes still fall back cleanly instead of garbling.
         assert_eq!(decode_runtime_text(b"\xD6\xD0\xCE\xC4"), "中文");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn create_font_from_bytes_rejects_all_zero_logfont_and_accepts_valid() {
+        assert!(create_font_from_bytes(&[]).is_null());
+        assert!(create_font_from_bytes(&[0u8; 60]).is_null());
+
+        let mut lfa: w32::LOGFONTA = unsafe { core::mem::zeroed() };
+        lfa.lfHeight = -12;
+        lfa.lfWeight = 400;
+        for (dst, &src) in lfa.lfFaceName.iter_mut().zip(b"SimSun".iter()) {
+            *dst = src;
+        }
+        let raw = unsafe {
+            core::slice::from_raw_parts(
+                (&lfa as *const w32::LOGFONTA) as *const u8,
+                size_of::<w32::LOGFONTA>(),
+            )
+        };
+        let hf = create_font_from_bytes(raw);
+        assert!(!hf.is_null());
+        unsafe { w32::DeleteObject(hf) };
     }
 }

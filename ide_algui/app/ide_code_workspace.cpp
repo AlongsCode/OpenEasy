@@ -1,4 +1,5 @@
 #include "ide_app.hpp"
+#include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_text_utils.hpp"
 #include "ide_core/ide_window_types.hpp"
 
@@ -12,6 +13,10 @@
 #endif
 
 namespace easycore_ide {
+
+uint32_t resolve_resource_id_at_row(IdeApp& app, alg_widget ed, int32_t row);
+void reload_open_constants_tab(IdeApp& app);
+void reload_open_resources_tab(IdeApp& app);
 
 // ---- 多文档代码编辑器工作区 + 编辑器配置 / 实时校验 / 跨页粘贴 / 定位栏 -----------------
 
@@ -800,12 +805,13 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
             !a.debug_readonly && !a.safe_view_only) {
             if (try_smart_paste_in_editor(a, ed)) return 1;
         }
-        // 空声明页（DLL / 自定义数据类型 / 全局变量 / 常量）在第一行空行直接按 Enter -> 立即新建一条对应声明
+        // 空声明页（DLL / 自定义数据类型 / 全局变量 / 常量 / 资源）在第一行空行直接按 Enter -> 立即新建一条对应声明
         if (key == ALG_KEY_ENTER && !shift && !ctrl && !alt && !a.debug_readonly && !a.safe_view_only) {
             if (const DocTabInfo* tab = find_doc_tab_for_editor(a, ed);
                 tab && tab->kind == DocTabInfo::Kind::Code &&
                 (tab->key == "code:dll" || tab->key == "code:datatypes" ||
-                 tab->key == "code:globals" || tab->key == "code:constants")) {
+                 tab->key == "code:globals" || tab->key == "code:constants" ||
+                 tab->key == "code:resources")) {
                 int32_t ar = -1, ac = -1;
                 if (algui_code_editor_row_count(ed) == 1 &&
                     algui_code_editor_active_cell(ed, &ar, &ac) && ar == 0 &&
@@ -816,6 +822,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                         else if (tab->key == "code:datatypes") insert_datatype_cmd(a);
                         else if (tab->key == "code:globals") insert_global_var_cmd(a);
                         else if (tab->key == "code:constants") insert_constant_cmd(a);
+                        else if (tab->key == "code:resources") (void)open_image_res_prop_dialog(a, true);
                         return 1;
                     }
                 }
@@ -900,18 +907,29 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         const int32_t dk = algui_code_editor_row_decl_kind(ed, row);
         if (dk != ALGUI_CODE_DECL_CONSTANT && dk != ALGUI_CODE_DECL_RESOURCE) return 0;
         const char* raw = algui_code_editor_cell_text(ed, row, 1);
-        if (!raw || !raw[0]) return 0;
-        const std::string_view sv = core::trim_ascii_sv(raw);
-        if (dk == ALGUI_CODE_DECL_CONSTANT && core::is_constant_length_placeholder(sv)) {
-            if (trigger == 1 || trigger == 2) {
-                (void)open_enhanced_constant_editor_dialog(a, ed, row, true);
+        const std::string_view sv = raw ? core::trim_ascii_sv(raw) : std::string_view{};
+        if (dk == ALGUI_CODE_DECL_CONSTANT) {
+            if (core::is_constant_length_placeholder(sv)) {
+                if (trigger == 1 || trigger == 2) {
+                    (void)open_enhanced_constant_editor_dialog(a, ed, row, true);
+                }
+                return 1;
             }
-            return 1;
+            // 对齐原版易语言：任意常量值格双击均弹出多行文本/导入文本编辑器；单击仍允许快速单行内联编辑
+            if (trigger == 1) {
+                (void)open_enhanced_constant_editor_dialog(a, ed, row, true);
+                return 1;
+            }
+            return 0;
         }
-        if (dk == ALGUI_CODE_DECL_RESOURCE && sv.size() >= 2 && sv.front() == '<' && sv.back() == '>') {
-            return 1;
+        // ALGUI_CODE_DECL_RESOURCE：内容格禁止纯文本内联编辑，双击或 Enter 打开统一资源属性框进行预览/替换/导出
+        if (trigger == 1 || trigger == 2) {
+            if (!a.debug_readonly && !a.safe_view_only) {
+                const uint32_t res_id = resolve_resource_id_at_row(a, ed, row);
+                (void)open_image_res_prop_dialog(a, true, nullptr, res_id);
+            }
         }
-        return 0;
+        return 1;
     }, &app);
 
     algui_code_editor_on_before_commit(ce, [](alg_widget ed, int32_t row, int32_t col,
@@ -1569,7 +1587,7 @@ void open_doc_by_key(IdeApp& app, const std::string& key, int32_t asm_index) {
     }
     if (key == "code:resources") {
         std::string src = app.has_loaded_project
-            ? ec::core::format_constants_source(app.project_doc.raw, edk::ids::ResourceKind::Picture)
+            ? ec::core::format_resources_source(app.project_doc.raw)
             : std::string(kShowcaseResourcesCode);
         open_or_focus_code_tab(app, key, "图片与声音资源", CompIcon::PictureBox, src);
         return;
@@ -1582,6 +1600,88 @@ void open_doc_by_key(IdeApp& app, const std::string& key, int32_t asm_index) {
             const std::string title = a.name.empty() ? ("程序集" + std::to_string(idx + 1)) : a.name;
             open_or_focus_code_tab(app, key, title, CompIcon::CodeFile,
                                    ec::core::format_assembly_source(app.project_doc.raw, static_cast<size_t>(idx), &app.sdk_meta), idx);
+        }
+    }
+}
+
+uint32_t resolve_resource_id_at_row(IdeApp& app, alg_widget ed, int32_t row) {
+    if (!ed || row < 0 || !app.has_loaded_project) return 0u;
+    if (algui_code_editor_row_decl_kind(ed, row) != ALGUI_CODE_DECL_RESOURCE) return 0u;
+    for (auto& tab : app.doc_list) {
+        if (tab.kind == DocTabInfo::Kind::Code && tab.key == "code:resources" &&
+            tab.editor == ed && tab.dirty) {
+            const std::string src = export_code_editor_utf8(ed);
+            core::CodeCommitResult cr;
+            if (core::commit_resources_source(app.project_doc.raw, src, cr) && cr.ok) {
+                tab.dirty = false;
+                tab.unsaved = true;
+                app.project_doc.dirty = true;
+                populate_program_tree(app);
+            }
+            break;
+        }
+    }
+    const char* cname_raw = algui_code_editor_cell_text(ed, row, 0);
+    const std::string_view name = cname_raw ? core::trim_ascii_sv(cname_raw) : std::string_view{};
+    if (!name.empty()) {
+        for (const auto& c : app.project_doc.raw.resource.constants) {
+            if (c.hidden) continue;
+            if (c.kind != edk::ids::ResourceKind::Picture &&
+                c.kind != edk::ids::ResourceKind::Sound) {
+                continue;
+            }
+            if (c.name == name) return c.id;
+        }
+    }
+    size_t ordinal = 0u;
+    for (int32_t r = 0; r < row; ++r) {
+        if (algui_code_editor_row_decl_kind(ed, r) == ALGUI_CODE_DECL_RESOURCE) {
+            ++ordinal;
+        }
+    }
+    size_t seen = 0u;
+    for (const auto& c : app.project_doc.raw.resource.constants) {
+        if (c.hidden) continue;
+        if (c.kind != edk::ids::ResourceKind::Picture &&
+            c.kind != edk::ids::ResourceKind::Sound) {
+            continue;
+        }
+        if (seen == ordinal) return c.id;
+        ++seen;
+    }
+    return 0u;
+}
+
+void reload_open_constants_tab(IdeApp& app) {
+    const std::string fresh = ec::core::format_constants_source(app.project_doc.raw, edk::ids::ResourceKind::Constant);
+    for (auto& d : app.doc_list) {
+        if (d.kind == DocTabInfo::Kind::Code && d.key == "code:constants" && d.editor != 0) {
+            int32_t prev_row = -1, prev_col = -1;
+            (void)algui_code_editor_active_cell(d.editor, &prev_row, &prev_col);
+            algui::CodeEditor(d.editor).load_source(fresh.c_str());
+            if (prev_row >= 0 && prev_row < algui_code_editor_row_count(d.editor)) {
+                algui_code_editor_focus_cell(d.editor, prev_row, prev_col >= 0 ? prev_col : 1, 0);
+                algui_code_editor_scroll_to_row(d.editor, prev_row);
+            }
+            d.dirty = false;
+            d.unsaved = true;
+        }
+    }
+}
+
+void reload_open_resources_tab(IdeApp& app) {
+    const std::string fresh = ec::core::format_resources_source(app.project_doc.raw);
+    for (auto& d : app.doc_list) {
+        if (d.kind == DocTabInfo::Kind::Code && d.key == "code:resources" && d.editor != 0) {
+            int32_t prev_row = -1, prev_col = -1;
+            (void)algui_code_editor_active_cell(d.editor, &prev_row, &prev_col);
+            algui::CodeEditor(d.editor).load_source(fresh.c_str());
+            if (prev_row >= 0 && prev_row < algui_code_editor_row_count(d.editor)) {
+                algui_code_editor_focus_cell(d.editor, prev_row, prev_col >= 0 ? prev_col : 1, 0);
+                algui_code_editor_scroll_to_row(d.editor, prev_row);
+            }
+            d.dirty = false;
+            d.unsaved = true;
         }
     }
 }
@@ -1781,8 +1881,8 @@ void refresh_locate_toolbar(IdeApp& app) {
             } else {
                 app.locate_sub_unit_idx = 0;
             }
-            app.locate_sub_events = using_universal(app)
-                ? universal::unit_events(app, app.locate_sub_unit_idx)
+            app.locate_sub_events = (using_universal(app) || (!units.empty() && app.fne_host.core_loaded()))
+                ? active_designer(app).unit_events(app, app.locate_sub_unit_idx)
                 : core::collect_unit_events(app.sdk_meta, unit_type, unit_name, active_form_assembly_source_utf8(app));
             size_t handled_count = 0;
             for (const auto& ev : app.locate_sub_events) {

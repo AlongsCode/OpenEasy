@@ -38,8 +38,11 @@ enum class RpcOp : uint32_t {
     RemoveUnit      = 20,
     AddUnitWithData = 21,
     SetPropertyBlob = 22,
-    SetFormMenus    = 23,
-    ProbeMetaJson   = 24,
+    SetFormMenus        = 23,
+    ProbeMetaJson       = 24,
+    ReadPropertiesBatch = 25,
+    ExportDslSnapshot   = 26,
+    ClickTabHeader      = 27,
 };
 
 #pragma pack(push, 1)

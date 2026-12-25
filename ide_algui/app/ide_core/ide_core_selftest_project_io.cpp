@@ -6,8 +6,10 @@
 #include "ide_core/ide_ez_project_io.hpp"
 #include "ide_core/ide_resource_utils.hpp"
 #include "ide_core/ide_settings.hpp"
+#include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include "ide_core/ide_updater.hpp"
+#include "eobjparse/binary_io.hpp"
 #include "eobjparse/crypto/wtle.hpp"
 #include "eobjparse/program/statement.hpp"
 #include "eobjparse/text.hpp"
@@ -477,38 +479,76 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             load_project_from_file(he, "", h4, merr) && h4.raw.moduleRecords.modules.empty();
         req(mok, "真实 .ec 模块发布、加密检查、引用去重、重定位与移除往返");
 
-        // 图片与声音二进制资源格式探测与 CRUD 往返
+        // 图片、声音与任意二进制资源格式探测、4字节长度前缀编码、表提交与 CRUD 往返
         static constexpr uint8_t kPng[]  = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 1};
         static constexpr uint8_t kJpg[]  = {0xFF, 0xD8, 0xFF, 0xE0, 0};
         static constexpr uint8_t kWebp[] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'};
         static constexpr uint8_t kWav[]  = {'R', 'I', 'F', 'F', 0x24, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' '};
         static constexpr uint8_t kMp3[]  = {'I', 'D', '3', 3, 0};
+        static constexpr uint8_t kBin[]  = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02};
         IdeProjectDoc rdoc, r1, r2;
-        uint32_t pid = 0, sid = 0, did = 0, pid2 = 0;
+        uint32_t pid = 0, sid = 0, bid = 0, did = 0, pid2 = 0;
         std::string rerr;
         BinaryResourceItem pic{0, edk::ids::ResourceKind::Picture, "应用图标", "PNG图", true, {kPng, kPng + sizeof(kPng)}};
         BinaryResourceItem snd{0, edk::ids::ResourceKind::Sound, "按键音", "WAV音", false, {kWav, kWav + sizeof(kWav)}};
+        BinaryResourceItem rawbin{0, edk::ids::ResourceKind::Picture, "配置包", "任意二进制", false, {kBin, kBin + sizeof(kBin)}};
         const std::string rp = fs_path_to_utf8(tmp / "binary_res.e");
         bool rok = std::strcmp(detect_binary_resource_format(kPng, sizeof(kPng), edk::ids::ResourceKind::Picture), "PNG") == 0 &&
             std::strcmp(detect_binary_resource_format(kJpg, sizeof(kJpg), edk::ids::ResourceKind::Picture), "JPEG") == 0 &&
             std::strcmp(detect_binary_resource_format(kWebp, sizeof(kWebp), edk::ids::ResourceKind::Picture), "WEBP") == 0 &&
             std::strcmp(detect_binary_resource_format(kWav, sizeof(kWav), edk::ids::ResourceKind::Sound), "WAV") == 0 &&
             std::strcmp(detect_binary_resource_format(kMp3, sizeof(kMp3), edk::ids::ResourceKind::Sound), "MP3") == 0 &&
+            std::strcmp(detect_binary_resource_format(kBin, sizeof(kBin), edk::ids::ResourceKind::Picture), "二进制数据") == 0 &&
             create_new_project(ProjectTemplateKind::WinForm, "资源自检", {}, rdoc) &&
             upsert_binary_resource(rdoc.raw, pic, pid, rerr) && !upsert_binary_resource(rdoc.raw, pic, did, rerr) &&
-            upsert_binary_resource(rdoc.raw, snd, sid, rerr) && pid != sid;
+            upsert_binary_resource(rdoc.raw, snd, sid, rerr) && pid != sid &&
+            upsert_binary_resource(rdoc.raw, rawbin, bid, rerr) && bid != pid && bid != sid;
+        // 跨类型重名拦截（声音名不可与图片名冲突）
+        BinaryResourceItem dup_cross{0, edk::ids::ResourceKind::Sound, "应用图标", "", false, {kWav, kWav + sizeof(kWav)}};
+        rok = rok && !upsert_binary_resource(rdoc.raw, dup_cross, did, rerr);
         pic.id = pid; pic.data.push_back(0xABu); pic.remark = "更新";
+        // 统一对话框编辑声音资源时传入 Picture kind 仍应保留原 0x38 Sound 类型与 ID
+        BinaryResourceItem snd_edit = snd;
+        snd_edit.id = sid; snd_edit.kind = edk::ids::ResourceKind::Picture; snd_edit.remark = "新备注";
+        uint32_t sid2 = 0;
         rok = rok && upsert_binary_resource(rdoc.raw, pic, pid2, rerr) && pid2 == pid &&
+            upsert_binary_resource(rdoc.raw, snd_edit, sid2, rerr) && sid2 == sid &&
             save_project_to_file(rdoc, rp, rerr) && load_project_from_file(rp, "", r1, rerr);
         const auto pics = list_binary_resources(r1.raw, edk::ids::ResourceKind::Picture);
         const auto snds = list_binary_resources(r1.raw, edk::ids::ResourceKind::Sound);
-        rok = rok && pics.size() == 1 && pics[0].data == pic.data && pics[0].remark == "更新" &&
-            snds.size() == 1 && snds[0].data == snd.data &&
+        const auto all_res = list_all_binary_resources(r1.raw);
+        bool raw_prefix_ok = false;
+        for (const auto& c : r1.raw.resource.constants) {
+            if (c.id == pid) {
+                raw_prefix_ok = (c.rawValue.size() == pic.data.size() + 4u) &&
+                                (eobjparse::ReadU32At(c.rawValue, 0u) == pic.data.size());
+            }
+        }
+        // 资源表格式化同时输出图片与声音且显示纯载荷字节数；commit_resources_source 改名保留载荷与 0x28/0x38 ID
+        const std::string rsrc = ec::core::format_resources_source(r1.raw);
+        rok = rok && raw_prefix_ok && pics.size() == 2 && all_res.size() == 3 &&
+            pics[0].data == pic.data && pics[0].remark == "更新" &&
+            pics[1].data == rawbin.data &&
+            snds.size() == 1 && snds[0].data == snd.data && snds[0].remark == "新备注" &&
+            rsrc.find(".图片资源 应用图标, <图片 " + std::to_string(pic.data.size()) + " 字节>") != std::string::npos &&
+            rsrc.find(".声音资源 按键音, <声音 " + std::to_string(snd.data.size()) + " 字节>") != std::string::npos;
+        {
+            std::string renamed_src = rsrc;
+            const size_t pos = renamed_src.find("按键音");
+            if (pos != std::string::npos) renamed_src.replace(pos, std::strlen("按键音"), "点击音效");
+            CodeCommitResult rcr;
+            rok = rok && commit_resources_source(r1.raw, renamed_src, rcr) && rcr.ok;
+            const auto snds_after = list_binary_resources(r1.raw, edk::ids::ResourceKind::Sound);
+            rok = rok && snds_after.size() == 1 && snds_after[0].id == sid &&
+                snds_after[0].name == "点击音效" && snds_after[0].data == snd.data;
+        }
+        rok = rok &&
             delete_binary_resource(r1.raw, pid, rerr) && !delete_binary_resource(r1.raw, pid, rerr) &&
+            delete_binary_resource(r1.raw, bid, rerr) &&
             save_project_to_file(r1, rp, rerr) && load_project_from_file(rp, "", r2, rerr) &&
             list_binary_resources(r2.raw, edk::ids::ResourceKind::Picture).empty() &&
             list_binary_resources(r2.raw, edk::ids::ResourceKind::Sound).size() == 1;
-        req(rok, "图片/声音资源魔数探测与增删改往返");
+        req(rok, "图片/声音/任意二进制资源魔数探测、4字节长度前缀、表提交与增删改往返");
     }
 
     // UniversalApp 常量编辑破坏布局/删样式返回 E6005 且不污染工程，且不隐式解析 Win32 窗口方法

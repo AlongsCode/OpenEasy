@@ -1,8 +1,11 @@
 #include "ide_lib_usage.hpp"
 
+#include "ide_text_utils.hpp"
 #include "ide_universal_symbols.hpp"
+#include "easy_lang/statement_compiler.hpp"
 #include "edk/ids.hpp"
 #include "edk/runtime_identity.hpp"
+#include "eobjparse/library_identity.hpp"
 #include "eobjparse/program/statement.hpp"
 #include "eobjparse/program/token.hpp"
 #include "eobjparse/universal_controls.hpp"
@@ -239,6 +242,156 @@ void scan_project_library_usages(const eobjparse::Project& proj,
         return hname;
     };
 
+    // Precompute O(1) symbol sets for scanning 0x40 pending-text statements (e.g. `lib::cmd`, `#lib::const`).
+    const auto target_ext_os = edk::platform::from_legacy_os(project_target_os(proj));
+    std::unordered_set<std::string> user_call_names;
+    user_call_names.reserve(proj.program.handlers.size() + proj.program.dllCommands.size());
+    for (const auto& h : proj.program.handlers) {
+        if (!h.name.empty()) user_call_names.insert(to_lower_ascii(h.name));
+    }
+    for (const auto& d : proj.program.dllCommands) {
+        if (!d.name.empty()) user_call_names.insert(to_lower_ascii(d.name));
+    }
+    std::unordered_set<std::string> proj_const_names;
+    proj_const_names.reserve(proj.resource.constants.size());
+    for (const auto& c : proj.resource.constants) {
+        if (!c.name.empty()) proj_const_names.insert(to_lower_ascii(c.name));
+    }
+    std::unordered_set<std::string> non_lib_qualifiers;
+    non_lib_qualifiers.reserve(proj.program.assemblies.size() + proj.moduleRecords.modules.size() * 2u);
+    for (const auto& a : proj.program.assemblies) {
+        if (!a.name.empty() && a.name != "__HIDDEN_TEMP_MOD__") {
+            non_lib_qualifiers.insert(to_lower_ascii(a.name));
+        }
+    }
+    for (const auto& m : proj.moduleRecords.modules) {
+        if (!m.name.empty()) non_lib_qualifiers.insert(to_lower_ascii(m.name));
+        if (const auto stem = module_path_stem(m.path); !stem.empty()) {
+            non_lib_qualifiers.insert(to_lower_ascii(stem));
+        }
+    }
+
+    auto collect_matching_lib_slots = [&](std::string_view qual, std::vector<uint16_t>& slots) {
+        slots.clear();
+        if (qual.empty()) return;
+        for (size_t li = 0; li < proj.program.libraries.size(); ++li) {
+            const uint16_t slot = static_cast<uint16_t>(li);
+            if (sdk.matches_library(slot, qual) ||
+                matches_library_descriptor_qualifier(slot, proj.program.libraries[li], qual)) {
+                slots.push_back(slot);
+            }
+        }
+        for (const auto& [slot, _] : sdk.library_infos()) {
+            if (slot < proj.program.libraries.size()) continue;
+            if (sdk.matches_library(slot, qual)) {
+                slots.push_back(slot);
+            }
+        }
+    };
+
+    auto scan_pending_text = [&](std::string_view src, std::string_view hloc) {
+        if (const size_t nul = src.find('\0'); nul != std::string_view::npos) {
+            src = src.substr(0u, nul);
+        }
+        if (src.empty() || out.full()) return;
+        const auto lex = easy_lang::lex_statement_tokens(src);
+        if (!lex.ok || lex.tokens.size() <= 1u) return;
+        using K = easy_lang::StatementTokenKind;
+        std::vector<uint16_t> matched_slots;
+        const size_t ntok = lex.tokens.size() - 1u; // exclude trailing End
+        for (size_t ti = 0; ti < ntok; ++ti) {
+            if (out.full()) return;
+            const auto& tk = lex.tokens[ti];
+            if (tk.kind == K::Ident) {
+                const bool preceded_by_dot = (ti > 0u && lex.tokens[ti - 1u].kind == K::Dot);
+                const bool followed_by_lparen = (ti + 1u < ntok && lex.tokens[ti + 1u].kind == K::LParen);
+                const bool standalone_call = (ntok == 1u && ti == 0u);
+                if (preceded_by_dot || (!followed_by_lparen && !standalone_call)) continue;
+
+                const CallName key(tk.text);
+                if (!key.source.empty()) {
+                    if (const auto* cmd = sdk.find_global_command(tk.text, target_ext_os)) {
+                        out.record(static_cast<uint32_t>(cmd->library_slot), "函数",
+                                   !cmd->name.empty() ? cmd->name : std::string(key.name), hloc);
+                        continue;
+                    }
+                    collect_matching_lib_slots(key.source, matched_slots);
+                    bool matched_cmd = false;
+                    for (const uint16_t slot : matched_slots) {
+                        bool slot_unavail = false;
+                        if (const auto* cmd = sdk.find_global_command_in_slot(slot, key.name, target_ext_os, &slot_unavail)) {
+                            out.record(static_cast<uint32_t>(slot), "函数",
+                                       !cmd->name.empty() ? cmd->name : std::string(key.name), hloc);
+                            matched_cmd = true;
+                            break;
+                        } else if (slot_unavail) {
+                            out.record(static_cast<uint32_t>(slot), "函数", key.name, hloc);
+                            matched_cmd = true;
+                            break;
+                        }
+                    }
+                    if (!matched_cmd && !matched_slots.empty() &&
+                        !non_lib_qualifiers.contains(to_lower_ascii(key.source))) {
+                        for (const uint16_t slot : matched_slots) {
+                            if (!sdk.has_live_lib_info(slot)) {
+                                out.record(static_cast<uint32_t>(slot), "函数", key.name, hloc);
+                                break;
+                            }
+                        }
+                    }
+                } else if (!user_call_names.contains(to_lower_ascii(key.name))) {
+                    if (const auto* cmd = sdk.find_global_command(key.name, target_ext_os)) {
+                        out.record(static_cast<uint32_t>(cmd->library_slot), "函数",
+                                   !cmd->name.empty() ? cmd->name : std::string(key.name), hloc);
+                    }
+                }
+            } else if (tk.kind == K::ConstRef) {
+                const std::string_view cname = tk.text;
+                if (const size_t dot = cname.find('.'); dot != std::string_view::npos) {
+                    const std::string_view type_n = cname.substr(0u, dot);
+                    const std::string_view elem_n = cname.substr(dot + 1u);
+                    if (const auto* tm = sdk.find_type_by_name(type_n)) {
+                        const std::string sym = elem_n.empty() ? tm->name : (tm->name + "." + std::string(elem_n));
+                        out.record(static_cast<uint32_t>(tm->library_slot),
+                                   tm->is_enum ? "常量" : "数据类型", sym, hloc);
+                    }
+                } else if (const size_t sep = cname.find("::"); sep != std::string_view::npos) {
+                    const std::string_view qual = trim_ascii_sv(cname.substr(0u, sep));
+                    const std::string_view bare = trim_ascii_sv(cname.substr(sep + 2u));
+                    if (const auto* lc = sdk.find_qualified_const(qual, bare)) {
+                        out.record(static_cast<uint32_t>(lc->library_slot), "常量",
+                                   !lc->name.empty() ? lc->name : std::string(bare), hloc);
+                        continue;
+                    }
+                    collect_matching_lib_slots(qual, matched_slots);
+                    bool matched_const = false;
+                    for (const uint16_t slot : matched_slots) {
+                        if (const auto* lc = sdk.find_const_in_slot(slot, bare)) {
+                            out.record(static_cast<uint32_t>(slot), "常量",
+                                       !lc->name.empty() ? lc->name : std::string(bare), hloc);
+                            matched_const = true;
+                            break;
+                        }
+                    }
+                    if (!matched_const && !matched_slots.empty() &&
+                        !non_lib_qualifiers.contains(to_lower_ascii(qual))) {
+                        for (const uint16_t slot : matched_slots) {
+                            if (!sdk.has_live_lib_info(slot)) {
+                                out.record(static_cast<uint32_t>(slot), "常量", bare, hloc);
+                                break;
+                            }
+                        }
+                    }
+                } else if (!proj_const_names.contains(to_lower_ascii(cname))) {
+                    if (const auto* lc = sdk.find_const(cname)) {
+                        out.record(static_cast<uint32_t>(lc->library_slot), "常量",
+                                   !lc->name.empty() ? lc->name : std::string(cname), hloc);
+                    }
+                }
+            }
+        }
+    };
+
     // 1. Scan ALL encoded statements & reference tables across proj.program.handlers
     for (const auto& h : proj.program.handlers) {
         if (out.full()) return;
@@ -251,6 +404,12 @@ void scan_project_library_usages(const eobjparse::Project& proj,
                 if (stmt.hasCall && stmt.library < CallLibrary::kSpecialTarget) {
                     out.record(static_cast<uint32_t>(stmt.library), "函数",
                                resolve_command_symbol(sdk, stmt.library, stmt.command), hloc);
+                }
+                if (eobjparse::program::IsPendingStatementFlags(stmt.flags) &&
+                    !eobjparse::program::IsMaskedStatement(stmt.flags) &&
+                    !stmt.firstText.empty()) {
+                    scan_pending_text(stmt.firstText, hloc);
+                    if (out.full()) return;
                 }
                 walk_argument(stmt.receiver, sdk, hloc, out, 0u);
                 for (const auto& arg : stmt.arguments) {

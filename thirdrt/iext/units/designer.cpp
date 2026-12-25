@@ -204,15 +204,37 @@ struct ToolbarDialogState {
         loading = false;
     }
 
-    void refresh_list(HWND dlg, int select_idx) {
+    std::wstring format_row(int i) const {
         static constexpr const wchar_t* kTypeNames[] = {L"普通", L"多选", L"单选", L"下拉", L"分隔条"};
+        const int t = style_to_type(items[i].style);
+        std::wstring row = std::to_wstring(i) + L": ";
+        if (t == 4) row += L"──── 分隔条 ────";
+        else row += (items[i].text.empty() ? L"(无标题)" : edk::os::to_wide(items[i].text)) + L" [" + kTypeNames[t] + L"]";
+        return row;
+    }
+
+    void update_row_label(HWND dlg, int idx) {
+        if (idx < 0 || idx >= static_cast<int>(items.size())) return;
+        HWND lb = GetDlgItem(dlg, IDC_LIST);
+        if (!lb) return;
+        const int count = static_cast<int>(SendMessageW(lb, LB_GETCOUNT, 0, 0));
+        if (idx >= count) return;
+        const int top = static_cast<int>(SendMessageW(lb, LB_GETTOPINDEX, 0, 0));
+        SendMessageW(lb, WM_SETREDRAW, FALSE, 0);
+        SendMessageW(lb, LB_DELETESTRING, static_cast<WPARAM>(idx), 0);
+        std::wstring row = format_row(idx);
+        SendMessageW(lb, LB_INSERTSTRING, static_cast<WPARAM>(idx), reinterpret_cast<LPARAM>(row.c_str()));
+        SendMessageW(lb, LB_SETCURSEL, static_cast<WPARAM>(idx), 0);
+        if (top >= 0) SendMessageW(lb, LB_SETTOPINDEX, static_cast<WPARAM>(top), 0);
+        SendMessageW(lb, WM_SETREDRAW, TRUE, 0);
+        InvalidateRect(lb, nullptr, FALSE);
+    }
+
+    void refresh_list(HWND dlg, int select_idx) {
         HWND lb = GetDlgItem(dlg, IDC_LIST);
         SendMessageW(lb, LB_RESETCONTENT, 0, 0);
         for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-            int t = style_to_type(items[i].style);
-            std::wstring row = std::to_wstring(i) + L": ";
-            if (t == 4) row += L"──── 分隔条 ────";
-            else row += (items[i].text.empty() ? L"(无标题)" : edk::os::to_wide(items[i].text)) + L" [" + kTypeNames[t] + L"]";
+            std::wstring row = format_row(i);
             SendMessageW(lb, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
         }
         if (items.empty()) current = -1;
@@ -279,8 +301,7 @@ INT_PTR CALLBACK toolbar_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (id == IDC_EDIT_TEXT && code == EN_CHANGE && !st->loading && st->current >= 0) {
         st->save_current(dlg);
-        int cur = st->current;
-        st->refresh_list(dlg, cur);
+        st->update_row_label(dlg, st->current);
         return TRUE;
     }
     if (id == IDC_COMBO_KIND && code == CBN_SELCHANGE && !st->loading && st->current >= 0) {

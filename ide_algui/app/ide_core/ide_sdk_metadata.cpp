@@ -149,6 +149,32 @@ SdkMetadataIndex::SdkMetadataIndex() {
     clear();
 }
 
+void SdkMetadataIndex::begin_batch() noexcept {
+    ++batch_depth_;
+}
+
+void SdkMetadataIndex::end_batch() {
+    if (batch_depth_ == 0u) return;
+    --batch_depth_;
+    if (batch_depth_ == 0u && lookup_dirty_) {
+        rebuild_lookup_tables();
+    }
+}
+
+void SdkMetadataIndex::flush_lookup_tables() {
+    if (lookup_dirty_) {
+        rebuild_lookup_tables();
+    }
+}
+
+void SdkMetadataIndex::maybe_rebuild_lookup_tables(bool rebuild_now) {
+    if (rebuild_now && batch_depth_ == 0u) {
+        rebuild_lookup_tables();
+    } else {
+        lookup_dirty_ = true;
+    }
+}
+
 void SdkMetadataIndex::clear() {
     global_commands_.clear();
     set_module_index({}, {});
@@ -162,9 +188,13 @@ void SdkMetadataIndex::clear() {
     cmd_by_english_.clear();
     cmd_by_slot_id_.clear();
     type_by_name_.clear();
+    type_by_low_name_.clear();
     type_by_id_.clear();
     const_by_name_.clear();
+    const_by_low_name_.clear();
     const_by_id_.clear();
+    lookup_dirty_ = false;
+    window_refs_applied_ = false;
     seed_builtin_attr_schemas();
 }
 
@@ -189,9 +219,16 @@ const SdkAttrSchemaMeta* SdkMetadataIndex::find_attr_schema(std::string_view nam
 void SdkMetadataIndex::add_library_metadata(uint16_t lib_slot,
                                             const edk::abi::lib_info* info,
                                             eobjparse::text::Charset project_charset,
-                                            const std::string& file_path_utf8) {
+                                            const std::string& file_path_utf8,
+                                            bool rebuild_now) {
     if (!info) return;
-    WindowReferences(*this).before_replace(lib_slot, commands_, types_);
+    if (window_refs_applied_) {
+        const WindowReferences refs(*this);
+        if (refs.win32 && (!lib_slot || lib_slot == refs.win32)) {
+            refs.before_replace(lib_slot, commands_, types_);
+            window_refs_applied_ = false;
+        }
+    }
     const auto lib_cs = lib_charset_from_abi(info->m_nLanguage);
 
     // 移除该槽位旧元数据，以当前加载的 LIB_INFO 替换
@@ -492,7 +529,7 @@ void SdkMetadataIndex::add_library_metadata(uint16_t lib_slot,
     }
 
     live_slots_[lib_slot] = true;
-    rebuild_lookup_tables();
+    maybe_rebuild_lookup_tables(rebuild_now);
 }
 
 void SdkMetadataIndex::replace_library_metadata(uint16_t lib_slot,
@@ -501,8 +538,15 @@ void SdkMetadataIndex::replace_library_metadata(uint16_t lib_slot,
                                                 std::vector<SdkConstMeta> consts,
                                                 SdkLibraryInfo lib_info,
                                                 std::vector<SdkAttrSchemaMeta> attr_schemas,
-                                                std::optional<edk::platform::TableSnapshot> platform_table) {
-    WindowReferences(*this).before_replace(lib_slot, commands_, types_);
+                                                std::optional<edk::platform::TableSnapshot> platform_table,
+                                                bool rebuild_now) {
+    if (window_refs_applied_) {
+        const WindowReferences refs(*this);
+        if (refs.win32 && (!lib_slot || lib_slot == refs.win32)) {
+            refs.before_replace(lib_slot, commands_, types_);
+            window_refs_applied_ = false;
+        }
+    }
     erase_slot_entries(commands_, types_, consts_, attr_schemas_,
                        [lib_slot](uint16_t s) { return s == lib_slot; });
 
@@ -565,20 +609,26 @@ void SdkMetadataIndex::replace_library_metadata(uint16_t lib_slot,
         lib_infos_.erase(lib_slot);
     }
     live_slots_[lib_slot] = true;
-    rebuild_lookup_tables();
+    maybe_rebuild_lookup_tables(rebuild_now);
 }
 
-void SdkMetadataIndex::remove_library_metadata(uint16_t lib_slot) {
+void SdkMetadataIndex::remove_library_metadata(uint16_t lib_slot, bool rebuild_now) {
     if (lib_slot == 0u) return;
-    WindowReferences(*this).before_replace(lib_slot, commands_, types_);
+    if (window_refs_applied_) {
+        const WindowReferences refs(*this);
+        if (refs.win32 && lib_slot == refs.win32) {
+            refs.before_replace(lib_slot, commands_, types_);
+            window_refs_applied_ = false;
+        }
+    }
     erase_slot_entries(commands_, types_, consts_, attr_schemas_,
                        [lib_slot](uint16_t s) { return s == lib_slot; });
     live_slots_.erase(lib_slot);
     lib_infos_.erase(lib_slot);
-    rebuild_lookup_tables();
+    maybe_rebuild_lookup_tables(rebuild_now);
 }
 
-void SdkMetadataIndex::clear_extra_libraries() {
+void SdkMetadataIndex::clear_extra_libraries(bool rebuild_now) {
     erase_slot_entries(commands_, types_, consts_, attr_schemas_,
                        [](uint16_t s) { return s != 0u; });
     for (auto it = live_slots_.begin(); it != live_slots_.end();) {
@@ -589,7 +639,8 @@ void SdkMetadataIndex::clear_extra_libraries() {
         if (it->first != 0u) it = lib_infos_.erase(it);
         else ++it;
     }
-    rebuild_lookup_tables();
+    window_refs_applied_ = false;
+    maybe_rebuild_lookup_tables(rebuild_now);
 }
 
 const SdkLibraryInfo* SdkMetadataIndex::find_library_info(uint16_t lib_slot) const {
@@ -597,10 +648,10 @@ const SdkLibraryInfo* SdkMetadataIndex::find_library_info(uint16_t lib_slot) con
     return it != lib_infos_.end() ? &it->second : nullptr;
 }
 
-void SdkMetadataIndex::set_ui_kind(edk::runtime::UiKind kind) {
+void SdkMetadataIndex::set_ui_kind(edk::runtime::UiKind kind, bool rebuild_now) {
     if (ui_kind_ == kind) return;
     ui_kind_ = kind;
-    rebuild_lookup_tables();
+    maybe_rebuild_lookup_tables(rebuild_now);
 }
 
 void SdkMetadataIndex::rebuild_lookup_tables() {
@@ -609,8 +660,10 @@ void SdkMetadataIndex::rebuild_lookup_tables() {
     cmd_by_english_.clear();
     cmd_by_slot_id_.clear();
     type_by_name_.clear();
+    type_by_low_name_.clear();
     type_by_id_.clear();
     const_by_name_.clear();
+    const_by_low_name_.clear();
     const_by_id_.clear();
 
     const WindowReferences refs(*this);
@@ -618,6 +671,10 @@ void SdkMetadataIndex::rebuild_lookup_tables() {
         auto& t = types_[i];
         refs.apply(t);
         type_by_id_[t.type_id] = i;
+        if (!t.name.empty()) type_by_low_name_.emplace(to_lower_ascii(t.name), i);
+        if (!t.english.empty() && !eobjparse::text::CaseInsensitiveEqualUtf8(t.name, t.english)) {
+            type_by_low_name_.emplace(to_lower_ascii(t.english), i);
+        }
         t.ui_unavailable = t.is_window_unit && !edk::runtime::component_supported(ui_kind_, t.state);
         if (t.hidden || t.ui_unavailable) continue;
         if (!t.name.empty()) type_by_name_.try_emplace(t.name, i);
@@ -657,9 +714,20 @@ void SdkMetadataIndex::rebuild_lookup_tables() {
     for (size_t i = 0; i < consts_.size(); ++i) {
         const auto& c = consts_[i];
         const_by_id_[c.encoded_id] = i;
-        if (!c.name.empty()) const_by_name_.try_emplace(c.name, i);
-        if (!c.english.empty()) const_by_name_.try_emplace(to_lower_ascii(c.english), i);
+        if (!c.name.empty()) {
+            const_by_name_.try_emplace(c.name, i);
+            const_by_low_name_.emplace(to_lower_ascii(c.name), i);
+        }
+        if (!c.english.empty()) {
+            const std::string low_eng = to_lower_ascii(c.english);
+            const_by_name_.try_emplace(low_eng, i);
+            if (!eobjparse::text::CaseInsensitiveEqualUtf8(c.name, c.english)) {
+                const_by_low_name_.emplace(low_eng, i);
+            }
+        }
     }
+    lookup_dirty_ = false;
+    window_refs_applied_ = (refs.ert && refs.win32 != 0u);
 }
 
 const SdkMetadataIndex::ModuleIndex& SdkMetadataIndex::module_commands() const {
@@ -671,9 +739,19 @@ const SdkMetadataIndex::ModuleIndex& SdkMetadataIndex::module_commands() const {
 
 bool SdkMetadataIndex::matches_library(uint16_t slot, std::string_view source) const {
     if (source.empty()) return true;
+    if (slot == 0u && is_core_runtime_qualifier(source)) return true;
     const auto* lib = find_library_info(slot);
-    return lib && (eobjparse::text::CaseInsensitiveEqualUtf8(source, lib->file_stem) ||
-                   eobjparse::text::CaseInsensitiveEqualUtf8(source, lib->name));
+    if (!lib) return false;
+    if (!lib->file_stem.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(source, lib->file_stem)) {
+        return true;
+    }
+    if (!lib->file_path.empty()) {
+        const std::string_view stem = eobjparse::library_identity::stem(lib->file_path);
+        if (!stem.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(source, stem)) {
+            return true;
+        }
+    }
+    return matches_name_or_compact_utf8(source, lib->name);
 }
 
 bool SdkMetadataIndex::type_available(const SdkTypeMeta& type, edk::platform::ExtOs os) const {
@@ -797,7 +875,9 @@ const SdkTypeMeta* SdkMetadataIndex::find_type_by_name(std::string_view name_utf
         if (!bare.empty()) {
             const std::string low_bare = to_lower_ascii(bare);
             const SdkTypeMeta* fallback = nullptr;
-            for (const auto& t : types_) {
+            const auto [first, end] = type_by_low_name_.equal_range(low_bare);
+            for (auto it = first; it != end; ++it) {
+                const auto& t = types_[it->second];
                 if (!matches_library(t.library_slot, qual)) continue;
                 if (t.name != bare && (t.english.empty() || to_lower_ascii(t.english) != low_bare)) continue;
                 if (!t.hidden && !t.ui_unavailable) return &t;
@@ -832,7 +912,63 @@ const SdkPropertyMeta* SdkMetadataIndex::find_property(uint32_t owner_type_id, s
     return nullptr;
 }
 
+const SdkConstMeta* SdkMetadataIndex::find_qualified_const(std::string_view qualifier_utf8,
+                                                           std::string_view bare_name_utf8) const {
+    const std::string_view qual = trim_ascii_sv(qualifier_utf8);
+    const std::string_view bare = trim_ascii_sv(bare_name_utf8);
+    if (bare.empty()) return nullptr;
+    const std::string low_bare = to_lower_ascii(bare);
+    const auto [first, end] = const_by_low_name_.equal_range(low_bare);
+    for (auto it = first; it != end; ++it) {
+        const auto& lc = consts_[it->second];
+        if (!matches_library(lc.library_slot, qual)) continue;
+        if (lc.name == bare || (!lc.english.empty() && to_lower_ascii(lc.english) == low_bare)) {
+            return &lc;
+        }
+    }
+    return nullptr;
+}
+
+const SdkConstMeta* SdkMetadataIndex::find_const_in_slot(uint16_t lib_slot,
+                                                         std::string_view bare_name_utf8) const {
+    const std::string_view bare = trim_ascii_sv(bare_name_utf8);
+    if (bare.empty()) return nullptr;
+    const std::string low_bare = to_lower_ascii(bare);
+    const auto [first, end] = const_by_low_name_.equal_range(low_bare);
+    for (auto it = first; it != end; ++it) {
+        const auto& lc = consts_[it->second];
+        if (lc.library_slot != lib_slot) continue;
+        if (lc.name == bare || (!lc.english.empty() && to_lower_ascii(lc.english) == low_bare)) {
+            return &lc;
+        }
+    }
+    return nullptr;
+}
+
+const SdkCommandMeta* SdkMetadataIndex::find_global_command_in_slot(uint16_t lib_slot,
+                                                                    std::string_view bare_name_utf8,
+                                                                    edk::platform::ExtOs os,
+                                                                    bool* out_unavailable) const {
+    if (out_unavailable) *out_unavailable = false;
+    const std::string_view bare = trim_ascii_sv(bare_name_utf8);
+    if (bare.empty()) return nullptr;
+    const auto [first, end] = global_commands_.equal_range(to_lower_ascii(bare));
+    for (auto it = first; it != end; ++it) {
+        const auto& cmd = commands_[it->second];
+        if (cmd.library_slot != lib_slot) continue;
+        if (!command_available(cmd, os)) {
+            if (out_unavailable) *out_unavailable = true;
+            continue;
+        }
+        return &cmd;
+    }
+    return nullptr;
+}
+
 const SdkConstMeta* SdkMetadataIndex::find_const(std::string_view name_utf8) const {
+    if (const size_t sep = name_utf8.find("::"); sep != std::string_view::npos) {
+        return find_qualified_const(name_utf8.substr(0u, sep), name_utf8.substr(sep + 2u));
+    }
     const std::string exact(name_utf8);
     if (auto it = const_by_name_.find(exact); it != const_by_name_.end()) return &consts_[it->second];
     const std::string low = to_lower_ascii(name_utf8);

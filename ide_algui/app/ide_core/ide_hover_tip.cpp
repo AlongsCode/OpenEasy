@@ -706,9 +706,8 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
             std::string mod_meta = !mod_name.empty() ? ("所属易模块: " + std::string(mod_name)) : std::string{};
             if (is_pic || is_snd) {
                 out.return_type = "字节集";
-                std::string sz_meta = c.rawValue.empty()
-                    ? std::string{}
-                    : ("资源大小: " + std::to_string(c.rawValue.size()) + " 字节");
+                const size_t payload_bytes = ec::core::binary_payload_size(c);
+                std::string sz_meta = "资源大小: " + std::to_string(payload_bytes) + " 字节";
                 out.meta_line = join_meta(mod_meta, sz_meta);
             } else {
                 out.meta_line = std::move(mod_meta);
@@ -1747,8 +1746,14 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 out.active = true;
                 out.kind = CompletionKind::Constant;
                 out.kind_tag = req.decl_kind == HoverDeclKind::Resource ? "资源内容" : "常量值";
-                out.title = c0.empty() ? "常量" : ("#" + std::string(c0));
+                out.title = c0.empty() ? (req.decl_kind == HoverDeclKind::Resource ? "资源" : "常量")
+                                       : ("#" + std::string(c0));
                 out.signature = "= " + std::string(c1);
+                if (req.decl_kind == HoverDeclKind::Resource) {
+                    out.meta_line = "二进制资源  ·  双击或按 Enter 打开资源属性（可预览/替换/导出）";
+                    out.description = std::string(c3);
+                    return true;
+                }
                 if (req.decl_kind == HoverDeclKind::Constant &&
                     is_constant_length_placeholder(c1) && req.project && !c0.empty()) {
                     for (const auto& rc : req.project->resource.constants) {
@@ -1791,6 +1796,9 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                             return true;
                         }
                     }
+                }
+                if (req.decl_kind == HoverDeclKind::Constant) {
+                    out.meta_line = "双击打开多行文本编辑器（支持导入文本/JSON 格式化）";
                 }
                 out.description = std::string(c3);
                 return true;

@@ -435,6 +435,11 @@ bool EdkFneHost::is_unit_type_function_provider(uint32_t data_type) const noexce
     return info && info->is_function_provider;
 }
 
+bool EdkFneHost::is_unit_type_tab(uint32_t data_type) const noexcept {
+    const auto* info = find_unit_type_info(data_type);
+    return info && info->is_tab_unit;
+}
+
 bool EdkFneHost::create_demo_form(alg_native_handle host_handle, int32_t w, int32_t h,
                                   const std::string& title_utf8, std::string& out_error) {
     (void)host_handle; (void)w; (void)h; (void)title_utf8;
@@ -454,6 +459,14 @@ bool EdkFneHost::load_form_from_project(alg_native_handle host_handle,
 
 bool EdkFneHost::export_form_snapshot(std::vector<core::FormUnitSnapshot>& out_units) const {
     out_units.clear();
+    return false;
+}
+
+bool EdkFneHost::export_dsl_snapshot(
+    std::vector<core::FormUnitSnapshot>& out_units,
+    std::vector<std::vector<std::pair<std::string, std::string>>>& out_props) const {
+    out_units.clear();
+    out_props.clear();
     return false;
 }
 
@@ -522,6 +535,13 @@ bool EdkFneHost::read_unit_properties(size_t unit_index, std::vector<FneProperty
     return false;
 }
 
+bool EdkFneHost::read_units_properties_batch(const std::vector<size_t>& unit_indices,
+                                             std::vector<std::vector<FnePropertyItem>>& out) const {
+    (void)unit_indices;
+    out.clear();
+    return false;
+}
+
 bool EdkFneHost::recreate_live_unit(size_t unit_index) {
     (void)unit_index;
     return false;
@@ -546,9 +566,19 @@ bool EdkFneHost::set_unit_property_blob(size_t unit_index, int32_t prop_index,
 }
 
 bool EdkFneHost::invoke_customize_dialog(size_t unit_index, int32_t prop_index, bool& out_modified,
-                                         uintptr_t owner_hwnd) const {
+                                         uintptr_t owner_hwnd) {
     (void)unit_index; (void)prop_index; (void)owner_hwnd;
     out_modified = false;
+    return false;
+}
+
+bool EdkFneHost::click_tab_header(size_t unit_index, int32_t local_x, int32_t local_y,
+                                  bool& out_hit_header, bool& out_switched,
+                                  int32_t* out_tab_index) {
+    (void)unit_index; (void)local_x; (void)local_y;
+    out_hit_header = false;
+    out_switched = false;
+    if (out_tab_index) *out_tab_index = -1;
     return false;
 }
 
@@ -582,6 +612,9 @@ bool EdkFneHost::add_unit_with_data(uint32_t, const std::string&, int32_t, int32
 }
 bool EdkFneHost::remove_unit(size_t) { return false; }
 bool EdkFneHost::render_active_form(alg_engine, alg_image&, bool, bool) { return false; }
+uint64_t EdkFneHost::active_form_content_revision() const noexcept { return 0; }
+uint64_t EdkFneHost::active_form_visual_revision() const noexcept { return 0; }
+bool EdkFneHost::is_rendered_frame_fresh(alg_image, bool, bool) const noexcept { return false; }
 bool EdkFneHost::recover_bridge_after_crash(std::string& out_error) {
     out_error = "POSIX/Linux 宿主未启用原生支持库沙盒";
     return false;

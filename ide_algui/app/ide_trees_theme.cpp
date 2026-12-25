@@ -146,6 +146,41 @@ void save_ide_ui_state(IdeApp& app) {
 
 
 // ---- 树模型回调（程序树与支持库树共用） ------------------------------------
+struct TreeRootCacheEntry {
+    const TreeNode*      data_ptr = nullptr;
+    size_t               node_count = 0;
+    std::string          first_label;
+    std::string          last_label;
+    std::vector<int32_t> roots;
+};
+static std::unordered_map<const TreeModelData*, TreeRootCacheEntry> s_tree_root_cache;
+
+static const std::vector<int32_t>& ensure_tree_roots(const TreeModelData* md, bool force_rebuild = false) {
+    static const std::vector<int32_t> kEmpty;
+    if (!md) return kEmpty;
+    const auto& ns = md->nodes;
+    auto& entry = s_tree_root_cache[md];
+    const bool same = !force_rebuild &&
+                      entry.data_ptr == ns.data() &&
+                      entry.node_count == ns.size() &&
+                      (ns.empty() ||
+                       (entry.first_label == ns.front().label &&
+                        entry.last_label == ns.back().label));
+    if (!same) {
+        entry.data_ptr = ns.data();
+        entry.node_count = ns.size();
+        entry.first_label = ns.empty() ? std::string{} : ns.front().label;
+        entry.last_label = ns.empty() ? std::string{} : ns.back().label;
+        entry.roots.clear();
+        for (int32_t i = 0; i < static_cast<int32_t>(ns.size()); ++i) {
+            if (ns[static_cast<size_t>(i)].parent < 0) {
+                entry.roots.push_back(i);
+            }
+        }
+    }
+    return entry.roots;
+}
+
 int32_t ALG_CALL tm_rows(void* u) { return static_cast<int32_t>(static_cast<TreeModelData*>(u)->nodes.size()); }
 
 int32_t ALG_CALL tm_text(void* u, int32_t id, int32_t, char* out, int32_t cap) {
@@ -157,25 +192,24 @@ int32_t ALG_CALL tm_text(void* u, int32_t id, int32_t, char* out, int32_t cap) {
 }
 
 int32_t ALG_CALL tm_child_count(void* u, int32_t parent) {
-    const auto& ns = static_cast<TreeModelData*>(u)->nodes;
+    const auto* md = static_cast<TreeModelData*>(u);
+    if (!md) return 0;
     if (parent < 0) {
-        int32_t n = 0;
-        for (const auto& nd : ns) if (nd.parent < 0) ++n;
-        return n;
+        return static_cast<int32_t>(ensure_tree_roots(md).size());
     }
-    if (parent >= static_cast<int32_t>(ns.size())) return 0;
-    return static_cast<int32_t>(ns[static_cast<size_t>(parent)].kids.size());
+    if (parent >= static_cast<int32_t>(md->nodes.size())) return 0;
+    return static_cast<int32_t>(md->nodes[static_cast<size_t>(parent)].kids.size());
 }
 
 int32_t ALG_CALL tm_child_at(void* u, int32_t parent, int32_t idx) {
-    const auto& ns = static_cast<TreeModelData*>(u)->nodes;
+    const auto* md = static_cast<TreeModelData*>(u);
+    if (!md) return -1;
     if (parent < 0) {
-        for (int32_t i = 0; i < static_cast<int32_t>(ns.size()); ++i)
-            if (ns[static_cast<size_t>(i)].parent < 0 && idx-- == 0) return i;
-        return -1;
+        const auto& roots = ensure_tree_roots(md);
+        return (idx >= 0 && idx < static_cast<int32_t>(roots.size())) ? roots[static_cast<size_t>(idx)] : -1;
     }
-    if (parent >= static_cast<int32_t>(ns.size())) return -1;
-    const auto& kids = ns[static_cast<size_t>(parent)].kids;
+    if (parent >= static_cast<int32_t>(md->nodes.size())) return -1;
+    const auto& kids = md->nodes[static_cast<size_t>(parent)].kids;
     return (idx >= 0 && idx < static_cast<int32_t>(kids.size())) ? kids[static_cast<size_t>(idx)] : -1;
 }
 
@@ -255,6 +289,7 @@ int32_t ALG_CALL debug_ticker_proc(alg_widget self, int32_t ev,
 
 
 void bind_tree_model(alg_widget tree_w, TreeModelData& data, const IdeApp& app, bool expand_all) {
+    ensure_tree_roots(&data, /*force_rebuild=*/true);
     alg_item_model m{};
     m.struct_size = sizeof(m);
     m.user = &data;
@@ -263,25 +298,21 @@ void bind_tree_model(alg_widget tree_w, TreeModelData& data, const IdeApp& app, 
     m.child_count = &tm_child_count;
     m.child_at = &tm_child_at;
     algui::Tree t(tree_w);
+    algui_tree_begin_update(tree_w);
     t.model(&m);
-    if (expand_all) t.expand_all();
-    else t.collapse_all();
-    for (int32_t i = 0; i < static_cast<int32_t>(data.nodes.size()); ++i) {
+    const int32_t count = static_cast<int32_t>(data.nodes.size());
+    for (int32_t i = 0; i < count; ++i) {
         const auto& node = data.nodes[static_cast<size_t>(i)];
         t.node_icon(i, app.icon(node.icon));
         if (node.icon == CompIcon::Folder) {
             algui_tree_set_node_icon_state(tree_w, i, ALGUI_TREE_ICON_EXPANDED, app.icon(CompIcon::FolderOpen));
         }
         if (node.dim) algui_tree_set_node_flags(tree_w, i, ALGUI_TREE_NODE_DIM);
-    }
-    if (expand_all) {
-        for (int32_t i = static_cast<int32_t>(data.nodes.size()); i-- > 0;) {
-            const auto& node = data.nodes[static_cast<size_t>(i)];
-            if (!node.initial_expanded) {
-                algui_tree_expand(tree_w, i, 0);
-            }
+        if (expand_all && !node.kids.empty() && node.initial_expanded) {
+            algui_tree_expand(tree_w, i, 1);
         }
     }
+    algui_tree_end_update(tree_w);
 }
 
 
@@ -667,7 +698,12 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
             const auto& tab = app.doc_list[static_cast<size_t>(tab_idx)];
             const bool switching_form = (tab.form_index >= 0 && tab.form_index != app.active_form_index);
             if (app.fne_host.core_loaded() && !app.safe_view_only) {
-                if (switching_form) {
+                if (switching_form &&
+                    std::any_of(app.doc_list.begin(), app.doc_list.end(), [&](const auto& prev_tab) {
+                        return prev_tab.kind == DocTabInfo::Kind::Form &&
+                               prev_tab.form_index == app.active_form_index &&
+                               prev_tab.unsaved;
+                    })) {
                     (void)sync_active_form_to_doc(app);
                 }
                 if (app.fne_host.is_bridged()) {
@@ -1027,6 +1063,7 @@ void apply_ide_theme(IdeApp& app) {
     }
     if (app.prog_tree) {
         alg_widget_set_style_number(app.prog_tree, "tree-root-buttons", 0.0f, ALG_STYLE_ANY_STATE);
+        algui_tree_begin_update(app.prog_tree);
         algui::Tree t(app.prog_tree);
         for (int32_t i = 0; i < static_cast<int32_t>(app.prog_model.nodes.size()); ++i) {
             const auto icon = app.prog_model.nodes[static_cast<size_t>(i)].icon;
@@ -1035,12 +1072,15 @@ void apply_ide_theme(IdeApp& app) {
                 algui_tree_set_node_icon_state(app.prog_tree, i, ALGUI_TREE_ICON_EXPANDED, app.icon(CompIcon::FolderOpen));
             }
         }
+        algui_tree_end_update(app.prog_tree);
     }
     if (app.lib_tree) {
         alg_widget_set_style_number(app.lib_tree, "tree-root-buttons", 0.0f, ALG_STYLE_ANY_STATE);
+        algui_tree_begin_update(app.lib_tree);
         algui::Tree t(app.lib_tree);
         for (int32_t i = 0; i < static_cast<int32_t>(app.lib_model.nodes.size()); ++i)
             t.node_icon(i, app.icon(app.lib_model.nodes[static_cast<size_t>(i)].icon));
+        algui_tree_end_update(app.lib_tree);
     }
     if (app.tb_list) rebuild_toolbox(app);
     if (app.doc_tabs) {

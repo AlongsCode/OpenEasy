@@ -62,6 +62,14 @@ reader >> version >> restored;
 
 两个解码函数在输入为空或解码失败时返回空字符串。
 
+## 多页选择夹组件（`DataTypeState::TabUnit`）与设计器协作
+
+带 `DataTypeState::TabUnit`（`LDT_IS_TAB_UNIT = 1 << 8`）+ `DataTypeState::Container`（`LDT_IS_CONTAINER = 1 << 7`）标志的原生窗口组件支持多页子夹设计：
+
+- **分页索引约定**：宿主按 `0` 分隔的 `FormUnit::childIds` 保存各子夹子组件；推荐把「现行子夹」整型属性放在本地属性索引 `4`（对齐核心 `选择夹` 与 `iext3` `高级选择夹`），宿主通过 `ITF_GET_PROPERTY_DATA(4)` 或 `TCM_GETCURSEL` 查询当前逻辑子夹索引。
+- **设计器交互（宿主 → 组件）**：用户在设计器画布点击标签头时，宿主向组件窗口转发客户区 `WM_LBUTTONDOWN` / `WM_LBUTTONUP`（核心选择夹按 `TCM_HITTEST` + `ITF_NOTIFY_PROPERTY_CHANGED` 切页）；在属性栏修改「现行子夹」时调用 `ITF_NOTIFY_PROPERTY_CHANGED`。
+- **切页显隐通知（组件 → 宿主）**：子夹切换后，第三方支持库在**设计期和运行期均推荐调用标准通知 `edk::host::notify(NotifySys::NrsChkTabVisible, form_id, unit_id)`**，设计器宿主和运行时会立即同步各子夹下子组件的显隐状态；为兼容原版 `krnln.fne`，设计器宿主同时也监听父设计窗体收到的私有消息 `0x83F2`（`WM_APP + 0x3F2`，`WPARAM = tab_hwnd`）。
+
 ## 一键构建示例库
 ```powershell
 .\examples\demo_lib\build.ps1 -Arch x86

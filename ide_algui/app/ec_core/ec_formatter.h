@@ -61,13 +61,30 @@ inline std::string format_ole_date_val(double serial) {
     return easy_lang::format_ole_datetime_literal(serial);
 }
 
+inline size_t binary_payload_size(const eobjparse::sections::ResourceConstant& c) noexcept {
+    if (c.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Binary) {
+        return c.decodedValue.binary.size();
+    }
+    const uint8_t* p = c.rawValue.data();
+    const size_t n = c.rawValue.size();
+    if (p && n >= 4u) {
+        const uint32_t declared =
+            static_cast<uint32_t>(p[0]) |
+            (static_cast<uint32_t>(p[1]) << 8u) |
+            (static_cast<uint32_t>(p[2]) << 16u) |
+            (static_cast<uint32_t>(p[3]) << 24u);
+        if (declared == n - 4u) return n - 4u;
+    }
+    return n;
+}
+
 inline std::string format_constant_display(const eobjparse::sections::ResourceConstant& c) {
     using Kind = eobjparse::sections::ConstantValue::Kind;
     if (c.kind == edk::ids::ResourceKind::Picture) {
-        return "<图片 " + std::to_string(c.rawValue.size()) + " 字节>";
+        return "<图片 " + std::to_string(binary_payload_size(c)) + " 字节>";
     }
     if (c.kind == edk::ids::ResourceKind::Sound) {
-        return "<声音 " + std::to_string(c.rawValue.size()) + " 字节>";
+        return "<声音 " + std::to_string(binary_payload_size(c)) + " 字节>";
     }
     switch (c.decodedValue.kind) {
         case Kind::Empty:    return "";
@@ -77,12 +94,13 @@ inline std::string format_constant_display(const eobjparse::sections::ResourceCo
         case Kind::UInt64:   return std::to_string(c.decodedValue.uint64Value);
         case Kind::Text: {
             const std::string text = strip_nul(c.decodedValue.text);
-            if (easycore_ide::core::constant_text_uses_length_placeholder(text)) {
+            if ((c.type & eobjparse::sections::kConstantLongTextFlag) != 0u ||
+                easycore_ide::core::constant_text_uses_length_placeholder(text)) {
                 return "<文本长度: " + std::to_string(text.size()) + ">";
             }
             return "\"" + text + "\"";
         }
-        default:             return "<二进制 " + std::to_string(c.rawValue.size()) + " 字节>";
+        default:             return "<二进制 " + std::to_string(binary_payload_size(c)) + " 字节>";
     }
 }
 
@@ -183,13 +201,59 @@ struct FormatContext {
     const easycore_ide::core::SdkMetadataIndex* sdk = nullptr;
     std::unordered_map<uint32_t, std::string> sym_names;
     std::unordered_map<uint32_t, uint32_t>    sym_types;
+    std::unordered_map<uint32_t, std::string> local_names;
+    std::unordered_map<uint32_t, uint32_t>    local_types;
     std::unordered_map<uint32_t, std::string> member_names;
+    std::unordered_map<uint32_t, const eobjparse::sections::Handler*>          handlers_by_id;
+    std::unordered_map<uint32_t, const eobjparse::sections::ResourceConstant*> constants_by_id;
+    std::unordered_map<uint32_t, const eobjparse::sections::DllCommand*>       dlls_by_id;
+    std::unordered_map<uint32_t, const eobjparse::sections::Form*>             forms_by_id;
+    std::unordered_map<uint32_t, const eobjparse::sections::DataType*>         data_types_by_id;
+    std::unordered_map<uint32_t, const eobjparse::sections::Assembly*>         assemblies_by_id;
+    std::unordered_set<uint32_t>                                               implicit_form_roots;
 
     explicit FormatContext(const eobjparse::Project& p,
                            const eobjparse::sections::Assembly* asm_cur,
                            const eobjparse::sections::Handler* h_cur,
                            const easycore_ide::core::SdkMetadataIndex* sdk_meta = nullptr)
         : proj(p), sdk(sdk_meta) {
+        handlers_by_id.reserve(p.program.handlers.size());
+        for (const auto& h : p.program.handlers) {
+            handlers_by_id.emplace(h.id, &h);
+        }
+        constants_by_id.reserve(p.resource.constants.size());
+        for (const auto& c : p.resource.constants) {
+            constants_by_id.emplace(c.id, &c);
+        }
+        dlls_by_id.reserve(p.program.dllCommands.size());
+        for (const auto& d : p.program.dllCommands) {
+            dlls_by_id.emplace(d.id, &d);
+        }
+        forms_by_id.reserve(p.resource.forms.size());
+        for (const auto& f : p.resource.forms) {
+            forms_by_id.emplace(f.id, &f);
+            if (!f.units.empty() && f.units.front().name.empty()) {
+                implicit_form_roots.insert(f.units.front().id);
+            }
+        }
+        data_types_by_id.reserve(p.program.dataTypes.size());
+        for (const auto& dt : p.program.dataTypes) {
+            data_types_by_id.emplace(dt.id, &dt);
+            for (const auto& m : dt.memberList) member_names[m.id] = m.name;
+        }
+        assemblies_by_id.reserve(p.program.assemblies.size());
+        for (const auto& a : p.program.assemblies) {
+            assemblies_by_id.emplace(a.id, &a);
+        }
+
+        size_t sym_hint = p.program.globals.size() + p.resource.forms.size() +
+                          (asm_cur ? asm_cur->variableList.size() : 0u);
+        for (const auto& f : p.resource.forms) {
+            sym_hint += f.units.size() + f.menus.size();
+        }
+        sym_names.reserve(sym_hint);
+        sym_types.reserve(sym_hint);
+
         for (const auto& g : p.program.globals) {
             sym_names[g.id] = g.name;
             sym_types[g.id] = g.type;
@@ -206,16 +270,13 @@ struct FormatContext {
                 sym_types[m.id] = m.dataType;
             }
         }
-        for (const auto& dt : p.program.dataTypes) {
-            for (const auto& m : dt.memberList) member_names[m.id] = m.name;
-        }
         if (asm_cur) {
             for (const auto& v : asm_cur->variableList) {
                 sym_names[v.id] = v.name;
                 sym_types[v.id] = v.type;
             }
             if (asm_cur->owner != 0) {
-                if (const auto* f = find_form(p, asm_cur->owner)) {
+                if (const auto* f = find_form_fast(asm_cur->owner)) {
                     for (const auto& u : f->units) {
                         sym_names[u.id] = u.name;
                         sym_types[u.id] = u.dataType;
@@ -227,31 +288,79 @@ struct FormatContext {
                 }
             }
         }
-        if (h_cur) {
-            for (const auto& v : h_cur->argumentVariables) {
-                sym_names[v.id] = v.name;
-                sym_types[v.id] = v.type;
-            }
-            for (const auto& v : h_cur->localVariables) {
-                sym_names[v.id] = v.name;
-                sym_types[v.id] = v.type;
-            }
+        set_handler(h_cur);
+    }
+
+    void set_handler(const eobjparse::sections::Handler* h_cur) {
+        local_names.clear();
+        local_types.clear();
+        if (!h_cur) return;
+        const size_t n = h_cur->argumentVariables.size() + h_cur->localVariables.size();
+        if (n > 0u) {
+            local_names.reserve(n);
+            local_types.reserve(n);
         }
+        for (const auto& v : h_cur->argumentVariables) {
+            local_names[v.id] = v.name;
+            local_types[v.id] = v.type;
+        }
+        for (const auto& v : h_cur->localVariables) {
+            local_names[v.id] = v.name;
+            local_types[v.id] = v.type;
+        }
+    }
+
+    const std::string* find_sym_name(uint32_t id) const noexcept {
+        if (auto it = local_names.find(id); it != local_names.end()) return &it->second;
+        if (auto it = sym_names.find(id); it != sym_names.end()) return &it->second;
+        return nullptr;
+    }
+
+    uint32_t find_sym_type(uint32_t id) const noexcept {
+        if (auto it = local_types.find(id); it != local_types.end()) return it->second;
+        if (auto it = sym_types.find(id); it != sym_types.end()) return it->second;
+        return 0u;
+    }
+
+    const eobjparse::sections::Handler* find_handler_fast(uint32_t id) const noexcept {
+        auto it = handlers_by_id.find(id);
+        return it != handlers_by_id.end() ? it->second : nullptr;
+    }
+
+    const eobjparse::sections::ResourceConstant* find_constant_fast(uint32_t id) const noexcept {
+        auto it = constants_by_id.find(id);
+        return it != constants_by_id.end() ? it->second : nullptr;
+    }
+
+    const eobjparse::sections::DllCommand* find_dll_fast(uint32_t id) const noexcept {
+        auto it = dlls_by_id.find(id);
+        return it != dlls_by_id.end() ? it->second : nullptr;
+    }
+
+    const eobjparse::sections::Form* find_form_fast(uint32_t id) const noexcept {
+        auto it = forms_by_id.find(id);
+        return it != forms_by_id.end() ? it->second : nullptr;
+    }
+
+    const eobjparse::sections::DataType* find_data_type_fast(uint32_t id) const noexcept {
+        auto it = data_types_by_id.find(id);
+        return it != data_types_by_id.end() ? it->second : nullptr;
+    }
+
+    const eobjparse::sections::Assembly* find_assembly_fast(uint32_t id) const noexcept {
+        auto it = assemblies_by_id.find(id);
+        return it != assemblies_by_id.end() ? it->second : nullptr;
     }
 
     bool is_implicit_form_root(uint32_t id) const {
         if ((id & 0xFF000000u) != 0x06000000u) return false;
-        for (const auto& f : proj.resource.forms) {
-            if (!f.units.empty() && f.units.front().id == id) return f.units.front().name.empty();
-        }
-        return false;
+        return implicit_form_roots.count(id) != 0u;
     }
 
     std::string resolve_var(uint32_t id) const {
-        if (auto it = sym_names.find(id); it != sym_names.end() && !it->second.empty())
-            return it->second;
-        if (const auto* h = proj.program.FindHandler(id); h && !h->name.empty()) return h->name;
-        if (const auto* c = find_constant(proj, id); c && !c->name.empty()) return "#" + c->name;
+        if (const auto* nm = find_sym_name(id); nm && !nm->empty()) return *nm;
+        if (const auto* h = find_handler_fast(id); h && !h->name.empty()) return h->name;
+        if (const auto* c = find_constant_fast(id); c && !c->name.empty()) return "#" + c->name;
         char buf[24]{};
         std::snprintf(buf, sizeof(buf), "变量_%X", id & 0xFFFFu);
         return buf;
@@ -272,7 +381,7 @@ struct FormatContext {
 
     std::string resolve_member(uint32_t owner, uint32_t id, uint32_t* out_next_type = nullptr) const {
         if (out_next_type) *out_next_type = 0u;
-        if (const auto* dt = find_data_type(proj, owner)) {
+        if (const auto* dt = find_data_type_fast(owner)) {
             for (const auto& m : dt->memberList) {
                 if (m.id == id && !m.name.empty()) {
                     if (out_next_type) *out_next_type = m.type;
@@ -280,7 +389,7 @@ struct FormatContext {
                 }
             }
         }
-        if (const auto* f = find_form(proj, owner)) {
+        if (const auto* f = find_form_fast(owner)) {
             for (const auto& u : f->units) {
                 if (u.id == id && !u.name.empty()) {
                     if (out_next_type) *out_next_type = u.dataType;
@@ -304,7 +413,7 @@ struct FormatContext {
                 return {};
             };
             if (f->record.assemblyId != 0u) {
-                if (const auto* fasm = proj.program.FindAssembly(f->record.assemblyId)) {
+                if (const auto* fasm = find_assembly_fast(f->record.assemblyId)) {
                     if (auto nm = find_form_asm_var(*fasm); !nm.empty()) return nm;
                 }
             }
@@ -318,11 +427,11 @@ struct FormatContext {
                 if (!p.empty()) return p;
             }
         }
-        if (const auto* cls = proj.program.FindAssembly(owner); cls && cls->IsClass()) {
+        if (const auto* cls = find_assembly_fast(owner); cls && cls->IsClass()) {
             uint32_t cur_cls = cls->id;
             std::unordered_set<uint32_t> seen_cls;
             while (cur_cls != 0u && seen_cls.insert(cur_cls).second) {
-                const auto* ca = proj.program.FindAssembly(cur_cls);
+                const auto* ca = find_assembly_fast(cur_cls);
                 if (!ca) break;
                 for (const auto& v : ca->variableList) {
                     if (v.id == id && !v.name.empty()) {
@@ -338,8 +447,8 @@ struct FormatContext {
         }
         if (auto it = member_names.find(id); it != member_names.end() && !it->second.empty())
             return it->second;
-        if (auto it = sym_names.find(id); it != sym_names.end() && !it->second.empty())
-            return it->second;
+        if (const auto* nm = find_sym_name(id); nm && !nm->empty())
+            return *nm;
         char buf[24]{};
         std::snprintf(buf, sizeof(buf), "成员_%u", id & 0xFFFFu);
         return buf;
@@ -347,17 +456,17 @@ struct FormatContext {
 
     std::string resolve_cmd(uint16_t lib, uint32_t cmd) const {
         if (lib == 0xFFFEu) {
-            if (const auto* h = proj.program.FindHandler(cmd); h && !h->name.empty())
+            if (const auto* h = find_handler_fast(cmd); h && !h->name.empty())
                 return h->name;
-            if (auto it = sym_names.find(cmd); it != sym_names.end() && !it->second.empty())
-                return it->second;
+            if (const auto* nm = find_sym_name(cmd); nm && !nm->empty())
+                return *nm;
             return "子程序_" + std::to_string(cmd & 0xFFFFu);
         }
         if (lib == 0xFFFDu) {
-            if (const auto* d = find_dll_command(proj, cmd); d && !d->name.empty())
+            if (const auto* d = find_dll_fast(cmd); d && !d->name.empty())
                 return d->name;
-            if (auto it = sym_names.find(cmd); it != sym_names.end() && !it->second.empty())
-                return it->second;
+            if (const auto* nm = find_sym_name(cmd); nm && !nm->empty())
+                return *nm;
             return "DLL命令_" + std::to_string(cmd & 0xFFFFu);
         }
         if (sdk) {
@@ -425,13 +534,13 @@ public:
     }
 
     [[nodiscard]] std::string resolve_symbol(uint32_t id) const override {
-        if (auto it = ctx_.sym_names.find(id); it != ctx_.sym_names.end() && !it->second.empty()) {
-            return it->second;
+        if (const auto* nm = ctx_.find_sym_name(id); nm && !nm->empty()) {
+            return *nm;
         }
-        if (const auto* h = ctx_.proj.program.FindHandler(id); h && !h->name.empty()) {
+        if (const auto* h = ctx_.find_handler_fast(id); h && !h->name.empty()) {
             return h->name;
         }
-        if (const auto* c = find_constant(ctx_.proj, id); c && !c->name.empty()) {
+        if (const auto* c = ctx_.find_constant_fast(id); c && !c->name.empty()) {
             return "#" + c->name;
         }
         return {};
@@ -450,18 +559,15 @@ public:
     }
 
     [[nodiscard]] uint32_t resolve_symbol_type(uint32_t id) const override {
-        if (auto it = ctx_.sym_types.find(id); it != ctx_.sym_types.end()) {
-            return it->second;
-        }
-        return 0u;
+        return ctx_.find_sym_type(id);
     }
 
     [[nodiscard]] std::string resolve_constant(uint32_t const_id) const override {
-        if (const auto* c = find_constant(ctx_.proj, const_id); c && !c->name.empty()) {
+        if (const auto* c = ctx_.find_constant_fast(const_id); c && !c->name.empty()) {
             return c->name;
         }
-        if (auto it = ctx_.sym_names.find(const_id); it != ctx_.sym_names.end() && !it->second.empty()) {
-            return it->second;
+        if (const auto* nm = ctx_.find_sym_name(const_id); nm && !nm->empty()) {
+            return *nm;
         }
         return {};
     }
@@ -483,21 +589,21 @@ public:
     }
 
     [[nodiscard]] std::string resolve_handler(uint32_t handler_id) const override {
-        if (const auto* h = ctx_.proj.program.FindHandler(handler_id); h && !h->name.empty()) {
+        if (const auto* h = ctx_.find_handler_fast(handler_id); h && !h->name.empty()) {
             return h->name;
         }
-        if (auto it = ctx_.sym_names.find(handler_id); it != ctx_.sym_names.end() && !it->second.empty()) {
-            return it->second;
+        if (const auto* nm = ctx_.find_sym_name(handler_id); nm && !nm->empty()) {
+            return *nm;
         }
         return {};
     }
 
     [[nodiscard]] std::string resolve_dll_command(uint32_t dll_id) const override {
-        if (const auto* d = find_dll_command(ctx_.proj, dll_id); d && !d->name.empty()) {
+        if (const auto* d = ctx_.find_dll_fast(dll_id); d && !d->name.empty()) {
             return d->name;
         }
-        if (auto it = ctx_.sym_names.find(dll_id); it != ctx_.sym_names.end() && !it->second.empty()) {
-            return it->second;
+        if (const auto* nm = ctx_.find_sym_name(dll_id); nm && !nm->empty()) {
+            return *nm;
         }
         return {};
     }
@@ -577,10 +683,13 @@ inline std::string format_assembly_source(
         append_extended_attributes(out, proj, v.id, a.id, "    ");
     }
 
+    detail::FormatContext ctx(proj, &a, nullptr, sdk);
+    detail::IdeFormatResolver resolver(ctx);
+
     std::vector<const eobjparse::sections::Handler*> ordered;
     std::unordered_set<uint32_t> seen;
     for (uint32_t hid : a.members) {
-        if (const auto* h = proj.program.FindHandler(hid)) {
+        if (const auto* h = ctx.find_handler_fast(hid)) {
             ordered.push_back(h);
             seen.insert(hid);
         }
@@ -665,8 +774,7 @@ inline std::string format_assembly_source(
         out += "\n";
         const size_t body_start_len = out.size();
 
-        detail::FormatContext ctx(proj, &a, h, sdk);
-        detail::IdeFormatResolver resolver(ctx);
+        ctx.set_handler(h);
 
         // 预览/编辑/导出必须看到缩略程序块里的真实语句并保留首字节结构标记（如 0x6D SwitchBegin）
         // 与被屏蔽行（flags & 0x20），与 easycl/src/cli/source_export.cpp 保持完全同一解码口径；
@@ -773,6 +881,24 @@ inline std::string format_constants_source(const eobjparse::Project& proj, edk::
                       (kind == edk::ids::ResourceKind::Sound)   ? ".声音资源 " : ".常量 ";
     for (const auto& c : proj.resource.constants) {
         if (c.hidden || c.kind != kind) continue;
+        out += dir + clean_field(c.name) + ", " + format_constant_display(c);
+        out += ", ";
+        if (eobjparse::sections::IsConstantPublic(c.type)) out += "公开";
+        if (!c.remark.empty()) out += ", " + clean_field(c.remark);
+        out += "\n";
+    }
+    return out;
+}
+
+inline std::string format_resources_source(const eobjparse::Project& proj) {
+    std::string out = ".版本 2\n\n";
+    for (const auto& c : proj.resource.constants) {
+        if (c.hidden) continue;
+        if (c.kind != edk::ids::ResourceKind::Picture &&
+            c.kind != edk::ids::ResourceKind::Sound) {
+            continue;
+        }
+        const char* dir = (c.kind == edk::ids::ResourceKind::Sound) ? ".声音资源 " : ".图片资源 ";
         out += dir + clean_field(c.name) + ", " + format_constant_display(c);
         out += ", ";
         if (eobjparse::sections::IsConstantPublic(c.type)) out += "公开";

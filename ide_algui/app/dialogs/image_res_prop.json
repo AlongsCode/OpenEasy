@@ -6,14 +6,22 @@
       "children": [
         {
           "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "资源名称：", "style": { "width": "76px" } },
+            { "type": "edit_box", "id": "irp_name", "class": "dlg-input", "text": "", "style": { "flex": "1" } }
+          ]
+        },
+        {
+          "type": "row",
           "style": { "flex": "1", "gap": "12px" },
           "children": [
             { "type": "image_view", "id": "irp_preview", "class": "dlg-img" },
             {
               "type": "column",
-              "style": { "width": "150px", "gap": "8px" },
+              "style": { "width": "156px", "gap": "8px" },
               "children": [
-                { "type": "button", "class": "dlg-btn", "text": "导入新图片(&I)...", "command": "import_img" },
+                { "type": "button", "class": "dlg-btn", "text": "导入文件(&I)...", "command": "import_img" },
                 { "type": "button", "class": "dlg-btn", "text": "图片组设置(&L)...", "command": "open_group" },
                 { "type": "button", "class": "dlg-btn", "text": "清空当前资源(&E)", "command": "clear_img" },
                 { "type": "button", "class": "dlg-btn", "text": "输出到文件(&T)...", "command": "export_img" },
@@ -23,10 +31,10 @@
                   "style": { "flex": "1", "gap": "4px" },
                   "children": [
                     { "type": "label", "class": "dlg-hint", "text": "当前类型：" },
-                    { "type": "label", "id": "irp_type", "class": "dlg-label", "text": "PNG 图像" },
+                    { "type": "label", "id": "irp_type", "class": "dlg-label", "text": "PNG" },
                     { "type": "label", "class": "dlg-hint", "text": "数据尺寸：" },
                     { "type": "label", "id": "irp_bytes", "class": "dlg-label", "text": "1,482 字节" },
-                    { "type": "label", "class": "dlg-hint", "text": "图片尺寸：" },
+                    { "type": "label", "class": "dlg-hint", "text": "附加信息：" },
                     { "type": "label", "id": "irp_dim", "class": "dlg-label", "text": "256 × 32 px" }
                   ]
                 }

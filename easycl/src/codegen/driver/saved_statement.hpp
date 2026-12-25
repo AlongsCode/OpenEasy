@@ -8,6 +8,7 @@
 #include <string_view>
 #include <map>
 #include <set>
+#include <vector>
 #include "eobjparse/universal_controls.hpp"
 
 namespace easyc::codegen {
@@ -19,6 +20,12 @@ struct ImportedDeclarationVisibility {
     std::map<u32, std::string> constants;
     std::set<u32> publicConstants;
     std::set<u32> forms;
+    // Extra module qualifier aliases (module name + recorded/resolved filename stems),
+    // kept out of importedHandlerModules so diagnostic/warning output stays clean.
+    std::map<std::string, std::vector<std::string>> moduleAliases;
+    std::map<u32, std::vector<std::string>> handlerAliases;
+    std::map<u32, std::vector<std::string>> dllCommandAliases;
+    std::map<u32, std::vector<std::string>> constantAliases;
 };
 
 edk::bytes CompileSavedStatement(const program::ProgramModel &program, const program::Handler &handler,

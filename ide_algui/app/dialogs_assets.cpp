@@ -15,6 +15,9 @@
 
 namespace easycore_ide {
 
+void reload_open_constants_tab(IdeApp& app);
+void reload_open_resources_tab(IdeApp& app);
+
 //  第 4 批业务对话框：资源管理 / 文件夹整理 / 通用输入 / 安装等待 / 打印预览 / 全部索引
 //  DLG 253, 254, 322, 561, 598, 605, 624, 625, 592, 600, 248, 546, 146/543,
 //      30722, 30723, 30771 + 全部对话框索引（共 17 个）
@@ -152,25 +155,72 @@ std::unique_ptr<DialogSession> open_image_group_dialog(IdeApp& app, bool show,
 }
 
 
-/// DLG 253：图片或图片组资源属性（真 image_view 内存解码预览 + 二进制资源表读写持久化 + 磁盘导入导出）
+/// DLG 253：统一资源属性（图片/音频/任意二进制文件导入替换、自动预览、名称编辑、磁盘导出与持久化）
 std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show,
                                                                  bool* out_zero_diag,
                                                                  uint32_t edit_res_id) {
     if (app.debug_readonly) return {};
     struct State {
-        IdeApp*               app = nullptr;
-        uint32_t              res_id = 0;
-        std::string           res_name;
-        std::string           res_remark;
-        bool                  res_public = false;
-        bool                  had_initial_resource = false;
-        std::vector<uint8_t>  raw_bytes;
-        alg_widget            preview = 0;
-        alg_widget            lb_type = 0;
-        alg_widget            lb_bytes = 0;
-        alg_widget            lb_dim = 0;
-        alg_image             owned_img = 0;
-        std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+        IdeApp*                app = nullptr;
+        uint32_t               res_id = 0;
+        edk::ids::ResourceKind res_kind = edk::ids::ResourceKind::Picture;
+        std::string            res_name;
+        std::string            res_remark;
+        bool                   res_public = false;
+        bool                   had_initial_resource = false;
+        bool                   name_auto_filled = false;
+        std::vector<uint8_t>   raw_bytes;
+        alg_widget             ed_name = 0;
+        alg_widget             preview = 0;
+        alg_widget             lb_type = 0;
+        alg_widget             lb_bytes = 0;
+        alg_widget             lb_dim = 0;
+        alg_image              owned_img = 0;
+        std::shared_ptr<bool>  alive = std::make_shared<bool>(true);
+
+        static bool is_audio_format(const char* fmt) noexcept {
+            if (!fmt) return false;
+            return std::strcmp(fmt, "WAV") == 0 || std::strcmp(fmt, "MP3") == 0 ||
+                   std::strcmp(fmt, "MIDI") == 0 || std::strcmp(fmt, "OGG") == 0 ||
+                   std::strcmp(fmt, "FLAC") == 0;
+        }
+
+        static bool is_image_format(const char* fmt) noexcept {
+            if (!fmt) return false;
+            return std::strcmp(fmt, "PNG") == 0 || std::strcmp(fmt, "JPEG") == 0 ||
+                   std::strcmp(fmt, "BMP") == 0 || std::strcmp(fmt, "GIF") == 0 ||
+                   std::strcmp(fmt, "ICO") == 0 || std::strcmp(fmt, "CUR") == 0 ||
+                   std::strcmp(fmt, "WEBP") == 0;
+        }
+
+        static std::string suggest_name_from_path(const eobjparse::Project& raw, const std::string& path_utf8) {
+            const std::filesystem::path fsp = core::utf8_to_fs_path(path_utf8);
+            const std::string stem = core::fs_path_to_utf8(fsp.stem());
+            std::string clean;
+            clean.reserve(stem.size());
+            for (unsigned char ch : stem) {
+                if (ch < 0x20u || ch == ' ' || ch == ',' || ch == '"' || ch == '\'' ||
+                    ch == '.' || ch == '/' || ch == '\\' || ch == ':') {
+                    if (!clean.empty() && clean.back() != '_') clean.push_back('_');
+                } else {
+                    clean.push_back(static_cast<char>(ch));
+                }
+            }
+            while (!clean.empty() && clean.back() == '_') clean.pop_back();
+            if (clean.empty()) return {};
+            auto is_used = [&](const std::string& nm) {
+                for (const auto& c : raw.resource.constants) {
+                    if (!c.hidden && c.name == nm) return true;
+                }
+                return false;
+            };
+            if (!is_used(clean)) return clean;
+            for (int n = 2; n < 10000; ++n) {
+                std::string cand = clean + "_" + std::to_string(n);
+                if (!is_used(cand)) return cand;
+            }
+            return {};
+        }
 
         static void refresh_ui(State* s) {
             if (!s) return;
@@ -182,12 +232,12 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
             if (s->raw_bytes.empty()) {
                 if (s->lb_type) alg_widget_set_text(s->lb_type, "(未导入)");
                 if (s->lb_bytes) alg_widget_set_text(s->lb_bytes, "0 字节");
-                if (s->lb_dim) alg_widget_set_text(s->lb_dim, "0 × 0 px");
+                if (s->lb_dim) alg_widget_set_text(s->lb_dim, "-");
                 return;
             }
             const char* fmt = core::detect_binary_resource_format(
-                s->raw_bytes.data(), s->raw_bytes.size(), edk::ids::ResourceKind::Picture);
-            if (s->lb_type) alg_widget_set_text(s->lb_type, fmt ? fmt : "二进制图像");
+                s->raw_bytes.data(), s->raw_bytes.size(), s->res_kind);
+            if (s->lb_type) alg_widget_set_text(s->lb_type, fmt ? fmt : "二进制数据");
             if (s->lb_bytes) {
                 const std::string btxt = detail::format_res_byte_size(s->raw_bytes.size(), false);
                 alg_widget_set_text(s->lb_bytes, btxt.c_str());
@@ -203,7 +253,26 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                     alg_widget_set_text(s->lb_dim, d.c_str());
                 }
             } else if (s->lb_dim) {
-                alg_widget_set_text(s->lb_dim, "未知尺寸");
+                const core::WavHeaderInfo wav = core::parse_wav_header_info(
+                    s->raw_bytes.data(), s->raw_bytes.size());
+                if (wav.valid) {
+                    char buf[64]{};
+                    if (wav.duration_sec > 0.0) {
+                        std::snprintf(buf, sizeof(buf), "%.1fkHz %uch %.1fs",
+                                      static_cast<double>(wav.sample_rate) / 1000.0,
+                                      static_cast<unsigned>(wav.channels),
+                                      wav.duration_sec);
+                    } else {
+                        std::snprintf(buf, sizeof(buf), "%.1fkHz %uch",
+                                      static_cast<double>(wav.sample_rate) / 1000.0,
+                                      static_cast<unsigned>(wav.channels));
+                    }
+                    alg_widget_set_text(s->lb_dim, buf);
+                } else if (is_audio_format(fmt)) {
+                    alg_widget_set_text(s->lb_dim, "音频资源 (字节集)");
+                } else {
+                    alg_widget_set_text(s->lb_dim, "二进制字节集");
+                }
             }
         }
     };
@@ -211,10 +280,11 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
     auto* st = new State();
     st->app = &app;
     if (edit_res_id != 0u) {
-        const auto pics = core::list_binary_resources(app.project_doc.raw, edk::ids::ResourceKind::Picture);
-        for (const auto& item : pics) {
+        const auto all_res = core::list_all_binary_resources(app.project_doc.raw);
+        for (const auto& item : all_res) {
             if (item.id == edit_res_id) {
                 st->res_id = item.id;
+                st->res_kind = item.kind;
                 st->res_name = item.name;
                 st->res_remark = item.remark;
                 st->res_public = item.is_public;
@@ -226,16 +296,20 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
     }
 
     const std::string dlg_title = st->had_initial_resource && !st->res_name.empty()
-        ? ("图片资源属性 - " + st->res_name)
-        : std::string("图片或图片组资源属性");
+        ? ("资源属性 - " + st->res_name)
+        : std::string("资源属性");
 
     return open_json_dialog(
-        app.engine, app.window, "image_res_prop", dlg_title.c_str(), 536, 426, true,
+        app.engine, app.window, "image_res_prop", dlg_title.c_str(), 552, 462, true,
         [st](DialogSession& sess) {
+            st->ed_name = sess.find("irp_name");
             st->preview = sess.find("irp_preview");
             st->lb_type = sess.find("irp_type");
             st->lb_bytes = sess.find("irp_bytes");
             st->lb_dim = sess.find("irp_dim");
+            if (st->ed_name && !st->res_name.empty()) {
+                alg_widget_set_text(st->ed_name, st->res_name.c_str());
+            }
             State::refresh_ui(st);
             sess.cleanup = [st] {
                 *st->alive = false;
@@ -245,28 +319,48 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
             };
         },
         [st](DialogSession& sess, const char* cmd, const char*) {
+            static constexpr const char* kAllResFilter =
+                "所有文件 (*.*)|*.*"
+                "|图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp"
+                "|音频文件 (*.wav;*.mp3;*.mid;*.midi;*.ogg;*.flac)|*.wav;*.mp3;*.mid;*.midi;*.ogg;*.flac";
             if (std::strcmp(cmd, "import_img") == 0) {
                 open_ide_file_dialog(
-                    *st->app, ALGUI_FILE_DLG_OPEN, "导入图片资源",
-                    "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.ico;*.webp|所有文件|*.*",
+                    *st->app, ALGUI_FILE_DLG_OPEN, "导入资源文件", kAllResFilter,
                     [st, alive = st->alive](const std::string& p) {
                         if (!alive || !*alive) return;
                         std::vector<uint8_t> bytes;
                         std::string err;
                         if (!detail::read_binary_res_file(p, bytes, err)) {
-                            log_out(*st->app, ALG_CONSOLE_ERROR, "导入图片资源失败: " + err);
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "导入资源失败: " + err);
                             return;
                         }
                         if (bytes.empty()) {
-                            log_out(*st->app, ALG_CONSOLE_WARN, "所选图片文件为空，未导入: " + p);
+                            log_out(*st->app, ALG_CONSOLE_WARN, "所选资源文件为空，未导入: " + p);
                             return;
                         }
                         st->raw_bytes = std::move(bytes);
-                        State::refresh_ui(st);
                         const char* fmt = core::detect_binary_resource_format(
-                            st->raw_bytes.data(), st->raw_bytes.size(), edk::ids::ResourceKind::Picture);
+                            st->raw_bytes.data(), st->raw_bytes.size(), st->res_kind);
+                        // 新建资源时按魔数自动标记音频(0x38)或通用二进制/图片(0x28)；编辑已有资源则严格保留原始类型
+                        if (!st->had_initial_resource) {
+                            st->res_kind = State::is_audio_format(fmt)
+                                               ? edk::ids::ResourceKind::Sound
+                                               : edk::ids::ResourceKind::Picture;
+                            if (st->ed_name) {
+                                const std::string cur = alg_widget_get_text(st->ed_name);
+                                if (cur.empty() || st->name_auto_filled) {
+                                    const std::string suggested = State::suggest_name_from_path(
+                                        st->app->project_doc.raw, p);
+                                    if (!suggested.empty()) {
+                                        alg_widget_set_text(st->ed_name, suggested.c_str());
+                                        st->name_auto_filled = true;
+                                    }
+                                }
+                            }
+                        }
+                        State::refresh_ui(st);
                         log_out(*st->app, ALG_CONSOLE_INFO,
-                                "已加载图片资源 (" + std::string(fmt ? fmt : "图像") + ", " +
+                                "已加载资源 (" + std::string(fmt ? fmt : "二进制数据") + ", " +
                                     std::to_string(st->raw_bytes.size()) + " 字节): " + p);
                     },
                     true, sess.win);
@@ -277,20 +371,19 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                 State::refresh_ui(st);
             } else if (std::strcmp(cmd, "export_img") == 0) {
                 if (st->raw_bytes.empty()) {
-                    log_out(*st->app, ALG_CONSOLE_WARN, "当前没有可导出的图片数据，请先导入图片资源");
+                    log_out(*st->app, ALG_CONSOLE_WARN, "当前没有可导出的资源数据，请先导入文件");
                     return;
                 }
                 open_ide_file_dialog(
-                    *st->app, ALGUI_FILE_DLG_SAVE, "输出图片资源到文件",
-                    "图片文件 (*.png;*.jpg;*.bmp;*.gif;*.ico;*.webp)|*.png;*.jpg;*.bmp;*.gif;*.ico;*.webp|所有文件|*.*",
+                    *st->app, ALGUI_FILE_DLG_SAVE, "输出资源到文件", kAllResFilter,
                     [st, alive = st->alive](const std::string& p) {
                         if (!alive || !*alive) return;
                         std::string err;
                         if (detail::write_binary_res_file(p, st->raw_bytes, err)) {
                             log_out(*st->app, ALG_CONSOLE_INFO,
-                                    "已输出图片资源 (" + std::to_string(st->raw_bytes.size()) + " 字节) 到: " + p);
+                                    "已输出资源 (" + std::to_string(st->raw_bytes.size()) + " 字节) 到: " + p);
                         } else {
-                            log_out(*st->app, ALG_CONSOLE_ERROR, "输出图片资源失败: " + err);
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "输出资源失败: " + err);
                         }
                     },
                     true, sess.win);
@@ -301,29 +394,35 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                         if (core::delete_binary_resource(st->app->project_doc.raw, st->res_id, err)) {
                             st->app->project_doc.dirty = true;
                             populate_program_tree(*st->app);
-                            const std::string msg = "已删除图片资源: " + st->res_name;
+                            reload_open_resources_tab(*st->app);
+                            const std::string msg = "已删除资源: " + st->res_name;
                             log_out(*st->app, ALG_CONSOLE_INFO, msg);
                             sync_status_and_title(*st->app, msg.c_str());
                         } else {
-                            log_out(*st->app, ALG_CONSOLE_ERROR, "删除图片资源失败: " + err);
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "删除资源失败: " + err);
                         }
                     }
                     sess.request_close();
                     return;
                 }
                 if (!ensure_project_doc_ready(*st->app)) {
-                    log_out(*st->app, ALG_CONSOLE_ERROR, "当前工程尚未就绪，无法保存图片资源");
+                    log_out(*st->app, ALG_CONSOLE_ERROR, "当前工程尚未就绪，无法保存资源");
                     return;
                 }
                 core::BinaryResourceItem item;
                 item.id = st->res_id;
-                item.kind = edk::ids::ResourceKind::Picture;
+                item.kind = st->res_kind;
                 if (auto nm_w = sess.find("irp_name")) {
                     const std::string custom_nm = alg_widget_get_text(nm_w);
                     if (!custom_nm.empty()) st->res_name = custom_nm;
                 }
+                const char* fmt = core::detect_binary_resource_format(
+                    st->raw_bytes.data(), st->raw_bytes.size(), st->res_kind);
+                const char* def_prefix =
+                    (st->res_kind == edk::ids::ResourceKind::Sound) ? "声音资源"
+                    : (State::is_image_format(fmt) ? "图片资源" : "资源");
                 item.name = st->res_name.empty()
-                    ? detail::generate_unique_res_name(st->app->project_doc.raw, edk::ids::ResourceKind::Picture, "图片资源")
+                    ? detail::generate_unique_res_name(st->app->project_doc.raw, st->res_kind, def_prefix)
                     : st->res_name;
                 item.remark = st->res_remark;
                 item.is_public = st->res_public;
@@ -335,13 +434,15 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                     st->res_name = item.name;
                     st->app->project_doc.dirty = true;
                     populate_program_tree(*st->app);
-                    const std::string msg = "已保存图片资源「" + item.name + "」(" +
+                    reload_open_resources_tab(*st->app);
+                    const std::string msg = "已保存资源「" + item.name + "」(" +
                                             std::to_string(st->raw_bytes.size()) + " 字节)";
                     log_out(*st->app, ALG_CONSOLE_INFO, msg);
                     sync_status_and_title(*st->app, msg.c_str());
                     sess.request_close();
                 } else {
-                    log_out(*st->app, ALG_CONSOLE_ERROR, "保存图片资源失败: " + err);
+                    log_out(*st->app, ALG_CONSOLE_ERROR, "保存资源失败: " + err);
+                    show_ide_toast(*st->app, "保存资源失败: " + err, 2);
                 }
             } else if (std::strcmp(cmd, "cancel") == 0) {
                 sess.request_close();
@@ -431,7 +532,7 @@ std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show
             } else if (std::strcmp(cmd, "import_snd") == 0) {
                 open_ide_file_dialog(
                     *st->app, ALGUI_FILE_DLG_OPEN, "导入声音资源",
-                    "音频文件 (*.wav;*.mp3;*.mid;*.midi;*.ogg;*.flac)|*.wav;*.mp3;*.mid;*.midi;*.ogg;*.flac|所有文件|*.*",
+                    "所有文件 (*.*)|*.*|音频文件 (*.wav;*.mp3;*.mid;*.midi;*.ogg;*.flac)|*.wav;*.mp3;*.mid;*.midi;*.ogg;*.flac",
                     [st, alive = st->alive](const std::string& p) {
                         if (!alive || !*alive) return;
                         std::vector<uint8_t> bytes;
@@ -460,7 +561,7 @@ std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show
                 }
                 open_ide_file_dialog(
                     *st->app, ALGUI_FILE_DLG_SAVE, "输出声音资源到文件",
-                    "音频文件 (*.wav;*.mp3;*.mid;*.ogg;*.flac)|*.wav;*.mp3;*.mid;*.ogg;*.flac|所有文件|*.*",
+                    "所有文件 (*.*)|*.*|音频文件 (*.wav;*.mp3;*.mid;*.ogg;*.flac)|*.wav;*.mp3;*.mid;*.ogg;*.flac",
                     [st, alive = st->alive](const std::string& p) {
                         if (!alive || !*alive) return;
                         std::string err;
@@ -482,6 +583,7 @@ std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show
                         if (core::delete_binary_resource(st->app->project_doc.raw, st->res_id, err)) {
                             st->app->project_doc.dirty = true;
                             populate_program_tree(*st->app);
+                            reload_open_resources_tab(*st->app);
                             const std::string msg = "已删除声音资源: " + st->res_name;
                             log_out(*st->app, ALG_CONSOLE_INFO, msg);
                             sync_status_and_title(*st->app, msg.c_str());
@@ -516,6 +618,7 @@ std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show
                     st->res_name = item.name;
                     st->app->project_doc.dirty = true;
                     populate_program_tree(*st->app);
+                    reload_open_resources_tab(*st->app);
                     const std::string msg = "已保存声音资源「" + item.name + "」(" +
                                             std::to_string(st->raw_bytes.size()) + " 字节)";
                     log_out(*st->app, ALG_CONSOLE_INFO, msg);
@@ -523,6 +626,7 @@ std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show
                     sess.request_close();
                 } else {
                     log_out(*st->app, ALG_CONSOLE_ERROR, "保存声音资源失败: " + err);
+                    show_ide_toast(*st->app, "保存声音资源失败: " + err, 2);
                 }
             } else if (std::strcmp(cmd, "cancel") == 0) {
                 sess.request_close();
@@ -970,29 +1074,79 @@ std::unique_ptr<DialogSession> open_folder_organize_dialog(IdeApp& app, bool sho
         show, out_zero_diag);
 }
 
-/// DLG 592：长文本输入对话框
+/// DLG 592：长文本输入对话框（支持从磁盘导入 UTF-8 文本并直接新建工程长文本常量）
 std::unique_ptr<DialogSession> open_long_text_dialog(IdeApp& app, bool show,
                                                             bool* out_zero_diag) {
+    auto alive = std::make_shared<bool>(true);
     return open_json_dialog(
-        app.engine, app.window, "long_text", "请输入文本", 552, 384, true, nullptr,
-        [&app](DialogSession& sess, const char* cmd, const char*) {
+        app.engine, app.window, "long_text", "请输入长文本常量", 552, 384, true,
+        [alive](DialogSession& sess) {
+            sess.cleanup = [alive] { *alive = false; };
+        },
+        [&app, alive](DialogSession& sess, const char* cmd, const char*) {
             if (std::strcmp(cmd, "import_txt") == 0) {
                 alg_widget memo = sess.find("lt_memo");
                 open_ide_file_dialog(
-                    app, ALGUI_FILE_DLG_OPEN, "导入文本文件", "文本文件 (*.txt;*.json;*.md)|*.txt;*.json;*.md|所有文件|*.*",
-                    [&app, memo](const std::string& p) {
-                        std::ifstream ifs(p, std::ios::binary);
-                        if (ifs && memo) {
+                    app, ALGUI_FILE_DLG_OPEN, "导入文本文件",
+                    "文本文件 (*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv)|*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv|所有文件 (*.*)|*.*",
+                    [&app, memo, alive](const std::string& p) {
+                        if (!alive || !*alive || p.empty() || !memo) return;
+                        std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary);
+                        if (ifs) {
                             std::ostringstream oss;
                             oss << ifs.rdbuf();
-                            alg_widget_set_text(memo, oss.str().c_str());
-                            log_out(app, ALG_CONSOLE_INFO, "已导入文本文件: " + p);
+                            std::string content = oss.str();
+                            if (content.size() >= 3u &&
+                                static_cast<unsigned char>(content[0]) == 0xEFu &&
+                                static_cast<unsigned char>(content[1]) == 0xBBu &&
+                                static_cast<unsigned char>(content[2]) == 0xBFu) {
+                                content.erase(0, 3);
+                            }
+                            alg_widget_set_text(memo, content.c_str());
+                            log_out(app, ALG_CONSOLE_INFO,
+                                    "已导入文本文件 (" + std::to_string(content.size()) + " 字节): " + p);
                         }
                     },
                     true, sess.win);
             } else if (std::strcmp(cmd, "ok") == 0) {
                 const std::string txt = sess.find("lt_memo") ? alg_widget_get_text(sess.find("lt_memo")) : "";
-                log_out(app, ALG_CONSOLE_INFO, "长文本编辑已提交（" + std::to_string(txt.size()) + " 字节）");
+                if (!app.debug_readonly && ensure_project_doc_ready(app)) {
+                    (void)sync_all_code_editors_to_doc(app);
+                    auto& raw = app.project_doc.raw;
+                    const std::string cname = core::generate_unique_res_name(
+                        raw, edk::ids::ResourceKind::Constant, "常量");
+                    uint32_t max_serial = raw.program.allocatedId;
+                    for (const auto& existing_c : raw.resource.constants) {
+                        const uint32_t low = existing_c.id & 0x00FFFFFFu;
+                        if (low >= max_serial) max_serial = low + 1u;
+                    }
+                    if (max_serial == 0u) max_serial = 1u;
+                    eobjparse::sections::ResourceConstant rc;
+                    rc.id = edk::ids::SetLow24((1u << 28u) | edk::ids::kKindResource, max_serial);
+                    raw.program.allocatedId = max_serial + 1u;
+                    rc.kind = edk::ids::ResourceKind::Constant;
+                    rc.type = eobjparse::sections::kConstantLongTextFlag;
+                    rc.hidden = false;
+                    rc.name = cname;
+                    rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
+                    rc.decodedValue.text = txt;
+                    rc.decodedValue.textHasNul = true;
+                    rc.decodedValue.textLengthZero = false;
+                    rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw.Charset());
+                    rc.complete = true;
+                    raw.resource.constants.push_back(std::move(rc));
+                    raw.resource.rawConstantCollection.clear();
+                    raw.resource.present = true;
+                    app.project_doc.dirty = true;
+                    populate_program_tree(app);
+                    reload_open_constants_tab(app);
+                    const std::string msg = "已新建长文本常量「" + cname + "」(" +
+                                            std::to_string(txt.size()) + " 字节)";
+                    log_out(app, ALG_CONSOLE_INFO, msg);
+                    sync_status_and_title(app, msg.c_str());
+                } else {
+                    log_out(app, ALG_CONSOLE_INFO, "长文本编辑已提交（" + std::to_string(txt.size()) + " 字节）");
+                }
                 sess.request_close();
             } else if (std::strcmp(cmd, "cancel") == 0) {
                 sess.request_close();
@@ -1132,6 +1286,29 @@ std::unique_ptr<DialogSession> open_list_select_dialog(IdeApp& app, bool show,
         show, out_zero_diag);
 }
 
+std::string format_install_fs_error_utf8(const std::error_code& ec);
+void clear_file_readonly_if_needed(const std::filesystem::path& path);
+std::filesystem::path resolve_install_lib_target_path(
+    const std::filesystem::path& lib_dir,
+    const std::filesystem::path& src_p,
+    std::string_view ext_lower,
+    bool& out_is_package_layout);
+std::filesystem::path find_stale_flat_lib_file(
+    const std::filesystem::path& lib_dir,
+    std::string_view file_name_utf8);
+bool prepare_library_for_install_overwrite(
+    IdeApp& app,
+    const std::string& target_path_utf8,
+    std::string_view file_or_stem,
+    bool wait_for_probes,
+    uint16_t& out_unloaded_slot,
+    std::string& out_error);
+bool reload_library_slot_after_install(
+    IdeApp& app,
+    std::string_view file_or_stem,
+    uint16_t slot,
+    std::string& out_error);
+
 /// DLG 546：正在安装支持库（真实校验/复制 .fne/.fnr 到 lib 目录 + 32位独立沙盒探测 + 刷新回调）
 std::unique_ptr<DialogSession> open_install_lib_dialog(
     IdeApp& app, bool show, bool* out_zero_diag,
@@ -1150,6 +1327,7 @@ std::unique_ptr<DialogSession> open_install_lib_dialog(
                     "当前支持库目录：" + (dir.empty() ? std::string("（未检测到，请先在「支持库配置」中指定目录）") : dir) +
                     "\n请选择要安装的支持库文件（*.fne / *.fnr / *.npk / *.opk），点击「开始安装(&I)」执行校验、复制与 32 位独立沙盒探测。";
                 alg_widget_set_text(logw, intro.c_str());
+                alg_widget_invalidate(logw);
             }
             sess.cleanup = [st] { delete st; };
         },
@@ -1159,15 +1337,26 @@ std::unique_ptr<DialogSession> open_install_lib_dialog(
                 open_ide_file_dialog(
                     *st->app, ALGUI_FILE_DLG_OPEN, "选择易语言支持库文件",
                     "易语言支持库 (*.fne;*.fnr;*.npk;*.opk)|*.fne;*.fnr;*.npk;*.opk|所有文件|*.*",
-                    [ed](const std::string& p) { if (ed) alg_widget_set_text(ed, p.c_str()); },
+                    [ed](const std::string& p) {
+                        if (ed) {
+                            alg_widget_set_text(ed, p.c_str());
+                            alg_widget_invalidate(ed);
+                        }
+                    },
                     true, sess.win);
             } else if (std::strcmp(cmd, "install") == 0 && st->app) {
                 alg_widget bar  = sess.find("il_prog");
                 alg_widget logw = sess.find("il_log");
                 const std::string src_utf8 = sess.find("il_path") ? alg_widget_get_text(sess.find("il_path")) : "";
                 auto emit = [&](float prog, const std::string& msg) {
-                    if (bar) algui_progress_bar_set_progress(bar, prog);
-                    if (logw) alg_widget_set_text(logw, msg.c_str());
+                    if (bar) {
+                        algui_progress_bar_set_progress(bar, prog);
+                        alg_widget_invalidate(bar);
+                    }
+                    if (logw) {
+                        alg_widget_set_text(logw, msg.c_str());
+                        alg_widget_invalidate(logw);
+                    }
                 };
                 if (src_utf8.empty()) {
                     emit(0.0f, "[错误] 请先选择待安装的 .fne / .fnr / .npk / .opk 支持库文件。");
@@ -1210,22 +1399,105 @@ std::unique_ptr<DialogSession> open_install_lib_dialog(
                 if (!sha.empty()) log_buf += "SHA-256：" + sha + "\n";
                 emit(0.25f, log_buf + "正在复制到支持库目录...");
 
-                const std::filesystem::path dst_p = dst_dir / src_p.filename();
-                const bool same_file = std::filesystem::exists(dst_p, ec) && !ec &&
-                                       std::filesystem::equivalent(src_p, dst_p, ec) && !ec;
-                if (!same_file) {
+                bool is_pkg_layout = false;
+                const std::filesystem::path dst_p = resolve_install_lib_target_path(dst_dir, src_p, ext, is_pkg_layout);
+                const std::string dst_utf8 = core::fs_path_to_utf8(dst_p);
+                const std::string fname_utf8 = core::fs_path_to_utf8(dst_p.filename());
+
+                std::error_code eq_ec;
+                const bool dst_exists = std::filesystem::exists(dst_p, eq_ec) && !eq_ec;
+                eq_ec.clear();
+                const bool same_file = dst_exists && std::filesystem::equivalent(src_p, dst_p, eq_ec) && !eq_ec;
+                const bool same_sha = !same_file && dst_exists && !sha.empty() &&
+                                      ec::platform::sha256_file_hex(dst_utf8) == sha;
+
+                uint16_t unloaded_slot = 0xFFFFu;
+                auto restore_if_unloaded = [&]() {
+                    if (unloaded_slot != 0xFFFFu) {
+                        rescan_support_library_directory(*st->app, lib_dir_utf8);
+                        std::string rec_err;
+                        (void)reload_library_slot_after_install(*st->app, fname_utf8, unloaded_slot, rec_err);
+                        populate_library_tree(*st->app);
+                        unloaded_slot = 0xFFFFu;
+                    }
+                };
+
+                if (same_file) {
+                    log_buf += "[OK] 文件已位于当前支持库目录中，跳过重复复制。\n";
+                } else if (same_sha) {
+                    log_buf += "[OK] 目标目录中已存在相同版本的支持库文件（SHA-256 一致），跳过重复复制。\n";
+                } else {
+                    uint16_t slot = 0xFFFFu;
+                    std::string prep_err;
+                    if (!prepare_library_for_install_overwrite(
+                            *st->app, dst_utf8, fname_utf8, /*wait_for_probes=*/dst_exists, slot, prep_err)) {
+                        emit(0.0f, log_buf + "[错误] " + prep_err);
+                        log_out(*st->app, ALG_CONSOLE_ERROR, "支持库安装失败 (" + fname_utf8 + "): " + prep_err);
+                        return;
+                    }
+                    if (slot != 0xFFFFu) {
+                        unloaded_slot = slot;
+                        log_buf += "[信息] 已临时卸载正在使用的支持库槽位 " + std::to_string(slot) + "，准备更新文件...\n";
+                    }
+                    if (dst_p.has_parent_path()) {
+                        ec.clear();
+                        std::filesystem::create_directories(dst_p.parent_path(), ec);
+                        if (ec) {
+                            const std::string err_u8 = format_install_fs_error_utf8(ec);
+                            restore_if_unloaded();
+                            emit(0.0f, log_buf + "[错误] 创建目标目录失败：" + err_u8);
+                            log_out(*st->app, ALG_CONSOLE_ERROR, "支持库安装失败（创建目录）: " + err_u8);
+                            return;
+                        }
+                    }
+                    if (dst_exists) clear_file_readonly_if_needed(dst_p);
                     ec.clear();
                     std::filesystem::copy_file(src_p, dst_p, std::filesystem::copy_options::overwrite_existing, ec);
                     if (ec) {
-                        emit(0.25f, log_buf + "[错误] 复制失败：" + ec.message());
+                        const std::string err_u8 = format_install_fs_error_utf8(ec);
+                        restore_if_unloaded();
+                        emit(0.0f, log_buf + "[错误] 复制失败：" + err_u8);
+                        log_out(*st->app, ALG_CONSOLE_ERROR, "支持库复制失败 (" + fname_utf8 + "): " + err_u8);
                         return;
                     }
-                    log_buf += "[OK] 已复制到：" + core::fs_path_to_utf8(dst_p) + "\n";
-                } else {
-                    log_buf += "[OK] 文件已位于当前支持库目录中，跳过重复复制。\n";
+                    log_buf += "[OK] 已复制到：" + dst_utf8 + "\n";
                 }
 
-                // 若安装 .fne 且同目录存在配套 .fnr 运行版，自动一并复制
+                // 若采用标准包目录布局，清理根目录下会遮蔽规范路径的旧版扁平重复文件
+                if (is_pkg_layout) {
+                    const std::filesystem::path flat_dup = find_stale_flat_lib_file(dst_dir, fname_utf8);
+                    if (!flat_dup.empty()) {
+                        std::error_code dup_ec;
+                        const bool dup_is_dst = std::filesystem::equivalent(flat_dup, dst_p, dup_ec) && !dup_ec;
+                        if (!dup_is_dst) {
+                            dup_ec.clear();
+                            const bool dup_is_src = std::filesystem::equivalent(flat_dup, src_p, dup_ec) && !dup_ec;
+                            const std::string flat_utf8 = core::fs_path_to_utf8(flat_dup);
+                            uint16_t dup_slot = 0xFFFFu;
+                            std::string dup_prep_err;
+                            if (prepare_library_for_install_overwrite(
+                                    *st->app, flat_utf8, fname_utf8, /*wait_for_probes=*/true, dup_slot, dup_prep_err)) {
+                                if (unloaded_slot == 0xFFFFu && dup_slot != 0xFFFFu) unloaded_slot = dup_slot;
+                                clear_file_readonly_if_needed(flat_dup);
+                                dup_ec.clear();
+                                if (std::filesystem::remove(flat_dup, dup_ec) && !dup_ec) {
+                                    log_buf += "[OK] 已清理旧版扁平重复文件：" + flat_utf8 + "\n";
+                                    if (dup_is_src) {
+                                        if (alg_widget ed = sess.find("il_path")) {
+                                            alg_widget_set_text(ed, dst_utf8.c_str());
+                                            alg_widget_invalidate(ed);
+                                        }
+                                    }
+                                } else if (dup_ec) {
+                                    log_buf += "[警告] 未能清理旧版扁平重复文件（" + flat_utf8 + "）：" +
+                                               format_install_fs_error_utf8(dup_ec) + "\n";
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 若安装 .fne 且同目录存在配套 .fnr 运行版，自动一并复制到同目标目录
                 if (ext == ".fne") {
                     std::filesystem::path src_fnr = src_p;
                     src_fnr.replace_extension(".fnr");
@@ -1235,15 +1507,42 @@ std::unique_ptr<DialogSession> open_install_lib_dialog(
                         && EdkFneHost::is_win32_fne(core::fs_path_to_utf8(src_fnr))
 #endif
                     ) {
-                        const std::filesystem::path dst_fnr = dst_dir / src_fnr.filename();
-                        const bool same_fnr = std::filesystem::exists(dst_fnr, fec) && !fec &&
+                        const std::filesystem::path dst_fnr = dst_p.parent_path() / src_fnr.filename();
+                        const std::string src_fnr_utf8 = core::fs_path_to_utf8(src_fnr);
+                        const std::string dst_fnr_utf8 = core::fs_path_to_utf8(dst_fnr);
+                        const bool dst_fnr_exists = std::filesystem::exists(dst_fnr, fec) && !fec;
+                        fec.clear();
+                        const bool same_fnr = dst_fnr_exists &&
                                               std::filesystem::equivalent(src_fnr, dst_fnr, fec) && !fec;
-                        if (!same_fnr) {
+                        bool same_fnr_sha = false;
+                        if (!same_fnr && dst_fnr_exists) {
+                            const std::string s_sha = ec::platform::sha256_file_hex(src_fnr_utf8);
+                            same_fnr_sha = !s_sha.empty() && ec::platform::sha256_file_hex(dst_fnr_utf8) == s_sha;
+                        }
+                        if (!same_fnr && !same_fnr_sha) {
+                            if (dst_fnr_exists) clear_file_readonly_if_needed(dst_fnr);
                             fec.clear();
                             std::filesystem::copy_file(src_fnr, dst_fnr,
                                                        std::filesystem::copy_options::overwrite_existing, fec);
                             if (!fec) {
-                                log_buf += "[OK] 已同步复制配套运行库：" + core::fs_path_to_utf8(dst_fnr) + "\n";
+                                log_buf += "[OK] 已同步复制配套运行库：" + dst_fnr_utf8 + "\n";
+                            } else {
+                                log_buf += "[警告] 配套运行库复制失败：" + format_install_fs_error_utf8(fec) + "\n";
+                            }
+                        }
+                        if (is_pkg_layout) {
+                            const std::filesystem::path flat_fnr =
+                                find_stale_flat_lib_file(dst_dir, core::fs_path_to_utf8(src_fnr.filename()));
+                            if (!flat_fnr.empty()) {
+                                std::error_code rem_ec;
+                                const bool eq_dst = std::filesystem::equivalent(flat_fnr, dst_fnr, rem_ec) && !rem_ec;
+                                rem_ec.clear();
+                                const bool eq_src = std::filesystem::equivalent(flat_fnr, src_fnr, rem_ec) && !rem_ec;
+                                if (!eq_dst && !eq_src) {
+                                    clear_file_readonly_if_needed(flat_fnr);
+                                    rem_ec.clear();
+                                    (void)std::filesystem::remove(flat_fnr, rem_ec);
+                                }
                             }
                         }
                     }
@@ -1252,7 +1551,6 @@ std::unique_ptr<DialogSession> open_install_lib_dialog(
 
                 rescan_support_library_directory(*st->app, lib_dir_utf8);
 
-                const std::string fname_utf8 = core::fs_path_to_utf8(dst_p.filename());
                 if (ext == ".fne" || ext == ".fnl") {
                     const size_t sidx = st->app->fne_host.find_scanned_index(fname_utf8);
                     if (sidx != static_cast<size_t>(-1)) {
@@ -1277,9 +1575,23 @@ std::unique_ptr<DialogSession> open_install_lib_dialog(
                     log_buf += "[OK] 已安装运行版支持库文件（独立编译/运行时自动携带）。\n";
                 }
 
+                bool hot_reloaded = false;
+                if (unloaded_slot != 0xFFFFu) {
+                    std::string reload_err;
+                    if (reload_library_slot_after_install(*st->app, fname_utf8, unloaded_slot, reload_err)) {
+                        hot_reloaded = true;
+                        log_buf += "[OK] 已热重载支持库到槽位 " + std::to_string(unloaded_slot) + "。\n";
+                    } else {
+                        log_buf += "[警告] 支持库已安装，但热重载槽位 " + std::to_string(unloaded_slot) +
+                                   " 失败：" + reload_err + "\n";
+                    }
+                }
+
                 populate_library_tree(*st->app);
                 if (st->on_installed) st->on_installed();
-                log_buf += "\n安装完成！请在「工具 → 支持库配置」中勾选启用。";
+                log_buf += hot_reloaded
+                    ? "\n安装完成！支持库已更新并热重载生效。"
+                    : "\n安装完成！请在「工具 → 支持库配置」中勾选启用。";
                 emit(1.0f, log_buf);
                 log_out(*st->app, ALG_CONSOLE_INFO, "支持库安装完成: " + fname_utf8);
             } else if (std::strcmp(cmd, "cancel") == 0) {

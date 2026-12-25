@@ -2,6 +2,7 @@
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
 #include "ide_core/ide_libmeta_adapter.hpp"
+#include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include <edk/lib_package.hpp>
 #include <eobjparse/library_identity.hpp>
@@ -19,6 +20,7 @@
 
 namespace easycore_ide {
 
+void reload_open_resources_tab(IdeApp& app);
 
 static bool sync_selected_form(IdeApp& app, size_t form_idx, bool active) {
     std::vector<core::FormUnitSnapshot> snaps;
@@ -239,6 +241,9 @@ bool sync_code_tab_to_doc(IdeApp& app, size_t tab_idx, CodeSync mode, bool retry
     } else if (tab.key == "code:constants") {
         handled = true;
         committed = core::commit_constants_source(app.project_doc.raw, edk::ids::ResourceKind::Constant, src, res, &app.sdk_meta);
+    } else if (tab.key == "code:resources") {
+        handled = true;
+        committed = core::commit_resources_source(app.project_doc.raw, src, res);
     } else if (tab.asm_index >= 0 &&
                static_cast<size_t>(tab.asm_index) < app.project_doc.raw.program.assemblies.size()) {
         handled = true;
@@ -281,9 +286,13 @@ bool sync_code_tab_to_doc(IdeApp& app, size_t tab_idx, CodeSync mode, bool retry
     }
 
     tab.dirty = false;
+    if (tab.key == "code:resources") {
+        populate_program_tree(app);
+    }
     if (tab.asm_index >= 0 &&
         static_cast<size_t>(tab.asm_index) < app.project_doc.raw.program.assemblies.size()) {
         const auto& a = app.project_doc.raw.program.assemblies[static_cast<size_t>(tab.asm_index)];
+        core::clear_deferred_ez_assembly(app.project_doc.path_utf8, a.id);
         if (!a.name.empty() && a.name != tab.title) {
             tab.title = a.name;
             sync_doc_tab_dirty_ui(app, tab_idx);
@@ -304,7 +313,10 @@ bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode) {
         for (const auto& h : program.handlers)
             if (core::count_pending_statements(h)) retry.insert(h.assembly);
     }
-    bool any_dirty = mode == CodeSync::Save || !retry.empty();
+    const bool need_materialize_deferred =
+        (mode == CodeSync::Build || mode == CodeSync::Save) &&
+        core::has_deferred_ez_assemblies(app.project_doc.path_utf8);
+    bool any_dirty = mode == CodeSync::Save || !retry.empty() || need_materialize_deferred;
     for (const auto& d : app.doc_list) {
         if (d.kind == DocTabInfo::Kind::Code && d.dirty) { any_dirty = true; break; }
     }
@@ -323,8 +335,59 @@ bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode) {
         const auto& d = app.doc_list[i];
         if (d.kind == DocTabInfo::Kind::Code && d.asm_index >= 0) {
             const auto index = static_cast<size_t>(d.asm_index);
-            const bool pending = index < program.assemblies.size() && retry.count(program.assemblies[index].id);
+            const uint32_t asm_id = index < program.assemblies.size() ? program.assemblies[index].id : 0u;
+            const bool pending = asm_id != 0u &&
+                                 (retry.count(asm_id) > 0u ||
+                                  ((mode == CodeSync::Build || mode == CodeSync::Save) &&
+                                   core::is_deferred_ez_assembly(app.project_doc.path_utf8, asm_id)));
             if (!sync_code_tab_to_doc(app, i, mode, pending)) all_ok = false;
+        }
+    }
+    // 实体化尚未打开页签的惰性 e26 程序集，确保保存(.e/.eproj依赖分析)与构建拥有完整编译语句流
+    if (need_materialize_deferred && core::has_deferred_ez_assemblies(app.project_doc.path_utf8)) {
+        const auto policy = (mode == CodeSync::Save)
+            ? core::StatementPolicy::PreservePending
+            : core::StatementPolicy::RequireCompiled;
+        const std::string proj_name = app.project_doc.raw.userInfo.programName.empty()
+            ? "当前工程" : app.project_doc.raw.userInfo.programName;
+        bool had_closed_diags = false;
+        for (size_t ai = 0; ai < app.project_doc.raw.program.assemblies.size(); ++ai) {
+            const uint32_t asm_id = app.project_doc.raw.program.assemblies[ai].id;
+            if (!core::is_deferred_ez_assembly(app.project_doc.path_utf8, asm_id)) continue;
+            const std::string asm_title = app.project_doc.raw.program.assemblies[ai].name.empty()
+                ? ("程序集" + std::to_string(ai + 1))
+                : app.project_doc.raw.program.assemblies[ai].name;
+            const std::string asm_src = ec::core::format_assembly_source(app.project_doc.raw, ai, &app.sdk_meta);
+            core::CodeCommitResult res;
+            const bool committed = core::commit_assembly_source(
+                app.project_doc.raw, ai, asm_src, app.sdk_meta, res, policy);
+            if (!res.diagnostics.empty()) {
+                had_closed_diags = true;
+                for (const auto& d : res.diagnostics) {
+                    core::BuildDiagnostic bd;
+                    bd.kind = d.kind;
+                    bd.code = d.code.empty() ? (d.kind == 1 ? "W2001" : "E2001") : d.code;
+                    bd.message = d.sub_name.empty() ? d.message : ("[" + d.sub_name + "] " + d.message);
+                    bd.project = proj_name;
+                    bd.file = asm_title;
+                    bd.line = d.line;
+                    log_out(app, d.kind == 1 ? ALG_CONSOLE_WARN : ALG_CONSOLE_ERROR,
+                            std::string(d.kind == 1 ? "代码检查警告 (" : "代码编译错误 (") +
+                            asm_title + ":" + std::to_string(bd.line) + "): " + d.message);
+                    app.build_diagnostics.push_back(std::move(bd));
+                }
+            }
+            if (committed && res.ok) {
+                core::clear_deferred_ez_assembly(app.project_doc.path_utf8, asm_id);
+            } else {
+                all_ok = false;
+            }
+        }
+        if (had_closed_diags) {
+            rebuild_error_list(app);
+            if (!all_ok && app.dock && app.slot_errors) {
+                algui::DockPane(app.dock).set_pane_visible(app.slot_errors, true).select(app.slot_errors);
+            }
         }
     }
     if (all_ok) {
@@ -1214,6 +1277,7 @@ void delete_binary_resource_cmd(IdeApp& app, uint32_t res_id, const std::string&
             remove_member_from_all_folders(app.project_doc.raw, res_id);
             app.project_doc.dirty = true;
             populate_program_tree(app);
+            reload_open_resources_tab(app);
             log_out(app, ALG_CONSOLE_INFO, "已删除二进制资源: " + label);
             sync_status_and_title(app, ("已删除资源: " + label).c_str());
         },
@@ -1541,6 +1605,9 @@ bool ensure_project_doc_ready(IdeApp& app) {
     }
     reset_ai_panel_for_project_change(app);
     app.android_signing = {};
+    if (!app.project_doc.path_utf8.empty() && app.project_doc.path_utf8 != doc.path_utf8) {
+        core::clear_deferred_ez_project(app.project_doc.path_utf8);
+    }
     app.project_doc = std::move(doc);
     app.has_loaded_project = true;
     app.safe_view_only = false;
@@ -1577,6 +1644,9 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
         tab.target_visibility = DocTabInfo::TargetVisibility::Normal;
     }
     app.android_signing = {};
+    if (!app.project_doc.path_utf8.empty() && app.project_doc.path_utf8 != doc.path_utf8) {
+        core::clear_deferred_ez_project(app.project_doc.path_utf8);
+    }
     app.project_doc = std::move(doc);
     const auto& raw = app.project_doc.raw;
     app.has_loaded_project = true;
@@ -1823,7 +1893,7 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
         const auto& mods = app.project_doc.raw.moduleRecords.modules;
         for (size_t mi = 0; mi < mods.size(); ++mi) {
             const auto& m = mods[mi];
-            const std::string resolved = core::resolve_module_reference_path(
+            const std::string resolved = core::resolve_module_reference_path_cached(
                 m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
             if (resolved.empty()) continue;
             const std::string pw = core::lookup_module_password(app.project_doc, m.path, m.name);
@@ -2621,7 +2691,7 @@ void offer_legacy_ec_migration(IdeApp& app,
     for (size_t mi : mod_indices) {
         if (mi >= mods.size()) continue;
         const auto& m = mods[mi];
-        const std::string resolved = core::resolve_module_reference_path(
+        const std::string resolved = core::resolve_module_reference_path_cached(
             m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
         if (resolved.empty()) continue;
         const std::string pw = core::lookup_module_password(app.project_doc, m.path, m.name);
@@ -2954,6 +3024,7 @@ void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trust
 void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool prompt_trust,
                            const std::string& password_utf8, int attempt) {
     if (app.debug_readonly) return;
+    core::clear_module_reference_path_cache();
     if (core::is_ez_project_path_utf8(path_utf8)) {
         // 冷打开 e26 工程前，按 *.eproj 的目标窗口体系与依赖槽位重建副本 SDK（不加载 DLL），
         // 避免沿用当前工程的 algui/win32 槽位或 ui_kind 造成错槽或组件类型无法解析。
@@ -2967,6 +3038,7 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
             easy_lang::EzManifest pre_manifest;
             std::string pre_err;
             if (easy_lang::load_ez_manifest_file(manifest_path, pre_manifest, &pre_err)) {
+                auto load_sdk_batch = load_sdk.scoped_batch();
                 load_sdk.clear_extra_libraries();
                 load_sdk.set_ui_kind(
                     pre_manifest.target == eobjparse::sections::CompileTarget::UniversalApp

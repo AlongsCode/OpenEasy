@@ -16,6 +16,8 @@
 
 namespace easycore_ide {
 
+uint32_t resolve_resource_id_at_row(IdeApp& app, alg_widget ed, int32_t row);
+void reload_open_resources_tab(IdeApp& app);
 
 // 右键上下文菜单（原版 e.exe MENU 236 / 609 / 610 / 240）
 void style_ide_popup_menu(alg_widget m, bool lt) {
@@ -1926,11 +1928,11 @@ int32_t show_code_editor_context_menu(IdeApp& app, alg_widget ce, const algui_co
 
     // 2) 常量表 -> 原版 e.exe MENU 610
     if (tab_key == "code:constants" || info.decl_kind == ALGUI_CODE_DECL_CONSTANT) {
-        ctx_menu_add(app, -1, "增强编辑常量 (多行 / JSON)...", "", edit_flags,
+        ctx_menu_add(app, -1, "增强编辑常量 (多行 / 导入文本 / JSON)...", "", edit_flags,
             [&app, ce, row = info.row]() { (void)open_enhanced_constant_editor_dialog(app, ce, row, true); });
-        ctx_menu_add(app, -1, "X.新长文本常量...", "", 0,
+        ctx_menu_add(app, -1, "X.新长文本常量...", "", edit_flags,
             [&app]() { open_long_text_dialog(app, true); });
-        ctx_menu_add(app, -1, "N.新常量", "Ctrl+N", 0,
+        ctx_menu_add(app, -1, "N.新常量", "Ctrl+N", edit_flags,
             [&app]() { insert_current_unit_cmd(app); });
         ctx_menu_add(app, -1, "批量导入资源...", "", edit_flags,
             [&app]() { (void)open_batch_import_resources_dialog(app, true); });
@@ -1946,6 +1948,45 @@ int32_t show_code_editor_context_menu(IdeApp& app, alg_widget ce, const algui_co
             [exec_act]() { exec_act(ALGUI_CODE_ACT_DELETE_LINE, 0, "已删除当前常量行"); });
         ctx_menu_add(app, -1, "I.插入新行", "Ins", can_flag(ALGUI_CODE_ACT_INSERT_NEW_LINE),
             [exec_act]() { exec_act(ALGUI_CODE_ACT_INSERT_NEW_LINE, 0, "已插入新常量行"); });
+        return algui_menu_popup(m, info.window_x, info.window_y);
+    }
+
+    // 2b) 图片与声音资源表
+    if (tab_key == "code:resources" || info.decl_kind == ALGUI_CODE_DECL_RESOURCE) {
+        const uint32_t row_res_id = resolve_resource_id_at_row(app, ce, info.row);
+        if (row_res_id != 0u) {
+            ctx_menu_add(app, -1, "编辑/替换资源...", "", edit_flags,
+                [&app, row_res_id]() { (void)open_image_res_prop_dialog(app, true, nullptr, row_res_id); });
+        }
+        ctx_menu_add(app, -1, "插入资源...", "Ctrl+N", edit_flags,
+            [&app]() { (void)open_image_res_prop_dialog(app, true); });
+        ctx_menu_add(app, -1, "批量导入资源...", "", edit_flags,
+            [&app]() { (void)open_batch_import_resources_dialog(app, true); });
+        algui_menu_add_separator(m, -1);
+        ctx_menu_add(app, -1, "U.撤消", "Ctrl+Z", edit_flags, [ce]() { (void)algui_code_editor_undo(ce); });
+        ctx_menu_add(app, -1, "R.重复", "Ctrl+Y", edit_flags, [ce]() { (void)algui_code_editor_redo(ce); });
+        ctx_menu_add(app, -1, "C.复制", "Ctrl+C", 0, [&app]() { edit_clipboard_copy(app); });
+        ctx_menu_add(app, -1, "T.剪切", "Ctrl+X", edit_flags, [&app]() { edit_clipboard_cut(app); });
+        ctx_menu_add(app, -1, "P.粘贴", "Ctrl+V", edit_flags, [&app]() { edit_clipboard_paste(app); });
+        ctx_menu_add(app, -1, "F.全选", "Ctrl+A", 0, [&app]() { edit_select_all(app); });
+        algui_menu_add_separator(m, -1);
+        if (row_res_id != 0u) {
+            ctx_menu_add(app, -1, "E.删除当前资源", "F10", edit_flags,
+                [&app, row_res_id]() {
+                    std::string err;
+                    if (core::delete_binary_resource(app.project_doc.raw, row_res_id, err)) {
+                        app.project_doc.dirty = true;
+                        populate_program_tree(app);
+                        reload_open_resources_tab(app);
+                        show_ide_toast(app, "已删除资源");
+                    } else {
+                        log_out(app, ALG_CONSOLE_ERROR, "删除资源失败: " + err);
+                    }
+                });
+        } else {
+            ctx_menu_add(app, -1, "E.删除行", "F10", can_flag(ALGUI_CODE_ACT_DELETE_LINE),
+                [exec_act]() { exec_act(ALGUI_CODE_ACT_DELETE_LINE, 0, "已删除当前资源行"); });
+        }
         return algui_menu_popup(m, info.window_x, info.window_y);
     }
 

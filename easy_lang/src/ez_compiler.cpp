@@ -1596,6 +1596,7 @@ bool export_project_to_ez_dir(const eobjparse::Project& proj,
                 EzModuleRef mr;
                 mr.path = normalize_posix_path(mod.path.empty() ? mod.name : mod.path);
                 if (!mod.name.empty() && mod.name != mr.path) mr.alias = mod.name;
+                mr.re_export = (!mod.legacy && ((mod.flags & 1u) != 0u || mod.hidden));
                 if (!mr.path.empty()) manifest.modules.push_back(std::move(mr));
             }
         }
@@ -2166,6 +2167,11 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                 mr.name = stem.empty() ? mod.path : stem;
             }
             mr.path = mod.path;
+            if (mod.re_export) {
+                mr.version = 2u;
+                mr.flags |= 1u;
+                mr.hidden = true;
+            }
             proj.moduleRecords.modules.push_back(std::move(mr));
         }
     }
@@ -2893,10 +2899,50 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
             return {};
         };
 
+        auto resolve_mod_password = [&](std::string_view recorded,
+                                        const std::filesystem::path& resolved,
+                                        std::string_view mod_name) -> std::string_view {
+            auto norm_key = [](std::string_view s) {
+                while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+                while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+                if (!s.empty() && s.front() == '$') {
+                    s.remove_prefix(1);
+                    while (!s.empty() && (s.front() == '/' || s.front() == '\\')) s.remove_prefix(1);
+                }
+                std::string out(s);
+                for (char& ch : out) {
+                    if (ch == '\\') ch = '/';
+                    else if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                }
+                return out;
+            };
+            if (!opts.module_passwords.empty()) {
+                const std::string k_rec = norm_key(recorded);
+                const std::string k_res = norm_key(fs_path_to_utf8(resolved));
+                const std::string k_fn = norm_key(fs_path_to_utf8(resolved.filename()));
+                const std::string k_stem = norm_key(fs_path_to_utf8(resolved.stem()));
+                const std::string k_name = norm_key(mod_name);
+                for (const auto& [k, v] : opts.module_passwords) {
+                    if (v.empty()) continue;
+                    const std::string nk = norm_key(k);
+                    if (nk.empty()) continue;
+                    if ((!k_rec.empty() && nk == k_rec) ||
+                        (!k_res.empty() && nk == k_res) ||
+                        (!k_fn.empty() && nk == k_fn) ||
+                        (!k_stem.empty() && nk == k_stem) ||
+                        (!k_name.empty() && nk == k_name)) {
+                        return v;
+                    }
+                }
+            }
+            return opts.module_password;
+        };
+
         for (auto& mr : proj.moduleRecords.modules) {
             const auto ec_path = resolve_ec_file(mr.path);
             if (ec_path.empty()) continue;
-            auto loaded = eobjparse::archive::LoadArchiveFile(ec_path, opts.module_password);
+            const std::string_view pw = resolve_mod_password(mr.path, ec_path, mr.name);
+            auto loaded = eobjparse::archive::LoadArchiveFile(ec_path, pw);
             if (!loaded) continue;
             eobjparse::text::Charset mod_cs = eobjparse::text::Charset::Gbk;
             if (auto sys = eobjparse::sections::ReadSystemInfo(loaded->archive)) {
@@ -2920,7 +2966,7 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
             }
             std::unordered_map<std::string, uint32_t> dt_counts;
             for (const auto& dt : mod_prog->dataTypes) {
-                if (!dt.name.empty()) ++dt_counts[dt.name];
+                if ((dt.flags & 1u) != 0u && !dt.name.empty()) ++dt_counts[dt.name];
             }
 
             std::unordered_map<uint32_t, uint32_t> mod_type_remap;

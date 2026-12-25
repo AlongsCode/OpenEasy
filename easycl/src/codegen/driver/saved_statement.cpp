@@ -28,6 +28,7 @@ namespace easyc::codegen
             text::Charset sourceCharset;
             const std::map<u32, std::string>& importedHandlers;
             const std::set<u32>* importedPublicHandlers = nullptr;
+            const ImportedDeclarationVisibility* importedDecls = nullptr;
             project::TargetAvailability target;
             std::string lastName;
             const std::vector<eobjparse::universal::Control>& controls;
@@ -313,14 +314,37 @@ namespace easyc::codegen
                 const auto split = name_utf8.find("::");
                 const auto qualifier = split == std::string_view::npos ? std::string_view{} : name_utf8.substr(0, split);
                 const auto name = qualifier.empty() ? name_utf8 : name_utf8.substr(split + 2);
+                const bool callerIsImported = ctx.importedHandlers.contains(ctx.handler.id);
                 if (qualifier.empty())
                 {
                     if (auto method = findClassMethod(ctx, ctx.handler.assembly, name, true))
                         return method;
                     for (const auto &d : ctx.program.dllCommands)
+                    {
+                        if (!callerIsImported && ctx.importedDecls && ctx.importedDecls->dllCommands.contains(d.id))
+                            continue;
                         if (same(name, d.name))
                             return dllCall(d);
+                    }
                 }
+                const program::DllCommand *importedDllCandidate = nullptr;
+                if (!callerIsImported && ctx.importedDecls && !ctx.importedDecls->publicDllCommands.empty())
+                {
+                    for (const auto &d : ctx.program.dllCommands)
+                    {
+                        if (!ctx.importedDecls->publicDllCommands.contains(d.id)) continue;
+                        if (!same(name, d.name)) continue;
+                        if (!qualifier.empty())
+                        {
+                            const auto it = ctx.importedDecls->dllCommands.find(d.id);
+                            if (it == ctx.importedDecls->dllCommands.end() || !same(qualifier, it->second))
+                                continue;
+                        }
+                        addCandidate(importedDllCandidate, d, ctx.lastName);
+                    }
+                }
+                if (importedDllCandidate)
+                    return dllCall(*importedDllCandidate);
                 const program::Handler *candidate = nullptr;
                 for (const auto &h : ctx.program.handlers)
                 {
@@ -493,9 +517,37 @@ namespace easyc::codegen
                     std::ranges::any_of(ctx.resources.forms, [&](const auto &f) {
                         return f.id == a->owner && f.name == control->window;
                     });
+                const bool callerIsImported = ctx.importedHandlers.contains(ctx.handler.id);
                 if (!local)
                 {
-                    if (auto ref = variable(ctx.program.globals, name_utf8, false))
+                    if (!callerIsImported && ctx.importedDecls && !ctx.importedDecls->globals.empty())
+                    {
+                        const program::GlobalVariable *hostGlobal = nullptr;
+                        for (const auto &g : ctx.program.globals)
+                            if (!ctx.importedDecls->globals.contains(g.id) && same(name_utf8, g.name))
+                                addCandidate(hostGlobal, g, name_utf8);
+                        if (hostGlobal)
+                        {
+                            easy_lang::ResolvedReference out;
+                            out.id = hostGlobal->id;
+                            out.type = hostGlobal->type ? hostGlobal->type : abi::sdt_int;
+                            fillVariableArrayInfo(*hostGlobal, false, out.is_array, out.array_dims);
+                            return out;
+                        }
+                        const program::GlobalVariable *modGlobal = nullptr;
+                        for (const auto &g : ctx.program.globals)
+                            if (ctx.importedDecls->publicGlobals.contains(g.id) && same(name_utf8, g.name))
+                                addCandidate(modGlobal, g, name_utf8);
+                        if (modGlobal)
+                        {
+                            easy_lang::ResolvedReference out;
+                            out.id = modGlobal->id;
+                            out.type = modGlobal->type ? modGlobal->type : abi::sdt_int;
+                            fillVariableArrayInfo(*modGlobal, false, out.is_array, out.array_dims);
+                            return out;
+                        }
+                    }
+                    else if (auto ref = variable(ctx.program.globals, name_utf8, false))
                         return ref;
                 }
                 if (control != ctx.controls.end())
@@ -536,6 +588,8 @@ namespace easyc::codegen
                     return std::nullopt;
                 for (const auto &f : ctx.resources.forms)
                 {
+                    if (!callerIsImported && ctx.importedDecls && ctx.importedDecls->forms.contains(f.id))
+                        continue;
                     if (same(name_utf8, f.name))
                     {
                         easy_lang::ResolvedReference ref;
@@ -894,7 +948,61 @@ namespace easyc::codegen
                         }
                     }
                 }
-                if (qualifier.empty())
+                const bool callerIsImported = ctx.importedHandlers.contains(ctx.handler.id);
+                if (!callerIsImported && ctx.importedDecls && !ctx.importedDecls->constants.empty())
+                {
+                    if (qualifier.empty())
+                    {
+                        for (const auto &v : ctx.resources.constants)
+                        {
+                            if (ctx.importedDecls->constants.contains(v.id)) continue;
+                            if (same(name, v.name))
+                            {
+                                easy_lang::ResolvedConstant res;
+                                res.kind = easy_lang::ResolvedConstant::Kind::ProjectConstant;
+                                res.id = v.id;
+                                res.value_type = constantValueType(v.decodedValue.kind);
+                                return res;
+                            }
+                        }
+                        const eobjparse::sections::ResourceConstant *modConst = nullptr;
+                        for (const auto &v : ctx.resources.constants)
+                        {
+                            if (!ctx.importedDecls->publicConstants.contains(v.id)) continue;
+                            if (same(name, v.name))
+                                addCandidate(modConst, v, ctx.lastName);
+                        }
+                        if (modConst)
+                        {
+                            easy_lang::ResolvedConstant res;
+                            res.kind = easy_lang::ResolvedConstant::Kind::ProjectConstant;
+                            res.id = modConst->id;
+                            res.value_type = constantValueType(modConst->decodedValue.kind);
+                            return res;
+                        }
+                    }
+                    else
+                    {
+                        const eobjparse::sections::ResourceConstant *modConst = nullptr;
+                        for (const auto &v : ctx.resources.constants)
+                        {
+                            if (!ctx.importedDecls->publicConstants.contains(v.id)) continue;
+                            const auto it = ctx.importedDecls->constants.find(v.id);
+                            if (it == ctx.importedDecls->constants.end() || !same(qualifier, it->second)) continue;
+                            if (same(name, v.name))
+                                addCandidate(modConst, v, ctx.lastName);
+                        }
+                        if (modConst)
+                        {
+                            easy_lang::ResolvedConstant res;
+                            res.kind = easy_lang::ResolvedConstant::Kind::ProjectConstant;
+                            res.id = modConst->id;
+                            res.value_type = constantValueType(modConst->decodedValue.kind);
+                            return res;
+                        }
+                    }
+                }
+                else if (qualifier.empty())
                 {
                     for (const auto &v : ctx.resources.constants)
                     {
@@ -1167,12 +1275,13 @@ namespace easyc::codegen
                                        std::string_view source, text::Charset charset, u8 originalTag, u16 flags,
                                        const std::map<u32, std::string>& importedHandlers, project::TargetAvailability target,
                                        const std::vector<eobjparse::universal::Control>& controls,
-                                       const std::set<u32>* importedPublicHandlers)
+                                       const std::set<u32>* importedPublicHandlers,
+                                       const ImportedDeclarationVisibility* importedDecls)
     {
         if (source.find('\0') != std::string_view::npos)
             throw std::runtime_error("cannot compile saved statement in " + handler.name + " (error 0, symbol )");
 
-        Names names{program, handler, resources, libraries, charset, importedHandlers, importedPublicHandlers, target, {}, controls};
+        Names names{program, handler, resources, libraries, charset, importedHandlers, importedPublicHandlers, importedDecls, target, {}, controls};
         EasyclStatementCompileEnv env(names);
 
         easy_lang::StatementCompileOptions opts;

@@ -11,11 +11,22 @@
 #include "eobjparse/universal_controls.hpp"
 
 namespace easyc::codegen {
+struct ImportedDeclarationVisibility {
+    std::map<u32, std::string> globals;
+    std::set<u32> publicGlobals;
+    std::map<u32, std::string> dllCommands;
+    std::set<u32> publicDllCommands;
+    std::map<u32, std::string> constants;
+    std::set<u32> publicConstants;
+    std::set<u32> forms;
+};
+
 edk::bytes CompileSavedStatement(const program::ProgramModel &program, const program::Handler &handler,
     const eobjparse::sections::ProgramResource &resources, const std::vector<const edk::abi::lib_info *> &libraries,
     std::string_view source, text::Charset charset, u8 originalTag, u16 flags,
     const std::map<u32, std::string>& importedHandlers = {}, project::TargetAvailability target = {},
     const std::vector<eobjparse::universal::Control>& controls = {},
-    const std::set<u32>* importedPublicHandlers = nullptr);
+    const std::set<u32>* importedPublicHandlers = nullptr,
+    const ImportedDeclarationVisibility* importedDecls = nullptr);
 }
 

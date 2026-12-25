@@ -47,6 +47,47 @@ std::vector<std::filesystem::path> Candidates(const std::string& recorded,
     return candidates;
 }
 
+std::string NormalizePasswordKey(std::string_view raw) {
+    while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t')) raw.remove_prefix(1);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t')) raw.remove_suffix(1);
+    if (!raw.empty() && raw.front() == '$') {
+        raw.remove_prefix(1);
+        while (!raw.empty() && (raw.front() == '/' || raw.front() == '\\')) raw.remove_prefix(1);
+    }
+    std::string out(raw);
+    for (char& ch : out) {
+        if (ch == '\\') ch = '/';
+        else if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return out;
+}
+
+std::string_view ResolveModulePassword(const eobjparse::sections::ModuleRecord& record,
+                                       const std::filesystem::path& found,
+                                       const std::string& fallbackPassword,
+                                       const std::vector<std::pair<std::string, std::string>>& modulePasswords) {
+    if (!modulePasswords.empty()) {
+        const std::string kRec = NormalizePasswordKey(record.path);
+        const std::string kRes = NormalizePasswordKey(text::WideToUtf8(found.wstring()));
+        const std::string kFn = NormalizePasswordKey(text::WideToUtf8(found.filename().wstring()));
+        const std::string kStem = NormalizePasswordKey(text::WideToUtf8(found.stem().wstring()));
+        const std::string kName = NormalizePasswordKey(record.name);
+        for (const auto& [k, v] : modulePasswords) {
+            if (v.empty()) continue;
+            const std::string nk = NormalizePasswordKey(k);
+            if (nk.empty()) continue;
+            if ((!kRec.empty() && nk == kRec) ||
+                (!kRes.empty() && nk == kRes) ||
+                (!kFn.empty() && nk == kFn) ||
+                (!kStem.empty() && nk == kStem) ||
+                (!kName.empty() && nk == kName)) {
+                return v;
+            }
+        }
+    }
+    return fallbackPassword;
+}
+
 }  // namespace
 
 std::size_t ModuleLoadResult::Loaded() const {
@@ -66,7 +107,8 @@ std::size_t ModuleLoadResult::Missing() const {
 }
 
 ModuleLoadResult LoadModules(const eobjparse::sections::ModuleRecords& records, const std::filesystem::path& projectPath,
-                             text::Charset charset, const std::string& password) {
+                             text::Charset charset, const std::string& password,
+                             const std::vector<std::pair<std::string, std::string>>& modulePasswords) {
     ModuleLoadResult result;
     for (const auto& record : records.modules) {
         LoadedModule loaded;
@@ -90,7 +132,9 @@ ModuleLoadResult LoadModules(const eobjparse::sections::ModuleRecords& records, 
             continue;
         }
 
-        auto archive = eobjparse::archive::LoadArchiveFile(found, password);
+        const std::string_view effectivePassword =
+            ResolveModulePassword(record, found, password, modulePasswords);
+        auto archive = eobjparse::archive::LoadArchiveFile(found, effectivePassword);
         if (!archive) {
             loaded.resolvedPath = text::WideToUtf8(found.wstring());
             loaded.error = FromEobjparse(archive.error());

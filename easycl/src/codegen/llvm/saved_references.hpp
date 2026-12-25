@@ -95,7 +95,12 @@ class SavedReferences {
         if (!receiver || f || (object && object->IsClass())) {
             const auto &name = target ? target->name : savedName(command);
             const auto *scope = object ? object : model.FindAssembly(f ? f->record.assemblyId : caller.assembly);
-            if (!name.empty() && (!target || target->assembly != (scope ? scope->id : 0)) &&
+            const bool allowTargetRebind =
+                !target ||
+                (object && object->IsClass()) ||
+                f != nullptr ||
+                (!receiver && ownerIsClass(caller) && ownerIsClass(*target) && !(flags & 0x10));
+            if (allowTargetRebind && !name.empty() && (!target || target->assembly != (scope ? scope->id : 0)) &&
                 !(target && (flags & 0x10) && ownerIsClass(caller) && model.FindAssembly(target->assembly))) {
                 const program::Handler *matched = nullptr;
                 for (size_t depth = 0; scope && depth <= model.assemblies.size(); ++depth) {
@@ -104,7 +109,9 @@ class SavedReferences {
                     if (matched || !scope->IsClass()) break;
                     scope = model.FindAssembly(scope->baseClass);
                 }
-                if (!matched)
+                // Only fall back to a global non-class name lookup when `command` is dangling (`!target`).
+                // Never overwrite an already-valid qualified handler ID (e.g. ModB::Foo) with an unrelated same-name handler.
+                if (!matched && !target)
                     for (const auto &h : model.handlers)
                         if (edk::ids::AssemblyKindOf(h.assembly) != edk::ids::AssemblyKind::Class && !_stricmp(h.name.c_str(),name.c_str())) { matched = &h; break; }
                 if (matched) { target = matched; command = target->id; }

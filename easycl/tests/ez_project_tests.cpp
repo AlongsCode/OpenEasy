@@ -332,6 +332,29 @@ void TestExportEzAndUiDsl() {
           (modLoaded.project.resource.constants[0].type & eobjparse::sections::kConstantPublicFlag) != 0u &&
           eobjparse::sections::IsConstantPublic(modLoaded.project.resource.constants[0].type) &&
           !eobjparse::sections::IsConstantPublic(modLoaded.project.resource.constants[1].type));
+
+    // *.eproj 模块引用 reExport（继续公开）往返：JSON 解析/写回 -> ModuleRecord::flags & 1 / hidden / version=2
+    const fs::path reDir = tmp.path / "reexport_mod";
+    CHECK(WriteFile(reDir / easy_lang::utf8_to_fs_path("转发模块.eproj"),
+                    R"({"standard":"e26","name":"转发模块","target":"WinModule","libraries":["ert"],"modules":[{"path":"./sub.ec","alias":"子模块","reExport":true},{"path":"./priv.ec","alias":"内部模块"}]})"));
+    CHECK(WriteFile(reDir / easy_lang::utf8_to_fs_path("src/mod.ez"),
+                    ".版本 2\n.程序集 转发集\n.子程序 入口, 整数型, 公开\n    返回 (1)\n"));
+    easy_lang::EzCompileLoadResult reLoaded;
+    CHECK(easy_lang::load_ez_project_for_compile(reDir, reLoaded) &&
+          reLoaded.project.moduleRecords.modules.size() == 2 &&
+          reLoaded.project.moduleRecords.modules[0].version == 2u &&
+          (reLoaded.project.moduleRecords.modules[0].flags & 1u) != 0u &&
+          reLoaded.project.moduleRecords.modules[0].hidden &&
+          (reLoaded.project.moduleRecords.modules[1].flags & 1u) == 0u &&
+          !reLoaded.project.moduleRecords.modules[1].hidden);
+    const std::string emittedManifest = easy_lang::write_ez_manifest(reLoaded.manifest);
+    CHECK(emittedManifest.find("\"reExport\": true") != std::string::npos);
+    easy_lang::EzManifest reparsed;
+    std::string parseErr;
+    CHECK(easy_lang::parse_ez_manifest(emittedManifest, reparsed, &parseErr) &&
+          reparsed.modules.size() == 2 &&
+          reparsed.modules[0].re_export &&
+          !reparsed.modules[1].re_export);
 }
 
 }  // namespace

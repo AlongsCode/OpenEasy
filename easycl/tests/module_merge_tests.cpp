@@ -456,6 +456,47 @@ void TestStrippedClassRemarkAndMaskedImplicitThis() {
         CHECK(decoded && !decoded->empty() && !decoded->front().arguments.empty() &&
               decoded->front().arguments[0].text == "警告！！！");
     }
+
+    // 继承类方法调用基类同名方法时，MaterializeHandlerReferences 必须保留 0x10 (CF_CALL_BASE_CLASS)
+    // 标志，防止虚派发回落到派生类导致无限递归；普通子程序的 0x10 标志仍正常剥离。
+    {
+        ProgramModel clsProg;
+        Assembly baseCls; baseCls.id = 0x49010001u; baseCls.name = "基类"; baseCls.members = {0x04010001u};
+        Assembly subCls; subCls.id = 0x49010002u; subCls.name = "子类"; subCls.baseClass = baseCls.id; subCls.members = {0x04010002u};
+        Assembly ordAsm; ordAsm.id = 0x09010003u; ordAsm.name = "普通集"; ordAsm.members = {0x04010003u};
+        clsProg.assemblies = {baseCls, subCls, ordAsm};
+        auto baseM = MakeH(0x04010001u, baseCls.id, "算", true);
+        auto subM = MakeH(0x04010002u, subCls.id, "算", true);
+        subM.code.statements = callWithFlags(0x04010001u, 0xFFFEu, 0x0010u, {});
+        auto ordH = MakeH(0x04010003u, ordAsm.id, "调", true);
+        ordH.code.statements = callWithFlags(0x04010001u, 0xFFFEu, 0x0010u, {});
+        clsProg.handlers = {baseM, subM, ordH};
+
+        auto idMap = std::make_shared<easyc::program::IdMap>();
+        idMap->Add(0x04010001u, 0x04010001u);
+        clsProg.handlerIdMaps.emplace(subM.id, idMap);
+        clsProg.handlerIdMaps.emplace(ordH.id, idMap);
+
+        const auto matSub = easyc::program::MaterializeHandlerReferences(clsProg, clsProg.handlers[1], /*imported=*/true);
+        const auto matOrd = easyc::program::MaterializeHandlerReferences(clsProg, clsProg.handlers[2], /*imported=*/true);
+        CHECK(matSub.has_value() && matOrd.has_value());
+        if (matSub && matOrd) {
+            const auto* outSub = clsProg.FindHandler(subM.id);
+            const auto* outOrd = clsProg.FindHandler(ordH.id);
+            CHECK(outSub != nullptr && outSub->code.statements.size() >= 9u);
+            CHECK(outOrd != nullptr && outOrd->code.statements.size() >= 9u);
+            if (outSub && outSub->code.statements.size() >= 9u) {
+                const uint16_t subFlags = static_cast<uint16_t>(outSub->code.statements[7]) |
+                                          (static_cast<uint16_t>(outSub->code.statements[8]) << 8u);
+                CHECK((subFlags & 0x0010u) != 0u);
+            }
+            if (outOrd && outOrd->code.statements.size() >= 9u) {
+                const uint16_t ordFlags = static_cast<uint16_t>(outOrd->code.statements[7]) |
+                                          (static_cast<uint16_t>(outOrd->code.statements[8]) << 8u);
+                CHECK((ordFlags & 0x0010u) == 0u);
+            }
+        }
+    }
 }
 
 }  // namespace

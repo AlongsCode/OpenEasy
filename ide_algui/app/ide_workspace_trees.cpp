@@ -432,6 +432,8 @@ static void refresh_module_symbols(IdeApp& app) {
             const auto& owner = input.name.empty() ? summary.name : input.name;
             for (auto& sub : summary.public_subs)
                 commands.push_back({owner, std::move(sub.name), std::move(sub.signature), std::move(sub.remark)});
+            for (auto& dll : summary.public_dlls)
+                commands.push_back({owner, std::move(dll.name), std::move(dll.signature), std::move(dll.remark)});
         }
         return commands;
     }).share());

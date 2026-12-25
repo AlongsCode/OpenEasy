@@ -791,7 +791,8 @@ std::vector<std::string> build_easycl_compile_args(
     const std::string& toolchain_utf8,
     bool is_linux_target,
     const BuildCompilerOptions* compiler_opts,
-    const std::string& password_utf8) {
+    const std::string& password_utf8,
+    const std::vector<std::pair<std::string, std::string>>& module_passwords) {
     std::vector<std::string> args;
     args.push_back("compile");
     args.push_back(snapshot_path_utf8);
@@ -845,6 +846,11 @@ std::vector<std::string> build_easycl_compile_args(
     if (!password_utf8.empty()) {
         args.push_back("--password");
         args.push_back(password_utf8);
+    }
+    for (const auto& [mod_key, mod_pw] : module_passwords) {
+        if (mod_key.empty() || mod_pw.empty()) continue;
+        args.push_back("--module-password");
+        args.push_back(mod_key + "=" + mod_pw);
     }
     return args;
 }
@@ -1667,15 +1673,19 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
     }
 
     // 3. 拼装 easycl 参数（遵循 easycl CLI 契约，含架构/静态/编译检查/清单/花指令/加密模块密码）
-    const std::string build_password = resolve_build_password(doc);
+    const auto build_module_passwords = resolve_build_module_passwords(doc);
+    const std::string build_password =
+        !doc.source_password.empty() ? doc.source_password
+                                     : (build_module_passwords.empty() ? resolve_build_password(doc) : std::string());
     std::vector<std::string> args = android
         ? build_android_package_args(doc, fs_path_to_utf8(snapshot_path), fs_path_to_utf8(staged_image),
                                      req.arch, toolchain, device)
         : build_easycl_compile_args(fs_path_to_utf8(snapshot_path), doc.path_utf8, fs_path_to_utf8(staged_image),
-                                    req.mode, req.arch, is_module, toolchain, is_linux_target_for_args, &eff_opts, build_password);
+                                    req.mode, req.arch, is_module, toolchain, is_linux_target_for_args, &eff_opts,
+                                    build_password, build_module_passwords);
 
     if (!android) emit("[构建] 启动 easycl: " + easycl);
-    if (!android && !build_password.empty()) {
+    if (!android && (!build_password.empty() || !build_module_passwords.empty())) {
         emit("[构建] 已附带加密易模块/源码访问密码");
     }
     if (!android) {

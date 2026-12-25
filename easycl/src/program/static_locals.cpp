@@ -196,8 +196,14 @@ NormalizedDeclaration NormalizeDeclaration(DeclarationRow& row, u16 flagsMask) {
 // 只改语句流（blobs[5]）本身；偏移表/引用表原版不动。
 class ReferenceRewriter {
 public:
-    ReferenceRewriter(edk::bytes& code, const IdMap& mapping, bool module = false, bool imported = false)
-        : code_(code), view_(code.data(), code.size()), mapping_(mapping), module_(module), imported_(imported) {}
+    ReferenceRewriter(edk::bytes& code, const IdMap& mapping, bool module = false, bool imported = false,
+                      bool inClass = false)
+        : code_(code),
+          view_(code.data(), code.size()),
+          mapping_(mapping),
+          module_(module),
+          imported_(imported),
+          inClass_(inClass) {}
 
     std::expected<void, Diagnostic> RewriteStream() {
         // Compiled EC handlers can omit the line table but keep the entire token stream.
@@ -399,7 +405,9 @@ private:
             const auto slot = ReadU16At(view_, at + 4);
             if (slot == 0xfffe || slot == 0xfffd) {
                 WriteU32(code_, at, mapping_.Apply(ReadU32At(view_, at)));
-                if (imported_)
+                // 类方法内的 0xFFFE 调用 bit4 (0x10) 表示显式基类非虚调用（基类.方法），
+                // 导入重定位时必须保留，否则派生类重写方法内调用基类同名方法会变成虚调用导致无限递归栈溢出。
+                if (imported_ && (slot == 0xfffd || !inClass_))
                     WriteU16(code_, at + 6, ReadU16At(view_, at + 6) & ~0x10);
             } else if (slot < 0xfffc)
                 WriteU16(code_, at + 4, mapping_.Library(slot));
@@ -432,7 +440,7 @@ private:
     edk::bytes& code_;
     edk::bytes::view view_;
     const IdMap& mapping_;
-    bool module_, imported_;
+    bool module_, imported_, inClass_;
     Diagnostic error_;
 };
 
@@ -443,7 +451,8 @@ std::expected<void, Diagnostic> MaterializeHandlerReferences(
     if (!idMap)
         return {};
     auto statements = CopyBytes(handler.code.statements);
-    ReferenceRewriter rewriter(statements, *idMap, true, imported);
+    const bool inClass = edk::ids::AssemblyKindOf(handler.assembly) == edk::ids::AssemblyKind::Class;
+    ReferenceRewriter rewriter(statements, *idMap, true, imported, inClass);
     auto result = rewriter.RewriteStream();
     if (result) {
         handler.code.statements = std::move(statements);

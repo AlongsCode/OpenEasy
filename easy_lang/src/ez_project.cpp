@@ -947,6 +947,7 @@ bool parse_ez_manifest(std::string_view jsonc_utf8, EzManifest& out, std::string
                 mod.path = normalize_posix_path(get_str(item, "path"));
                 mod.alias = get_str(item, "alias");
                 mod.optional = get_bool(item, "optional", false);
+                mod.re_export = get_bool(item, "reExport", get_bool(item, "continuePublic", false));
             }
             if (!mod.path.empty()) m.modules.push_back(std::move(mod));
         }
@@ -1066,7 +1067,7 @@ std::string write_ez_manifest(const EzManifest& m, bool pretty) {
     if (!m.modules.empty()) {
         yyjson_mut_val* mods = yyjson_mut_arr(doc);
         for (const auto& mod : m.modules) {
-            if (mod.alias.empty() && !mod.optional) {
+            if (mod.alias.empty() && !mod.optional && !mod.re_export) {
                 yyjson_mut_arr_add_strncpy(doc, mods, mod.path.data(), mod.path.size());
             } else {
                 yyjson_mut_val* obj = yyjson_mut_obj(doc);
@@ -1076,6 +1077,9 @@ std::string write_ez_manifest(const EzManifest& m, bool pretty) {
                 }
                 if (mod.optional) {
                     yyjson_mut_obj_add_bool(doc, obj, "optional", true);
+                }
+                if (mod.re_export) {
+                    yyjson_mut_obj_add_bool(doc, obj, "reExport", true);
                 }
                 yyjson_mut_arr_append(mods, obj);
             }

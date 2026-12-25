@@ -155,6 +155,7 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
 
     easy_lang::EzCompileLoadOptions loadOpts;
     loadOpts.module_password = options.modulePassword;
+    loadOpts.module_passwords = options.modulePasswords;
     loadOpts.resolve_external_type = [&](const eobjparse::Project& proj, std::string_view typeName) -> uint32_t {
         if (typeName.empty()) return 0u;
         ensureMetas(proj);

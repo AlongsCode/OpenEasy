@@ -104,6 +104,10 @@ struct EzCompileLoadOptions {
     // Optional password used when inspecting encrypted .ec modules referenced by *.eproj.
     std::string module_password;
 
+    // Optional per-module passwords (key = module name, stem, filename, or recorded/resolved path).
+    // Takes precedence over `module_password` when multiple encrypted .ec modules use different passwords.
+    std::vector<std::pair<std::string, std::string>> module_passwords;
+
     // Optional library descriptor enricher invoked after slot assignment (slot 0 = core runtime,
     // slot >= 1 = manifest dependencies or auto-injected UI providers). Allows callers (such as
     // the IDE) to fill guid/name/major/minor from SDK metadata before form & type resolution.

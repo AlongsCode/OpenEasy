@@ -537,7 +537,8 @@ std::optional<MergedProgram> LoadMergedProgram(const LoadedProgram& loaded,
                                                std::string& password,
                                                const eobjparse::sections::ProgramResource* hostResource = nullptr,
                                                const eobjparse::sections::CompileConditions* conditions = nullptr,
-                                               const eobjparse::sections::ExtendedAttributes* hostAttributes = nullptr);
+                                               const eobjparse::sections::ExtendedAttributes* hostAttributes = nullptr,
+                                               const std::vector<std::pair<std::string, std::string>>& modulePasswords = {});
 
 // 支持库依赖（原版 ECodeLoadOrdinaryLibrary / ELibDir / ECodeLibraryCountsValid）：
 // 程序段里的库描述符 -> 候选 .fnl/.fne（安装目录、工程目录）-> Windows 下经 32 位
@@ -810,6 +811,7 @@ int CommandCheckEz(CommandLine line) {
             easyc::text::WideToUtf8(easyc::codegen::SupportLibraryDirectory(line).wstring());
     }
     ezOpts.modulePassword = line.password;
+    ezOpts.modulePasswords = line.modulePasswords;
     easyc::project::LoadedEzProject loadedEz;
     if (!easyc::project::LoadEzProject(PathFromUtf8(line.source), loadedEz, ezOpts)) {
         PrintEzLoadDiagnostics(loadedEz.diagnostics, line.ErrorLimit());
@@ -878,7 +880,7 @@ int CommandCheckEz(CommandLine line) {
     }
 
     auto loadedModules = easyc::project::LoadModules(
-        project.modules, loadedEz.rootDir, charset, line.password);
+        project.modules, loadedEz.rootDir, charset, line.password, line.modulePasswords);
     bool missingModule = false;
     for (const auto& module : loadedModules.modules) {
         if (module.loaded) {
@@ -1087,7 +1089,7 @@ int CommandCheck(CommandLine line) {
     if (line.mergeModules) {
         merged = LoadMergedProgram(*loaded, line.source, password, resourceModel,
             systemInfo && systemInfo->target == eobjparse::sections::CompileTarget::UniversalApp ? nullptr : &conditions,
-            &extAttrs);
+            &extAttrs, line.modulePasswords);
         if (!merged)
             return 1;
         missingModule = merged->missingModules;
@@ -1098,7 +1100,7 @@ int CommandCheck(CommandLine line) {
             std::filesystem::path(easyc::text::Utf8ToWide(line.source)).parent_path();
         static const eobjparse::sections::ModuleRecords kNoModules;
         loadedModules = easyc::project::LoadModules(moduleRecords ? *moduleRecords : kNoModules,
-                                                    projectDirectory, charset, line.password);
+                                                    projectDirectory, charset, line.password, line.modulePasswords);
         for (const auto& module : loadedModules->modules) {
             if (module.loaded) {
                 if (auto issue = easyc::project::RuntimeError(module.model); !issue.empty()) {
@@ -1328,7 +1330,7 @@ int CommandInfo(const CommandLine& line) {
             const auto directory =
                 std::filesystem::path(easyc::text::Utf8ToWide(line.source)).parent_path();
             const auto loaded =
-                easyc::project::LoadModules(*modules, directory, charset, line.password);
+                easyc::project::LoadModules(*modules, directory, charset, line.password, line.modulePasswords);
             std::cout << "  模块加载: " << loaded.Loaded() << " 个成功 / " << loaded.Missing()
                       << " 个缺失\n";
             for (const auto& module : loaded.modules) {
@@ -1840,7 +1842,8 @@ std::optional<MergedProgram> LoadMergedProgram(const LoadedProgram& loaded,
                                                std::string& password,
                                                const eobjparse::sections::ProgramResource* hostResource,
                                                const eobjparse::sections::CompileConditions* conditions,
-                                               const eobjparse::sections::ExtendedAttributes* hostAttributes) {
+                                               const eobjparse::sections::ExtendedAttributes* hostAttributes,
+                                               const std::vector<std::pair<std::string, std::string>>& modulePasswords) {
     auto records = eobjparse::sections::ReadProjectModules(loaded.archive, loaded.charset, loaded.model);
     if (!records) {
         std::cerr << "error: " << records.error().ToString() << '\n';
@@ -1856,7 +1859,7 @@ std::optional<MergedProgram> LoadMergedProgram(const LoadedProgram& loaded,
     const auto projectDirectory =
         std::filesystem::path(easyc::text::Utf8ToWide(source)).parent_path();
     auto modules = easyc::project::LoadModules(*records, projectDirectory, loaded.charset,
-                                               password);
+                                               password, modulePasswords);
     MergedProgram result;
     result.missingModules = modules.Missing() != 0;
     const bool ertHost = easyc::project::RuntimeError(loaded.model).empty();
@@ -1931,7 +1934,7 @@ int CommandAst(const CommandLine& line) {
     }
     std::optional<MergedProgram> merged;
     if (line.mergeModules) {
-        merged = LoadMergedProgram(*loaded, line.source, password);
+        merged = LoadMergedProgram(*loaded, line.source, password, nullptr, nullptr, nullptr, line.modulePasswords);
         if (!merged)
             return 1;
     }
@@ -2207,6 +2210,7 @@ int CommandCompile(CommandLine line) {
                 easyc::text::WideToUtf8(easyc::codegen::SupportLibraryDirectory(line).wstring());
         }
         ezOpts.modulePassword = password;
+        ezOpts.modulePasswords = line.modulePasswords;
         easyc::project::LoadedEzProject loadedEz;
         if (!easyc::project::LoadEzProject(PathFromUtf8(line.source), loadedEz, ezOpts)) {
             PrintEzLoadDiagnostics(loadedEz.diagnostics, line.ErrorLimit());
@@ -2308,7 +2312,8 @@ int CommandReach(CommandLine line) {
     std::optional<MergedProgram> merged;
     if (line.mergeModules) {
         merged = LoadMergedProgram(*loaded, line.source, password, resource ? &*resource : nullptr,
-            info && info->target == eobjparse::sections::CompileTarget::UniversalApp ? nullptr : &conditions);
+            info && info->target == eobjparse::sections::CompileTarget::UniversalApp ? nullptr : &conditions,
+            nullptr, line.modulePasswords);
         if (!merged)
             return 1;
     }
@@ -2398,7 +2403,7 @@ int CommandMerge(const CommandLine& line) {
     const auto projectDirectory =
         std::filesystem::path(easyc::text::Utf8ToWide(line.source)).parent_path();
     auto modules = easyc::project::LoadModules(*records, projectDirectory, loaded->charset,
-                                               password);
+                                               password, line.modulePasswords);
     const auto report = easyc::project::AnalyzeModuleMerge(
         loaded->model, resourceModel, *records, modules, loaded->charset);
 
@@ -2579,7 +2584,7 @@ int CommandSourceExport(const CommandLine& line, Command cmd) {
         return 1;
     std::optional<MergedProgram> merged;
     if (line.mergeModules) {
-        merged = LoadMergedProgram(*loaded, line.source, password);
+        merged = LoadMergedProgram(*loaded, line.source, password, nullptr, nullptr, nullptr, line.modulePasswords);
         if (!merged)
             return 1;
     }

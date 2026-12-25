@@ -636,6 +636,33 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             rt2.raw.moduleRecords.modules[0].name == "加密模块V2" &&
             lookup_module_password(rt2, ec_p) == "EcNewPw";
         req(ab, "加密模块密码优先级、继续公开标志往返与磁盘刷新");
+
+        // 多加密模块独立密码映射 + --module-password CLI 参数拼接
+        IdeProjectDoc mod2, multi_host;
+        const std::string ec_p2 = fs_path_to_utf8(tmp / "ab_enc_mod2.ec");
+        bool mp_ok = create_new_project(ProjectTemplateKind::WinModule, "加密模块B", {}, mod2);
+        mod2.raw.systemInfo.fileType = eobjparse::sections::FileType::Module;
+        mod2.raw.systemInfo.charset = eobjparse::text::Charset::Utf8;
+        mod2.raw.protectedModule = mod2.raw.wasEncrypted = true;
+        mod2.source_password = "SecondPw";
+        mp_ok = mp_ok && save_project_to_file(mod2, ec_p2, err) &&
+            create_new_project(ProjectTemplateKind::WinConsole, "多加密宿主", {}, multi_host) &&
+            add_module_reference(multi_host.raw, ec_p, "EcNewPw", err) &&
+            add_module_reference(multi_host.raw, ec_p2, "SecondPw", err);
+        remember_module_password(multi_host, ec_p, "EcNewPw");
+        remember_module_password(multi_host, ec_p2, "SecondPw");
+        const auto mod_pws = resolve_build_module_passwords(multi_host);
+        mp_ok = mp_ok && mod_pws.size() == 2u &&
+            mod_pws[0].first == "加密模块V2" && mod_pws[0].second == "EcNewPw" &&
+            mod_pws[1].first == "加密模块B" && mod_pws[1].second == "SecondPw";
+        const auto args = build_easycl_compile_args(
+            "snap.e", "orig.e", "out.exe", BuildMode::Static, BuildArch::X64, false, {}, false, nullptr, "", mod_pws);
+        size_t mp_flag_count = 0;
+        for (size_t i = 0; i + 1 < args.size(); ++i) {
+            if (args[i] == "--module-password") ++mp_flag_count;
+        }
+        mp_ok = mp_ok && mp_flag_count == 2u;
+        req(mp_ok, "多加密 .ec 独立密码解析与 --module-password 参数透传");
     }
 }
 

@@ -1229,6 +1229,33 @@ bool inspect_ec_module_file(const std::string& path_utf8,
         out_summary.public_subs.push_back(std::move(sym));
     }
 
+    // 1b. 公开动态库命令（DLL 命令）
+    for (const auto& d : mod.program.dllCommands) {
+        if (!d.IsPublic() || d.name.empty()) continue;
+        EcModuleSymbol sym;
+        sym.name = d.name;
+        sym.remark = d.remark;
+        std::string sig = "(";
+        for (size_t i = 0; i < d.parameterList.size(); ++i) {
+            if (i > 0u) sig += ", ";
+            const auto& arg = d.parameterList[i];
+            const std::string at = format_module_type_name(mod, arg.type);
+            if (!arg.name.empty()) {
+                sig += arg.name;
+                if (!at.empty()) sig += ": " + at;
+            } else if (!at.empty()) {
+                sig += at;
+            }
+        }
+        sig += ")";
+        if (d.returnType != 0u) {
+            const std::string rt = format_module_type_name(mod, d.returnType);
+            if (!rt.empty()) sig += " -> " + rt;
+        }
+        sym.signature = std::move(sig);
+        out_summary.public_dlls.push_back(std::move(sym));
+    }
+
     // 2. 公开类模块
     for (const auto& a : mod.program.assemblies) {
         if (!a.IsPublicClass()) continue;
@@ -1603,6 +1630,32 @@ std::string resolve_build_password(const IdeProjectDoc& doc) {
         return doc.source_password;
     }
     return {};
+}
+
+std::vector<std::pair<std::string, std::string>> resolve_build_module_passwords(const IdeProjectDoc& doc) {
+    std::vector<std::pair<std::string, std::string>> out;
+    std::unordered_set<std::string> seen_keys;
+    for (const auto& rec : doc.raw.moduleRecords.modules) {
+        std::string pw = lookup_module_password(doc, rec.path, rec.name);
+        if (pw.empty()) continue;
+        std::string key = rec.name;
+        if (key.empty() && !rec.path.empty()) {
+            std::string bare = rec.path;
+            if (bare.front() == '$') {
+                bare.erase(bare.begin());
+                while (!bare.empty() && (bare.front() == '\\' || bare.front() == '/')) {
+                    bare.erase(bare.begin());
+                }
+            }
+            key = fs_path_to_utf8(utf8_to_fs_path(bare).filename());
+        }
+        if (key.empty()) continue;
+        const std::string norm = normalize_module_password_key(key);
+        if (seen_keys.insert(norm).second) {
+            out.emplace_back(std::move(key), std::move(pw));
+        }
+    }
+    return out;
 }
 
 bool set_module_reexport(IdeProjectDoc& doc,

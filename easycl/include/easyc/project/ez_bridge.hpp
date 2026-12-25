@@ -30,6 +30,7 @@ struct LoadedEzProject {
 struct EzLoadOptions {
     std::string supportLibraryDir;
     std::string modulePassword;
+    std::vector<std::pair<std::string, std::string>> modulePasswords;
 };
 
 // Loads an e26 .ez directory or *.eproj manifest into a compilable easyc::project::Project

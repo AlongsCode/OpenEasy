@@ -222,6 +222,7 @@ struct EcModuleSummary {
     bool protected_module = false;
     EcRuntimeKind runtime_kind = EcRuntimeKind::Unknown;
     std::vector<EcModuleSymbol> public_subs;
+    std::vector<EcModuleSymbol> public_dlls;
     std::vector<EcModuleSymbol> public_classes;
     std::vector<EcModuleSymbol> public_types;
     std::vector<EcModuleSymbol> public_consts;
@@ -274,6 +275,7 @@ std::string lookup_module_password(const IdeProjectDoc& doc,
                                    std::string_view ec_path_utf8,
                                    std::string_view mod_name_utf8 = {});
 std::string resolve_build_password(const IdeProjectDoc& doc);
+std::vector<std::pair<std::string, std::string>> resolve_build_module_passwords(const IdeProjectDoc& doc);
 
 // 切换所引用易模块的「继续公开」标志（ModuleRecord::flags & 1，对齐 easycl/module_compile.cpp）
 bool set_module_reexport(IdeProjectDoc& doc,

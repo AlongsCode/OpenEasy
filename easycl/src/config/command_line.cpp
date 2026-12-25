@@ -58,6 +58,12 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
          cxxopts::value<std::size_t>()->default_value("0"))
         ("password", "加密源码（WTLE）的访问密码",
          cxxopts::value<std::string>()->default_value(""))
+        ("module-password", "单个加密易模块（WTLE）的访问密码，格式 模块名或路径=密码（可重复指定）",
+         cxxopts::value<std::vector<std::string>>())
+        ("protect-password", "编译 .ec/.epk 配套模块时的 WTLE 加密密码",
+         cxxopts::value<std::string>()->default_value(""))
+        ("protect-hint", "编译加密 .ec 时的密码提示文本",
+         cxxopts::value<std::string>()->default_value(""))
         ("handler", "子程序名字或 id（ast / refs / source 命令）",
          cxxopts::value<std::string>()->default_value(""))
         ("assembly", "程序集或类名字或 id（source 命令）",
@@ -167,6 +173,18 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     if (line.omitManifest && !line.manifest.empty())
         return std::unexpected(MakeError("C0001", "--manifest 与 --no-manifest 不能同时使用"));
     line.password = parsed["password"].as<std::string>();
+    line.protectPassword = parsed["protect-password"].as<std::string>();
+    line.protectHint = parsed["protect-hint"].as<std::string>();
+    if (parsed.count("module-password")) {
+        for (const auto& rawSpec : parsed["module-password"].as<std::vector<std::string>>()) {
+            const std::size_t eq = rawSpec.find('=');
+            if (eq == std::string::npos || eq == 0u) {
+                return std::unexpected(
+                    MakeError("C0001", "--module-password 格式须为 模块名或路径=密码：" + rawSpec));
+            }
+            line.modulePasswords.emplace_back(rawSpec.substr(0u, eq), rawSpec.substr(eq + 1u));
+        }
+    }
     line.handler = parsed["handler"].as<std::string>();
     line.assembly = parsed["assembly"].as<std::string>();
     line.query = parsed["query"].as<std::string>();

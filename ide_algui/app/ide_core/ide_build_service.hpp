@@ -221,7 +221,8 @@ std::vector<std::string> build_easycl_compile_args(
     const std::string& toolchain_utf8 = {},
     bool is_linux_target = false,
     const BuildCompilerOptions* compiler_opts = nullptr,
-    const std::string& password_utf8 = {});
+    const std::string& password_utf8 = {},
+    const std::vector<std::pair<std::string, std::string>>& module_passwords = {});
 
 // 比对当前工程源码实际依赖的支持库版本/类型/命令容量与当前已安装支持库快照，
 // 生成清晰的中文版本/能力不兼容诊断（含需求版本、当前版本、类型/命令容量差额及首次引用位置）。

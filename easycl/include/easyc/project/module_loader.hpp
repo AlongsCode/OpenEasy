@@ -9,6 +9,7 @@
 #include <expected>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "easyc/diagnostic.hpp"
@@ -49,7 +50,9 @@ struct ModuleLoadResult {
 };
 
 // projectPath 用来解析相对路径（记录里的路径可能是绝对路径、相对路径或 $宏）。
+// modulePasswords 支持按模块名/文件名/路径为多个加密 .ec 分别提供密码，优先级高于全局 password。
 ModuleLoadResult LoadModules(const eobjparse::sections::ModuleRecords& records, const std::filesystem::path& projectPath,
-                             text::Charset charset, const std::string& password);
+                             text::Charset charset, const std::string& password,
+                             const std::vector<std::pair<std::string, std::string>>& modulePasswords = {});
 
 }  // namespace easyc::project

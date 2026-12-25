@@ -1425,6 +1425,7 @@ std::expected<EzExportSummary, std::string> export_project_to_ez(
         mr.path = normalize_slashes(mod.path);
         if (mr.path.empty() && !mod.name.empty()) mr.path = mod.name + ".ec";
         if (!mod.name.empty() && mod.name != mr.path) mr.alias = mod.name;
+        mr.re_export = (!mod.legacy && ((mod.flags & 1u) != 0u || mod.hidden));
         if (!mr.path.empty()) manifest.modules.push_back(std::move(mr));
     }
 

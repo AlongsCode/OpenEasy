@@ -70,6 +70,9 @@ struct CommandLine {
     std::string toolchain;
     bool omitManifest = false;
     std::string password;
+    std::vector<std::pair<std::string, std::string>> modulePasswords;
+    std::string protectPassword;
+    std::string protectHint;
     std::string handler;   // ast/refs/source：子程序名字或 id
     std::string assembly;  // source：按程序集/类/窗口程序集名字或 id 过滤
     std::string query;     // search：检索关键字

@@ -217,7 +217,11 @@ edk::bytes BuildModuleArchiveBytes(
     const eobjparse::sections::ExtendedAttributes* attributes) {
     const bool encrypted = protection.HasPassword();
     const edk::bytes classPublicity = SerializeClassPublicitySection(model);
+    const bool hasAnyClass = std::ranges::any_of(model.assemblies, [](const auto& a) { return a.IsClass(); });
     const bool hasPackages = !packages.Empty();
+    const bool hasResourceContent = !resource.forms.empty() || !resource.constants.empty() ||
+                                    !resource.rawConstantCollection.empty();
+    const bool hasInitialContent = !initial.handlerIds.empty() || !initial.names.empty();
     edk::bytes extendedAttributesPayload;
     if (attributes) {
         // 模块只发布本次选中的实现，导入方不再用自己的宏重新筛选。
@@ -233,6 +237,8 @@ edk::bytes BuildModuleArchiveBytes(
     out.append(kArchiveHeader, sizeof(kArchiveHeader));
 
     u32 sequence = 1;
+    bool insertedResource = false;
+    bool insertedInitial = false;
     bool insertedClassPublicity = false;
     bool insertedPackageInfo = false;
     bool insertedExtendedAttributes = false;
@@ -243,7 +249,21 @@ edk::bytes BuildModuleArchiveBytes(
             continue;
 
         if (section.id == static_cast<u32>(eobjparse::archive::SectionKind::Closing)) {
-            if (!classPublicity.empty() && !insertedClassPublicity) {
+            if (hasReferences && hasResourceContent && !insertedResource) {
+                const auto resRecord = MakeNamedSectionRecord(
+                    static_cast<u32>(eobjparse::archive::SectionKind::ProgramResource), "程序资源段", 1u);
+                const edk::bytes resPayload = SerializeResourceSection(resource, charset);
+                AppendArchiveSection(out, resRecord, sequence++, resPayload, encrypted);
+                insertedResource = true;
+            }
+            if (hasReferences && hasInitialContent && !insertedInitial) {
+                const auto initRecord = MakeNamedSectionRecord(
+                    static_cast<u32>(eobjparse::archive::SectionKind::InitialModule), "初始模块段", 0u);
+                const edk::bytes initPayload = SerializeInitialModulesSection(initial, charset);
+                AppendArchiveSection(out, initRecord, sequence++, initPayload, encrypted);
+                insertedInitial = true;
+            }
+            if ((!classPublicity.empty() || hasAnyClass) && !insertedClassPublicity) {
                 const auto aux2Record = MakeNamedSectionRecord(
                     static_cast<u32>(eobjparse::archive::SectionKind::AuxInfo2), "辅助信息段2", 0u);
                 AppendArchiveSection(out, aux2Record, sequence++, classPublicity, encrypted);
@@ -277,10 +297,14 @@ edk::bytes BuildModuleArchiveBytes(
             payload = extendedAttributesPayload;
         } else if (section.id == static_cast<u32>(eobjparse::archive::SectionKind::Program)) {
             payload = SerializeProgramSection(model, charset, encrypted);
-        } else if (hasReferences && section.id == static_cast<u32>(eobjparse::archive::SectionKind::ProgramResource)) {
-            payload = SerializeResourceSection(resource, charset);
-        } else if (hasReferences && section.id == static_cast<u32>(eobjparse::archive::SectionKind::InitialModule)) {
-            payload = SerializeInitialModulesSection(initial, charset);
+        } else if (section.id == static_cast<u32>(eobjparse::archive::SectionKind::ProgramResource)) {
+            insertedResource = true;
+            if (hasReferences)
+                payload = SerializeResourceSection(resource, charset);
+        } else if (section.id == static_cast<u32>(eobjparse::archive::SectionKind::InitialModule)) {
+            insertedInitial = true;
+            if (hasReferences)
+                payload = SerializeInitialModulesSection(initial, charset);
         } else if (section.id == static_cast<u32>(eobjparse::archive::SectionKind::PackageInfo1)) {
             payload = SerializePackageFunctionsSection(packages, charset);
             insertedPackageInfo = true;

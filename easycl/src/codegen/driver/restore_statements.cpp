@@ -152,7 +152,8 @@ void restoreHandler(const program::ProgramModel& model, program::Handler& handle
                     text::Charset charset, std::vector<std::string>& errors,
                     const std::map<u32, std::string>& importedHandlers, project::TargetAvailability target,
                     const eobjparse::universal::Scope& scope, program::SourceOffsets* origins,
-                    const program::SourceMap* sourceMap, const std::set<u32>* importedPublicHandlers) {
+                    const program::SourceMap* sourceMap, const std::set<u32>* importedPublicHandlers,
+                    const ImportedDeclarationVisibility* importedDecls) {
     const edk::bytes::view original(handler.code.statements);
     if (original.empty()) return;
     edk::bytes rewritten;
@@ -202,7 +203,7 @@ void restoreHandler(const program::ProgramModel& model, program::Handler& handle
                         }
                     }
                     record = CompileSavedStatement(model, handler, resources, libraries, source, charset, original[at], flags,
-                                                   importedHandlers, target, scope.locals, importedPublicHandlers);
+                                                   importedHandlers, target, scope.locals, importedPublicHandlers, importedDecls);
                 } catch (const std::runtime_error& error) {
                     // Each saved row is compiled from its own text and the same declaration model.
                     const auto* loc = program::ResolveHandlerStatementLocation(
@@ -312,7 +313,8 @@ void RestoreSavedStatements(program::ProgramModel& model, const eobjparse::secti
                             const std::vector<const edk::abi::lib_info *>& libraries, text::Charset charset,
                             const std::map<u32, std::string>& importedHandlers, project::TargetAvailability target,
                             program::SourceIndex* sources, const program::SourceMap* sourceMap,
-                            const std::set<u32>* importedPublicHandlers) {
+                            const std::set<u32>* importedPublicHandlers,
+                            const ImportedDeclarationVisibility* importedDecls) {
     std::vector<std::string> errors;
     std::vector<eobjparse::universal::Control> controls;
     if (target.universal) {
@@ -330,7 +332,7 @@ void RestoreSavedStatements(program::ProgramModel& model, const eobjparse::secti
             it->second = {controls, forms, handler.assembly};
         restoreHandler(model, handler, resources, libraries, charset, errors, importedHandlers, target,
                        it->second, sources ? sources->find(handler.id) : nullptr, sourceMap,
-                       importedPublicHandlers);
+                       importedPublicHandlers, importedDecls);
     }
     if (!errors.empty())
         throw CompilationError(std::move(errors));

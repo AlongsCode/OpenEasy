@@ -573,6 +573,7 @@ bool save_project_as_ez_dir(
         easy_lang::EzModuleRef mref;
         mref.path = !mod.path.empty() ? mod.path : mod.name;
         if (!mod.name.empty() && mod.name != mref.path) mref.alias = mod.name;
+        mref.re_export = (!mod.legacy && ((mod.flags & 1u) != 0u || mod.hidden));
         manifest.modules.push_back(std::move(mref));
     }
 

@@ -286,11 +286,12 @@ struct LibrarySession {
                                 text::Charset charset, const std::map<u32, std::string> &importedHandlers,
                                 project::TargetAvailability target, program::SourceIndex* sources = nullptr,
                                 const program::SourceMap* sourceMap = nullptr,
-                                const std::set<u32>* importedPublicHandlers = nullptr) {
+                                const std::set<u32>* importedPublicHandlers = nullptr,
+                                const ImportedDeclarationVisibility* importedDecls = nullptr) {
         loadStatementLibraries();
         try {
             RestoreSavedStatements(model, resource, bindings.info, charset, importedHandlers, target, sources, sourceMap,
-                                   importedPublicHandlers);
+                                   importedPublicHandlers, importedDecls);
         } catch (CompilationError &error) {
             error.diagnostics.insert(error.diagnostics.end(), unavailable.begin(), unavailable.end());
             throw;
@@ -726,6 +727,41 @@ std::string extractEpkRemarkName(std::string_view remark) {
     return std::string(remark.substr(nameStart, end - nameStart));
 }
 
+ImportedDeclarationVisibility collectImportedDeclarationVisibility(const project::MergedProject &merged) {
+    ImportedDeclarationVisibility vis;
+    for (size_t i = 0; i < merged.modules.modules.size(); ++i) {
+        const auto &mod = merged.modules.modules[i];
+        if (!mod.loaded || i >= merged.moduleMaps.size() || !merged.moduleMaps[i])
+            continue;
+        const auto &map = *merged.moduleMaps[i];
+        const std::string &modName = (i < merged.report.modules.size()) ? merged.report.modules[i].name : mod.name;
+        for (const auto &g : mod.model.globals) {
+            const u32 id = map.Apply(g.id);
+            vis.globals.emplace(id, modName);
+            if ((g.flags & 0x0100u) != 0u)
+                vis.publicGlobals.insert(id);
+        }
+        for (const auto &d : mod.model.dllCommands) {
+            const u32 id = map.Apply(d.id);
+            vis.dllCommands.emplace(id, modName);
+            if (d.IsPublic())
+                vis.publicDllCommands.insert(id);
+        }
+        if (mod.resource) {
+            for (const auto &c : mod.resource->constants) {
+                const u32 id = map.Apply(c.id);
+                vis.constants.emplace(id, modName);
+                if (!c.hidden && eobjparse::sections::IsConstantPublic(c.type))
+                    vis.publicConstants.insert(id);
+            }
+            for (const auto &f : mod.resource->forms) {
+                vis.forms.insert(map.Apply(f.id));
+            }
+        }
+    }
+    return vis;
+}
+
 struct MergedModulesResult {
     project::MergedProject merged;
     std::vector<eobjparse::sections::PackageInfo> modulePackages;
@@ -739,8 +775,9 @@ MergedModulesResult mergeReferencedModules(const program::ProgramModel &model,
                                            const fs::path &source,
                                            text::Charset charset,
                                            const std::string &password,
-                                           const eobjparse::sections::ExtendedAttributes *hostAttributes = nullptr) {
-    auto loaded = project::LoadModules(modules, source.parent_path(), charset, password);
+                                           const eobjparse::sections::ExtendedAttributes *hostAttributes = nullptr,
+                                           const std::vector<std::pair<std::string, std::string>> &modulePasswords = {}) {
+    auto loaded = project::LoadModules(modules, source.parent_path(), charset, password, modulePasswords);
     std::vector<std::string> moduleErrors;
     for (const auto &module : loaded.modules)
         if (!module.loaded)
@@ -1029,6 +1066,13 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         for (const auto& handler : project.program.handlers)
             sources->handlers.try_emplace(handler.id);
     auto activeAttributes = project.extendedAttributes;
+    eobjparse::sections::AuxInfo3 effectiveProtection = project.moduleProtection;
+    if (!line.protectPassword.empty()) {
+        effectiveProtection.present = true;
+        effectiveProtection.password = line.protectPassword;
+        if (!line.protectHint.empty())
+            effectiveProtection.hint = line.protectHint;
+    }
     const auto filterConditions = [&](auto& model, auto& resource, auto& packages, auto& names,
                                       const eobjparse::sections::ModuleRecords* moduleRecords = nullptr) {
         if (auto result = project::FilterConditionalMethods(model, resource, packages, names,
@@ -1133,8 +1177,11 @@ void Compile(const project::Project &project, const config::CommandLine &line,
 
             LibrarySession session;
             std::map<u32, std::string> imports;
+            std::set<u32> importedPublicHandlers;
+            ImportedDeclarationVisibility importedDecls;
             if (hasReferences) {
-                auto mergedResult = mergeReferencedModules(model, resource, modules, names, source, system.charset, password, &activeAttributes);
+                auto mergedResult = mergeReferencedModules(model, resource, modules, names, source, system.charset,
+                                                           password, &activeAttributes, line.modulePasswords);
                 auto &merged = mergedResult.merged;
                 if (line.WarningLimit()) {
                     const auto limit = std::min(line.WarningLimit(), mergedResult.warnings.size());
@@ -1147,19 +1194,46 @@ void Compile(const project::Project &project, const config::CommandLine &line,
 
                 filterMergedForms(merged, names);
                 session.load(merged.model, source, libDir);
-                session.ensureLoadedForForms(merged.resource);
+                if (!merged.resource.forms.empty())
+                    session.ensureLoadedForForms(merged.resource, /*includeRawPayload=*/false);
+                // 在 PrepareModuleProjection / ApplyModulePublishVisibility 剥离非「继续公开」标记前，
+                // 先记录所引用 .ec 的原始公开符号表，确保当前模块的待编译语句可正常调用子模块公开符号。
+                importedDecls = collectImportedDeclarationVisibility(merged);
+                for (const auto &handler : merged.model.handlers) {
+                    if (!merged.importedHandlerIds.contains(handler.id)) continue;
+                    const auto moduleMap = std::ranges::find(merged.moduleMaps, merged.model.HandlerIdMapPtr(handler.id));
+                    if (moduleMap != merged.moduleMaps.end()) {
+                        const size_t modIndex = static_cast<size_t>(moduleMap - merged.moduleMaps.begin());
+                        imports.emplace(handler.id, merged.report.modules[modIndex].name);
+                    }
+                    if (handler.IsPublic()) importedPublicHandlers.insert(handler.id);
+                }
                 const auto continuePublic = ModuleContinuePublicFlags(modules);
                 PrepareModuleProjection(merged, resource, initial, names, system.charset, session.bindings, &continuePublic);
-                ApplyModulePublishVisibility(merged, modules);
                 project::RemapHostPackageNames(packages, model, merged.model);
                 propagateImportedPackageFunctions(packages, merged, mergedResult.modulePackages);
-                if (hasPendingSavedStatements(merged.model, system.charset))
-                    imports = importedHandlerNames(merged.model, &merged);
+                // 先编译当前模块待编译语句（此时被引用模块的类名与公开可见性尚未剥离），再执行发布可见性裁剪。
+                if (const auto pending = inspectPendingSavedStatements(merged.model, system.charset);
+                    pending == PendingStatementState::HasCode) {
+                    session.restoreSavedStatements(merged.model, merged.resource, system.charset, imports,
+                                                   spec.toTargetAvailability(), sources, project.sourceMap,
+                                                   &importedPublicHandlers, &importedDecls);
+                } else if (pending == PendingStatementState::PureCommentsOnly) {
+                    RestoreSavedStatements(merged.model, merged.resource, {}, system.charset, {}, {}, sources, project.sourceMap);
+                }
+                ApplyModulePublishVisibility(merged, modules);
                 model = std::move(merged.model);
                 resource = std::move(merged.resource);
                 activeAttributes = std::move(merged.extendedAttributes);
             } else {
                 session.load(model, source, libDir);
+                if (const auto pending = inspectPendingSavedStatements(model, system.charset);
+                    pending == PendingStatementState::HasCode) {
+                    session.restoreSavedStatements(model, resource, system.charset, imports, spec.toTargetAvailability(),
+                                                   sources, project.sourceMap);
+                } else if (pending == PendingStatementState::PureCommentsOnly) {
+                    RestoreSavedStatements(model, resource, {}, system.charset, {}, {}, sources, project.sourceMap);
+                }
             }
             // 校验 0x12 扩展属性（含内置 Schema 与支持库 NasGetAttrSchema）
             {
@@ -1178,15 +1252,6 @@ void Compile(const project::Project &project, const config::CommandLine &line,
                 }
                 if (!attrDiagnostics.empty())
                     throw CompilationError(std::move(attrDiagnostics));
-            }
-            // Restore pending saved statements (e.g. e26 .ez text sources) into compiled bytecode
-            // before publishing the .ec module archive.
-            if (const auto pending = inspectPendingSavedStatements(model, system.charset);
-                pending == PendingStatementState::HasCode) {
-                session.restoreSavedStatements(model, resource, system.charset, imports, spec.toTargetAvailability(),
-                                               sources, project.sourceMap);
-            } else if (pending == PendingStatementState::PureCommentsOnly) {
-                RestoreSavedStatements(model, resource, {}, system.charset, {}, {}, sources, project.sourceMap);
             }
             // Linux 易模块直接发布归档，不经过 LLVM，也要在排除窗口后检查公开代码。
             if (spec.isElf()) {
@@ -1221,13 +1286,13 @@ void Compile(const project::Project &project, const config::CommandLine &line,
 
         const auto ecBytes = BuildModuleArchiveBytes(
             *effectiveArchive, model, resource, initial, packages,
-            project.moduleProtection, system.charset,
+            effectiveProtection, system.charset,
             hasReferences || !sourceArchive || resource.forms.size() != originalForms,
             false, &activeAttributes);
         WriteNewBinaryFile(target, {ecBytes.data(), ecBytes.size()});
         if (line.verbose)
             std::cout << "EC module: bytes=" << ecBytes.size()
-                      << " encrypted=" << (project.moduleProtection.HasPassword() ? 1 : 0)
+                      << " encrypted=" << (effectiveProtection.HasPassword() ? 1 : 0)
                       << " nested=" << modules.modules.size() << '\n';
         return;
     }
@@ -1290,10 +1355,12 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     LibrarySession session;
     std::map<u32, std::string> importedHandlerModules;
     std::set<u32> importedPublicHandlers;
+    ImportedDeclarationVisibility importedDecls;
     std::vector<u32> importedDeclarations;
     std::vector<std::string> mergeWarnings;
     if (!modules.modules.empty()) {
-        auto mergedResult = mergeReferencedModules(model, resource, modules, names, source, system.charset, password, &activeAttributes);
+        auto mergedResult = mergeReferencedModules(model, resource, modules, names, source, system.charset,
+                                                   password, &activeAttributes, line.modulePasswords);
         mergeWarnings = std::move(mergedResult.warnings);
         auto &merged = mergedResult.merged;
         filterMergedForms(merged, names);
@@ -1302,6 +1369,7 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         // 这里按已重映射的 u.dataType 预加载支持库，确保 ModuleProperties::convert 能找到目标库。
         if (!merged.resource.forms.empty())
             session.ensureLoadedForForms(merged.resource, /*includeRawPayload=*/false);
+        importedDecls = collectImportedDeclarationVisibility(merged);
         const auto continuePublic = ModuleContinuePublicFlags(modules);
         for (auto &handler : merged.model.handlers) {
             if (!merged.importedHandlerIds.contains(handler.id)) continue;
@@ -1309,15 +1377,27 @@ void Compile(const project::Project &project, const config::CommandLine &line,
             if (moduleMap != merged.moduleMaps.end()) {
                 const size_t modIndex = static_cast<size_t>(moduleMap - merged.moduleMaps.begin());
                 importedHandlerModules.emplace(handler.id, merged.report.modules[modIndex].name);
+            }
+            if (handler.IsPublic()) importedPublicHandlers.insert(handler.id);
+            if (moduleMap != merged.moduleMaps.end()) {
+                const size_t modIndex = static_cast<size_t>(moduleMap - merged.moduleMaps.begin());
                 if (spec.isEpk() && (modIndex >= continuePublic.size() || !continuePublic[modIndex]))
                     handler.flags &= ~8u;
             }
-            if (handler.IsPublic()) importedPublicHandlers.insert(handler.id);
         }
         importedDeclarations = PrepareModuleProjection(merged, resource, initial, names, system.charset, session.bindings,
                                                        spec.isEpk() ? &continuePublic : nullptr);
-        if (spec.isEpk())
+        if (spec.isEpk()) {
+            if (const auto pending = inspectPendingSavedStatements(merged.model, system.charset);
+                pending == PendingStatementState::HasCode) {
+                session.restoreSavedStatements(merged.model, merged.resource, system.charset, importedHandlerModules,
+                                               spec.toTargetAvailability(), sources, project.sourceMap,
+                                               &importedPublicHandlers, &importedDecls);
+            } else if (pending == PendingStatementState::PureCommentsOnly) {
+                RestoreSavedStatements(merged.model, merged.resource, {}, system.charset, {}, {}, sources, project.sourceMap);
+            }
             ApplyModulePublishVisibility(merged, modules);
+        }
         project::RemapHostPackageNames(packages, model, merged.model);
         propagateImportedPackageFunctions(packages, merged, mergedResult.modulePackages);
         model = std::move(merged.model);
@@ -1384,13 +1464,13 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         if (packageName.empty())
             throw std::runtime_error("E-Package output filename must have a non-empty stem");
         companionEcBytes = BuildPackageCompanionEcBytes(
-            *sourceArchive, model, resource, packageName, project.moduleProtection, system.charset, &activeAttributes);
+            *sourceArchive, model, resource, packageName, effectiveProtection, system.charset, &activeAttributes);
     }
     if (const auto pending = inspectPendingSavedStatements(model, system.charset);
         pending == PendingStatementState::HasCode) {
         session.restoreSavedStatements(model, resource, system.charset, importedHandlerModules,
                                        spec.toTargetAvailability(), sources, project.sourceMap,
-                                       &importedPublicHandlers);
+                                       &importedPublicHandlers, &importedDecls);
     } else if (pending == PendingStatementState::PureCommentsOnly) {
         RestoreSavedStatements(model, resource, {}, system.charset, {}, {}, sources, project.sourceMap);
     }

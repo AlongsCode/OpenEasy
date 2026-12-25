@@ -93,6 +93,7 @@ struct EzModuleRef {
     std::string path;
     std::string alias;
     bool optional = false;
+    bool re_export = false;
 
     [[nodiscard]] bool operator==(const EzModuleRef&) const = default;
 };

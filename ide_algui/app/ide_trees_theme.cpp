@@ -60,6 +60,9 @@ void rebuild_toolbox(IdeApp& app) {
         }
     }
 
+    std::stable_sort(app.toolbox_items.begin(), app.toolbox_items.end(),
+                     [](const ToolboxItemDef& a, const ToolboxItemDef& b) { return a.group < b.group; });
+
     if (!app.tb_list) return;
     const std::string q = app.tb_search ? alg_widget_get_text(app.tb_search) : "";
     app.visible_toolbox_indices.clear();
@@ -86,14 +89,17 @@ void apply_toolbox_mode(IdeApp& app, alg_list_view_mode mode) {
     if (mode == ALG_LIST_VIEW_LIST) {
         alg_widget_set_font_size(app.tb_list, 12.0f);
         lv.view_mode(ALG_LIST_VIEW_LIST).row_height(24.0f).icon_size(16.0f);
+        lv.style_number(ALGUI_STYLE_LIST_GRID_STRETCH, 0.0f);
         if (app.tb_mode_btn) alg_widget_set_text(app.tb_mode_btn, "⊞ 列表");
     } else if (mode == ALG_LIST_VIEW_ICON) {
         alg_widget_set_font_size(app.tb_list, 12.0f);
-        lv.view_mode(ALG_LIST_VIEW_ICON).tile_size(64.0f, 54.0f).icon_size(20.0f).item_gap(4.0f);
+        lv.view_mode(ALG_LIST_VIEW_ICON).tile_size(72.0f, 56.0f).icon_size(20.0f).item_gap(4.0f);
+        lv.style_number(ALGUI_STYLE_LIST_GRID_STRETCH, 1.0f);
         if (app.tb_mode_btn) alg_widget_set_text(app.tb_mode_btn, "⊞ 图标");
     } else {
         alg_widget_set_font_size(app.tb_list, 12.0f);
         lv.view_mode(ALG_LIST_VIEW_TILE).tile_size(106.0f, 26.0f).icon_size(16.0f).item_gap(4.0f);
+        lv.style_number(ALGUI_STYLE_LIST_GRID_STRETCH, 1.0f);
         if (app.tb_mode_btn) alg_widget_set_text(app.tb_mode_btn, "⊞ 平铺");
     }
     sync_status_and_title(app);

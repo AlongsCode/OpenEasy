@@ -101,6 +101,7 @@ enum class TreeNodeKind : uint8_t {
     SoundResource,
     ModuleRef,
     Folder,
+    ModuleSymbol,
 };
 
 struct TreeNode {
@@ -1278,6 +1279,8 @@ void show_ide_hint_doc(IdeApp& app, const std::string& hint_utf8, core::HintTabl
                        bool activate_tab = true, bool update_status = true);
 // 按支持库树节点的真实元数据重建提示表格文档（节点未带结构化来源时返回 false）
 bool build_lib_node_doc(const IdeApp& app, const TreeNode& nd, core::HintTableDoc* out);
+// 按程序树易模块节点（模块根 / 公开子程序 / 类 / 数据类型 / 成员 / 全局 / DLL / 常量）重建提示表格文档
+bool build_prog_module_node_doc(const IdeApp& app, const TreeNode& nd, core::HintTableDoc* out);
 void show_unit_type_hint(IdeApp& app, uint32_t data_type, std::string_view fallback_name);
 std::string format_lib_cmd_tree_detail(const core::SdkCommandMeta& cmd, const core::SdkMetadataIndex& sdk, const std::string& lib_disp, const std::string& cat_disp);
 void populate_library_tree(IdeApp& app);
@@ -1505,6 +1508,7 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
 int32_t show_lib_tree_context_menu(IdeApp& app, int32_t node_id, float wx, float wy);
 bool open_in_easy_lib_view(IdeApp& app, const std::string& target_path_utf8, const std::string& display_name);
 bool open_module_in_easy_lib_view(IdeApp& app, int32_t mod_index);
+void open_module_builtin_dialog(IdeApp& app, int32_t mod_index, bool open_tree_directly);
 int32_t show_doc_tab_context_menu(IdeApp& app, int32_t tab_idx, float wx, float wy);
 alg_widget make_popup_menu(IdeApp& app);
 void rebuild_recent_files_menu(IdeApp& app);

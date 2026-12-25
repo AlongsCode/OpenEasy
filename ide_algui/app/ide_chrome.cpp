@@ -2514,7 +2514,21 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         alg_widget_set_style_number(app.prog_tree, "tree-root-buttons", 0.0f, ALG_STYLE_ANY_STATE);
     }
     populate_program_tree(app);
-    algui::Tree(app.prog_tree).on_activate([](alg_widget, int32_t id, void* u) -> int32_t {
+    algui::Tree(app.prog_tree)
+        .on_select([](alg_widget, int32_t id, void* u) {
+            auto& a = *static_cast<IdeApp*>(u);
+            if (id < 0 || id >= static_cast<int32_t>(a.prog_model.nodes.size())) return;
+            const auto& nd = a.prog_model.nodes[static_cast<size_t>(id)];
+            if (nd.node_kind != TreeNodeKind::ModuleRef && nd.node_kind != TreeNodeKind::ModuleSymbol) return;
+            core::HintTableDoc doc;
+            if (build_prog_module_node_doc(a, nd, &doc)) {
+                show_ide_hint_doc(a, !nd.detail_text.empty() ? nd.detail_text : nd.label,
+                                  std::move(doc), /*activate_tab=*/true);
+            } else if (!nd.detail_text.empty()) {
+                show_ide_hint(a, nd.detail_text, /*activate_tab=*/true);
+            }
+        }, &app)
+        .on_activate([](alg_widget, int32_t id, void* u) -> int32_t {
         auto& a = *static_cast<IdeApp*>(u);
         if (id >= 0 && id < static_cast<int32_t>(a.prog_model.nodes.size())) {
             const auto node = a.prog_model.nodes[static_cast<size_t>(id)];
@@ -2531,9 +2545,17 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 open_sound_res_prop_dialog(a, true, nullptr, node.res_id);
                 return 1;
             }
-            if (node.node_kind == TreeNodeKind::ModuleRef && node.mod_index >= 0) {
-                if (!open_module_in_easy_lib_view(a, node.mod_index)) {
-                    open_module_manager_dialog(a, true);
+            if (node.node_kind == TreeNodeKind::ModuleRef || node.node_kind == TreeNodeKind::ModuleSymbol) {
+                core::HintTableDoc doc;
+                if (build_prog_module_node_doc(a, node, &doc)) {
+                    show_ide_hint_doc(a, !node.detail_text.empty() ? node.detail_text : node.label,
+                                      std::move(doc), /*activate_tab=*/true);
+                } else if (!node.detail_text.empty()) {
+                    show_ide_hint(a, node.detail_text, /*activate_tab=*/true);
+                }
+                if (!node.kids.empty() && a.prog_tree) {
+                    const int32_t cur = algui_tree_is_expanded(a.prog_tree, id);
+                    algui_tree_expand(a.prog_tree, id, cur ? 0 : 1);
                 }
                 return 1;
             }
@@ -2616,8 +2638,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                             show_ide_hint(a, nd.detail_text, /*activate_tab=*/true);
                         }
                     }
-                    if (nd.icon == CompIcon::LibRoot && !nd.lib_path.empty()) {
-                        (void)open_in_easy_lib_view(a, nd.lib_path, nd.label);
+                    // 支持库根节点与所有可展开分类/数据类型节点双击仅切换展开/折叠，不自动拉起 EasyLibView
+                    if (!nd.kids.empty() && a.lib_tree) {
+                        const int32_t cur = algui_tree_is_expanded(a.lib_tree, id);
+                        algui_tree_expand(a.lib_tree, id, cur ? 0 : 1);
                         return 1;
                     }
                     if (!nd.detail_text.empty()) return 1;

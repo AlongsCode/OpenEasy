@@ -2,6 +2,7 @@
 #include <eobjparse/universal_controls.hpp>
 #include "ide_core/ide_lib_discovery.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
+#include "ide_core/ide_user_hint_table.hpp"
 #include "ide_core/ide_text_utils.hpp"
 
 #include <set>
@@ -813,36 +814,274 @@ void populate_program_tree(IdeApp& app) {
             if (!grouped_res_ids.contains(snd_res[si].id)) add_snd_node(r_res, si);
         }
 
-        // TODO: 外部文件记录表（eobjparse auxInfo3.relatedExternalFiles 已能读写，树上还没挂节点，原版有添加/删除/打开外部文件）
         const auto& mods = raw.moduleRecords.modules;
         const std::string mod_hdr = "模块引用表 (" + std::to_string(mods.size()) + ")";
-        // TODO: 双击模块直接在主工程里打开源码，改完回存 .ec（打开/保存 .ec 都有了，就差串起来）
         const int32_t r_mod = app.prog_model.add(r_data, mod_hdr.c_str(), CompIcon::ProgModGroup, -1, "dialog:module_manager");
+        auto id_in_mod_ranges = [](const eobjparse::sections::ModuleRecord& mr, uint32_t id) -> bool {
+            if (id == 0u) return false;
+            const uint32_t hi = id & 0xFF000000u;
+            const uint32_t lo = id & 0x00FFFFFFu;
+            for (const auto& r : mr.ranges) {
+                if ((r.id & 0xFF000000u) != hi) continue;
+                const uint32_t base = r.id & 0x00FFFFFFu;
+                if (lo >= base && lo < base + r.count) return true;
+            }
+            return false;
+        };
+        auto mod_type_name = [&](uint32_t dt) -> std::string {
+            if (dt == 0u) return {};
+            std::string t = ec::core::type_name(raw, dt);
+            if (!t.empty() && !t.starts_with("类型_")) return t;
+            t = app.sdk_meta.resolve_type_name(dt);
+            if (!t.empty()) return t;
+            return ec::core::type_name(raw, dt);
+        };
         for (size_t mi = 0; mi < mods.size(); ++mi) {
             const auto& m = mods[mi];
             const std::string resolved = core::resolve_module_reference_path(
                 m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
-            std::string ml = m.name.empty() ? ("模块" + std::to_string(mi + 1)) : m.name;
+            const std::string base_name = m.name.empty() ? ("模块" + std::to_string(mi + 1)) : m.name;
+            std::string ml = base_name;
+            std::string status_tag = "已加载";
             if (resolved.empty()) {
                 ml += " [缺失]";
+                status_tag = "模块文件缺失";
             } else {
                 const std::string pw = core::lookup_module_password(app.project_doc, m.path, m.name);
                 const auto st = probe_ec_module_status_cached(app, resolved, pw);
                 if (st.loaded && st.runtime_kind == core::EcRuntimeKind::Legacy &&
                     !st.was_encrypted && !st.protected_module) {
                     ml += " [旧版模块]";
+                    status_tag = "旧版 krnln 模块";
                 } else if (st.runtime_kind == core::EcRuntimeKind::Legacy &&
                            (st.was_encrypted || st.protected_module || st.needs_password || st.wrong_password)) {
                     ml += " [加密旧版]";
+                    status_tag = "加密旧版模块";
                 } else if (st.needs_password || st.wrong_password) {
                     ml += " [已加密]";
+                    status_tag = "加密模块（需密码）";
+                } else if (st.loaded && st.runtime_kind == core::EcRuntimeKind::Ert) {
+                    status_tag = "现代 ERT 模块";
                 }
             }
+
+            // 收集属于该易模块的公开声明桩（全部来自内存已同步声明，零额外磁盘开销）
+            std::vector<const eobjparse::sections::Assembly*> mod_classes;
+            std::unordered_set<uint32_t> mod_class_ids;
+            for (const auto& a : raw.program.assemblies) {
+                if (a.IsClass() && id_in_mod_ranges(m, a.id)) {
+                    mod_classes.push_back(&a);
+                    mod_class_ids.insert(a.id);
+                }
+            }
+            std::vector<const eobjparse::sections::Handler*> mod_subs;
+            std::unordered_map<uint32_t, std::vector<const eobjparse::sections::Handler*>> mod_cls_methods;
+            for (const auto& h : raw.program.handlers) {
+                if (!id_in_mod_ranges(m, h.id) || h.name.empty()) continue;
+                if (mod_class_ids.contains(h.assembly)) {
+                    if (h.name != "_初始化" && h.name != "_销毁") mod_cls_methods[h.assembly].push_back(&h);
+                } else {
+                    mod_subs.push_back(&h);
+                }
+            }
+            std::vector<const eobjparse::sections::DataType*> mod_dts;
+            for (const auto& dt : raw.program.dataTypes) {
+                if (id_in_mod_ranges(m, dt.id) && !dt.name.empty()) mod_dts.push_back(&dt);
+            }
+            std::vector<const eobjparse::sections::Variable*> mod_globals;
+            for (const auto& g : raw.program.globals) {
+                if (id_in_mod_ranges(m, g.id) && !g.name.empty()) mod_globals.push_back(&g);
+            }
+            std::vector<const eobjparse::sections::DllCommand*> mod_dlls;
+            for (const auto& d : raw.program.dllCommands) {
+                if (id_in_mod_ranges(m, d.id) && !d.name.empty()) mod_dlls.push_back(&d);
+            }
+            std::vector<const eobjparse::sections::ResourceConstant*> mod_consts;
+            for (const auto& c : raw.resource.constants) {
+                if (id_in_mod_ranges(m, c.id) && !c.name.empty()) mod_consts.push_back(&c);
+            }
+
+            std::string mod_detail = "易模块：" + base_name + "  [" + status_tag + "]\n";
+            mod_detail += "路径：" + (!resolved.empty() ? resolved : m.path) + "\n";
+            mod_detail += "公开接口：子程序 " + std::to_string(mod_subs.size()) +
+                          " / 类模块 " + std::to_string(mod_classes.size()) +
+                          " / 数据类型 " + std::to_string(mod_dts.size()) +
+                          " / 全局变量 " + std::to_string(mod_globals.size()) +
+                          " / DLL命令 " + std::to_string(mod_dlls.size()) +
+                          " / 常量 " + std::to_string(mod_consts.size());
+
             const int32_t mod_node_id = app.prog_model.add(
-                r_mod, ml.c_str(), CompIcon::ProgModItem, -1, "dialog:module_manager",
-                -1, "", "", TreeNodeKind::ModuleRef, -1, 0, static_cast<int32_t>(mi));
-            if (!resolved.empty()) {
-                app.prog_model.nodes[static_cast<size_t>(mod_node_id)].lib_path = resolved;
+                r_mod, ml.c_str(), CompIcon::ProgModItem, -1, "",
+                -1, mod_detail.c_str(), "", TreeNodeKind::ModuleRef, -1, 0,
+                static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+            {
+                auto& mnd = app.prog_model.nodes[static_cast<size_t>(mod_node_id)];
+                if (!resolved.empty()) mnd.lib_path = resolved;
+                mnd.hint_kind = 10;
+                mnd.hint_name = status_tag;
+                mnd.hint_owner = base_name;
+            }
+
+            auto add_mod_folder = [&](const std::string& label) -> int32_t {
+                return app.prog_model.add(
+                    mod_node_id, label.c_str(), CompIcon::Folder, -1, "",
+                    -1, "", "", TreeNodeKind::ModuleSymbol, -1, 0,
+                    static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+            };
+            auto format_sub_detail = [&](const eobjparse::sections::Handler& h, const std::string& cls_name) {
+                std::string s = "[" + base_name;
+                if (!cls_name.empty()) s += " -> " + cls_name;
+                s += "] " + h.name + " (";
+                for (size_t ai = 0; ai < h.argumentVariables.size(); ++ai) {
+                    if (ai > 0) s += ", ";
+                    const auto& a = h.argumentVariables[ai];
+                    s += a.name.empty() ? ("参数" + std::to_string(ai + 1)) : a.name;
+                    const std::string tn = mod_type_name(a.type);
+                    if (!tn.empty()) s += ": " + tn;
+                }
+                s += ")";
+                const std::string rt = mod_type_name(h.resultType);
+                if (!rt.empty()) s += " -> " + rt;
+                if (!h.remark.empty()) s += "\n" + h.remark;
+                return s;
+            };
+
+            if (!mod_subs.empty()) {
+                const int32_t g_sub = add_mod_folder("公开子程序 (" + std::to_string(mod_subs.size()) + ")");
+                for (const auto* h : mod_subs) {
+                    const std::string det = format_sub_detail(*h, {});
+                    const std::string ins = h->name + " ()";
+                    const int32_t nid = app.prog_model.add(
+                        g_sub, h->name.c_str(), CompIcon::LibCmd, -1, "",
+                        -1, det.c_str(), ins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+                    auto& nd = app.prog_model.nodes[static_cast<size_t>(nid)];
+                    nd.hint_kind = 11;
+                    nd.hint_id = h->id;
+                    nd.hint_owner = base_name;
+                }
+            }
+            if (!mod_classes.empty()) {
+                const int32_t g_cls = add_mod_folder("类模块 (" + std::to_string(mod_classes.size()) + ")");
+                for (const auto* cls : mod_classes) {
+                    const auto mit = mod_cls_methods.find(cls->id);
+                    const size_t mcnt = (mit != mod_cls_methods.end()) ? mit->second.size() : 0u;
+                    std::string cdet = "[" + base_name + "] 类模块 " + cls->name + "（公开方法 " + std::to_string(mcnt) + "）";
+                    if (!cls->remark.empty()) cdet += "\n" + cls->remark;
+                    const int32_t cid = app.prog_model.add(
+                        g_cls, cls->name.c_str(), CompIcon::ProgClass, -1, "",
+                        -1, cdet.c_str(), cls->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+                    {
+                        auto& nd = app.prog_model.nodes[static_cast<size_t>(cid)];
+                        nd.hint_kind = 12;
+                        nd.hint_id = cls->id;
+                        nd.hint_owner = base_name;
+                    }
+                    if (mit != mod_cls_methods.end()) {
+                        for (const auto* mh : mit->second) {
+                            const std::string mdet = format_sub_detail(*mh, cls->name);
+                            const std::string mins = mh->name + " ()";
+                            const int32_t mid = app.prog_model.add(
+                                cid, mh->name.c_str(), CompIcon::LibMethod, -1, "",
+                                -1, mdet.c_str(), mins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                                static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+                            auto& nd = app.prog_model.nodes[static_cast<size_t>(mid)];
+                            nd.hint_kind = 11;
+                            nd.hint_id = mh->id;
+                            nd.hint_name = cls->name;
+                            nd.hint_owner = base_name;
+                        }
+                    }
+                }
+            }
+            if (!mod_dts.empty()) {
+                const int32_t g_dt = add_mod_folder("自定义数据类型 (" + std::to_string(mod_dts.size()) + ")");
+                for (const auto* dt : mod_dts) {
+                    std::string ddet = "[" + base_name + "] 数据类型 " + dt->name +
+                                       "（成员 " + std::to_string(dt->memberList.size()) + "）";
+                    if (!dt->remark.empty()) ddet += "\n" + dt->remark;
+                    const int32_t did = app.prog_model.add(
+                        g_dt, dt->name.c_str(), CompIcon::ProgDataType, -1, "",
+                        -1, ddet.c_str(), dt->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+                    {
+                        auto& nd = app.prog_model.nodes[static_cast<size_t>(did)];
+                        nd.hint_kind = 13;
+                        nd.hint_id = dt->id;
+                        nd.hint_owner = base_name;
+                    }
+                    for (const auto& mem : dt->memberList) {
+                        if (mem.name.empty()) continue;
+                        const std::string mt = mod_type_name(mem.type);
+                        std::string mdet = "[" + base_name + " -> " + dt->name + "] 成员 " + mem.name;
+                        if (!mt.empty()) mdet += " : " + mt;
+                        if (!mem.remark.empty()) mdet += "\n" + mem.remark;
+                        const int32_t mid = app.prog_model.add(
+                            did, mem.name.c_str(), CompIcon::LibProp, -1, "",
+                            -1, mdet.c_str(), mem.name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                            static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+                        auto& nd = app.prog_model.nodes[static_cast<size_t>(mid)];
+                        nd.hint_kind = 14;
+                        nd.hint_id = dt->id;
+                        nd.hint_name = mem.name;
+                        nd.hint_owner = base_name;
+                    }
+                }
+            }
+            if (!mod_globals.empty()) {
+                const int32_t g_glb = add_mod_folder("全局变量 (" + std::to_string(mod_globals.size()) + ")");
+                for (const auto* g : mod_globals) {
+                    const std::string gt = mod_type_name(g->type);
+                    std::string gdet = "[" + base_name + "] 全局变量 " + g->name;
+                    if (!gt.empty()) gdet += " : " + gt;
+                    if (!g->remark.empty()) gdet += "\n" + g->remark;
+                    const int32_t gid = app.prog_model.add(
+                        g_glb, g->name.c_str(), CompIcon::ProgGlobal, -1, "",
+                        -1, gdet.c_str(), g->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+                    auto& nd = app.prog_model.nodes[static_cast<size_t>(gid)];
+                    nd.hint_kind = 15;
+                    nd.hint_id = g->id;
+                    nd.hint_owner = base_name;
+                }
+            }
+            if (!mod_dlls.empty()) {
+                const int32_t g_dll = add_mod_folder("动态库命令 (" + std::to_string(mod_dlls.size()) + ")");
+                for (const auto* d : mod_dlls) {
+                    std::string ddet = "[" + base_name + "] 动态库命令 " + d->name;
+                    if (!d->library.empty() || !d->api.empty()) {
+                        ddet += " (" + d->library + (d->api.empty() ? "" : ("!" + d->api)) + ")";
+                    }
+                    if (!d->remark.empty()) ddet += "\n" + d->remark;
+                    const std::string dins = d->name + " ()";
+                    const int32_t did = app.prog_model.add(
+                        g_dll, d->name.c_str(), CompIcon::ProgDll, -1, "",
+                        -1, ddet.c_str(), dins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+                    auto& nd = app.prog_model.nodes[static_cast<size_t>(did)];
+                    nd.hint_kind = 16;
+                    nd.hint_id = d->id;
+                    nd.hint_owner = base_name;
+                }
+            }
+            if (!mod_consts.empty()) {
+                const int32_t g_cst = add_mod_folder("公开常量 (" + std::to_string(mod_consts.size()) + ")");
+                for (const auto* c : mod_consts) {
+                    const std::string val = ec::core::format_constant_display(*c);
+                    std::string cdet = "[" + base_name + "] 常量 #" + c->name;
+                    if (!val.empty()) cdet += " = " + val;
+                    if (!c->remark.empty()) cdet += "\n" + c->remark;
+                    const std::string cins = "#" + c->name;
+                    const int32_t cid = app.prog_model.add(
+                        g_cst, c->name.c_str(), CompIcon::ProgConst, -1, "",
+                        -1, cdet.c_str(), cins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
+                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
+                    auto& nd = app.prog_model.nodes[static_cast<size_t>(cid)];
+                    nd.hint_kind = 17;
+                    nd.hint_id = c->id;
+                    nd.hint_owner = base_name;
+                }
             }
         }
     }
@@ -960,6 +1199,261 @@ bool build_lib_node_doc(const IdeApp& app, const TreeNode& nd, core::HintTableDo
             if (!k) return false;
             *out = core::build_lib_constant_table(*k);
             return !out->empty();
+        }
+        default:
+            return false;
+        }
+    } catch (...) {
+        return false;
+    }
+}
+
+bool build_prog_module_node_doc(const IdeApp& app, const TreeNode& nd, core::HintTableDoc* out) {
+    if (!out || nd.hint_kind < 10 || !app.has_loaded_project) return false;
+    const auto& raw = app.project_doc.raw;
+    const auto& sdk = app.sdk_meta;
+    auto type_str = [&](uint32_t dt) -> std::string {
+        if (dt == 0u) return {};
+        std::string t = ec::core::type_name(raw, dt);
+        if (!t.empty() && !t.starts_with("类型_")) return t;
+        t = sdk.resolve_type_name(dt);
+        if (!t.empty()) return t;
+        return ec::core::type_name(raw, dt);
+    };
+    auto collect_attrs = [&](uint32_t target_id, uint32_t owner_id) {
+        std::vector<std::pair<std::string, std::string>> pairs;
+        for (const auto* ea : raw.extendedAttributes.FindForTarget(target_id, owner_id)) {
+            pairs.emplace_back(ea->name, ea->value);
+        }
+        return pairs;
+    };
+    const std::string mod_name = !nd.hint_owner.empty() ? nd.hint_owner : "易模块";
+    try {
+        switch (nd.hint_kind) {
+        case 10: { // 易模块根概要
+            if (nd.mod_index < 0 || static_cast<size_t>(nd.mod_index) >= raw.moduleRecords.modules.size()) return false;
+            const auto& m = raw.moduleRecords.modules[static_cast<size_t>(nd.mod_index)];
+            const std::string resolved = core::resolve_module_reference_path(
+                m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
+            auto in_ranges = [&](uint32_t id) {
+                const uint32_t hi = id & 0xFF000000u, lo = id & 0x00FFFFFFu;
+                for (const auto& r : m.ranges) {
+                    if ((r.id & 0xFF000000u) == hi && lo >= (r.id & 0x00FFFFFFu) && lo < (r.id & 0x00FFFFFFu) + r.count)
+                        return true;
+                }
+                return false;
+            };
+            size_t n_sub = 0, n_cls = 0, n_dt = 0, n_glb = 0, n_dll = 0, n_cst = 0;
+            std::unordered_set<uint32_t> cls_ids;
+            for (const auto& a : raw.program.assemblies) if (a.IsClass() && in_ranges(a.id)) { ++n_cls; cls_ids.insert(a.id); }
+            for (const auto& h : raw.program.handlers) if (in_ranges(h.id) && !cls_ids.contains(h.assembly)) ++n_sub;
+            for (const auto& dt : raw.program.dataTypes) if (in_ranges(dt.id)) ++n_dt;
+            for (const auto& g : raw.program.globals) if (in_ranges(g.id)) ++n_glb;
+            for (const auto& d : raw.program.dllCommands) if (in_ranges(d.id)) ++n_dll;
+            for (const auto& c : raw.resource.constants) if (in_ranges(c.id)) ++n_cst;
+            core::HintTableDoc doc;
+            doc.fixed_cols = 1;
+            core::HintSeg sg;
+            sg.weights = {0.24f, 0.76f};
+            sg.col_roles = {core::kHintRoleCmd, core::kHintRoleText};
+            sg.rows.push_back(core::ht::head({core::ht::cell("项目"), core::ht::cell("内容")}));
+            auto add_kv = [&](const char* k, const std::string& v, int32_t role = core::kHintRoleText) {
+                if (!v.empty()) sg.rows.push_back(core::ht::row({core::ht::cell(k), core::ht::cell(v, 1, role)}));
+            };
+            add_kv("模块名称", mod_name, core::kHintRoleCmd);
+            add_kv("状态", nd.hint_name.empty() ? "已加载" : nd.hint_name, core::kHintRoleVar);
+            add_kv("文件路径", !resolved.empty() ? resolved : m.path);
+            add_kv("公开接口",
+                   "子程序 " + std::to_string(n_sub) + "  ·  类模块 " + std::to_string(n_cls) +
+                   "  ·  数据类型 " + std::to_string(n_dt) + "  ·  全局变量 " + std::to_string(n_glb) +
+                   "  ·  DLL命令 " + std::to_string(n_dll) + "  ·  常量 " + std::to_string(n_cst),
+                   core::kHintRoleNote);
+            doc.segs.push_back(std::move(sg));
+            *out = std::move(doc);
+            return true;
+        }
+        case 11: { // 公开子程序 / 类公开方法
+            const eobjparse::sections::Handler* hp = nullptr;
+            for (const auto& h : raw.program.handlers) {
+                if (h.id == nd.hint_id) { hp = &h; break; }
+            }
+            if (!hp) return false;
+            core::SignatureHelpResult sig;
+            sig.active = true;
+            sig.callee_name = nd.hint_name.empty() ? hp->name : (nd.hint_name + "." + hp->name);
+            sig.return_type = type_str(hp->resultType);
+            sig.explain = hp->remark;
+            sig.attrs = collect_attrs(hp->id, 0u);
+            for (const auto& a : hp->argumentVariables) {
+                core::SignatureParam sp;
+                sp.name = a.name;
+                sp.type_name = type_str(a.type);
+                sp.optional = (a.flags & 0x0004u) != 0u;
+                std::string fl;
+                if (a.flags & 0x0002u) fl += "参考";
+                if (a.flags & 0x0004u) { if (!fl.empty()) fl += " "; fl += "可空"; }
+                if ((a.flags & 0x0008u) || !a.arrayBounds.empty()) { if (!fl.empty()) fl += " "; fl += "数组"; }
+                sp.flags = std::move(fl);
+                sp.remark = a.remark;
+                sp.attrs = collect_attrs(a.id, hp->id);
+                sig.params.push_back(std::move(sp));
+            }
+            const std::string owner = nd.hint_name.empty()
+                ? ("所属易模块: " + mod_name)
+                : ("所属类: " + nd.hint_name + "  ·  所属易模块: " + mod_name);
+            *out = core::build_sig_hint_table(sig, owner, hp->remark, /*is_public=*/true);
+            return !out->empty();
+        }
+        case 12: { // 模块公开类
+            const eobjparse::sections::Assembly* cls = raw.program.FindAssembly(nd.hint_id);
+            if (!cls) return false;
+            std::vector<const eobjparse::sections::Handler*> methods;
+            for (const auto& h : raw.program.handlers) {
+                if (h.assembly == cls->id && h.name != "_初始化" && h.name != "_销毁") methods.push_back(&h);
+            }
+            core::HintTableDoc doc;
+            doc.fixed_cols = 3;
+            const std::vector<float> w = {0.22f, 0.10f, 0.16f, 0.52f};
+            {
+                core::HintSeg sg;
+                sg.weights = w;
+                sg.col_roles = {core::kHintRoleCmd, core::kHintRoleVar, core::kHintRoleText, core::kHintRoleNote};
+                sg.rows.push_back(core::ht::head({core::ht::cell("类名"), core::ht::cell("公开"),
+                                                  core::ht::cell("所属易模块"), core::ht::cell("备注")}));
+                sg.rows.push_back(core::ht::row({core::ht::cell(cls->name), core::ht::cell("√"),
+                                                 core::ht::cell(mod_name),
+                                                 core::ht::cell(cls->remark.empty() ? "—" : cls->remark)}));
+                doc.segs.push_back(std::move(sg));
+            }
+            {
+                core::HintSeg sg;
+                sg.weights = w;
+                sg.col_roles = {core::kHintRoleParam, core::kHintRoleRet, core::kHintRoleText, core::kHintRoleNote};
+                sg.rows.push_back(core::ht::head({core::ht::cell("公开方法"), core::ht::cell("返回值"),
+                                                  core::ht::cell("参数数"), core::ht::cell("备注")}));
+                if (methods.empty()) {
+                    sg.rows.push_back(core::ht::row({core::ht::cell("该类暂无公开方法。", 4, core::kHintRoleText)}));
+                } else {
+                    for (const auto* mh : methods) {
+                        const std::string rt = type_str(mh->resultType);
+                        sg.rows.push_back(core::ht::row({
+                            core::ht::cell(mh->name),
+                            core::ht::cell(rt.empty() ? "无" : rt),
+                            core::ht::cell(std::to_string(mh->argumentVariables.size())),
+                            core::ht::cell(mh->remark.empty() ? "—" : mh->remark)}));
+                    }
+                }
+                doc.segs.push_back(std::move(sg));
+            }
+            *out = std::move(doc);
+            return true;
+        }
+        case 13: { // 模块公开数据类型
+            const eobjparse::sections::DataType* dtp = nullptr;
+            for (const auto& dt : raw.program.dataTypes) {
+                if (dt.id == nd.hint_id) { dtp = &dt; break; }
+            }
+            if (!dtp) return false;
+            core::UserTypeInfo uti;
+            uti.name = dtp->name;
+            uti.remark = dtp->remark;
+            uti.tag = "模块数据类型 · " + mod_name;
+            uti.is_public = true;
+            for (const auto& m : dtp->memberList) {
+                core::UserTypeMember um;
+                um.name = m.name;
+                um.type_text = type_str(m.type);
+                um.remark = m.remark;
+                um.is_array = (m.flags & 0x0008u) != 0u || !m.arrayBounds.empty();
+                uti.members.push_back(std::move(um));
+            }
+            *out = core::build_user_datatype_table(uti);
+            return !out->empty();
+        }
+        case 14: { // 模块数据类型成员
+            const eobjparse::sections::DataType* dtp = nullptr;
+            for (const auto& dt : raw.program.dataTypes) {
+                if (dt.id == nd.hint_id) { dtp = &dt; break; }
+            }
+            if (!dtp) return false;
+            for (const auto& m : dtp->memberList) {
+                if (m.name != nd.hint_name) continue;
+                core::UserVarInfo vi;
+                vi.name = m.name;
+                vi.type_text = type_str(m.type);
+                vi.remark = m.remark;
+                vi.attrs = collect_attrs(m.id, dtp->id);
+                vi.tag = "模块数据类型成员";
+                vi.owner_label = dtp->name + "  ·  所属易模块: " + mod_name;
+                vi.is_array = (m.flags & 0x0008u) != 0u || !m.arrayBounds.empty();
+                vi.is_byref = (m.flags & 0x0001u) != 0u;
+                *out = core::build_user_var_table(vi);
+                return !out->empty();
+            }
+            return false;
+        }
+        case 15: { // 模块公开全局变量
+            for (const auto& g : raw.program.globals) {
+                if (g.id != nd.hint_id) continue;
+                core::UserVarInfo vi;
+                vi.name = g.name;
+                vi.type_text = type_str(g.type);
+                vi.remark = g.remark;
+                vi.attrs = collect_attrs(g.id, 0u);
+                vi.tag = "模块全局变量";
+                vi.owner_label = "所属易模块: " + mod_name;
+                vi.is_public = true;
+                vi.is_array = (g.flags & 0x0008u) != 0u || !g.arrayBounds.empty();
+                *out = core::build_user_var_table(vi);
+                return !out->empty();
+            }
+            return false;
+        }
+        case 16: { // 模块公开 DLL 命令
+            for (const auto& d : raw.program.dllCommands) {
+                if (d.id != nd.hint_id) continue;
+                core::SignatureHelpResult sig;
+                sig.active = true;
+                sig.callee_name = d.name;
+                sig.return_type = type_str(d.returnType);
+                sig.explain = d.remark;
+                sig.attrs = collect_attrs(d.id, 0u);
+                for (const auto& p : d.parameterList) {
+                    core::SignatureParam sp;
+                    sp.name = p.name;
+                    sp.type_name = type_str(p.type);
+                    std::string fl;
+                    if (p.flags & 0x0001u) fl += "传址";
+                    if (p.flags & 0x0002u) { if (!fl.empty()) fl += " "; fl += "参考"; }
+                    if ((p.flags & 0x0008u) || !p.arrayBounds.empty()) { if (!fl.empty()) fl += " "; fl += "数组"; }
+                    sp.flags = std::move(fl);
+                    sp.remark = p.remark;
+                    sp.attrs = collect_attrs(p.id, d.id);
+                    sig.params.push_back(std::move(sp));
+                }
+                std::string owner = "所属易模块: " + mod_name;
+                if (!d.library.empty()) owner += "  ·  库文件: " + d.library;
+                if (!d.api.empty()) owner += "  ·  入口: " + d.api;
+                *out = core::build_sig_hint_table(sig, owner, d.remark, /*is_public=*/true);
+                return !out->empty();
+            }
+            return false;
+        }
+        case 17: { // 模块公开常量
+            for (const auto& c : raw.resource.constants) {
+                if (c.id != nd.hint_id) continue;
+                core::UserConstInfo ci;
+                ci.name = c.name;
+                ci.value = ec::core::format_constant_display(c);
+                ci.remark = c.remark;
+                ci.tag = "模块公开常量 · " + mod_name;
+                ci.is_public = true;
+                if (c.kind == edk::ids::ResourceKind::Picture) ci.type_name = "图片资源";
+                else if (c.kind == edk::ids::ResourceKind::Sound) ci.type_name = "声音资源";
+                *out = core::build_user_constant_table(ci);
+                return !out->empty();
+            }
+            return false;
         }
         default:
             return false;

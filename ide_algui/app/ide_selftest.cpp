@@ -683,6 +683,51 @@ int run_self_test(IdeApp& app) {
                 atd.segs[0].rows[1].cells[0].text == "可错误" && atd.segs[0].rows[1].cells[1].text == "真",
                 "提示表格化：单条属性表格（属性名|属性值）");
         }
+
+        // 支持库树双击仅展开/折叠 + 程序树 .ec 模块公开符号子树与表格提示
+        {
+            namespace fs = std::filesystem;
+            const fs::path real_jy = core::utf8_to_fs_path("ecom/精易模块[v11.1.5].ec");
+            if (fs::is_regular_file(real_jy)) {
+                IdeApp& a = app;
+                const bool prev_loaded = a.has_loaded_project;
+                const bool prev_empty = a.empty_workspace;
+                const auto prev_doc = a.project_doc;
+                core::IdeProjectDoc fresh_doc;
+                (void)core::create_new_project(core::ProjectTemplateKind::WinForm, "模块树自检", {}, fresh_doc);
+                a.project_doc = std::move(fresh_doc);
+                a.has_loaded_project = true;
+                a.empty_workspace = false;
+                std::string merr;
+                const bool added = core::add_module_reference(
+                    a.project_doc.raw, core::fs_path_to_utf8(fs::absolute(real_jy)), "", merr);
+                populate_program_tree(a);
+                int32_t mod_root_id = -1;
+                int32_t mod_sub_id = -1;
+                int32_t mod_dt_id = -1;
+                for (int32_t i = 0; i < static_cast<int32_t>(a.prog_model.nodes.size()); ++i) {
+                    const auto& n = a.prog_model.nodes[static_cast<size_t>(i)];
+                    if (n.node_kind == TreeNodeKind::ModuleRef && mod_root_id < 0) mod_root_id = i;
+                    if (n.node_kind == TreeNodeKind::ModuleSymbol && n.hint_kind == 11 && mod_sub_id < 0) mod_sub_id = i;
+                    if (n.node_kind == TreeNodeKind::ModuleSymbol && n.hint_kind == 13 && mod_dt_id < 0) mod_dt_id = i;
+                }
+                core::HintTableDoc d_root, d_sub, d_dt;
+                const bool ok_root = mod_root_id >= 0 &&
+                    !a.prog_model.nodes[static_cast<size_t>(mod_root_id)].kids.empty() &&
+                    !a.prog_model.nodes[static_cast<size_t>(mod_root_id)].initial_expanded &&
+                    build_prog_module_node_doc(a, a.prog_model.nodes[static_cast<size_t>(mod_root_id)], &d_root);
+                const bool ok_sub = mod_sub_id >= 0 &&
+                    build_prog_module_node_doc(a, a.prog_model.nodes[static_cast<size_t>(mod_sub_id)], &d_sub);
+                const bool ok_dt = mod_dt_id >= 0 &&
+                    build_prog_module_node_doc(a, a.prog_model.nodes[static_cast<size_t>(mod_dt_id)], &d_dt);
+                a.project_doc = prev_doc;
+                a.has_loaded_project = prev_loaded;
+                a.empty_workspace = prev_empty;
+                populate_program_tree(a);
+                req(added && ok_root && ok_sub && ok_dt,
+                    "程序树 .ec 易模块可展开公开符号子树与结构化表格提示");
+            }
+        }
     }
 
     std::printf("[easycore_ide] %s\n", ctx.ok ? "self-test OK" : "self-test FAILED");

@@ -2571,8 +2571,31 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
                 [&app, rid, lbl]() { delete_binary_resource_cmd(app, rid, lbl); });
             add_move_to_folder_submenu(rid);
             added_node_ops = true;
-        } else if (nd.node_kind == TreeNodeKind::ModuleRef || nd.doc_key == "dialog:module_manager") {
-            const bool is_mod_item = (nd.node_kind == TreeNodeKind::ModuleRef && nd.mod_index >= 0);
+        } else if (nd.node_kind == TreeNodeKind::ModuleRef || nd.node_kind == TreeNodeKind::ModuleSymbol ||
+                   nd.doc_key == "dialog:module_manager") {
+            const bool is_mod_item =
+                ((nd.node_kind == TreeNodeKind::ModuleRef || nd.node_kind == TreeNodeKind::ModuleSymbol) &&
+                 nd.mod_index >= 0);
+            if (nd.node_kind == TreeNodeKind::ModuleSymbol && !nd.insert_text.empty()) {
+                ctx_menu_add(app, -1, "复制符号到剪贴板", "Ctrl+C", 0, [&app, nd]() {
+                    if (app.window) {
+                        alg_clipboard_set_text(app.window, nd.insert_text.c_str());
+                        sync_status_and_title(app, ("已复制易模块符号: " + nd.insert_text).c_str());
+                    }
+                });
+            }
+            if (is_mod_item && (!nd.detail_text.empty() || nd.hint_kind >= 10)) {
+                ctx_menu_add(app, -1, "在底部「提示」栏查看完整说明", "", 0, [&app, nd]() {
+                    core::HintTableDoc doc;
+                    if (build_prog_module_node_doc(app, nd, &doc)) {
+                        show_ide_hint_doc(app, !nd.detail_text.empty() ? nd.detail_text : nd.label,
+                                          std::move(doc), true);
+                    } else if (!nd.detail_text.empty()) {
+                        show_ide_hint(app, nd.detail_text, true);
+                    }
+                });
+                algui_menu_add_separator(m, -1);
+            }
             if (is_mod_item) {
                 const int32_t mod_idx = nd.mod_index;
                 const size_t mi = static_cast<size_t>(nd.mod_index);
@@ -2582,7 +2605,13 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
                     resolved_ec = core::resolve_module_reference_path(
                         mr.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
                 }
-                ctx_menu_add(app, -1, "在模块查看器中查看 (EasyLibView)", "Enter",
+                ctx_menu_add(app, -1, "查看模块公开符号树...", "",
+                    resolved_ec.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
+                    [&app, mod_idx]() { open_module_builtin_dialog(app, mod_idx, true); });
+                ctx_menu_add(app, -1, "查看模块详细信息...", "",
+                    resolved_ec.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
+                    [&app, mod_idx]() { open_module_builtin_dialog(app, mod_idx, false); });
+                ctx_menu_add(app, -1, "在模块查看器中查看 (EasyLibView)", "",
                     resolved_ec.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
                     [&app, mod_idx]() { (void)open_module_in_easy_lib_view(app, mod_idx); });
                 algui_menu_add_separator(m, -1);
@@ -2738,6 +2767,59 @@ bool open_module_in_easy_lib_view(IdeApp& app, int32_t mod_index) {
     return open_in_easy_lib_view(app, resolved, m.name.empty() ? resolved : m.name);
 }
 
+namespace {
+
+void try_open_module_builtin_dialog_impl(IdeApp& app, const std::string& ec_path,
+                                         const std::string& fallback_name,
+                                         const std::string& password,
+                                         bool open_tree_directly, int attempt) {
+    core::EcModuleSummary sum;
+    std::string err;
+    const bool ok = core::inspect_ec_module_file(ec_path, password, sum, err);
+    if (sum.name.empty() && !fallback_name.empty()) sum.name = fallback_name;
+    if (!ok && (sum.needs_password || sum.wrong_password) && attempt < 3) {
+        std::string hint = "该易模块已加密，请输入查看密码。";
+        if (!sum.password_hint.empty()) hint += "（提示：" + sum.password_hint + "）";
+        if (attempt > 0) hint = "密码不正确，请重试。" + hint;
+        open_password_input_dialog(
+            app, true, nullptr, hint,
+            [&app, ec_path, fallback_name, sum, open_tree_directly, attempt](const std::string& pw, bool) {
+                if (pw.empty()) {
+                    if (open_tree_directly) open_module_tree_info_dialog(app, true, nullptr, app.window, &sum);
+                    else open_module_info_dialog(app, true, nullptr, app.window, &sum);
+                    return;
+                }
+                try_open_module_builtin_dialog_impl(app, ec_path, fallback_name, pw, open_tree_directly, attempt + 1);
+            },
+            app.window);
+        return;
+    }
+    if (ok && !password.empty()) {
+        core::remember_module_password(app.project_doc, ec_path, password);
+        populate_program_tree(app);
+    }
+    if (open_tree_directly) open_module_tree_info_dialog(app, true, nullptr, app.window, &sum);
+    else open_module_info_dialog(app, true, nullptr, app.window, &sum);
+}
+
+} // namespace
+
+void open_module_builtin_dialog(IdeApp& app, int32_t mod_index, bool open_tree_directly) {
+    if (!app.has_loaded_project || mod_index < 0 ||
+        static_cast<size_t>(mod_index) >= app.project_doc.raw.moduleRecords.modules.size()) {
+        return;
+    }
+    const auto& m = app.project_doc.raw.moduleRecords.modules[static_cast<size_t>(mod_index)];
+    const std::string resolved = core::resolve_module_reference_path(
+        m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
+    if (resolved.empty()) {
+        show_ide_toast(app, "模块文件缺失，请先在模块管理器中重定位: " + m.name, 1);
+        return;
+    }
+    const std::string pw = core::lookup_module_password(app.project_doc, m.path, m.name);
+    try_open_module_builtin_dialog_impl(app, resolved, m.name, pw, open_tree_directly, 0);
+}
+
 
 int32_t show_lib_tree_context_menu(IdeApp& app, int32_t node_id, float wx, float wy) {
     alg_widget m = prepare_context_menu(app);
@@ -2759,8 +2841,7 @@ int32_t show_lib_tree_context_menu(IdeApp& app, int32_t node_id, float wx, float
         }
         bool added_top = false;
         if (!owner_lib_path.empty()) {
-            const bool is_lib_root = (nd.icon == CompIcon::LibRoot && !nd.lib_path.empty());
-            ctx_menu_add(app, -1, "在支持库查看器中查看 (EasyLibView)", is_lib_root ? "Enter" : "", 0,
+            ctx_menu_add(app, -1, "在支持库查看器中查看 (EasyLibView)", "", 0,
                 [&app, owner_lib_path, owner_lib_label]() {
                     (void)open_in_easy_lib_view(app, owner_lib_path, owner_lib_label);
                 });
@@ -2768,7 +2849,7 @@ int32_t show_lib_tree_context_menu(IdeApp& app, int32_t node_id, float wx, float
         }
         if (!nd.detail_text.empty()) {
             ctx_menu_add(app, -1, "在底部「提示」栏查看完整说明",
-                (nd.icon == CompIcon::LibRoot && !nd.lib_path.empty()) ? "" : "Enter", 0,
+                nd.kids.empty() ? "Enter" : "", 0,
                 [&app, nd]() {
                     core::HintTableDoc doc;
                     if (build_lib_node_doc(app, nd, &doc)) {

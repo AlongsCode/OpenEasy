@@ -117,7 +117,10 @@ void save_ide_ui_state(IdeApp& app) {
     app.general_settings.toolbox_view_mode =
         (app.toolbox_mode == ALG_LIST_VIEW_ICON) ? "icon" :
         (app.toolbox_mode == ALG_LIST_VIEW_TILE) ? "tile" : "list";
-    if (app.dock && app.slot_docs) {
+    if (app.dock) {
+        if (const char* layout = algui_dock_export_layout(app.dock); layout && *layout) {
+            app.general_settings.dock_layout = layout;
+        }
         alg_rect rr{};
         bool have_right = false;
         if (app.slot_toolbox) have_right = algui_dock_pane_rect(app.dock, app.slot_toolbox, &rr) != 0;
@@ -600,11 +603,16 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
     app.last_caret_row = -1;
     app.last_caret_col = -1;
     bind_active_locate_bar(app, tab_idx);
+    // 悬浮到独立窗口的面板保持用户放置，不随页面切换自动隐藏
+    const bool toolbox_floating =
+        app.slot_toolbox && app.window && alg_widget_window(app.slot_toolbox) != app.window;
+    const bool align_tb_floating =
+        app.slot_align_tb && app.window && alg_widget_window(app.slot_align_tb) != app.window;
     if (app.empty_workspace) {
-        if (app.dock && app.slot_toolbox) {
+        if (app.dock && app.slot_toolbox && !toolbox_floating) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
         }
-        if (app.dock && app.slot_align_tb) {
+        if (app.dock && app.slot_align_tb && !align_tb_floating) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
         }
         if (app.dock && app.slot_prog) {
@@ -629,11 +637,11 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         }
         app.last_code_tab_index = tab_idx;
     }
-    // 窗口组件箱：设计页显示、代码页隐藏；对齐工具条与设计器页面绑定显示/隐藏
-    if (app.dock && app.slot_toolbox) {
+    // 窗口组件箱：设计页显示、代码页隐藏；对齐工具条与设计器页面绑定显示/隐藏（悬浮窗不自动隐藏）
+    if (app.dock && app.slot_toolbox && !toolbox_floating) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, is_designer && app.toolbox_visible_pref);
     }
-    if (app.dock && app.slot_align_tb) {
+    if (app.dock && app.slot_align_tb && !align_tb_floating) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, is_designer);
     }
     // 左侧停靠页自动切换：切到设计器页时显示「属性」，切到代码页时仅在当前停在「属性」页才切回「程序」（不打断正在查看「支持库」）

@@ -2057,7 +2057,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.general_settings = core::load_ide_general_settings();
     app.recent_files = core::load_ide_recent_files();
     app.show_grid = app.general_settings.show_design_grid;
-    app.win32_dsl_default_collapsed = app.general_settings.dsl_source_collapsed;
+    if (!app.suppress_mru_persist) {
+        app.win32_dsl_default_collapsed = app.general_settings.dsl_source_collapsed;
+    }
 
     // 1) 暗/亮双套图标表 + 4 行双主题工具条图集
     app.icons.resize(static_cast<size_t>(CompIcon::Count), 0);
@@ -2153,6 +2155,29 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     alg_widget_set_style_number(app.dock, "dock-toolbar-wrap", 1.0f, ALG_STYLE_ANY_STATE);
     app.slot_align_tb  = add_dock_toolbar(app, true, app.slot_build_tb, ALGUI_DOCK_RIGHT);
     alg_widget_set_style_number(app.slot_align_tb, "dock-toolbar-inset", 0.0f, ALG_STYLE_ANY_STATE);
+
+    // 给所有停靠面板登记稳定键，再恢复上次保存的完整布局（停靠树/宽度高度/分组/悬浮窗）
+    algui_dock_set_pane_key(app.dock, app.slot_docs,       "docs");
+    algui_dock_set_pane_key(app.dock, app.slot_lib,        "lib");
+    algui_dock_set_pane_key(app.dock, app.slot_prog,       "prog");
+    algui_dock_set_pane_key(app.dock, app.slot_prop,       "prop");
+    algui_dock_set_pane_key(app.dock, app.slot_toolbox,    "toolbox");
+    algui_dock_set_pane_key(app.dock, app.slot_ai,         "ai");
+    algui_dock_set_pane_key(app.dock, app.slot_hint,       "hint");
+    algui_dock_set_pane_key(app.dock, app.slot_errors,     "errors");
+    algui_dock_set_pane_key(app.dock, app.slot_output,     "output");
+    algui_dock_set_pane_key(app.dock, app.slot_sym,        "sym");
+    algui_dock_set_pane_key(app.dock, app.slot_stk,        "stk");
+    algui_dock_set_pane_key(app.dock, app.slot_var,        "var");
+    algui_dock_set_pane_key(app.dock, app.slot_wat,        "wat");
+    algui_dock_set_pane_key(app.dock, app.slot_telemetry,  "telemetry");
+    algui_dock_set_pane_key(app.dock, app.slot_std_tb,     "std_tb");
+    algui_dock_set_pane_key(app.dock, app.slot_build_tb,   "build_tb");
+    algui_dock_set_pane_key(app.dock, app.slot_align_tb,   "align_tb");
+    if (!app.suppress_mru_persist && !app.general_settings.dock_layout.empty()) {
+        // 此时输出面板尚未挂载，导入失败直接保留默认布局。
+        algui_dock_import_layout(app.dock, app.general_settings.dock_layout.c_str());
+    }
 
     // 4) 中央文档宿主容器：在 VS 2026 卡片式 Tabbed MDI（doc_tabs）与空工作区起始页（welcome_panel）间零重建切换
     auto docs_host = algui::column(algui::Ui(app.slot_docs)).gap(0.0f);
@@ -2799,6 +2824,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         rebuild_toolbox(*static_cast<IdeApp*>(u));
     }, &app);
     const alg_list_view_mode saved_tb_mode =
+        app.suppress_mru_persist ? ALG_LIST_VIEW_LIST :
         (app.general_settings.toolbox_view_mode == "icon") ? ALG_LIST_VIEW_ICON :
         (app.general_settings.toolbox_view_mode == "tile") ? ALG_LIST_VIEW_TILE : ALG_LIST_VIEW_LIST;
     apply_toolbox_mode(app, start_icon_mode ? ALG_LIST_VIEW_ICON : saved_tb_mode);

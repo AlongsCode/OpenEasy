@@ -324,6 +324,46 @@ int run_self_test(IdeApp& app) {
     selftest_detail::run_selftest_editor_flow_and_waves(ctx);
     selftest_detail::run_selftest_designer_and_project(ctx);
 
+    {
+        const char* baseline = algui_dock_export_layout(app.dock);
+        const std::string base_json = baseline ? baseline : "";
+        const bool base_ok = !base_json.empty() &&
+            algui_dock_pane_rect(app.dock, app.slot_prog, &pane_r) == 1;
+        const char* custom =
+            "{\"version\":1,\"root\":{\"horizontal\":true,\"fraction\":0.32,"
+            "\"a\":{\"tabs\":[\"prog\",\"lib\"],\"selected\":\"lib\"},"
+            "\"b\":{\"horizontal\":false,\"fraction\":0.62,"
+            "\"a\":{\"tabs\":[\"hint\",\"output\"],\"selected\":\"output\"},"
+            "\"b\":{\"tabs\":[\"toolbox\"]}}},"
+            "\"parked\":[],\"edgeTabs\":[],"
+            "\"floats\":[{\"x\":180,\"y\":160,\"w\":360,\"h\":280,\"compact\":false,"
+            "\"tree\":{\"tabs\":[\"ai\"]},"
+            "\"return\":{\"side\":0,\"outer\":false,\"fraction\":0.5,\"index\":0,"
+            "\"anchor\":\"prog\",\"siblings\":[\"prog\",\"lib\"]}}]}";
+        const bool imp_ok = algui_dock_import_layout(app.dock, custom) == 1;
+        const bool floated = imp_ok && alg_widget_window(app.slot_ai) != app.window;
+        alg_rect lib_r{}, prog_custom{}, hint_r{}, out_r{}, tb_custom_r{};
+        const bool grouped_ok = imp_ok &&
+            algui_dock_pane_rect(app.dock, app.slot_prog, &prog_custom) == 1 &&
+            algui_dock_pane_rect(app.dock, app.slot_lib, &lib_r) == 1 &&
+            algui_dock_pane_rect(app.dock, app.slot_hint, &hint_r) == 1 &&
+            algui_dock_pane_rect(app.dock, app.slot_output, &out_r) == 1 &&
+            algui_dock_pane_rect(app.dock, app.slot_toolbox, &tb_custom_r) == 1 &&
+            std::fabs(lib_r.w - prog_custom.w) < 2.0f &&
+            std::fabs(hint_r.w - out_r.w) < 2.0f &&
+            std::fabs(hint_r.w - tb_custom_r.w) < 2.0f &&
+            tb_custom_r.y > hint_r.y + 10.0f;
+        const bool back_ok = !base_json.empty() &&
+            algui_dock_import_layout(app.dock, base_json.c_str()) == 1;
+        alg_rect prog_after{};
+        const bool restored = back_ok &&
+            algui_dock_pane_rect(app.dock, app.slot_prog, &prog_after) == 1 &&
+            std::fabs(prog_after.w - pane_r.w) < 2.0f &&
+            alg_widget_window(app.slot_ai) == app.window;
+        req(base_ok && imp_ok && floated && grouped_ok && restored,
+            "停靠布局快照导出/恢复（分组/分割/悬浮窗口与回归主窗口）");
+    }
+
     std::printf("[easycore_ide] %s\n", ctx.ok ? "self-test OK" : "self-test FAILED");
     return ctx.ok ? 0 : 1;
 }

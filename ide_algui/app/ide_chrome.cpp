@@ -2915,6 +2915,11 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
 
     auto& d_out = mount(app.slot_output, kOutputPanelJson);
     app.out_console = d_out.find("out_console");
+    if (app.out_console) {
+        algui_console_on_context_menu(app.out_console, [](alg_widget, float wx, float wy, void* u) -> int32_t {
+            return show_output_console_context_menu(*static_cast<IdeApp*>(u), wx, wy);
+        }, &app);
+    }
     app.out_auto_clear = d_out.find("out_auto_clear");
     if (app.out_auto_clear) {
         algui_check_box_set_checked(app.out_auto_clear,

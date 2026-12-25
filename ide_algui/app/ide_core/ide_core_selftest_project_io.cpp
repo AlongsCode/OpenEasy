@@ -3,6 +3,7 @@
 #include "ide_core/ide_build_service.hpp"
 #include "ide_core/ide_color_share.hpp"
 #include "ide_core/ide_designer_ops.hpp"
+#include "ide_core/ide_ez_project_io.hpp"
 #include "ide_core/ide_resource_utils.hpp"
 #include "ide_core/ide_settings.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
@@ -731,6 +732,295 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             uok = uok && !ide::core::extract_zip_file_native(
                 fs_path_to_utf8(evil_zip), fs_path_to_utf8(upd_app), slip_err);
             req(uok, "原生自更新器 STORE/DEFLATE 解压、中文路径原子替换与 Zip-Slip 拦截");
+        }
+    }
+
+    // 易模块引用全量声明桩同步：公开数据类型/类/方法/子程序/全局/DLL/常量、实时校验/补全/签名/悬停、程序树隐藏、.eproj 不泄漏与移除清理
+    {
+        IdeProjectDoc mod;
+        CodeCommitResult c1, c2, c3, c4, c5, c6;
+        const bool mod_init_ok = create_new_project(ProjectTemplateKind::WinModule, "模拟精易模块", {}, mod) &&
+            commit_constants_source(mod.raw, edk::ids::ResourceKind::Constant,
+                ".版本 2\n.常量 模块标识, \"JY-OK\", 公开\n.常量 私有模块常量, 1\n", c1) &&
+            commit_datatypes_source(mod.raw,
+                ".版本 2\n.数据类型 精易_模块信息, 公开\n"
+                "    .成员 模块名, 文本型\n"
+                "    .成员 模块句柄, 整数型\n"
+                ".数据类型 私有内部结构\n"
+                "    .成员 内部值, 整数型\n", sdk, c2) &&
+            commit_globals_source(mod.raw,
+                ".版本 2\n.全局变量 模块全局计数, 整数型, 公开\n"
+                ".全局变量 私有全局, 整数型\n", sdk, c3) &&
+            commit_dll_commands_source(mod.raw,
+                ".版本 2\n.DLL命令 模块外部API, 整数型, 公开\n"
+                ".DLL库 kernel32.dll\n.DLL入口 GetTickCount\n"
+                ".DLL参数 值, 整数型\n", sdk, c4) &&
+            commit_assembly_source(mod.raw, 0,
+                ".版本 2\n.程序集 进程操作集\n"
+                ".子程序 进程_名取ID, 整数型, 公开\n"
+                ".参数 进程名, 文本型\n"
+                ".参数 是否区分大小写, 逻辑型, 可空\n"
+                "返回 (0)\n\n"
+                ".子程序 进程_ID取模块, 整数型, 公开\n"
+                ".参数 进程ID, 整数型, 可空\n"
+                ".参数 模块信息数组, 精易_模块信息, 参考 可空 数组\n"
+                "返回 (0)\n\n"
+                ".子程序 调试输出, , 公开\n"
+                ".参数 内容, 通用型\n\n"
+                ".子程序 异步可错拉取, 文本型, 公开\n"
+                "    .属性 异步, 真\n"
+                "    .属性 可错误, 真\n"
+                "返回 (\"ok\")\n\n"
+                ".子程序 内部辅助, 整数型\n"
+                "返回 (0)\n", sdk, c5);
+        const size_t mod_cls_idx = insert_new_assembly(mod.raw, true, "类_测试器");
+        const bool mod_cls_ok = commit_assembly_source(mod.raw, mod_cls_idx,
+            ".版本 2\n.类 类_测试器, , 公开\n"
+            ".子程序 取名称, 文本型, 公开\n"
+            "返回 (\"ok\")\n"
+            ".子程序 私有方法, 整数型\n"
+            "返回 (0)\n", sdk, c6);
+        req(mod_init_ok && mod_cls_ok, "易模块夹具构建（常量/类型/全局/DLL/子程序/类）");
+
+        eobjparse::PublishModuleOptions pub_opt;
+        pub_opt.stripUserInfoAuthor = false;
+        auto ec_bytes = eobjparse::PublishModuleArchive(mod.raw, pub_opt);
+        const fs::path ec_file = tmp / "mock_jy.ec";
+        if (ec_bytes) {
+            write_test_file(ec_file, {reinterpret_cast<const char*>(ec_bytes->data()), ec_bytes->size()});
+        }
+        const std::string ec_u8 = fs_path_to_utf8(ec_file);
+
+        IdeProjectDoc host;
+        std::string err;
+        const bool add_ok = ec_bytes.has_value() &&
+            create_new_project(ProjectTemplateKind::WinConsole, "模块宿主联调", {}, host) &&
+            add_module_reference(host.raw, ec_u8, "", err) &&
+            host.raw.moduleRecords.modules.size() == 1u &&
+            !host.raw.moduleRecords.modules[0].ranges.empty() &&
+            host.raw.auxInfo2.present;
+        req(add_ok, "易模块引用全量声明桩同步（ranges 与 AuxInfo2 生成）");
+
+        const std::string host_src =
+            ".版本 2\n"
+            ".程序集 程序集1\n"
+            ".程序集变量 pt, 精易_模块信息, , \"0\"\n"
+            ".程序集变量 测试对象, 类_测试器\n\n"
+            ".子程序 _启动子程序, 整数型\n"
+            ".局部变量 进程ID, 整数型\n"
+            ".局部变量 mun, 整数型\n"
+            ".局部变量 名, 文本型\n\n"
+            "进程ID ＝ 进程_名取ID (“QQ.exe”, )\n"
+            "mun ＝ 进程_ID取模块 (进程ID, pt)\n"
+            "调试输出 (mun)\n"
+            "名 ＝ pt [1].模块名\n"
+            "名 ＝ 测试对象.取名称 ()\n"
+            "名 ＝ #模块标识\n"
+            "模块全局计数 ＝ 模块外部API (1)\n"
+            "返回 (0)\n";
+        CodeCommitResult hcr;
+        const bool commit_ok = add_ok && commit_assembly_source(host.raw, 0, host_src, sdk, hcr) && hcr.ok &&
+            std::none_of(hcr.diagnostics.begin(), hcr.diagnostics.end(),
+                         [](const CodeCompileDiagnostic& d) { return d.kind == 0; });
+        if (!commit_ok) {
+            for (const auto& d : hcr.diagnostics) {
+                std::fprintf(stderr, "  [host_commit] L%d %s: %s\n", d.line, d.code.c_str(), d.message.c_str());
+            }
+        }
+        req(commit_ok, "易模块宿主代码提交（精易_模块信息 数组、类方法、常量/全局/DLL）");
+
+        // 实时单行校验：精确复现工单语句均零错误零误警
+        const auto* h_asm = &host.raw.program.assemblies[0];
+        auto live_ok = [&](std::string_view stmt) {
+            const auto d = validate_live_statement(host.raw, h_asm, sdk, host_src, "_启动子程序", stmt);
+            if (!d.ok || d.is_warning) {
+                std::fprintf(stderr, "  [live_fail] %.*s -> ok=%d warn=%d %s: %s\n",
+                    static_cast<int>(stmt.size()), stmt.data(), d.ok ? 1 : 0, d.is_warning ? 1 : 0,
+                    d.code.c_str(), d.message.c_str());
+            }
+            return d.ok && !d.is_warning;
+        };
+        const bool all_live_ok = commit_ok &&
+            live_ok("进程ID ＝ 进程_名取ID (“QQ.exe”, )") &&
+            live_ok("mun ＝ 进程_ID取模块 (进程ID, pt)") &&
+            live_ok("调试输出 (mun)") &&
+            live_ok("名 ＝ pt [1].模块名") &&
+            live_ok("名 ＝ 测试对象.取名称 ()") &&
+            live_ok("名 ＝ #模块标识") &&
+            live_ok("模块全局计数 ＝ 模块外部API (1)");
+        req(all_live_ok, "易模块实时单行语句校验零错误零误警");
+
+        // 自动补全、参数签名提示与悬停提示（零 __HIDDEN_TEMP_MOD__ 泄漏）
+        auto make_creq = [&](std::string_view line, CompletionCellRole role = CompletionCellRole::Statement) {
+            CompletionRequest q;
+            q.project = &host.raw;
+            q.assembly = h_asm;
+            q.handler = &host.raw.program.handlers[0];
+            q.sdk = &sdk;
+            q.live_active_source = host_src;
+            q.live_active_sub = "_启动子程序";
+            q.line_utf8 = line;
+            q.caret_byte = line.size();
+            q.role = role;
+            q.manual_trigger = true;
+            return q;
+        };
+        const auto r_types = collect_ide_completions(make_creq("精易", CompletionCellRole::TypeDecl));
+        const auto r_cls_t = collect_ide_completions(make_creq("类_测试", CompletionCellRole::TypeDecl));
+        const auto r_mem   = collect_ide_completions(make_creq("pt [1]."));
+        const auto r_cmem  = collect_ide_completions(make_creq("测试对象."));
+        const auto r_const = collect_ide_completions(make_creq("#模块"));
+        const auto r_sub   = collect_ide_completions(make_creq("进程_"));
+        const auto r_glb   = collect_ide_completions(make_creq("模块全局"));
+        const auto r_dll   = collect_ide_completions(make_creq("模块外部"));
+        const auto sig_mod = resolve_signature_help(make_creq("进程_名取ID (“QQ.exe”, "));
+        HoverTipRequest hreq;
+        hreq.project = &host.raw; hreq.assembly = h_asm; hreq.handler = &host.raw.program.handlers[0];
+        hreq.sdk = &sdk; hreq.live_active_source = host_src; hreq.live_active_sub = "_启动子程序";
+        hreq.line_utf8 = "进程ID ＝ 进程_名取ID (“QQ.exe”, )";
+        hreq.hover_byte = hreq.line_utf8.find("进程_名取ID");
+        const auto tip_sub = resolve_ide_hover_tip(hreq);
+        const bool intel_ok = add_ok &&
+            has_completion_label(r_types, "精易_模块信息") &&
+            has_completion_label(r_cls_t, "类_测试器") &&
+            has_completion_label(r_mem, "模块名") && has_completion_label(r_mem, "模块句柄") &&
+            has_completion_label(r_cmem, "取名称") &&
+            has_completion_label(r_const, "#模块标识") &&
+            has_completion_label(r_sub, "进程_名取ID") && has_completion_label(r_sub, "进程_ID取模块") &&
+            has_completion_label(r_glb, "模块全局计数") &&
+            has_completion_label(r_dll, "模块外部API") &&
+            sig_mod.active && sig_mod.active_param == 1 && sig_mod.params.size() == 2u && sig_mod.params[1].optional &&
+            tip_sub.active && tip_sub.meta_line.contains("模拟精易模块") &&
+            !tip_sub.meta_line.contains("__HIDDEN_TEMP_MOD__");
+        if (!intel_ok) {
+            std::fprintf(stderr, "  [intel] types=%d cls=%d mem=%d/%d cmem=%d const=%d sub=%d/%d glb=%d dll=%d sig=%d/%d/%zu/%d tip=%d meta='%s'\n",
+                has_completion_label(r_types, "精易_模块信息"), has_completion_label(r_cls_t, "类_测试器"),
+                has_completion_label(r_mem, "模块名"), has_completion_label(r_mem, "模块句柄"),
+                has_completion_label(r_cmem, "取名称"), has_completion_label(r_const, "#模块标识"),
+                has_completion_label(r_sub, "进程_名取ID"), has_completion_label(r_sub, "进程_ID取模块"),
+                has_completion_label(r_glb, "模块全局计数"), has_completion_label(r_dll, "模块外部API"),
+                sig_mod.active, sig_mod.active_param, sig_mod.params.size(),
+                (sig_mod.params.size() > 1 ? (sig_mod.params[1].optional ? 1 : 0) : -1),
+                tip_sub.active, tip_sub.meta_line.c_str());
+        }
+        req(intel_ok, "易模块自动补全、参数签名提示与悬停归属展示");
+
+        // 程序树可见性：仅用户程序集可见，模块类桩与 __HIDDEN_TEMP_MOD__ 全隐藏
+        const auto vis = compute_program_tree_assembly_visibility(host.raw);
+        bool tree_hidden_ok = !vis.empty() && vis[0] == 1u;
+        for (size_t i = 1; i < vis.size(); ++i) {
+            if (vis[i] != 0u) tree_hidden_ok = false;
+        }
+        req(tree_hidden_ok, "易模块程序树隐藏模块类桩与容器");
+
+        // .eproj 导出不泄漏模块桩，且从 .eproj 重新加载可恢复完整模块桩并通过编译
+        const fs::path ez_dir = tmp / "mock_jy_ez";
+        fs::path ez_manifest;
+        EzSaveOptions ez_opts;
+        ez_opts.write_workspace_state = false;
+        ez_opts.write_gitignore = false;
+        IdeProjectDoc ez_re;
+        const bool ez_ok = save_project_as_ez_dir(host, sdk, ez_dir, ez_opts, err, &ez_manifest) &&
+            !fs::exists(ez_dir / "src" / "types.type.ez") &&
+            !fs::exists(ez_dir / "src" / "globals.global.ez") &&
+            !fs::exists(ez_dir / "src" / "extern.extern.ez") &&
+            !fs::exists(ez_dir / "src" / "consts.const.ez") &&
+            load_project_from_ez_dir(ez_manifest, sdk, ez_re, nullptr, err) &&
+            !ez_re.raw.moduleRecords.modules.empty() &&
+            !ez_re.raw.moduleRecords.modules[0].ranges.empty();
+        req(ez_ok, "易模块 .eproj 导出不泄漏声明桩且重载恢复");
+
+        // .e 保存/重载 + 旧空 ranges 自动补齐 + refresh 幂等不重复 + remove_module_reference 全量清理
+        const std::string host_e = fs_path_to_utf8(tmp / "mock_jy_host.e");
+        IdeProjectDoc host_re, legacy_empty, legacy_re;
+        auto ranges_equal = [](const std::vector<eobjparse::sections::ModuleIdRange>& a,
+                               const std::vector<eobjparse::sections::ModuleIdRange>& b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i) {
+                if (a[i].id != b[i].id || a[i].count != b[i].count) return false;
+            }
+            return true;
+        };
+        const bool e_rt_ok = save_project_to_file(host, host_e, err) &&
+            load_project_from_file(host_e, "", host_re, err) &&
+            ranges_equal(host_re.raw.moduleRecords.modules[0].ranges,
+                         host.raw.moduleRecords.modules[0].ranges);
+        req(e_rt_ok, "易模块 .e 保存重载保持 ranges 一致");
+
+        // 模拟旧版 IDE 产出的空 ranges .e 文件：打开时应自动补全桩，随后 refresh 幂等不重复
+        bool legacy_ok = create_new_project(ProjectTemplateKind::WinConsole, "旧空区间宿主", {}, legacy_empty);
+        {
+            eobjparse::sections::ModuleRecord empty_rec;
+            empty_rec.version = 2u;
+            empty_rec.name = "模拟精易模块";
+            empty_rec.path = ec_u8;
+            legacy_empty.raw.moduleRecords.present = true;
+            legacy_empty.raw.moduleRecords.modules.push_back(std::move(empty_rec));
+            eobjparse::sections::SyncModuleRecords2(legacy_empty.raw.moduleRecords2, 1u);
+        }
+        const std::string legacy_e = fs_path_to_utf8(tmp / "mock_jy_legacy_empty.e");
+        ModuleRefreshResult r_idem;
+        legacy_ok = legacy_ok && save_project_to_file(legacy_empty, legacy_e, err) &&
+            load_project_from_file(legacy_e, "", legacy_re, err) &&
+            !legacy_re.raw.moduleRecords.modules[0].ranges.empty() &&
+            resolve_type_name(legacy_re.raw, sdk, "精易_模块信息") != 0u;
+        const size_t dt_n_before = legacy_re.raw.program.dataTypes.size();
+        const size_t h_n_before = legacy_re.raw.program.handlers.size();
+        legacy_ok = legacy_ok && refresh_module_reference(legacy_re, 0u, "", r_idem, err) &&
+            legacy_re.raw.program.dataTypes.size() == dt_n_before &&
+            legacy_re.raw.program.handlers.size() == h_n_before;
+        req(legacy_ok, "易模块旧空 ranges 打开自动补齐与 refresh 幂等");
+
+        // 移除模块引用后彻底清理所有桩（数据类型/类/容器/子程序/全局/DLL/常量/AuxInfo2/扩展属性）
+        const bool mod_attr_synced = std::any_of(
+            host.raw.extendedAttributes.entries.begin(), host.raw.extendedAttributes.entries.end(),
+            [](const auto& ea) { return ea.name == "异步"; }) &&
+            std::any_of(
+            host.raw.extendedAttributes.entries.begin(), host.raw.extendedAttributes.entries.end(),
+            [](const auto& ea) { return ea.name == "可错误"; });
+        const bool rm_ok = e_rt_ok && mod_attr_synced && remove_module_reference(host_re.raw, 0u, err) &&
+            host_re.raw.moduleRecords.modules.empty() &&
+            host_re.raw.program.dataTypes.empty() &&
+            host_re.raw.program.globals.empty() &&
+            host_re.raw.program.dllCommands.empty() &&
+            host_re.raw.resource.constants.empty() &&
+            host_re.raw.program.assemblies.size() == 1u &&
+            host_re.raw.program.handlers.size() == 1u &&
+            host_re.raw.auxInfo2.records.empty() &&
+            host_re.raw.extendedAttributes.entries.empty();
+        req(rm_ok, "易模块扩展属性(@异步/@可错误)同步与移除彻底清理");
+
+        // 真实 bin/ecom/精易模块[v11.1.5].ec 实测（精确复现新建工程引用精易模块声明 精易_模块信息 数组）
+        const fs::path real_jy = fs::path("bin") / "ecom" / utf8_to_fs_path("精易模块[v11.1.5].ec");
+        if (fs::is_regular_file(real_jy, ec)) {
+            IdeProjectDoc jy_host;
+            std::string jerr;
+            CodeCommitResult jcr;
+            const std::string jy_src =
+                ".版本 2\n"
+                ".程序集 窗口程序集_启动窗口\n"
+                ".程序集变量 pt, 精易_模块信息, , \"0\"\n"
+                ".程序集变量 进程ID, 整数型\n"
+                ".程序集变量 mun, 整数型\n\n"
+                ".子程序 _按钮1_被单击\n"
+                "进程ID ＝ 进程_名取ID (“QQ.exe”, )\n"
+                "mun ＝ 进程_ID取模块 (进程ID, pt)\n"
+                "输出调试文本 (到文本 (mun))\n";
+            size_t asm_idx = 0;
+            const bool jy_ok =
+                create_new_project(ProjectTemplateKind::WinForm, "精易实测", {}, jy_host) &&
+                ensure_form_assembly(jy_host.raw, 0u, asm_idx) &&
+                add_module_reference(jy_host.raw, fs_path_to_utf8(real_jy), "", jerr) &&
+                commit_assembly_source(jy_host.raw, asm_idx, jy_src, sdk, jcr) && jcr.ok &&
+                std::none_of(jcr.diagnostics.begin(), jcr.diagnostics.end(),
+                             [](const CodeCompileDiagnostic& d) { return d.kind == 0; });
+            if (!jy_ok) {
+                std::fprintf(stderr, "  [real_jy] err='%s' diags=%zu\n", jerr.c_str(), jcr.diagnostics.size());
+                for (const auto& d : jcr.diagnostics) {
+                    std::fprintf(stderr, "    L%d %s: %s\n", d.line, d.code.c_str(), d.message.c_str());
+                }
+            }
+            req(jy_ok, "真实 精易模块[v11.1.5].ec 新建工程引用与 精易_模块信息 声明校验");
         }
     }
 }

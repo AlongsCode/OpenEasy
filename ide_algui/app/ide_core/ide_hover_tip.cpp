@@ -494,11 +494,15 @@ bool build_type_hover_tip(const CompletionRequest& creq,
     if (creq.project) {
         for (const auto& dt : creq.project->program.dataTypes) {
             if (dt.name != type_name) continue;
+            const std::string_view mod_name = (dt.flags & 0x02u)
+                ? find_module_name_for_id(*creq.project, dt.id) : std::string_view{};
             out.active = true;
             out.kind = CompletionKind::Type;
-            out.kind_tag = "自定义数据类型";
+            out.kind_tag = !mod_name.empty() ? "模块数据类型" : "自定义数据类型";
             out.title = dt.name;
-            out.meta_line = "成员数: " + std::to_string(dt.memberList.size());
+            out.meta_line = join_meta(
+                !mod_name.empty() ? ("所属易模块: " + std::string(mod_name)) : std::string{},
+                "成员数: " + std::to_string(dt.memberList.size()));
             std::string desc = dt.remark;
             if (!dt.memberList.empty()) {
                 if (!desc.empty()) desc.push_back('\n');
@@ -519,22 +523,28 @@ bool build_type_hover_tip(const CompletionRequest& creq,
         }
         for (const auto& a : creq.project->program.assemblies) {
             if (!a.IsClass() || a.name != type_name) continue;
+            std::string_view mod_name;
+            const bool is_mod_cls = is_imported_module_assembly(*creq.project, a, &mod_name);
             out.active = true;
             out.kind = CompletionKind::Type;
-            out.kind_tag = "类模块";
+            out.kind_tag = (is_mod_cls && !mod_name.empty()) ? "模块类" : "类模块";
             out.title = a.name;
             size_t mcnt = 0;
             for (const auto& h : creq.project->program.handlers) {
                 if (h.assembly == a.id) ++mcnt;
             }
             std::string base_str;
-            if (a.baseClass != 0u) {
+            if (a.baseClass != 0u && a.baseClass != 0xFFFFFFFFu) {
                 const std::string bn = describe_type(creq.project, creq.sdk, a.baseClass);
                 if (!bn.empty()) base_str = "基类: " + bn;
             }
-            out.meta_line = join_meta(base_str,
+            std::string mod_str = (is_mod_cls && !mod_name.empty())
+                ? ("所属易模块: " + std::string(mod_name)) : std::string{};
+            out.meta_line = join_meta(
+                join_meta(mod_str, base_str),
                 "成员: " + std::to_string(a.variableList.size()) + "  ·  方法: " + std::to_string(mcnt));
-            out.description = a.remark.empty() ? "工程内定义的类模块。" : a.remark;
+            out.description = a.remark.empty()
+                ? (is_mod_cls ? "易模块公开类模块。" : "工程内定义的类模块。") : a.remark;
             return true;
         }
         for (const auto& f : visible_forms(*creq.project)) {
@@ -632,22 +642,34 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
         return true;
     }
 
-    // 2) 已保存工程常量/资源
+    // 2) 已保存工程常量/资源（含已引用易模块公开常量桩）
     if (creq.project) {
         for (const auto& c : creq.project->resource.constants) {
-            if (c.hidden || c.name != name_no_hash) continue;
+            if (c.name != name_no_hash) continue;
+            const std::string_view mod_name = c.hidden
+                ? find_module_name_for_id(*creq.project, c.id) : std::string_view{};
+            if (c.hidden && mod_name.empty()) continue;
             out.active = true;
             out.kind = CompletionKind::Constant;
             const bool is_pic = (c.kind == edk::ids::ResourceKind::Picture);
             const bool is_snd = (c.kind == edk::ids::ResourceKind::Sound);
-            out.kind_tag = is_pic ? "图片资源" : (is_snd ? "声音资源" : "工程常量");
+            if (!mod_name.empty()) {
+                out.kind_tag = is_pic ? "模块图片资源" : (is_snd ? "模块声音资源" : "模块常量");
+            } else {
+                out.kind_tag = is_pic ? "图片资源" : (is_snd ? "声音资源" : "工程常量");
+            }
             out.title = "#" + c.name;
             const std::string val = ec::core::format_constant_display(c);
             if (!val.empty()) out.signature = "= " + val;
+            std::string mod_meta = !mod_name.empty() ? ("所属易模块: " + std::string(mod_name)) : std::string{};
             if (is_pic || is_snd) {
                 out.return_type = "字节集";
-                out.meta_line = "资源大小: " + std::to_string(c.rawValue.size()) + " 字节";
+                std::string sz_meta = c.rawValue.empty()
+                    ? std::string{}
+                    : ("资源大小: " + std::to_string(c.rawValue.size()) + " 字节");
+                out.meta_line = join_meta(mod_meta, sz_meta);
             } else {
+                out.meta_line = std::move(mod_meta);
                 using Kind = eobjparse::sections::ConstantValue::Kind;
                 switch (c.decodedValue.kind) {
                     case Kind::Number:   out.return_type = "双精度小数型"; break;
@@ -761,14 +783,35 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
     }
     // 3) 查已保存工程子程序与 DLL 命令
     if (!matched_user && creq.project) {
+        const CallName sig_key(sig.callee_name);
         for (const auto& h : creq.project->program.handlers) {
             if (!declaration_enabled(*creq.project, h)) continue;
-            if (h.name == sig.callee_name ||
+            if (h.name == sig_key.name ||
                 (sig.callee_name.size() > h.name.size() + 1 &&
                  sig.callee_name.ends_with("." + h.name))) {
+                const auto* a = creq.project->program.FindAssembly(h.assembly);
+                std::string_view mod_name;
+                if (is_imported_module_handler(*creq.project, h, a, &mod_name)) {
+                    if (!sig_key.source.empty() && !mod_name.empty() && !ascii_iequal(sig_key.source, mod_name)) {
+                        continue;
+                    }
+                    matched_user = true;
+                    if (h.IsPublic()) meta_a = join_meta(meta_a, "公开");
+                    if (a && a->IsClass()) {
+                        meta_b = join_meta("所属类: " + a->name,
+                            !mod_name.empty() ? ("所属易模块: " + std::string(mod_name)) : std::string{});
+                    } else if (!mod_name.empty()) {
+                        meta_b = "所属易模块: " + std::string(mod_name);
+                    }
+                    desc = h.remark;
+                    break;
+                }
+                if (!sig_key.source.empty() && (!a || !ascii_iequal(sig_key.source, a->name))) {
+                    continue;
+                }
                 matched_user = true;
                 if (h.IsPublic()) meta_a = join_meta(meta_a, "公开");
-                if (const auto* a = creq.project->program.FindAssembly(h.assembly)) {
+                if (a) {
                     meta_b = std::string(a->IsClass() ? "所属类: " : "所属程序集: ") + a->name;
                 }
                 desc = h.remark;
@@ -777,11 +820,17 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
         }
         if (!matched_user) {
             for (const auto& d : creq.project->program.dllCommands) {
-                if (d.name == sig.callee_name || (!d.api.empty() && ascii_iequal(d.api, expr))) {
+                if (d.name == sig_key.name || (!d.api.empty() && ascii_iequal(d.api, expr))) {
+                    const std::string_view mod_name = d.IsHidden()
+                        ? find_module_name_for_id(*creq.project, d.id) : std::string_view{};
+                    if (!sig_key.source.empty() && (mod_name.empty() || !ascii_iequal(sig_key.source, mod_name))) {
+                        continue;
+                    }
                     matched_user = true;
-                    out.kind_tag = "动态库命令";
+                    out.kind_tag = !mod_name.empty() ? "模块动态库命令" : "动态库命令";
                     if (!d.library.empty()) meta_a = "库文件: " + d.library;
-                    if (!d.api.empty()) meta_b = "导出函数: " + d.api;
+                    std::string api_str = !d.api.empty() ? ("导出函数: " + d.api) : std::string{};
+                    meta_b = join_meta(api_str, !mod_name.empty() ? ("所属易模块: " + std::string(mod_name)) : std::string{});
                     desc = d.remark;
                     break;
                 }
@@ -944,11 +993,16 @@ bool build_simple_var_hover_tip(const CompletionRequest& creq,
     }
     if (creq.project) {
         for (const auto& g : creq.project->program.globals) {
-            if (g.flags & 0x0200u) continue;
-            if (g.name == name) {
-                fill_saved_var(g, "全局变量", CompletionKind::GlobalVar, "工程全局作用域");
+            if (g.name != name) continue;
+            if (g.flags & 0x0200u) {
+                const std::string_view mod_name = find_module_name_for_id(*creq.project, g.id);
+                if (mod_name.empty()) continue;
+                fill_saved_var(g, "模块全局变量", CompletionKind::GlobalVar,
+                               "所属易模块: " + std::string(mod_name));
                 return true;
             }
+            fill_saved_var(g, "全局变量", CompletionKind::GlobalVar, "工程全局作用域");
+            return true;
         }
         // 4) 窗口对象及其他窗口的组件
         for (const auto& f : visible_forms(*creq.project)) {

@@ -9,6 +9,7 @@
 #include "eobjparse/sections/compile_conditions.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace easycore_ide::core {
 
@@ -475,17 +476,38 @@ size_t find_expr_chain_start(std::string_view prefix) noexcept {
             --pos;
             continue;
         }
+        auto skip_ws_before_postfix = [&]() {
+            // 易语言格式化在数组下标/调用括号前保留空格（如 `pt [1].`、`obj.取项 (1).`），
+            // 闭合 `[...]` / `(...)` 后若左侧越过空白紧接标识符或后缀闭合符，则并入同一表达式链。
+            size_t scan = pos;
+            while (scan > 0 && (prefix[scan - 1] == ' ' || prefix[scan - 1] == '\t')) --scan;
+            if (scan > 0 && scan < pos &&
+                !is_delim_ascii(static_cast<unsigned char>(prefix[scan - 1])) &&
+                !ends_with_fullwidth_delim(prefix.substr(0, scan))) {
+                pos = scan;
+            }
+        };
         if (pos >= 3) {
             const std::string_view tri = prefix.substr(pos - 3, 3);
             if (tri == "”") { ++cn_quote_depth; pos -= 3; continue; }
             if (tri == "）") { ++paren; pos -= 3; continue; }
             if (tri == "（") {
-                if (paren > 0) { --paren; pos -= 3; continue; }
+                if (paren > 0) {
+                    --paren;
+                    pos -= 3;
+                    if (paren == 0 && bracket == 0) skip_ws_before_postfix();
+                    continue;
+                }
                 break;
             }
             if (tri == "］") { ++bracket; pos -= 3; continue; }
             if (tri == "［") {
-                if (bracket > 0) { --bracket; pos -= 3; continue; }
+                if (bracket > 0) {
+                    --bracket;
+                    pos -= 3;
+                    if (paren == 0 && bracket == 0) skip_ws_before_postfix();
+                    continue;
+                }
                 break;
             }
         }
@@ -493,12 +515,22 @@ size_t find_expr_chain_start(std::string_view prefix) noexcept {
         if (c == '"') { in_ascii_quote = true; --pos; continue; }
         if (c == ')') { ++paren; --pos; continue; }
         if (c == '(') {
-            if (paren > 0) { --paren; --pos; continue; }
+            if (paren > 0) {
+                --paren;
+                --pos;
+                if (paren == 0 && bracket == 0) skip_ws_before_postfix();
+                continue;
+            }
             break;
         }
         if (c == ']') { ++bracket; --pos; continue; }
         if (c == '[') {
-            if (bracket > 0) { --bracket; --pos; continue; }
+            if (bracket > 0) {
+                --bracket;
+                --pos;
+                if (paren == 0 && bracket == 0) skip_ws_before_postfix();
+                continue;
+            }
             break;
         }
         if (paren > 0 || bracket > 0) { --pos; continue; }
@@ -993,9 +1025,15 @@ ResolvedType step_member_type(const CompletionRequest& req,
                 return make_resolved_from_id(req, live, m->return_type);
         }
         if (proj && edk::ids::AssemblyKindOf(owner.type_id) == edk::ids::AssemblyKind::Class) {
-            for (const auto& h : proj->program.handlers) {
-                if (h.assembly == owner.type_id && h.name == seg.name)
-                    return make_resolved_from_id(req, live, h.resultType);
+            uint32_t cur_cls = owner.type_id;
+            std::unordered_set<uint32_t> seen_cls;
+            while (cur_cls != 0u && cur_cls != 0xFFFFFFFFu && seen_cls.insert(cur_cls).second) {
+                for (const auto& h : proj->program.handlers) {
+                    if (h.assembly == cur_cls && h.name == seg.name)
+                        return make_resolved_from_id(req, live, h.resultType);
+                }
+                const auto* cls_asm = proj->program.FindAssembly(cur_cls);
+                cur_cls = (cls_asm && cls_asm->IsClass()) ? cls_asm->baseClass : 0u;
             }
         }
         return {};

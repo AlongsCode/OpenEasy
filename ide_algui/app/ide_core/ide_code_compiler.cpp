@@ -258,6 +258,13 @@ uint32_t resolve_type_name(const eobjparse::Project& proj,
         return edk::abi::kJsonDataType;
     }
 
+    // 用户自定义数据类型/类模块优先于隐藏的易模块声明桩，避免同名覆盖
+    for (const auto& dt : proj.program.dataTypes) {
+        if (!(dt.flags & 0x02u) && dt.name == t) return dt.id;
+    }
+    for (const auto& a : proj.program.assemblies) {
+        if (a.IsClass() && !(a.classFlags & 2u) && !is_imported_module_assembly(proj, a) && a.name == t) return a.id;
+    }
     for (const auto& dt : proj.program.dataTypes) {
         if (dt.name == t) return dt.id;
     }
@@ -528,6 +535,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
         for (const auto& h : proj.program.handlers) {
             if (h.assembly == orig_asm.id || h.name.empty()) continue;
             if (const auto* oa = proj.program.FindAssembly(h.assembly); oa && !oa->IsClass()) {
+                if (is_imported_module_handler(proj, h, oa)) continue;
                 if (oa->IsWindow() && !project_windows_enabled(proj)) continue;
                 // Each designed window owns its private handlers, including
                 // convention names such as _按钮1_被单击.
@@ -1183,6 +1191,8 @@ bool commit_assembly_source(eobjparse::Project& proj,
         proj.program.mainMethod = 0u;
         for (const auto& h : proj.program.handlers) {
             if (h.name == "_启动子程序") {
+                const auto* owner = proj.program.FindAssembly(h.assembly);
+                if (is_imported_module_handler(proj, h, owner)) continue;
                 proj.program.mainMethod = h.id;
                 break;
             }

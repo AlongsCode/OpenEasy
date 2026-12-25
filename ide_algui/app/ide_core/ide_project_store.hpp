@@ -309,6 +309,21 @@ bool refresh_module_reference(IdeProjectDoc& doc,
                               std::string& out_error,
                               const std::vector<std::string>& configured_module_dirs = {});
 
+// 同步已引用易模块的公开声明签名桩（类型/类/方法/子程序/全局/DLL/常量），
+// 用于打开旧 .e（ranges 为空）或 .eproj（PASS 1.5 仅含部分类型桩）后补全完整模块桩。
+bool sync_module_reference_stubs_from_disk(
+    eobjparse::Project& raw,
+    size_t mod_index,
+    const std::string& resolved_ec_path_utf8,
+    const std::string& password_utf8 = {},
+    bool* out_changed = nullptr);
+
+void sync_missing_module_stubs(
+    eobjparse::Project& raw,
+    std::string_view project_file_or_dir_utf8,
+    const std::vector<std::string>& configured_module_dirs = {},
+    bool force_upgrade_partial = false);
+
 // 真实图片与声音二进制资源表（存于程序资源段 0x04 的 ResourceConstant 集合）
 struct BinaryResourceItem {
     uint32_t               id = 0;

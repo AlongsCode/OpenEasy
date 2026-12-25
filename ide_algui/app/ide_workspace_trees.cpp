@@ -654,25 +654,25 @@ void populate_program_tree(IdeApp& app) {
                         for (uint32_t mid : g.memberIds) {
                             if (auto git = global_by_id.find(mid); git != global_by_id.end()) {
                                 const auto& v = raw.program.globals[git->second];
-                                if (!v.name.empty()) {
+                                if (!(v.flags & 0x0200u) && !v.name.empty()) {
                                     if (fg < 0) fg = app.prog_model.add(fnode, "全局变量表", CompIcon::ProgGlobal, -1, "code:globals");
                                     app.prog_model.add(fg, v.name.c_str(), CompIcon::ProgGlobal, -1, "code:globals");
                                 }
                             } else if (auto dit = dt_by_id.find(mid); dit != dt_by_id.end()) {
                                 const auto& v = raw.program.dataTypes[dit->second];
-                                if (!v.name.empty()) {
+                                if (!(v.flags & 0x02u) && !v.name.empty()) {
                                     if (fdt < 0) fdt = app.prog_model.add(fnode, "自定义数据类型", CompIcon::ProgDataType, -1, "code:datatypes");
                                     app.prog_model.add(fdt, v.name.c_str(), CompIcon::ProgDataType, -1, "code:datatypes");
                                 }
                             } else if (auto dlit = dll_by_id.find(mid); dlit != dll_by_id.end()) {
                                 const auto& v = raw.program.dllCommands[dlit->second];
-                                if (!v.name.empty()) {
+                                if (!(v.flags & 0x04u) && !v.name.empty()) {
                                     if (fdll < 0) fdll = app.prog_model.add(fnode, "动态库命令表", CompIcon::ProgDll, -1, "code:dll");
                                     app.prog_model.add(fdll, v.name.c_str(), CompIcon::ProgDll, -1, "code:dll");
                                 }
                             } else if (auto cit = const_by_id.find(mid); cit != const_by_id.end()) {
                                 const auto& v = raw.resource.constants[cit->second];
-                                if (!v.name.empty()) {
+                                if (!v.hidden && !v.name.empty()) {
                                     if (fcst < 0) fcst = app.prog_model.add(fnode, "常量表", CompIcon::ProgConst, -1, "code:constants");
                                     app.prog_model.add(fcst, v.name.c_str(), CompIcon::ProgConst, -1, "code:constants");
                                 }
@@ -716,18 +716,30 @@ void populate_program_tree(IdeApp& app) {
                 }
             }
         }
+        size_t visible_global_count = 0;
+        for (const auto& g : raw.program.globals) {
+            if (!(g.flags & 0x0200u)) ++visible_global_count;
+        }
         app.prog_model.add(r_data,
-            ("全局变量表 (" + std::to_string(raw.program.globals.size()) + ")").c_str(),
+            ("全局变量表 (" + std::to_string(visible_global_count) + ")").c_str(),
             CompIcon::ProgGlobal, -1, "code:globals");
+        size_t visible_dt_count = 0;
+        for (const auto& dt : raw.program.dataTypes) {
+            if (!(dt.flags & 0x02u)) ++visible_dt_count;
+        }
         app.prog_model.add(r_data,
-            ("自定义数据类型 (" + std::to_string(raw.program.dataTypes.size()) + ")").c_str(),
+            ("自定义数据类型 (" + std::to_string(visible_dt_count) + ")").c_str(),
             CompIcon::ProgDataType, -1, "code:datatypes");
+        size_t visible_dll_count = 0;
+        for (const auto& d : raw.program.dllCommands) {
+            if (!(d.flags & 0x04u)) ++visible_dll_count;
+        }
         app.prog_model.add(r_data,
-            ("动态库命令表 (" + std::to_string(raw.program.dllCommands.size()) + ")").c_str(),
+            ("动态库命令表 (" + std::to_string(visible_dll_count) + ")").c_str(),
             CompIcon::ProgDll, -1, "code:dll");
         size_t pure_const_count = 0;
         for (const auto& c : raw.resource.constants) {
-            if (edk::ids::ResourceKindOf(c.id) == edk::ids::ResourceKind::Constant) ++pure_const_count;
+            if (!c.hidden && edk::ids::ResourceKindOf(c.id) == edk::ids::ResourceKind::Constant) ++pure_const_count;
         }
         app.prog_model.add(r_data,
             ("常量表 (" + std::to_string(pure_const_count) + ")").c_str(),

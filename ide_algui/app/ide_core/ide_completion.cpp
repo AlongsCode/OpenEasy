@@ -263,9 +263,18 @@ void collect_type_completions(const CompletionRequest& req,
         }
         if (req.project) {
             for (const auto& a : req.project->program.assemblies) {
-                if (!a.IsClass()) continue;
+                if (!a.IsClass() || a.name.empty()) continue;
                 if (req.assembly && a.id == req.assembly->id) continue;
-                try_add(a.name, {}, a.remark.empty() ? "类模块" : a.remark, "类模块", 50);
+                std::string_view mod_name;
+                if (is_imported_module_assembly(*req.project, a, &mod_name)) {
+                    if (mod_name.empty()) continue;
+                    std::string det = a.remark.empty()
+                        ? ("易模块类 · " + std::string(mod_name))
+                        : (std::string(mod_name) + " · " + a.remark);
+                    try_add(a.name, {}, std::move(det), "模块类", 46);
+                } else if (!(a.classFlags & 2u)) {
+                    try_add(a.name, {}, a.remark.empty() ? "类模块" : a.remark, "类模块", 50);
+                }
             }
         }
         finalize_candidates(res.items, req.max_items, query.empty());
@@ -305,11 +314,30 @@ void collect_type_completions(const CompletionRequest& req,
 
     if (req.project) {
         for (const auto& dt : req.project->program.dataTypes) {
-            if (dt.flags & 0x02u) continue;
+            if (dt.name.empty()) continue;
+            if (dt.flags & 0x02u) {
+                const std::string_view mod_name = find_module_name_for_id(*req.project, dt.id);
+                if (mod_name.empty()) continue;
+                std::string det = dt.remark.empty()
+                    ? ("易模块类型 · " + std::string(mod_name))
+                    : (std::string(mod_name) + " · " + dt.remark);
+                try_add(dt.name, {}, std::move(det), "模块类型", 46);
+                continue;
+            }
             try_add(dt.name, {}, dt.remark.empty() ? "自定义数据类型" : dt.remark, "数据类型", 50);
         }
         for (const auto& a : req.project->program.assemblies) {
-            if (!a.IsClass()) continue;
+            if (!a.IsClass() || a.name.empty()) continue;
+            std::string_view mod_name;
+            if (is_imported_module_assembly(*req.project, a, &mod_name)) {
+                if (mod_name.empty()) continue;
+                std::string det = a.remark.empty()
+                    ? ("易模块类 · " + std::string(mod_name))
+                    : (std::string(mod_name) + " · " + a.remark);
+                try_add(a.name, {}, std::move(det), "模块类", 44);
+                continue;
+            }
+            if (a.classFlags & 2u) continue;
             try_add(a.name, {}, a.remark.empty() ? "类模块" : a.remark, "类模块", 45);
         }
     }
@@ -454,14 +482,22 @@ void collect_member_completions(const CompletionRequest& req,
     } else if (edk::ids::IsLibraryDataType(owner.type_id)) {
         add_sdk_type_members(owner.type_id);
     } else if (req.project && edk::ids::AssemblyKindOf(owner.type_id) == edk::ids::AssemblyKind::Class) {
-        const bool same_class = (req.assembly && req.assembly->id == owner.type_id);
-        for (const auto& h : req.project->program.handlers) {
-            if (h.assembly != owner.type_id) continue;
-            if (!same_class && !h.IsPublic()) continue;
-            if (h.name == "_初始化" || h.name == "_销毁") continue;
-            try_add(h.name, {}, format_handler_sig(h, req.project, req.sdk),
-                    describe_type(req.project, req.sdk, h.resultType),
-                    "类方法", CompletionKind::Command, true, 50);
+        uint32_t cur_cls = owner.type_id;
+        std::unordered_set<uint32_t> seen_cls;
+        int32_t bonus = 50;
+        while (cur_cls != 0u && cur_cls != 0xFFFFFFFFu && seen_cls.insert(cur_cls).second) {
+            const bool same_class = (req.assembly && req.assembly->id == cur_cls);
+            for (const auto& h : req.project->program.handlers) {
+                if (h.assembly != cur_cls) continue;
+                if (!same_class && !h.IsPublic()) continue;
+                if (h.name == "_初始化" || h.name == "_销毁") continue;
+                try_add(h.name, {}, format_handler_sig(h, req.project, req.sdk),
+                        describe_type(req.project, req.sdk, h.resultType),
+                        "类方法", CompletionKind::Command, true, bonus);
+            }
+            const auto* cls_asm = req.project->program.FindAssembly(cur_cls);
+            cur_cls = (cls_asm && cls_asm->IsClass()) ? cls_asm->baseClass : 0u;
+            bonus = std::max<int32_t>(36, bonus - 4);
         }
     }
 
@@ -547,10 +583,17 @@ void collect_constant_completions(const CompletionRequest& req,
         try_add(c.name, {}, std::move(det), "工程常量", 64);
     }
 
-    // 2) 已保存工程常量
+    // 2) 已保存工程常量（含已引用易模块公开常量桩）
     if (req.project) {
         for (const auto& c : req.project->resource.constants) {
-            if (c.hidden) continue;
+            if (c.name.empty()) continue;
+            if (c.hidden) {
+                const std::string_view mod_name = find_module_name_for_id(*req.project, c.id);
+                if (mod_name.empty()) continue;
+                try_add(c.name, {}, ec::core::format_constant_display(c),
+                        "模块常量 · " + std::string(mod_name), 48);
+                continue;
+            }
             try_add(c.name, {}, ec::core::format_constant_display(c), "工程常量", 60);
         }
     }
@@ -1013,21 +1056,6 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
             }
         }
         std::unordered_set<std::string> seen_prefix_mod_cmds;
-        if (req.sdk) {
-            for (const auto& sub : req.sdk->module_commands()) {
-                if (ascii_iequal(sub.source, call.source)) {
-                    seen_prefix_mod_cmds.insert(fold_ident_key(sub.name));
-                    try_add(sub.name, {}, sub.signature, {}, "易模块", CompletionKind::Command, true, 32);
-                }
-            }
-            for (const auto& cmd : req.sdk->commands()) {
-                if (cmd.hidden || cmd.category == -1 || is_algui_internal_cmd(cmd) ||
-                    !req.sdk->matches_library(cmd.library_slot, call.source) ||
-                    !sdk_cmd_allowed(req, cmd)) continue;
-                try_add(cmd.name, cmd.english, format_sdk_cmd_detail(cmd),
-                        describe_type(req.project, req.sdk, cmd.return_type), "支持库命令", CompletionKind::Command, true, 30);
-            }
-        }
         if (req.project) {
             for (const auto& h : req.project->program.handlers) {
                 const auto* owner = req.project->program.FindAssembly(h.assembly);
@@ -1041,6 +1069,30 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
                 if (!seen_prefix_mod_cmds.insert(fold_ident_key(h.name)).second) continue;
                 try_add(h.name, {}, format_handler_sig(h, req.project, req.sdk),
                         describe_type(req.project, req.sdk, h.resultType), "易模块", CompletionKind::Command, true, 32);
+            }
+            for (const auto& d : req.project->program.dllCommands) {
+                if (!d.IsHidden() || d.name.empty() || !declaration_enabled(*req.project, d)) continue;
+                const std::string_view mod_name = find_module_name_for_id(*req.project, d.id);
+                if (mod_name.empty() || !ascii_iequal(mod_name, call.source)) continue;
+                if (!seen_prefix_mod_cmds.insert(fold_ident_key(d.name)).second) continue;
+                std::string det = d.library.empty() ? d.api : (d.library + "!" + d.api);
+                try_add(d.name, d.api, std::move(det),
+                        describe_type(req.project, req.sdk, d.returnType), "易模块", CompletionKind::Command, true, 32);
+            }
+        }
+        if (req.sdk) {
+            for (const auto& sub : req.sdk->module_commands()) {
+                if (ascii_iequal(sub.source, call.source)) {
+                    if (!seen_prefix_mod_cmds.insert(fold_ident_key(sub.name)).second) continue;
+                    try_add(sub.name, {}, sub.signature, {}, "易模块", CompletionKind::Command, true, 32);
+                }
+            }
+            for (const auto& cmd : req.sdk->commands()) {
+                if (cmd.hidden || cmd.category == -1 || is_algui_internal_cmd(cmd) ||
+                    !req.sdk->matches_library(cmd.library_slot, call.source) ||
+                    !sdk_cmd_allowed(req, cmd)) continue;
+                try_add(cmd.name, cmd.english, format_sdk_cmd_detail(cmd),
+                        describe_type(req.project, req.sdk, cmd.return_type), "支持库命令", CompletionKind::Command, true, 30);
             }
         }
         finalize_candidates(res.items, req.max_items, raw_q.empty());
@@ -1136,7 +1188,14 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
             record_callable_source(h.name, src_id);
         }
         for (const auto& d : req.project->program.dllCommands) {
-            if ((d.flags & 0x04u) || !declaration_enabled(*req.project, d)) continue;
+            if (!declaration_enabled(*req.project, d)) continue;
+            if (d.flags & 0x04u) {
+                const std::string_view mod_name = find_module_name_for_id(*req.project, d.id);
+                if (!mod_name.empty()) {
+                    record_callable_source(d.name, "mod:" + fold_ident_key(mod_name));
+                }
+                continue;
+            }
             record_callable_source(d.name, "dll");
         }
     }
@@ -1248,7 +1307,14 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
     // 4) 已保存工程的全局变量、窗体、用户子程序、DLL 命令
     if (req.project) {
         for (const auto& g : req.project->program.globals) {
-            if (g.flags & 0x0200u) continue;
+            if (g.name.empty()) continue;
+            if (g.flags & 0x0200u) {
+                const std::string_view mod_name = find_module_name_for_id(*req.project, g.id);
+                if (mod_name.empty()) continue;
+                try_add(g.name, {}, describe_type(req.project, req.sdk, g.type), {},
+                        "模块全局变量 · " + std::string(mod_name), CompletionKind::GlobalVar, false, 36);
+                continue;
+            }
             try_add(g.name, {}, describe_type(req.project, req.sdk, g.type), {},
                     "全局变量", CompletionKind::GlobalVar, false, 44);
         }
@@ -1339,20 +1405,9 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
         }
     }
 
-    // 6) 易模块公开命令（已加载 .ec 优先，未加载时回退工程内模块声明桩并按真实模块名去重）与实载支持库命令
+    // 6) 易模块公开命令（优先带完整参数类型的工程模块声明桩，并补齐 sdk.module_commands() 未覆盖项）与实载支持库命令
     {
         std::unordered_set<std::string> seen_mod_cmds;
-        if (req.sdk) {
-            for (const auto& sub : req.sdk->module_commands()) {
-                if (!sub.source.empty()) {
-                    seen_mod_cmds.insert(fold_ident_key(sub.source) + '\x1F' + fold_ident_key(sub.name));
-                }
-                const bool qualify = is_callable_ambiguous(sub.name) && !sub.source.empty();
-                const std::string qualified = qualify ? (sub.source + "::" + sub.name) : std::string{};
-                try_add(sub.name, {}, sub.signature, {}, "易模块 · " + sub.source,
-                        CompletionKind::Command, true, 28, qualified, qualified);
-            }
-        }
         if (req.project) {
             for (const auto& h : req.project->program.handlers) {
                 const auto* owner = req.project->program.FindAssembly(h.assembly);
@@ -1370,6 +1425,32 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
                 try_add(h.name, {}, format_handler_sig(h, req.project, req.sdk),
                         describe_type(req.project, req.sdk, h.resultType),
                         "易模块 · " + std::string(mod_name),
+                        CompletionKind::Command, true, 28, qualified, qualified);
+            }
+            for (const auto& d : req.project->program.dllCommands) {
+                if (!d.IsHidden() || d.name.empty() || !declaration_enabled(*req.project, d)) continue;
+                const std::string_view mod_name = find_module_name_for_id(*req.project, d.id);
+                if (mod_name.empty()) continue;
+                const std::string mod_key = fold_ident_key(mod_name) + '\x1F' + fold_ident_key(d.name);
+                if (!seen_mod_cmds.insert(mod_key).second) continue;
+                const bool qualify = is_callable_ambiguous(d.name);
+                const std::string qualified = qualify ? (std::string(mod_name) + "::" + d.name) : std::string{};
+                std::string det = d.library.empty() ? d.api : (d.library + "!" + d.api);
+                try_add(d.name, d.api, std::move(det),
+                        describe_type(req.project, req.sdk, d.returnType),
+                        "易模块 · " + std::string(mod_name),
+                        CompletionKind::Command, true, 28, qualified, qualified);
+            }
+        }
+        if (req.sdk) {
+            for (const auto& sub : req.sdk->module_commands()) {
+                if (!sub.source.empty()) {
+                    const std::string mod_key = fold_ident_key(sub.source) + '\x1F' + fold_ident_key(sub.name);
+                    if (!seen_mod_cmds.insert(mod_key).second) continue;
+                }
+                const bool qualify = is_callable_ambiguous(sub.name) && !sub.source.empty();
+                const std::string qualified = qualify ? (sub.source + "::" + sub.name) : std::string{};
+                try_add(sub.name, {}, sub.signature, {}, "易模块 · " + sub.source,
                         CompletionKind::Command, true, 28, qualified, qualified);
             }
         }

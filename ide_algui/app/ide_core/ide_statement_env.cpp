@@ -95,7 +95,7 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
     }
     if (key.source.empty()) {
         for (const auto& d : proj_.program.dllCommands) {
-            if (!same(d.name, key.name)) continue;
+            if (d.IsHidden() || !same(d.name, key.name)) continue;
             if (!proj_.extendedAttributes.entries.empty()) {
                 if (std::ranges::any_of(proj_.extendedAttributes.entries, [&](const auto& a) {
                         return a.targetId == d.id && eobjparse::sections::IsEnableCondition(a.name);
@@ -119,6 +119,14 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
         return true;
     };
 
+    auto mod_cmd_key = [](std::string_view mod_name, std::string_view cmd_name) {
+        std::string k = to_lower_ascii(mod_name);
+        k.push_back('\x1F');
+        k += to_lower_ascii(cmd_name);
+        return k;
+    };
+    std::unordered_set<std::string> seen_mod_cmds;
+
     for (const auto& h : proj_.program.handlers) {
         if (h.assembly == cur_asm_.id || !same(h.name, key.name)) continue;
         const auto* owner = proj_.program.FindAssembly(h.assembly);
@@ -132,16 +140,10 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
         if (is_imported_module_handler(proj_, h, owner, &mod_name)) {
             // 禁止用内部壳名 __HIDDEN_TEMP_MOD__:: 限定；有前缀时仅匹配真实模块名 mod_name::
             if (!key.source.empty() && (mod_name.empty() || !same(key.source, mod_name))) continue;
-            // 若 sdk.module_commands() 已加载该模块的同名命令，跳过桩以避免与下方模块表撞成假歧义
-            if (!proj_.moduleRecords.modules.empty() && !mod_name.empty()) {
-                bool covered = false;
-                for (const auto& mc : sdk_.module_commands()) {
-                    if (same(mc.source, mod_name) && same(mc.name, h.name)) {
-                        covered = true;
-                        break;
-                    }
-                }
-                if (covered) continue;
+            // 同模块内重名公开子程序桩（如 ExuiFunction 的多份 ATU）只计为单个模块来源，
+            // 并优先使用带完整参数签名的桩，避免被下方无类型 module_commands 覆盖或撞成假歧义。
+            if (!mod_name.empty() && !seen_mod_cmds.insert(mod_cmd_key(mod_name, h.name)).second) {
+                continue;
             }
             preserve();
             if (!add(make_user_call(h))) return std::nullopt;
@@ -153,11 +155,27 @@ std::optional<easy_lang::ResolvedCall> IdeStatementCompileEnv::find_call(std::st
         if (!add(make_user_call(h))) return std::nullopt;
     }
 
+    // 导入易模块的公开 DLL 命令桩（带完整参数/返回类型，支持 模块名::命令 限定）
+    for (const auto& d : proj_.program.dllCommands) {
+        if (!d.IsHidden() || !same(d.name, key.name)) continue;
+        if (proj_.compileConditions.target && !declaration_enabled(proj_, d)) continue;
+        const std::string_view mod_name = find_module_name_for_id(proj_, d.id);
+        if (!key.source.empty() && (mod_name.empty() || !same(key.source, mod_name))) continue;
+        if (!mod_name.empty() && !seen_mod_cmds.insert(mod_cmd_key(mod_name, d.name)).second) {
+            continue;
+        }
+        preserve();
+        if (!add(make_dll_call(d))) return std::nullopt;
+    }
+
     // Module handler IDs exist only after EasyCL merges the referenced .ec files.
     // Keep module calls as source, without changing how unrelated SDK calls are stored.
     if (!proj_.moduleRecords.modules.empty()) {
         for (const auto& cmd : sdk_.module_commands()) {
             if (!same(cmd.name, key.name) || (!key.source.empty() && !same(cmd.source, key.source))) continue;
+            if (!cmd.source.empty() && !seen_mod_cmds.insert(mod_cmd_key(cmd.source, cmd.name)).second) {
+                continue;
+            }
             preserve();
             easy_lang::ResolvedCall pending_call;
             pending_call.command_id = 0u;
@@ -304,7 +322,12 @@ std::optional<easy_lang::ResolvedReference> IdeStatementCompileEnv::find_referen
         }
     }
     for (const auto& g : proj_.program.globals) {
-        if (g.name == name_utf8) {
+        if (!(g.flags & 0x0200u) && g.name == name_utf8) {
+            return easy_lang::ResolvedReference{g.id, g.type, g.dimensions != 0u, g.dimensions};
+        }
+    }
+    for (const auto& g : proj_.program.globals) {
+        if ((g.flags & 0x0200u) && g.name == name_utf8) {
             return easy_lang::ResolvedReference{g.id, g.type, g.dimensions != 0u, g.dimensions};
         }
     }
@@ -527,7 +550,13 @@ std::optional<easy_lang::ResolvedConstant> IdeStatementCompileEnv::resolve_const
         }
     }
     for (const auto& c : proj_.resource.constants) {
-        if (c.name == cname) {
+        if (!c.hidden && c.name == cname) {
+            return easy_lang::ResolvedConstant{
+                easy_lang::ResolvedConstant::Kind::ProjectConstant, c.id, 0u, 0u};
+        }
+    }
+    for (const auto& c : proj_.resource.constants) {
+        if (c.hidden && c.name == cname) {
             return easy_lang::ResolvedConstant{
                 easy_lang::ResolvedConstant::Kind::ProjectConstant, c.id, 0u, 0u};
         }
@@ -564,8 +593,13 @@ std::optional<uint32_t> IdeStatementCompileEnv::resolve_subprogram_address(
     }
     for (const auto& h : proj_.program.handlers) {
         if (h.assembly == cur_asm_.id || h.name != key.name) continue;
+        const auto* owner = proj_.program.FindAssembly(h.assembly);
+        std::string_view mod_name;
+        if (is_imported_module_handler(proj_, h, owner, &mod_name)) {
+            if (!key.source.empty() && (mod_name.empty() || !same(key.source, mod_name))) continue;
+            return h.id;
+        }
         if (!key.source.empty()) {
-            const auto* owner = proj_.program.FindAssembly(h.assembly);
             if (!owner || !same(key.source, owner->name)) continue;
         }
         return h.id;

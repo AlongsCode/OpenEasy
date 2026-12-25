@@ -754,8 +754,9 @@ bool save_project_as_ez_dir(
         }
     }
 
-    // 4. Export Globals (`<sourceDir>/globals.global.ez`)
-    if (!raw.program.globals.empty()) {
+    // 4. Export Globals (`<sourceDir>/globals.global.ez`) — 排除隐藏的易模块全局变量桩
+    if (std::any_of(raw.program.globals.begin(), raw.program.globals.end(),
+                    [](const auto& g) { return (g.flags & 0x0200u) == 0u; })) {
         const std::string rel = alloc_unique_rel_path(used_paths, src_prefix, "globals", ".global.ez");
         const std::string body = ensure_version_header(ec::core::format_globals_source(raw, &sdk));
         if (!write_text_atomic_ez(root_dir / utf8_to_fs_path(rel), body, out_err)) {
@@ -763,8 +764,9 @@ bool save_project_as_ez_dir(
         }
     }
 
-    // 5. Export DataTypes (`<sourceDir>/types.type.ez`)
-    if (!raw.program.dataTypes.empty()) {
+    // 5. Export DataTypes (`<sourceDir>/types.type.ez`) — 排除隐藏的易模块数据类型桩
+    if (std::any_of(raw.program.dataTypes.begin(), raw.program.dataTypes.end(),
+                    [](const auto& dt) { return (dt.flags & 0x02u) == 0u; })) {
         const std::string rel = alloc_unique_rel_path(used_paths, src_prefix, "types", ".type.ez");
         const std::string body = ensure_version_header(ec::core::format_datatypes_source(raw, &sdk));
         if (!write_text_atomic_ez(root_dir / utf8_to_fs_path(rel), body, out_err)) {
@@ -772,8 +774,9 @@ bool save_project_as_ez_dir(
         }
     }
 
-    // 6. Export External / DLL Commands (`<sourceDir>/extern.extern.ez`)
-    if (!raw.program.dllCommands.empty()) {
+    // 6. Export External / DLL Commands (`<sourceDir>/extern.extern.ez`) — 排除隐藏的易模块 DLL 桩
+    if (std::any_of(raw.program.dllCommands.begin(), raw.program.dllCommands.end(),
+                    [](const auto& d) { return (d.flags & 0x04u) == 0u; })) {
         const std::string rel = alloc_unique_rel_path(used_paths, src_prefix, "extern", ".extern.ez");
         const std::string body = ensure_version_header(ec::core::format_dll_commands_source(raw, &sdk));
         if (!write_text_atomic_ez(root_dir / utf8_to_fs_path(rel), body, out_err)) {
@@ -1001,13 +1004,25 @@ bool load_project_from_ez_dir(
     }
 
     // Compile each user assembly body via IDE's statement compiler (preserving comments, blank lines,
-    // StatementPolicy, .属性 validation, and PackageInfo). Synthetic .ec module stubs have empty source.
-    const size_t asm_count = std::min(proj.program.assemblies.size(), loaded.assembly_sources.size());
-    for (size_t i = 0; i < asm_count; ++i) {
-        if (loaded.assembly_sources[i].empty()) continue;
+    // StatementPolicy, .属性 validation, and PackageInfo).
+    // 先将用户程序集源码按 assembly.id 建索引，再把 PASS 1.5 的部分模块类型桩升级为完整模块桩
+    // （含公开子程序/类方法/全局变量/DLL/常量），避免数组下标漂移且让后续语句编译直接拿到完整模块签名。
+    std::unordered_map<uint32_t, std::string> asm_sources_by_id;
+    const size_t initial_asm_count = std::min(proj.program.assemblies.size(), loaded.assembly_sources.size());
+    for (size_t i = 0; i < initial_asm_count; ++i) {
+        if (!loaded.assembly_sources[i].empty()) {
+            asm_sources_by_id.emplace(proj.program.assemblies[i].id, loaded.assembly_sources[i]);
+        }
+    }
+    if (!proj.moduleRecords.modules.empty()) {
+        sync_missing_module_stubs(proj, fs_path_to_utf8(loaded.root_dir), {}, /*force_upgrade_partial=*/true);
+    }
+    for (size_t i = 0; i < proj.program.assemblies.size(); ++i) {
+        const auto sit = asm_sources_by_id.find(proj.program.assemblies[i].id);
+        if (sit == asm_sources_by_id.end() || sit->second.empty()) continue;
         CodeCommitResult ares;
         if (!commit_assembly_source(
-                proj, i, ensure_version_header(loaded.assembly_sources[i]), sdk, ares, stmt_policy)) {
+                proj, i, ensure_version_header(sit->second), sdk, ares, stmt_policy)) {
             std::string rel_label = proj.program.assemblies[i].name;
             if (auto it = loaded.assembly_rel_paths.find(proj.program.assemblies[i].id);
                 it != loaded.assembly_rel_paths.end() && !it->second.empty()) {
@@ -1049,6 +1064,7 @@ bool load_project_from_ez_dir(
         for (const auto& h : proj.program.handlers) {
             if (h.name == name) {
                 const auto* owner_asm = proj.program.FindAssembly(h.assembly);
+                if (is_imported_module_handler(proj, h, owner_asm)) continue;
                 if (!owner_asm || !owner_asm->IsClass()) return h.id;
             }
         }

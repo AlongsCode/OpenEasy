@@ -6,6 +6,7 @@
 #include "edk/ids.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 
 namespace easycore_ide::core {
 
@@ -391,12 +392,18 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
                 }
             }
             if (req.project && edk::ids::AssemblyKindOf(owner.type_id) == edk::ids::AssemblyKind::Class) {
-                for (const auto& h : req.project->program.handlers) {
-                    if (h.assembly == owner.type_id && h.name == method_name) {
-                        fill_sig_from_handler(h, req.project, req.sdk, "类方法", out);
-                        out.callee_name = owner.display_name + "." + h.name;
-                        return true;
+                uint32_t cur_cls = owner.type_id;
+                std::unordered_set<uint32_t> seen_cls;
+                while (cur_cls != 0u && cur_cls != 0xFFFFFFFFu && seen_cls.insert(cur_cls).second) {
+                    for (const auto& h : req.project->program.handlers) {
+                        if (h.assembly == cur_cls && h.name == method_name) {
+                            fill_sig_from_handler(h, req.project, req.sdk, "类方法", out);
+                            out.callee_name = owner.display_name + "." + h.name;
+                            return true;
+                        }
                     }
+                    const auto* cls_asm = req.project->program.FindAssembly(cur_cls);
+                    cur_cls = (cls_asm && cls_asm->IsClass()) ? cls_asm->baseClass : 0u;
                 }
             }
             const uint32_t sdk_tid = (edk::ids::AllType(owner.type_id) == edk::ids::kKindForm)
@@ -471,16 +478,6 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
                 if (owner && owner->IsClass()) continue;
                 if (h.assembly != 0u && edk::ids::AssemblyKindOf(h.assembly) == edk::ids::AssemblyKind::Class) continue;
                 if (!key.source.empty() && (mod_name.empty() || !ascii_iequal(mod_name, key.source))) continue;
-                if (req.sdk && !mod_name.empty()) {
-                    bool covered = false;
-                    for (const auto& mc : req.sdk->module_commands()) {
-                        if (ascii_iequal(mc.source, mod_name) && ascii_iequal(mc.name, h.name)) {
-                            covered = true;
-                            break;
-                        }
-                    }
-                    if (covered) continue;
-                }
                 if (fallback_h) {
                     if (fallback_mod_name.empty() || mod_name.empty() || !ascii_iequal(fallback_mod_name, mod_name)) {
                         return false;
@@ -514,12 +511,16 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
         }
         for (const auto& d : req.project->program.dllCommands) {
             if (!declaration_enabled(*req.project, d)) continue;
-            if (d.name == callee_expr || (!d.api.empty() && ascii_iequal(d.api, callee_expr))) {
+            const std::string_view mod_name = d.IsHidden()
+                ? find_module_name_for_id(*req.project, d.id) : std::string_view{};
+            if (!key.source.empty() && (mod_name.empty() || !ascii_iequal(mod_name, key.source))) continue;
+            if (ascii_iequal(d.name, key.name) || (key.source.empty() && !d.api.empty() && ascii_iequal(d.api, callee_expr))) {
                 out.active = true;
-                out.callee_name = d.name;
+                out.callee_name = !key.source.empty() ? std::string(callee_expr) : d.name;
                 out.return_type = describe_type(req.project, req.sdk, d.returnType);
                 out.english = d.api;
-                out.kind_tag = "动态库";
+                out.kind_tag = !mod_name.empty() ? "易模块" : "动态库";
+                if (!mod_name.empty()) out.library_name.assign(mod_name);
                 for (const auto& p : d.parameterList) {
                     std::string fl;
                     if (p.flags & 0x0002u) fl += "传址";

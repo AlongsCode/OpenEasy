@@ -3,14 +3,17 @@
 #include "ide_project_store.hpp"
 
 #include <yyjson.h>
+#include <zlib.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 
 #ifdef _WIN32
@@ -31,7 +34,7 @@ namespace {
 
 // 源码正式开源前走独立的公开内测发布仓（仅存放发行包与清单）
 constexpr const char* kDefaultRepo    = "AlongsCode/OpenEasy-Releases";
-constexpr const char* kFallbackVer    = "0.0.26";
+constexpr const char* kFallbackVer    = "0.0.27";
 constexpr const char* kMirrorBases[]  = {
     "https://gh-proxy.com/",
     "https://ghfast.top/",
@@ -573,6 +576,371 @@ bool download_update_packages(
 #endif
 }
 
+namespace {
+
+uint16_t read_le16(const uint8_t* p) noexcept {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8u);
+}
+
+uint32_t read_le32(const uint8_t* p) noexcept {
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8u) |
+           (static_cast<uint32_t>(p[2]) << 16u) |
+           (static_cast<uint32_t>(p[3]) << 24u);
+}
+
+bool is_safe_zip_rel_path(std::string_view rel) noexcept {
+    if (rel.empty()) return false;
+    if (rel.front() == '/' || rel.front() == '\\') return false;
+    for (char c : rel) {
+        if (c == '\0' || c == ':') return false;
+    }
+    size_t pos = 0;
+    while (pos < rel.size()) {
+        size_t sep = rel.find_first_of("/\\", pos);
+        const std::string_view seg = (sep == std::string_view::npos) ? rel.substr(pos) : rel.substr(pos, sep - pos);
+        if (seg == "..") return false;
+        if (sep == std::string_view::npos) break;
+        pos = sep + 1;
+    }
+    return true;
+}
+
+#ifdef _WIN32
+std::wstring quote_win_arg(const std::wstring& arg) {
+    std::wstring out = L"\"";
+    size_t bs = 0;
+    for (wchar_t ch : arg) {
+        if (ch == L'\\') {
+            ++bs;
+        } else if (ch == L'"') {
+            out.append(bs * 2 + 1, L'\\');
+            out.push_back(L'"');
+            bs = 0;
+        } else {
+            if (bs > 0) {
+                out.append(bs, L'\\');
+                bs = 0;
+            }
+            out.push_back(ch);
+        }
+    }
+    if (bs > 0) out.append(bs * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
+
+bool atomic_replace_file_with_retry(const std::filesystem::path& src,
+                                    const std::filesystem::path& dst,
+                                    std::string& out_error) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (dst.has_parent_path()) {
+        fs::create_directories(dst.parent_path(), ec);
+        if (ec) {
+            out_error = "创建目标目录失败：" + from_fs_path(dst.parent_path()) + " (" + ec.message() + ")";
+            return false;
+        }
+    }
+    const fs::path tmp = dst.parent_path() / (dst.filename().wstring() + L".upd.tmp");
+    DWORD last_err = 0;
+    for (int attempt = 0; attempt < 24; ++attempt) {
+        ::DeleteFileW(tmp.c_str());
+        if (!::CopyFileW(src.c_str(), tmp.c_str(), FALSE)) {
+            last_err = ::GetLastError();
+            ::Sleep(250);
+            continue;
+        }
+        if (::MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        last_err = ::GetLastError();
+        ::DeleteFileW(tmp.c_str());
+        ::Sleep(250);
+    }
+    out_error = "替换文件失败（Win32=" + std::to_string(last_err) + "）：" + from_fs_path(dst);
+    return false;
+}
+#endif
+
+} // namespace
+
+bool extract_zip_file_native(
+    const std::string& zip_path_utf8,
+    const std::string& dest_dir_utf8,
+    std::string& out_error) {
+    namespace fs = std::filesystem;
+    out_error.clear();
+    const fs::path zip_fs = to_fs_path(zip_path_utf8);
+    const fs::path dest_fs = to_fs_path(dest_dir_utf8);
+    std::ifstream in(zip_fs, std::ios::binary | std::ios::ate);
+    if (!in) {
+        out_error = "无法打开更新包：" + zip_path_utf8;
+        return false;
+    }
+    const std::streamoff total_off = in.tellg();
+    if (total_off < 22) {
+        out_error = "更新包尺寸异常：" + zip_path_utf8;
+        return false;
+    }
+    const uint64_t file_size = static_cast<uint64_t>(total_off);
+
+    // 定位 End of Central Directory (0x06054b50)
+    const uint64_t search_len = std::min<uint64_t>(file_size, 65557ull);
+    std::vector<uint8_t> tail(static_cast<size_t>(search_len));
+    in.seekg(static_cast<std::streamoff>(file_size - search_len), std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(tail.size()))) {
+        out_error = "读取更新包尾部失败：" + zip_path_utf8;
+        return false;
+    }
+    size_t eocd_rel = std::string::npos;
+    for (size_t i = tail.size() - 22; ; --i) {
+        if (read_le32(tail.data() + i) == 0x06054b50u) {
+            const uint16_t cmt_len = read_le16(tail.data() + i + 20);
+            if (i + 22u + cmt_len == tail.size()) {
+                eocd_rel = i;
+                break;
+            }
+        }
+        if (i == 0) break;
+    }
+    if (eocd_rel == std::string::npos) {
+        out_error = "无效 ZIP 文件（缺少 EOCD）：" + zip_path_utf8;
+        return false;
+    }
+
+    const uint16_t entry_count = read_le16(tail.data() + eocd_rel + 10);
+    const uint32_t cd_size     = read_le32(tail.data() + eocd_rel + 12);
+    const uint32_t cd_offset   = read_le32(tail.data() + eocd_rel + 16);
+    if (static_cast<uint64_t>(cd_offset) + static_cast<uint64_t>(cd_size) > file_size) {
+        out_error = "无效 ZIP 中央目录越界：" + zip_path_utf8;
+        return false;
+    }
+
+    std::vector<uint8_t> cd(cd_size);
+    in.seekg(static_cast<std::streamoff>(cd_offset), std::ios::beg);
+    if (cd_size > 0 && !in.read(reinterpret_cast<char*>(cd.data()), static_cast<std::streamsize>(cd_size))) {
+        out_error = "读取 ZIP 中央目录失败：" + zip_path_utf8;
+        return false;
+    }
+
+    std::error_code ec;
+    fs::create_directories(dest_fs, ec);
+    if (ec) {
+        out_error = "无法创建解压目录：" + dest_dir_utf8;
+        return false;
+    }
+
+    std::vector<uint8_t> in_buf(65536);
+    std::vector<uint8_t> out_buf(65536);
+    size_t pos = 0;
+    for (uint16_t idx = 0; idx < entry_count; ++idx) {
+        if (pos + 46 > cd.size() || read_le32(cd.data() + pos) != 0x02014b50u) {
+            out_error = "ZIP 中央目录条目损坏：" + zip_path_utf8;
+            return false;
+        }
+        const uint16_t method      = read_le16(cd.data() + pos + 10);
+        const uint32_t expect_crc  = read_le32(cd.data() + pos + 16);
+        const uint32_t comp_size   = read_le32(cd.data() + pos + 20);
+        const uint32_t uncomp_size = read_le32(cd.data() + pos + 24);
+        const uint16_t name_len    = read_le16(cd.data() + pos + 28);
+        const uint16_t extra_len   = read_le16(cd.data() + pos + 30);
+        const uint16_t cmt_len     = read_le16(cd.data() + pos + 32);
+        const uint32_t lfh_offset  = read_le32(cd.data() + pos + 42);
+        if (pos + 46u + name_len + extra_len + cmt_len > cd.size()) {
+            out_error = "ZIP 条目元数据越界：" + zip_path_utf8;
+            return false;
+        }
+        std::string entry_name(reinterpret_cast<const char*>(cd.data() + pos + 46), name_len);
+        pos += 46u + name_len + extra_len + cmt_len;
+
+        if (!is_safe_zip_rel_path(entry_name)) {
+            out_error = "拒绝不安全的 ZIP 路径：" + entry_name;
+            return false;
+        }
+        const bool is_dir = (!entry_name.empty() && (entry_name.back() == '/' || entry_name.back() == '\\'));
+        const fs::path out_path = dest_fs / to_fs_path(entry_name);
+        if (is_dir) {
+            fs::create_directories(out_path, ec);
+            continue;
+        }
+        if (out_path.has_parent_path()) {
+            fs::create_directories(out_path.parent_path(), ec);
+            if (ec) {
+                out_error = "创建子目录失败：" + from_fs_path(out_path.parent_path());
+                return false;
+            }
+        }
+
+        // 读取 Local File Header (30 字节) 定位压缩流起点
+        uint8_t lfh[30]{};
+        if (static_cast<uint64_t>(lfh_offset) + 30ull > file_size) {
+            out_error = "ZIP 本地文件头越界：" + entry_name;
+            return false;
+        }
+        in.seekg(static_cast<std::streamoff>(lfh_offset), std::ios::beg);
+        if (!in.read(reinterpret_cast<char*>(lfh), sizeof(lfh)) || read_le32(lfh) != 0x04034b50u) {
+            out_error = "ZIP 本地文件头损坏：" + entry_name;
+            return false;
+        }
+        const uint16_t lfh_name_len  = read_le16(lfh + 26);
+        const uint16_t lfh_extra_len = read_le16(lfh + 28);
+        const uint64_t data_off = static_cast<uint64_t>(lfh_offset) + 30ull + lfh_name_len + lfh_extra_len;
+        if (data_off + comp_size > file_size) {
+            out_error = "ZIP 文件体越界：" + entry_name;
+            return false;
+        }
+        in.seekg(static_cast<std::streamoff>(data_off), std::ios::beg);
+
+        std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            out_error = "无法写出解压文件：" + from_fs_path(out_path);
+            return false;
+        }
+
+        uLong running_crc = ::crc32(0L, Z_NULL, 0);
+        uint64_t written = 0;
+        if (method == 0u) {
+            uint64_t rem = comp_size;
+            while (rem > 0) {
+                const size_t chunk = static_cast<size_t>(std::min<uint64_t>(rem, in_buf.size()));
+                if (!in.read(reinterpret_cast<char*>(in_buf.data()), static_cast<std::streamsize>(chunk))) {
+                    out_error = "读取 STORE 条目失败：" + entry_name;
+                    return false;
+                }
+                out.write(reinterpret_cast<const char*>(in_buf.data()), static_cast<std::streamsize>(chunk));
+                if (!out) {
+                    out_error = "写入文件失败：" + from_fs_path(out_path);
+                    return false;
+                }
+                running_crc = ::crc32(running_crc, in_buf.data(), static_cast<uInt>(chunk));
+                written += chunk;
+                rem -= chunk;
+            }
+        } else if (method == 8u) {
+            z_stream zs{};
+            if (::inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+                out_error = "初始化 zlib 解压器失败：" + entry_name;
+                return false;
+            }
+            uint64_t rem = comp_size;
+            int zret = Z_OK;
+            bool stream_err = false;
+            while (zret != Z_STREAM_END) {
+                if (zs.avail_in == 0) {
+                    if (rem == 0) break;
+                    const size_t chunk = static_cast<size_t>(std::min<uint64_t>(rem, in_buf.size()));
+                    if (!in.read(reinterpret_cast<char*>(in_buf.data()), static_cast<std::streamsize>(chunk))) {
+                        stream_err = true;
+                        break;
+                    }
+                    rem -= chunk;
+                    zs.next_in = in_buf.data();
+                    zs.avail_in = static_cast<uInt>(chunk);
+                }
+                zs.next_out = out_buf.data();
+                zs.avail_out = static_cast<uInt>(out_buf.size());
+                zret = ::inflate(&zs, Z_NO_FLUSH);
+                if (zret != Z_OK && zret != Z_STREAM_END) {
+                    stream_err = true;
+                    break;
+                }
+                const size_t produced = out_buf.size() - zs.avail_out;
+                if (produced > 0) {
+                    out.write(reinterpret_cast<const char*>(out_buf.data()), static_cast<std::streamsize>(produced));
+                    if (!out) {
+                        stream_err = true;
+                        break;
+                    }
+                    running_crc = ::crc32(running_crc, out_buf.data(), static_cast<uInt>(produced));
+                    written += produced;
+                }
+            }
+            ::inflateEnd(&zs);
+            if (stream_err || zret != Z_STREAM_END) {
+                out_error = "DEFLATE 解压失败：" + entry_name;
+                return false;
+            }
+        } else {
+            out_error = "不支持的 ZIP 压缩方式 (" + std::to_string(method) + ")：" + entry_name;
+            return false;
+        }
+        out.close();
+        if (written != uncomp_size || static_cast<uint32_t>(running_crc) != expect_crc) {
+            out_error = "解压校验失败（尺寸或 CRC-32 不匹配）：" + entry_name;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool apply_staged_update_directory(
+    const std::string& stage_dir_utf8,
+    const std::string& app_dir_utf8,
+    std::string& out_log,
+    std::string& out_error) {
+    namespace fs = std::filesystem;
+    out_log.clear();
+    out_error.clear();
+    const fs::path stage_fs = to_fs_path(stage_dir_utf8);
+    const fs::path app_fs   = to_fs_path(app_dir_utf8);
+    const fs::path ext_fs   = stage_fs / "extracted";
+    std::error_code ec;
+    fs::remove_all(ext_fs, ec);
+    fs::create_directories(ext_fs, ec);
+    if (ec) {
+        out_error = "无法创建临时解压目录：" + from_fs_path(ext_fs);
+        out_log += "[ERROR] " + out_error + "\n";
+        return false;
+    }
+
+    std::vector<fs::path> zips;
+    for (const auto& entry : fs::directory_iterator(stage_fs, ec)) {
+        if (!entry.is_regular_file()) continue;
+        std::string ext = lower_ascii(from_fs_path(entry.path().extension()));
+        if (ext == ".zip") zips.push_back(entry.path());
+    }
+    std::sort(zips.begin(), zips.end());
+    if (zips.empty()) {
+        out_error = "暂存目录中未找到任何更新包 (.zip)：" + stage_dir_utf8;
+        out_log += "[ERROR] " + out_error + "\n";
+        return false;
+    }
+
+    for (const auto& zp : zips) {
+        out_log += "[EXTRACT] " + from_fs_path(zp.filename()) + "\n";
+        if (!extract_zip_file_native(from_fs_path(zp), from_fs_path(ext_fs), out_error)) {
+            out_log += "[ERROR] " + out_error + "\n";
+            return false;
+        }
+    }
+
+    size_t replaced = 0;
+    for (const auto& entry : fs::recursive_directory_iterator(ext_fs, ec)) {
+        if (!entry.is_regular_file()) continue;
+        const fs::path rel = fs::relative(entry.path(), ext_fs, ec);
+        if (ec || rel.empty()) continue;
+        const fs::path dst = app_fs / rel;
+#ifdef _WIN32
+        if (!atomic_replace_file_with_retry(entry.path(), dst, out_error)) {
+            out_log += "[ERROR] " + out_error + "\n";
+            return false;
+        }
+#else
+        if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+        fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            out_error = "替换文件失败：" + from_fs_path(dst) + " (" + ec.message() + ")";
+            out_log += "[ERROR] " + out_error + "\n";
+            return false;
+        }
+#endif
+        ++replaced;
+    }
+    out_log += "[OK] 已更新 " + std::to_string(replaced) + " 个文件。\n";
+    return true;
+}
+
 bool launch_update_applier(
     const std::string& stage_dir_utf8,
     const std::string& app_dir_utf8,
@@ -584,43 +952,142 @@ bool launch_update_applier(
     return false;
 #else
     namespace fs = std::filesystem;
-    const fs::path script_path = to_fs_path(stage_dir_utf8) / "apply_update.ps1";
-    const DWORD pid = GetCurrentProcessId();
-    std::ofstream f(script_path, std::ios::binary | std::ios::trunc);
-    if (!f) {
-        out_error = "无法写出更新脚本";
+    const fs::path stage_fs = to_fs_path(stage_dir_utf8);
+    const fs::path src_exe  = to_fs_path(exe_path_utf8);
+    const fs::path helper_exe = stage_fs / "EasyLens_updater.exe";
+    const fs::path task_path  = stage_fs / "apply_task.json";
+
+    // 复制当前静态链接主程序为独立原生更新器，彻底摆脱 PowerShell 签名策略与编码问题
+    std::error_code ec;
+    fs::copy_file(src_exe, helper_exe, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        out_error = "复制原生更新器失败：" + ec.message();
         return false;
     }
-    f << "$ErrorActionPreference = 'Stop'\n"
-      << "$pidToWait = " << pid << "\n"
-      << "for ($i = 0; $i -lt 60; $i++) {\n"
-      << "    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }\n"
-      << "    Start-Sleep -Milliseconds 250\n"
-      << "}\n"
-      << "$stage = '" << stage_dir_utf8 << "'\n"
-      << "$dest  = '" << app_dir_utf8 << "'\n"
-      << "foreach ($z in Get-ChildItem -LiteralPath $stage -Filter '*.zip') {\n"
-      << "    Expand-Archive -LiteralPath $z.FullName -DestinationPath $dest -Force\n"
-      << "}\n"
-      << "Start-Process -FilePath '" << exe_path_utf8 << "'\n"
-      << "Start-Sleep -Seconds 2\n"
-      << "Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue\n";
-    f.close();
 
-    std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
-                       script_path.wstring() + L"\"";
+    yyjson_mut_doc* mdoc = yyjson_mut_doc_new(nullptr);
+    yyjson_mut_val* root = yyjson_mut_obj(mdoc);
+    yyjson_mut_doc_set_root(mdoc, root);
+    yyjson_mut_obj_add_uint(mdoc, root, "pid", static_cast<uint64_t>(::GetCurrentProcessId()));
+    yyjson_mut_obj_add_str(mdoc, root, "stage_dir", stage_dir_utf8.c_str());
+    yyjson_mut_obj_add_str(mdoc, root, "app_dir", app_dir_utf8.c_str());
+    yyjson_mut_obj_add_str(mdoc, root, "exe_path", exe_path_utf8.c_str());
+    size_t json_len = 0;
+    char* json_raw = yyjson_mut_write(mdoc, YYJSON_WRITE_PRETTY, &json_len);
+    yyjson_mut_doc_free(mdoc);
+    if (!json_raw) {
+        out_error = "序列化更新任务清单失败";
+        return false;
+    }
+    {
+        std::ofstream tf(task_path, std::ios::binary | std::ios::trunc);
+        if (!tf) {
+            std::free(json_raw);
+            out_error = "无法写出更新任务清单：" + from_fs_path(task_path);
+            return false;
+        }
+        tf.write(json_raw, static_cast<std::streamsize>(json_len));
+    }
+    std::free(json_raw);
+
+    std::wstring cmd = quote_win_arg(helper_exe.wstring()) + L" --apply-update " + quote_win_arg(task_path.wstring());
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
-        out_error = "启动更新器失败";
+    if (!::CreateProcessW(helper_exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                          DETACHED_PROCESS, nullptr, stage_fs.c_str(), &si, &pi)) {
+        out_error = "启动原生更新器失败（Win32=" + std::to_string(::GetLastError()) + "）";
         return false;
     }
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    ::CloseHandle(pi.hThread);
+    ::CloseHandle(pi.hProcess);
     return true;
 #endif
+}
+
+int run_update_applier_worker(const std::string& task_json_utf8) {
+#ifndef _WIN32
+    (void)task_json_utf8;
+    return 1;
+#else
+    namespace fs = std::filesystem;
+    const fs::path task_fs = to_fs_path(task_json_utf8);
+    std::ifstream in(task_fs, std::ios::binary);
+    if (!in) return 2;
+    std::string raw((std::istreambuf_iterator<char>(in)), {});
+    in.close();
+
+    yyjson_doc* doc = yyjson_read(raw.data(), raw.size(), 0);
+    if (!doc) return 3;
+    yyjson_val* root = yyjson_doc_get_root(doc);
+    auto get_str = [&](const char* k) -> std::string {
+        yyjson_val* v = yyjson_obj_get(root, k);
+        return yyjson_is_str(v) ? std::string(yyjson_get_str(v)) : std::string{};
+    };
+    const uint64_t wait_pid = yyjson_is_uint(yyjson_obj_get(root, "pid"))
+        ? yyjson_get_uint(yyjson_obj_get(root, "pid")) : 0ull;
+    const std::string stage_dir = get_str("stage_dir");
+    const std::string app_dir   = get_str("app_dir");
+    const std::string exe_path  = get_str("exe_path");
+    yyjson_doc_free(doc);
+
+    if (stage_dir.empty() || app_dir.empty() || exe_path.empty()) return 4;
+
+    if (wait_pid > 0) {
+        if (HANDLE hp = ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(wait_pid))) {
+            ::WaitForSingleObject(hp, 120000);
+            ::CloseHandle(hp);
+        }
+        ::Sleep(300);
+    }
+
+    std::string log, err;
+    const bool ok = apply_staged_update_directory(stage_dir, app_dir, log, err);
+    const fs::path log_path = to_fs_path(stage_dir) / "apply_update.log";
+    {
+        std::ofstream lf(log_path, std::ios::binary | std::ios::trunc);
+        if (lf) lf.write(log.data(), static_cast<std::streamsize>(log.size()));
+    }
+
+    if (!ok) {
+        const std::string msg =
+            "易镜自动更新未能完成：\n" + err +
+            "\n\n若安装目录位于受保护位置或文件被占用，请关闭所有易镜进程后重试，或下载最新安装包覆盖安装。\n日志：" +
+            from_fs_path(log_path);
+        ::MessageBoxW(nullptr, to_wide(msg).c_str(), L"易镜更新失败", MB_OK | MB_ICONERROR);
+        return 5;
+    }
+
+    const fs::path exe_fs = to_fs_path(exe_path);
+    std::wstring cmd = quote_win_arg(exe_fs.wstring()) + L" --cleanup-update-stage " +
+                       quote_win_arg(to_fs_path(stage_dir).wstring());
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (::CreateProcessW(exe_fs.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                         0, nullptr, to_fs_path(app_dir).c_str(), &si, &pi)) {
+        ::CloseHandle(pi.hThread);
+        ::CloseHandle(pi.hProcess);
+    }
+    return 0;
+#endif
+}
+
+void schedule_cleanup_update_stage(const std::string& stage_dir_utf8) {
+    if (stage_dir_utf8.empty()) return;
+    std::thread([stage_dir_utf8]() {
+        namespace fs = std::filesystem;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        const fs::path stage_fs = to_fs_path(stage_dir_utf8);
+        const std::string fname = from_fs_path(stage_fs.filename());
+        if (fname.rfind("EasyLens_Update_", 0) != 0) return;
+        std::error_code ec;
+        for (int i = 0; i < 6; ++i) {
+            fs::remove_all(stage_fs, ec);
+            if (!fs::exists(stage_fs, ec)) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+    }).detach();
 }
 
 } // namespace ide::core

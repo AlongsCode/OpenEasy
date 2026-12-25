@@ -4,6 +4,13 @@
 
 ---
 
+## Beta 0.0.27 (2026-12-25)
+
+1. 修复在线「重启更新」在开启 PowerShell 签名组策略（`AllSigned`/`Restricted`）或含中文用户名/目录时静默失败的问题：彻底移除 `apply_update.ps1` 脚本方案，改为 `EasyLens.exe` 原生 `--apply-update` 内置 `zlib` 解压与重试原子替换，失败时输出日志并弹窗提示原因。
+2. Windows 易镜 IDE 与 `EasyLibView` 切换至 AlGUI Direct2D 后端 + 静态 CRT（`/MT`），移除 `icudtl.dat` 与外部 VC++ 运行库依赖（体积显著缩减，免装 VC++ 即可运行）。
+3. 深度对齐 `.ec` 易模块与原版 MFC 行为：修复导入 `.ec` 派生类调用基类同名方法丢失 `0x10` 标志导致栈溢出、多模块同名函数 `模块名::函数()` 静默调错、模块私有全局/常量/DLL/窗体泄漏与宿主同名冲突、嵌套 `.ec`/`.epk` 可见性裁剪早于语句恢复、`BuildModuleArchiveBytes` 漏写 `0x04`/`0x08`/`0x0B` 段、`.eproj` 丢失 `reExport`（继续公开），并全链路支持单工程引用多个不同密码的 WTLE 加密 `.ec`（`--module-password`）。
+4. 合入工作台与 AlGUI 交互改进（社区 PR #3–#7 与 AlGUI PR #1–#8）：顶栏菜单展开后悬停零延迟切换、主窗位置/DPI 记忆与还原居中（保留 Aero 拖离最大化保护）、完整停靠布局记忆（含悬浮窗口保护）、输出面板字符级拖选与右键菜单跟随鼠标、组件箱分组连续与图标格自适应均分、分数 DPI 裁剪消除 1px 暗线、子菜单 150ms 展开与 4px 间距。
+
 ## Beta 0.0.26 (2026-12-24)
 
 1. 修复无窗口 `e26` 文本工程与 `.ec` 模块编译问题：`ez_compiler` 在工程无窗体但含常量/资源时同步重建 `rawConstantCollection`，`module_compile` 与 `module_projection` 补充空集合兜底重编码，解决无窗口 `.ec` 模块丢失常量及宿主合并报 `invalid map<K, T> key` 的问题。

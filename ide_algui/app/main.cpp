@@ -1,6 +1,7 @@
 #include "../../branding/product.h"
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
+#include "ide_core/ide_updater.hpp"
 #include "ide_universal_designer.hpp"
 #ifdef _WIN32
 #include <windows.h>
@@ -48,6 +49,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #else
 int main(int argc, char** argv) {
 #endif
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::strcmp(argv[i], "--apply-update") == 0) {
+            return ide::core::run_update_applier_worker(argv[i + 1]);
+        }
+    }
     bool start_code = false;
     bool start_icon_mode = false;
     bool start_light = false;
@@ -56,6 +62,9 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--code") == 0) start_code = true;
         else if (std::strcmp(argv[i], "--icon-mode") == 0) start_icon_mode = true;
         else if (std::strcmp(argv[i], "--light") == 0) start_light = true;
+        else if (std::strcmp(argv[i], "--cleanup-update-stage") == 0 && i + 1 < argc) {
+            ide::core::schedule_cleanup_update_stage(argv[++i]);
+        }
         else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) open_e_path = argv[++i];
         else if (std::strcmp(argv[i], "--") == 0 && i + 1 < argc) {
             if (!open_e_path) open_e_path = argv[++i];

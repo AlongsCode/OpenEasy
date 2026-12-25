@@ -73,11 +73,30 @@ bool download_update_packages(
     std::string& out_stage_dir_utf8,
     std::string& out_error);
 
-// 拉起独立更新脚本：等待当前 IDE 退出 -> 解压覆盖 -> 重新启动 IDE。
+// 拉起独立原生更新进程（复制当前主程序为临时更新器，绕开 PowerShell 执行策略与中文路径编码问题）。
 bool launch_update_applier(
     const std::string& stage_dir_utf8,
     const std::string& app_dir_utf8,
     const std::string& exe_path_utf8,
     std::string& out_error);
+
+// 纯原生 ZIP 解压（支持 STORE / DEFLATE、UTF-8 路径、CRC-32 校验与路径穿越拦截）。
+bool extract_zip_file_native(
+    const std::string& zip_path_utf8,
+    const std::string& dest_dir_utf8,
+    std::string& out_error);
+
+// 将暂存目录中的全部增量 .zip 解压并以重试原子替换方式写入安装目录。
+bool apply_staged_update_directory(
+    const std::string& stage_dir_utf8,
+    const std::string& app_dir_utf8,
+    std::string& out_log,
+    std::string& out_error);
+
+// 由 `EasyLens_updater.exe --apply-update <task.json>` 入口调用：等原进程退出 -> 原生解压覆盖 -> 重启新版 IDE。
+int run_update_applier_worker(const std::string& task_json_utf8);
+
+// 由新版 `EasyLens.exe --cleanup-update-stage <stage_dir>` 启动后异步清理临时更新目录。
+void schedule_cleanup_update_stage(const std::string& stage_dir_utf8);
 
 } // namespace ide::core

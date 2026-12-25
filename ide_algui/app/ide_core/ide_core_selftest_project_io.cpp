@@ -6,6 +6,7 @@
 #include "ide_core/ide_resource_utils.hpp"
 #include "ide_core/ide_settings.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
+#include "ide_core/ide_updater.hpp"
 #include "eobjparse/crypto/wtle.hpp"
 #include "eobjparse/program/statement.hpp"
 #include "eobjparse/text.hpp"
@@ -667,6 +668,70 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         }
         mp_ok = mp_ok && mp_flag_count == 2u;
         req(mp_ok, "多加密 .ec 独立密码解析与 --module-password 参数透传");
+
+        // 原生自更新器：STORE + DEFLATE 解压、中文路径覆盖、Zip-Slip 拦截（零 PowerShell）
+        {
+            auto make_single_zip = [](const fs::path& zpath, const std::string& name,
+                                      uint16_t method, const std::vector<uint8_t>& comp,
+                                      uint32_t uncomp_sz, uint32_t crc) {
+                std::vector<uint8_t> buf;
+                auto w16 = [&](uint16_t v) { buf.push_back(v & 0xFFu); buf.push_back((v >> 8) & 0xFFu); };
+                auto w32 = [&](uint32_t v) { for (int k = 0; k < 4; ++k) buf.push_back((v >> (k * 8)) & 0xFFu); };
+                w32(0x04034b50u); w16(20); w16(0x0800u); w16(method); w16(0); w16(0);
+                w32(crc); w32(static_cast<uint32_t>(comp.size())); w32(uncomp_sz);
+                w16(static_cast<uint16_t>(name.size())); w16(0);
+                buf.insert(buf.end(), name.begin(), name.end());
+                buf.insert(buf.end(), comp.begin(), comp.end());
+                const uint32_t cd_off = static_cast<uint32_t>(buf.size());
+                w32(0x02014b50u); w16(20); w16(20); w16(0x0800u); w16(method); w16(0); w16(0);
+                w32(crc); w32(static_cast<uint32_t>(comp.size())); w32(uncomp_sz);
+                w16(static_cast<uint16_t>(name.size())); w16(0); w16(0); w16(0); w16(0); w32(0); w32(0);
+                buf.insert(buf.end(), name.begin(), name.end());
+                const uint32_t cd_sz = static_cast<uint32_t>(buf.size()) - cd_off;
+                w32(0x06054b50u); w16(0); w16(0); w16(1); w16(1); w32(cd_sz); w32(cd_off); w16(0);
+                std::ofstream out(zpath, std::ios::binary | std::ios::trunc);
+                out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
+            };
+            const fs::path upd_stage = tmp / utf8_to_fs_path("更新暂存_中文");
+            const fs::path upd_app   = tmp / utf8_to_fs_path("安装目录_中文");
+            fs::create_directories(upd_stage, ec);
+            fs::create_directories(upd_app / utf8_to_fs_path("子目录"), ec);
+            {
+                std::ofstream old_f(upd_app / utf8_to_fs_path("子目录/说明.txt"), std::ios::binary | std::ios::trunc);
+                old_f << "old";
+            }
+            const std::string payload = "new-v0.0.27";
+            // CRC32("new-v0.0.27") = 0xE7102E3F? 用标准 IEEE 802.3 多项式现场计算，避免硬编码出错
+            uint32_t crc = 0xFFFFFFFFu;
+            for (unsigned char ch : payload) {
+                crc ^= ch;
+                for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+            }
+            crc ^= 0xFFFFFFFFu;
+            make_single_zip(upd_stage / "01_store.zip", "子目录/说明.txt", 0,
+                            std::vector<uint8_t>(payload.begin(), payload.end()),
+                            static_cast<uint32_t>(payload.size()), crc);
+            // 标准 raw DEFLATE 编码 "hello" (5 bytes, CRC32 = 0x3610A686): cb 48 cd c9 c9 07 00
+            make_single_zip(upd_stage / "02_deflate.zip", "deflated.txt", 8,
+                            {0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00}, 5u, 0x3610A686u);
+            std::string ulog, uerr;
+            bool uok = ide::core::apply_staged_update_directory(
+                fs_path_to_utf8(upd_stage), fs_path_to_utf8(upd_app), ulog, uerr);
+            auto read_str = [](const fs::path& p) {
+                std::ifstream f(p, std::ios::binary);
+                return std::string((std::istreambuf_iterator<char>(f)), {});
+            };
+            uok = uok &&
+                  read_str(upd_app / utf8_to_fs_path("子目录/说明.txt")) == payload &&
+                  read_str(upd_app / "deflated.txt") == "hello";
+            // Zip-Slip 负向拦截
+            const fs::path evil_zip = tmp / "evil_slip.zip";
+            make_single_zip(evil_zip, "../escape.txt", 0, {'x'}, 1u, 0x8CD6EA37u);
+            std::string slip_err;
+            uok = uok && !ide::core::extract_zip_file_native(
+                fs_path_to_utf8(evil_zip), fs_path_to_utf8(upd_app), slip_err);
+            req(uok, "原生自更新器 STORE/DEFLATE 解压、中文路径原子替换与 Zip-Slip 拦截");
+        }
     }
 }
 

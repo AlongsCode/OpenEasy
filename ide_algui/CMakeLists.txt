@@ -106,6 +106,24 @@ if(TARGET easy_libmeta)
   target_link_libraries(easy_libmeta PRIVATE ${_ide_yyjson})
 endif()
 
+# ---- 精简 zlib 解压子集（供自更新器纯原生解压 .zip，彻底摆脱 PowerShell 签名策略限制） ----
+set(_ide_zlib_dir "${CMAKE_CURRENT_SOURCE_DIR}/../thirdrt/dp1/third_party/zlib")
+add_library(ide_zlib_inflate STATIC
+  "${_ide_zlib_dir}/adler32.c"
+  "${_ide_zlib_dir}/crc32.c"
+  "${_ide_zlib_dir}/inffast.c"
+  "${_ide_zlib_dir}/inflate.c"
+  "${_ide_zlib_dir}/inftrees.c"
+  "${_ide_zlib_dir}/zutil.c"
+)
+target_include_directories(ide_zlib_inflate PUBLIC "${_ide_zlib_dir}")
+if(MSVC)
+  target_compile_options(ide_zlib_inflate PRIVATE /W0 /utf-8)
+  target_compile_definitions(ide_zlib_inflate PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(ide_zlib_inflate PRIVATE -w)
+endif()
+
 # ---- 跨平台 IDE 业务内核（不依赖 AlGUI / MFC / Win32 头文件；Windows / Linux 均可直接编译） ----
 set(IDE_CORE_OS_SOURCE app/platform/posix/ec_os_posix.cpp)
 if(WIN32)
@@ -148,6 +166,7 @@ target_link_libraries(easy_ide_core
     easy_libmeta::easy_libmeta
   PRIVATE
     ${_ide_yyjson}
+    ide_zlib_inflate
 )
 if(WIN32)
   target_link_libraries(easy_ide_core PRIVATE ws2_32 winhttp bcrypt)

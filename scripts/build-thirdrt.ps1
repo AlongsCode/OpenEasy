@@ -1,7 +1,7 @@
 ﻿# Desktop targets use a matching VS developer shell. Android uses the NDK.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('win32','win64','linux-x64-glibc','android','android-arm64-v8a','android-x86_64')][string]$Platform,
+    [Parameter(Mandatory)][ValidateSet('win32','win64','linux-x64-glibc','android','android-arm64-v8a','android-armeabi-v7a','android-x86_64')][string]$Platform,
     [string]$Root,
     [string]$LinuxLibDir,
     [string]$Ndk,
@@ -46,7 +46,7 @@ if ($android) {
     $Ndk = (Resolve-Path -LiteralPath $Ndk).Path
     $rust = @($names | Where-Object { Test-Path -LiteralPath "$Root\$_\Cargo.toml" })
     $cpp = @($names | Where-Object { $_ -notin $rust })
-    $abis = if ($Platform -eq 'android') { 'arm64-v8a','x86_64' } else { $Platform.Substring(8) }
+    $abis = if ($Platform -eq 'android') { 'arm64-v8a','armeabi-v7a','x86_64' } else { $Platform.Substring(8) }
     foreach ($abi in $abis) {
         $opts = @{ Root = $Root; Abi = $abi; Ndk = $Ndk; Jobs = $Jobs }
         if ($rust.Count) { & "$PSScriptRoot\build-android-rust.ps1" @opts -Libraries $rust }

@@ -135,11 +135,12 @@ inline fs::path ndk_home(const fs::path &root, const fs::path &sdk, bool &forced
     return tools / fs::path(std::u8string_view(data, size));
 }
 
-inline bool complete_ndk(const fs::path &ndk, bool arm = true, bool x64 = true) {
+inline bool complete_ndk(const fs::path &ndk, bool arm = true, bool x64 = true, bool armv7a = false) {
     if (ndk.empty()) return false;
     auto host = ndk / L"toolchains/llvm/prebuilt/windows-x86_64";
     return file(host / L"bin/clang++.exe") && file(host / L"bin/ld.lld.exe") &&
            (!arm || file(host / L"sysroot/usr/lib/aarch64-linux-android/28/libc.so")) &&
-           (!x64 || file(host / L"sysroot/usr/lib/x86_64-linux-android/28/libc.so"));
+           (!x64 || file(host / L"sysroot/usr/lib/x86_64-linux-android/28/libc.so")) &&
+           (!armv7a || file(host / L"sysroot/usr/lib/arm-linux-androideabi/28/libc.so"));
 }
 } // namespace openeasy::android_paths

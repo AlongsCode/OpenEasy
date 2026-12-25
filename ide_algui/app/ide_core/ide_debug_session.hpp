@@ -50,6 +50,7 @@ struct DebugVariableSnapshot {
     uint32_t    offset = 0;
     uint32_t    width = 4;
     bool        is_array = false;
+    bool        is_static = false;
     bool        readable = false;
     uint32_t    raw_lo = 0;
     uint32_t    raw_hi = 0;

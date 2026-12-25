@@ -108,6 +108,7 @@ struct IdeEditorSettings {
     int                font_weight = 400;
     bool               font_italic = false;
     int                statement_lead = 4;
+    int                code_header_position = 0; // 0=文档标签栏在上方(默认)，1=在下方
     bool               dotted_branch_lines = true;
     bool               show_block_lines = true;
     bool               show_argument_lines = true;
@@ -188,7 +189,9 @@ std::vector<IdeBuildAction> default_ide_post_build_actions();
 // 通用界面、保存、设计器与编译偏好（与 MFC IDE / easycl 共用 settings.json 中的 ui / compiler / designer / paths / editor 节）
 struct IdeGeneralSettings {
     // ui
-    bool show_new_project_dialog = false;
+    bool        dsl_source_collapsed = false;             // .ui.ez 源码侧栏是否收起（跨启动记住）
+    std::string toolbox_view_mode = "list";               // 窗口组件箱视图："list" / "icon" / "tile"
+    double      right_dock_share = 0.235;                 // 右侧停靠组（窗口组件箱 / AI 助手）宽度占比
     std::string window_placement;                         // 主窗最大化状态、工作区原点、相对位置、普通尺寸与 DPI
     // compiler
     uint32_t    entry_preference = 1;       // 1 = _启动窗口 (默认), 2 = _启动子程序（对齐 easycl --entry-preference <1|2>）
@@ -211,6 +214,8 @@ struct IdeGeneralSettings {
     bool                        build_actions_explicit = false;                        // UI 或 JSON 显式配置过动作列表（允许持久化空数组 []）
     // paths
     std::string              default_output_dir;         // 默认编译输出目录（空为源码同目录）
+    std::string              last_open_dir;              // 文件/目录打开对话框记忆的上次目录
+    std::string              last_save_dir;              // 文件保存/另存为对话框记忆的上次目录
     std::vector<std::string> module_dirs;                // 模块搜索目录列表（同步至 paths.moduleDirs，供 easycl ResolveModuleDirs 读取）
     bool                     module_dirs_explicit = false; // UI 显式编辑过 module_dirs 时允许清空写回空数组
     // designer
@@ -218,6 +223,7 @@ struct IdeGeneralSettings {
     int32_t grid_width = 8;
     int32_t grid_height = 8;
     bool    snap_to_grid = true;
+    bool    nonvisual_component_tray = true;             // 不可视功能组件放入底部独立托盘（类似 WinForms，可随时切回画布摆放）
     // editor（非字体/配色类编辑偏好）
     int32_t     auto_save_minutes = 5;
     int32_t     undo_memory_kb = 4096;
@@ -297,7 +303,7 @@ bool save_ide_lib_meta_cache(const std::unordered_map<std::string, IdeLibCacheEn
 
 // ---- 内置 AI Agent 通用协议配置（持久化到 settings.json 的 "ai" 节） ----------
 struct IdeAiSettings {
-    std::string protocol = "openai_compat"; // "openai_compat" (/chat/completions SSE) 或 "anthropic" (/messages SSE)
+    std::string protocol = "openai_compat"; // "openai_compat" (/chat/completions), "anthropic" (/messages), 或 "openai_responses" (/responses)
     std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://127.0.0.1:11434/v1"
     std::string api_key;                    // 留空时运行期回退环境变量 EASYCORE_AI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
     std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"

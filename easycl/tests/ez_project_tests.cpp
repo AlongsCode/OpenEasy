@@ -315,6 +315,23 @@ void TestExportEzAndUiDsl() {
     CHECK(easy_lang::load_ez_project_for_compile(uiDir, uiLoaded) && uiLoaded.project.resource.forms.size() == 1 &&
           uiLoaded.project.resource.forms[0].units.size() == 2 &&
           uiLoaded.project.resource.forms[0].units[1].properties.size() == blob.size());
+
+    // 无窗口 .eproj 常量集合必须填充 rawConstantCollection，且公开位为 bit1 (0x02)
+    const fs::path modDir = tmp.path / "const_mod";
+    CHECK(WriteFile(modDir / easy_lang::utf8_to_fs_path("常量模块.eproj"),
+                    R"({"standard":"e26","name":"常量模块","target":"WinModule","libraries":["ert"]})"));
+    CHECK(WriteFile(modDir / easy_lang::utf8_to_fs_path("src/consts.const.ez"),
+                    ".版本 2\n.常量 公开值, 42, 公开\n.常量 私有值, 7\n"));
+    CHECK(WriteFile(modDir / easy_lang::utf8_to_fs_path("src/mod.ez"),
+                    ".版本 2\n.程序集 模块集\n.子程序 取值, 整数型, 公开\n    返回 (#公开值)\n"));
+    easy_lang::EzCompileLoadResult modLoaded;
+    CHECK(easy_lang::load_ez_project_for_compile(modDir, modLoaded) &&
+          modLoaded.project.resource.forms.empty() &&
+          modLoaded.project.resource.constants.size() == 2 &&
+          !modLoaded.project.resource.rawConstantCollection.empty() &&
+          (modLoaded.project.resource.constants[0].type & eobjparse::sections::kConstantPublicFlag) != 0u &&
+          eobjparse::sections::IsConstantPublic(modLoaded.project.resource.constants[0].type) &&
+          !eobjparse::sections::IsConstantPublic(modLoaded.project.resource.constants[1].type));
 }
 
 }  // namespace

@@ -674,7 +674,7 @@ void rebuild_recent_files_menu(IdeApp& app) {
         return id;
     };
 
-    add_item(-1, "N.新建...", "Ctrl+Shift+N", 0, [&app]() { request_new_project_dialog(app); });
+    add_item(-1, "N.新建工程（起始页）...", "Ctrl+Shift+N", 0, [&app]() { request_new_project_page(app); });
     add_item(-1, "O.打开工程...", "Ctrl+O", 0, [&app]() { request_open_eproject_dialog(app); });
     add_item(-1, "打开工程目录 (e26)...", "", 0, [&app]() { request_open_ez_project_dir_dialog(app); });
     add_item(-1, "S.保存", "Ctrl+S", 0, [&app]() { (void)save_current_project(app, false); });
@@ -1013,6 +1013,12 @@ void setup_title_menu(IdeApp& app) {
     if (app.view_menu_grid_id >= 0) {
         algui_menu_set_item_check(m_view, app.view_menu_grid_id, app.show_grid ? 1 : 0);
     }
+    app.view_menu_tray_id = add_top_item(m_view, -1, "不可视组件独立托盘", "", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        toggle_nonvisual_tray_cmd(app);
+    });
+    if (app.view_menu_tray_id >= 0) {
+        algui_menu_set_item_check(m_view, app.view_menu_tray_id, app.general_settings.nonvisual_component_tray ? 1 : 0);
+    }
     add_top_item(m_view, -1, "K.书签跳转...", "Ctrl+F7", 0, [&app]() { open_bookmark_jump_dialog(app, true); });
     add_top_item(m_view, -1, "切换组件箱视图 (列表/图标/平铺)", "", 0, [&app]() { cycle_toolbox_mode(app); });
     add_top_item(m_view, -1, "全部折叠子程序与流程块", "", 0, [&app]() {
@@ -1248,7 +1254,7 @@ void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_overri
         return;
     }
 
-    const core::BuildArch arch = arch_override >= 0 && arch_override <= 4
+    const core::BuildArch arch = arch_override >= 0 && arch_override <= 5
         ? static_cast<core::BuildArch>(arch_override) : effective_build_arch(app);
     const std::string def_path = core::default_build_output_path(
         app.project_doc, mode, arch, app.general_settings.default_output_dir);
@@ -1309,6 +1315,9 @@ void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_overri
             init_dir = core::fs_path_to_utf8(dir);
         }
     }
+    if (init_dir.empty()) {
+        init_dir = resolve_ide_file_dialog_dir(app, ALGUI_FILE_DLG_SAVE);
+    }
     const std::string init_file = def_p.empty() ? std::string{} : core::fs_path_to_utf8(def_p.filename());
 
     const uint32_t flags = ALG_OFN_OVERWRITEPROMPT;
@@ -1356,6 +1365,7 @@ void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_overri
                 sync_status_and_title(*a, "已取消编译");
                 return;
             }
+            remember_ide_file_dialog_dir(*a, ALGUI_FILE_DLG_SAVE, chosen);
             if (!ext.empty() && core::utf8_to_fs_path(chosen).extension().empty()) {
                 chosen += "." + ext;
             }
@@ -1618,8 +1628,8 @@ void execute_standard_toolbar_command(IdeApp& app, int cmd) {
 }
 
 // ---- 三条可拖停靠工具条（标准 20 键 + 对齐 14 键 + 定位双下拉，复用 toolbar_icons.png 图集）
-alg_widget add_dock_toolbar(IdeApp& app, bool alignment) {
-    auto slot = algui::DockPane(app.dock).add(alignment ? "对齐工具条" : "标准工具条", 0, ALGUI_DOCK_TOP);
+alg_widget add_dock_toolbar(IdeApp& app, bool alignment, alg_widget relative, int32_t side) {
+    auto slot = algui::DockPane(app.dock).add(alignment ? "对齐工具条" : "标准工具条", relative, static_cast<algui_dock_side>(side));
     auto bar = alg_widget_create_ex(slot, ALGUI_CLASS_TOOLBAR, &kZeroRect);
     // 按下鼠标时保留原选区，否则控件在命令执行前已失焦并提交当前格。
     algui_toolbar_keep_editor_focus(bar, 1);
@@ -1936,6 +1946,104 @@ void handle_prop_grid_action(IdeApp& app, int32_t row) {
 }
 
 
+static std::string welcome_path_text(IdeApp& app) {
+    if (!app.welcome_path) return {};
+    const char* raw = alg_widget_get_text(app.welcome_path);
+    std::string p = raw ? raw : "";
+    const size_t b = p.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return {};
+    const size_t e = p.find_last_not_of(" \t\r\n");
+    return p.substr(b, e - b + 1);
+}
+
+static void refresh_welcome_path_warn(IdeApp& app, const char* error_msg = nullptr) {
+    if (!app.welcome_path_warn) return;
+    if (error_msg && error_msg[0] != '\0') {
+        alg_widget_set_text(app.welcome_path_warn, error_msg);
+        alg_widget_set_style_color_all(app.welcome_path_warn, "color", alg_color{229, 57, 53, 255});
+        return;
+    }
+    const bool empty = welcome_path_text(app).empty();
+    alg_widget_set_text(app.welcome_path_warn,
+                        empty ? "可选：留空直接新建内存临时工程，或选择空目录创建到磁盘"
+                              : "将在该目录创建 e26 文本工程（目录名即工程名）");
+    alg_widget_set_style_color_all(app.welcome_path_warn, "color", alg_color{140, 140, 146, 255});
+}
+
+struct WelcomeTplItem {
+    int32_t cat;
+    const char* name;
+    const char* desc;
+    CompIcon icon;
+    core::ProjectTemplateKind kind;
+};
+static constexpr WelcomeTplItem kWelcomeTpls[] = {
+#ifdef _WIN32
+    {1, "Windows 窗口程序", "创建带“_启动窗口”的标准 Windows 桌面 GUI 应用程序（.exe）。",
+     CompIcon::FormFile, core::ProjectTemplateKind::WinForm},
+    {1, "Windows 控制台程序", "创建无界面的 Windows 命令行与后台工具程序（.exe）。",
+     CompIcon::CodeFile, core::ProjectTemplateKind::WinConsole},
+    {1, "Windows 动态链接库", "编译导出标准 C/StdCall 接口的 Windows 动态链接库（.dll）。",
+     CompIcon::ConstTable, core::ProjectTemplateKind::WinDll},
+    {1, "Windows 易语言模块", "封装可复用的类模块、公开子程序与自定义数据类型（.ec）。",
+     CompIcon::Folder, core::ProjectTemplateKind::WinModule},
+    {2, "Linux 控制台程序", "面向 Linux x86_64 环境的跨平台命令行程序（ELF）。",
+     CompIcon::CodeFile, core::ProjectTemplateKind::LinuxConsole},
+    {2, "Linux 易语言模块", "面向 Linux x86_64 环境的跨平台可复用易语言模块（.ec）。",
+     CompIcon::Folder, core::ProjectTemplateKind::LinuxModule},
+#else
+    {1, "Linux 控制台程序", "面向 Linux x86_64 环境的跨平台命令行程序（ELF）。",
+     CompIcon::CodeFile, core::ProjectTemplateKind::LinuxConsole},
+    {1, "Linux 易语言模块", "面向 Linux x86_64 环境的跨平台可复用易语言模块（.ec）。",
+     CompIcon::Folder, core::ProjectTemplateKind::LinuxModule},
+    {2, "Windows 控制台程序", "创建无界面的 Windows 命令行与后台工具程序（.exe）。",
+     CompIcon::CodeFile, core::ProjectTemplateKind::WinConsole},
+    {2, "Windows 动态链接库", "编译导出标准 C/StdCall 接口的 Windows 动态链接库（.dll）。",
+     CompIcon::ConstTable, core::ProjectTemplateKind::WinDll},
+    {2, "Windows 易语言模块", "封装可复用的类模块、公开子程序与自定义数据类型（.ec）。",
+     CompIcon::Folder, core::ProjectTemplateKind::WinModule},
+#endif
+    {3, "全平台程序", "创建空白主窗口。使用 AlGUI 设计界面，可编译为 Windows、Linux 或 Android 应用。",
+     CompIcon::FormFile, core::ProjectTemplateKind::UniversalApp},
+};
+
+static void refresh_welcome_tpl_list(IdeApp& app, int32_t cat_id) {
+    if (!app.welcome_tpl) return;
+    app.welcome_tpl_visible.clear();
+    algui::ListView lv(app.welcome_tpl);
+    lv.clear_rows();
+    for (int32_t i = 0; i < static_cast<int32_t>(std::size(kWelcomeTpls)); ++i) {
+        if (cat_id > 0 && kWelcomeTpls[i].cat != cat_id) continue;
+        app.welcome_tpl_visible.push_back(i);
+        lv.add_item(kWelcomeTpls[i].name, app.icon(kWelcomeTpls[i].icon), -1);
+    }
+    if (!app.welcome_tpl_visible.empty()) {
+        algui_list_view_set_selected(app.welcome_tpl, 0);
+        if (app.welcome_tpl_desc) {
+            alg_widget_set_text(app.welcome_tpl_desc, kWelcomeTpls[app.welcome_tpl_visible[0]].desc);
+        }
+    } else if (app.welcome_tpl_desc) {
+        alg_widget_set_text(app.welcome_tpl_desc, "请选择一个程序模板以创建新工程。");
+    }
+}
+
+static void welcome_try_create(IdeApp& app) {
+    const std::string dir = welcome_path_text(app);
+    int32_t tpl_idx = 0;
+    const int32_t row = app.welcome_tpl ? algui_list_view_selected(app.welcome_tpl) : -1;
+    if (row >= 0 && row < static_cast<int32_t>(app.welcome_tpl_visible.size())) {
+        tpl_idx = app.welcome_tpl_visible[static_cast<size_t>(row)];
+    }
+    if (tpl_idx < 0 || tpl_idx >= static_cast<int32_t>(std::size(kWelcomeTpls))) tpl_idx = 0;
+    if (!create_new_project_in_workspace(app, kWelcomeTpls[tpl_idx].kind, "新建程序", dir) && !dir.empty()) {
+        refresh_welcome_path_warn(app, "创建路径不可用，请选择空目录或输入新目录名");
+        if (app.welcome_path) {
+            algui_edit_box_shake(app.welcome_path);
+            alg_widget_set_focus(app.welcome_path);
+        }
+    }
+}
+
 void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_light) {
     app.light_theme = start_light;
     active_light_theme() = start_light;
@@ -1947,6 +2055,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.general_settings = core::load_ide_general_settings();
     app.recent_files = core::load_ide_recent_files();
     app.show_grid = app.general_settings.show_design_grid;
+    app.win32_dsl_default_collapsed = app.general_settings.dsl_source_collapsed;
 
     // 1) 暗/亮双套图标表 + 4 行双主题工具条图集
     app.icons.resize(static_cast<size_t>(CompIcon::Count), 0);
@@ -2008,7 +2117,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.slot_prog = dock.add("程序",   app.slot_lib,  ALGUI_DOCK_CENTER);
     app.slot_prop = dock.add("属性",   app.slot_lib,  ALGUI_DOCK_CENTER);
     dock.select(app.slot_prog);
-    dock.new_pane_share(0.235f);
+    // 恢复上次保存的右侧停靠组宽度（窗口组件箱 / AI 助手共用同一停靠组）
+    dock.new_pane_share(static_cast<float>(std::clamp(app.general_settings.right_dock_share, 0.05, 0.60)));
     app.slot_toolbox = dock.add("窗口组件箱", app.slot_docs, ALGUI_DOCK_RIGHT);
     app.slot_ai      = dock.add("AI 助手", app.slot_toolbox, ALGUI_DOCK_CENTER);
     dock.select(app.slot_toolbox);
@@ -2024,7 +2134,6 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.slot_telemetry = dock.add("诊断监控", app.slot_hint, ALGUI_DOCK_CENTER);
     dock.select(start_code ? app.slot_errors : app.slot_hint);
 
-    app.slot_align_tb  = add_dock_toolbar(app, true);
     app.slot_std_tb    = add_dock_toolbar(app, false);
     app.slot_build_tb  = dock.add("快速编译工具条", app.slot_std_tb, ALGUI_DOCK_RIGHT);
     alg_widget_set_style_number(app.slot_build_tb, "dock-toolbar-inset", 0.0f, ALG_STYLE_ANY_STATE);
@@ -2037,6 +2146,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     alg_widget_set_style_number(app.slot_build_tb, ALGUI_STYLE_DOCK_TOOLBAR_WIDTH, 412.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(app.slot_build_tb, ALGUI_STYLE_DOCK_TOOLBAR_HEIGHT, 26.0f, ALG_STYLE_ANY_STATE);
 
+    // 启用工具条宽度不足自动折行：宽屏（可容纳时）对齐工具条直接排在快速编译工具条右侧；
+    // 窄屏/高缩放放不下时自动折到下一行完整显示；切回代码页或起始页时自动隐藏收起。
+    alg_widget_set_style_number(app.dock, "dock-toolbar-wrap", 1.0f, ALG_STYLE_ANY_STATE);
+    app.slot_align_tb  = add_dock_toolbar(app, true, app.slot_build_tb, ALGUI_DOCK_RIGHT);
+    alg_widget_set_style_number(app.slot_align_tb, "dock-toolbar-inset", 0.0f, ALG_STYLE_ANY_STATE);
+
     // 4) 中央文档宿主容器：在 VS 2026 卡片式 Tabbed MDI（doc_tabs）与空工作区起始页（welcome_panel）间零重建切换
     auto docs_host = algui::column(algui::Ui(app.slot_docs)).gap(0.0f);
     app.docs_host = docs_host.handle();
@@ -2044,7 +2159,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                    .variant(ALGUI_TAB_VARIANT_CARD)
                    .overflow(ALGUI_TAB_OVERFLOW_SCROLL)
                    .placement(ALGUI_TAB_TOP)
-                   .tab_height(24.0f)
+                   .tab_height(22.0f)
                    .min_width(92.0f)
                    .pad_x(10.0f)
                    .gap(2.0f)
@@ -2059,6 +2174,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     alg_widget_set_style_number(tab.handle(), ALG_STYLE_BORDER_RADIUS, 5.0f, ALG_STYLE_ANY_STATE);
     algui::layout_item(tab.handle()).flex_grow(1.0f);
     app.doc_tabs = tab.handle();
+    apply_doc_tab_placement(app);
 
     auto welcome_host = algui::column(algui::Ui(app.docs_host)).gap(0.0f);
     algui::layout_item(welcome_host.handle()).flex_grow(1.0f);
@@ -2079,10 +2195,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     d0.title = "_启动窗口:1";
     d0.page = app.form_page;
     d0.form_index = 0;
-    mount_doc_nav_bar(app, app.form_page, d0);
     auto form_row = algui::row(algui::Ui(app.form_page)).gap(0.0f);
     algui::layout_item(form_row.handle()).flex_grow(1.0f);
-    app.designer_canvas = alg_widget_create_ex(form_row.handle(), "easycore.designer", &kZeroRect);
+    auto form_left = algui::column(algui::Ui(form_row.handle())).gap(0.0f);
+    algui::layout_item(form_left.handle()).flex_grow(1.0f);
+    mount_doc_nav_bar(app, form_left.handle(), d0);
+    app.designer_canvas = alg_widget_create_ex(form_left.handle(), "easycore.designer", &kZeroRect);
     alg_widget_set_clip_children(app.designer_canvas, 1);
     algui::layout_item(app.designer_canvas).flex_grow(1.0f);
     mount_win32_dsl_panel(app, app.form_page, form_row.handle());
@@ -2186,6 +2304,64 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     {
         auto& d_welcome = mount(app.welcome_panel, kWelcomePanelJson);
         app.welcome_recent_list = d_welcome.find("welcome_recent_list");
+        app.welcome_path = d_welcome.find("welcome_path");
+        app.welcome_path_warn = d_welcome.find("welcome_path_warn");
+        app.welcome_tpl = d_welcome.find("welcome_tpl");
+        app.welcome_cat_tree = d_welcome.find("welcome_cat_tree");
+        app.welcome_tpl_desc = d_welcome.find("welcome_tpl_desc");
+        if (app.welcome_path) {
+            algui_edit_box_on_change(app.welcome_path, [](alg_widget, void* u) {
+                if (auto* a = static_cast<IdeApp*>(u)) refresh_welcome_path_warn(*a);
+            }, &app);
+            refresh_welcome_path_warn(app);
+        }
+        if (app.welcome_cats.nodes.empty()) {
+            const int32_t r_all = app.welcome_cats.add(-1, "全部模板", CompIcon::Folder);
+#ifdef _WIN32
+            app.welcome_cats.add(r_all, "Windows 程序", CompIcon::FormFile);
+            app.welcome_cats.add(r_all, "Linux 程序", CompIcon::CodeFile);
+#else
+            app.welcome_cats.add(r_all, "Linux 程序", CompIcon::CodeFile);
+            app.welcome_cats.add(r_all, "Windows 程序", CompIcon::CodeFile);
+#endif
+            app.welcome_cats.add(r_all, "全平台程序", CompIcon::FormFile);
+        }
+        if (app.welcome_cat_tree) {
+            alg_item_model m{};
+            m.struct_size = sizeof(m);
+            m.user = &app.welcome_cats;
+            m.row_count = &tm_rows;
+            m.cell_text = &tm_text;
+            m.child_count = &tm_child_count;
+            m.child_at = &tm_child_at;
+            algui_tree_set_model(app.welcome_cat_tree, &m);
+            algui_tree_expand_all(app.welcome_cat_tree);
+            algui_tree_set_selected(app.welcome_cat_tree, 0);
+            algui_tree_on_select(app.welcome_cat_tree, [](alg_widget, int32_t id, void* u) {
+                if (auto* a = static_cast<IdeApp*>(u)) refresh_welcome_tpl_list(*a, id);
+            }, &app);
+        }
+        if (app.welcome_tpl) {
+            const float col_w[1] = {0.0f};
+            const char* col_t[1] = {"模板"};
+            algui::ListView(app.welcome_tpl)
+                .columns(col_w, col_t, 1)
+                .view_mode(ALG_LIST_VIEW_ICON)
+                .tile_size(134.0f, 74.0f)
+                .icon_size(22.0f)
+                .item_gap(8.0f);
+            algui_list_view_on_select(app.welcome_tpl, [](alg_widget, int32_t row, void* u) {
+                auto& a = *static_cast<IdeApp*>(u);
+                if (a.welcome_tpl_desc && row >= 0 &&
+                    row < static_cast<int32_t>(a.welcome_tpl_visible.size())) {
+                    alg_widget_set_text(a.welcome_tpl_desc, kWelcomeTpls[a.welcome_tpl_visible[static_cast<size_t>(row)]].desc);
+                }
+            }, &app);
+            algui_list_view_on_activate(app.welcome_tpl, [](alg_widget, int32_t, void* u) {
+                if (auto* a = static_cast<IdeApp*>(u)) welcome_try_create(*a);
+            }, &app);
+            refresh_welcome_tpl_list(app, 0);
+        }
         if (app.welcome_recent_list) {
             alg_list_column wcols[2]{
                 {"工程", 168.0f, 100.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
@@ -2202,20 +2378,28 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             refresh_welcome_recent_list(app);
         }
         d_welcome.on_command([&app](alg_widget, std::string_view cmd, std::string_view) {
-            if (cmd == "welcome.new") request_new_project_dialog(app);
-            else if (cmd == "welcome.open") request_open_eproject_dialog(app);
-            else if (cmd == "welcome.tpl_universal")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::UniversalApp, "新建全平台程序");
-            else if (cmd == "welcome.tpl_winform")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::WinForm, "新建窗口程序");
-            else if (cmd == "welcome.tpl_wincon")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::WinConsole, "新建控制台程序");
-            else if (cmd == "welcome.tpl_linuxcon")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::LinuxConsole, "新建Linux控制台");
-            else if (cmd == "welcome.tpl_linuxmod")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::LinuxModule, "新建Linux模块");
-            else if (cmd == "welcome.tpl_winmod")
-                (void)create_new_project_in_workspace(app, core::ProjectTemplateKind::WinModule, "新建易语言模块");
+            if (cmd == "welcome.create") {
+                welcome_try_create(app);
+            } else if (cmd == "welcome.browse_path") {
+                std::string dir = welcome_path_text(app);
+#ifdef _WIN32
+                if (pick_native_folder(app, "选择工程创建目录", dir) && !dir.empty()) {
+                    if (app.welcome_path) alg_widget_set_text(app.welcome_path, dir.c_str());
+                    refresh_welcome_path_warn(app);
+                }
+#else
+                open_ide_file_dialog(
+                    app, ALGUI_FILE_DLG_FOLDER, "选择工程创建目录", nullptr,
+                    [&app](const std::string& picked) {
+                        if (picked.empty() || !app.welcome_path) return;
+                        alg_widget_set_text(app.welcome_path, picked.c_str());
+                        refresh_welcome_path_warn(app);
+                    },
+                    true, 0, nullptr, nullptr, dir.empty() ? nullptr : dir.c_str());
+#endif
+            } else if (cmd == "welcome.open") {
+                request_open_eproject_dialog(app);
+            }
         });
     }
     {
@@ -2234,7 +2418,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         app.build_run_btn = d_bld.find("build_run");
         app.build_compile_btn = d_bld.find("build_comp");
         app.build_cfg_labels = {"Debug", "普通编译", "静态编译"};
-        app.build_arch_labels = {"Win32", "x64", "Linux x64", "Android x64", "Android ARM64"};
+        app.build_arch_labels = {"Win32", "x64", "Linux x64", "Android x64", "Android ARM64", "Android ARMv7a"};
         if (app.build_cfg_cb) {
             const alg_item_model cfg_m = make_string_vec_model(&app.build_cfg_labels);
             algui_combo_box_set_model(app.build_cfg_cb, &cfg_m);
@@ -2258,7 +2442,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             algui_combo_box_on_change(app.build_arch_cb, [](alg_widget, int32_t id, void* u) {
                 auto& a = *static_cast<IdeApp*>(u);
                 if (a.build_bar_syncing || id < 0) return;
-                if (id <= 4) set_default_build_arch(a, static_cast<core::BuildArch>(id));
+                if (id <= 5) set_default_build_arch(a, static_cast<core::BuildArch>(id));
             }, &app);
         }
         app.build_run_icon_dark   = make_component_icon(app.engine, CompIcon::RunPlay, false);
@@ -2612,7 +2796,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     algui::EditBox(app.tb_search).on_change([](alg_widget, void* u) {
         rebuild_toolbox(*static_cast<IdeApp*>(u));
     }, &app);
-    apply_toolbox_mode(app, start_icon_mode ? ALG_LIST_VIEW_ICON : ALG_LIST_VIEW_LIST);
+    const alg_list_view_mode saved_tb_mode =
+        (app.general_settings.toolbox_view_mode == "icon") ? ALG_LIST_VIEW_ICON :
+        (app.general_settings.toolbox_view_mode == "tile") ? ALG_LIST_VIEW_TILE : ALG_LIST_VIEW_LIST;
+    apply_toolbox_mode(app, start_icon_mode ? ALG_LIST_VIEW_ICON : saved_tb_mode);
 
     // 5e) 底部「提示」、「错误列表」、「输出」与「查找符号结果」
     auto& d_hint = mount(app.slot_hint, kHintPanelJson);
@@ -2929,6 +3116,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     set_form0_tab_visible(app, false);
     if (app.dock && app.slot_toolbox) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
+    }
+    if (app.dock && app.slot_align_tb) {
+        algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
     }
     select_doc_tab(app, 1);
 #endif

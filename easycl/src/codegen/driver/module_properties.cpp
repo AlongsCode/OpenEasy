@@ -6,6 +6,7 @@
 #include <edk/abi.hpp>
 #include <windows.h>
 #include <cstdint>
+#include <format>
 #include <stdexcept>
 
 namespace easyc::codegen {
@@ -100,10 +101,11 @@ void ModuleProperties::convert(PackageFormBytes &payload, const std::vector<u32>
     const auto type = PackageFormGet(payload, 0);
     const u32 slot = (type >> 16) - 1, index = (type & 65535) - 1;
     if (slot >= libraries_.info.size())
-        throw std::runtime_error("unknown module control library");
+        throw std::runtime_error(std::format("unknown module control library (type=0x{:08X}, slot={})", type, slot));
     const auto *lib = libraries_.info[slot];
     if (!lib || !lib->m_pDataType || index >= static_cast<u32>(lib->m_nDataTypeCount))
-        throw std::runtime_error("unknown module control type");
+        throw std::runtime_error(std::format("unknown module control type (type=0x{:08X}, slot={}, index={}, loaded={})",
+                                             type, slot, index, lib != nullptr));
     if (!edk::abi::HasFlag(lib->m_pDataType[index].m_dwState, edk::abi::DataTypeState::HasPropertyConverter))
         return;
     if (!lib->m_pfnNotify)

@@ -15,6 +15,7 @@ PROJECT = ROOT / "easycl/tests/data/semantics.e"
 ANDROID = {
     "x86_64": ("--android-x64", "x86_64-linux-android28"),
     "arm64-v8a": ("--android-arm64", "aarch64-linux-android28"),
+    "armeabi-v7a": ("--android-armv7a", "armv7a-linux-androideabi28"),
 }
 
 

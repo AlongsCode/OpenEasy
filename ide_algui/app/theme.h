@@ -67,7 +67,7 @@ inline constexpr const char* kEasyCoreDarkVars = R"CSS(
     --tb-action-hover: #35353B;
     --tb-action-press: #2B2B30;
     --doc-nav-bg: #282829;
-    --doc-nav-border: #38383E;
+    --doc-nav-border: #4C4C58;
     --doc-nav-combo-bg: #00000000;
     --doc-nav-combo-hover: #323237;
     --run-accent: #73D283;
@@ -137,7 +137,7 @@ inline constexpr const char* kEasyCoreLightVars = R"CSS(
     --tb-action-hover: #E4E4EE;
     --tb-action-press: #D8D8E6;
     --doc-nav-bg: #FFFFFF;
-    --doc-nav-border: #DFDFE8;
+    --doc-nav-border: #B8B8C6;
     --doc-nav-combo-bg: #00000000;
     --doc-nav-combo-hover: #EAEAF2;
     --run-accent: #16803C;
@@ -258,19 +258,20 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
 .doc-nav-root {
     fill-parent: 1;
     gap: 0px;
+    align-items: stretch;
     background-color: var(--doc-nav-bg);
 }
 
 .doc-nav-bar {
-    height: 25px;
-    padding: 1px 4px;
+    height: 21px;
+    padding: 0px 4px;
     gap: 4px;
     align-items: center;
     background-color: var(--doc-nav-bg);
 }
 
 .doc-nav-combo {
-    height: 22px;
+    height: 18px;
     background-color: var(--doc-nav-combo-bg);
     border-color: #00000000;
     border-width: 1px;
@@ -294,6 +295,7 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
 
 .doc-nav-sep {
     height: 1px;
+    align-self: stretch;
     background-color: var(--doc-nav-border);
 }
 
@@ -459,16 +461,37 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
 }
 
 .welcome-card {
-    width: 540px;
+    width: 800px;
     max-width: 94%;
-    height: 412px;
+    height: 680px;
     max-height: 94%;
     background-color: var(--bg-panel);
     border-color: var(--border);
     border-width: 1px;
     border-radius: 6px;
     padding: 20px 24px;
-    gap: 10px;
+    gap: 12px;
+}
+
+.welcome-tpl-list {
+    flex: 1;
+    background-color: var(--dlg-list-bg);
+    border-color: var(--border);
+    border-width: 1px;
+    border-radius: 4px;
+    list-row-height: 25px;
+    list-header-height: 0px;
+    list-text-color: var(--text);
+    list-hover-color: var(--bg-hover);
+    list-select-color: var(--bg-select);
+    list-cell-pad: 6px;
+    list-tile-width: 134px;
+    list-tile-height: 74px;
+    list-icon-size: 22px;
+    list-item-gap: 8px;
+    scrollbar-width: 5px;
+    scrollbar-color: var(--scroll-thumb);
+    font-size: 12px;
 }
 
 .welcome-title {
@@ -489,6 +512,12 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
     font-size: 12px;
     font-weight: 600;
     height: 18px;
+}
+
+.welcome-field {
+    color: var(--text);
+    font-size: 12px;
+    height: 20px;
 }
 
 .welcome-tpl-btn {

@@ -438,6 +438,38 @@ std::expected<ProgramResource, Diagnostic> ReadProgramResource(
     return ReadProgramResource(std::span<const u8>(sec->data.data(), sec->data.size()), charset);
 }
 
+bytes WriteConstantCollection(const std::vector<ResourceConstant>& constants,
+                              text::Charset charset,
+                              bool rebuildConstantValues) {
+    std::vector<RecordEntry> constEntries;
+    constEntries.reserve(constants.size());
+    for (const auto& c : constants) {
+        RecordEntry entry;
+        entry.id = c.id;
+        if (!c.complete && !c.rawBody.empty()) {
+            entry.body = c.rawBody;
+        } else {
+            ByteWriter cw;
+            cw.U16(c.type);
+            cw.ZeroTerminatedText(c.name, charset);
+            cw.ZeroTerminatedText(c.remark, charset);
+            if (!rebuildConstantValues && !c.rawValue.empty()) {
+                cw.Raw(c.rawValue);
+            } else {
+                const bytes encoded = EncodeConstantValue(c.decodedValue, charset);
+                cw.Raw(encoded);
+            }
+            entry.body = std::move(cw.buffer);
+        }
+        constEntries.push_back(std::move(entry));
+    }
+    const bytes constBlock = WriteRecordTable(constEntries);
+    ByteWriter w;
+    w.U32(static_cast<u32>(constEntries.size()));
+    w.Blob(constBlock);
+    return std::move(w.buffer);
+}
+
 bytes WriteProgramResource(const ProgramResource& resource,
                            text::Charset charset,
                            const WriteResourceOptions& options) {
@@ -482,31 +514,9 @@ bytes WriteProgramResource(const ProgramResource& resource,
     }
 
     // 资源常量集合
-    std::vector<RecordEntry> constEntries;
-    constEntries.reserve(resource.constants.size());
-    for (const auto& c : resource.constants) {
-        RecordEntry entry;
-        entry.id = c.id;
-        if (!c.complete && !c.rawBody.empty()) {
-            entry.body = c.rawBody;
-        } else {
-            ByteWriter cw;
-            cw.U16(c.type);
-            cw.ZeroTerminatedText(c.name, charset);
-            cw.ZeroTerminatedText(c.remark, charset);
-            if (!options.rebuildConstantValues && !c.rawValue.empty()) {
-                cw.Raw(c.rawValue);
-            } else {
-                const bytes encoded = EncodeConstantValue(c.decodedValue, charset);
-                cw.Raw(encoded);
-            }
-            entry.body = std::move(cw.buffer);
-        }
-        constEntries.push_back(std::move(entry));
-    }
-    const bytes constBlock = WriteRecordTable(constEntries);
-    w.U32(static_cast<u32>(constEntries.size()));
-    w.Blob(constBlock);
+    const bytes constCollection = WriteConstantCollection(
+        resource.constants, charset, options.rebuildConstantValues);
+    w.Raw(constCollection);
 
     // 第 3 个空 CCollection 指针帧
     WritePointerFrame(w, resource.legacyTemporaryFrame);

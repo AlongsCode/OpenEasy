@@ -60,9 +60,68 @@
         }
         return debugState->ensureSubprogram(method.id, symbolName, fileMetaId, line);
     }
+    void emitDebugTextFlush() {
+        const auto pending = w.value("load atomic i32, ptr getelementptr (%EasyDebugTextPool, ptr @easy_dbg_text, i32 0, i32 1) monotonic, align 4");
+        const auto empty = w.value("icmp eq i32 " + pending + ", 0");
+        const auto refill = fresh("dbg_refill"), body = fresh("dbg_body");
+        w.line("br i1 " + empty + ", label %" + body + ", label %" + refill);
+        label(refill);
+        const auto frame = w.value("call ptr @llvm.frameaddress.p0(i32 0)");
+        w.line("call void @easy_dyn_debug_flush(ptr @easy_dbg_text, ptr " + frame + ")");
+        w.line("br label %" + body);
+        label(body);
+    }
     void emitDebugLeave() {
         if (useRuntimeHooks()) w.line("call void @easy_debug_leave()");
-        else if (debugState) w.line("call void @easy_dyn_debug_leave(ptr %dbg_frame)");
+        else if (debugState) {
+            emitDebugTextFlush();
+            w.line("call void @easy_dyn_debug_leave(ptr %dbg_frame)");
+        }
+    }
+    bool isInlineScalarBuiltin(u16 library, u32 command) const {
+        if (library != 0u) return false;
+        const auto *info = command::FindBuiltinCommand(0u, command);
+        if (!info) return false;
+        const u16 r = info->reserved;
+        return r >= u16(ReservedCode::If) && r <= u16(ReservedCode::AssignChain) &&
+               r != u16(ReservedCode::Return) && r != u16(ReservedCode::End);
+    }
+    bool isPureScalarDebugArg(const Argument &a) const {
+        switch (a.kind) {
+            case Argument::Kind::Number:
+            case Argument::Kind::Boolean:
+            case Argument::Kind::DateTime:
+            case Argument::Kind::UInt64:
+            case Argument::Kind::Empty:
+            case Argument::Kind::Constant:
+                return true;
+            case Argument::Kind::Variable: {
+                if (unitProperty(a) || !a.accessors.empty()) return false;
+                u32 vtype = 0u;
+                bool isArr = false;
+                if (auto lit = locals.find(a.id); lit != locals.end()) {
+                    vtype = lit->second.type; isArr = lit->second.isArray();
+                } else if (auto git = globals.find(a.id); git != globals.end()) {
+                    vtype = git->second.type; isArr = git->second.isArray();
+                } else {
+                    return false;
+                }
+                if (isArr || vtype == abi::sdt_text || vtype == abi::sdt_bin ||
+                    vtype == abi::sdt_all || recordType(vtype))
+                    return false;
+                return std::ranges::all_of(a.args, [this](const Argument &sub) { return isPureScalarDebugArg(sub); });
+            }
+            case Argument::Kind::Call:
+                return a.receiver.empty() && isInlineScalarBuiltin(a.library, a.command) &&
+                       std::ranges::all_of(a.args, [this](const Argument &sub) { return isPureScalarDebugArg(sub); });
+            default:
+                return false;
+        }
+    }
+    bool canUseLightLoopDebugPoint(const Statement &row) const {
+        if (loops.empty() || !row.hasCall || row.receiver.kind != Argument::Kind::None) return false;
+        if (!isInlineScalarBuiltin(row.library, row.command)) return false;
+        return std::ranges::all_of(row.arguments, [this](const Argument &a) { return isPureScalarDebugArg(a); });
     }
     void emitDebugFrame() {
         if (debugState) {
@@ -83,7 +142,7 @@
         if (!model.globals.empty())
             w.line("call void @easy_debug_scope_0()");
     }
-    void emitDebugPoint(u32 sourceOffset) {
+    void emitDebugPoint(u32 sourceOffset, bool lightInLoop = false) {
         if (!blockReachable) return;
         if (useRuntimeHooks()) {
             if (auto original = runtimeHooks->original(sourceOffset))
@@ -115,20 +174,15 @@
         w.line("call void asm sideeffect \"nop\", \"~{dirflag},~{fpsr},~{flags}\"()");
         const u32 flags = debugState->markedBreakpoints.contains({method.id, sourceOffset}) ? 4u : 0u;
         debugState->points.push_back({method.id, origOffset, blk, flags});
+        // 循环体内的纯标量语句不会进入省略 EBP 的外部原生调用，跳过热路径上的
+        // volatile 栈帧写与原子文本回收轮询（循环外、函数退出及含外部调用语句仍完整同步）。
+        if (lightInLoop) return;
         // One store per debug statement lets another thread inspect this call inside native code.
         w.line(std::format("store volatile ptr blockaddress(@{}{}, %{}), ptr %dbg_frame, align 4",
                            scalarName(method.id), trackEventReturn ? ".event_body" : "", blk));
         // Keep the breakpoint on the NOP. After resuming, reclaim exchanged
         // text before the user statement, without a call on the normal path.
-        const auto pending = w.value("load atomic i32, ptr getelementptr (%EasyDebugTextPool, ptr @easy_dbg_text, i32 0, i32 1) monotonic, align 4");
-        const auto empty = w.value("icmp eq i32 " + pending + ", 0");
-        const auto refill = fresh("dbg_refill"), body = fresh("dbg_body");
-        w.line("br i1 " + empty + ", label %" + body + ", label %" + refill);
-        label(refill);
-        const auto frame = w.value("call ptr @llvm.frameaddress.p0(i32 0)");
-        w.line("call void @easy_dyn_debug_flush(ptr @easy_dbg_text, ptr " + frame + ")");
-        w.line("br label %" + body);
-        label(body);
+        emitDebugTextFlush();
     }
     void emitDebugDeclare(const string &slotPtr, u32 varId, u32 varType, bool isArray) {
         if (!debugState) return;
@@ -159,9 +213,11 @@
                     const auto &test = rows[pos++];
                     currentRow = &test;
                     runtimeOffset = test.offset;
-                    if (test.arguments.size() != 1 || (test.flags & ~(0x20u | kBenignEditorStatementFlags))) throw Incomplete{};
+                    const bool shielded = (test.flags & 0x20u) != 0u;
+                    if (!shielded && (test.arguments.size() != 1 || (test.flags & ~kBenignEditorStatementFlags)))
+                        throw Incomplete{};
                     emitDebugPoint(test.offset);
-                    auto pred = test.flags & 0x20 ? string("true") : condition(test.arguments.front());
+                    auto pred = shielded ? string("true") : condition(test.arguments.front());
                     freeTemporaries();
                     auto yes = fresh("case_body"), no = fresh("next_case");
                     w.line("br i1 " + pred + ", label %" + yes + ", label %" + no);
@@ -204,7 +260,7 @@
             const auto &args = row.arguments;
             const bool isWhileLoop = t == Token::LoopBegin && keyword(row, ReservedCode::While);
             if (!isWhileLoop)
-                emitDebugPoint(row.offset);
+                emitDebugPoint(row.offset, canUseLightLoopDebugPoint(row));
             if (t == Token::LoopBegin && (keyword(row, ReservedCode::While) || keyword(row, ReservedCode::DoWhile))) {
                 const bool pretest = keyword(row, ReservedCode::While);
                 if (args.size() != (pretest ? 1 : 0)) throw Incomplete{};
@@ -226,13 +282,15 @@
                 const auto &tail = rows[pos++];
                 currentRow = &tail;
                 runtimeOffset = tail.offset;
-                if (!keyword(tail, pretest ? ReservedCode::WhileTail : ReservedCode::DoWhileTail) ||
-                    tail.arguments.size() != (pretest ? 0 : 1) ||
-                    (tail.flags & ~(0x20u | kBenignEditorStatementFlags))) throw Incomplete{};
+                const bool tailShielded = (tail.flags & 0x20u) != 0u;
+                if (!tailShielded &&
+                    (!keyword(tail, pretest ? ReservedCode::WhileTail : ReservedCode::DoWhileTail) ||
+                     tail.arguments.size() != (pretest ? 0u : 1u) ||
+                     (tail.flags & ~kBenignEditorStatementFlags))) throw Incomplete{};
                 w.line("br label %" + test);
                 if (!pretest) {
                     label(test);
-                    emitDebugPoint(tail.offset);
+                    emitDebugPoint(tail.offset, tailShielded || (!tail.arguments.empty() && isPureScalarDebugArg(tail.arguments.front())));
                     if (tail.flags & 0x20u) {
                         w.line("br label %" + done);
                     } else {
@@ -282,7 +340,7 @@
                 consume(Token::LoopBodyEnd);
                 if (tag() != Token::LoopTail || !keyword(rows[pos],ReservedCode::ForTail)) throw Incomplete{};
                 const u32 tailOffset = rows[pos++].offset;
-                emitDebugPoint(tailOffset);
+                emitDebugPoint(tailOffset, true);
                 w.line("br label %" + latch);
                 label(latch);
                 if (!zeroStep) w.line(next + " = add i32 " + i + ", " + step.ir);
@@ -323,7 +381,7 @@
                     !rows[pos].arguments.empty())
                     throw Incomplete{};
                 const u32 tailOffset = rows[pos++].offset;
-                emitDebugPoint(tailOffset);
+                emitDebugPoint(tailOffset, true);
                 w.line("br label %" + latch);
                 label(latch);
                 w.line("br label %" + head);
@@ -558,6 +616,13 @@
                 jsonChainWrite(args[0], *split, args[1]);
                 return std::nullopt;
             }
+            if (args[0].kind == Argument::Kind::Call && args[0].accessors.empty()) {
+                // 旧版易语言把顶层 `a - b = 1` 编码成 赋值(Call, rhs)，部分已编译 .ec 含此类语句；
+                // 左侧无存储位置时仅按求值顺序执行两侧表达式并丢弃结果。
+                (void)expr(args[0]);
+                (void)expr(args[1]);
+                return std::nullopt;
+            }
             auto dst = address(args[0]);
             if (dst.isArray()) {
                 assignArray(dst, args[1]);
@@ -575,7 +640,11 @@
                     slotPtr, true, dst, expectedType, childFallible});
                 return std::nullopt;
             }
-            auto rhs = implicitIntegerCast(expr(args[1]), dst.type, row.offset);
+            const u32 intHint = (dst.type == abi::sdt_int || dst.type == abi::sdt_short ||
+                                 dst.type == abi::sdt_byte || dst.type == abi::sdt_int64)
+                                    ? dst.type
+                                    : 0u;
+            auto rhs = implicitIntegerCast(expr(args[1], intHint), dst.type, row.offset);
             storeValue(dst, rhs);
             if (!ownedType(dst.type) && !recordType(dst.type) && dst.type != abi::sdt_all)
                 return rhs;

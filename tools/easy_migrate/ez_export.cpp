@@ -629,7 +629,7 @@ std::string format_constants_with_assets(const Project& project,
             continue;
         }
         const std::string name = ec::core::clean_field(c.name.empty() ? ("常量_" + std::to_string(c.id & 0xFFFFu)) : c.name);
-        const bool is_pub = (c.type & 0x01u) != 0u;
+        const bool is_pub = sec::IsConstantPublic(c.type);
         std::string kw = ".常量";
         std::string literal;
 

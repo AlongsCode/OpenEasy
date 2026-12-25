@@ -38,10 +38,11 @@ std::span<const BuiltinMacro> BuiltinCompileMacros() noexcept {
         {"Linux", "Linux 目标", [](MacroTarget t) { return !t.android() && t.linuxX64; }},
         {"Android", "Android 目标", [](MacroTarget t) { return t.android(); }},
         {"arm64", "ARM 64 位目标", [](MacroTarget t) { return t.androidArm64; }},
+        {"armv7a", "ARMv7a 32 位目标", [](MacroTarget t) { return t.androidArmv7a; }},
         {"x86", "x86 目标", [](MacroTarget t) { return t.x86(); }},
         {"x64", "x64 目标", [](MacroTarget t) { return t.x64(); }},
-        {"32位", "32 位目标", [](MacroTarget t) { return t.x86(); }},
-        {"64位", "64 位目标", [](MacroTarget t) { return !t.x86(); }},
+        {"32位", "32 位目标", [](MacroTarget t) { return t.is32Bit(); }},
+        {"64位", "64 位目标", [](MacroTarget t) { return !t.is32Bit(); }},
         {"调试版", "调试构建", [](MacroTarget t) { return t.debug; }},
         {"发布版", "发布构建", [](MacroTarget t) { return !t.debug; }},
         {"静态编译", "静态链接", [](MacroTarget t) { return t.staticLink; }},
@@ -181,7 +182,7 @@ namespace {
 // Project macros are free variables. A conjunction can prove incompatible
 // literals even if neither variable is set by the currently selected scheme.
 constexpr MacroTarget platforms[] = {
-    {}, {.windowsX64 = true}, {.linuxX64 = true}, {.androidArm64 = true}, {.androidX64 = true}};
+    {}, {.windowsX64 = true}, {.linuxX64 = true}, {.androidArm64 = true}, {.androidArmv7a = true}, {.androidX64 = true}};
 constexpr u32 allTargets = (1u << (4 * std::size(platforms))) - 1;
 
 struct Possibility {

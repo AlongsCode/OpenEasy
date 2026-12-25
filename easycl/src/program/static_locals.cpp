@@ -110,12 +110,39 @@ std::expected<std::vector<DeclarationRow>, Diagnostic> ReadDeclarations(
         if (record + sizeof(u32) > blob.size())
             return std::unexpected(Error("P0070", where + "记录头越界"));
         const u32 bodyBytes = ReadU32At(blob, record);
-        if (bodyBytes < kMinDeclarationBodyBytes ||
-            bodyBytes > blob.size() - record - sizeof(u32))
+        const std::size_t bodyStart = record + sizeof(u32);
+        std::size_t effectiveBodyBytes = bodyBytes;
+        if (bodyBytes > blob.size() - bodyStart) {
+            // 与 eobjparse::sections::DecodeVariables 对齐：兼容旧版 e.exe 写入含 4 字节前缀的总长或脏长度。
+            if (blob.size() - bodyStart < kMinDeclarationBodyBytes)
+                return std::unexpected(Error("P0070", where + "记录体长度不合法"));
+            const u8 dim = blob[bodyStart + 6u];
+            const std::size_t specSize =
+                dim <= 200u ? (1u + 4u * static_cast<std::size_t>(dim)) : 5u;
+            const std::size_t nameStart = bodyStart + 6u + specSize;
+            if (nameStart >= blob.size())
+                return std::unexpected(Error("P0070", where + "记录体长度不合法"));
+            std::size_t scan = nameStart;
+            while (scan < blob.size() && blob[scan] != 0)
+                ++scan;
+            if (scan >= blob.size())
+                return std::unexpected(Error("P0070", where + "记录体长度不合法"));
+            std::size_t afterName = scan + 1u;
+            std::size_t bodyEndFallback = afterName;
+            if (afterName < blob.size()) {
+                std::size_t rscan = afterName;
+                while (rscan < blob.size() && blob[rscan] != 0)
+                    ++rscan;
+                if (rscan < blob.size())
+                    bodyEndFallback = rscan + 1u;
+            }
+            effectiveBodyBytes = bodyEndFallback - bodyStart;
+        }
+        if (effectiveBodyBytes < kMinDeclarationBodyBytes)
             return std::unexpected(Error("P0070", where + "记录体长度不合法"));
         DeclarationRow row;
         row.id = ReadU32At(blob, index * sizeof(u32));
-        row.body.assign(blob.data() + record + sizeof(u32), bodyBytes);
+        row.body.assign(blob.data() + bodyStart, effectiveBodyBytes);
         rows.push_back(std::move(row));
     }
     return rows;

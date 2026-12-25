@@ -2010,12 +2010,18 @@ bool EdkFneHost::invoke_customize_dialog(size_t unit_index, int32_t prop_index, 
 }
 
 #ifndef EASY_FNE_METADATA_ONLY
-bool EdkFneHost::render_active_form(alg_engine engine, alg_image& in_out_image, bool preview) {
+bool EdkFneHost::render_active_form(alg_engine engine, alg_image& in_out_image, bool preview,
+                                    bool hide_nonvisual) {
     if (!engine || !bridge_ || !bridge_->shm_base || live_units_.empty()) return false;
     fb::WireWriter wr;
     wr.u32(form_id_);
-    if (preview || designer_notify_window_) wr.b(preview);
-    if (!preview && designer_notify_window_) wr.u64(designer_notify_window_);
+    if (preview || hide_nonvisual || designer_notify_window_) {
+        wr.b(preview);
+        if (!preview) {
+            wr.u64(designer_notify_window_);
+            if (hide_nonvisual) wr.b(true);
+        }
+    }
     fb::RpcReplyHeader rh{};
     std::vector<uint8_t> rp;
     if (!bridge_->call_raw(fb::RpcOp::RenderForm, wr.data(), wr.size(), rh, rp, nullptr)) {

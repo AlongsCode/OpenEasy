@@ -108,6 +108,7 @@ IdeEditorSettings sanitize_editor_settings(IdeEditorSettings s) {
     if (s.font_weight < 100 || s.font_weight > 900) s.font_weight = 400;
     if (s.statement_lead < kMinIdeStatementLead || s.statement_lead > kMaxIdeStatementLead)
         s.statement_lead = 4;
+    s.code_header_position = std::clamp(s.code_header_position, 0, 1);
     s.color_scheme = trim_copy(s.color_scheme);
     std::unordered_map<std::string, bool> names;
     std::erase_if(s.profiles, [&](IdeCodeProfile& p) {
@@ -154,6 +155,11 @@ void put_or_replace_int(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* ke
 void put_or_replace_bool(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, bool val) {
     yyjson_mut_obj_remove_key(obj, key);
     yyjson_mut_obj_add_bool(doc, obj, key, val);
+}
+
+void put_or_replace_real(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, double val) {
+    yyjson_mut_obj_remove_key(obj, key);
+    yyjson_mut_obj_add_real(doc, obj, key, val);
 }
 
 void read_color_scheme_obj(yyjson_val* obj, IdeCodeColorScheme& cs) {
@@ -386,6 +392,7 @@ IdeEditorSettings load_ide_editor_settings(const std::string& path_override_utf8
         read_int(ed, "fontWeight", out.font_weight);
         read_bool(ed, "fontItalic", out.font_italic);
         read_int(ed, "statementLead", out.statement_lead);
+        read_int(ed, "codeHeaderPosition", out.code_header_position);
         read_bool(ed, "dottedBranchLines", out.dotted_branch_lines);
         read_bool(ed, "showBlockLines", out.show_block_lines);
         read_bool(ed, "showArgumentLines", out.show_argument_lines);
@@ -478,6 +485,7 @@ bool save_ide_editor_settings(const IdeEditorSettings& raw_settings,
     put_or_replace_int(mdoc.get(), ed, "fontWeight", s.font_weight);
     put_or_replace_bool(mdoc.get(), ed, "fontItalic", s.font_italic);
     put_or_replace_int(mdoc.get(), ed, "statementLead", s.statement_lead);
+    put_or_replace_int(mdoc.get(), ed, "codeHeaderPosition", s.code_header_position);
     put_or_replace_bool(mdoc.get(), ed, "dottedBranchLines", s.dotted_branch_lines);
     put_or_replace_bool(mdoc.get(), ed, "showBlockLines", s.show_block_lines);
     put_or_replace_bool(mdoc.get(), ed, "showArgumentLines", s.show_argument_lines);
@@ -891,11 +899,24 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
             dst = trim_copy(std::string_view(yyjson_get_str(v), yyjson_get_len(v)));
         }
     };
+    auto read_double_v = [](yyjson_val* obj, const char* key, double& dst) {
+        if (yyjson_val* v = yyjson_obj_get(obj, key); yyjson_is_num(v)) {
+            const double d = yyjson_get_num(v);
+            if (std::isfinite(d)) dst = d;
+        }
+    };
 
     if (yyjson_val* ui = yyjson_obj_get(root, "ui"); yyjson_is_obj(ui)) {
-        read_bool_v(ui, "showNewProjectDialog", out.show_new_project_dialog);
+        read_bool_v(ui, "dslCollapsed", out.dsl_source_collapsed);
+        read_str_v(ui, "toolboxViewMode", out.toolbox_view_mode);
+        std::string low = out.toolbox_view_mode;
+        for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        out.toolbox_view_mode = (low == "icon") ? "icon" : (low == "tile") ? "tile" : "list";
+        read_double_v(ui, "rightDockWidthShare", out.right_dock_share);
+        out.right_dock_share = std::clamp(out.right_dock_share, 0.05, 0.60);
         read_str_v(ui, "windowPlacement", out.window_placement);
     }
+
     if (yyjson_val* comp = yyjson_obj_get(root, "compiler"); yyjson_is_obj(comp)) {
         int32_t ep = static_cast<int32_t>(out.entry_preference);
         read_int_v(comp, "entryPreference", ep);
@@ -910,7 +931,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
             if (low == "x64") out.target_arch = "x64";
             else if (low == "linux-x64" || low == "linux_x64" || low == "linux64" || low == "linux")
                 out.target_arch = "linux-x64";
-            else if (low == "android-x64" || low == "android-arm64") out.target_arch = low;
+            else if (low == "android-x64" || low == "android-arm64" || low == "android-armv7a") out.target_arch = low;
             else out.target_arch = "x86";
         }
         read_bool_v(comp, "saveBackup", out.save_backup);
@@ -960,6 +981,8 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
     }
     if (yyjson_val* paths = yyjson_obj_get(root, "paths"); yyjson_is_obj(paths)) {
         read_str_v(paths, "outputDir", out.default_output_dir);
+        read_str_v(paths, "lastOpenDir", out.last_open_dir);
+        read_str_v(paths, "lastSaveDir", out.last_save_dir);
         if (yyjson_val* dirs = yyjson_obj_get(paths, "moduleDirs"); yyjson_is_arr(dirs)) {
             size_t idx = 0, max_n = 0;
             yyjson_val* item = nullptr;
@@ -977,6 +1000,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         read_int_v(des, "gridWidth", out.grid_width);
         read_int_v(des, "gridHeight", out.grid_height);
         read_bool_v(des, "snapToGrid", out.snap_to_grid);
+        read_bool_v(des, "nonVisualTray", out.nonvisual_component_tray);
         out.grid_width = std::clamp(out.grid_width, 2, 64);
         out.grid_height = std::clamp(out.grid_height, 2, 64);
     }
@@ -1061,9 +1085,12 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     };
 
     yyjson_mut_val* ui = ensure_obj("ui");
-    put_or_replace_bool(mdoc.get(), ui, "showNewProjectDialog", settings.show_new_project_dialog);
-    put_or_replace_str(mdoc.get(), ui, "windowPlacement", settings.window_placement.c_str());
+    put_or_replace_bool(mdoc.get(), ui, "dslCollapsed", settings.dsl_source_collapsed);
+    put_or_replace_str(mdoc.get(), ui, "toolboxViewMode", settings.toolbox_view_mode == "icon" ? "icon"
+                                                       : settings.toolbox_view_mode == "tile" ? "tile" : "list");
+    put_or_replace_real(mdoc.get(), ui, "rightDockWidthShare", std::clamp(settings.right_dock_share, 0.05, 0.60));
 
+    put_or_replace_str(mdoc.get(), ui, "windowPlacement", settings.window_placement.c_str());
     yyjson_mut_val* comp = ensure_obj("compiler");
     put_or_replace_int(mdoc.get(), comp, "entryPreference", settings.entry_preference == 2u ? 2 : 1);
     {
@@ -1071,7 +1098,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
         for (char& ch : low) {
             if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
         }
-        const char* norm_arch = (low == "android-x64" || low == "android-arm64") ? low.c_str()
+        const char* norm_arch = (low == "android-x64" || low == "android-arm64" || low == "android-armv7a") ? low.c_str()
                               : (low == "x64") ? "x64"
                               : (low == "linux-x64" || low == "linux_x64" || low == "linux64" || low == "linux")
                                     ? "linux-x64"
@@ -1118,6 +1145,12 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
 
     yyjson_mut_val* paths = ensure_obj("paths");
     put_or_replace_str(mdoc.get(), paths, "outputDir", trim_copy(settings.default_output_dir));
+    if (!settings.last_open_dir.empty()) {
+        put_or_replace_str(mdoc.get(), paths, "lastOpenDir", trim_copy(settings.last_open_dir));
+    }
+    if (!settings.last_save_dir.empty()) {
+        put_or_replace_str(mdoc.get(), paths, "lastSaveDir", trim_copy(settings.last_save_dir));
+    }
     if (!settings.module_dirs.empty() || settings.module_dirs_explicit) {
         yyjson_mut_obj_remove_key(paths, "moduleDirs");
         yyjson_mut_val* arr = yyjson_mut_obj_add_arr(mdoc.get(), paths, "moduleDirs");
@@ -1134,6 +1167,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     put_or_replace_int(mdoc.get(), des, "gridWidth", std::clamp(settings.grid_width, 2, 64));
     put_or_replace_int(mdoc.get(), des, "gridHeight", std::clamp(settings.grid_height, 2, 64));
     put_or_replace_bool(mdoc.get(), des, "snapToGrid", settings.snap_to_grid);
+    put_or_replace_bool(mdoc.get(), des, "nonVisualTray", settings.nonvisual_component_tray);
 
     yyjson_mut_val* ed = ensure_obj("editor");
     put_or_replace_int(mdoc.get(), ed, "autoSaveMinutes", std::clamp(settings.auto_save_minutes, 0, 120));
@@ -1481,7 +1515,11 @@ bool contains_header_control_chars(std::string_view sv) noexcept {
 
 IdeAiSettings sanitize_ai_settings(IdeAiSettings s) {
     s.protocol = lower_ascii_copy(trim_copy(s.protocol));
-    if (s.protocol != "anthropic") s.protocol = "openai_compat";
+    if (s.protocol == "responses") {
+        s.protocol = "openai_responses";
+    } else if (s.protocol != "anthropic" && s.protocol != "openai_responses") {
+        s.protocol = "openai_compat";
+    }
     s.base_url = trim_copy(s.base_url);
     s.api_key = trim_copy(s.api_key);
     if (contains_header_control_chars(s.api_key)) s.api_key.clear();

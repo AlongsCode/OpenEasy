@@ -372,10 +372,14 @@ void TestSupportLibraries() {
     auto badState = core; badState.state = 8;
     CHECK(!project::ValidateInstalledLibrary(ert, badState, nullptr).empty());
 
-    // 兼容清单内第三方库（internet 3.x）放行，未知 GUID 拦截
+    // 兼容清单内第三方库（internet 3.x）与经典易语言 2.x-5.x 第三方库（如 ExuiKrnln/e2ee）放行，未知 6.x GUID 仍拦截
     const auto inet = makeDesc("internet", "707ca37322474f6ca841f0e224f4b620");
     auto inetInfo = core; inetInfo.guid = inet.guid; inetInfo.major = 3; inetInfo.requiredCoreMajor = 6;
     CHECK(project::ValidateInstalledLibrary(inet, inetInfo, &core).empty());
+    auto thirdParty5 = inet; auto thirdParty5Info = inetInfo;
+    thirdParty5.guid = thirdParty5Info.guid = "5014d8fa6dca40b68fa626d8186666eb";
+    thirdParty5Info.requiredCoreMajor = 3;
+    CHECK(project::ValidateInstalledLibrary(thirdParty5, thirdParty5Info, &core).empty());
     auto unk = inet; auto unkInfo = inetInfo;
     unk.guid = unkInfo.guid = "1111111122474f6ca841f0e224f4b620";
     CHECK(!project::ValidateInstalledLibrary(unk, unkInfo, &core).empty());

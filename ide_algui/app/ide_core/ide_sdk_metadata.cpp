@@ -72,7 +72,25 @@ struct WindowReferences {
     }
 
     void apply(SdkTypeMeta& type, bool restore = false) const {
-        for (auto& property : type.properties) bind(type.library_slot, property.value_type, restore);
+        for (auto& property : type.properties) {
+            // PropertyKind::Font 由 UnitPropertyDataType 统一映射为历史核心类型 0x00010004，
+            // 在 ERT 工程中“字体”实际位于 win32 槽位；需把 win32 及所有扩展组件库的字体属性一并重绑。
+            if (!property.is_element &&
+                property.prop_kind == static_cast<int16_t>(edk::abi::PropertyKind::Font)) {
+                if (ert && win32) {
+                    const uint32_t win32_font =
+                        ((static_cast<uint32_t>(win32) + 1u) << 16u) | (edk::abi::kFontDataType & 0xFFFFu);
+                    if (restore) {
+                        if (property.value_type == win32_font)
+                            property.value_type = edk::abi::kFontDataType;
+                    } else if (property.value_type == edk::abi::kFontDataType) {
+                        property.value_type = win32_font;
+                    }
+                }
+                continue;
+            }
+            bind(type.library_slot, property.value_type, restore);
+        }
         for (auto& event : type.events) {
             bind(type.library_slot, event.return_type, restore);
             for (auto& arg : event.args) bind(type.library_slot, arg.type, restore);
@@ -747,10 +765,9 @@ const SdkCommandMeta* SdkMetadataIndex::find_method(uint32_t owner_type_id, std:
     if (!tm || tm->ui_unavailable) return nullptr;
     const std::string exact(name_utf8);
     const std::string low = to_lower_ascii(name_utf8);
-    auto search_in = [&](const SdkTypeMeta& type_meta, bool exclude_form_only) -> const SdkCommandMeta* {
+    auto search_in = [&](const SdkTypeMeta& type_meta, bool inherited, bool func_provider) -> const SdkCommandMeta* {
         for (uint32_t cid : type_meta.method_cmd_ids) {
-            if (exclude_form_only &&
-                (cid == 428u || cid == 430u || cid == 432u || cid == 450u || cid == 451u)) {
+            if (inherited && !window_base_method_inherited(cid, func_provider)) {
                 continue;
             }
             if (const auto* cmd = find_command_by_id(type_meta.library_slot, cid)) {
@@ -762,12 +779,12 @@ const SdkCommandMeta* SdkMetadataIndex::find_method(uint32_t owner_type_id, std:
         }
         return nullptr;
     };
-    if (const auto* own = search_in(*tm, false)) return own;
+    if (const auto* own = search_in(*tm, false, false)) return own;
     const auto root_type = window_root_type(this);
-    if (root_type && tm->is_window_unit && owner_type_id != root_type && owner_type_id != window_menu_type(root_type) &&
-        !edk::abi::HasFlag(tm->state, edk::abi::DataTypeState::FunctionProvider)) {
+    if (root_type && tm->is_window_unit && owner_type_id != root_type && owner_type_id != window_menu_type(root_type)) {
+        const bool is_func_provider = edk::abi::HasFlag(tm->state, edk::abi::DataTypeState::FunctionProvider);
         if (const SdkTypeMeta* base_win = find_type_by_id(root_type)) {
-            if (const auto* base_cmd = search_in(*base_win, true)) return base_cmd;
+            if (const auto* base_cmd = search_in(*base_win, true, is_func_provider)) return base_cmd;
         }
     }
     return nullptr;
@@ -850,7 +867,12 @@ std::string SdkMetadataIndex::resolve_type_name(uint32_t type_id) const {
         case edk::abi::SystemDataType::PlatformUInt: return "平台正整数型";
         default: break;
     }
-    if (const auto* t = find_type_by_id(type_id)) return t->name;
+    if (const auto* t = find_type_by_id(type_id)) {
+        if (!t->name.empty() && !t->hidden) return t->name;
+    }
+    if (type_id == edk::abi::kFontDataType) {
+        if (const auto* ft = find_type_by_name("字体")) return ft->name;
+    }
     if (type_id == edk::abi::kJsonDataType) return "JSON";
     if (type_id == edk::abi::kTimerDataType) return "定时器";
     return {};
@@ -860,6 +882,13 @@ std::string SdkMetadataIndex::resolve_property_name(uint32_t owner_type_id, uint
     if (const auto* t = find_type_by_id(owner_type_id)) {
         for (const auto& p : t->properties) {
             if (p.member_id == member_id) return p.name;
+        }
+    }
+    if (owner_type_id == edk::abi::kFontDataType) {
+        if (const auto* ft = find_type_by_name("字体")) {
+            for (const auto& p : ft->properties) {
+                if (p.member_id == member_id) return p.name;
+            }
         }
     }
     return {};

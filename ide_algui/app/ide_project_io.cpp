@@ -9,6 +9,13 @@
 #include <set>
 #include <regex>
 #include <yyjson.h>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 
 namespace easycore_ide {
 
@@ -1541,6 +1548,10 @@ bool ensure_project_doc_ready(IdeApp& app) {
 }
 
 
+static void reveal_output_pane(IdeApp& app);
+static void open_upgrade_fallback_readonly(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> fb, const char* status);
+
+
 void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
                          bool open_designer_if_form) {
     if (app.debug_readonly) return;
@@ -1751,6 +1762,15 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
             algui::DockPane(app.dock).set_pane_visible(app.slot_errors, true).select(app.slot_errors);
         }
         sync_status_and_title(app, ("警告：缺少 " + std::to_string(missing_libs.size()) + " 个工程引用支持库（详见错误列表）").c_str());
+        std::string summary_line = "缺少 " + std::to_string(missing_libs.size()) +
+                                   " 个工程引用支持库，详见错误列表：";
+        for (size_t i = 0; i < missing_libs.size(); ++i) {
+            const auto& ml = missing_libs[i];
+            if (i) summary_line += "；";
+            summary_line += ml.name.empty() ? ml.file : ml.name;
+            if (!ml.file.empty()) summary_line += "（" + ml.file + "）";
+        }
+        log_out(app, ALG_CONSOLE_ERROR, summary_line);
         if (!app.suppress_mru_persist) {
             std::string first_missing;
             std::string body =
@@ -1828,7 +1848,8 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
 
 
 bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind,
-                                     const std::string& project_name_utf8) {
+                                     const std::string& project_name_utf8,
+                                     const std::string& project_dir_utf8) {
     if (app.debug_readonly) return false;
 #ifndef _WIN32
     if (kind == core::ProjectTemplateKind::WinForm) {
@@ -1893,9 +1914,71 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
     }
     if (kind == core::ProjectTemplateKind::WinForm && active_build_arch(app) == core::BuildArch::LinuxX64)
         app.general_settings.target_arch = core::build_arch_key(core::BuildArch::X64);
+
+    // 指定创建路径：新工程直接落盘到该目录（e26 文本工程，目录名作为工程名）
+    if (!project_dir_utf8.empty()) {
+        namespace fs = std::filesystem;
+        size_t b = 0, e = project_dir_utf8.size();
+        while (b < e && (project_dir_utf8[b] == ' ' || project_dir_utf8[b] == '\t' ||
+                         project_dir_utf8[b] == '\r' || project_dir_utf8[b] == '\n')) ++b;
+        while (e > b && (project_dir_utf8[e - 1] == ' ' || project_dir_utf8[e - 1] == '\t' ||
+                         project_dir_utf8[e - 1] == '\r' || project_dir_utf8[e - 1] == '\n')) --e;
+        const std::string dir_utf8 = project_dir_utf8.substr(b, e - b);
+        auto fail = [&app](const std::string& msg) {
+            log_out(app, ALG_CONSOLE_ERROR, msg);
+            sync_status_and_title(app, msg.c_str());
+            open_ide_message_dialog(app, "新建工程失败", "无法在指定创建路径创建工程",
+                                    msg.c_str(), nullptr, ALG_MDLG_BUTTON_OK, nullptr);
+            return false;
+        };
+        if (dir_utf8.empty()) return fail("创建路径为空，请先设置创建路径。");
+        const fs::path dir_path = core::utf8_to_fs_path(dir_utf8);
+        std::error_code ec;
+        if (fs::exists(dir_path, ec) && !fs::is_directory(dir_path, ec)) {
+            return fail("创建路径不是目录：" + dir_utf8);
+        }
+        ec.clear();
+        if (fs::is_directory(dir_path, ec) && !fs::is_empty(dir_path, ec)) {
+            return fail("创建路径不是空目录，请选择空目录或输入不存在的目录名：" + dir_utf8);
+        }
+        fs::path leaf = dir_path.filename();
+        if (leaf.empty()) leaf = dir_path.parent_path().filename();
+        const std::string folder_name = core::fs_path_to_utf8(leaf);
+        if (folder_name.empty()) {
+            return fail("无法从创建路径取得工程名，请指定具体目录（如 D:/Projects/MyApp）：" + dir_utf8);
+        }
+        ec.clear();
+        fs::create_directories(dir_path, ec);
+        if (ec) {
+            return fail("无法创建目录：" + dir_utf8 + "（" + ec.message() + "）");
+        }
+        doc.raw.userInfo.programName = folder_name;
+        core::EzSaveOptions ez_opts;
+        std::string save_err;
+        fs::path written_manifest;
+        if (!core::save_project_as_ez_dir(doc, app.sdk_meta, dir_path, ez_opts, save_err, &written_manifest)) {
+            return fail("写入 e26 工程失败：" + save_err);
+        }
+        const fs::path manifest_path = !written_manifest.empty()
+            ? written_manifest
+            : (dir_path / core::utf8_to_fs_path(easy_lang::default_eproj_filename(folder_name)));
+        doc.project_format = core::ProjectFormat::EzDir;
+        doc.path_utf8 = core::fs_path_to_utf8(manifest_path);
+        doc.file_sha256 = ec::platform::sha256_file_hex(doc.path_utf8);
+        doc.dirty = false;
+        app.trust_registry.trust_project(doc.raw, doc.file_sha256);
+        remember_ide_file_dialog_dir(app, ALGUI_FILE_DLG_FOLDER, dir_utf8);
+    }
     install_project_doc(app, std::move(doc), /*trusted=*/true, /*open_designer_if_form=*/true);
-    log_out(app, ALG_CONSOLE_INFO,
-            std::string("已新建 ") + core::template_kind_title(kind) + " 工程");
+    if (!app.project_doc.path_utf8.empty()) {
+        log_out(app, ALG_CONSOLE_INFO,
+                std::string("已新建 ") + core::template_kind_title(kind) + " 工程: " + app.project_doc.path_utf8);
+        sync_status_and_title(app, ("已创建工程: " + app.project_doc.path_utf8).c_str());
+        show_ide_toast(app, "已创建工程", 1);
+    } else {
+        log_out(app, ALG_CONSOLE_INFO,
+                std::string("已新建 ") + core::template_kind_title(kind) + " 工程");
+    }
     return true;
 }
 
@@ -1961,16 +2044,109 @@ void commit_active_input(IdeApp& app) {
     }
 }
 
-void request_new_project_dialog(IdeApp& app) {
+void request_new_project_page(IdeApp& app) {
     if (app.debug_readonly) return;
-    // 对齐原版易语言：当前工程有未保存修改时，点击“新建”先询问是否保存，确认后再弹出新建模板对话框
+    // 起始页承载新建表单：有未保存修改时先确认，再回到空工作区（起始页），由用户在起始页直接创建。
     (void)confirm_project_change(app, "新建工程", [&app]() {
-        open_new_project_dialog(app, true);
+        enter_empty_workspace(app, "新建工程：在起始页选择模板与创建路径");
     });
 }
 
+#ifdef _WIN32
+// 原生新版（Vista+ Common Item Dialog / IFileOpenDialog）文件/文件夹选择器：
+// 现代资源管理器风格，替代 IDE 自绘文件对话框。
+static bool native_pick_path_utf8(IdeApp& app, bool pick_folder, const char* title,
+                                  const std::string& initial_dir_utf8, std::string& out_utf8) {
+    const HRESULT init_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool did_init = SUCCEEDED(init_hr);
+    if (FAILED(init_hr) && init_hr != RPC_E_CHANGED_MODE) return false;
+    bool ok = false;
+    IFileOpenDialog* dlg = nullptr;
+    HRESULT hr = ::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&dlg));
+    if (SUCCEEDED(hr) && dlg) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dlg->GetOptions(&opts))) {
+            opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+            if (pick_folder) opts |= FOS_PICKFOLDERS;
+            else opts |= FOS_FILEMUSTEXIST;
+            dlg->SetOptions(opts);
+        }
+        if (title && title[0]) {
+            const std::wstring wt = core::utf8_to_fs_path(title).wstring();
+            dlg->SetTitle(wt.c_str());
+        }
+        if (!pick_folder) {
+            COMDLG_FILTERSPEC types[] = {
+                {L"易镜工程 (*.eproj;*.e)", L"*.eproj;*.e"},
+                {L"易镜 e26 工程 (*.eproj)", L"*.eproj"},
+                {L"旧版二进制工程 (*.e)", L"*.e"},
+                {L"所有文件 (*.*)", L"*.*"},
+            };
+            dlg->SetFileTypes(static_cast<UINT>(sizeof(types) / sizeof(types[0])), types);
+            dlg->SetFileTypeIndex(1);
+        }
+        if (!initial_dir_utf8.empty()) {
+            const std::wstring wdir = core::utf8_to_fs_path(initial_dir_utf8).wstring();
+            IShellItem* folder = nullptr;
+            if (SUCCEEDED(::SHCreateItemFromParsingName(wdir.c_str(), nullptr, IID_PPV_ARGS(&folder))) && folder) {
+                dlg->SetFolder(folder);
+                folder->Release();
+            }
+        }
+        HWND owner = app.window ? static_cast<HWND>(alg_window_native_handle(app.window)) : nullptr;
+        if (SUCCEEDED(dlg->Show(owner))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+                PWSTR psz = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                    out_utf8 = core::fs_path_to_utf8(std::filesystem::path(psz));
+                    ::CoTaskMemFree(psz);
+                    ok = !out_utf8.empty();
+                }
+                item->Release();
+            }
+        }
+        dlg->Release();
+    }
+    if (did_init) ::CoUninitialize();
+    return ok;
+}
+#endif
+
+bool pick_native_project_file(IdeApp& app, std::string& out_path_utf8) {
+#ifdef _WIN32
+    const std::string init_dir = resolve_ide_file_dialog_dir(app, ALGUI_FILE_DLG_OPEN, nullptr);
+    if (!native_pick_path_utf8(app, false, "打开工程", init_dir, out_path_utf8)) return false;
+    remember_ide_file_dialog_dir(app, ALGUI_FILE_DLG_OPEN, out_path_utf8);
+    return true;
+#else
+    (void)app; (void)out_path_utf8;
+    return false;
+#endif
+}
+
+bool pick_native_folder(IdeApp& app, const char* title, std::string& out_dir_utf8) {
+#ifdef _WIN32
+    const std::string init_dir = resolve_ide_file_dialog_dir(
+        app, ALGUI_FILE_DLG_FOLDER, out_dir_utf8.empty() ? nullptr : out_dir_utf8.c_str());
+    if (!native_pick_path_utf8(app, true, title ? title : "选择文件夹", init_dir, out_dir_utf8)) return false;
+    remember_ide_file_dialog_dir(app, ALGUI_FILE_DLG_FOLDER, out_dir_utf8);
+    return true;
+#else
+    (void)app; (void)title; (void)out_dir_utf8;
+    return false;
+#endif
+}
 
 void request_open_eproject_dialog_confirmed(IdeApp& app) {
+#ifdef _WIN32
+    std::string picked;
+    if (!pick_native_project_file(app, picked)) return;
+    defer_ui_task(app, [&app, picked]() {
+        request_open_eproject(app, picked, true);
+    });
+#else
     open_ide_file_dialog(
         app, ALGUI_FILE_DLG_OPEN, "打开易镜工程 (*.eproj) 或升级导入旧版 .e",
         "易镜工程 (*.eproj;*.e)|*.eproj;*.e|易镜 e26 工程 (*.eproj)|*.eproj|旧版二进制工程升级导入 (*.e)|*.e|所有文件 (*.*)|*.*",
@@ -1980,14 +2156,15 @@ void request_open_eproject_dialog_confirmed(IdeApp& app) {
             });
         },
         true);
+#endif
 }
 
 
 void request_open_eproject_dialog(IdeApp& app) {
     if (app.debug_readonly) return;
-    // 对齐原版易语言：当前工程有未保存修改时，点击“打开”先询问是否保存，确认后再弹出文件选择框
+    // 当前工程有未保存修改时，点击“打开”先询问是否保存，确认后弹出系统原生文件选择框
     (void)confirm_project_change(app, "打开工程", [&app]() {
-        request_open_eproject_dialog_confirmed(app);
+        defer_ui_task(app, [&app]() { request_open_eproject_dialog_confirmed(app); });
     });
 }
 
@@ -1995,6 +2172,13 @@ void request_open_eproject_dialog(IdeApp& app) {
 void request_open_ez_project_dir_dialog(IdeApp& app) {
     if (app.debug_readonly) return;
     (void)confirm_project_change(app, "打开 e26 工程目录", [&app]() {
+#ifdef _WIN32
+        std::string dir_path;
+        if (!pick_native_folder(app, "选择 e26 工程目录 (含 *.eproj)", dir_path) || dir_path.empty()) return;
+        defer_ui_task(app, [&app, dir_path]() {
+            request_open_eproject(app, dir_path, true);
+        });
+#else
         open_ide_file_dialog(
             app, ALGUI_FILE_DLG_FOLDER, "选择 e26 工程目录 (含 *.eproj)", nullptr,
             [&app](const std::string& dir_path) {
@@ -2004,6 +2188,7 @@ void request_open_ez_project_dir_dialog(IdeApp& app) {
                 });
             },
             true);
+#endif
     });
 }
 
@@ -2069,13 +2254,35 @@ void request_export_legacy_e_dialog(IdeApp& app) {
 }
 
 
-#ifdef _WIN32
 static void reveal_output_pane(IdeApp& app) {
     if (app.dock && app.slot_output) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_output, true).select(app.slot_output);
     }
 }
 
+static void open_upgrade_fallback_readonly(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> fb, const char* status) {
+    if (!fb || !fb->loaded) return;
+    log_out(app, ALG_CONSOLE_WARN, "自动升级未完成，已按只读安全查看模式打开原工程；详细信息见输出栏。");
+    sync_status_and_title(app, status ? status : "自动升级未完成，已只读打开原工程");
+    install_project_doc(app, std::move(*fb), /*trusted=*/false, false);
+    reveal_output_pane(app);
+}
+
+static std::filesystem::path upgrade_cache_base_dir() {
+    namespace fs = std::filesystem;
+#ifdef _WIN32
+    const std::string base = ec::platform::env_get("LOCALAPPDATA");
+    if (!base.empty()) return core::utf8_to_fs_path(base) / "OpenEasy" / "upgrade-cache";
+#else
+    const std::string xdg = ec::platform::env_get("XDG_CACHE_HOME");
+    if (!xdg.empty()) return core::utf8_to_fs_path(xdg) / "OpenEasy" / "upgrade-cache";
+    const std::string home = ec::platform::env_get("HOME");
+    if (!home.empty()) return core::utf8_to_fs_path(home) / ".cache" / "OpenEasy" / "upgrade-cache";
+#endif
+    return {};
+}
+
+#ifdef _WIN32
 static core::MigrationDiagnosticSummary load_migration_diagnostic(const IdeApp::MigrationResult& result) {
     auto parsed = core::parse_migration_diagnostic(result.diagnostic);
     if (!parsed.parsed_json && !result.report.empty()) {
@@ -2132,6 +2339,11 @@ static void ALG_CALL poll_project_migration(alg_engine engine, alg_timer id, voi
         }
         reveal_output_pane(app);
         sync_status_and_title(app, "工程转换未完成，请查看输出");
+        auto fb = std::move(app.migration_fallback_doc);
+        app.migration_fallback_doc.reset();
+        if (fb && fb->loaded) {
+            open_upgrade_fallback_readonly(app, std::move(fb), "自动升级旧版 .e 未完成，已只读打开原工程（详见输出）");
+        }
         return;
     }
     const bool repair = result.code == 2;
@@ -2147,27 +2359,33 @@ static void ALG_CALL poll_project_migration(alg_engine engine, alg_timer id, voi
                     " 项待修复项，详见报告。");
         }
     }
-    sync_status_and_title(app, repair ? "已生成待修复 e26 文本工程" : "已升级为 e26 文本工程");
-    open_ide_message_dialog(app, "升级为 e26 工程", repair ? "部分引用需要修复，打开 e26 工程？" : "转换完成，打开 e26 纯文本工程？",
-        result.output.c_str(), "原 .e 文件保持不变。转换报告在工程目录旁边。",
-        ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO, nullptr,
-        [&app, output = result.output](int32_t button, bool) {
-            if (button != ALG_MDLG_BUTTON_YES) return;
-            defer_ui_task(app, [&app, output] {
-                confirm_project_change(app, "打开 e26 工程", [&app, output] { request_open_eproject(app, output, true); });
-            });
-        }, true, ALG_MDLG_BUTTON_YES);
+    sync_status_and_title(app, repair ? "已生成待修复 e26 文本工程，正在打开…" : "已升级为 e26 文本工程，正在打开…");
+    log_out(app, repair ? ALG_CONSOLE_WARN : ALG_CONSOLE_INFO,
+            repair ? "旧版工程转换完成（部分引用需要修复），正在自动打开 e26 工程：" + result.output
+                   : "旧版工程已自动升级为 e26 文本工程，正在自动打开：" + result.output);
+    app.migration_fallback_doc.reset();
+#ifdef _WIN32
+    reveal_output_pane(app);
+#endif
+    defer_ui_task(app, [&app, output = result.output]() {
+        request_open_eproject(app, output, /*prompt_trust=*/false);
+    });
 }
 
-static void offer_ert_migration(IdeApp& app, const core::IdeProjectDoc& doc) {
+static void offer_ert_migration(IdeApp& app, std::shared_ptr<core::IdeProjectDoc> doc) {
     namespace fs = std::filesystem;
     if (app.migration.valid()) {
         sync_status_and_title(app, "已有工程正在转换");
         return;
     }
-    if (!doc.source_password.empty() || doc.file_sha256.empty()) {
-        log_out(app, ALG_CONSOLE_ERROR, "请先使用原工具链生成可验证的未加密副本，再升级工程。");
-        reveal_output_pane(app);
+    if (!doc || !doc->source_password.empty() || doc->file_sha256.empty()) {
+        log_out(app, ALG_CONSOLE_ERROR, "无法自动升级旧版工程：需要未加密且可校验的源文件。");
+        if (doc) open_upgrade_fallback_readonly(app, std::move(doc), "自动升级条件不满足，已只读打开原工程");
+        else {
+#ifdef _WIN32
+            reveal_output_pane(app);
+#endif
+        }
         return;
     }
     const auto root = core::utf8_to_fs_path(ec::platform::executable_dir());
@@ -2181,12 +2399,13 @@ static void offer_ert_migration(IdeApp& app, const core::IdeProjectDoc& doc) {
     std::error_code ec;
     if (!fs::is_regular_file(tool, ec) || !fs::is_regular_file(legacy / "krnln.fne", ec) ||
         !edk::pkg::has_core_ert(target, "win32")) {
-        log_out(app, ALG_CONSOLE_ERROR, "需要 easy_migrate.exe、旧库目录中的 krnln.fne 和独立的 ert.fne。旧库目录：" +
+        log_out(app, ALG_CONSOLE_ERROR,
+                "自动升级旧版 .e 需要 easy_migrate.exe、旧库目录中的 krnln.fne 和独立的 ert.fne。旧库目录：" +
                 core::fs_path_to_utf8(legacy));
-        reveal_output_pane(app);
+        open_upgrade_fallback_readonly(app, std::move(doc), "缺少旧版升级工具，已只读打开原工程");
         return;
     }
-    const std::string source = doc.path_utf8;
+    const std::string source = doc->path_utf8;
     const fs::path input = core::utf8_to_fs_path(source);
     const std::string stem = core::fs_path_to_utf8(input.stem());
     const fs::path base_dir = input.parent_path();
@@ -2207,7 +2426,7 @@ static void offer_ert_migration(IdeApp& app, const core::IdeProjectDoc& doc) {
         return cand;
     };
 
-    auto launch_migration = [&app, tool, source, hash = doc.file_sha256, legacy, target](
+    auto launch_migration = [&app, tool, source, hash = doc->file_sha256, legacy, target, doc](
                                 const fs::path& dest_eproj_path) {
         if (app.migration.valid()) return;
         std::error_code lec;
@@ -2215,16 +2434,17 @@ static void offer_ert_migration(IdeApp& app, const core::IdeProjectDoc& doc) {
         const std::string report = dest_eproj + ".migration.json";
         if (fs::exists(dest_eproj_path, lec) || fs::exists(core::utf8_to_fs_path(report), lec)) {
             log_out(app, ALG_CONSOLE_WARN,
-                    "目标 .eproj 工程或转换报告已存在，请直接打开或移开旧文件：" + dest_eproj);
-            reveal_output_pane(app);
+                    "目标 .eproj 工程或转换报告已存在，无法自动覆盖：" + dest_eproj);
+            open_upgrade_fallback_readonly(app, doc, "目标文件冲突，已只读打开原工程");
             return;
         }
         const auto timer = alg_timer_start(app.engine, 150, 150, poll_project_migration, &app);
         if (!timer) {
             log_out(app, ALG_CONSOLE_ERROR, "无法启动工程转换任务");
-            reveal_output_pane(app);
+            open_upgrade_fallback_readonly(app, doc, "无法启动升级任务，已只读打开原工程");
             return;
         }
+        app.migration_fallback_doc = doc;
         app.migration = std::async(std::launch::async, [=] {
             IdeApp::MigrationResult result{dest_eproj, report, {}};
             if (ec::platform::sha256_file_hex(source) != hash) {
@@ -2238,7 +2458,7 @@ static void offer_ert_migration(IdeApp& app, const core::IdeProjectDoc& doc) {
                 core::fs_path_to_utf8(tool.parent_path()), [&](const std::string& line) {
                     if (result.diagnostic.size() < kMaxCaptureBytes) {
                         result.diagnostic += line;
-                        result.diagnostic.push_back('\n');
+                        result.diagnostic.push_back(0x0A);
                     }
                 }, result.code);
             if (!started) {
@@ -2247,64 +2467,42 @@ static void offer_ert_migration(IdeApp& app, const core::IdeProjectDoc& doc) {
             }
             return result;
         });
-        sync_status_and_title(app, "正在将旧版 .e 工程迁移展开为 e26 文本工程…");
+        log_out(app, ALG_CONSOLE_INFO, "正在自动迁移旧版 .e 工程，目标：" + dest_eproj);
+        sync_status_and_title(app, "正在自动升级旧版 .e 工程并打开…");
     };
 
+    fs::path dest_eproj_path = primary_eproj;
+    const fs::path primary_report = core::utf8_to_fs_path(core::fs_path_to_utf8(primary_eproj) + ".migration.json");
     if (fs::is_regular_file(primary_eproj, ec) && !ec) {
         const std::string existing_utf8 = core::fs_path_to_utf8(primary_eproj);
-        const fs::path alt_eproj = pick_fallback_eproj();
-        const std::string alt_utf8 = core::fs_path_to_utf8(alt_eproj);
-        const std::string alt_stem = core::fs_path_to_utf8(alt_eproj.stem());
-        const std::string details =
-            "源工程：" + source + "\n已存在工程：" + existing_utf8 +
-            "\n备选新工程：" + alt_utf8 + "（源码目录 " + alt_stem + ".src/）" +
-            "\n\n• 点击「是」：直接打开已有的 e26 工程"
-            "\n• 点击「否」：迁移生成备选新工程（保持同目录运行资源不变）"
-            "\n• 点击「取消」：放弃打开";
-        open_ide_message_dialog(
-            app, "升级旧版 .e 工程", "检测到同目录已存在同名 e26 工程", details.c_str(),
-            "原 .e 文件完整保留，不会覆盖已有文件。",
-            ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO | ALG_MDLG_BUTTON_CANCEL, nullptr,
-            [&app, existing_utf8, alt_eproj, launch_migration](int32_t choice, bool) {
-                if (choice == ALG_MDLG_BUTTON_YES) {
-                    defer_ui_task(app, [&app, existing_utf8] {
-                        request_open_eproject(app, existing_utf8, /*prompt_trust=*/true);
-                    });
-                } else if (choice == ALG_MDLG_BUTTON_NO) {
-                    launch_migration(alt_eproj);
-                } else {
-                    sync_status_and_title(app, "已取消打开旧版 .e 工程");
-                }
-            },
-            true, ALG_MDLG_BUTTON_YES);
-        return;
-    }
-
-    fs::path dest_eproj_path = primary_eproj;
-    ec.clear();
-    const fs::path primary_report = core::utf8_to_fs_path(core::fs_path_to_utf8(primary_eproj) + ".migration.json");
-    if (fs::exists(primary_eproj, ec) || fs::exists(primary_report, ec)) {
+        std::error_code tec;
+        const auto t_src = fs::last_write_time(input, tec);
+        const auto t_ep = fs::last_write_time(primary_eproj, tec);
+        if (!tec && t_ep >= t_src) {
+            log_out(app, ALG_CONSOLE_INFO,
+                    "检测到同名 e26 工程且不比原 .e 旧，直接打开已有工程：" + existing_utf8);
+            sync_status_and_title(app, "已自动打开同名 e26 工程");
+            defer_ui_task(app, [&app, existing_utf8]() {
+                request_open_eproject(app, existing_utf8, /*prompt_trust=*/false);
+            });
+            return;
+        }
+        dest_eproj_path = pick_fallback_eproj();
+        log_out(app, ALG_CONSOLE_INFO,
+                "同名 e26 工程早于原 .e，将自动迁移到新工程文件：" + core::fs_path_to_utf8(dest_eproj_path));
+    } else if (fs::exists(primary_report, ec)) {
         dest_eproj_path = pick_fallback_eproj();
     }
-    const std::string dest_eproj = core::fs_path_to_utf8(dest_eproj_path);
-    const std::string dest_stem = core::fs_path_to_utf8(dest_eproj_path.stem());
-    const fs::path dest_src_dir = base_dir / core::utf8_to_fs_path(dest_stem + ".src");
-    const std::string details = "源工程：" + source +
-                                "\n目标工程：" + dest_eproj +
-                                "\n源码目录：" + core::fs_path_to_utf8(dest_src_dir) +
-                                "\n旧库目录：" + core::fs_path_to_utf8(legacy);
-    const std::string footer = "将在原 .e 同目录下创建 " + dest_stem + ".eproj 与 " + dest_stem +
-                               ".src/，保持同目录运行时资源路径不变；原 .e 文件完整保留。点击「否」将取消打开。";
-    open_ide_message_dialog(app, "升级旧版 .e 工程", "需升级为 ERT + e26 工程才能打开", details.c_str(),
-        footer.c_str(),
-        ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO, nullptr,
-        [&app, dest_eproj_path, launch_migration](int32_t choice, bool) {
-            if (choice != ALG_MDLG_BUTTON_YES) {
-                sync_status_and_title(app, "已取消打开旧版 .e 工程");
-                return;
-            }
-            launch_migration(dest_eproj_path);
-        }, true, ALG_MDLG_BUTTON_YES);
+    log_out(app, ALG_CONSOLE_INFO,
+            "检测到旧版核心 .e 工程，正在自动升级为 ERT + e26 工程；目标：" +
+            core::fs_path_to_utf8(dest_eproj_path) + "（原 .e 文件保持不变）");
+    if (doc->source_charset == eobjparse::text::Charset::Gbk) {
+        log_out(app, ALG_CONSOLE_INFO, "检测到旧版 GBK 编码，升级时将自动转换为 UTF-8 纯文本。");
+    }
+#ifdef _WIN32
+    reveal_output_pane(app);
+#endif
+    launch_migration(dest_eproj_path);
 }
 
 static void ALG_CALL poll_module_migration(alg_engine engine, alg_timer id, void* context) {
@@ -2461,90 +2659,78 @@ void offer_legacy_ec_migration(IdeApp& app,
         return;
     }
 
-    std::string heading;
-    std::string body;
-    if (plan.size() == 1u) {
-        const auto out_fname = core::fs_path_to_utf8(core::utf8_to_fs_path(plan[0].output_path).filename());
-        heading = "检测到旧版易模块 " + plan[0].display_name + "，是否同意自动升级为 ERT 兼容模块？";
-        body = "保留原文件备份，生成 " + out_fname + " 并自动更新引用。\n\n原文件：" + plan[0].source_path +
-               "\n目标文件：" + plan[0].output_path;
-    } else {
-        heading = "检测到 " + std::to_string(plan.size()) + " 个旧版易模块，是否同意自动升级为 ERT 兼容模块？";
-        body = "将保留全部原文件备份，生成 .ert.ec 副本并自动更新工程引用：";
-        for (const auto& p : plan) {
-            const auto out_fname = core::fs_path_to_utf8(core::utf8_to_fs_path(p.output_path).filename());
-            body += "\n• " + p.display_name + "  →  " + out_fname;
-        }
+    log_out(app, ALG_CONSOLE_INFO,
+            "检测到 " + std::to_string(plan.size()) + " 个旧版易模块，正在自动升级为 ERT 兼容模块（保留原 .ec 文件）：");
+    for (const auto& p : plan) {
+        const auto out_fname = core::fs_path_to_utf8(core::utf8_to_fs_path(p.output_path).filename());
+        log_out(app, ALG_CONSOLE_INFO, "  • " + p.display_name + "  ->  " + out_fname);
     }
+#ifdef _WIN32
+    reveal_output_pane(app);
+#endif
+    if (app.module_migration.valid()) return;
+    const auto timer = alg_timer_start(app.engine, 150, 150, poll_module_migration, &app);
+    if (!timer) {
+        log_out(app, ALG_CONSOLE_ERROR, "无法启动旧版易模块转换任务");
+#ifdef _WIN32
+        reveal_output_pane(app);
+#endif
+        return;
+    }
+    app.module_migration_on_done = std::move(on_done);
+    app.module_migration = std::async(std::launch::async, [tool, legacy, target, plan = std::move(plan)]() {
+        IdeApp::ModuleMigrationBatchResult batch;
+        batch.items.reserve(plan.size());
+        constexpr size_t kMaxCaptureBytes = 8u * 1024u * 1024u;
+        for (const auto& p : plan) {
+            IdeApp::ModuleMigrationItemResult r;
+            r.mod_index = p.mod_index;
+            r.source_path = p.source_path;
+            r.output_path = p.output_path;
+            r.report_path = p.report_path;
 
-    open_ide_message_dialog(
-        app, "升级旧版易模块", heading.c_str(), body.c_str(),
-        "仅对未加密旧版易模块生成 ERT 副本，原 .ec 文件不会被覆盖。",
-        ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO, nullptr,
-        [&app, tool, legacy, target, plan = std::move(plan), on_done = std::move(on_done)](int32_t choice, bool) mutable {
-            if (choice != ALG_MDLG_BUTTON_YES || app.module_migration.valid()) return;
-            const auto timer = alg_timer_start(app.engine, 150, 150, poll_module_migration, &app);
-            if (!timer) {
-                log_out(app, ALG_CONSOLE_ERROR, "无法启动旧版易模块转换任务");
-                reveal_output_pane(app);
-                return;
-            }
-            app.module_migration_on_done = std::move(on_done);
-            app.module_migration = std::async(std::launch::async, [tool, legacy, target, plan = std::move(plan)]() {
-                IdeApp::ModuleMigrationBatchResult batch;
-                batch.items.reserve(plan.size());
-                constexpr size_t kMaxCaptureBytes = 8u * 1024u * 1024u;
-                for (const auto& p : plan) {
-                    IdeApp::ModuleMigrationItemResult r;
-                    r.mod_index = p.mod_index;
-                    r.source_path = p.source_path;
-                    r.output_path = p.output_path;
-                    r.report_path = p.report_path;
-
-                    // 若目标 .ert.ec 已存在且已是有效 ERT 易模块，直接复用并更新工程引用
-                    std::error_code fec;
-                    if (fs::is_regular_file(core::utf8_to_fs_path(p.output_path), fec) && !fec) {
-                        core::EcModuleSummary existing_sum;
-                        std::string existing_err;
-                        if (core::inspect_ec_module_file(p.output_path, {}, existing_sum, existing_err) &&
-                            existing_sum.loaded && existing_sum.runtime_kind == core::EcRuntimeKind::Ert) {
-                            r.code = 0;
-                            r.reused_existing = true;
-                            batch.items.push_back(std::move(r));
-                            continue;
-                        }
-                    }
-
-                    if (!p.source_hash.empty() && ec::platform::sha256_file_hex(p.source_path) != p.source_hash) {
-                        r.code = -1;
-                        r.diagnostic = "原模块文件已变化，请重试。";
-                        batch.items.push_back(std::move(r));
-                        continue;
-                    }
-                    const bool started = ec::platform::run_process_capture(
-                        core::fs_path_to_utf8(tool),
-                        {"convert", p.source_path, "--legacy-dir", core::fs_path_to_utf8(legacy),
-                         "--target-dir", core::fs_path_to_utf8(target),
-                         "--out", p.output_path, "--report", p.report_path},
-                        core::fs_path_to_utf8(tool.parent_path()),
-                        [&](const std::string& line) {
-                            if (r.diagnostic.size() < kMaxCaptureBytes) {
-                                r.diagnostic += line;
-                                r.diagnostic.push_back('\n');
-                            }
-                        },
-                        r.code);
-                    if (!started) {
-                        r.code = -1;
-                        r.diagnostic = "无法启动 easy_migrate.exe";
-                    }
+            // 若目标 .ert.ec 已存在且已是有效 ERT 易模块，直接复用并更新工程引用
+            std::error_code fec;
+            if (fs::is_regular_file(core::utf8_to_fs_path(p.output_path), fec) && !fec) {
+                core::EcModuleSummary existing_sum;
+                std::string existing_err;
+                if (core::inspect_ec_module_file(p.output_path, {}, existing_sum, existing_err) &&
+                    existing_sum.loaded && existing_sum.runtime_kind == core::EcRuntimeKind::Ert) {
+                    r.code = 0;
+                    r.reused_existing = true;
                     batch.items.push_back(std::move(r));
+                    continue;
                 }
-                return batch;
-            });
-            sync_status_and_title(app, "正在自动升级旧版易模块为 ERT 兼容模块…");
-        },
-        true, ALG_MDLG_BUTTON_YES);
+            }
+
+            if (!p.source_hash.empty() && ec::platform::sha256_file_hex(p.source_path) != p.source_hash) {
+                r.code = -1;
+                r.diagnostic = "原模块文件已变化，请重新打开工程。";
+                batch.items.push_back(std::move(r));
+                continue;
+            }
+            const bool started = ec::platform::run_process_capture(
+                core::fs_path_to_utf8(tool),
+                {"convert", p.source_path, "--legacy-dir", core::fs_path_to_utf8(legacy),
+                 "--target-dir", core::fs_path_to_utf8(target),
+                 "--out", p.output_path, "--report", p.report_path},
+                core::fs_path_to_utf8(tool.parent_path()),
+                [&](const std::string& line) {
+                    if (r.diagnostic.size() < kMaxCaptureBytes) {
+                        r.diagnostic += line;
+                        r.diagnostic.push_back(0x0A);
+                    }
+                },
+                r.code);
+            if (!started) {
+                r.code = -1;
+                r.diagnostic = "无法启动 easy_migrate.exe";
+            }
+            batch.items.push_back(std::move(r));
+        }
+        return batch;
+    });
+    sync_status_and_title(app, "正在自动升级旧版易模块为 ERT 兼容模块…");
     (void)owner_win;
 #endif
 }
@@ -2562,8 +2748,7 @@ static void expand_binary_e_doc_to_ez_and_open(
     (void)eobjparse::UpgradeProjectToUtf8(pending->raw, &enc_err);
     if (!enc_err.empty()) {
         log_out(app, ALG_CONSOLE_ERROR, "升级 .e 工程编码失败：" + enc_err);
-        open_ide_message_dialog(app, "升级工程失败", "无法将旧版工程编码转换为 UTF-8",
-                                enc_err.c_str(), nullptr, ALG_MDLG_BUTTON_OK, nullptr);
+        open_upgrade_fallback_readonly(app, pending, "升级编码失败，已只读打开原工程（详见输出）");
         return;
     }
 
@@ -2591,26 +2776,67 @@ static void expand_binary_e_doc_to_ez_and_open(
         ez_opts.active_condition_profile = *act_cond;
     }
 
+    auto attempt_save_ez = [&](const fs::path& dest, const std::string& src_rel, std::string& out_err,
+                               fs::path& out_manifest) -> bool {
+        core::EzSaveOptions opts = ez_opts;
+        opts.source_dir = src_rel;
+        return core::save_project_as_ez_dir(*pending, app.sdk_meta, dest, opts, out_err, &out_manifest);
+    };
+
     std::string err;
     fs::path written_manifest;
-    if (!core::save_project_as_ez_dir(*pending, app.sdk_meta, target_eproj, ez_opts, err, &written_manifest)) {
+    fs::path final_target = target_eproj;
+    bool saved = attempt_save_ez(target_eproj, source_dir_override, err, written_manifest);
+    if (!saved) {
+        // 源目录不可写或存在冲突时，自动改写到本地升级缓存目录，仍不弹窗。
+        const fs::path cache_base = upgrade_cache_base_dir();
+        if (!cache_base.empty()) {
+            std::error_code cec;
+            const std::string sha16 = pending->file_sha256.empty() ? "unknown" : pending->file_sha256.substr(0, 16);
+            fs::path cache_dir = cache_base / core::utf8_to_fs_path(sha16);
+            for (int n = 2; fs::exists(cache_dir, cec) && n < 100; ++n) {
+                cache_dir = cache_base / core::utf8_to_fs_path(sha16 + "-" + std::to_string(n));
+            }
+            std::error_code mkec;
+            fs::create_directories(cache_dir, mkec);
+            if (!mkec) {
+                const fs::path cache_dest = cache_dir / target_eproj.filename();
+                std::string err2;
+                fs::path man2;
+                if (attempt_save_ez(cache_dest, {}, err2, man2)) {
+                    log_out(app, ALG_CONSOLE_WARN,
+                            "原目录无法写入 e26 升级文件（" + err + "），已自动改写到备用目录：" +
+                            core::fs_path_to_utf8(cache_dest));
+                    saved = true;
+                    final_target = cache_dest;
+                    written_manifest = man2;
+                } else {
+                    err += "；备用目录同样失败：" + err2;
+                }
+            }
+        }
+    }
+    if (!saved) {
         if (app.has_loaded_project && app.project_doc.loaded) {
             (void)sync_project_library_directory(app, app.project_doc.path_utf8, /*force_rescan=*/true);
             load_trusted_project_libraries(app, !app.safe_view_only, nullptr);
         }
         log_out(app, ALG_CONSOLE_ERROR, "升级展开 .e 为 e26 文本工程失败：" + err);
-        open_ide_message_dialog(app, "升级工程失败", "无法展开为 e26 纯文本工程",
-                                err.c_str(), nullptr, ALG_MDLG_BUTTON_OK, nullptr);
+        open_upgrade_fallback_readonly(app, pending, "升级展开失败，已只读打开原工程（详见输出）");
         return;
     }
 
-    const fs::path manifest_path = !written_manifest.empty() ? written_manifest : target_eproj;
+    const fs::path manifest_path = !written_manifest.empty() ? written_manifest : final_target;
     const std::string manifest_utf8 = core::fs_path_to_utf8(manifest_path);
     const std::string manifest_sha = ec::platform::sha256_file_hex(manifest_utf8);
     app.trust_registry.trust_project(pending->raw, manifest_sha);
     log_out(app, ALG_CONSOLE_INFO,
-            "已将旧版 .e 工程升级展开为 e26 工程: " + manifest_utf8 +
+            "已将旧版 .e 工程自动升级展开为 e26 工程：" + manifest_utf8 +
             "（原 .e 文件完整保留：" + orig_e_path + "）");
+    log_out(app, ALG_CONSOLE_INFO, "正在自动打开生成的 e26 工程…");
+#ifdef _WIN32
+    reveal_output_pane(app);
+#endif
     request_open_eproject(app, manifest_utf8, /*prompt_trust=*/false);
 }
 
@@ -2637,7 +2863,7 @@ void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trust
             }
 #ifdef _WIN32
             if (project == CoreKind::Legacy) {
-                offer_ert_migration(app, doc);
+                offer_ert_migration(app, std::make_shared<core::IdeProjectDoc>(std::move(doc)));
                 return;
             }
 #endif
@@ -2657,102 +2883,71 @@ void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trust
     const std::string orig_stem = core::fs_path_to_utf8(orig_path.stem());
     const fs::path default_eproj = orig_dir / core::utf8_to_fs_path(orig_stem + ".eproj");
     const std::string default_src_rel = orig_stem + ".src";
-    const fs::path default_src_dir = orig_dir / core::utf8_to_fs_path(default_src_rel);
     std::error_code ec;
-    const bool already_exists = fs::is_regular_file(default_eproj, ec) && !ec;
-    const bool from_gbk = (pending->source_charset == eobjparse::text::Charset::Gbk);
-
-    if (already_exists) {
+    if (fs::is_regular_file(default_eproj, ec) && !ec) {
         const std::string existing_utf8 = core::fs_path_to_utf8(default_eproj);
-        const std::string body =
-            "易镜需要将旧版二进制 .e 工程升级为 e26 工程（*.eproj）才能打开，不再直接编辑 .e 文件。\n\n"
-            "源工程：" + pending->path_utf8 + "\n"
-            "已存在工程：" + existing_utf8 + "\n\n"
-            "• 点击「是」：直接打开已有的 e26 工程\n"
-            "• 点击「否」：另选 .eproj 保存位置展开此 .e 工程\n"
-            "• 点击「取消」：放弃打开";
-        open_ide_message_dialog(
-            app, "升级为 e26 工程", "检测到同名 e26 工程已存在",
-            body.c_str(),
-            "提示：原 .e 文件完整保留不被覆盖；易模块（.ec）继续保持二进制归档格式。",
-            ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO | ALG_MDLG_BUTTON_CANCEL, nullptr,
-            [&app, pending, orig_dir, existing_utf8](int32_t button, bool) {
-                if (button == ALG_MDLG_BUTTON_YES) {
-                    defer_ui_task(app, [&app, existing_utf8] {
-                        request_open_eproject(app, existing_utf8, /*prompt_trust=*/true);
-                    });
-                } else if (button == ALG_MDLG_BUTTON_NO) {
-                    defer_ui_task(app, [&app, pending, orig_dir] {
-                        open_ide_file_dialog(
-                            app, ALGUI_FILE_DLG_SAVE, "选择展开 e26 工程的保存路径 (*.eproj)",
-                            "易镜 e26 工程 (*.eproj)|*.eproj|所有文件 (*.*)|*.*",
-                            [&app, pending, orig_dir](const std::string& chosen_path) {
-                                if (chosen_path.empty()) {
-                                    sync_status_and_title(app, "已取消打开旧版 .e 工程");
-                                    return;
-                                }
-                                std::string target_str = chosen_path;
-                                fs::path dest = core::utf8_to_fs_path(target_str);
-                                if (!easy_lang::is_eproj_path(dest)) {
-                                    target_str += ".eproj";
-                                    dest = core::utf8_to_fs_path(target_str);
-                                }
-                                bool use_scoped_src = false;
-                                const fs::path dest_dir = dest.parent_path();
-                                if (!dest_dir.empty()) {
-                                    std::error_code eq_ec;
-                                    if (!orig_dir.empty() && fs::equivalent(dest_dir, orig_dir, eq_ec) && !eq_ec) {
-                                        use_scoped_src = true;
-                                    } else {
-                                        std::error_code dir_ec;
-                                        if (fs::is_directory(dest_dir, dir_ec) && !dir_ec &&
-                                            !fs::is_empty(dest_dir, dir_ec) && !dir_ec) {
-                                            use_scoped_src = true;
-                                        }
-                                    }
-                                }
-                                const std::string src_dir = use_scoped_src
-                                    ? (core::fs_path_to_utf8(dest.stem()) + ".src")
-                                    : std::string{};
-                                defer_ui_task(app, [&app, pending, dest, src_dir] {
-                                    expand_binary_e_doc_to_ez_and_open(app, pending, dest, src_dir);
-                                });
-                            },
-                            true, 0, nullptr, "eproj");
-                    });
-                } else {
-                    sync_status_and_title(app, "已取消打开旧版 .e 工程");
-                }
-            },
-            true, ALG_MDLG_BUTTON_YES);
-        return;
-    }
-
-    std::string body =
-        "易镜需要将旧版二进制 .e 工程升级为 e26 工程才能打开。\n"
-        "将在同目录下创建 " + orig_stem + ".eproj 与 " + default_src_rel + "/，保持同目录运行时资源文件路径不变。\n\n"
-        "源工程：" + pending->path_utf8 + "\n"
-        "目标工程：" + core::fs_path_to_utf8(default_eproj) + "\n"
-        "源码目录：" + core::fs_path_to_utf8(default_src_dir) + "\n\n";
-    if (from_gbk) {
-        body += "检测到该工程为旧版 GBK 编码，展开时将同步升级为 UTF-8 纯文本。\n";
-    }
-    body += "原 .e 文件将完整保留不被修改；点击「否」将取消打开。";
-    open_ide_message_dialog(
-        app, "升级为 e26 工程", "需将旧版 .e 工程升级为 e26 工程",
-        body.c_str(),
-        "提示：易模块（.ec）继续保持原二进制归档格式，不受影响。",
-        ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO, nullptr,
-        [&app, pending, default_eproj, default_src_rel](int32_t button, bool) {
-            if (button != ALG_MDLG_BUTTON_YES) {
-                sync_status_and_title(app, "已取消打开旧版 .e 工程");
-                return;
-            }
-            defer_ui_task(app, [&app, pending, default_eproj, default_src_rel] {
-                expand_binary_e_doc_to_ez_and_open(app, pending, default_eproj, default_src_rel);
+        std::error_code tec;
+        const auto t_src = fs::last_write_time(orig_path, tec);
+        const auto t_ep = fs::last_write_time(default_eproj, tec);
+        if (!tec && t_ep >= t_src) {
+            log_out(app, ALG_CONSOLE_INFO,
+                    "检测到同名 e26 工程且不比原 .e 旧，直接打开已有工程（未重新展开 .e）：" + existing_utf8);
+            sync_status_and_title(app, "已自动打开同名 e26 工程");
+            defer_ui_task(app, [&app, existing_utf8]() {
+                request_open_eproject(app, existing_utf8, /*prompt_trust=*/false);
             });
-        },
-        true, ALG_MDLG_BUTTON_YES);
+            return;
+        }
+    }
+    auto path_taken = [&](const fs::path& ep) {
+        std::error_code cec;
+        if (fs::exists(ep, cec) && !cec) return true;
+        const std::string stem = core::fs_path_to_utf8(ep.stem());
+        const fs::path src_dir = orig_dir / core::utf8_to_fs_path(stem + ".src");
+        if (fs::exists(src_dir, cec) && !cec) return true;
+        if (fs::exists(core::utf8_to_fs_path(core::fs_path_to_utf8(ep) + ".migration.json"), cec) && !cec) return true;
+        return false;
+    };
+    fs::path target_eproj = default_eproj;
+    std::string src_dir_rel = default_src_rel;
+    if (path_taken(target_eproj)) {
+        for (int suffix = 2; suffix < 100; ++suffix) {
+            const fs::path cand = orig_dir / core::utf8_to_fs_path(orig_stem + "_e26_" + std::to_string(suffix) + ".eproj");
+            if (!path_taken(cand)) {
+                target_eproj = cand;
+                src_dir_rel = orig_stem + "_e26_" + std::to_string(suffix) + ".src";
+                break;
+            }
+        }
+        if (target_eproj == default_eproj) {
+            const fs::path cache_base = upgrade_cache_base_dir();
+            if (!cache_base.empty()) {
+                const std::string sha16 = pending->file_sha256.empty() ? "unknown" : pending->file_sha256.substr(0, 16);
+                const fs::path cache_dir = cache_base / core::utf8_to_fs_path(sha16 + "-" + orig_stem);
+                std::error_code mkec;
+                fs::create_directories(cache_dir, mkec);
+                if (!mkec) {
+                    target_eproj = cache_dir / core::utf8_to_fs_path(orig_stem + ".eproj");
+                    src_dir_rel.clear();
+                }
+            }
+        }
+        log_out(app, ALG_CONSOLE_INFO,
+                "同名 e26 工程已存在或早于原 .e，将自动展开到新工程文件：" + core::fs_path_to_utf8(target_eproj));
+    } else {
+        log_out(app, ALG_CONSOLE_INFO, "检测到旧版二进制 .e 工程，正在自动升级为 e26 工程（原 .e 文件保持不变）");
+    }
+    log_out(app, ALG_CONSOLE_INFO, "目标工程：" + core::fs_path_to_utf8(target_eproj));
+    if (pending->source_charset == eobjparse::text::Charset::Gbk) {
+        log_out(app, ALG_CONSOLE_INFO, "检测到旧版 GBK 编码，升级时将自动转换为 UTF-8 纯文本。");
+    }
+#ifdef _WIN32
+    reveal_output_pane(app);
+#endif
+    sync_status_and_title(app, "正在自动升级为 e26 工程并打开…");
+    defer_ui_task(app, [&app, pending, target_eproj, src_dir_rel] {
+        expand_binary_e_doc_to_ez_and_open(app, pending, target_eproj, src_dir_rel);
+    });
 }
 
 
@@ -2814,10 +3009,10 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
             show_ide_toast(app, "打开 e26 工程失败", 2);
             return;
         }
-        auto finalize_ez = [&app, ws = std::move(ws)](core::IdeProjectDoc doc, bool trusted) {
+        auto finalize_ez = [&app, ws = std::move(ws)](core::IdeProjectDoc doc) {
             const std::string opened_path = doc.path_utf8;
-            install_or_upgrade_project(app, std::move(doc), trusted, /*confirm_upgrade=*/false);
-            if (trusted && !ws.ide_enabled_libraries.empty() && app.fne_host.core_loaded()) {
+            install_or_upgrade_project(app, std::move(doc), /*trusted=*/true, /*confirm_upgrade=*/false);
+            if (!ws.ide_enabled_libraries.empty() && app.fne_host.core_loaded()) {
                 // 恢复 .easy/<stem>.workspace.json 中用户本地勾选的支持库视图（不污染 *.eproj 真实依赖）
                 (void)apply_support_library_selection(
                     app, ws.ide_enabled_libraries, /*persist_settings=*/false, /*sync_project=*/false,
@@ -2825,33 +3020,7 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
             }
             log_out(app, ALG_CONSOLE_INFO, "已打开 e26 工程: " + opened_path);
         };
-        if (!prompt_trust || !app.trust_registry.needs_trust_prompt(pending.raw, pending.file_sha256)) {
-            finalize_ez(std::move(pending), true);
-            return;
-        }
-        auto shared_doc = std::make_shared<core::IdeProjectDoc>(std::move(pending));
-        auto shared_ws = std::make_shared<easy_lang::EzWorkspaceState>(std::move(ws));
-        open_trust_confirm_dialog(
-            app.engine, app.window, shared_doc->raw, shared_doc->path_utf8, shared_doc->file_sha256,
-            app.trust_registry,
-            [&app, shared_doc, shared_ws](int decision) {
-                if (decision == 2) {
-                    app.trust_registry.trust_project(shared_doc->raw, shared_doc->file_sha256);
-                    defer_ui_task(app, [&app, shared_doc, shared_ws] {
-                        install_or_upgrade_project(app, std::move(*shared_doc), true, false);
-                        if (!shared_ws->ide_enabled_libraries.empty() && app.fne_host.core_loaded()) {
-                            (void)apply_support_library_selection(
-                                app, shared_ws->ide_enabled_libraries, false, false, nullptr, false);
-                        }
-                    });
-                } else if (decision == 1) {
-                    install_project_doc(app, std::move(*shared_doc), false, false);
-                } else {
-                    log_out(app, ALG_CONSOLE_WARN, "用户已拒绝信任并关闭工程: " + shared_doc->path_utf8);
-                    sync_status_and_title(app, "已拒绝信任，未加载该 .ez 工程");
-                }
-            },
-            /*show=*/true, shared_doc->source_charset);
+        finalize_ez(std::move(pending));
         return;
     }
 
@@ -2893,15 +3062,15 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
     if (!pending.source_statement_issues.empty()) {
         install_project_doc(app, std::move(pending), false, false);
         const auto& issues = app.project_doc.source_statement_issues;
+        log_out(app, ALG_CONSOLE_WARN,
+                "源码完整性异常：" + std::to_string(issues.size()) +
+                " 个子程序的语句流与行索引不一致，已按只读安全查看模式打开，编译前请确认修复。");
         for (const auto& issue : issues)
             log_out(app, ALG_CONSOLE_WARN, issue.diagnostic.ToString());
-        if (app.dock && app.slot_output)
-            algui::DockPane(app.dock).set_pane_visible(app.slot_output, true).select(app.slot_output);
-        sync_status_and_title(app, "源码可能被篡改，已按安全查看模式打开");
-        const std::string summary = std::to_string(issues.size()) + " 个子程序的语句流与行索引不一致。";
-        open_ide_message_dialog(app, "源码完整性警告", "源码可能被篡改",
-                                summary.c_str(), "具体子程序和偏移见输出。编译前可确认修复。",
-                                ALG_MDLG_BUTTON_OK, nullptr);
+        sync_status_and_title(app, "源码完整性异常，已按只读安全查看模式打开（详见输出）");
+#ifdef _WIN32
+        reveal_output_pane(app);
+#endif
         return;
     }
     if (load_info.upgraded_from_gbk) {
@@ -2911,34 +3080,11 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
         log_out(app, ALG_CONSOLE_INFO, "已将 " + std::to_string(pending.legacy_condition_remarks.size()) +
                 " 处备注宏转为启用条件。保存工程后写入新属性，原备注正文保留。");
     }
-    // 交互式打开旧版二进制 .e 工程时，默认必须升级展开为 e26 纯文本目录工程；
-    // 拒绝升级则直接取消打开（原 .e 文件完整保留，.ec 易模块保持原二进制结构）。
-    const bool confirm_upgrade = prompt_trust;
-    if (!prompt_trust || !app.trust_registry.needs_trust_prompt(pending.raw, pending.file_sha256)) {
-        install_or_upgrade_project(app, std::move(pending), true, confirm_upgrade);
-        return;
-    }
-    auto shared_doc = std::make_shared<core::IdeProjectDoc>(std::move(pending));
-    open_trust_confirm_dialog(
-        app.engine, app.window, shared_doc->raw, shared_doc->path_utf8, shared_doc->file_sha256,
-        app.trust_registry,
-        [&app, shared_doc, confirm_upgrade](int decision) {
-            if (decision == 2) {
-                app.trust_registry.trust_project(shared_doc->raw, shared_doc->file_sha256);
-                defer_ui_task(app, [&app, shared_doc, confirm_upgrade] {
-                    install_or_upgrade_project(app, std::move(*shared_doc), true, confirm_upgrade);
-                });
-            } else if (decision == 1) {
-                install_project_doc(app, std::move(*shared_doc), false, false);
-            } else {
-                log_out(app, ALG_CONSOLE_WARN,
-                        "用户已拒绝信任并关闭源码: " + shared_doc->path_utf8);
-                sync_status_and_title(app, "已拒绝信任，未加载该 .e 工程与第三方支持库");
-            }
-        },
-        /*show=*/true, shared_doc->source_charset);
+    // 交互式打开旧版二进制 .e 工程时自动升级展开为 e26 纯文本目录工程。
+    // prompt_trust 仅表示“交互式打开”（命令行/对话框/最近工程）；内部重开与自检传 false 时保持直接加载。
+    const bool auto_upgrade = prompt_trust;
+    install_or_upgrade_project(app, std::move(pending), /*trusted=*/true, auto_upgrade);
 }
-
 
 bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit_path,
                           std::function<void(bool)> on_finished,
@@ -2958,10 +3104,10 @@ bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit
     }
     if (app.safe_view_only && explicit_path.empty() && !save_as) {
         open_ide_message_dialog(
-            app, "安全查看模式", "当前工程尚未授予信任，不能直接覆盖原文件",
+            app, "安全查看模式", "当前工程处于只读安全查看模式，不能直接覆盖原文件",
             "为防止未经审计的工程被误覆盖，安全查看模式下不支持直接保存原路径。\n"
             "点击“是”另存为新副本；点击“否”取消本次保存。",
-            "如需完整编辑并保存原文件，请重新打开并在信任弹窗中选择信任此工程。",
+            "如需完整编辑并保存原文件，请先解决完整性或升级问题后重新打开工程。",
             ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO, nullptr,
             [&app, done = std::move(on_finished)](int32_t btn, bool) mutable {
                 if (btn == ALG_MDLG_BUTTON_YES) {
@@ -3653,7 +3799,7 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
 
     core::BuildRequest req;
     req.mode = mode;
-    req.arch = arch_override >= 0 && arch_override <= 4
+    req.arch = arch_override >= 0 && arch_override <= 5
         ? static_cast<core::BuildArch>(arch_override) : effective_build_arch(app);
     req.android_device = android_device;
     if (core::is_android_arch(req.arch) && mode != core::BuildMode::Debug && android_passwords_match(app))

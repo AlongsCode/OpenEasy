@@ -154,6 +154,7 @@ struct DocTabInfo {
     alg_widget  canvas =  0;
     bool        unsaved = false;
     alg_widget  nav_host =  0;
+    alg_widget  nav_bottom_line =  0;
     alg_widget  nav_obj_cb =  0;
     alg_widget  nav_sub_cb =  0;
     std::shared_ptr<algui::DeclDoc> nav_doc;
@@ -194,6 +195,9 @@ struct DesignerCanvasState {
     float    max_scroll_y = 0.0f;
     float    view_w = 0.0f;
     float    view_h = 0.0f;
+    float    tray_h = 0.0f;
+    size_t   tray_hover_unit = 0;
+    bool     tray_hover_toggle = false;
     bool     scroll_syncing = false;
     bool     theme_applied = false;
     bool     theme_light = false;
@@ -390,6 +394,7 @@ struct IdeApp {
         int32_t code = -1;
     };
     std::future<MigrationResult> migration;
+    std::shared_ptr<core::IdeProjectDoc> migration_fallback_doc;
 
     struct ModuleMigrationItemResult {
         size_t      mod_index = 0;
@@ -425,6 +430,13 @@ struct IdeApp {
     alg_widget welcome_panel =  0;
     alg_widget no_doc_panel =  0;
     alg_widget welcome_recent_list =  0;
+    alg_widget welcome_path = 0;
+    alg_widget welcome_path_warn = 0;
+    alg_widget welcome_tpl = 0;
+    alg_widget welcome_cat_tree = 0;
+    alg_widget welcome_tpl_desc = 0;
+    TreeModelData welcome_cats;
+    std::vector<int32_t> welcome_tpl_visible;
     std::vector<std::string> welcome_recent_paths;
     alg_widget form_page =  0;
     alg_widget designer_canvas =  0;
@@ -436,6 +448,7 @@ struct IdeApp {
         alg_widget  page = 0;
         alg_widget  host = 0;
         alg_widget  header = 0;
+        alg_widget  header_sep = 0;
         alg_widget  title_lbl = 0;
         alg_widget  status_lbl = 0;
         alg_widget  btn_apply = 0;
@@ -496,6 +509,7 @@ struct IdeApp {
     alg_widget                 recent_menu = 0;
     alg_widget                 view_menu = 0;
     int32_t                    view_menu_grid_id = -1;
+    int32_t                    view_menu_tray_id = -1;
     alg_widget                 run_menu = 0;
     int32_t                    run_menu_start_id = -1;
     alg_widget                 insert_menu = 0;
@@ -1152,6 +1166,7 @@ CompIcon guess_extra_unit_icon(const std::string& name);
 void rebuild_toolbox(IdeApp& app);
 void apply_toolbox_mode(IdeApp& app, alg_list_view_mode mode);
 void cycle_toolbox_mode(IdeApp& app);
+void save_ide_ui_state(IdeApp& app);
 int32_t ALG_CALL tm_rows(void* u);
 int32_t ALG_CALL tm_text(void* u, int32_t id, int32_t, char* out, int32_t cap);
 int32_t ALG_CALL tm_child_count(void* u, int32_t parent);
@@ -1192,6 +1207,7 @@ private:
 
 void apply_code_editor_appearance(IdeApp& app, alg_widget ce);
 void apply_code_editor_settings_to_widget(IdeApp& app, alg_widget ce);
+void apply_doc_tab_placement(IdeApp& app);
 void apply_code_editor_settings(IdeApp& app);
 void sync_auto_save_timer(IdeApp& app);
 void collect_live_extra_sources(const IdeApp& app, alg_widget active_editor, std::vector<std::string>& storage, std::vector<std::string_view>& views);
@@ -1242,7 +1258,7 @@ void refresh_offline_meta_catalog(IdeApp& app);
 void rebuild_insert_menu(IdeApp& app);
 bool sync_project_library_directory(IdeApp& app, const std::string& project_path_utf8, bool force_rescan = true);
 bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::string& error);
-bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems, bool persist_settings, bool sync_project, std::string* out_summary = nullptr, bool persist_cache = true);
+bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems, bool persist_settings, bool sync_project, std::string* out_summary = nullptr, bool persist_cache = true, bool allow_project_dir = false);
 void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, bool trusted, std::vector<MissingLibIssue>* out_missing = nullptr);
 void load_trusted_project_libraries(IdeApp& app, bool trusted, std::vector<MissingLibIssue>* out_missing = nullptr);
 void load_startup_trusted_default_libraries(IdeApp& app);
@@ -1283,10 +1299,12 @@ void rename_folder_cmd(IdeApp& app, uint32_t folder_index);
 void delete_folder_cmd(IdeApp& app, uint32_t folder_index);
 bool ensure_project_doc_ready(IdeApp& app);
 void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted, bool open_designer_if_form);
-bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind, const std::string& project_name_utf8 = "新建程序");
+bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind, const std::string& project_name_utf8 = "新建程序", const std::string& project_dir_utf8 = {});
 std::unique_ptr<DialogSession> confirm_project_change(IdeApp& app, const char* action_title, std::function<void()> on_proceed, bool show = true);
 void request_exit_ide(IdeApp& app);
-void request_new_project_dialog(IdeApp& app);
+void request_new_project_page(IdeApp& app);
+bool pick_native_project_file(IdeApp& app, std::string& out_path_utf8);
+bool pick_native_folder(IdeApp& app, const char* title, std::string& out_dir_utf8);
 void request_open_eproject_dialog_confirmed(IdeApp& app);
 void request_open_eproject_dialog(IdeApp& app);
 void request_open_ez_project_dir_dialog(IdeApp& app);
@@ -1384,6 +1402,7 @@ int32_t close_all_closable_doc_tabs_cmd(IdeApp& app);
 bool cycle_doc_tab_cmd(IdeApp& app, int32_t delta);
 void reset_dock_layout_cmd(IdeApp& app);
 void toggle_design_grid_cmd(IdeApp& app);
+void toggle_nonvisual_tray_cmd(IdeApp& app);
 void open_project_folder_cmd(IdeApp& app);
 void refresh_welcome_recent_list(IdeApp& app);
 void exit_empty_workspace(IdeApp& app);
@@ -1470,7 +1489,7 @@ int32_t show_doc_tab_context_menu(IdeApp& app, int32_t tab_idx, float wx, float 
 alg_widget make_popup_menu(IdeApp& app);
 void rebuild_recent_files_menu(IdeApp& app);
 void setup_title_menu(IdeApp& app);
-alg_widget add_dock_toolbar(IdeApp& app, bool alignment);
+alg_widget add_dock_toolbar(IdeApp& app, bool alignment, alg_widget relative = 0, int32_t side = ALGUI_DOCK_TOP);
 bool read_binary_file_bytes(const std::string& path_utf8, std::vector<uint8_t>& out, size_t max_bytes = 32u * 1024u * 1024u);
 bool apply_prop_grid_blob_change(IdeApp& app, int32_t row, const std::vector<uint8_t>& blob, const char* verb_utf8 = nullptr);
 bool apply_prop_grid_value_change(IdeApp& app, int32_t row, const std::string& v, uint32_t col);

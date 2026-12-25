@@ -30,7 +30,7 @@ $required = @('EasyLens.exe','easycl/easycl.exe',
               'libs/ert/native/linux-x64-glibc/libert_static.a',
               'sysroot/linux-x64-glibc/libeasy_source_debug.a')
 if ($IncludeMigration) { $required += 'ToBeDel/krnln.fne','easy_migrate.exe' }
-if ($Android) { $required += 'libs/ert/native/android-arm64-v8a/libert_static.a','libs/ert/native/android-x86_64/libert_static.a' }
+if ($Android) { $required += 'libs/ert/native/android-arm64-v8a/libert_static.a','libs/ert/native/android-armeabi-v7a/libert_static.a','libs/ert/native/android-x86_64/libert_static.a' }
 foreach ($file in $required) {
     if ($file -notin $entries.path) { throw "Incomplete release manifest. Run sync-bin.ps1 first. Missing: $file" }
 }

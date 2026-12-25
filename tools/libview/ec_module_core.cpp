@@ -483,7 +483,7 @@ bool load_ec_module_file(const std::filesystem::path& path,
         EcConstantItem ci{};
         ci.index = static_cast<int32_t>(out.consts_and_dlls.size());
         ci.name = c.name;
-        ci.is_public = (c.type & 0x01u) != 0u;
+        ci.is_public = eobjparse::sections::IsConstantPublic(c.type);
         ci.remark = c.remark;
         if (c.kind == edk::ids::ResourceKind::Picture) {
             ci.kind = EcConstantItem::Kind::Picture;
@@ -554,7 +554,7 @@ bool load_ec_module_file(const std::filesystem::path& path,
         ci.index = static_cast<int32_t>(out.consts_and_dlls.size());
         ci.kind = EcConstantItem::Kind::DllCommand;
         ci.name = dc.name;
-        ci.is_public = ((dc.flags & 0x08u) != 0u) || ((dc.flags & 0x02u) != 0u);
+        ci.is_public = dc.IsPublic();
         ci.dll_library = dc.library;
         ci.dll_api = dc.api;
         ci.type_label = decode_ec_type(dc.returnType, proj, user_type_names, user_type_indices,

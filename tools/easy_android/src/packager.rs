@@ -386,13 +386,13 @@ fn package(opts: &mut PackageOptions, work: &Path, passwords: &Passwords) -> Too
         let abi = opts
             .abi
             .as_deref()
-            .ok_or_else(|| ToolError::msg("A project needs --abi x86_64 or --abi arm64-v8a"))?;
+            .ok_or_else(|| ToolError::msg("A project needs --abi x86_64, --abi arm64-v8a or --abi armeabi-v7a"))?;
         let ndk = find_ndk(&opts.toolchain, &sdk)?;
         let out_so = work.join("libeasy_app.so");
-        let arch = if abi == "x86_64" {
-            "--android-x64"
-        } else {
-            "--android-arm64"
+        let arch = match abi {
+            "x86_64" => "--android-x64",
+            "armeabi-v7a" => "--android-armv7a",
+            _ => "--android-arm64",
         };
         let easycl = with_exe(&opts.toolchain.join("easycl"), "easycl");
         let mut cmd = Command::new(&easycl);
@@ -583,7 +583,7 @@ fn package(opts: &mut PackageOptions, work: &Path, passwords: &Passwords) -> Too
 fn print_usage() {
     println!(
         "OpenEasy Android 打包与 ADB 调试工具 (easy_android)\n\
-用法:\n  easy_android --project <工程.e> --abi <arm64-v8a|x86_64> -o <输出.apk> [选项]\n\
+用法:\n  easy_android --project <工程.e> --abi <arm64-v8a|armeabi-v7a|x86_64> -o <输出.apk> [选项]\n\
   easy_android --lib <libeasy_app.so> -o <输出.apk> [选项]\n\
   easy_android --list-devices [--sdk <Android SDK>]\n\
   easy_android --adb-stop --app-id <包名> [--device <序列号>] [--sdk <Android SDK>]\n\
@@ -667,8 +667,8 @@ fn parse_args(args: &[String]) -> ToolResult<PackageOptions> {
             "--adb-stop" => opts.adb_stop = true,
             "--abi" => {
                 let v = next_val(flag)?;
-                if !matches!(v.as_str(), "arm64-v8a" | "x86_64") {
-                    return Err(ToolError::msg(format!("Invalid --abi {v}: expected arm64-v8a or x86_64")));
+                if !matches!(v.as_str(), "arm64-v8a" | "armeabi-v7a" | "x86_64") {
+                    return Err(ToolError::msg(format!("Invalid --abi {v}: expected arm64-v8a, armeabi-v7a or x86_64")));
                 }
                 opts.abi = Some(v);
             }

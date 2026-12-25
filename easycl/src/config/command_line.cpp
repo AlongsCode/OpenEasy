@@ -47,6 +47,7 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
         ("linux-x64", "使用 Linux x64 (glibc 2.28) 静态交叉链接", Bool())
         ("android-arm64", "使用 Android NDK 生成 arm64-v8a 应用 .so 或动态链接库 .aar (API 28)", Bool())
         ("android-x64", "使用 Android NDK 生成 x86_64 应用 .so 或动态链接库 .aar (API 28)", Bool())
+        ("android-armv7a", "使用 Android NDK 生成 armeabi-v7a 应用 .so 或动态链接库 .aar (API 28)", Bool())
         ("emit-x64-ir", "发射 Windows x64 LLVM IR", cxxopts::value<bool>()->default_value("false"))
         ("check-x64", "检查可达子程序是否含 x86 置入代码", cxxopts::value<bool>()->default_value("false"))
         ("max-warnings", "显示的警告条数（check/compile，默认 20，-v 全部）", cxxopts::value<std::string>())
@@ -154,6 +155,7 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     line.targetLinuxX64 = parsed["linux-x64"].as<bool>();
     line.targetAndroidArm64 = parsed["android-arm64"].as<bool>();
     line.targetAndroidX64 = parsed["android-x64"].as<bool>();
+    line.targetAndroidArmv7a = parsed["android-armv7a"].as<bool>();
     if (line.targetLinuxX64 || line.Android())
         line.staticLink = true;
     line.emitX64Ir = parsed["emit-x64-ir"].as<bool>();
@@ -238,8 +240,9 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
                    line.sourceDebugToken->find_first_not_of("0123456789abcdef") != std::string::npos)
             return std::unexpected(MakeError("C0001", "Android --source-debug 需要 32 个小写十六进制字符"));
     }
+    const int androidTargetCount = int(line.targetAndroidArm64) + int(line.targetAndroidArmv7a) + int(line.targetAndroidX64);
     if (line.Android() && (!targetAware || line.targetX64 || line.targetLinuxX64 ||
-                           (line.targetAndroidArm64 && line.targetAndroidX64) || line.checkX64 || line.emitX64Ir ||
+                           androidTargetCount > 1 || line.checkX64 || line.emitX64Ir ||
                            line.debug || !line.icon.empty() || !line.manifest.empty()))
         return std::unexpected(MakeError("C0001", "请选择单一 Android 目标，仅用于 compile/check/reach。"));
     if (line.debug && (!targetAware || line.staticLink || line.targetX64 || line.targetLinuxX64 || line.emitX64Ir || line.checkX64))

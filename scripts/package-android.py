@@ -156,11 +156,15 @@ def package(args, work):
     app = args.lib
     if args.project:
         if not args.abi:
-            raise SystemExit("A project needs --abi x86_64 or --abi arm64-v8a")
+            raise SystemExit("A project needs --abi x86_64, --abi arm64-v8a or --abi armeabi-v7a")
         ndk = find_ndk(args.toolchain, sdk)
         os.environ["ANDROID_NDK_HOME"] = str(ndk)
         app = work / "libeasy_app.so"
-        arch = "--android-x64" if args.abi == "x86_64" else "--android-arm64"
+        arch = {
+            "x86_64": "--android-x64",
+            "arm64-v8a": "--android-arm64",
+            "armeabi-v7a": "--android-armv7a",
+        }[args.abi]
         origin = ["--source-origin", args.source_origin] if args.source_origin else []
         hooks = ["--source-debug", args.debug_token] if args.source_debug else []
         run(args.toolchain / "easycl/easycl.exe", "compile", args.project, "--static", arch,
@@ -239,7 +243,7 @@ if __name__ == "__main__":
     inp.add_argument("--project", type=Path)
     inp.add_argument("--list-devices", action="store_true", help="List ADB serial, state and model")
     inp.add_argument("--adb-stop", action="store_true", help="Stop --app-id on the selected device")
-    parser.add_argument("--abi", choices=("arm64-v8a", "x86_64"))
+    parser.add_argument("--abi", choices=("arm64-v8a", "armeabi-v7a", "x86_64"))
     parser.add_argument("--toolchain", type=Path, default=ROOT if installed else ROOT / "bin")
     parser.add_argument("--source-origin", type=Path)
     parser.add_argument("--app-id")

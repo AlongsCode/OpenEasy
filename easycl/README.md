@@ -22,7 +22,7 @@ cmake --build easycl/build-x86 --target easycl --parallel 4
 | Windows x86 | `--static`（省略为动态） | `libs/<name>/native/win32` | `ert_static.lib` |
 | Windows x64 | `--x64 --static` | `libs/<name>/native/win64` | `ert_static.lib` |
 | Linux x64 | `--linux-x64` | `libs/<name>/native/linux-x64-glibc` | `libert_static.a` |
-| Android arm64 / x64 | `--android-arm64` / `--android-x64` | `libs/<name>/native/android-{arm64-v8a,x86_64}` | `libert_static.a` |
+| Android arm64 / armv7a / x64 | `--android-arm64` / `--android-armv7a` / `--android-x64` | `libs/<name>/native/android-{arm64-v8a,armeabi-v7a,x86_64}` | `libert_static.a` |
 
 ```bat
 easycl check counter.e --x64 --toolchain D:\OpenEasy

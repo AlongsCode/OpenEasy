@@ -26,6 +26,7 @@ struct LoadedModule {
     std::string recordedPath;      // 记录里的原始路径（可能是作者机器上的）
     std::string resolvedPath;      // 实际打开的路径；空 = 没找到
     bool loaded = false;
+    text::Charset charset = text::Charset::Unknown; // 模块自身 SystemInfo 声明的字符集
     std::size_t assemblies = 0;
     std::size_t handlers = 0;
     std::size_t dataTypes = 0;

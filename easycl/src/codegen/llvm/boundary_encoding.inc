@@ -577,3 +577,101 @@ void emitBoundaryEncodingHelpers(std::ostringstream &out, const config::TargetSp
         << "  ret void\n"
         << "}\n";
 }
+
+// DLL 结构体文本字段写回前校验指针是否指向已提交的可读 NUL 终止内存区域。
+// 防止旧工程误将 C 定长字符缓冲区声明为 `文本型[N]`（如 WSADATA.szDescription）后，
+// 原生 DLL 写入的 ASCII 原始字节（如 "WinS" = 0x536E6957）被当作 char* 解引用导致 0xC0000005。
+void emitDllReadableCStrHelper(std::ostringstream &out, const config::TargetSpec &target) {
+    const char *iptr = target.is64Bit() ? "i64" : "i32";
+    if (!target.isWindows()) {
+        out << "\ndefine internal i1 @easy_dll_is_readable_cstr(ptr %p, i1 %is_utf16) {\n"
+            << "entry:\n"
+            << "  %addr = ptrtoint ptr %p to " << iptr << "\n"
+            << "  %ok = icmp uge " << iptr << " %addr, 65536\n"
+            << "  ret i1 %ok\n"
+            << "}\n";
+        return;
+    }
+    const char *cc = target.usesX86Stdcall() ? "x86_stdcallcc " : "";
+    const char *mbiSize = target.is64Bit() ? "48" : "28";
+    const char *sizeOff = target.is64Bit() ? "24" : "12";
+    const char *stateOff = target.is64Bit() ? "32" : "16";
+    const char *protOff = target.is64Bit() ? "36" : "20";
+    const char *ptrAlign = target.is64Bit() ? "8" : "4";
+    out << "\ndeclare dllimport " << cc << iptr << " @VirtualQuery(ptr, ptr, " << iptr << ")\n"
+        << "define internal i1 @easy_dll_is_readable_cstr(ptr %p, i1 %is_utf16) {\n"
+        << "entry:\n"
+        << "  %addr0 = ptrtoint ptr %p to " << iptr << "\n"
+        << "  %too_low = icmp ult " << iptr << " %addr0, 65536\n"
+        << "  br i1 %too_low, label %ret_false, label %setup\n"
+        << "setup:\n"
+        << "  %mbi = alloca [48 x i8], align 8\n"
+        << "  %step = select i1 %is_utf16, " << iptr << " 2, " << iptr << " 1\n"
+        << "  br label %query\n"
+        << "query:\n"
+        << "  %cur_addr = phi " << iptr << " [ %addr0, %setup ], [ %region_end, %next_region ]\n"
+        << "  %scanned = phi " << iptr << " [ 0, %setup ], [ %scanned_next, %next_region ]\n"
+        << "  %cur_ptr = inttoptr " << iptr << " %cur_addr to ptr\n"
+        << "  %got = call " << cc << iptr << " @VirtualQuery(ptr %cur_ptr, ptr %mbi, " << iptr << " " << mbiSize << ")\n"
+        << "  %vq_ok = icmp ne " << iptr << " %got, 0\n"
+        << "  br i1 %vq_ok, label %check_mbi, label %ret_false\n"
+        << "check_mbi:\n"
+        << "  %state_ptr = getelementptr i8, ptr %mbi, i32 " << stateOff << "\n"
+        << "  %state = load i32, ptr %state_ptr, align 4\n"
+        << "  %is_commit = icmp eq i32 %state, 4096\n"
+        << "  %prot_ptr = getelementptr i8, ptr %mbi, i32 " << protOff << "\n"
+        << "  %prot = load i32, ptr %prot_ptr, align 4\n"
+        << "  %bad_bits = and i32 %prot, 257\n"
+        << "  %no_bad = icmp eq i32 %bad_bits, 0\n"
+        << "  %read_bits = and i32 %prot, 238\n"
+        << "  %can_read = icmp ne i32 %read_bits, 0\n"
+        << "  %ok1 = and i1 %is_commit, %no_bad\n"
+        << "  %ok2 = and i1 %ok1, %can_read\n"
+        << "  br i1 %ok2, label %calc_end, label %ret_false\n"
+        << "calc_end:\n"
+        << "  %base_ptr = load ptr, ptr %mbi, align 8\n"
+        << "  %base_addr = ptrtoint ptr %base_ptr to " << iptr << "\n"
+        << "  %size_ptr = getelementptr i8, ptr %mbi, i32 " << sizeOff << "\n"
+        << "  %reg_size = load " << iptr << ", ptr %size_ptr, align " << ptrAlign << "\n"
+        << "  %region_end = add " << iptr << " %base_addr, %reg_size\n"
+        << "  %has_room = icmp ugt " << iptr << " %region_end, %cur_addr\n"
+        << "  br i1 %has_room, label %scan_entry, label %ret_false\n"
+        << "scan_entry:\n"
+        << "  %rem = sub " << iptr << " 16777216, %scanned\n"
+        << "  %avail = sub " << iptr << " %region_end, %cur_addr\n"
+        << "  %over = icmp ugt " << iptr << " %avail, %rem\n"
+        << "  %chunk = select i1 %over, " << iptr << " %rem, " << iptr << " %avail\n"
+        << "  %scan_end = add " << iptr << " %cur_addr, %chunk\n"
+        << "  br label %scan_loop\n"
+        << "scan_loop:\n"
+        << "  %pos = phi " << iptr << " [ %cur_addr, %scan_entry ], [ %pos_next, %scan_cont ]\n"
+        << "  %pos_after = add " << iptr << " %pos, %step\n"
+        << "  %in_scan = icmp ule " << iptr << " %pos_after, %scan_end\n"
+        << "  br i1 %in_scan, label %read_ch, label %check_next\n"
+        << "read_ch:\n"
+        << "  %ch_ptr = inttoptr " << iptr << " %pos to ptr\n"
+        << "  br i1 %is_utf16, label %read_u16, label %read_u8\n"
+        << "read_u16:\n"
+        << "  %w = load i16, ptr %ch_ptr, align 1\n"
+        << "  %w_zero = icmp eq i16 %w, 0\n"
+        << "  br i1 %w_zero, label %ret_true, label %scan_cont\n"
+        << "read_u8:\n"
+        << "  %b = load i8, ptr %ch_ptr, align 1\n"
+        << "  %b_zero = icmp eq i8 %b, 0\n"
+        << "  br i1 %b_zero, label %ret_true, label %scan_cont\n"
+        << "scan_cont:\n"
+        << "  %pos_next = add " << iptr << " %pos, %step\n"
+        << "  br label %scan_loop\n"
+        << "check_next:\n"
+        << "  %at_reg_end = icmp eq " << iptr << " %pos, %region_end\n"
+        << "  br i1 %at_reg_end, label %next_region, label %ret_false\n"
+        << "next_region:\n"
+        << "  %scanned_next = add " << iptr << " %scanned, %chunk\n"
+        << "  %under_cap = icmp ult " << iptr << " %scanned_next, 16777216\n"
+        << "  br i1 %under_cap, label %query, label %ret_false\n"
+        << "ret_true:\n"
+        << "  ret i1 true\n"
+        << "ret_false:\n"
+        << "  ret i1 false\n"
+        << "}\n";
+}

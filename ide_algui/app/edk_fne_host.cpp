@@ -581,7 +581,7 @@ bool EdkFneHost::add_unit_with_data(uint32_t, const std::string&, int32_t, int32
     return false;
 }
 bool EdkFneHost::remove_unit(size_t) { return false; }
-bool EdkFneHost::render_active_form(alg_engine, alg_image&, bool) { return false; }
+bool EdkFneHost::render_active_form(alg_engine, alg_image&, bool, bool) { return false; }
 bool EdkFneHost::recover_bridge_after_crash(std::string& out_error) {
     out_error = "POSIX/Linux 宿主未启用原生支持库沙盒";
     return false;

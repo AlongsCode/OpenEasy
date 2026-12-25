@@ -65,6 +65,23 @@ std::string ClassKey(const Assembly& assembly) {
     return assembly.name.empty() ? "<module class " + Hex(assembly.id) + ">" : assembly.name;
 }
 
+// 嵌套编译或剔除符号表的 .ec 会清空类程序集的 name，仅在 remark 中留下 "_-@M<类名>"；
+// "_-@M<EPK_...>" 属于易包标记而非类名，需排除。
+std::string_view ExtractStrippedModuleName(std::string_view remark) {
+    constexpr std::string_view kPrefix = "_-@M<";
+    const auto pos = remark.find(kPrefix);
+    if (pos == std::string_view::npos)
+        return {};
+    const auto start = pos + kPrefix.size();
+    const auto end = remark.find('>', start);
+    if (end == std::string_view::npos || end <= start)
+        return {};
+    const auto name = remark.substr(start, end - start);
+    if (name.starts_with("EPK_"))
+        return {};
+    return name;
+}
+
 // 宿主里被 0x0C 区间覆盖的签名声明。
 struct HostSignatures {
     std::vector<const Handler*> handlers;
@@ -462,6 +479,19 @@ ModuleMergeReport AnalyzeModuleMerge(const program::ProgramModel& host,
                     }
                     target = candidate;
                 }
+                if (!target && !ambiguous) {
+                    for (const auto* candidate : context.classes) {
+                        if (!candidate->name.empty())
+                            continue;
+                        if (ExtractStrippedModuleName(candidate->remark) != assembly->name)
+                            continue;
+                        if (target) {
+                            ambiguous = true;
+                            break;
+                        }
+                        target = candidate;
+                    }
+                }
             } else {
                 while (unnamedClassCursor < context.classes.size() &&
                        !context.classes[unnamedClassCursor]->name.empty())
@@ -565,18 +595,55 @@ ModuleMergeReport AnalyzeModuleMerge(const program::ProgramModel& host,
                 if (!target && !ambiguous && detail.empty())
                     detail = "模块类（含基类）里找不到同名方法";
             } else {
+                std::vector<const Handler*> candidates;
                 for (const auto& candidate : module.handlers) {
                     if (!candidate.IsPublic() || candidate.name != handler->name)
                         continue;
                     if (candidate.assembly != 0 &&
                         (candidate.assembly & 0xF0000000u) == 0x40000000u)
                         continue;  // 类方法不算模块过程
-                    if (target) {
-                        ambiguous = true;
-                        target = nullptr;
-                        break;
+                    candidates.push_back(&candidate);
+                }
+                if (candidates.size() == 1) {
+                    target = candidates[0];
+                } else if (candidates.size() > 1) {
+                    // 模块内部合并了重复公开过程（如 ExuiFunction.ec 中的两份 UTA/ATU）时，
+                    // 若宿主签名表里按声明顺序也记录了等量同名签名，则按序号一一对应；
+                    // 否则先尝试按参数/返回签名精确消歧，仍无法唯一确定才标歧义。
+                    std::size_t hostSameCount = 0;
+                    std::size_t hostSameRank = 0;
+                    for (const auto* other : context.hostSignatures.handlers) {
+                        const auto otherAsm = hostAssemblies.find(other->assembly);
+                        const bool otherClass =
+                            otherAsm != hostAssemblies.end() &&
+                            (otherAsm->second->id & 0xF0000000u) == 0x40000000u;
+                        if (otherClass || other->name != handler->name)
+                            continue;
+                        if (other == handler)
+                            hostSameRank = hostSameCount;
+                        ++hostSameCount;
                     }
-                    target = &candidate;
+                    if (hostSameCount == candidates.size()) {
+                        target = candidates[hostSameRank];
+                    } else {
+                        const Handler* exact = nullptr;
+                        bool exactAmbiguous = false;
+                        for (const Handler* cand : candidates) {
+                            if (TypeMismatchDetail(*handler, *cand, signatureAliases).empty()) {
+                                if (exact) {
+                                    exactAmbiguous = true;
+                                    exact = nullptr;
+                                    break;
+                                }
+                                exact = cand;
+                            }
+                        }
+                        if (exact && !exactAmbiguous) {
+                            target = exact;
+                        } else {
+                            ambiguous = true;
+                        }
+                    }
                 }
                 if (!target && !ambiguous)
                     detail = "模块里找不到同名公开子程序";
@@ -824,6 +891,10 @@ std::map<u32, std::vector<u32>> CollectImplicitThisIds(const program::ProgramMod
                 visit(child);
         };
         for (const auto& statement : *decoded) {
+            // 屏蔽语句（0x20）和待编译语句（0x40）不参与执行，可能残留已删参数的悬空 0x25 ID，
+            // 不能当成隐式 _自身 注入参数表头部。
+            if ((statement.flags & 0x60u) != 0u)
+                continue;
             visit(statement.receiver);
             for (const auto& argument : statement.arguments)
                 visit(argument);
@@ -922,6 +993,7 @@ void AppendGlobals(MergedProject& merged, const program::ProgramModel& source,
 // 靠 Handler::idMap 在解码期换 id。新 id 记进 imported*，可达性分析据此把模块代码当外部实现。
 void AppendModule(program::ProgramModel& out, const program::ProgramModel& module,
                   const program::IdMap& map, std::shared_ptr<const program::IdMap> handlerMap,
+                  text::Charset moduleCharset,
                   const std::map<u32, std::vector<u32>>& implicitThis,
                   std::size_t& imported, std::size_t& injectedThis,
                   std::set<u32>& importedHandlers, std::set<u32>& importedAssemblies,
@@ -944,6 +1016,8 @@ void AppendModule(program::ProgramModel& out, const program::ProgramModel& modul
         handler.id = map.Apply(handler.id);
         handler.assembly = map.Apply(handler.assembly);
         handler.resultType = map.Type(handler.resultType);
+        if (moduleCharset != text::Charset::Unknown)
+            handler.sourceCharset = moduleCharset;
         for (auto& variable : handler.argumentVariables)
             MapVariable(variable, map);
         for (auto& variable : handler.localVariables)
@@ -1056,14 +1130,17 @@ void AppendModuleResource(eobjparse::sections::ProgramResource& out, const eobjp
         form.record.assemblyId = map.Apply(form.record.assemblyId);
         for (auto& unit : form.units) {
             unit.id = map.Apply(unit.id);
+            unit.dataType = map.Type(unit.dataType);
             if (unit.complete) {
                 unit.parent = map.Apply(unit.parent);
                 for (u32& child : unit.childIds)
                     child = map.Apply(child);
             }
         }
-        for (auto& menu : form.menus)
+        for (auto& menu : form.menus) {
             menu.id = map.Apply(menu.id);
+            menu.dataType = map.Type(menu.dataType);
+        }
         out.forms.push_back(std::move(form));
     }
     for (const auto& source : moduleResource.constants) {
@@ -1128,14 +1205,16 @@ MergedProject MergeModules(const program::ProgramModel& host, const eobjparse::s
         for (const auto& assembly : moduleModel.assemblies)
             if (assembly.IsClass())
                 classAssemblies.insert(assembly.id);
+        const text::Charset moduleCharset =
+            loadedModule.charset != text::Charset::Unknown ? loadedModule.charset : charset;
         // 编译后的 .ec 里类方法的隐式 `_自身` 没有声明记录（只有语句流里的悬空 id），
         // 根类和派生类都可能出现；扫到才补，见 CollectImplicitThisIds。
         const auto implicitThis =
-            CollectImplicitThisIds(moduleModel, classAssemblies, charset);
+            CollectImplicitThisIds(moduleModel, classAssemblies, moduleCharset);
         program::IdMap moduleMap =
             AllocateModuleIds(moduleModel, moduleResource, implicitThis, allocator);
         if (merged.moduleInitializers) {
-            const auto initial = eobjparse::sections::ReadInitialModules(loadedModule.archive, charset).and_then(
+            const auto initial = eobjparse::sections::ReadInitialModules(loadedModule.archive, moduleCharset).and_then(
                 [](const eobjparse::sections::InitialModules& info) { return info.ValidatedHandlerIds(); });
             if (!initial) {
                 merged.moduleInitializers = std::unexpected(FromEobjparse(initial.error()));
@@ -1225,7 +1304,7 @@ MergedProject MergeModules(const program::ProgramModel& host, const eobjparse::s
             merged.implicitArgumentCounts.emplace(moduleMap.Apply(handler), implicitIds.size());
         const auto handlerMap = ShareMap(moduleMap);
         merged.moduleMaps[index] = handlerMap;
-        AppendModule(merged.model, moduleModel, moduleMap, handlerMap, implicitThis,
+        AppendModule(merged.model, moduleModel, moduleMap, handlerMap, moduleCharset, implicitThis,
                      merged.importedDeclarations, merged.injectedThis,
                      merged.importedHandlerIds, merged.importedAssemblyIds, merged.diagnostics);
         merged.model.importedHandlerIds = merged.importedHandlerIds;
@@ -1274,6 +1353,11 @@ MergedProject MergeModules(const program::ProgramModel& host, const eobjparse::s
     AppendGlobals(merged, host, hostAliases, removed, globalRecords);
     merged.model.storedGlobalVariableCount = static_cast<u32>(globalRecords.size());
     merged.model.globalVariablesRaw = program::BuildDeclarationBlob(globalRecords);
+    // 若仍有宿主签名子程序未替换而被保留，须同步保留其所属容器程序集，避免后端报 missing method owner。
+    for (const auto& source : host.handlers) {
+        if (!removed.contains(source.id) && removed.contains(source.assembly))
+            removed.erase(source.assembly);
+    }
     AppendHost(merged.model, host, removed, hostAliases, hostHandlerMap, merged.diagnostics);
     if (hostAttributes && !hostAttributes->entries.empty()) {
         merged.extendedAttributes.present = true;

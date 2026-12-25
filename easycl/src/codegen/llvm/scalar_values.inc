@@ -306,10 +306,10 @@
     std::optional<UnitProperty> unitProperty(const Argument &a) const {
         size_t next = 0;
         const auto *unit = unitReference(a,next);
-        if (a.kind != Argument::Kind::Variable || next == a.accessors.size()) return {};
+        if ((a.kind != Argument::Kind::Variable && a.kind != Argument::Kind::Call) || next == a.accessors.size()) return {};
         u32 owner = unit ? unit->type : 0;
         if (!unit) {
-            // An SDK property can follow a class field, a record member or an array subscript.
+            // An SDK property can follow a call result, class field, record member or array subscript.
             for (; next < a.accessors.size(); ++next) {
                 const auto &access = a.accessors[next];
                 if (access.kind == Argument::Kind::Member && hasSdkProperties(access.owner)) {
@@ -318,13 +318,26 @@
                 }
             }
             if (next == a.accessors.size()) {
-                const auto &scope = locals.contains(a.id) ? locals : globals;
-                auto it = scope.find(a.id);
-                if (it == scope.end() || !hasSdkProperties(it->second.type)) return {};
-                owner = it->second.type;
-                next = 0;
-                while (next < a.accessors.size() && a.accessors[next].kind == Argument::Kind::Index) ++next;
-                if (next == a.accessors.size() || it->second.isArray() != bool(next)) return {};
+                if (a.kind == Argument::Kind::Call) {
+                    u32 retType = 0;
+                    if (a.library == 0xfffe) {
+                        if (const auto *h = model.FindHandler(a.command)) retType = h->resultType;
+                    } else if (a.library < libraries.size() && libraries[a.library] &&
+                               a.command < u32(libraries[a.library]->m_nCmdCount)) {
+                        retType = sdkQualified(libraries[a.library]->m_pBeginCmdInfo[a.command].m_dtRetValType, a.library);
+                    }
+                    if (!hasSdkProperties(retType) || a.accessors[0].kind != Argument::Kind::Member) return {};
+                    owner = retType;
+                    next = 0;
+                } else {
+                    const auto &scope = locals.contains(a.id) ? locals : globals;
+                    auto it = scope.find(a.id);
+                    if (it == scope.end() || !hasSdkProperties(it->second.type)) return {};
+                    owner = it->second.type;
+                    next = 0;
+                    while (next < a.accessors.size() && a.accessors[next].kind == Argument::Kind::Index) ++next;
+                    if (next == a.accessors.size() || it->second.isArray() != bool(next)) return {};
+                }
             }
         }
         const size_t prefix = next;
@@ -358,10 +371,18 @@
     string propertyArgs(const UnitProperty &p) {
         if (p.unit)
             return std::format("i32 {}, i32 {}, i32 {}, i32 {}",p.unit->form,p.unit->unit,p.index,p.field);
-        auto root = variableRoot(*p.reference);
-        auto cell = accessChain(root, std::span(p.reference->accessors).first(p.prefix));
-        if (!windowUnitType(cell.type) || cell.isArray()) throw Incomplete{};
-        auto pair = w.value("load i64, ptr " + cell.ptr + ", align 1");
+        string pair;
+        if (p.reference->kind == Argument::Kind::Call && p.prefix == 0) {
+            auto base = expr(p.receiver());
+            if (!windowUnitType(base.type)) throw Incomplete{};
+            pair = base.ir;
+        } else {
+            auto cell = (p.reference->kind == Argument::Kind::Call)
+                ? address(p.receiver())
+                : accessChain(variableRoot(*p.reference), std::span(p.reference->accessors).first(p.prefix));
+            if (!windowUnitType(cell.type) || cell.isArray()) throw Incomplete{};
+            pair = w.value("load i64, ptr " + cell.ptr + ", align 1");
+        }
         auto form = w.value("trunc i64 " + pair + " to i32");
         auto unit = w.value("trunc i64 " + w.value("lshr i64 " + pair + ", 32") + " to i32");
         return std::format("i32 {}, i32 {}, i32 {}, i32 {}",form,unit,p.index,p.field);

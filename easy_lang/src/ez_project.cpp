@@ -1860,7 +1860,7 @@ EzSkeletonResult parse_ez_declarations(
                 eobjparse::sections::DllCommand cmd;
                 cmd.id = alloc_id(edk::ids::kKindDllCommand);
                 cmd.name = f[0];
-                if (f.size() > 2 && f[2].find("公开") != std::string::npos) cmd.flags |= 0x02u;
+                if (f.size() > 2 && f[2].find("公开") != std::string::npos) cmd.flags |= eobjparse::sections::kDllCommandPublicFlag;
                 if (f.size() > 3) cmd.remark = f[3];
                 const size_t didx = proj.program.dllCommands.size();
                 line_to_dll[sidx][ln.line_no] = didx;
@@ -1892,7 +1892,7 @@ EzSkeletonResult parse_ez_declarations(
                 rc.name = f[0];
                 rc.complete = true;
                 if (f.size() > 1) rc.decodedValue = parse_constant_literal(f[1], rkind);
-                if (f.size() > 2 && f[2].find("公开") != std::string::npos) rc.type |= 0x01u;
+                if (f.size() > 2 && f[2].find("公开") != std::string::npos) rc.type |= eobjparse::sections::kConstantPublicFlag;
                 if (f.size() > 3) rc.remark = f[3];
                 proj.resource.present = true;
                 const size_t cidx = proj.resource.constants.size();
@@ -2504,7 +2504,7 @@ std::vector<EzExportedFile> format_ez_project_skeleton(
             if (rc.kind == edk::ids::ResourceKind::Picture) kw = ".图片";
             else if (rc.kind == edk::ids::ResourceKind::Sound) kw = ".声音";
             out << kw << " " << rc.name << ", " << format_constant_literal(rc.decodedValue)
-                << ", " << ((rc.type & 0x01u) ? "公开" : "");
+                << ", " << (eobjparse::sections::IsConstantPublic(rc.type) ? "公开" : "");
             if (!rc.remark.empty()) out << ", " << rc.remark;
             out << "\n";
         }
@@ -2519,7 +2519,7 @@ std::vector<EzExportedFile> format_ez_project_skeleton(
             const auto& cmd = proj.program.dllCommands[i];
             if (i > 0) out << "\n";
             out << ".DLL命令 " << cmd.name << ", " << type_name_from_id(cmd.returnType, proj)
-                << ", " << ((cmd.flags & 0x02u) ? "公开" : "");
+                << ", " << (cmd.IsPublic() ? "公开" : "");
             if (!cmd.remark.empty()) out << ", " << cmd.remark;
             out << "\n";
             emit_extended_attrs_for(out, proj.extendedAttributes, cmd.id, 0, "    ");

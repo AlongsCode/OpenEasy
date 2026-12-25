@@ -1184,7 +1184,7 @@ void refresh_debug_variables_panel(IdeApp& app, const core::DebugVariableSnapsho
     for (const auto& v : app.debug_variables) {
         const char* scope =
             (v.group == 1u) ? "参数" :
-            (v.group == 2u) ? "局部变量" :
+            (v.group == 2u) ? (v.is_static ? "静态局部" : "局部变量") :
             (v.group == 3u) ? "程序集变量" :
             (v.group == 4u) ? "全局变量" : "其他";
         const auto name = (v.expandable ? (v.expanded ? "▾ " : "▸ ") : "   ") +

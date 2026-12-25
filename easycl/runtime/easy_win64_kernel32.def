@@ -21,5 +21,6 @@ EXPORTS
     MultiByteToWideChar
     RaiseException
     ReadFile
+    VirtualQuery
     WideCharToMultiByte
     WriteFile

@@ -791,12 +791,23 @@ namespace easyc::codegen
                                 return sdkCall(ctx, lib, index);
                         }
                     }
-                    // Classic Win32 window units inherit common base window methods
-                    // (e.g. 移动 / 获取焦点 / 刷新显示 / 调整层次 / 允许重画 / 重画 / 销毁)
-                    // from the base 窗口 type in win32/core.
-                    if (!ctx.target.universal &&
-                        abi::HasFlag(t->m_dwState, abi::DataTypeState::WindowUnit) &&
-                        !abi::HasFlag(t->m_dwState, abi::DataTypeState::FunctionProvider))
+                    // Classic Win32 window units inherit base methods from the base 窗口 type in win32/core:
+                    // - Visual WindowUnits (!FunctionProvider, excluding 菜单) inherit all non-form-only methods
+                    //   (excluding 428 取标记组件 / 430 置外形图片 / 432 激活 / 450 置托盘图标 / 451 弹出托盘菜单).
+                    // - Functional WindowUnits (FunctionProvider, e.g. 时钟 / 外部数据库 / 客户 / 服务器 / 端口)
+                    //   inherit the universal component lifecycle method 销毁 (cmd 216 / 0xD8), matching e.exe.
+                    const bool isFunctionProvider =
+                        abi::HasFlag(t->m_dwState, abi::DataTypeState::FunctionProvider);
+                    const bool isBaseMenu =
+                        (sdkOwner & 0xFFFFu) == (edk::ids::kFormMenuDataType & 0xFFFFu) &&
+                        (eobjparse::library_identity::matches(ctx.libraries[lib]->m_szGuid ? ctx.libraries[lib]->m_szGuid : "", abi::kWin32LibraryGuid) ||
+                         eobjparse::library_identity::matches(ctx.libraries[lib]->m_szGuid ? ctx.libraries[lib]->m_szGuid : "", abi::kCoreLibraryGuid));
+                    const bool isBaseWindow =
+                        (sdkOwner & 0xFFFFu) == 1u &&
+                        (eobjparse::library_identity::matches(ctx.libraries[lib]->m_szGuid ? ctx.libraries[lib]->m_szGuid : "", abi::kWin32LibraryGuid) ||
+                         eobjparse::library_identity::matches(ctx.libraries[lib]->m_szGuid ? ctx.libraries[lib]->m_szGuid : "", abi::kCoreLibraryGuid));
+                    if (!ctx.target.universal && !isBaseMenu && !isBaseWindow &&
+                        abi::HasFlag(t->m_dwState, abi::DataTypeState::WindowUnit))
                     {
                         for (size_t bl = 0; bl < ctx.libraries.size(); ++bl)
                         {
@@ -815,6 +826,14 @@ namespace easyc::codegen
                             {
                                 const int index = baseWin.m_pnCmdsIndex[i];
                                 if (index < 0 || index >= binfo->m_nCmdCount) continue;
+                                if (isFunctionProvider)
+                                {
+                                    if (index != 216) continue;
+                                }
+                                else if (index == 428 || index == 430 || index == 432 || index == 450 || index == 451)
+                                {
+                                    continue;
+                                }
                                 const auto &cmd = binfo->m_pBeginCmdInfo[index];
                                 if (!cmd.is_hidden() && !cmd.is_error() && sdkName(method_utf8, cmd, *binfo))
                                     return sdkCall(ctx, bl, index);

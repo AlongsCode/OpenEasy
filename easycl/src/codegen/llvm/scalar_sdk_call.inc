@@ -139,6 +139,8 @@
         std::vector<string> sdkAnyWriteBacks;
         struct SdkRecordWriteBack { u32 type; string slotPtr, tmpSlot; bool isArray; };
         std::vector<SdkRecordWriteBack> sdkRecordWriteBacks;
+        struct SdkScalarWriteBack { u32 slotType, argType; string slotPtr, tmpSlot; };
+        std::vector<SdkScalarWriteBack> sdkScalarWriteBacks;
         const size_t firstArgument = pendingArguments.size();
         for (size_t i = args.size(); i-- > 0;) {
             const auto &arg = argumentInfo(i);
@@ -259,10 +261,45 @@
             } else if (abi::HasFlag(arg.m_dwState, abi::ArgState::ReceiveVar | abi::ArgState::ReceiveVarOrArray) ||
                 (abi::HasFlag(arg.m_dwState, abi::ArgState::ReceiveVarOrOther) && args[i].kind == Argument::Kind::Variable && !unitProperty(args[i]) && !splitJsonSubscript(args[i]))) {
                 auto slot = address(args[i]);
-                if (slot.isArray() || (argType != abi::sdt_all && argType != slot.type))
+                if (slot.isArray())
                     throw Incomplete{};
-                type = slot.type | (abi::HasFlag(arg.m_dwState, abi::ArgState::ReceiveVarOrOther) ? abi::dt_is_var : 0u);
-                if (libCp != 0u && slot.type == abi::sdt_text) {
+                // 旧 32 位工程常用 整数型 变量接 64 位支持库的 指针型 参考参数（如 EThread::启动线程 的 线程句柄），
+                // 用临时目标宽度槽中转并在返回后写回，避免 64 位库往 32 位变量地址越界写入。
+                const bool ptrIntCompat =
+                    argType != abi::sdt_all && argType != slot.type &&
+                    (argType == platformUInt || argType == platformInt) &&
+                    (integerRange(slot.type).bits == 32 || integerRange(slot.type).bits == 64);
+                if (argType != abi::sdt_all && argType != slot.type && !ptrIntCompat)
+                    throw Incomplete{};
+                type = (ptrIntCompat ? argType : slot.type) |
+                    (abi::HasFlag(arg.m_dwState, abi::ArgState::ReceiveVarOrOther) ? abi::dt_is_var : 0u);
+                if (ptrIntCompat) {
+                    if (target.is64Bit() && integerRange(slot.type).bits < 64) {
+                        const auto cmdName = (info.m_szName && *info.m_szName)
+                            ? text::DecodeLibraryText(info.m_szName, libraries[library]->m_nLanguage)
+                            : std::format("命令{}", command);
+                        const auto argName = (arg.m_szName && *arg.m_szName)
+                            ? text::DecodeLibraryText(arg.m_szName, libraries[library]->m_nLanguage)
+                            : std::format("参数{}", i + 1);
+                        const auto expectedType = argType == platformUInt ? "平台正整数型" : "平台整数型";
+                        const auto actualType = program::BuiltinTypeName(slot.type);
+                        const auto warning = std::format(
+                            "警告(D1010): 隐式整数窄化可能丢失高位，x64 下将 32 位“{}”变量传给库命令“{}”的指针宽度参考参数“{}”（{}），建议改用“{}”。 {}",
+                            actualType.empty() ? "整数型" : actualType, cmdName, argName, expectedType, expectedType,
+                            statementLocation(currentRow ? currentRow->offset : runtimeOffset));
+                        if (std::ranges::find(records.warnings, warning) == records.warnings.end())
+                            records.warnings.push_back(warning);
+                    }
+                    const string argIr = scalarType(argType);
+                    const string slotIr = scalarType(slot.type);
+                    auto curVal = w.value("load " + slotIr + ", ptr " + slot.ptr + ", align 1");
+                    auto widened = cast({slot.type, curVal}, argType);
+                    auto tmpSlot = "%" + fresh("sdk_ptr_ref");
+                    entry << "  " << tmpSlot << " = alloca " << argIr << ", align " << stackAlign() << "\n";
+                    w.line("store " + argIr + " " + widened.ir + ", ptr " + tmpSlot + ", align 1");
+                    w.line("store ptr " + tmpSlot + ", ptr " + p + ", align 1");
+                    sdkScalarWriteBacks.push_back({slot.type, argType, slot.ptr, tmpSlot});
+                } else if (libCp != 0u && slot.type == abi::sdt_text) {
                     records.usedBoundaryEncoding = true;
                     auto cur = w.value("load ptr, ptr " + slot.ptr + ", align 1");
                     auto nativeStr = w.value("call ptr @easy_dll_utf8_to_cp(ptr " + cur + ", i32 " + to_string(libCp) + ", i32 0)");
@@ -355,12 +392,18 @@
             if (unit && next == receiver->accessors.size()) {
                 type = unit->type;
                 payload = "i64 " + to_string((u64(unit->unit) << 32) | unit->form);
-            } else {
+            } else if (receiver->kind == Argument::Kind::Variable && !unitProperty(*receiver)) {
                 auto slot = address(*receiver);
                 if (!recordType(slot.type) && !windowUnitType(slot.type)) throw Incomplete{};
                 type = slot.type;
                 const string ty = scalarType(type);
                 payload = ty + " " + w.value("load " + ty + ", ptr " + slot.ptr + ", align 1");
+            } else {
+                // 链式 SDK 调用或临时对象接收者（如 Excel工作簿.取单元格对象().读对象型属性("Borders", ).写属性(...)）
+                auto val = expr(*receiver);
+                if (!recordType(val.type) && !windowUnitType(val.type)) throw Incomplete{};
+                type = val.type;
+                payload = string(scalarType(type)) + " " + val.ir;
             }
             w.line("store %MDATA_INF zeroinitializer, ptr " + buf + ", align 1");
             w.line("store " + payload + ", ptr " + buf + ", align 1");
@@ -416,6 +459,13 @@
                 w.line("call void @" + recordOp("release", wb.type) + "(ptr " + wb.slotPtr + ")");
             }
             w.line("store ptr " + after + ", ptr " + wb.slotPtr + ", align 1");
+        }
+        for (const auto &wb : sdkScalarWriteBacks) {
+            const string argIr = scalarType(wb.argType);
+            const string slotIr = scalarType(wb.slotType);
+            auto after = w.value("load " + argIr + ", ptr " + wb.tmpSlot + ", align 1");
+            auto narrowed = cast({wb.argType, after}, wb.slotType);
+            w.line("store " + slotIr + " " + narrowed.ir + ", ptr " + wb.slotPtr + ", align 1");
         }
         if (abi::HasFlag(info.m_wState, abi::CommandState::Async)) {
             guardHostCall();
@@ -494,8 +544,9 @@
     string nativeDllType(u32 type, std::set<u32> &parents) {
         if (!recordType(type)) return scalarType(type);
         records.require(type);
-        if (edk::ids::KindByte(type) != 0x41 || !parents.insert(type).second) throw Incomplete{};
-        string packed = target.is64Bit() ? "{" : "<{";
+        if (!records.isNativeDllRecord(type) || !parents.insert(type).second) throw Incomplete{};
+        const bool natural = target.is64Bit() || target.isElf();
+        string packed = natural ? "{" : "<{";
         const auto &fields = records.layout(type).fields;
         for (size_t i = 0; i < fields.size(); ++i) {
             const auto &f = fields[i];
@@ -506,7 +557,7 @@
             packed += field;
         }
         parents.erase(type);
-        return packed + (target.is64Bit() ? "}" : "}>");
+        return packed + (natural ? "}" : "}>");
     }
     bool isStandardTypeSize(u16 library, u32 command) const {
         const auto *info = command::FindBuiltinCommand(library, command);
@@ -528,7 +579,7 @@
                     type = global->second.type;
             }
         }
-        if (!type || type == abi::sdt_all || (recordType(type) && edk::ids::KindByte(type) != 0x41))
+        if (!type || type == abi::sdt_all || (recordType(type) && !records.isNativeDllRecord(type)))
             throw std::runtime_error("取数据类型标准尺寸需要一个已声明的自定义数据类型名称或有固定类型的非数组变量。");
         std::set<u32> parents;
         const auto layout = nativeDllType(type, parents);

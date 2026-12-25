@@ -373,7 +373,8 @@ bool start_async_probe_unprobed_libraries(IdeApp& app, bool include_failed) {
     requests.reserve(scanned.size());
     for (const auto& s : scanned) {
         if (s.is_com || s.loaded_slot == 0u || s.loaded || (s.cached && (s.os_mask || s.ext_os_mask))) continue;
-        if (app.safe_view_only && s.from_project_dir) continue;
+        // 安全策略：禁止对打开工程目录内自带的 .fne 进行后台自动探测（避免未授权执行 DLL）
+        if (s.from_project_dir) continue;
         if (!include_failed && !s.error.empty()) continue;
         if (s.path_utf8.empty()) continue;
         FneProbeRequest req;
@@ -604,8 +605,8 @@ bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::str
         const auto index = host.find_scanned_index(stem, guid);
         if (index == std::string::npos) return fail("当前工程需要 " + stem + ".fne，请检查支持库目录。");
         const auto& entry = host.scanned_libraries()[index];
-        if (app.safe_view_only && entry.from_project_dir) {
-            return fail("安全查看模式下禁止加载当前工程目录中的支持库：" + stem);
+        if (entry.from_project_dir) {
+            return fail("安全策略：禁止自动加载当前工程目录中的界面支持库：" + stem);
         }
         if (entry.loaded_slot != 0xffffu && entry.loaded_slot != slot)
             return fail("当前界面库已在其他槽位加载：" + stem);
@@ -635,7 +636,8 @@ bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::str
 
 bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems,
                                      bool persist_settings, bool sync_project,
-                                     std::string* out_summary, bool persist_cache) {
+                                     std::string* out_summary, bool persist_cache,
+                                     bool allow_project_dir) {
     if (app.debug_readonly) return false;
     auto reject = [&](const std::string& message) {
         if (out_summary) *out_summary = message;
@@ -750,9 +752,11 @@ bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>
             continue;
         }
         const auto& scanned_entry = app.fne_host.scanned_libraries()[sidx];
-        if (app.safe_view_only && scanned_entry.from_project_dir) {
+        if (scanned_entry.from_project_dir && (app.safe_view_only || !allow_project_dir)) {
             ++load_fail;
-            const std::string err = "安全查看模式下禁止载入当前工程目录中的支持库";
+            const std::string err = app.safe_view_only
+                ? "安全查看模式下禁止载入当前工程目录中的支持库"
+                : "安全策略：禁止自动载入工程目录内自带支持库，请安装到支持库目录后在支持库配置中启用";
             if (first_error.empty()) first_error = stem + ": " + err;
             log_out(app, ALG_CONSOLE_WARN, "载入第三方支持库失败 [" + stem + "]: " + err);
             continue;
@@ -930,6 +934,19 @@ void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, 
             continue;
         }
         const auto& sc = app.fne_host.scanned_libraries()[sidx];
+        if (sc.from_project_dir) {
+            // 安全策略：不再弹信任框，但不自动执行工程目录里附带的 DLL。
+            log_out(app, ALG_CONSOLE_WARN,
+                    "安全策略：未自动加载工程目录内自带支持库 [槽" + std::to_string(slot) + "]: " +
+                        sc.file_name + " (" + sc.path_utf8 + ")，请安装到支持库目录后在支持库配置中启用");
+            if (out_missing) {
+                out_missing->push_back(MissingLibIssue{
+                    slot, lib.name.empty() ? sc.name : lib.name, sc.file_name,
+                    lib.guid.empty() ? sc.guid : lib.guid, lib.major, lib.minor,
+                    "工程目录内自带支持库未自动加载（安全策略）"});
+            }
+            continue;
+        }
         std::string sha = sc.sha256;
         if (sha.empty() && !sc.path_utf8.empty()) sha = ec::platform::sha256_file_hex(sc.path_utf8);
         std::string err;

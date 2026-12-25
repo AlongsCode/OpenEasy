@@ -5,6 +5,7 @@
 #include "ide_core/ide_settings.hpp"
 #include "ide_core/ide_smart_var.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
+#include "ide_core/ide_window_types.hpp"
 #include "eobjparse/text.hpp"
 
 namespace easycore_ide::core_selftest {
@@ -449,6 +450,57 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
             linfo.upgraded_from_gbk && loaded_gbk.raw.Charset() == eobjparse::text::Charset::Utf8 &&
             loaded_gbk.source_charset == eobjparse::text::Charset::Gbk,
             "GBK 工程升级 UTF-8 后保留原始 source_charset=Gbk");
+
+        // ERT 工程中 Win32 组件的 PropertyKind::Font（如 画板.字体）自动重绑至 win32::字体，
+        // 支持链式读写 `某画板.字体.字体大小 = 18`、反编译往返与点号补全。
+        {
+            const auto* canvas_t = sdk.find_type_by_name("画板");
+            const auto* font_t = sdk.find_type_by_name("字体");
+            const auto* font_prop = canvas_t ? sdk.find_property(canvas_t->type_id, "字体") : nullptr;
+            eobjparse::Project copy = fdoc.raw;
+            CodeCommitResult cr_font;
+            const std::string font_src =
+                ".版本 2\n.程序集 " + copy.program.assemblies[main_asm].name +
+                "\n.子程序 画棋子序号\n.参数 某画板, 画板\n.局部变量 字号, 整数型\n"
+                "某画板.字体.字体大小 = 18\n"
+                "某画板.字体.字体名称 = \"微软雅黑\"\n"
+                "字号 = 某画板.字体.字体大小\n";
+            const bool ok_f = commit_assembly_source(copy, main_asm, font_src, sdk, cr_font);
+            const std::string fmt_f = ec::core::format_assembly_source(copy, main_asm, &sdk);
+            CompletionRequest cq;
+            cq.project = &copy;
+            cq.sdk = &sdk;
+            cq.assembly = &copy.program.assemblies[main_asm];
+            cq.live_active_source = font_src;
+            cq.live_active_sub = "画棋子序号";
+            cq.line_utf8 = "某画板.字体.";
+            cq.caret_byte = cq.line_utf8.size();
+            cq.manual_trigger = true;
+            const auto comp = collect_ide_completions(cq);
+            const auto has_cand = [&](std::string_view n) {
+                return std::ranges::any_of(comp.items, [&](const auto& it) { return it.label == n; });
+            };
+            req(canvas_t && font_t && font_prop && font_prop->value_type == font_t->type_id &&
+                ok_f && cr_font.ok && err_cnt(cr_font) == 0 &&
+                fmt_f.find("某画板.字体.字体大小 ＝ 18") != std::string::npos &&
+                fmt_f.find("某画板.字体.字体名称 ＝ \"微软雅黑\"") != std::string::npos &&
+                has_cand("字体大小") && has_cand("字体名称"),
+                "ERT 工程组件 Font 属性重绑 win32::字体（某画板.字体.字体大小 读写/往返/补全）");
+        }
+
+        // 功能型窗口组件（WindowUnit | FunctionProvider，如 时钟）按标志位继承生命周期方法 销毁(216)，
+        // 不继承视觉方法（如 移动），菜单不继承任何窗口基类方法。
+        {
+            const auto* timer_t = sdk.find_type_by_name("时钟");
+            const auto* destroy_m = timer_t ? sdk.find_method(timer_t->type_id, "销毁") : nullptr;
+            const auto* move_m = timer_t ? sdk.find_method(timer_t->type_id, "移动") : nullptr;
+            const uint32_t root_t = window_root_type(&sdk);
+            const uint32_t menu_t = window_menu_type(root_t);
+            const auto* menu_destroy = menu_t ? sdk.find_method(menu_t, "销毁") : nullptr;
+            req(timer_t && destroy_m && destroy_m->command_id == 216u &&
+                move_m == nullptr && menu_destroy == nullptr,
+                "FunctionProvider 组件按标志位继承 销毁(216) 且排除视觉方法与菜单");
+        }
     }
 }
 

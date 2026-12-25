@@ -10,6 +10,8 @@
 #include "eobjparse/program/statement.hpp"
 #include <edk/lib_package.hpp>
 #include "platform/ec_platform_cpp.h"
+#include <chrono>
+#include <thread>
 
 namespace easycore_ide::core_selftest {
 
@@ -253,11 +255,13 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
         const auto a_lx  = build_easycl_compile_args("s.e", "o.e", "elf", BuildMode::Debug, BuildArch::LinuxX64, false, "/tc", true);
         const auto a_epk = build_easycl_compile_args("s.e", "o.e", "p.epk", BuildMode::Package, BuildArch::LinuxX64, false, "/tc", false, &copts, "LPw");
         const auto a_and = build_easycl_compile_args("s.e", "", "lib.so", BuildMode::Static, BuildArch::AndroidArm64, false, "/tc");
+        const auto a_and32 = build_easycl_compile_args("s.e", "", "lib.so", BuildMode::Static, BuildArch::AndroidArmv7a, false, "/tc");
 
         IdeProjectDoc mob; mob.loaded = true; mob.path_utf8 = fs_path_to_utf8(tmp / "counter.e");
         mob.raw.systemInfo.target = eobjparse::sections::CompileTarget::UniversalApp;
         mob.raw.systemInfo.fileType = eobjparse::sections::FileType::Source;
         const auto apk1 = build_android_package_args(mob, "s.e", "o.apk", BuildArch::AndroidArm64, "/tc");
+        const auto apk3 = build_android_package_args(mob, "s.e", "o.apk", BuildArch::AndroidArmv7a, "/tc");
         mob.path_utf8 = fs_path_to_utf8(tmp / "sub" / "counter.e");
         const auto apk2 = build_android_package_args(mob, "s.e", "o.apk", BuildArch::AndroidX64, "/tc", "emu-1");
         constexpr std::string_view kNoGuidId = "org.alongscode.openeasy.pefe899c74558f20b08bbc19bf0228c0c";
@@ -269,7 +273,10 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
                 has_cli_arg(a_epk, "--static") && has_cli_arg(a_epk, "--linux-x64") && !has_cli_arg(a_epk, "--no-manifest") &&
                 arg_val(a_epk, "--password") == "LPw" &&
                 has_cli_arg(a_and, "--android-arm64") && !has_cli_arg(a_and, "--x64") &&
+                has_cli_arg(a_and32, "--android-armv7a") && !has_cli_arg(a_and32, "--x64") &&
                 parse_build_arch_key(build_arch_key(BuildArch::AndroidArm64)) == BuildArch::AndroidArm64 &&
+                parse_build_arch_key(build_arch_key(BuildArch::AndroidArmv7a)) == BuildArch::AndroidArmv7a &&
+                arg_val(apk3, "--abi") == "armeabi-v7a" &&
                 has_cli_arg(apk1, kNoGuidId) && has_cli_arg(apk2, kNoGuidId) &&
                 arg_val(apk2, "--device") == "emu-1" && arg_val(apk2, "--source-origin") == mob.path_utf8 &&
                 default_build_output_path(mob, BuildMode::Static, BuildArch::AndroidArm64) !=
@@ -340,6 +347,100 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
 #endif
                 req(ok, "真实 easycl Linux x64 ELF 交叉编译与 Win64 运行库隔离防覆写");
             }
+#ifdef _WIN32
+            // 真实调试会话：静态局部变量（PrepareStaticLocals 迁移后 id &= 0x0FFFFFFF）+ 普通局部/参数/程序集/全局变量读写与跨帧隔离
+            {
+                IdeProjectDoc sdoc; CodeCommitResult scc;
+                (void)create_new_project(ProjectTemplateKind::WinConsole, "静态调试", {}, sdoc);
+                (void)commit_globals_source(sdoc.raw, ".版本 2\n.全局变量 全局计数, 整数型\n", sdk, scc);
+                (void)commit_assembly_source(sdoc.raw, 0,
+                    ".程序集 程序集1\n.程序集变量 程序集计数, 整数型\n"
+                    ".子程序 _启动子程序, 整数型\n.局部变量 总计, 整数型\n"
+                    "总计 ＝ 累加一次 (5)\n总计 ＝ 累加一次 (5)\n返回 (总计)\n"
+                    ".子程序 累加一次, 整数型\n.参数 步长, 整数型\n"
+                    ".局部变量 静态计数, 整数型, 静态\n.局部变量 局部临时, 整数型\n"
+                    "静态计数 ＝ 静态计数 ＋ 步长\n局部临时 ＝ 静态计数 ＋ 100\n"
+                    "程序集计数 ＝ 局部临时\n全局计数 ＝ 程序集计数\n返回 (静态计数)\n",
+                    sdk, scc);
+                BuildRequest dreq;
+                dreq.easycl_path_utf8 = ecl;
+                dreq.toolchain_root_utf8 = tc;
+                dreq.mode = BuildMode::Debug;
+                dreq.arch = BuildArch::X86;
+                dreq.use_saved_settings = false;
+                const auto dres = run_easycl_build(sdoc, dreq);
+                const auto* add_h = [&]() -> const eobjparse::sections::Handler* {
+                    for (const auto& h : sdoc.raw.program.handlers)
+                        if (h.name == "累加一次") return &h;
+                    return nullptr;
+                }();
+                bool live_ok = dres.ok && !dres.debug_payload_path_utf8.empty() && add_h != nullptr;
+                if (live_ok) {
+                    const auto add_rows = collect_handler_statement_rows(*add_h, sdoc.raw.Charset());
+                    uint32_t ret_off = 0;
+                    for (const auto& r : add_rows) if (r.executable) ret_off = r.offset;
+                    DebugStartOptions dopts;
+                    dopts.snapshot_path_utf8 = dres.snapshot_path_utf8;
+                    dopts.executable_utf8 = dres.output_path_utf8;
+                    dopts.working_dir_utf8 = dres.stage_dir_utf8;
+                    dopts.payload_path_utf8 = dres.debug_payload_path_utf8;
+                    dopts.stage_dir_to_cleanup = dres.stage_dir_utf8;
+                    dopts.initial_breakpoints.push_back({add_h->id, ret_off, {}, 0});
+                    IdeDebugSession dses;
+                    std::string derr;
+                    live_ok = dses.start(dopts, derr) && dses.wait_for_paused(6000);
+                    if (live_ok) {
+                        const auto vars1 = dses.latest_variables();
+                        auto find_var = [&](const std::vector<DebugVariableSnapshot>& vs, std::string_view nm) -> const DebugVariableSnapshot* {
+                            for (const auto& v : vs) if (v.name == nm) return &v;
+                            return nullptr;
+                        };
+                        const auto* vp = find_var(vars1, "步长");
+                        const auto* vs = find_var(vars1, "静态计数");
+                        const auto* vl = find_var(vars1, "局部临时");
+                        const auto* va = find_var(vars1, "程序集计数");
+                        const auto* vg = find_var(vars1, "全局计数");
+                        live_ok = vp && vp->group == 1u && vp->value_text == "5" && vp->type_name == "整数型" &&
+                                  vs && vs->group == 2u && vs->is_static && vs->value_text == "5" && vs->type_name == "整数型" && vs->editable &&
+                                  vl && vl->group == 2u && !vl->is_static && vl->value_text == "105" && vl->type_name == "整数型" &&
+                                  va && va->group == 3u && va->value_text == "105" &&
+                                  vg && vg->group == 4u && vg->value_text == "105" &&
+                                  dses.evaluate("静态计数 ＋ 局部临时").value_text == "110";
+                        if (live_ok) {
+                            // 切到调用方栈帧 _启动子程序：不应泄漏 累加一次 的静态局部变量
+                            const uint64_t rev0 = vs->revision;
+                            live_ok = dses.select_frame(1, derr);
+                            for (int i = 0; live_ok && i < 100 && dses.selected_frame() != 1u; ++i)
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            const auto caller_vars = dses.latest_variables();
+                            live_ok = live_ok && dses.selected_frame() == 1u &&
+                                      find_var(caller_vars, "静态计数") == nullptr &&
+                                      find_var(caller_vars, "总计") != nullptr;
+                            // 切回 #0 并修改静态局部变量 5 -> 20，继续执行到第二次调用应累加为 25
+                            live_ok = live_ok && dses.select_frame(0, derr);
+                            for (int i = 0; live_ok && i < 100 && dses.selected_frame() != 0u; ++i)
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            const auto vars0 = dses.latest_variables();
+                            const auto* vs0 = find_var(vars0, "静态计数");
+                            live_ok = live_ok && vs0 && dses.set_variable(*vs0, "20", derr);
+                            for (int i = 0; live_ok && i < 100; ++i) {
+                                const auto cur = dses.latest_variables();
+                                const auto* cv = find_var(cur, "静态计数");
+                                if (cv && cv->revision != vs0->revision && cv->value_text == "20") break;
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            }
+                            live_ok = live_ok && (rev0 != 0u || dses.evaluate("静态计数").value_text == "20") &&
+                                      dses.evaluate("静态计数").value_text == "20" &&
+                                      dses.resume() && dses.wait_for_paused(6000) &&
+                                      dses.evaluate("静态计数").value_text == "25" &&
+                                      dses.resume() && dses.wait_for_exit(6000);
+                        }
+                    }
+                    (void)dses.stop();
+                }
+                req(live_ok, "真实调试会话支持静态局部/普通局部/参数/程序集/全局变量读写与跨帧隔离");
+            }
+#endif
         }
 
         // MD5 向量、宏展开、编译前后动作配置持久化/执行/@hash/失败阻断与 targetArch 规范化

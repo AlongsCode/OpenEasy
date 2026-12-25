@@ -746,7 +746,7 @@ inline std::string format_dll_commands_source(
         if (cmd.flags & 0x04u) continue;
         out += ".DLL命令 " + clean_field(cmd.name) + ", " + clean_field(type_name(proj, cmd.returnType, sdk));
         out += ", ";
-        if ((cmd.flags & 0x08u) != 0u || (cmd.flags & 0x02u) != 0u) out += "公开";
+        if (cmd.IsPublic()) out += "公开";
         if (!cmd.remark.empty()) out += ", " + clean_field(cmd.remark);
         out += "\n";
         append_extended_attributes(out, proj, cmd.id, 0u, "    ");
@@ -775,7 +775,7 @@ inline std::string format_constants_source(const eobjparse::Project& proj, edk::
         if (c.hidden || c.kind != kind) continue;
         out += dir + clean_field(c.name) + ", " + format_constant_display(c);
         out += ", ";
-        if (c.type & 0x01u) out += "公开";
+        if (eobjparse::sections::IsConstantPublic(c.type)) out += "公开";
         if (!c.remark.empty()) out += ", " + clean_field(c.remark);
         out += "\n";
     }

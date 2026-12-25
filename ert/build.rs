@@ -94,7 +94,9 @@ fn build_with_cc(out: &Path) {
     for (source, name) in sources {
         let object = out.join(name);
         let mut compiler = Command::new(&cc);
-        if target.ends_with("-linux-android") {
+        if target == "armv7-linux-androideabi" {
+            compiler.arg("--target=armv7a-linux-androideabi28").arg("-fPIC");
+        } else if target.ends_with("-linux-android") {
             compiler.arg(format!("--target={target}28")).arg("-fPIC");
         }
         if let Some(root) = &clang_sysroot {

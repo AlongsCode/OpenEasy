@@ -8,9 +8,14 @@ namespace easyc::program {
 
 namespace {
 
+text::Charset EffectiveCharset(const Handler& handler, text::Charset fallback) noexcept {
+    return handler.sourceCharset != text::Charset::Unknown ? handler.sourceCharset : fallback;
+}
+
 LineStatements ChooseHandlerStatements(const Handler& handler, text::Charset charset) {
+    const text::Charset cs = EffectiveCharset(handler, charset);
     const std::span<const u8> stream(handler.code.statements.data(), handler.code.statements.size());
-    auto decoded = eobjparse::program::DecodeHandlerCode(stream, handler.code.offsets, charset);
+    auto decoded = eobjparse::program::DecodeHandlerCode(stream, handler.code.offsets, cs);
     LineStatements chosen;
     chosen.statements = std::move(decoded.statements);
     chosen.failures.reserve(decoded.failures.size());
@@ -39,8 +44,9 @@ std::expected<std::vector<Statement>, Diagnostic> DecodeHandlerStatements(
 
 std::expected<std::vector<Statement>, Diagnostic> DecodeHandlerForEmission(
     const Handler& handler, text::Charset charset, const IdMap* idMap) {
+    const text::Charset cs = EffectiveCharset(handler, charset);
     const std::span<const u8> stream(handler.code.statements.data(), handler.code.statements.size());
-    auto decoded = eobjparse::program::DecodeStatementsForEmission(stream, charset);
+    auto decoded = eobjparse::program::DecodeStatementsForEmission(stream, cs);
     if (!decoded)
         return std::unexpected(FromEobjparse(decoded.error()));
     ApplyHandlerIdMap(idMap, *decoded);

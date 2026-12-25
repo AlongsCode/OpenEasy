@@ -3314,15 +3314,39 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 const bool grid = form->show_grid;
                 const bool preview = rd.remaining() && rd.b();
                 if (preview) form->show_grid = false;
+                bool hide_nonvisual = preview;
                 if (!preview) {
                     const auto sink = rd.remaining() >= 8 ? static_cast<UINT_PTR>(rd.u64()) : 0;
                     state.watch = {reinterpret_cast<HWND>(sink), form->host_hwnd, form_id};
+                    if (rd.remaining() >= 1) hide_nonvisual = rd.b();
                 }
                 if (form->client_changed) {
                     form->client_changed = false;
                     settle_client_frame(form->host_hwnd);
                 }
+                std::vector<HWND> hidden_nonvisual;
+                if (hide_nonvisual && form->units.size() > 1) {
+                    hidden_nonvisual.reserve(form->units.size() - 1);
+                    for (size_t i = 1; i < form->units.size(); ++i) {
+                        const auto& u = form->units[i];
+                        if (!u.hwnd || !::IsWindow(u.hwnd) || !::IsWindowVisible(u.hwnd)) continue;
+                        const abi::lib_data_type_info* dt = core_type_for(u.data_type);
+                        if (dt && abi::HasFlag(dt->m_dwState, abi::DataTypeState::FunctionProvider)) {
+                            ::SetWindowPos(u.hwnd, nullptr, 0, 0, 0, 0,
+                                           SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE |
+                                           SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOREDRAW);
+                            hidden_nonvisual.push_back(u.hwnd);
+                        }
+                    }
+                }
                 const BOOL printed = ::PrintWindow(target, state.mem_dc, 0);
+                for (HWND hw : hidden_nonvisual) {
+                    if (::IsWindow(hw)) {
+                        ::SetWindowPos(hw, nullptr, 0, 0, 0, 0,
+                                       SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE |
+                                       SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOREDRAW);
+                    }
+                }
                 form->show_grid = grid;
                 if (!printed) {
                     send_error(pipe, hdr.op, hdr.seq, -3, elapsed_us(), "设计窗体取帧失败");

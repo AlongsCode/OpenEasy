@@ -274,7 +274,7 @@ int run_ide_e2e_verify(IdeApp& app, bool test_clipboard) {
             poll_debug_session_events(app);
             req(p1 && ro_ok && g_val.value_text == "2" && w_val.value_text == "42" &&
                 in_callee && frame_write && over_ok && out_ok && exited && app.debug_session.exit_code() == 0 && !app.debug_readonly,
-                "交互调试全链路（断点/只读保护/求值/步入/改写调用帧/步过/步出/继续退出）");
+                "交互调试完整流程（断点/只读保护/求值/步入/改写调用帧/步过/步出/继续退出）");
 
             // break_at_entry + Ctrl+F5 强停
             core::DebugStartOptions sopts = dopts;

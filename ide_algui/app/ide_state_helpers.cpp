@@ -271,8 +271,9 @@ const char* format_build_arch_statusbar(core::BuildArch arch) noexcept {
     switch (arch) {
         case core::BuildArch::X64:      return "\t目标: x64";
         case core::BuildArch::LinuxX64: return "\t目标: Linux x64";
-        case core::BuildArch::AndroidX64: return "\t目标: Android x64";
-        case core::BuildArch::AndroidArm64: return "\t目标: Android ARM64";
+        case core::BuildArch::AndroidX64:    return "\t目标: Android x64";
+        case core::BuildArch::AndroidArm64:  return "\t目标: Android ARM64";
+        case core::BuildArch::AndroidArmv7a: return "\t目标: Android ARMv7a";
         default:                        return "\t目标: Win32";
     }
 }
@@ -493,7 +494,7 @@ void set_default_build_arch(IdeApp& app, core::BuildArch arch) {
 void toggle_default_build_arch(IdeApp& app) {
     const bool universal = app.project_doc.loaded &&
         app.project_doc.raw.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp;
-    const auto next = static_cast<core::BuildArch>((static_cast<int>(effective_build_arch(app)) + 1) % (universal ? 5 : 3));
+    const auto next = static_cast<core::BuildArch>((static_cast<int>(effective_build_arch(app)) + 1) % (universal ? 6 : 3));
     set_default_build_arch(app, next);
 }
 
@@ -526,7 +527,8 @@ void refresh_designer_frame(IdeApp& app) {
             app.form_w = std::max<int32_t>(120, lu.front().width);
             app.form_h = std::max<int32_t>(100, lu.front().height);
         }
-        app.fne_host.render_active_form(app.engine, app.designer_frame_img);
+        app.fne_host.render_active_form(app.engine, app.designer_frame_img, false,
+                                        app.general_settings.nonvisual_component_tray);
     } else if (app.designer_frame_img) {
         alg_image_destroy(app.designer_frame_img);
         app.designer_frame_img = 0;

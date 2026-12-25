@@ -53,7 +53,17 @@ constexpr std::uint32_t relocate_window_type(std::string_view provider_guid, std
     const bool known =
         ((id == 0x00010004u || id == 0x00010021u) && same_id(provider_guid, "0b4337da651b4b619acf61334a7e8b47")) || // eGrid
         (id == 0x00010021u && same_id(provider_guid, "9a3f84d7fdeb4a0486f2711d5104b7f7")) || // EChartBar
-        (id == 0x00010003u && same_id(provider_guid, "9909fbb013704cfa8fe7e739db7172de"));   // ExtMenu
+        (id == 0x00010003u && same_id(provider_guid, "9909fbb013704cfa8fe7e739db7172de")) || // ExtMenu
+        (id == 0x00010030u && (same_id(provider_guid, "f86ec5989e044d42bc98c692c0b54727") || // eExcel2000
+                               same_id(provider_guid, "f30a56a231354a4a81ab13b54ef21665") || // eWord2000
+                               same_id(provider_guid, "39a8bfa9aff74dc9ac2c9ed581fb0510") || // ePPT2000
+                               same_id(provider_guid, "5014d8fa6dca40b68fa626d8183666eb"))) || // HtmlView
+        (id == 0x00010004u && (same_id(provider_guid, "23a4e57ba5304de090d70c8962302c3b") || // ELogoPanel
+                               same_id(provider_guid, "a00037c3-c1f8-4ae7-a724-475b2314045e") || // Figures
+                               same_id(provider_guid, "af6ad80aa4244a59afb3d83ecf5173cc") || // iext2
+                               same_id(provider_guid, "da19ac3add2f4121aad84ac5fbcafc71"))) || // shellEx
+        (id == 0x0001000au && (same_id(provider_guid, "4aa6f3ade9264fbe8b618a1fcd60364f") || // ESpeechEngine
+                               same_id(provider_guid, "707ca37322474f6ca841f0e224f4b620")));   // internet
     return known ? (type & (array | 0xffffu)) | ((win32_slot + 1u) << 16) : type;
 }
 

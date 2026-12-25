@@ -1361,7 +1361,13 @@ struct SourceIndex {
                                                        p.dimensions != 0u || (p.flags & 0x08u) != 0u});
             }
             for (const auto& l : h.localVariables) {
-                declarations.emplace(l.id, VarDeclInfo{l.name, l.type, l.flags, h.id, 2u, l.dimensions != 0u});
+                const VarDeclInfo info{l.name, l.type, l.flags, h.id, 2u, l.dimensions != 0u};
+                declarations.emplace(l.id, info);
+                // PrepareStaticLocals 会把静态局部迁入全局段并清掉高 4 位作用域（id &= 0x0FFFFFFF），
+                // 调试符号表（.edbg / easy_debug_scope_0）里记录的都是迁移后的 ID。
+                if ((l.flags & 0x01u) != 0u) {
+                    declarations.emplace(l.id & 0x0FFFFFFFu, info);
+                }
             }
         }
     }
@@ -1446,16 +1452,23 @@ std::vector<DebugVariableSnapshot> describe_rows(const SourceIndex& index, uint3
             auto it = index.declarations.find(var.id);
             if (it == index.declarations.end()) continue;
             const auto& decl = it->second;
-            if (decl.group != var.group || (decl.group < 3 && decl.owner_id != handler)) continue;
+            const bool is_static_local = decl.group == 2u && (decl.flags & 0x01u) != 0u;
+            const bool group_ok = decl.group == var.group || (is_static_local && var.group == 4u);
+            if (!group_ok || (decl.group < 3 && decl.owner_id != handler)) continue;
             if (decl.group == 3) {
                 auto owner = index.asm_by_handler.find(handler);
                 if (owner == index.asm_by_handler.end() || owner->second != decl.owner_id) continue;
             }
+            snap.group = decl.group;
+            snap.is_static = is_static_local;
             snap.name = snap.display_name = decl.name;
         } else {
             if (var.parent > i || parents[var.parent - 1] >= vars.size()) continue;
             const auto& parent = vars[parents[var.parent - 1]];
-            if (parent.depth >= values::MaxDepth || !parent.expanded || parent.group != var.group) continue;
+            const bool child_group_ok = parent.group == var.group || (parent.group == 2u && parent.is_static && var.group == 4u);
+            if (parent.depth >= values::MaxDepth || !parent.expanded || !child_group_ok) continue;
+            snap.group = parent.group;
+            snap.is_static = parent.is_static;
             snap.depth = parent.depth + 1;
             if (var.flags & wire::Range) {
                 snap.display_name = "[" + std::to_string(var.lo) + " … " + std::to_string(var.hi) + "]";
@@ -2640,6 +2653,7 @@ struct IdeDebugSession::Impl {
             const auto dit = r.declarations.find(row.id);
             if (dit == r.declarations.end()) continue;
             const VarDeclInfo& decl = dit->second;
+            if (decl.group < 3u && decl.owner_id != handler) continue;
             if (decl.group == 3u &&
                 (asm_it == r.asm_by_handler.end() || decl.owner_id != asm_it->second)) continue;
             const auto type = decl.type_id ? decl.type_id : edk::abi::sdt_int;
@@ -2984,7 +2998,9 @@ struct IdeDebugSession::Impl {
                                         // 只有独立局部槽能确定所属帧。间接形参、成员及全局量
                                         // 可能与更早的调用者共享，等最外层语句完成再回收。
                                         const auto& var = r->tree.rows[edit.node - 1].value;
-                                        memory.release_frame = var.group == 2 && !var.parent
+                                        const auto dit = r->declarations.find(var.id);
+                                        const bool is_static = dit != r->declarations.end() && (dit->second.flags & 0x01u) != 0u;
+                                        memory.release_frame = var.group == 2 && !var.parent && !is_static
                                             ? frames[frame_index].frame : frames.back().frame;
                                     }
                                     const bool success = r->tree.apply(memory, r->slots, edit);

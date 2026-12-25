@@ -1092,7 +1092,8 @@ void EasyEpkShutdown(void) {
     return readFile(outElf);
 }
 
-edk::bytes packageAndroidLibrary(const fs::path &stage, const std::string &cls, bool arm, bool verbose) {
+edk::bytes packageAndroidLibrary(const fs::path &stage, const std::string &cls,
+                                 std::wstring_view abi, bool verbose) {
     const auto write = [&](const fs::path &file, const std::string &value) {
         saveBytes(file, {reinterpret_cast<const u8 *>(value.data()), value.size()});
     };
@@ -1105,7 +1106,7 @@ edk::bytes packageAndroidLibrary(const fs::path &stage, const std::string &cls, 
                    stage / L"aar-build.log", verbose, verbose);
     };
     const auto archive = stage / L"aar";
-    const auto jni = archive / L"jni" / (arm ? L"arm64-v8a" : L"x86_64");
+    const auto jni = archive / L"jni" / abi;
     fs::create_directories(jni);
     fs::rename(stage / L"linked.so", jni / ("liboe_" + cls + ".so"));
     write(archive / L"AndroidManifest.xml",
@@ -1125,7 +1126,10 @@ edk::bytes packageAndroidLibrary(const fs::path &stage, const std::string &cls, 
 edk::bytes linkAndroid(const LinkStageDirectory &stage, const EncodedProgram &program,
                        const Libraries &libs, const config::CommandLine &line,
                        const config::TargetSpec &spec, const fs::path &root) {
-    const bool arm = spec.arch == config::TargetArch::Arm64;
+    const bool arm64 = spec.arch == config::TargetArch::Arm64;
+    const bool armv7a = spec.arch == config::TargetArch::Armv7a;
+    const bool x64 = spec.arch == config::TargetArch::X64;
+    const std::wstring_view abi = arm64 ? L"arm64-v8a" : (armv7a ? L"armeabi-v7a" : L"x86_64");
     const std::string_view targetSubdir = spec.staticLibSubdir();
     std::vector<fs::path> archives;
     std::vector<fs::path> javaAdapters, nativeRecords;
@@ -1166,7 +1170,7 @@ edk::bytes linkAndroid(const LinkStageDirectory &stage, const EncodedProgram &pr
     namespace paths = openeasy::android_paths;
     bool forced{};
     const auto ndk = paths::ndk_home(root, paths::sdk_home(), forced);
-    if (ndk.empty() || !paths::complete_ndk(ndk, arm, !arm))
+    if (ndk.empty() || !paths::complete_ndk(ndk, arm64, x64, armv7a))
         throw std::runtime_error(forced ? "指定的 Android NDK 不完整，请检查 ANDROID_NDK_HOME、ANDROID_NDK_ROOT 或 tools/android-ndk。"
                                         : "未找到完整的 Android NDK，请在工具链管理器中安装，或设置 ANDROID_NDK_HOME。");
     const auto clang = fs::absolute(ndk) / L"toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe";
@@ -1194,10 +1198,11 @@ extern "C" __attribute__((visibility("default"))) int easy_android_main() {
     }
     std::wstring cmd = quoteArg(clang.wstring());
     cmd += L" --target=" + Utf8ToWide(spec.clangTriple());
-    if (arm) cmd += L" -Wl,--pack-dyn-relocs=none";
+    if (arm64 || armv7a) cmd += L" -Wl,--pack-dyn-relocs=none";
     cmd += L" -shared -fPIC -O2 -ffunction-sections -fdata-sections -Wno-override-module"
-           L" -Wl,--no-undefined,--gc-sections,--version-script=android.map,-z,max-page-size=16384"
-           L" -static-libstdc++ easy_android.cpp program.ll -Wl,--start-group";
+           L" -Wl,--no-undefined,--gc-sections,--version-script=android.map";
+    if (!armv7a) cmd += L",-z,max-page-size=16384";
+    cmd += L" -static-libstdc++ easy_android.cpp program.ll -Wl,--start-group";
     if (!cls.empty()) {
         const auto sdk = root / L"tools/java-edk";
         if (!fs::is_regular_file(sdk / L"bridge/aar.hpp"))
@@ -1232,11 +1237,17 @@ extern "C" __attribute__((visibility("default"))) int easy_android_main() {
     runProcess(clang, cmd, stage.path, nullptr, stage.path / L"android-link.log",
                line.verbose && !line.sourceDebugToken, line.verbose);
     auto image = readFile(stage.path / L"linked.so");
-    // ELF64、little-endian、ET_DYN，架构应与所选 Android ABI 一致。
-    if (image.size() < 64 || std::memcmp(image.data(), "\x7f" "ELF\x02\x01", 6) ||
-        image[16] != 3 || image[17] || image[18] != (arm ? 183 : 62) || image[19])
+    // ELF64 (arm64/x86_64) 或 ELF32 (armeabi-v7a)、little-endian、ET_DYN，架构应与所选 Android ABI 一致。
+    const u8 expectedClass = armv7a ? 1u : 2u;
+    const u16 expectedMachine = arm64 ? 183u : (armv7a ? 40u : 62u);
+    const u16 gotMachine = image.size() >= 20
+        ? static_cast<u16>(static_cast<u16>(image[18]) | (static_cast<u16>(image[19]) << 8))
+        : 0u;
+    if (image.size() < 52 || std::memcmp(image.data(), "\x7f" "ELF", 4) ||
+        image[4] != expectedClass || image[5] != 1 ||
+        image[16] != 3 || image[17] || gotMachine != expectedMachine)
         throw std::runtime_error("Android 链接产物不是指定架构的 ELF 共享库。");
-    if (!cls.empty()) return packageAndroidLibrary(stage.path, cls, arm, line.verbose);
+    if (!cls.empty()) return packageAndroidLibrary(stage.path, cls, abi, line.verbose);
     return image;
 }
 

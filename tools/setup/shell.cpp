@@ -163,6 +163,7 @@ bool register_install(const fs::path &root) {
                              DWORD((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
     };
     put(L"DisplayName", OE_PRODUCT_W);
+    put(L"DisplayVersion", OE_WIDE_LITERAL(OE_VERSION));
     put(L"Publisher", OE_SUITE_W);
     put(L"InstallLocation", root.native());
     put(L"DisplayIcon", (root / OE_IDE_EXE_W).native());

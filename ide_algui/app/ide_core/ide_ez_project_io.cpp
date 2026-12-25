@@ -789,7 +789,7 @@ bool save_project_as_ez_dir(
             if (ui_resource_const_ids.count(c.id) > 0u) continue;
             const std::string cname = ec::core::clean_field(c.name);
             if (cname.empty()) continue;
-            const std::string pub = (c.type & 0x01u) ? "公开" : "";
+            const std::string pub = eobjparse::sections::IsConstantPublic(c.type) ? "公开" : "";
             const std::string rem = ec::core::clean_field(c.remark);
 
             auto append_decl = [&](std::string_view directive, const std::string& val_expr) {

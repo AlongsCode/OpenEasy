@@ -13,8 +13,9 @@
 namespace easycore_ide::core {
 
 enum class AiProtocol : uint8_t {
-    OpenAiCompat = 0, // POST .../chat/completions (SSE)
-    Anthropic    = 1, // POST .../messages (SSE)
+    OpenAiCompat    = 0, // POST .../chat/completions (SSE)
+    Anthropic       = 1, // POST .../messages (SSE)
+    OpenAiResponses = 2, // POST .../responses (SSE)
 };
 
 AiProtocol parse_ai_protocol(std::string_view text) noexcept;
@@ -86,13 +87,13 @@ struct AiParsedEndpoint {
 // 解析并校验 AI 服务地址（远端强制 HTTPS；仅 localhost / 127.0.0.1 / [::1] 允许 HTTP；自动补齐端点后缀）
 AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol protocol);
 
-// 构造 OpenAI-compat 或 Anthropic 协议 JSON 请求体（纯内存，离线可单测）
+// 构造 OpenAI Chat Completions / Responses 或 Anthropic 协议 JSON 请求体（纯内存，离线可单测）
 std::string build_ai_request_body_json(const AiCompletionRequest& req, std::string* out_error = nullptr);
 
 // 从 HTTP 非 200 响应体提取简明中文/服务端错误摘要
 std::string extract_ai_error_summary(std::string_view response_body, int32_t http_status);
 
-// 跨分片 UTF-8 安全、支持 CRLF/LF 混用与非流式 JSON 兜底的双协议 SSE 流式解析器
+// 跨分片 UTF-8 安全、支持 CRLF/LF 混用与非流式 JSON 兜底的多协议 SSE 流式解析器
 class AiSseStreamParser {
 public:
     explicit AiSseStreamParser(AiProtocol protocol, AiStreamCallbacks callbacks = {});
@@ -104,6 +105,7 @@ private:
     void process_line(std::string_view line);
     void flush_event();
     void handle_openai_data(std::string_view payload);
+    void handle_openai_responses_data(std::string_view event_name, std::string_view payload);
     void handle_anthropic_data(std::string_view event_name, std::string_view payload);
     void emit_text(std::string_view chunk);
     void emit_reasoning(std::string_view chunk);
@@ -135,7 +137,10 @@ private:
         bool        has_delta_args = false;
     };
     std::map<int32_t, PendingTool> pending_tools_;
+    std::map<std::string, int32_t> responses_item_index_;
     int32_t                        next_auto_tool_index_ = 0;
+    bool                           responses_saw_text_delta_ = false;
+    bool                           responses_saw_reasoning_delta_ = false;
 };
 
 // 执行一次真实流式 HTTP 补全请求（Windows 基于 WinHTTP；POSIX 返回友好占位错误）

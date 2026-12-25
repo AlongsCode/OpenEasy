@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string[]]$Libraries,
-    [Parameter(Mandatory)][ValidateSet('arm64-v8a', 'x86_64')][string]$Abi,
+    [Parameter(Mandatory)][ValidateSet('arm64-v8a', 'armeabi-v7a', 'x86_64')][string]$Abi,
     [Parameter(Mandatory)][string]$Ndk,
     [string]$Root,
     [ValidateRange(1, 1024)][int]$Jobs = 4

@@ -12,6 +12,7 @@
 #include "platform/ec_platform_cpp.h"
 
 #include <span>
+#include <cmath>
 
 namespace easycore_ide::core_selftest {
 
@@ -77,22 +78,39 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
                             custom.font_size == default_ide_code_font_size() && custom.scroll_beyond_last_line;
         custom.font_family = "Microsoft YaHei UI"; custom.font_size = 15;
         custom.show_line_numbers = false; custom.scroll_beyond_last_line = false;
+        custom.code_header_position = 1;
         std::string serr;
         const bool saved = save_ide_editor_settings(custom, &serr, cfg_u8);
         const IdeEditorSettings round = load_ide_editor_settings(cfg_u8);
         std::ifstream ifs(cfg, std::ios::binary);
         const std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+        ifs.close();
         req(def_ok && saved && round.font_family == "Microsoft YaHei UI" && round.font_size == 15 &&
                 !round.show_line_numbers && !round.scroll_beyond_last_line &&
+                custom.code_header_position == 1 && round.code_header_position == 1 &&
+                raw.contains("\"codeHeaderPosition\": 1") &&
                 raw.contains("\"noiseLevel\": 5") && raw.contains("\"gridWidth\": 12"),
             "编辑器配置往返并保留未知节");
 
-        IdeGeneralSettings placement;
-        placement.window_placement = "0 -1920 40 50 80 1200 700 144";
-        const bool placement_saved = save_ide_general_settings(placement, &serr, cfg_u8);
-        const auto placement_round = load_ide_general_settings(cfg_u8);
-        req(placement_saved && placement_round.window_placement == placement.window_placement,
-            "主窗口位置与尺寸配置往返");
+        IdeGeneralSettings gs = load_ide_general_settings(cfg_u8);
+        const bool gs_def_ok = gs.nonvisual_component_tray && gs.last_open_dir.empty() && gs.last_save_dir.empty();
+        gs.last_open_dir = "D:/Workspace/易语言工程";
+        gs.last_save_dir = "D:/Workspace/输出目录";
+        gs.nonvisual_component_tray = false;
+        gs.dsl_source_collapsed = true;
+        gs.toolbox_view_mode = "tile";
+        gs.right_dock_share = 0.31;
+        gs.window_placement = "0 -1920 40 50 80 1200 700 144";
+        const bool gs_saved = save_ide_general_settings(gs, &serr, cfg_u8);
+        const IdeGeneralSettings gs_round = load_ide_general_settings(cfg_u8);
+        req(gs_def_ok && gs_saved &&
+                gs_round.window_placement == gs.window_placement &&
+                gs_round.last_open_dir == "D:/Workspace/易语言工程" &&
+                gs_round.last_save_dir == "D:/Workspace/输出目录" &&
+                !gs_round.nonvisual_component_tray &&
+                gs_round.dsl_source_collapsed && gs_round.toolbox_view_mode == "tile" &&
+                std::fabs(gs_round.right_dock_share - 0.31) < 1e-6,
+            "通用配置记忆目录、不可视组件托盘与界面布局设置往返");
 
         const auto active = resolve_effective_code_colors({}, false);
         const fs::path share = tmp / "theme.json";

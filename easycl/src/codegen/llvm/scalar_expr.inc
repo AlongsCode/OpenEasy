@@ -372,7 +372,7 @@
         popTemporaryFrame();
         return trackTemporary({common, std::move(value)});
     }
-    ScalarValue expr(const Argument &a) {
+    ScalarValue expr(const Argument &a, u32 intHint = 0u) {
         const auto prepared = std::ranges::find(preparedChoiceCalls, &a, &PreparedChoiceCall::argument);
         if (prepared != preparedChoiceCalls.end())
             return prepared->value;
@@ -513,6 +513,14 @@
             // The language exposes the address from the hidden first argument as an integer.
             return {u32(abi::sdt_int),w.value("ptrtoint ptr %self to i32")};
         }
+        if (keyword(a, ReservedCode::Macro)) {
+            std::string plugin = !a.args.empty() && a.args.front().kind == Argument::Kind::Text
+                                     ? std::string(a.args.front().text.c_str())
+                                     : std::string();
+            throw CompilationError({std::format(
+                "错误(10161): 无法载入宏命令中所指定名称“{}”的编译器插件（当前暂不支持原版易语言外部 plugins\\*.dll 编译插件）。 {}",
+                plugin, currentRow ? statementLocation(currentRow->offset) : std::string())});
+        }
         if (keyword(a, ReservedCode::FindFile)) return findFile(a.args);
         if (keyword(a, ReservedCode::DeleteMember)) return deleteMembers(a.args);
         if (keyword(a, ReservedCode::ArrayCount) && a.args.size() == 1) {
@@ -567,11 +575,15 @@
         const bool div = keyword(a, ReservedCode::Divide);
         if (a.args.size() < 2 || !(mul || sub || div || keyword(a, ReservedCode::Add)))
             throw Incomplete{};
-        auto lhs = expr(a.args[0]);
+        const u32 childHint = (!div && (intHint == abi::sdt_int || intHint == abi::sdt_short ||
+                                        intHint == abi::sdt_byte || intHint == abi::sdt_int64))
+                                  ? intHint
+                                  : 0u;
+        auto lhs = expr(a.args[0], childHint);
         for (size_t i = 1; i < a.args.size(); ++i)
-            lhs = arithmetic(lhs, expr(a.args[i]), mul, sub, div,
+            lhs = arithmetic(lhs, expr(a.args[i], childHint), mul, sub, div,
                              i == 1 && consoleInteger(a.args[0]).has_value() ? consoleInteger(a.args[0]) : std::nullopt,
-                             consoleInteger(a.args[i]));
+                             consoleInteger(a.args[i]), childHint);
         return lhs;
     }
     ScalarValue callCoreDoubleVarargs(u32 cmd, std::span<const ScalarValue> vals) {
@@ -761,7 +773,8 @@
         return finish(commonType, acc);
     }
     ScalarValue arithmetic(ScalarValue lhs, ScalarValue rhs, bool mul, bool sub, bool div,
-                           std::optional<int> leftLiteral, std::optional<int> rightLiteral) {
+                           std::optional<int> leftLiteral, std::optional<int> rightLiteral,
+                           u32 intHint = 0u) {
         if (!mul && !sub && !div) {
             if (lhs.type == abi::sdt_all && ownedType(rhs.type)) lhs = cast(lhs,rhs.type);
             if (rhs.type == abi::sdt_all && ownedType(lhs.type)) rhs = cast(rhs,lhs.type);
@@ -815,12 +828,26 @@
             return {static_cast<u32>(abi::sdt_text), ptr};
         }
         const bool ints = lhs.type == abi::sdt_int && rhs.type == abi::sdt_int;
-        lhs = cast(lhs, abi::sdt_double);
-        rhs = cast(rhs, abi::sdt_double);
-        auto value = w.value(string(div ? "fdiv" : mul ? "fmul" : sub ? "fsub" : "fadd") + " double " + lhs.ir + ", " + rhs.ir);
         auto small = [](std::optional<int> n) {
             return n && *n >= -(1 << 22) && *n <= (1 << 22);
         };
+        // 当结果直接落入整数目标（如 b = b + 1）且两侧均为 32 位整数时，
+        // 走原生整数算术（i32 / i64），避免 x86 -mno-sse 下退化为 x87 fild/faddp/fnstcw/fldcw/fistp。
+        if (ints && !div) {
+            if (intHint == abi::sdt_int || intHint == abi::sdt_short || intHint == abi::sdt_byte) {
+                return {u32(abi::sdt_int),
+                        w.value(string(mul ? "mul i32 " : sub ? "sub i32 " : "add i32 ") + lhs.ir + ", " + rhs.ir)};
+            }
+            if (intHint == abi::sdt_int64 && (!mul || small(leftLiteral) || small(rightLiteral))) {
+                auto l64 = cast(lhs, abi::sdt_int64);
+                auto r64 = cast(rhs, abi::sdt_int64);
+                return {u32(abi::sdt_int64),
+                        w.value(string(mul ? "mul i64 " : sub ? "sub i64 " : "add i64 ") + l64.ir + ", " + r64.ir)};
+            }
+        }
+        lhs = cast(lhs, abi::sdt_double);
+        rhs = cast(rhs, abi::sdt_double);
+        auto value = w.value(string(div ? "fdiv" : mul ? "fmul" : sub ? "fsub" : "fadd") + " double " + lhs.ir + ", " + rhs.ir);
         if (!ints || (mul && !small(leftLiteral) && !small(rightLiteral)))
             value = binary64(value);
         return {static_cast<u32>(abi::sdt_double), value, ints && !div};

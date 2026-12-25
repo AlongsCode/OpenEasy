@@ -187,11 +187,12 @@ struct LibrarySession {
             (void)ensureLoaded(lib - 1);
     }
 
-    void ensureLoadedForForms(const eobjparse::sections::ProgramResource &resource) {
+    void ensureLoadedForForms(const eobjparse::sections::ProgramResource &resource,
+                              bool includeRawPayload = true) {
         for (const auto &f : resource.forms) {
             for (const auto &u : f.units) {
                 ensureLoadedForType(u.dataType);
-                if (u.rawPayload.size() >= 4) {
+                if (includeRawPayload && u.rawPayload.size() >= 4) {
                     u32 rawType = 0;
                     std::memcpy(&rawType, u.rawPayload.data(), 4);
                     ensureLoadedForType(rawType);
@@ -592,8 +593,23 @@ std::vector<PackageSourceForm> bindForms(program::ProgramModel &model,
         std::unordered_map<u32, PackageFormUnit> units;
         for (const auto &unit : f.units)
             units.emplace(unit.id, PackageFormUnit{unit.id, unit.name.c_str(), unit.rawPayload});
-        for (const auto &menu : f.menus)
-            units.emplace(menu.id, PackageFormUnit{menu.id, menu.name.c_str(), menu.rawPayload});
+        for (const auto &menu : f.menus) {
+            edk::bytes payload = menu.rawPayload;
+            if (menu.complete) {
+                // ERT/Win32 运行时统一按 UTF-8 读取菜单项标题与属性；旧 GBK 工程的 menu.rawPayload 仍存原始 GBK 字节，
+                // 打包前同步重定位后的类型与点击事件句柄并按 UTF-8 重编码，避免菜单栏乱码和 .标题 比对失败。
+                auto utf8Menu = menu;
+                if (menu.rawPayload.size() >= 4u) {
+                    const u32 rawType = ReadU32At(menu.rawPayload, 0u);
+                    if (rawType) utf8Menu.dataType = rawType;
+                    const auto handlerPos = PackageFormSpecialHandlerAt(menu.rawPayload);
+                    if (handlerPos + 4u <= menu.rawPayload.size())
+                        utf8Menu.clickEventHandler = ReadU32At(menu.rawPayload, handlerPos);
+                }
+                payload = eobjparse::sections::WriteFormMenu(utf8Menu, text::Charset::Utf8, false);
+            }
+            units.emplace(menu.id, PackageFormUnit{menu.id, menu.name.c_str(), std::move(payload)});
+        }
         size_t count = f.units.size() + f.menus.size();
         if (count > f.rawUnitTable.size() / 8 || count != units.size())
             throw std::runtime_error("invalid form unit table");
@@ -755,16 +771,54 @@ MergedModulesResult mergeReferencedModules(const program::ProgramModel &model,
         modulePackagesList.push_back(std::move(modulePackages));
     }
     auto report = project::AnalyzeModuleMerge(model, &resource, modules, loaded, charset);
+    // 收集被非模块宿主声明实际引用的类 ID：旧版模块（如精易模块早期版本）删除或改名的类
+    // 若仅作为未使用的宿主签名桩存在，交由 MergeModules 保守保留（伴随 M0202 警告），
+    // 仅当宿主自身代码真正引用该缺失类时才报 10001。
+    auto inAnyModuleRange = [&](u32 id) -> bool {
+        const u32 cat = (id >> 24) & 0x0Fu;
+        const u32 low = id & edk::ids::kLow24Mask;
+        for (const auto &rec : modules.modules) {
+            for (const auto &r : rec.ranges) {
+                if (((r.id >> 24) & 0x0Fu) != cat) continue;
+                const u32 start = r.id & edk::ids::kLow24Mask;
+                if (low >= start && low - start < r.count) return true;
+            }
+        }
+        return false;
+    };
+    std::set<u32> hostUsedTypes;
+    for (const auto &g : model.globals)
+        if (!inAnyModuleRange(g.id)) hostUsedTypes.insert(g.type);
+    for (const auto &dt : model.dataTypes)
+        if (!inAnyModuleRange(dt.id))
+            for (const auto &f : dt.memberList) hostUsedTypes.insert(f.type);
+    for (const auto &a : model.assemblies)
+        if (!inAnyModuleRange(a.id)) {
+            if (a.baseClass) hostUsedTypes.insert(a.baseClass);
+            for (const auto &v : a.variableList) hostUsedTypes.insert(v.type);
+        }
+    for (const auto &h : model.handlers)
+        if (!inAnyModuleRange(h.id)) {
+            if (h.resultType) hostUsedTypes.insert(h.resultType);
+            for (const auto &v : h.argumentVariables) hostUsedTypes.insert(v.type);
+            for (const auto &v : h.localVariables) hostUsedTypes.insert(v.type);
+        }
+    std::vector<std::string> moduleWarnings;
     for (const auto &module : report.modules)
         for (const auto &alias : module.aliases)
             if (alias.kind == project::ModuleDeclKind::Assembly && !alias.container &&
-                !alias.moduleId && !alias.ambiguous)
-                moduleErrors.emplace_back("错误(10001): 指定数据类型名称未找到。");
+                !alias.moduleId && !alias.ambiguous) {
+                if (hostUsedTypes.contains(alias.hostId))
+                    moduleErrors.emplace_back("错误(10001): 指定数据类型名称未找到（模块“" + module.name +
+                                              "”中缺少类“" + alias.name + "”）。");
+                else
+                    moduleWarnings.emplace_back("警告(10001): 指定数据类型名称未找到（模块“" + module.name +
+                                                "”中缺少类“" + alias.name + "”，当前工程未引用该类，已降级为警告并忽略）。");
+            }
     if (!moduleErrors.empty())
         throw CompilationError(std::move(moduleErrors));
     auto merged = project::MergeModules(model, modules, std::move(loaded), &resource, charset, report, &names, hostAttributes);
     names = std::move(merged.savedNames);
-    std::vector<std::string> moduleWarnings;
     for (const auto &diagnostic : report.diagnostics) {
         if (diagnostic.severity == Severity::Error)
             moduleErrors.push_back("easycl: " + diagnostic.ToString());
@@ -1244,7 +1298,10 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         auto &merged = mergedResult.merged;
         filterMergedForms(merged, names);
         session.load(merged.model, source, libDir);
-        if (packageForms) session.ensureLoadedForForms(merged.resource);
+        // 合并模块的窗体在 PrepareModuleProjection 之前 rawPayload 仍是模块内旧槽位，
+        // 这里按已重映射的 u.dataType 预加载支持库，确保 ModuleProperties::convert 能找到目标库。
+        if (!merged.resource.forms.empty())
+            session.ensureLoadedForForms(merged.resource, /*includeRawPayload=*/false);
         const auto continuePublic = ModuleContinuePublicFlags(modules);
         for (auto &handler : merged.model.handlers) {
             if (!merged.importedHandlerIds.contains(handler.id)) continue;
@@ -1285,7 +1342,7 @@ void Compile(const project::Project &project, const config::CommandLine &line,
             api->structSize < sizeof(EasyDynamicRuntimeApi))
             throw std::runtime_error("所选核心库不支持 easycl 标准链接动态运行，请更新对应核心库。");
     }
-    if (line.debug && dllProject)
+    if ((line.debug || !_wcsicmp(extension.c_str(), L".exe")) && dllProject)
         system.target = resource.forms.empty() ? eobjparse::sections::CompileTarget::WindowsConsole : eobjparse::sections::CompileTarget::WindowsForm;
     const auto warnings = semantics::DeclarationWarnings(model, system.charset, conditions);
     size_t shown = 0;
@@ -1368,16 +1425,44 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         generated.diagnostics.push_back("AAR 没有应用宿主事件循环，不能使用 @定时执行。");
     auto prepared = checked(program::PrepareStaticLocals(model));
     auto &program = prepared.program;
-    // DeclarationWarnings has already reported each omitted variable type.
-    const auto defaultIntegers = [](auto &variables) {
-        for (auto &variable : variables)
-            if (variable.type == 0) variable.type = edk::abi::sdt_int;
+    // 原版 IDE 参数表中留空的占位行（无名、无类型、无标志、非数组且语句流未引用）不计入形参列表。
+    const auto streamContainsId = [](const edk::bytes &stmts, u32 id) -> bool {
+        if (stmts.size() < 4u) return false;
+        const u8 needle[4] = {
+            static_cast<u8>(id & 0xFFu),
+            static_cast<u8>((id >> 8u) & 0xFFu),
+            static_cast<u8>((id >> 16u) & 0xFFu),
+            static_cast<u8>((id >> 24u) & 0xFFu),
+        };
+        for (size_t i = 0; i + 4u <= stmts.size(); ++i) {
+            if (std::memcmp(stmts.data() + i, needle, 4u) == 0)
+                return true;
+        }
+        return false;
     };
-    defaultIntegers(program.globals);
-    for (auto &assembly : program.assemblies) defaultIntegers(assembly.variableList);
     for (auto &handler : program.handlers) {
-        defaultIntegers(handler.argumentVariables);
-        defaultIntegers(handler.localVariables);
+        const auto erased = std::erase_if(handler.argumentVariables, [&](const program::Variable &v) {
+            return v.name.empty() && v.type == 0u && v.flags == 0u && v.dimensions == 0u &&
+                   !streamContainsId(handler.code.statements, v.id);
+        });
+        if (erased > 0u)
+            handler.argumentCount = static_cast<u32>(handler.argumentVariables.size());
+    }
+    // DeclarationWarnings has already reported each omitted variable type.
+    const auto normalizeVariables = [](auto &variables) {
+        for (auto &variable : variables) {
+            if (variable.type == 0) variable.type = edk::abi::sdt_int;
+            if (variable.dimensions > 200u) {
+                variable.dimensions = 0;
+                variable.arrayBounds.clear();
+            }
+        }
+    };
+    normalizeVariables(program.globals);
+    for (auto &assembly : program.assemblies) normalizeVariables(assembly.variableList);
+    for (auto &handler : program.handlers) {
+        normalizeVariables(handler.argumentVariables);
+        normalizeVariables(handler.localVariables);
     }
     if (!program.mainMethod) {
         if (auto entry = project::ResolveEntry(program, &system, &resource, line.options.entryPreference))
@@ -1425,10 +1510,47 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     input.debugBuild = line.DebugBuild();
     input.settings.skipArrayBounds = !spec.isAar() && !line.options.boundsCheck;
     input.program = &program;
+    const auto classes = program::ClassModel::Build(
+        program, system.charset, epkHandlerPackages.empty() ? nullptr : &epkHandlerPackages);
+    generated.initializers = checked(initial.ValidatedHandlerIds());
+    const auto graph = program::BuildCallGraph(program, system.charset, program::BuildVariableIndex(program));
+    // 原版仅对可达代码实际引用到的静态/程序集类变量生成构造与析构，未引用变量只保留定义不初始化；
+    // 编译易包时公开类方法会在 EmitLlvmProgram 补充为导出根，保守不裁剪静态类对象。
+    const bool pruneStaticClassObjects = !spec.isEpk();
+    std::vector<u32> reachRoots = generated.initializers;
+    for (u32 tid : autoTimerRoots) {
+        if (std::ranges::find(reachRoots, tid) == reachRoots.end())
+            reachRoots.push_back(tid);
+    }
+    project::ExternalDeclarations externalDecls;
+    if (!program.importedHandlerIds.empty() || !program.importedAssemblyIds.empty()) {
+        externalDecls.handlers = &program.importedHandlerIds;
+        externalDecls.assemblies = &program.importedAssemblyIds;
+    }
+    auto calls = project::AnalyzeReachableCalls(
+        program, classes, &system, packageForms ? &resource : nullptr, nullptr,
+        (externalDecls.handlers || externalDecls.assemblies) ? &externalDecls : nullptr,
+        graph, reachRoots, spec.is64Bit(), pruneStaticClassObjects);
     const llvm_ir::SavedReferences savedReferences(input);
-    for (const auto &method : program.handlers)
-        if (auto *owner = program.FindAssembly(method.assembly))
+    for (const auto &method : program.handlers) {
+        auto *owner = program.FindAssembly(method.assembly);
+        if (!owner) continue;
+        const bool unreachableImported =
+            program.importedHandlerIds.contains(method.id) &&
+            !calls.allReachable && !calls.reachable.contains(method.id);
+        if (!unreachableImported) {
             savedReferences.check(method, *owner, system.charset, spec.isDynamic(), generated.diagnostics, sources);
+        } else {
+            std::vector<std::string> deadImportedDiags;
+            savedReferences.check(method, *owner, system.charset, spec.isDynamic(), deadImportedDiags, sources);
+            for (auto &d : deadImportedDiags) {
+                if (d.starts_with("错误("))
+                    d.replace(0, std::string_view("错误(").size(), "警告(");
+                ++frontendWarnings;
+                showFrontendWarning(d + "（来自未调用的引用易模块私有代码，已降级为警告）");
+            }
+        }
+    }
     const auto issues = semantics::CheckRequiredCallArguments(
         input, system.charset, nullptr, &packages, /*includeCallbacks=*/true);
     for (const auto &issue : issues)
@@ -1532,27 +1654,6 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         return icon;
     };
     // Unified LLVM + standard-linker pipeline for normal dynamic, F5 debug, and static builds.
-    const auto classes = program::ClassModel::Build(
-        program, system.charset, epkHandlerPackages.empty() ? nullptr : &epkHandlerPackages);
-    generated.initializers = checked(initial.ValidatedHandlerIds());
-    const auto graph = program::BuildCallGraph(program, system.charset, program::BuildVariableIndex(program));
-    // 原版仅对可达代码实际引用到的静态/程序集类变量生成构造与析构，未引用变量只保留定义不初始化；
-    // 编译易包时公开类方法会在 EmitLlvmProgram 补充为导出根，保守不裁剪静态类对象。
-    const bool pruneStaticClassObjects = !spec.isEpk();
-    std::vector<u32> reachRoots = generated.initializers;
-    for (u32 tid : autoTimerRoots) {
-        if (std::ranges::find(reachRoots, tid) == reachRoots.end())
-            reachRoots.push_back(tid);
-    }
-    project::ExternalDeclarations externalDecls;
-    if (!program.importedHandlerIds.empty() || !program.importedAssemblyIds.empty()) {
-        externalDecls.handlers = &program.importedHandlerIds;
-        externalDecls.assemblies = &program.importedAssemblyIds;
-    }
-    auto calls = project::AnalyzeReachableCalls(
-        program, classes, &system, &resource, nullptr,
-        (externalDecls.handlers || externalDecls.assemblies) ? &externalDecls : nullptr,
-        graph, reachRoots, spec.is64Bit(), pruneStaticClassObjects);
     generated.liveStaticClassObjects = std::move(calls.liveStaticClassObjects);
     if (line.verbose && spec.is64Bit())
         std::cerr << "LLVM x64: roots=" << calls.roots.size() << ", initializers=" << generated.initializers.size()

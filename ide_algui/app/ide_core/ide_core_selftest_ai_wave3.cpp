@@ -70,17 +70,33 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
 
         const auto ep_oa = resolve_ai_endpoint("https://api.deepseek.com/v1/", AiProtocol::OpenAiCompat);
         const auto ep_an = resolve_ai_endpoint("https://api.anthropic.com", AiProtocol::Anthropic);
+        const auto ep_rs = resolve_ai_endpoint("https://api.openai.com/v1/", AiProtocol::OpenAiResponses);
+        const auto ep_rs2 = resolve_ai_endpoint("https://api.openai.com", AiProtocol::OpenAiResponses);
+        const auto ep_rs3 = resolve_ai_endpoint("https://proxy.example.com/openai/responses", AiProtocol::OpenAiResponses);
         const auto ep_v6 = resolve_ai_endpoint("http://[::1]:8080/v1", AiProtocol::Anthropic);
         const auto ep_q = resolve_ai_endpoint("https://api.example.com/v1?key=secret#frag", AiProtocol::OpenAiCompat);
         req(ep_oa.valid && ep_oa.path == "/v1/chat/completions" &&
             ep_an.valid && ep_an.path == "/v1/messages" &&
+            ep_rs.valid && ep_rs.path == "/v1/responses" &&
+            ep_rs2.valid && ep_rs2.path == "/v1/responses" &&
+            ep_rs3.valid && ep_rs3.path == "/openai/responses" &&
+            parse_ai_protocol("openai_responses") == AiProtocol::OpenAiResponses &&
+            parse_ai_protocol("responses") == AiProtocol::OpenAiResponses &&
+            std::string(ai_protocol_name(AiProtocol::OpenAiResponses)) == "openai_responses" &&
             ep_v6.valid && !ep_v6.is_https && ep_v6.host == "::1" &&
             ep_q.valid && ep_q.display_url == "https://api.example.com/v1/chat/completions" &&
             ep_q.full_url == "https://api.example.com/v1/chat/completions?key=secret" &&
             !resolve_ai_endpoint("http://api.openai.com/v1", AiProtocol::OpenAiCompat).valid &&
             !resolve_ai_endpoint("http://localhost.evil.com/v1", AiProtocol::OpenAiCompat).valid &&
             !resolve_ai_endpoint("https://u:p@api.openai.com/v1", AiProtocol::OpenAiCompat).valid,
-            "AI 端点后缀规范化、环回放行、query 脱敏与 SSRF/明文拒绝");
+            "AI 端点后缀规范化、Responses 路由、环回放行、query 脱敏与 SSRF/明文拒绝");
+
+        IdeAiSettings rs_cfg = ai_in;
+        rs_cfg.protocol = "responses";
+        const std::string rs_cfg_path = fs_path_to_utf8(tmp / "ai_responses.json");
+        req(save_ide_ai_settings(rs_cfg, &serr, rs_cfg_path) &&
+            load_ide_ai_settings(rs_cfg_path).protocol == "openai_responses",
+            "Responses 协议配置持久化与别名规范化");
     }
 
     // OpenAI & Anthropic 请求构造与跨分片 UTF-8 SSE 流式解析 + 非流式兜底
@@ -145,6 +161,81 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             plain_p.finish(plain_r) && plain_r.ok && plain_r.text == "普通回复" &&
             extract_ai_error_summary(R"({"error":{"message":"Bad key"}})", 401).find("Bad key") != std::string::npos,
             "Anthropic 请求/SSE 与非流式 JSON 兜底");
+
+        // OpenAI Responses API (/v1/responses)：请求体、推理模型温度豁免、5 字节分片 SSE、failed 错误提取与非流式兜底
+        AiCompletionRequest rs_req;
+        rs_req.settings.protocol = "openai_responses";
+        rs_req.settings.model = "gpt-5-codex";
+        rs_req.settings.temperature = 0.3;
+        rs_req.tools = {oa_req.tools.front()};
+        rs_req.messages = {
+            {AiMessageRole::System, "系统规约", "", {}, "", ""},
+            {AiMessageRole::User, "加个按钮", "", {}, "", ""},
+            {AiMessageRole::Assistant, "先看工程", "", {{"call_r1", "get_project_overview", "{}"}}, "", ""},
+            {AiMessageRole::Tool, R"({"ok":true})", "", {}, "call_r1", "get_project_overview"},
+        };
+        const std::string rs_body = build_ai_request_body_json(rs_req, &err);
+        AiCompletionRequest rs_temp_req = rs_req;
+        rs_temp_req.settings.model = "gpt-4.1";
+        const std::string rs_temp_body = build_ai_request_body_json(rs_temp_req, &err);
+
+        std::string rs_txt, rs_rsn;
+        AiStreamCallbacks rs_cb;
+        rs_cb.on_text_delta = [&](std::string_view s) { rs_txt.append(s); };
+        rs_cb.on_reasoning_delta = [&](std::string_view s) { rs_rsn.append(s); };
+        AiSseStreamParser rs_p(AiProtocol::OpenAiResponses, rs_cb);
+        const std::string rs_s =
+            "event: response.reasoning_summary_text.delta\n"
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"检索\"}\n\n"
+            "event: response.reasoning_summary_part.added\n"
+            "data: {\"type\":\"response.reasoning_summary_part.added\"}\n\n"
+            "event: response.reasoning_summary_text.delta\n"
+            "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"完成\"}\n\n"
+            "event: response.output_text.delta\n"
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"马上\"}\n\n"
+            "event: response.output_text.delta\n"
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"处理。\"}\n\n"
+            "event: response.output_text.done\n"
+            "data: {\"type\":\"response.output_text.done\",\"text\":\"马上处理。\"}\n\n"
+            "event: response.output_item.added\n"
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"fc_9\",\"call_id\":\"call_9\",\"type\":\"function_call\",\"name\":\"search_sdk\",\"arguments\":\"\"}}\n\n"
+            "event: response.function_call_arguments.delta\n"
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_9\",\"delta\":\"{\\\"q\\\":\\\"画\"}\n\n"
+            "event: response.function_call_arguments.delta\n"
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_9\",\"delta\":\"板\\\"}\"}\n\n"
+            "event: response.function_call_arguments.done\n"
+            "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_9\",\"arguments\":\"{\\\"q\\\":\\\"画板\\\"}\"}\n\n"
+            "event: response.completed\n"
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        for (size_t i = 0; i < rs_s.size(); i += 5) {
+            rs_p.feed(std::string_view(rs_s).substr(i, std::min<size_t>(5, rs_s.size() - i)));
+        }
+        AiCompletionResponse rs_r, rs_plain_r, rs_fail_r;
+        AiSseStreamParser rs_plain_p(AiProtocol::OpenAiResponses);
+        rs_plain_p.feed(R"({"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"思路"}]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"离线回答"}]},{"type":"function_call","id":"fc_2","call_id":"call_2","name":"list_skills","arguments":"{}"}]})");
+        AiSseStreamParser rs_fail_p(AiProtocol::OpenAiResponses);
+        rs_fail_p.feed("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"rate_limit\",\"message\":\"Quota exceeded\"}}}\n\n");
+        req(err.empty() &&
+            rs_body.find("\"instructions\":\"系统规约\"") != std::string::npos &&
+            rs_body.find("\"max_output_tokens\"") != std::string::npos &&
+            rs_body.find("\"max_tokens\"") == std::string::npos &&
+            rs_body.find("\"temperature\"") == std::string::npos &&
+            rs_body.find("\"type\":\"function_call\"") != std::string::npos &&
+            rs_body.find("\"type\":\"function_call_output\"") != std::string::npos &&
+            rs_body.find("\"call_id\":\"call_r1\"") != std::string::npos &&
+            rs_body.find("\"function\":{") == std::string::npos &&
+            rs_temp_body.find("\"temperature\":") != std::string::npos &&
+            rs_p.finish(rs_r) && rs_r.ok && rs_r.text == "马上处理。" && rs_txt == rs_r.text &&
+            rs_r.reasoning == "检索\n完成" && rs_rsn == rs_r.reasoning &&
+            rs_r.finish_reason == "tool_calls" && rs_r.tool_calls.size() == 1 &&
+            rs_r.tool_calls[0].id == "call_9" && rs_r.tool_calls[0].name == "search_sdk" &&
+            rs_r.tool_calls[0].arguments_json == R"({"q":"画板"})" &&
+            rs_plain_p.finish(rs_plain_r) && rs_plain_r.ok &&
+            rs_plain_r.reasoning == "思路" && rs_plain_r.text == "离线回答" &&
+            rs_plain_r.tool_calls.size() == 1 && rs_plain_r.tool_calls[0].id == "call_2" &&
+            !rs_fail_p.finish(rs_fail_r) && !rs_fail_r.ok &&
+            rs_fail_r.error.find("Quota exceeded") != std::string::npos,
+            "OpenAI Responses 请求体、5 字节分片 SSE、failed 错误与非流式兜底");
     }
 
     // 准备 AI 测试 SDK（ERT + Win32 + AlGUI 实载或最小合成）

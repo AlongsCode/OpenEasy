@@ -202,16 +202,6 @@ void scan_llvm(const fs::path &root, std::vector<Component> &out) {
 } // namespace
 
 void scan_desktop(const fs::path &root, std::vector<Component> &out) {
-    wchar_t system[MAX_PATH]{};
-    GetWindowsDirectoryW(system, MAX_PATH);
-    {
-        const auto dir = fs::path(system) / L"System32";
-        const bool ok = contains(dir, {L"msvcp140.dll", L"vcruntime140.dll",
-                                       L"msvcp140_atomic_wait.dll", L"vcruntime140_1.dll"});
-        out.push_back({L"vc-x64", L"VC++ 运行库 x64",
-                       ok ? dir.wstring() : L"易镜 IDE (x64) 需要 Microsoft Visual C++ v14 x64",
-                       Windows | Linux | Android, ok});
-    }
     const auto vc = msvc_root(), sdk = sdk_lib();
     const bool local_vc = local_msvc_ready(root);
     const bool local_sdk = local_winsdk_ready(root);
@@ -255,11 +245,6 @@ void install_desktop(const Context &ctx, const Component &item) {
         download(ctx,
                  L"https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-win64.exe",
                  installer, L"7a5386c26497db1691f320121e5b113364dd0274b98e55f15f4dbc00c0450113");
-    } else if (item.id == L"vc-x64") {
-        const std::wstring name = L"vc_redist.x64.exe";
-        installer = ctx.temp / name;
-        args = {L"/install", L"/norestart"};
-        download(ctx, L"https://aka.ms/vc14/" + name, installer, {}, L"Microsoft Corporation");
     } else
         throw std::runtime_error("未知的桌面工具");
 

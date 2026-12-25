@@ -109,6 +109,30 @@ void cycle_toolbox_mode(IdeApp& app) {
             std::string("窗口组件箱视图已切换为: ") +
                 (next == ALG_LIST_VIEW_LIST ? "LIST 列表模式" :
                  next == ALG_LIST_VIEW_ICON ? "ICON 图标网格模式" : "TILE 平铺网格模式"));
+    save_ide_ui_state(app);
+}
+
+void save_ide_ui_state(IdeApp& app) {
+    app.general_settings.dsl_source_collapsed = app.win32_dsl_default_collapsed;
+    app.general_settings.toolbox_view_mode =
+        (app.toolbox_mode == ALG_LIST_VIEW_ICON) ? "icon" :
+        (app.toolbox_mode == ALG_LIST_VIEW_TILE) ? "tile" : "list";
+    if (app.dock && app.slot_docs) {
+        alg_rect rr{};
+        bool have_right = false;
+        if (app.slot_toolbox) have_right = algui_dock_pane_rect(app.dock, app.slot_toolbox, &rr) != 0;
+        if (!have_right && app.slot_ai)
+            have_right = algui_dock_pane_rect(app.dock, app.slot_ai, &rr) != 0;
+        alg_rect rd{};
+        if (have_right && algui_dock_pane_rect(app.dock, app.slot_docs, &rd) != 0 &&
+            rr.w > 1.0f && rd.w > 1.0f) {
+            const double share = static_cast<double>(rr.w) / (rr.w + rd.w);
+            app.general_settings.right_dock_share = std::clamp(share, 0.05, 0.60);
+        }
+    }
+    if (!app.suppress_mru_persist) {
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
 }
 
 
@@ -580,6 +604,12 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         if (app.dock && app.slot_toolbox) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
         }
+        if (app.dock && app.slot_align_tb) {
+            algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
+        }
+        if (app.dock && app.slot_prog) {
+            algui::DockPane(app.dock).select(app.slot_prog);
+        }
         sync_toolbar_state(app);
         refresh_locate_toolbar(app);
         sync_status_and_title(app);
@@ -599,9 +629,21 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         }
         app.last_code_tab_index = tab_idx;
     }
-    // 窗口组件箱：设计页显示、代码页隐藏（对齐截屏 1 & 2）；对齐工具条联动启用/禁用
+    // 窗口组件箱：设计页显示、代码页隐藏；对齐工具条与设计器页面绑定显示/隐藏
     if (app.dock && app.slot_toolbox) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, is_designer && app.toolbox_visible_pref);
+    }
+    if (app.dock && app.slot_align_tb) {
+        algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, is_designer);
+    }
+    // 左侧停靠页自动切换：切到设计器页时显示「属性」，切到代码页时仅在当前停在「属性」页才切回「程序」（不打断正在查看「支持库」）
+    if (app.dock) {
+        if (is_designer) {
+            if (app.slot_prop) algui::DockPane(app.dock).select(app.slot_prop);
+        } else if (app.slot_prog && app.slot_prop &&
+                   algui_dock_selected(app.dock, app.slot_prop) == app.slot_prop) {
+            algui::DockPane(app.dock).select(app.slot_prog);
+        }
     }
     sync_toolbar_state(app);
     if (is_designer) {
@@ -633,6 +675,10 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
                                 app.form_h = std::max<int32_t>(100, app.fne_host.live_units().front().height);
                                 app.form_title = app.fne_host.live_units().front().name;
                             }
+                            if (!same_form) {
+                                app.selected_live_unit = 0u;
+                                app.selected_live_units.clear();
+                            }
                             const size_t keep_sel = (same_form && app.selected_live_unit < app.fne_host.live_units().size())
                                                         ? app.selected_live_unit
                                                         : 0u;
@@ -651,6 +697,8 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
                             app.form_h = std::max<int32_t>(100, app.fne_host.live_units().front().height);
                             app.form_title = app.fne_host.live_units().front().name;
                         }
+                        app.selected_live_unit = 0u;
+                        app.selected_live_units.clear();
                         refresh_prop_target_combo(app, 0u);
                     }
                 }
@@ -827,7 +875,13 @@ void apply_ide_theme(IdeApp& app) {
         alg_widget_set_style_color_all(app.dock, ALGUI_STYLE_DOCK_TAB_ACCENT,
                                        lt ? alg_color{99, 82, 220, 255} : alg_color{145, 132, 238, 255});
         alg_widget_set_style_color_all(app.dock, ALGUI_STYLE_DOCK_BORDER,
-                                       lt ? alg_color{210, 210, 218, 255} : alg_color{54, 54, 58, 255});
+                                       lt ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255});
+        for (auto& d : app.doc_list) {
+            if (d.nav_bottom_line) {
+                alg_widget_set_style_color_all(d.nav_bottom_line, ALG_STYLE_BACKGROUND,
+                    lt ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255});
+            }
+        }
         alg_widget_set_style_color_all(app.dock, ALGUI_STYLE_DOCK_ACTIVE_BORDER,
                                        lt ? alg_color{99, 82, 220, 255} : alg_color{145, 132, 238, 255});
         alg_widget_set_style_color_all(app.dock, "dock-card-bg",

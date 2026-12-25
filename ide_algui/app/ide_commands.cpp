@@ -292,8 +292,18 @@ void bind_active_locate_bar(IdeApp& app, int32_t tab_idx) {
 void mount_doc_nav_bar(IdeApp& app, alg_widget page, DocTabInfo& info) {
     if (!page || !app.engine) return;
     alg_widget host = algui::column(algui::Ui(page)).gap(0.0f).handle();
-    algui::layout_item(host).height(27.0f);
+    algui::layout_item(host).height(20.0f);
     auto doc = std::make_shared<algui::DeclDoc>(mount_decl_panel(app.engine, host, kLocateBarJson));
+    // 头栏底部 1px 细线：用 algui.row（自定义绘制背景）而不是空 label（Label 不画背景且空文本直接返回）
+    alg_widget bline = algui::row(algui::Ui(page)).handle();
+    alg_widget_set_style_number(bline, ALG_STYLE_PADDING_X, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(bline, ALG_STYLE_PADDING_Y, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(bline, ALG_STYLE_BORDER_WIDTH, 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_color_all(bline, ALG_STYLE_BACKGROUND,
+        app.light_theme ? alg_color{184, 184, 198, 255} : alg_color{76, 76, 88, 255});
+    alg_widget_set_style_string(bline, ALGUI_STYLE_ALIGN_SELF, "stretch", ALG_STYLE_ANY_STATE);
+    algui::layout_item(bline).height(1.0f);
+    info.nav_bottom_line = bline;
     if (!doc->ok() || doc->warning_count() > 0) app.decl_zero_diag = false;
     alg_widget obj_cb = doc->find("loc_obj");
     alg_widget sub_cb = doc->find("loc_sub");
@@ -1562,6 +1572,9 @@ void finalize_after_doc_tab_close(IdeApp& app, const std::string& status_msg) {
         if (app.dock && app.slot_toolbox) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
         }
+        if (app.dock && app.slot_align_tb) {
+            algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
+        }
         if (app.native_host) alg_widget_set_visible(app.native_host, 0);
         if (app.window) alg_window_sync_native_hosts(app.window);
         sync_toolbar_state(app);
@@ -1734,7 +1747,7 @@ void reset_dock_layout_cmd(IdeApp& app) {
     app.toolbox_visible_pref = true;
     if (app.slot_std_tb)    dk.set_pane_visible(app.slot_std_tb, true);
     if (app.slot_build_tb)  dk.set_pane_visible(app.slot_build_tb, true);
-    if (app.slot_align_tb)  dk.set_pane_visible(app.slot_align_tb, true);
+    if (app.slot_align_tb)  dk.set_pane_visible(app.slot_align_tb, !app.empty_workspace && is_active_tab_form(app));
     // 先恢复底部状态夹（保持左右顶满），再恢复左侧工作夹（停靠在状态夹上方、文档区左侧），避免左侧拉通顶到底
     if (app.slot_wat)       dk.set_pane_visible(app.slot_wat, true);
     if (app.slot_var)       dk.set_pane_visible(app.slot_var, true);
@@ -1770,6 +1783,26 @@ void toggle_design_grid_cmd(IdeApp& app) {
     sync_native_form(app);
     if (app.designer_canvas) alg_widget_invalidate(app.designer_canvas);
     sync_status_and_title(app, app.show_grid ? "已开启设计窗对齐点阵" : "已隐藏设计窗对齐点阵");
+}
+
+
+void toggle_nonvisual_tray_cmd(IdeApp& app) {
+    app.general_settings.nonvisual_component_tray = !app.general_settings.nonvisual_component_tray;
+    if (!app.suppress_mru_persist) {
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
+    if (app.view_menu && app.view_menu_tray_id >= 0) {
+        algui_menu_set_item_check(app.view_menu, app.view_menu_tray_id,
+                                  app.general_settings.nonvisual_component_tray ? 1 : 0);
+    }
+    refresh_designer_frame(app);
+    if (alg_widget c = active_designer_canvas(app)) {
+        sync_designer_scrollbars(c);
+        alg_widget_invalidate(c);
+    }
+    sync_status_and_title(app, app.general_settings.nonvisual_component_tray
+                                   ? "不可视组件已切入底部独立托盘（类似 WinForms，不影响 .e 坐标）"
+                                   : "不可视组件已切回传统窗体画布摆放");
 }
 
 
@@ -1910,6 +1943,12 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     refresh_welcome_recent_list(app);
     if (app.dock && app.slot_toolbox) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
+    }
+    if (app.dock && app.slot_align_tb) {
+        algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
+    }
+    if (app.dock && app.slot_prog) {
+        algui::DockPane(app.dock).select(app.slot_prog);
     }
 
     rebuild_error_list(app);
@@ -2253,7 +2292,7 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
         case IDE_CMD_FILE_NEW:
             app.intellisense.hide();
             app.sig_help.hide();
-            request_new_project_dialog(app);
+            request_new_project_page(app);
             return 1;
         case IDE_CMD_FIND:
             app.intellisense.hide();

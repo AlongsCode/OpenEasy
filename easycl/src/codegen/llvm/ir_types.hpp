@@ -224,8 +224,11 @@ struct IrTypes {
         if (t == "%easy_any") return sourceFrame ? 4 : 12;
         return t == "double" || t == "i64" ? 8 : 4;
     }
+    bool isCoreMenu(u32 type) const {
+        return isCoreSdkType(type, 3u, "menu", "菜单");
+    }
     bool windowUnitType(u32 type) const {
-        if (type == 0x10003) return true; // SDK 窗口组件通用类型
+        if (type == 0x10003 || isCoreMenu(type)) return true; // 菜单 / SDK 窗口组件通用类型
         const auto *desc = sdkTypeInfo(type);
         return desc && abi::HasFlag(desc->m_dwState, abi::DataTypeState::WindowUnit);
     }

@@ -23,6 +23,7 @@
 #include "edk/abi.hpp"
 #include "edk/attributes.hpp"
 #include "edk/ids.hpp"
+#include "edk/runtime_identity.hpp"
 #include "easyc/program/decode.hpp"
 #include "easyc/program/declarations.hpp"
 #include "eobjparse/sections/program.hpp"
@@ -364,7 +365,12 @@ DllRecordParameters CheckDllDeclarations(const ProgramModel& model,
             return true;
         const auto slot = type >> 16;
         const auto ordinal = static_cast<u16>(type);
-        if (!slot || slot > model.libraries.size() || !ordinal || !findLibraryTypeState)
+        if (!slot || slot > model.libraries.size() || !ordinal)
+            return false;
+        if ((ordinal == 1u || ordinal == 3u) &&
+            edk::runtime::same_id(model.libraries[slot - 1].guid, edk::abi::kWin32LibraryGuid))
+            return true;
+        if (!findLibraryTypeState)
             return false;
         const auto [entry, inserted] = windowTypes.try_emplace(type, false);
         if (inserted) {

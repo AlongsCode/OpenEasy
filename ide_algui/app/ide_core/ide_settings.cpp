@@ -914,6 +914,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         out.toolbox_view_mode = (low == "icon") ? "icon" : (low == "tile") ? "tile" : "list";
         read_double_v(ui, "rightDockWidthShare", out.right_dock_share);
         out.right_dock_share = std::clamp(out.right_dock_share, 0.05, 0.60);
+        read_str_v(ui, "windowPlacement", out.window_placement);
     }
 
     if (yyjson_val* comp = yyjson_obj_get(root, "compiler"); yyjson_is_obj(comp)) {
@@ -1089,6 +1090,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
                                                        : settings.toolbox_view_mode == "tile" ? "tile" : "list");
     put_or_replace_real(mdoc.get(), ui, "rightDockWidthShare", std::clamp(settings.right_dock_share, 0.05, 0.60));
 
+    put_or_replace_str(mdoc.get(), ui, "windowPlacement", settings.window_placement.c_str());
     yyjson_mut_val* comp = ensure_obj("compiler");
     put_or_replace_int(mdoc.get(), comp, "entryPreference", settings.entry_preference == 2u ? 2 : 1);
     {

@@ -100,9 +100,11 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         gs.dsl_source_collapsed = true;
         gs.toolbox_view_mode = "tile";
         gs.right_dock_share = 0.31;
+        gs.window_placement = "0 -1920 40 50 80 1200 700 144";
         const bool gs_saved = save_ide_general_settings(gs, &serr, cfg_u8);
         const IdeGeneralSettings gs_round = load_ide_general_settings(cfg_u8);
         req(gs_def_ok && gs_saved &&
+                gs_round.window_placement == gs.window_placement &&
                 gs_round.last_open_dir == "D:/Workspace/易语言工程" &&
                 gs_round.last_save_dir == "D:/Workspace/输出目录" &&
                 !gs_round.nonvisual_component_tray &&

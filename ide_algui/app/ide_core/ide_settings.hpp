@@ -192,6 +192,7 @@ struct IdeGeneralSettings {
     bool        dsl_source_collapsed = false;             // .ui.ez 源码侧栏是否收起（跨启动记住）
     std::string toolbox_view_mode = "list";               // 窗口组件箱视图："list" / "icon" / "tile"
     double      right_dock_share = 0.235;                 // 右侧停靠组（窗口组件箱 / AI 助手）宽度占比
+    std::string window_placement;                         // 主窗最大化状态、工作区原点、相对位置、普通尺寸与 DPI
     // compiler
     uint32_t    entry_preference = 1;       // 1 = _启动窗口 (默认), 2 = _启动子程序（对齐 easycl --entry-preference <1|2>）
     std::string target_arch = "x86";        // 目标编译架构："x86" (Win32) | "x64" (Win64静态) | "linux-x64" (Linux glibc ELF)

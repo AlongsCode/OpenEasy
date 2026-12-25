@@ -4,6 +4,15 @@
 
 ---
 
+## Beta 0.0.30 (2026-12-26)
+
+1. Windows 调试态默认 DLL 搜索目录对齐项目目录：
+   - ERT 调试态（`run_mode == 2`）初始化时在 `SetCurrentDirectoryW` 对齐项目目录的同时调用 `SetDllDirectoryW(项目目录)`，并将默认 `dll_search_path`（`置DLL装载目录()` 默认返回值）同步覆盖为项目目录（覆盖动态启动桩预填的临时暂存目录）；
+   - 调试运行时，项目目录内的裸名 DLL 命令、直接 `LoadLibrary` 以及 DLL 传递依赖均直接优先从项目目录装载，且不受后续 `改变目录()` 影响。
+2. 修复旧版 GBK `.e` 窗体组件标题与 2 字节 UTF-8 撞码变空/乱码问题：
+   - 沙盒桥接新增 `RpcOp::ConvertUnitProperties`，复用 `win32.fne` 导出的 `win32_ConvertDesignProperties`（内部按原版 CP936 严格解码并重序列化为 UTF-8）；
+   - `easy_migrate`（`to-ez` 升级 `.eproj` 与升级 `.ec`）、易镜 IDE（打开/升级 GBK `.e` 工程）与 `easycl`（直接编译 GBK `.e` 工程）在读取旧版 GBK `.e` 时按原编码明确转换 Win32 组件私有属性块，根治 `"停止"`（GBK `CD A3 D6 B9` 撞零宽组合符 `U+0363 U+05B9` 导致按钮空白）、`"全选"`（`C8 AB D1 A1` 撞 `"ȫѡ"`）等 930 个 GB2312 汉字的撞码问题。
+
 ## Beta 0.0.29 (2026-12-25)
 
 1. 冲突限定前缀（`程序集名::`、`模块名::`、`支持库名::`）全链路打通：补齐 IDE 语句编译器、`easy_lang`、`easycl` 与代码编辑器对程序集/类、`.ec` 模块及支持库同名符号（子程序、命令、常量、数据类型与变量）限定前缀的解析、补全与编译支持。

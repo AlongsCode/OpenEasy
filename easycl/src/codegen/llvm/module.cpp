@@ -1013,7 +1013,7 @@ end:
             << "declare token @llvm.coro.save(ptr)\n"
             << "declare i8 @llvm.coro.suspend(token, i1)\n"
             << "declare ptr @llvm.coro.free(token, ptr)\n"
-            << "declare void @llvm.coro.end(ptr, i1, token)\n"
+            << "declare i1 @llvm.coro.end(ptr, i1, token)\n"
             << "declare void @llvm.coro.resume(ptr)\n"
             << "define internal void @easy_coro_resume(ptr %hdl) {\n"
             << "  call void @llvm.coro.resume(ptr %hdl)\n"

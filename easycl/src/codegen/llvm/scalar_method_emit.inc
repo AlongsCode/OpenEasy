@@ -160,7 +160,7 @@
                 << "  call void @krnl_MFree(ptr %__coro_fmem)\n"
                 << "  br label %__coro_suspend\n"
                 << "__coro_suspend:\n"
-                << "  call void @llvm.coro.end(ptr %__coro_hdl, i1 false, token none)\n"
+                << "  call i1 @llvm.coro.end(ptr %__coro_hdl, i1 false, token none)\n"
                 << "  ret ptr %__coro_hdl\n}\n";
             return out.str();
         }

@@ -3157,7 +3157,164 @@ AiToolExecutionResult execute_ai_tool(std::string_view tool_name,
     return result;
 }
 
-// AiAgentSession（ReAct 多轮循环 + 整轮原子撤销快照）
+// AiAgentSession（ReAct 多轮循环 + 整轮原子撤销快照 + Token 统计与安全上下文压缩）
+
+namespace {
+
+std::string utf8_truncate_single_line(std::string_view sv, size_t max_bytes) {
+    std::string collapsed;
+    collapsed.reserve(std::min(sv.size(), max_bytes + 8));
+    bool prev_space = true;
+    for (size_t i = 0; i < sv.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(sv[i]);
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+            if (!prev_space && !collapsed.empty()) {
+                collapsed.push_back(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push_back(static_cast<char>(c));
+            prev_space = false;
+        }
+        if (collapsed.size() >= max_bytes + 4) break;
+    }
+    while (!collapsed.empty() && collapsed.back() == ' ') collapsed.pop_back();
+    if (collapsed.size() <= max_bytes) return collapsed;
+    size_t cut = max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(collapsed[cut]) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    collapsed.resize(cut);
+    while (!collapsed.empty() && collapsed.back() == ' ') collapsed.pop_back();
+    collapsed += "…";
+    return collapsed;
+}
+
+int64_t builtin_tools_token_overhead() {
+    static const int64_t kCached = []() {
+        int64_t total = 32;
+        for (const auto& t : builtin_ai_tool_definitions()) {
+            total += 16;
+            total += estimate_text_tokens(t.name);
+            total += estimate_text_tokens(t.description);
+            total += estimate_text_tokens(t.parameters_json);
+        }
+        return total;
+    }();
+    return kCached;
+}
+
+void accumulate_token_usage(AiTokenUsage& dst, const AiTokenUsage& step) noexcept {
+    dst.prompt_tokens += std::max<int64_t>(0, step.prompt_tokens);
+    dst.completion_tokens += std::max<int64_t>(0, step.completion_tokens);
+    dst.cached_tokens += std::max<int64_t>(0, step.cached_tokens);
+    const int64_t step_total = step.total_tokens > 0
+        ? step.total_tokens
+        : (std::max<int64_t>(0, step.prompt_tokens) + std::max<int64_t>(0, step.completion_tokens));
+    dst.total_tokens += step_total;
+    if (step.ttft_ms > 0.0) dst.ttft_ms = step.ttft_ms;
+    if (step.elapsed_ms > 0.0) dst.elapsed_ms += step.elapsed_ms;
+    if (step.tokens_per_sec > 0.0) {
+        dst.tokens_per_sec = step.tokens_per_sec;
+    } else if (dst.elapsed_ms > 0.0 && dst.completion_tokens > 0) {
+        dst.tokens_per_sec = static_cast<double>(dst.completion_tokens) * 1000.0 / dst.elapsed_ms;
+    }
+}
+
+std::string build_local_extractive_summary(const std::vector<AiChatMessage>& history, size_t end_idx) {
+    std::string out;
+    out += "以下为较早对话轮次的本地提炼摘要（共压缩 " + std::to_string(end_idx) + " 条消息）：\n";
+    size_t kept_lines = 0;
+    constexpr size_t kMaxLines = 18;
+    for (size_t i = 0; i < end_idx && kept_lines < kMaxLines; ++i) {
+        const auto& m = history[i];
+        if (m.role == AiMessageRole::User) {
+            std::string snippet = utf8_truncate_single_line(m.content, 160);
+            if (!m.images.empty()) {
+                snippet += " [附图×" + std::to_string(m.images.size()) + "]";
+            }
+            if (!snippet.empty()) {
+                out += "- 用户：" + snippet + "\n";
+                ++kept_lines;
+            }
+        } else if (m.role == AiMessageRole::Assistant) {
+            if (!m.tool_calls.empty()) {
+                std::string tools_line;
+                for (size_t k = 0; k < m.tool_calls.size(); ++k) {
+                    if (k > 0) tools_line += "、";
+                    tools_line += m.tool_calls[k].name;
+                }
+                out += "- 助手调用工具：" + tools_line;
+                if (!m.content.empty()) {
+                    out += "（说明：" + utf8_truncate_single_line(m.content, 90) + "）";
+                }
+                out += "\n";
+                ++kept_lines;
+            } else if (!m.content.empty()) {
+                out += "- 助手回复：" + utf8_truncate_single_line(m.content, 180) + "\n";
+                ++kept_lines;
+            }
+        } else if (m.role == AiMessageRole::Tool) {
+            // 仅提炼写工具或失败工具的结果，避免冗长只读 JSON 撑爆摘要
+            const bool is_write = is_ai_write_tool(m.tool_name);
+            const bool is_fail = (m.content.find("\"ok\":false") != std::string::npos ||
+                                  m.content.find("\"ok\": false") != std::string::npos);
+            if (is_write || is_fail) {
+                out += "- 工具结果[" + m.tool_name + "]：" + utf8_truncate_single_line(m.content, 120) + "\n";
+                ++kept_lines;
+            }
+        }
+    }
+    if (kept_lines == 0) {
+        out += "- （较早轮次包含多步工具交互与中间思考）\n";
+    }
+    return out;
+}
+
+std::string build_transcript_for_compaction(const std::vector<AiChatMessage>& history,
+                                            size_t end_idx,
+                                            size_t max_bytes) {
+    std::string transcript;
+    for (size_t i = 0; i < end_idx; ++i) {
+        const auto& m = history[i];
+        std::string line;
+        switch (m.role) {
+            case AiMessageRole::System:
+                line = "[System] " + utf8_truncate_single_line(m.content, 300) + "\n";
+                break;
+            case AiMessageRole::User:
+                line = "[User] " + utf8_truncate_single_line(m.content, 600);
+                if (!m.images.empty()) {
+                    line += " [附带图片 " + std::to_string(m.images.size()) + " 张]";
+                }
+                line += "\n";
+                break;
+            case AiMessageRole::Assistant:
+                line = "[Assistant] " + utf8_truncate_single_line(m.content, 600);
+                if (!m.tool_calls.empty()) {
+                    line += " [tool_calls: ";
+                    for (size_t k = 0; k < m.tool_calls.size(); ++k) {
+                        if (k > 0) line += ", ";
+                        line += m.tool_calls[k].name + "(" + utf8_truncate_single_line(m.tool_calls[k].arguments_json, 140) + ")";
+                    }
+                    line += "]";
+                }
+                line += "\n";
+                break;
+            case AiMessageRole::Tool:
+                line = "[Tool:" + m.tool_name + "] " + utf8_truncate_single_line(m.content, 360) + "\n";
+                break;
+        }
+        if (transcript.size() + line.size() > max_bytes) {
+            transcript += "...（更早消息已截断）\n";
+            break;
+        }
+        transcript += line;
+    }
+    return transcript;
+}
+
+} // namespace
 
 AiAgentSession::AiAgentSession()
     : completion_fn_([](const AiCompletionRequest& req, const AiStreamCallbacks& cbs, std::atomic<bool>* cancel) {
@@ -3168,15 +3325,20 @@ void AiAgentSession::reset() {
     history_.clear();
     last_turn_snapshot_.reset();
     last_turn_prev_dirty_ = false;
+    last_turn_usage_ = {};
+    cumulative_usage_ = {};
+    last_provider_prompt_tokens_ = 0;
 }
 
 void AiAgentSession::set_completion_fn(AiCompletionFn fn) {
     if (fn) {
         completion_fn_ = std::move(fn);
+        has_custom_completion_fn_ = true;
     } else {
         completion_fn_ = [](const AiCompletionRequest& req, const AiStreamCallbacks& cbs, std::atomic<bool>* cancel) {
             return stream_ai_completion(req, cbs, cancel);
         };
+        has_custom_completion_fn_ = false;
     }
 }
 
@@ -3213,7 +3375,162 @@ std::string AiAgentSession::build_system_prompt(const IdeProjectDoc& doc, const 
     if (settings.auto_check) {
         out += "- 自动编译校验已开启：完成任何界面或代码写入后，请务必调用 `check_project` 直到错误数为 0。\n";
     }
+    const IdeAiModelProfile* prof = active_ai_profile(settings);
+    if (prof && prof->supports_vision) {
+        out += "- 当前模型已启用视觉多模态：修改界面布局后可调用 `capture_designer_preview`，系统会自动附带设计器预览截图供你目视检查排版与留白。\n";
+    }
     return out;
+}
+
+int64_t AiAgentSession::estimate_context_tokens_with_prompt(std::string_view sys_prompt) const {
+    int64_t total = 16 + estimate_text_tokens(sys_prompt) + builtin_tools_token_overhead();
+    for (const auto& h : history_) {
+        total += estimate_message_tokens(h);
+    }
+    return total;
+}
+
+int64_t AiAgentSession::estimate_context_tokens(const IdeProjectDoc& doc, const IdeAiSettings& settings) const {
+    return estimate_context_tokens_with_prompt(build_system_prompt(doc, settings));
+}
+
+bool AiAgentSession::compact_history(const IdeAiSettings& settings,
+                                     std::string* out_summary,
+                                     std::atomic<bool>* cancel) {
+    if (history_.size() < 3) return false;
+
+    // 1. 将 history_ 划分为不可拆分的原子块：每个 Assistant(tool_calls) 与其后紧邻的全部 Tool 结果必须归属同一块。
+    struct MsgBlock {
+        size_t begin = 0;
+        size_t end = 0;
+    };
+    std::vector<MsgBlock> blocks;
+    blocks.reserve(history_.size());
+    size_t i = 0;
+    while (i < history_.size()) {
+        const size_t start = i;
+        const auto& m = history_[i];
+        if (m.role == AiMessageRole::Assistant && !m.tool_calls.empty()) {
+            ++i;
+            while (i < history_.size() && history_[i].role == AiMessageRole::Tool) {
+                ++i;
+            }
+            blocks.push_back({start, i});
+        } else if (m.role == AiMessageRole::Tool) {
+            ++i;
+            while (i < history_.size() && history_[i].role == AiMessageRole::Tool) {
+                ++i;
+            }
+            if (!blocks.empty()) {
+                blocks.back().end = i;
+            } else {
+                blocks.push_back({start, i});
+            }
+        } else {
+            ++i;
+            blocks.push_back({start, i});
+        }
+    }
+
+    if (blocks.size() < 3) return false;
+
+    // 2. 选择切分点：保留最近若干原子块完整不动，压缩较早前缀 [0, cut_msg_idx)
+    size_t keep_blocks = 1;
+    if (blocks.size() >= 8) keep_blocks = 4;
+    else if (blocks.size() >= 5) keep_blocks = 3;
+    else if (blocks.size() >= 4) keep_blocks = 2;
+    else keep_blocks = 1;
+
+    size_t cut_block = blocks.size() - keep_blocks;
+    if (history_[blocks[cut_block].begin].role != AiMessageRole::User) {
+        // 优先向后对齐到最近的 User 边界（保证至少保留 1 个完整块，同时最大化释放旧工具大块）
+        bool aligned = false;
+        for (size_t cand = cut_block + 1; cand < blocks.size(); ++cand) {
+            if (history_[blocks[cand].begin].role == AiMessageRole::User) {
+                cut_block = cand;
+                aligned = true;
+                break;
+            }
+        }
+        if (!aligned) {
+            for (size_t cand = cut_block; cand >= 2; --cand) {
+                if (history_[blocks[cand - 1].begin].role == AiMessageRole::User) {
+                    cut_block = cand - 1;
+                    aligned = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (cut_block == 0 || cut_block >= blocks.size()) return false;
+
+    const size_t cut_msg_idx = blocks[cut_block].begin;
+    if (cut_msg_idx == 0 || cut_msg_idx >= history_.size()) return false;
+    // 防御性不变量检查：保留后缀的起点绝不能是孤立的 Tool 消息
+    if (history_[cut_msg_idx].role == AiMessageRole::Tool) return false;
+
+    // 3. 优先调用模型生成高质量中文摘要；离线/无配置/失败时自动退回确定性本地提炼摘要
+    std::string summary;
+    const IdeAiModelProfile* active_prof = active_ai_profile(settings);
+    const int32_t ctx_window = active_prof ? std::clamp(active_prof->context_window, 4096, 2000000) : 128000;
+    const bool can_call_model = !trim_copy(settings.model).empty() &&
+                                (has_custom_completion_fn_ || !trim_copy(settings.base_url).empty());
+    if (can_call_model) {
+        if (cancel && cancel->load()) return false;
+        const size_t max_transcript_bytes = std::min<size_t>(24000u, static_cast<size_t>(ctx_window) * 2u);
+        const std::string transcript = build_transcript_for_compaction(history_, cut_msg_idx, max_transcript_bytes);
+        AiCompletionRequest sum_req;
+        sum_req.settings = settings;
+        sum_req.settings.temperature = 0.2;
+        sum_req.max_tokens = 1024;
+        sum_req.stream = false;
+
+        AiChatMessage sys_m;
+        sys_m.role = AiMessageRole::System;
+        sys_m.content = "你是对话历史压缩器。请用简洁中文要点总结较早轮次中：用户的核心需求、已修改的窗口/程序集/文件、已确认的 SDK 结论或编译错误、以及尚未完成的事项。不要虚构细节，控制在 400 字以内。";
+        sum_req.messages.push_back(std::move(sys_m));
+
+        AiChatMessage usr_m;
+        usr_m.role = AiMessageRole::User;
+        usr_m.content = "请压缩以下较早对话记录：\n\n" + transcript;
+        sum_req.messages.push_back(std::move(usr_m));
+
+        AiStreamCallbacks dummy_cbs;
+        const AiCompletionResponse sum_resp = completion_fn_(sum_req, dummy_cbs, cancel);
+        if (sum_resp.cancelled || (cancel && cancel->load())) return false;
+        if (sum_resp.ok) {
+            summary = trim_copy(sum_resp.text);
+        }
+    }
+
+    if (summary.empty()) {
+        summary = build_local_extractive_summary(history_, cut_msg_idx);
+    }
+
+    // 4. 重建 history_：摘要消息 + （若保留后缀以 User 开头则插入简短 Assistant 确认以兼容 Anthropic 交替约束） + 保留后缀
+    std::vector<AiChatMessage> compacted;
+    compacted.reserve((history_.size() - cut_msg_idx) + 2);
+
+    AiChatMessage sum_user;
+    sum_user.role = AiMessageRole::User;
+    sum_user.content = "[对话历史已压缩，以下是较早轮次的关键摘要]\n" + summary;
+    compacted.push_back(std::move(sum_user));
+
+    if (history_[cut_msg_idx].role == AiMessageRole::User) {
+        AiChatMessage sum_ack;
+        sum_ack.role = AiMessageRole::Assistant;
+        sum_ack.content = "已了解较早对话摘要，我将在此基础上继续处理后续需求。";
+        compacted.push_back(std::move(sum_ack));
+    }
+
+    for (size_t k = cut_msg_idx; k < history_.size(); ++k) {
+        compacted.push_back(std::move(history_[k]));
+    }
+    history_ = std::move(compacted);
+    last_provider_prompt_tokens_ = 0;
+
+    if (out_summary) *out_summary = summary;
+    return true;
 }
 
 AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
@@ -3222,12 +3539,17 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
                                            const SdkMetadataIndex& sdk,
                                            const AiHostHooks& hooks,
                                            const AiAgentCallbacks& callbacks,
-                                           std::atomic<bool>* cancel) {
+                                           std::atomic<bool>* cancel,
+                                           std::vector<AiImageAttachment> images) {
     AiAgentTurnResult res;
-    if (trim_copy(user_message).empty()) {
-        res.error = "用户输入为空。";
-        if (callbacks.on_error) callbacks.on_error(res.error);
-        return res;
+    std::string effective_user_msg = user_message;
+    if (trim_copy(effective_user_msg).empty()) {
+        if (images.empty()) {
+            res.error = "用户输入为空。";
+            if (callbacks.on_error) callbacks.on_error(res.error);
+            return res;
+        }
+        effective_user_msg = "请结合附图分析并回答。";
     }
 
     if (!has_explicit_knowledge_) {
@@ -3246,16 +3568,22 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
 
     AiChatMessage user_msg;
     user_msg.role = AiMessageRole::User;
-    user_msg.content = user_message;
+    user_msg.content = std::move(effective_user_msg);
+    user_msg.images = std::move(images);
     history_.push_back(std::move(user_msg));
 
     const auto tool_defs = builtin_ai_tool_definitions();
     const int32_t max_steps = std::clamp(settings.max_turns, 1, 40);
+    const IdeAiModelProfile* active_prof = active_ai_profile(settings);
+    const int32_t ctx_window = active_prof ? std::clamp(active_prof->context_window, 4096, 2000000) : 128000;
+    const int32_t max_out_tokens = active_prof ? std::clamp(active_prof->max_tokens, 16, 65536) : 4096;
+    const int64_t auto_compact_threshold = (static_cast<int64_t>(ctx_window) * 80) / 100;
 
     bool turn_snapshot_taken = false;
     std::optional<eobjparse::Project> pending_snapshot;
     bool pending_prev_dirty = false;
     bool turn_mutated = false;
+    AiTokenUsage turn_usage;
 
     auto commit_turn_snapshot_if_mutated = [&]() noexcept {
         if (turn_mutated && pending_snapshot.has_value()) {
@@ -3263,6 +3591,12 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             last_turn_prev_dirty_ = pending_prev_dirty;
             pending_snapshot.reset();
         }
+    };
+    auto finalize_usage_fields = [&]() {
+        last_turn_usage_ = turn_usage;
+        res.usage = turn_usage;
+        res.cumulative_usage = cumulative_usage_;
+        res.estimated_context_tokens = estimate_context_tokens_with_prompt(sys_prompt);
     };
     struct TurnSnapshotScopeGuard {
         decltype(commit_turn_snapshot_if_mutated)& fn;
@@ -3272,11 +3606,34 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
     for (int32_t step = 0; step < max_steps; ++step) {
         if (cancel && cancel->load()) {
             commit_turn_snapshot_if_mutated();
+            finalize_usage_fields();
             res.cancelled = true;
             res.project_modified = turn_mutated;
             res.error = "已取消本轮 AI 任务。";
             if (callbacks.on_error) callbacks.on_error(res.error);
             return res;
+        }
+
+        // 上下文超过活跃模型上限 80% 时，自动触发安全历史压缩（永不拆分工具调用对）
+        int64_t step_est_ctx = estimate_context_tokens_with_prompt(sys_prompt);
+        if (step_est_ctx > auto_compact_threshold && history_.size() >= 4) {
+            if (callbacks.on_status) callbacks.on_status("上下文接近上限，正在自动压缩较早对话历史…");
+            std::string auto_summary;
+            if (compact_history(settings, &auto_summary, cancel)) {
+                step_est_ctx = estimate_context_tokens_with_prompt(sys_prompt);
+                if (callbacks.on_status) {
+                    callbacks.on_status("已自动压缩较早对话历史（当前约 " + std::to_string(step_est_ctx) + " tokens）。");
+                }
+            }
+            if (cancel && cancel->load()) {
+                commit_turn_snapshot_if_mutated();
+                finalize_usage_fields();
+                res.cancelled = true;
+                res.project_modified = turn_mutated;
+                res.error = "已取消本轮 AI 任务。";
+                if (callbacks.on_error) callbacks.on_error(res.error);
+                return res;
+            }
         }
 
         res.steps_executed = step + 1;
@@ -3288,6 +3645,7 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         req.settings = settings;
         req.tools = tool_defs;
         req.stream = true;
+        req.max_tokens = max_out_tokens;
         req.messages.reserve(history_.size() + 1);
         AiChatMessage sys_msg;
         sys_msg.role = AiMessageRole::System;
@@ -3298,10 +3656,30 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         AiStreamCallbacks stream_cbs;
         stream_cbs.on_text_delta = callbacks.on_text_delta;
         stream_cbs.on_reasoning_delta = callbacks.on_reasoning_delta;
+        stream_cbs.on_usage = [&](const AiTokenUsage& live_usage) {
+            if (!callbacks.on_usage) return;
+            AiTokenUsage projected = cumulative_usage_;
+            accumulate_token_usage(projected, live_usage);
+            const int64_t cur_ctx = live_usage.prompt_tokens > 0 ? live_usage.prompt_tokens : step_est_ctx;
+            callbacks.on_usage(live_usage, projected, cur_ctx);
+        };
 
         const AiCompletionResponse resp = completion_fn_(req, stream_cbs, cancel);
+
+        // 即便流式过程中被取消，也记录已经收到的部分用量与速度
+        if (resp.usage.prompt_tokens > 0 || resp.usage.completion_tokens > 0 ||
+            resp.usage.total_tokens > 0 || resp.usage.elapsed_ms > 0.0) {
+            if (resp.usage.prompt_tokens > 0) {
+                last_provider_prompt_tokens_ = resp.usage.prompt_tokens;
+            }
+            accumulate_token_usage(turn_usage, resp.usage);
+            accumulate_token_usage(cumulative_usage_, resp.usage);
+        }
+
         if (resp.cancelled || (cancel && cancel->load())) {
             commit_turn_snapshot_if_mutated();
+            finalize_usage_fields();
+            if (callbacks.on_usage) callbacks.on_usage(resp.usage, cumulative_usage_, res.estimated_context_tokens);
             res.cancelled = true;
             res.project_modified = turn_mutated;
             res.error = resp.error.empty() ? "已取消本轮 AI 任务。" : resp.error;
@@ -3310,6 +3688,7 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         }
         if (!resp.ok) {
             commit_turn_snapshot_if_mutated();
+            finalize_usage_fields();
             res.project_modified = turn_mutated;
             res.error = resp.error.empty() ? "AI 模型调用失败。" : resp.error;
             if (callbacks.on_error) callbacks.on_error(res.error);
@@ -3323,11 +3702,20 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         asst_msg.tool_calls = resp.tool_calls;
         history_.push_back(std::move(asst_msg));
 
+        const int64_t post_step_ctx = estimate_context_tokens_with_prompt(sys_prompt);
+        if (callbacks.on_usage) {
+            const int64_t display_ctx = resp.usage.prompt_tokens > 0
+                ? std::max(post_step_ctx, resp.usage.prompt_tokens + resp.usage.completion_tokens)
+                : post_step_ctx;
+            callbacks.on_usage(resp.usage, cumulative_usage_, display_ctx);
+        }
+
         if (resp.tool_calls.empty()) {
             res.ok = true;
             res.project_modified = turn_mutated;
             res.final_text = resp.text;
             commit_turn_snapshot_if_mutated();
+            finalize_usage_fields();
             if (callbacks.on_complete) callbacks.on_complete(res.final_text);
             return res;
         }
@@ -3345,6 +3733,7 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
                     history_.push_back(std::move(cmsg));
                 }
                 commit_turn_snapshot_if_mutated();
+                finalize_usage_fields();
                 res.cancelled = true;
                 res.project_modified = turn_mutated;
                 res.error = "已取消本轮 AI 任务。";
@@ -3381,11 +3770,32 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             tool_msg.tool_call_id = tc.id;
             tool_msg.tool_name = tc.name;
             tool_msg.content = exec_res.result_json;
+
+            // 当活跃模型具备视觉能力且 capture_designer_preview 成功时，自动附带预览截图供模型目视检查 UI 布局
+            if (exec_res.ok && tc.name == "capture_designer_preview" && active_prof && active_prof->supports_vision) {
+                DocPtr rdoc(yyjson_read(exec_res.result_json.data(), exec_res.result_json.size(), 0), &yyjson_doc_free);
+                yyjson_val* rroot = rdoc ? yyjson_doc_get_root(rdoc.get()) : nullptr;
+                yyjson_val* png_v = rroot ? yyjson_obj_get(rroot, "pngPath") : nullptr;
+                if (png_v && yyjson_is_str(png_v)) {
+                    const std::string png_path(yyjson_get_str(png_v), yyjson_get_len(png_v));
+                    yyjson_val* form_v = yyjson_obj_get(rroot, "formName");
+                    const std::string form_label = (form_v && yyjson_is_str(form_v))
+                        ? ("设计器预览:" + std::string(yyjson_get_str(form_v), yyjson_get_len(form_v)))
+                        : std::string("设计器预览");
+                    AiImageAttachment preview_att;
+                    std::string img_err;
+                    if (encode_image_file_to_attachment(png_path, preview_att, img_err, form_label)) {
+                        tool_msg.images.push_back(std::move(preview_att));
+                    }
+                }
+            }
+
             history_.push_back(std::move(tool_msg));
         }
     }
 
     commit_turn_snapshot_if_mutated();
+    finalize_usage_fields();
     res.project_modified = turn_mutated;
     res.error = "已达到最大工具调用轮数上限（" + std::to_string(max_steps) + "），可点击下方「继续」接着执行。";
     if (callbacks.on_error) callbacks.on_error(res.error);

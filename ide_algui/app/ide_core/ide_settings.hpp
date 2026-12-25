@@ -303,8 +303,22 @@ bool save_ide_lib_meta_cache(const std::unordered_map<std::string, IdeLibCacheEn
                              const std::string& cache_path_override_utf8 = {});
 
 // ---- 内置 AI Agent 通用协议配置（持久化到 settings.json 的 "ai" 节） ----------
-struct IdeAiSettings {
+struct IdeAiModelProfile {
+    std::string id;                         // 稳定唯一标识（如 "default" 或 "profile_1"）
+    std::string name;                       // 显示名称（如 "DeepSeek" / "Claude Sonnet"）
     std::string protocol = "openai_compat"; // "openai_compat" (/chat/completions), "anthropic" (/messages), 或 "openai_responses" (/responses)
+    std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://127.0.0.1:11434/v1"
+    std::string api_key;                    // 留空时运行期回退环境变量 EASYCORE_AI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
+    std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"
+    int32_t     context_window = 128000;    // 上下文窗口上限（token），限制 4096..2000000
+    int32_t     max_tokens = 4096;          // 单次最大输出 token，限制 16..65536
+    bool        supports_vision = false;    // 是否支持多模态图片输入
+
+    bool operator==(const IdeAiModelProfile&) const = default;
+};
+
+struct IdeAiSettings {
+    std::string protocol = "openai_compat"; // 与当前激活预设镜像同步，保持旧调用方 100% 兼容
     std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://127.0.0.1:11434/v1"
     std::string api_key;                    // 留空时运行期回退环境变量 EASYCORE_AI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
     std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"
@@ -312,8 +326,17 @@ struct IdeAiSettings {
     double      temperature = 0.2;          // 限制 0.0..2.0
     bool        auto_check = true;          // 写完代码/UI 后自动提示/执行编译校验
 
+    std::vector<IdeAiModelProfile> profiles;
+    std::string                    active_profile_id;
+
     bool operator==(const IdeAiSettings&) const = default;
 };
+
+const IdeAiModelProfile* active_ai_profile(const IdeAiSettings& settings) noexcept;
+
+bool switch_active_ai_profile(IdeAiSettings& settings, std::string_view id_or_name);
+
+void sync_ai_settings_active_fields(IdeAiSettings& settings);
 
 IdeAiSettings load_ide_ai_settings(const std::string& path_override_utf8 = {});
 

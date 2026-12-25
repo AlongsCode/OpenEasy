@@ -40,13 +40,32 @@ enum class AiMessageRole : uint8_t {
     Tool      = 3,
 };
 
+struct AiImageAttachment {
+    std::string mime_type;   // 例如 "image/png" / "image/jpeg" / "image/webp"
+    std::string base64_data; // 标准 Base64（无换行）
+    std::string label;       // 展示标签（文件名 / 剪贴板截图 / 设计器预览）
+    int32_t     width = 0;
+    int32_t     height = 0;
+};
+
+struct AiTokenUsage {
+    int64_t prompt_tokens = 0;
+    int64_t completion_tokens = 0;
+    int64_t cached_tokens = 0;
+    int64_t total_tokens = 0;
+    double  ttft_ms = 0.0;
+    double  elapsed_ms = 0.0;
+    double  tokens_per_sec = 0.0;
+};
+
 struct AiChatMessage {
-    AiMessageRole           role = AiMessageRole::User;
-    std::string             content;
-    std::string             reasoning_content;
-    std::vector<AiToolCall> tool_calls;   // role == Assistant 时填充
-    std::string             tool_call_id; // role == Tool 时填充
-    std::string             tool_name;    // role == Tool 时可选记录工具名
+    AiMessageRole                  role = AiMessageRole::User;
+    std::string                    content;
+    std::string                    reasoning_content;
+    std::vector<AiToolCall>        tool_calls;   // role == Assistant 时填充
+    std::string                    tool_call_id; // role == Tool 时填充
+    std::string                    tool_name;    // role == Tool 时可选记录工具名
+    std::vector<AiImageAttachment> images;       // 多模态图片附件（User 或工具视觉观察）
 };
 
 struct AiCompletionRequest {
@@ -58,8 +77,9 @@ struct AiCompletionRequest {
 };
 
 struct AiStreamCallbacks {
-    std::function<void(std::string_view)> on_text_delta;
-    std::function<void(std::string_view)> on_reasoning_delta;
+    std::function<void(std::string_view)>    on_text_delta;
+    std::function<void(std::string_view)>    on_reasoning_delta;
+    std::function<void(const AiTokenUsage&)> on_usage;
 };
 
 struct AiCompletionResponse {
@@ -71,6 +91,7 @@ struct AiCompletionResponse {
     std::vector<AiToolCall> tool_calls;
     std::string             finish_reason;
     std::string             error;
+    AiTokenUsage            usage;
 };
 
 struct AiParsedEndpoint {
@@ -86,6 +107,26 @@ struct AiParsedEndpoint {
 
 // 解析并校验 AI 服务地址（远端强制 HTTPS；仅 localhost / 127.0.0.1 / [::1] 允许 HTTP；自动补齐端点后缀）
 AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol protocol);
+
+// 解析并校验 AI 模型列表端点（自动转换为 .../models）
+AiParsedEndpoint resolve_ai_models_endpoint(std::string_view base_url, AiProtocol protocol);
+
+// 解析 GET /models 响应 JSON（兼容 OpenAI / Anthropic data[].id 与 Ollama models[].name）
+bool parse_ai_models_response_json(std::string_view response_body,
+                                   std::vector<std::string>& out_models,
+                                   std::string& out_error);
+
+// 标准 Base64 编码与磁盘图片编码为多模态附件（跨平台纯 C++，限 16 MiB）
+std::string base64_encode(const uint8_t* data, size_t len);
+std::string base64_encode(std::string_view bytes);
+bool encode_image_file_to_attachment(const std::string& path_utf8,
+                                     AiImageAttachment& out_attachment,
+                                     std::string& out_error,
+                                     const std::string& label_override = {});
+
+// 轻量中英文混合 token 估算（用于上下文窗口计量与无 usage 字段时的速率兜底）
+int64_t estimate_text_tokens(std::string_view text) noexcept;
+int64_t estimate_message_tokens(const AiChatMessage& msg) noexcept;
 
 // 构造 OpenAI Chat Completions / Responses 或 Anthropic 协议 JSON 请求体（纯内存，离线可单测）
 std::string build_ai_request_body_json(const AiCompletionRequest& req, std::string* out_error = nullptr);
@@ -109,6 +150,7 @@ private:
     void handle_anthropic_data(std::string_view event_name, std::string_view payload);
     void emit_text(std::string_view chunk);
     void emit_reasoning(std::string_view chunk);
+    void emit_usage();
     void flush_utf8_carry();
     bool try_parse_plain_json_fallback(AiCompletionResponse& out_response);
 
@@ -124,11 +166,13 @@ private:
     bool        has_error_ = false;
     std::string error_;
 
-    std::string utf8_text_carry_;
-    std::string utf8_reason_carry_;
-    std::string text_;
-    std::string reasoning_;
-    std::string finish_reason_;
+    std::string  utf8_text_carry_;
+    std::string  utf8_reason_carry_;
+    std::string  text_;
+    std::string  reasoning_;
+    std::string  finish_reason_;
+    AiTokenUsage usage_;
+    bool         has_usage_ = false;
 
     struct PendingTool {
         std::string id;
@@ -147,6 +191,12 @@ private:
 AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
                                           const AiStreamCallbacks& callbacks = {},
                                           std::atomic<bool>* cancel = nullptr);
+
+// 拉取远端模型列表（GET .../models）
+bool fetch_ai_models(const IdeAiSettings& settings,
+                     std::vector<std::string>& out_models,
+                     std::string& out_error,
+                     std::atomic<bool>* cancel = nullptr);
 
 // 轻量连通测试（验证地址、密钥、模型与流式响应）
 bool test_ai_connection(const IdeAiSettings& settings,

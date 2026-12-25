@@ -100,18 +100,24 @@ struct AiAgentCallbacks {
     std::function<void(const std::string& call_id, const std::string& tool, const std::string& args_json)> on_tool_start;
     std::function<void(const std::string& call_id, const std::string& tool, bool ok, const std::string& result_json)> on_tool_finish;
     std::function<void(std::string_view)>                                                      on_status;
+    std::function<void(const AiTokenUsage& step_usage,
+                       const AiTokenUsage& cumulative_usage,
+                       int64_t estimated_context_tokens)>                                      on_usage;
     std::function<void(const std::string& final_text)>                                         on_complete;
     std::function<void(const std::string& error)>                                              on_error;
 };
 
 struct AiAgentTurnResult {
-    bool        ok = false;
-    bool        cancelled = false;
-    int32_t     steps_executed = 0;
-    int32_t     tool_calls_executed = 0;
-    bool        project_modified = false;
-    std::string final_text;
-    std::string error;
+    bool         ok = false;
+    bool         cancelled = false;
+    int32_t      steps_executed = 0;
+    int32_t      tool_calls_executed = 0;
+    bool         project_modified = false;
+    std::string  final_text;
+    std::string  error;
+    AiTokenUsage usage;
+    AiTokenUsage cumulative_usage;
+    int64_t      estimated_context_tokens = 0;
 };
 
 class AiAgentSession {
@@ -122,11 +128,22 @@ public:
     void restore_history(std::vector<AiChatMessage> history) {
         history_ = std::move(history);
         last_turn_snapshot_.reset();
+        last_turn_usage_ = {};
+        cumulative_usage_ = {};
+        last_provider_prompt_tokens_ = 0;
     }
     void set_completion_fn(AiCompletionFn fn);
     void set_workspace_knowledge(AiWorkspaceKnowledge knowledge);
     const AiWorkspaceKnowledge& workspace_knowledge() const noexcept { return knowledge_; }
     const std::vector<AiChatMessage>& history() const noexcept { return history_; }
+    const AiTokenUsage& last_turn_usage() const noexcept { return last_turn_usage_; }
+    const AiTokenUsage& cumulative_usage() const noexcept { return cumulative_usage_; }
+
+    int64_t estimate_context_tokens(const IdeProjectDoc& doc, const IdeAiSettings& settings) const;
+
+    bool compact_history(const IdeAiSettings& settings,
+                         std::string* out_summary = nullptr,
+                         std::atomic<bool>* cancel = nullptr);
 
     AiAgentTurnResult run_turn(const std::string& user_message,
                                const IdeAiSettings& settings,
@@ -134,7 +151,8 @@ public:
                                const SdkMetadataIndex& sdk,
                                const AiHostHooks& hooks = {},
                                const AiAgentCallbacks& callbacks = {},
-                               std::atomic<bool>* cancel = nullptr);
+                               std::atomic<bool>* cancel = nullptr,
+                               std::vector<AiImageAttachment> images = {});
 
     bool can_undo_last_turn() const noexcept { return last_turn_snapshot_.has_value(); }
     bool undo_last_turn(IdeProjectDoc& doc,
@@ -143,13 +161,18 @@ public:
 
 private:
     std::string build_system_prompt(const IdeProjectDoc& doc, const IdeAiSettings& settings) const;
+    int64_t estimate_context_tokens_with_prompt(std::string_view sys_prompt) const;
 
     AiCompletionFn                     completion_fn_;
+    bool                               has_custom_completion_fn_ = false;
     AiWorkspaceKnowledge               knowledge_;
     bool                               has_explicit_knowledge_ = false;
     std::vector<AiChatMessage>         history_;
     std::optional<eobjparse::Project>  last_turn_snapshot_;
     bool                               last_turn_prev_dirty_ = false;
+    AiTokenUsage                       last_turn_usage_;
+    AiTokenUsage                       cumulative_usage_;
+    int64_t                            last_provider_prompt_tokens_ = 0;
 };
 
 } // namespace easycore_ide::core

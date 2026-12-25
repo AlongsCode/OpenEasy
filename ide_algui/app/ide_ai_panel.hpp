@@ -35,6 +35,9 @@ void stop_ai_panel_turn(IdeApp& app);
 // 撤销 AI 上一轮对工程的全部修改并刷新 IDE 视图
 bool undo_ai_panel_last_turn(IdeApp& app);
 
+// 安全压缩较早对话历史（不拆分工具调用对），释放上下文预算
+bool compact_ai_panel_history(IdeApp& app);
+
 // 清空对话历史并开启新对话
 void reset_ai_panel_conversation(IdeApp& app);
 

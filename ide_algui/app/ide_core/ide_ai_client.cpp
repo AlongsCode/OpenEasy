@@ -6,16 +6,19 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
-#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -144,6 +147,264 @@ bool responses_model_rejects_temperature(std::string_view model) noexcept {
     };
     return has_prefix("o1") || has_prefix("o3") || has_prefix("o4") || has_prefix("gpt-5");
 }
+
+int64_t json_i64(yyjson_val* obj, const char* key) noexcept {
+    if (!obj || !yyjson_is_obj(obj)) return 0;
+    yyjson_val* v = yyjson_obj_get(obj, key);
+    if (!v) return 0;
+    if (yyjson_is_int(v)) return std::max<int64_t>(0, yyjson_get_sint(v));
+    if (yyjson_is_uint(v)) {
+        const uint64_t u = yyjson_get_uint(v);
+        return u > static_cast<uint64_t>(INT64_MAX) ? INT64_MAX : static_cast<int64_t>(u);
+    }
+    if (yyjson_is_num(v)) {
+        const double d = yyjson_get_num(v);
+        return (std::isfinite(d) && d > 0.0) ? static_cast<int64_t>(d) : 0;
+    }
+    return 0;
+}
+
+bool parse_openai_usage_obj(yyjson_val* usage, AiTokenUsage& dst) noexcept {
+    if (!usage || !yyjson_is_obj(usage)) return false;
+    bool updated = false;
+    if (yyjson_obj_get(usage, "prompt_tokens") != nullptr) {
+        dst.prompt_tokens = json_i64(usage, "prompt_tokens");
+        updated = true;
+    } else if (yyjson_obj_get(usage, "input_tokens") != nullptr) {
+        dst.prompt_tokens = json_i64(usage, "input_tokens");
+        updated = true;
+    }
+    if (yyjson_obj_get(usage, "completion_tokens") != nullptr) {
+        dst.completion_tokens = json_i64(usage, "completion_tokens");
+        updated = true;
+    } else if (yyjson_obj_get(usage, "output_tokens") != nullptr) {
+        dst.completion_tokens = json_i64(usage, "output_tokens");
+        updated = true;
+    }
+    if (yyjson_obj_get(usage, "total_tokens") != nullptr) {
+        dst.total_tokens = json_i64(usage, "total_tokens");
+        updated = true;
+    }
+    if (yyjson_val* ptd = yyjson_obj_get(usage, "prompt_tokens_details"); yyjson_is_obj(ptd)) {
+        if (yyjson_obj_get(ptd, "cached_tokens") != nullptr) {
+            dst.cached_tokens = json_i64(ptd, "cached_tokens");
+            updated = true;
+        }
+    } else if (yyjson_obj_get(usage, "prompt_cache_hit_tokens") != nullptr) {
+        dst.cached_tokens = json_i64(usage, "prompt_cache_hit_tokens");
+        updated = true;
+    }
+    if (updated && dst.total_tokens <= 0 && (dst.prompt_tokens > 0 || dst.completion_tokens > 0)) {
+        dst.total_tokens = dst.prompt_tokens + dst.completion_tokens;
+    }
+    return updated;
+}
+
+bool parse_responses_usage_obj(yyjson_val* usage, AiTokenUsage& dst) noexcept {
+    if (!usage || !yyjson_is_obj(usage)) return false;
+    bool updated = false;
+    if (yyjson_obj_get(usage, "input_tokens") != nullptr) {
+        dst.prompt_tokens = json_i64(usage, "input_tokens");
+        updated = true;
+    } else if (yyjson_obj_get(usage, "prompt_tokens") != nullptr) {
+        dst.prompt_tokens = json_i64(usage, "prompt_tokens");
+        updated = true;
+    }
+    if (yyjson_obj_get(usage, "output_tokens") != nullptr) {
+        dst.completion_tokens = json_i64(usage, "output_tokens");
+        updated = true;
+    } else if (yyjson_obj_get(usage, "completion_tokens") != nullptr) {
+        dst.completion_tokens = json_i64(usage, "completion_tokens");
+        updated = true;
+    }
+    if (yyjson_obj_get(usage, "total_tokens") != nullptr) {
+        dst.total_tokens = json_i64(usage, "total_tokens");
+        updated = true;
+    }
+    if (yyjson_val* itd = yyjson_obj_get(usage, "input_tokens_details"); yyjson_is_obj(itd)) {
+        if (yyjson_obj_get(itd, "cached_tokens") != nullptr) {
+            dst.cached_tokens = json_i64(itd, "cached_tokens");
+            updated = true;
+        }
+    }
+    if (updated && dst.total_tokens <= 0 && (dst.prompt_tokens > 0 || dst.completion_tokens > 0)) {
+        dst.total_tokens = dst.prompt_tokens + dst.completion_tokens;
+    }
+    return updated;
+}
+
+bool parse_anthropic_usage_obj(yyjson_val* usage, AiTokenUsage& dst) noexcept {
+    if (!usage || !yyjson_is_obj(usage)) return false;
+    bool updated = false;
+    if (yyjson_obj_get(usage, "input_tokens") != nullptr) {
+        const int64_t v = json_i64(usage, "input_tokens");
+        if (v > 0 || dst.prompt_tokens == 0) dst.prompt_tokens = v;
+        updated = true;
+    }
+    if (yyjson_obj_get(usage, "cache_read_input_tokens") != nullptr) {
+        const int64_t v = json_i64(usage, "cache_read_input_tokens");
+        if (v > 0 || dst.cached_tokens == 0) dst.cached_tokens = v;
+        updated = true;
+    }
+    if (yyjson_obj_get(usage, "output_tokens") != nullptr) {
+        dst.completion_tokens = json_i64(usage, "output_tokens");
+        updated = true;
+    }
+    if (updated) {
+        dst.total_tokens = dst.prompt_tokens + dst.completion_tokens;
+    }
+    return updated;
+}
+
+std::filesystem::path fs_path_from_utf8_local(std::string_view utf8) {
+    const auto* p = reinterpret_cast<const char8_t*>(utf8.data());
+    return std::filesystem::path(p, p + utf8.size());
+}
+
+bool detect_image_meta(const uint8_t* data, size_t len, std::string_view ext_lower,
+                       std::string& out_mime, int32_t& out_w, int32_t& out_h) {
+    out_mime.clear();
+    out_w = 0;
+    out_h = 0;
+    if (len >= 24 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 &&
+        data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A) {
+        out_mime = "image/png";
+        out_w = static_cast<int32_t>((uint32_t(data[16]) << 24) | (uint32_t(data[17]) << 16) |
+                                     (uint32_t(data[18]) << 8) | uint32_t(data[19]));
+        out_h = static_cast<int32_t>((uint32_t(data[20]) << 24) | (uint32_t(data[21]) << 16) |
+                                     (uint32_t(data[22]) << 8) | uint32_t(data[23]));
+        return true;
+    }
+    if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
+        out_mime = "image/jpeg";
+        size_t pos = 2;
+        while (pos + 4 <= len) {
+            while (pos < len && data[pos] == 0xFF) ++pos;
+            if (pos >= len) break;
+            const uint8_t marker = data[pos++];
+            if (marker == 0xD9 || marker == 0xDA) break;
+            if (pos + 2 > len) break;
+            const uint16_t seg_len = static_cast<uint16_t>((uint16_t(data[pos]) << 8) | uint16_t(data[pos + 1]));
+            if (seg_len < 2 || pos + seg_len > len) break;
+            if ((marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) ||
+                (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
+                if (pos + 7 <= len) {
+                    out_h = static_cast<int32_t>((uint16_t(data[pos + 3]) << 8) | uint16_t(data[pos + 4]));
+                    out_w = static_cast<int32_t>((uint16_t(data[pos + 5]) << 8) | uint16_t(data[pos + 6]));
+                }
+                break;
+            }
+            pos += seg_len;
+        }
+        return true;
+    }
+    if (len >= 12 && std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "WEBP", 4) == 0) {
+        out_mime = "image/webp";
+        return true;
+    }
+    if (len >= 10 && (std::memcmp(data, "GIF87a", 6) == 0 || std::memcmp(data, "GIF89a", 6) == 0)) {
+        out_mime = "image/gif";
+        out_w = static_cast<int32_t>(uint16_t(data[6]) | (uint16_t(data[7]) << 8));
+        out_h = static_cast<int32_t>(uint16_t(data[8]) | (uint16_t(data[9]) << 8));
+        return true;
+    }
+    if (len >= 26 && data[0] == 'B' && data[1] == 'M') {
+        out_mime = "image/bmp";
+        int32_t bw = 0, bh = 0;
+        std::memcpy(&bw, data + 18, 4);
+        std::memcpy(&bh, data + 22, 4);
+        out_w = std::abs(bw);
+        out_h = std::abs(bh);
+        return true;
+    }
+    if (ext_lower == ".png") { out_mime = "image/png"; return true; }
+    if (ext_lower == ".jpg" || ext_lower == ".jpeg") { out_mime = "image/jpeg"; return true; }
+    if (ext_lower == ".webp") { out_mime = "image/webp"; return true; }
+    if (ext_lower == ".gif") { out_mime = "image/gif"; return true; }
+    if (ext_lower == ".bmp") { out_mime = "image/bmp"; return true; }
+    return false;
+}
+
+bool has_valid_image(const std::vector<AiImageAttachment>& images) noexcept {
+    for (const auto& img : images) {
+        if (!img.base64_data.empty()) return true;
+    }
+    return false;
+}
+
+std::string make_image_data_uri(const AiImageAttachment& img) {
+    const std::string mime = img.mime_type.empty() ? "image/png" : img.mime_type;
+    std::string out;
+    out.reserve(13 + mime.size() + img.base64_data.size());
+    out += "data:";
+    out += mime;
+    out += ";base64,";
+    out += img.base64_data;
+    return out;
+}
+
+#ifdef _WIN32
+// 互斥保护请求句柄：先完成所有 WinHttpSetOption，仅在主线程进入阻塞 I/O 期间允许看门狗关闭句柄，
+// 彻底避免关闭后句柄被并发使用/复用；正常结束时通过 condition_variable 立即唤醒退出。
+struct WinHttpRequestGuard {
+    std::mutex              mu;
+    std::condition_variable cv;
+    HINTERNET               handle = nullptr;
+    bool                    in_io = false;
+    bool                    aborted_by_cancel = false;
+    bool                    finished = false;
+    std::atomic<bool>*      cancel_flag = nullptr;
+    std::thread             watcher;
+
+    WinHttpRequestGuard(HINTERNET h, std::atomic<bool>* c) : handle(h), cancel_flag(c) {}
+
+    bool arm_for_io() {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!handle || (cancel_flag && cancel_flag->load())) return false;
+        in_io = true;
+        if (cancel_flag && !watcher.joinable()) {
+            watcher = std::thread([this] {
+                std::unique_lock<std::mutex> wlk(mu);
+                for (;;) {
+                    if (finished) return;
+                    if (cancel_flag->load() && in_io && handle) {
+                        WinHttpCloseHandle(handle);
+                        handle = nullptr;
+                        aborted_by_cancel = true;
+                        return;
+                    }
+                    cv.wait_for(wlk, std::chrono::milliseconds(25), [&] { return finished; });
+                }
+            });
+        }
+        return true;
+    }
+
+    void disarm_after_io() {
+        std::lock_guard<std::mutex> lk(mu);
+        in_io = false;
+    }
+
+    bool was_aborted() {
+        std::lock_guard<std::mutex> lk(mu);
+        return aborted_by_cancel;
+    }
+
+    ~WinHttpRequestGuard() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            finished = true;
+            in_io = false;
+            if (handle) {
+                WinHttpCloseHandle(handle);
+                handle = nullptr;
+            }
+        }
+        cv.notify_all();
+        if (watcher.joinable()) watcher.join();
+    }
+};
+#endif
 
 } // namespace
 
@@ -305,6 +566,244 @@ AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol proto
     return out;
 }
 
+AiParsedEndpoint resolve_ai_models_endpoint(std::string_view base_url, AiProtocol protocol) {
+    AiParsedEndpoint ep = resolve_ai_endpoint(base_url, protocol);
+    if (!ep.valid) return ep;
+
+    // 剥离 query，仅替换路径尾部端点为 /models
+    std::string path = ep.path;
+    std::string query;
+    if (const size_t qpos = path.find('?'); qpos != std::string::npos) {
+        query = path.substr(qpos);
+        path.resize(qpos);
+    }
+    while (!path.empty() && path.back() == '/') path.pop_back();
+
+    const std::string low_path = lower_ascii(path);
+    auto strip_tail = [&](std::string_view suf) -> bool {
+        if (low_path.ends_with(suf)) {
+            path.resize(path.size() - suf.size());
+            return true;
+        }
+        return false;
+    };
+    if (!strip_tail("/chat/completions") && !strip_tail("/responses") && !strip_tail("/messages")) {
+        // 如果用户原本传的就是 /models 则保留
+    }
+    if (path.empty()) {
+        path = "/v1/models";
+    } else if (!lower_ascii(path).ends_with("/models")) {
+        path += "/models";
+    }
+    const std::string full_path = path + query;
+
+    const std::string url_host = (ep.host.find(':') != std::string::npos) ? ("[" + ep.host + "]") : ep.host;
+    std::string origin = std::string(ep.is_https ? "https://" : "http://") + url_host;
+    const bool default_port = (ep.is_https && ep.port == 443u) || (!ep.is_https && ep.port == 80u);
+    if (!default_port) origin += ":" + std::to_string(ep.port);
+
+    ep.path = full_path;
+    ep.display_url = origin + path;
+    ep.full_url = origin + full_path;
+    return ep;
+}
+
+bool parse_ai_models_response_json(std::string_view response_body,
+                                   std::vector<std::string>& out_models,
+                                   std::string& out_error) {
+    out_models.clear();
+    out_error.clear();
+    const std::string trimmed = trim_copy(response_body);
+    if (trimmed.empty()) {
+        out_error = "模型列表接口返回空响应。";
+        return false;
+    }
+
+    using DocPtr = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
+    DocPtr doc(yyjson_read(trimmed.data(), trimmed.size(), 0), &yyjson_doc_free);
+    if (!doc) {
+        out_error = "无法解析模型列表 JSON：" + extract_ai_error_summary(trimmed, 0);
+        return false;
+    }
+    yyjson_val* root = yyjson_doc_get_root(doc.get());
+    if (!root) {
+        out_error = "模型列表 JSON 为空。";
+        return false;
+    }
+    if (yyjson_is_obj(root)) {
+        if (yyjson_val* err = yyjson_obj_get(root, "error"); err && !yyjson_is_null(err)) {
+            out_error = extract_ai_error_summary(trimmed, 0);
+            return false;
+        }
+    }
+
+    yyjson_val* arr = nullptr;
+    if (yyjson_is_obj(root)) {
+        arr = yyjson_obj_get(root, "data");
+        if (!yyjson_is_arr(arr)) arr = yyjson_obj_get(root, "models");
+    } else if (yyjson_is_arr(root)) {
+        arr = root;
+    }
+    if (!yyjson_is_arr(arr)) {
+        out_error = "服务端响应不包含模型数组（data/models）。";
+        return false;
+    }
+
+    std::unordered_set<std::string> seen;
+    size_t idx = 0, max = 0;
+    yyjson_val* item = nullptr;
+    yyjson_arr_foreach(arr, idx, max, item) {
+        std::string id;
+        if (yyjson_is_str(item)) {
+            id = trim_copy(std::string_view(yyjson_get_str(item), yyjson_get_len(item)));
+        } else if (yyjson_is_obj(item)) {
+            auto sv = json_str_view(item, "id");
+            if (sv.empty()) sv = json_str_view(item, "name");
+            if (sv.empty()) sv = json_str_view(item, "model");
+            id = trim_copy(sv);
+        }
+        if (!id.empty() && seen.insert(id).second) {
+            out_models.push_back(std::move(id));
+        }
+    }
+    if (out_models.empty()) {
+        out_error = "服务端返回了空模型列表。";
+        return false;
+    }
+    std::sort(out_models.begin(), out_models.end());
+    return true;
+}
+
+std::string base64_encode(const uint8_t* data, size_t len) {
+    static constexpr char kTable[65] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!data || len == 0) return {};
+    std::string out;
+    out.reserve(((len + 2u) / 3u) * 4u);
+    size_t i = 0;
+    while (i + 3u <= len) {
+        const uint32_t n = (uint32_t(data[i]) << 16) | (uint32_t(data[i + 1]) << 8) | uint32_t(data[i + 2]);
+        out.push_back(kTable[(n >> 18) & 0x3Fu]);
+        out.push_back(kTable[(n >> 12) & 0x3Fu]);
+        out.push_back(kTable[(n >> 6) & 0x3Fu]);
+        out.push_back(kTable[n & 0x3Fu]);
+        i += 3u;
+    }
+    const size_t rem = len - i;
+    if (rem == 1u) {
+        const uint32_t n = uint32_t(data[i]) << 16;
+        out.push_back(kTable[(n >> 18) & 0x3Fu]);
+        out.push_back(kTable[(n >> 12) & 0x3Fu]);
+        out.push_back('=');
+        out.push_back('=');
+    } else if (rem == 2u) {
+        const uint32_t n = (uint32_t(data[i]) << 16) | (uint32_t(data[i + 1]) << 8);
+        out.push_back(kTable[(n >> 18) & 0x3Fu]);
+        out.push_back(kTable[(n >> 12) & 0x3Fu]);
+        out.push_back(kTable[(n >> 6) & 0x3Fu]);
+        out.push_back('=');
+    }
+    return out;
+}
+
+std::string base64_encode(std::string_view bytes) {
+    return base64_encode(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+}
+
+bool encode_image_file_to_attachment(const std::string& path_utf8,
+                                     AiImageAttachment& out_attachment,
+                                     std::string& out_error,
+                                     const std::string& label_override) {
+    out_attachment = {};
+    out_error.clear();
+    if (trim_copy(path_utf8).empty()) {
+        out_error = "图片路径为空。";
+        return false;
+    }
+    namespace fs = std::filesystem;
+    const fs::path fp = fs_path_from_utf8_local(path_utf8);
+    std::error_code ec;
+    if (!fs::is_regular_file(fp, ec) || ec) {
+        out_error = "图片文件不存在或不可读：" + path_utf8;
+        return false;
+    }
+    constexpr uint64_t kMaxImageBytes = 16u * 1024u * 1024u;
+    const uint64_t fsz = fs::file_size(fp, ec);
+    if (ec || fsz == 0u) {
+        out_error = "图片文件为空。";
+        return false;
+    }
+    if (fsz > kMaxImageBytes) {
+        out_error = "图片文件超过 16 MiB 上限。";
+        return false;
+    }
+    std::ifstream ifs(fp, std::ios::binary);
+    if (!ifs) {
+        out_error = "无法打开图片文件：" + path_utf8;
+        return false;
+    }
+    std::vector<uint8_t> bytes(static_cast<size_t>(fsz));
+    ifs.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!ifs || static_cast<size_t>(ifs.gcount()) != bytes.size()) {
+        out_error = "读取图片文件失败。";
+        return false;
+    }
+    const auto ext_u8 = fp.extension().u8string();
+    const std::string ext_low = lower_ascii(std::string_view(
+        reinterpret_cast<const char*>(ext_u8.data()), ext_u8.size()));
+    std::string mime;
+    int32_t w = 0, h = 0;
+    if (!detect_image_meta(bytes.data(), bytes.size(), ext_low, mime, w, h)) {
+        out_error = "不支持的图片格式（仅支持 PNG / JPEG / WebP / GIF / BMP）。";
+        return false;
+    }
+    out_attachment.mime_type = std::move(mime);
+    out_attachment.base64_data = base64_encode(bytes.data(), bytes.size());
+    out_attachment.width = w;
+    out_attachment.height = h;
+    if (!label_override.empty()) {
+        out_attachment.label = label_override;
+    } else {
+        const auto leaf_u8 = fp.filename().u8string();
+        out_attachment.label.assign(reinterpret_cast<const char*>(leaf_u8.data()), leaf_u8.size());
+    }
+    return true;
+}
+
+int64_t estimate_text_tokens(std::string_view text) noexcept {
+    if (text.empty()) return 0;
+    int64_t ascii_bytes = 0;
+    int64_t non_ascii_cp = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const unsigned char b = static_cast<unsigned char>(text[i]);
+        if (b < 0x80u) {
+            ++ascii_bytes;
+        } else if ((b & 0xC0u) != 0x80u) {
+            ++non_ascii_cp;
+        }
+    }
+    return (ascii_bytes + 3) / 4 + non_ascii_cp;
+}
+
+int64_t estimate_message_tokens(const AiChatMessage& msg) noexcept {
+    int64_t total = 6; // role + framing overhead
+    total += estimate_text_tokens(msg.content);
+    for (const auto& tc : msg.tool_calls) {
+        total += 12 + estimate_text_tokens(tc.name) + estimate_text_tokens(tc.arguments_json);
+    }
+    for (const auto& img : msg.images) {
+        if (img.base64_data.empty()) continue;
+        if (img.width > 0 && img.height > 0) {
+            const int64_t tiles_x = std::max<int64_t>(1, (img.width + 511) / 512);
+            const int64_t tiles_y = std::max<int64_t>(1, (img.height + 511) / 512);
+            total += std::clamp<int64_t>(85 + tiles_x * tiles_y * 170, 256, 1600);
+        } else {
+            total += 1000;
+        }
+    }
+    return total;
+}
+
 std::string build_ai_request_body_json(const AiCompletionRequest& req, std::string* out_error) {
     const AiProtocol proto = parse_ai_protocol(req.settings.protocol);
     if (trim_copy(req.settings.model).empty()) {
@@ -324,6 +823,10 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
     const std::string model = trim_copy(req.settings.model);
     yyjson_mut_obj_add_strncpy(mdoc.get(), root, "model", model.data(), model.size());
     yyjson_mut_obj_add_bool(mdoc.get(), root, "stream", req.stream);
+    if (proto == AiProtocol::OpenAiCompat && req.stream) {
+        yyjson_mut_val* stream_opts = yyjson_mut_obj_add_obj(mdoc.get(), root, "stream_options");
+        yyjson_mut_obj_add_bool(mdoc.get(), stream_opts, "include_usage", true);
+    }
     const double temp = std::isfinite(req.settings.temperature)
                             ? std::clamp(req.settings.temperature, 0.0, 2.0)
                             : 0.2;
@@ -353,9 +856,70 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
         yyjson_mut_obj_add_obj(mdoc.get(), fallback, "properties");
     };
 
+    auto append_openai_image_parts = [&](yyjson_mut_val* arr, const std::vector<AiImageAttachment>& imgs) {
+        for (const auto& img : imgs) {
+            if (img.base64_data.empty()) continue;
+            yyjson_mut_val* part = yyjson_mut_arr_add_obj(mdoc.get(), arr);
+            yyjson_mut_obj_add_str(mdoc.get(), part, "type", "image_url");
+            yyjson_mut_val* iu = yyjson_mut_obj_add_obj(mdoc.get(), part, "image_url");
+            const std::string uri = make_image_data_uri(img);
+            yyjson_mut_obj_add_strncpy(mdoc.get(), iu, "url", uri.data(), uri.size());
+        }
+    };
+
+    auto append_responses_image_parts = [&](yyjson_mut_val* arr, const std::vector<AiImageAttachment>& imgs) {
+        for (const auto& img : imgs) {
+            if (img.base64_data.empty()) continue;
+            yyjson_mut_val* part = yyjson_mut_arr_add_obj(mdoc.get(), arr);
+            yyjson_mut_obj_add_str(mdoc.get(), part, "type", "input_image");
+            const std::string uri = make_image_data_uri(img);
+            yyjson_mut_obj_add_strncpy(mdoc.get(), part, "image_url", uri.data(), uri.size());
+        }
+    };
+
+    auto append_anthropic_image_blocks = [&](yyjson_mut_val* arr, const std::vector<AiImageAttachment>& imgs) {
+        for (const auto& img : imgs) {
+            if (img.base64_data.empty()) continue;
+            yyjson_mut_val* blk = yyjson_mut_arr_add_obj(mdoc.get(), arr);
+            yyjson_mut_obj_add_str(mdoc.get(), blk, "type", "image");
+            yyjson_mut_val* src = yyjson_mut_obj_add_obj(mdoc.get(), blk, "source");
+            yyjson_mut_obj_add_str(mdoc.get(), src, "type", "base64");
+            const std::string mime = img.mime_type.empty() ? "image/png" : img.mime_type;
+            yyjson_mut_obj_add_strncpy(mdoc.get(), src, "media_type", mime.data(), mime.size());
+            yyjson_mut_obj_add_strncpy(mdoc.get(), src, "data", img.base64_data.data(), img.base64_data.size());
+        }
+    };
+
     if (proto == AiProtocol::OpenAiCompat) {
         yyjson_mut_val* msgs = yyjson_mut_obj_add_arr(mdoc.get(), root, "messages");
-        for (const auto& m : req.messages) {
+        size_t i = 0;
+        while (i < req.messages.size()) {
+            const auto& m = req.messages[i];
+            if (m.role == AiMessageRole::Tool) {
+                std::vector<AiImageAttachment> tool_images;
+                while (i < req.messages.size() && req.messages[i].role == AiMessageRole::Tool) {
+                    const auto& tm = req.messages[i];
+                    yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), msgs);
+                    yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "tool");
+                    yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", tm.content.data(), tm.content.size());
+                    yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "tool_call_id",
+                                               tm.tool_call_id.data(), tm.tool_call_id.size());
+                    for (const auto& img : tm.images) {
+                        if (!img.base64_data.empty()) tool_images.push_back(img);
+                    }
+                    ++i;
+                }
+                if (!tool_images.empty()) {
+                    yyjson_mut_val* uobj = yyjson_mut_arr_add_obj(mdoc.get(), msgs);
+                    yyjson_mut_obj_add_str(mdoc.get(), uobj, "role", "user");
+                    yyjson_mut_val* parts = yyjson_mut_obj_add_arr(mdoc.get(), uobj, "content");
+                    yyjson_mut_val* tp = yyjson_mut_arr_add_obj(mdoc.get(), parts);
+                    yyjson_mut_obj_add_str(mdoc.get(), tp, "type", "text");
+                    yyjson_mut_obj_add_str(mdoc.get(), tp, "text", "[工具返回图像观察，请结合视觉内容分析]");
+                    append_openai_image_parts(parts, tool_images);
+                }
+                continue;
+            }
             yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), msgs);
             const char* role_str = "user";
             switch (m.role) {
@@ -365,7 +929,17 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                 case AiMessageRole::Tool:      role_str = "tool"; break;
             }
             yyjson_mut_obj_add_str(mdoc.get(), obj, "role", role_str);
-            yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
+            if (m.role == AiMessageRole::User && has_valid_image(m.images)) {
+                yyjson_mut_val* parts = yyjson_mut_obj_add_arr(mdoc.get(), obj, "content");
+                if (!m.content.empty()) {
+                    yyjson_mut_val* tp = yyjson_mut_arr_add_obj(mdoc.get(), parts);
+                    yyjson_mut_obj_add_str(mdoc.get(), tp, "type", "text");
+                    yyjson_mut_obj_add_strncpy(mdoc.get(), tp, "text", m.content.data(), m.content.size());
+                }
+                append_openai_image_parts(parts, m.images);
+            } else {
+                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
+            }
             if (m.role == AiMessageRole::Assistant && !m.tool_calls.empty()) {
                 yyjson_mut_val* tcs = yyjson_mut_obj_add_arr(mdoc.get(), obj, "tool_calls");
                 for (const auto& tc : m.tool_calls) {
@@ -378,10 +952,7 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                     yyjson_mut_obj_add_strncpy(mdoc.get(), fn, "arguments", args.data(), args.size());
                 }
             }
-            if (m.role == AiMessageRole::Tool) {
-                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "tool_call_id",
-                                           m.tool_call_id.data(), m.tool_call_id.size());
-            }
+            ++i;
         }
         if (!req.tools.empty()) {
             yyjson_mut_val* tools = yyjson_mut_obj_add_arr(mdoc.get(), root, "tools");
@@ -408,22 +979,56 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
         }
 
         yyjson_mut_val* input = yyjson_mut_obj_add_arr(mdoc.get(), root, "input");
-        for (const auto& m : req.messages) {
-            if (m.role == AiMessageRole::System) continue;
+        size_t i = 0;
+        while (i < req.messages.size()) {
+            const auto& m = req.messages[i];
+            if (m.role == AiMessageRole::System) {
+                ++i;
+                continue;
+            }
             if (m.role == AiMessageRole::User) {
                 yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), input);
                 yyjson_mut_obj_add_str(mdoc.get(), obj, "type", "message");
                 yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "user");
-                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
+                if (has_valid_image(m.images)) {
+                    yyjson_mut_val* parts = yyjson_mut_obj_add_arr(mdoc.get(), obj, "content");
+                    if (!m.content.empty()) {
+                        yyjson_mut_val* tp = yyjson_mut_arr_add_obj(mdoc.get(), parts);
+                        yyjson_mut_obj_add_str(mdoc.get(), tp, "type", "input_text");
+                        yyjson_mut_obj_add_strncpy(mdoc.get(), tp, "text", m.content.data(), m.content.size());
+                    }
+                    append_responses_image_parts(parts, m.images);
+                } else {
+                    yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
+                }
+                ++i;
                 continue;
             }
             if (m.role == AiMessageRole::Tool) {
-                yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), input);
-                yyjson_mut_obj_add_str(mdoc.get(), obj, "type", "function_call_output");
-                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "call_id",
-                                           m.tool_call_id.data(), m.tool_call_id.size());
-                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "output",
-                                           m.content.data(), m.content.size());
+                std::vector<AiImageAttachment> tool_images;
+                while (i < req.messages.size() && req.messages[i].role == AiMessageRole::Tool) {
+                    const auto& tm = req.messages[i];
+                    yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), input);
+                    yyjson_mut_obj_add_str(mdoc.get(), obj, "type", "function_call_output");
+                    yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "call_id",
+                                               tm.tool_call_id.data(), tm.tool_call_id.size());
+                    yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "output",
+                                               tm.content.data(), tm.content.size());
+                    for (const auto& img : tm.images) {
+                        if (!img.base64_data.empty()) tool_images.push_back(img);
+                    }
+                    ++i;
+                }
+                if (!tool_images.empty()) {
+                    yyjson_mut_val* uobj = yyjson_mut_arr_add_obj(mdoc.get(), input);
+                    yyjson_mut_obj_add_str(mdoc.get(), uobj, "type", "message");
+                    yyjson_mut_obj_add_str(mdoc.get(), uobj, "role", "user");
+                    yyjson_mut_val* parts = yyjson_mut_obj_add_arr(mdoc.get(), uobj, "content");
+                    yyjson_mut_val* tp = yyjson_mut_arr_add_obj(mdoc.get(), parts);
+                    yyjson_mut_obj_add_str(mdoc.get(), tp, "type", "input_text");
+                    yyjson_mut_obj_add_str(mdoc.get(), tp, "text", "[工具返回图像观察，请结合视觉内容分析]");
+                    append_responses_image_parts(parts, tool_images);
+                }
                 continue;
             }
             // Assistant：先放文本消息（如有内容或无工具调用），再为每次工具调用追加 function_call 项。
@@ -441,6 +1046,7 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                 const std::string args = tc.arguments_json.empty() ? "{}" : tc.arguments_json;
                 yyjson_mut_obj_add_strncpy(mdoc.get(), fc, "arguments", args.data(), args.size());
             }
+            ++i;
         }
         if (!req.tools.empty()) {
             yyjson_mut_val* tools = yyjson_mut_obj_add_arr(mdoc.get(), root, "tools");
@@ -453,7 +1059,7 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
             }
         }
     } else {
-        // Anthropic /messages 协议：提取 system 到顶层字段，连续 Tool 结果合并为单条 user 消息。
+        // Anthropic /messages 协议：提取 system 到顶层字段，连续 Tool/User 合并为单条 user 消息避免连续 user 触发 400。
         std::string system_text;
         for (const auto& m : req.messages) {
             if (m.role == AiMessageRole::System && !m.content.empty()) {
@@ -473,27 +1079,63 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                 ++i;
                 continue;
             }
-            if (m.role == AiMessageRole::Tool) {
+            if (m.role == AiMessageRole::Tool || m.role == AiMessageRole::User) {
+                // 检查本段是否仅包含单条纯文本 User（无图片、无紧随的 Tool/User）
+                size_t next_non_sys = i + 1;
+                while (next_non_sys < req.messages.size() &&
+                       req.messages[next_non_sys].role == AiMessageRole::System) {
+                    ++next_non_sys;
+                }
+                const bool next_is_user_like =
+                    next_non_sys < req.messages.size() &&
+                    (req.messages[next_non_sys].role == AiMessageRole::User ||
+                     req.messages[next_non_sys].role == AiMessageRole::Tool);
+                if (m.role == AiMessageRole::User && !has_valid_image(m.images) && !next_is_user_like) {
+                    yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), msgs);
+                    yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "user");
+                    yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
+                    ++i;
+                    continue;
+                }
+
                 yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), msgs);
                 yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "user");
                 yyjson_mut_val* content_arr = yyjson_mut_obj_add_arr(mdoc.get(), obj, "content");
-                while (i < req.messages.size() && req.messages[i].role == AiMessageRole::Tool) {
-                    const auto& tm = req.messages[i];
-                    yyjson_mut_val* blk = yyjson_mut_arr_add_obj(mdoc.get(), content_arr);
-                    yyjson_mut_obj_add_str(mdoc.get(), blk, "type", "tool_result");
-                    yyjson_mut_obj_add_strncpy(mdoc.get(), blk, "tool_use_id",
-                                               tm.tool_call_id.data(), tm.tool_call_id.size());
-                    yyjson_mut_obj_add_strncpy(mdoc.get(), blk, "content",
-                                               tm.content.data(), tm.content.size());
-                    ++i;
+                while (i < req.messages.size()) {
+                    const auto& cur = req.messages[i];
+                    if (cur.role == AiMessageRole::System) { ++i; continue; }
+                    if (cur.role == AiMessageRole::Tool) {
+                        yyjson_mut_val* blk = yyjson_mut_arr_add_obj(mdoc.get(), content_arr);
+                        yyjson_mut_obj_add_str(mdoc.get(), blk, "type", "tool_result");
+                        yyjson_mut_obj_add_strncpy(mdoc.get(), blk, "tool_use_id",
+                                                   cur.tool_call_id.data(), cur.tool_call_id.size());
+                        if (has_valid_image(cur.images)) {
+                            yyjson_mut_val* tr_arr = yyjson_mut_obj_add_arr(mdoc.get(), blk, "content");
+                            if (!cur.content.empty()) {
+                                yyjson_mut_val* tb = yyjson_mut_arr_add_obj(mdoc.get(), tr_arr);
+                                yyjson_mut_obj_add_str(mdoc.get(), tb, "type", "text");
+                                yyjson_mut_obj_add_strncpy(mdoc.get(), tb, "text", cur.content.data(), cur.content.size());
+                            }
+                            append_anthropic_image_blocks(tr_arr, cur.images);
+                        } else {
+                            yyjson_mut_obj_add_strncpy(mdoc.get(), blk, "content",
+                                                       cur.content.data(), cur.content.size());
+                        }
+                        ++i;
+                        continue;
+                    }
+                    if (cur.role == AiMessageRole::User) {
+                        append_anthropic_image_blocks(content_arr, cur.images);
+                        if (!cur.content.empty()) {
+                            yyjson_mut_val* tb = yyjson_mut_arr_add_obj(mdoc.get(), content_arr);
+                            yyjson_mut_obj_add_str(mdoc.get(), tb, "type", "text");
+                            yyjson_mut_obj_add_strncpy(mdoc.get(), tb, "text", cur.content.data(), cur.content.size());
+                        }
+                        ++i;
+                        continue;
+                    }
+                    break;
                 }
-                continue;
-            }
-            if (m.role == AiMessageRole::User) {
-                yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), msgs);
-                yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "user");
-                yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
-                ++i;
                 continue;
             }
             // Assistant
@@ -614,6 +1256,11 @@ void AiSseStreamParser::emit_reasoning(std::string_view chunk) {
     if (callbacks_.on_reasoning_delta) callbacks_.on_reasoning_delta(ready);
 }
 
+void AiSseStreamParser::emit_usage() {
+    has_usage_ = true;
+    if (callbacks_.on_usage) callbacks_.on_usage(usage_);
+}
+
 void AiSseStreamParser::flush_utf8_carry() {
     if (!utf8_text_carry_.empty()) {
         text_.append(utf8_text_carry_);
@@ -706,6 +1353,10 @@ void AiSseStreamParser::handle_openai_data(std::string_view payload) {
         has_error_ = true;
         error_ = extract_ai_error_summary(trimmed, 0);
         return;
+    }
+
+    if (yyjson_val* usage = yyjson_obj_get(root, "usage"); parse_openai_usage_obj(usage, usage_)) {
+        emit_usage();
     }
 
     yyjson_val* choices = yyjson_obj_get(root, "choices");
@@ -969,6 +1620,9 @@ void AiSseStreamParser::handle_openai_responses_data(std::string_view event_name
         saw_done_ = true;
         yyjson_val* resp = yyjson_obj_get(root, "response");
         if (yyjson_is_obj(resp)) {
+            if (yyjson_val* usage = yyjson_obj_get(resp, "usage"); parse_responses_usage_obj(usage, usage_)) {
+                emit_usage();
+            }
             if (type == "response.incomplete") {
                 std::string_view reason;
                 if (yyjson_val* inc = yyjson_obj_get(resp, "incomplete_details"); yyjson_is_obj(inc)) {
@@ -1034,11 +1688,22 @@ void AiSseStreamParser::handle_anthropic_data(std::string_view event_name, std::
         saw_done_ = true;
         return;
     }
+    if (type == "message_start") {
+        if (yyjson_val* msg = yyjson_obj_get(root, "message"); yyjson_is_obj(msg)) {
+            if (yyjson_val* usage = yyjson_obj_get(msg, "usage"); parse_anthropic_usage_obj(usage, usage_)) {
+                emit_usage();
+            }
+        }
+        return;
+    }
     if (type == "message_delta") {
         if (yyjson_val* delta = yyjson_obj_get(root, "delta"); yyjson_is_obj(delta)) {
             if (const auto sr = json_str_view(delta, "stop_reason"); !sr.empty()) {
                 finish_reason_.assign(sr.data(), sr.size());
             }
+        }
+        if (yyjson_val* usage = yyjson_obj_get(root, "usage"); parse_anthropic_usage_obj(usage, usage_)) {
+            emit_usage();
         }
         return;
     }
@@ -1110,6 +1775,7 @@ bool AiSseStreamParser::try_parse_plain_json_fallback(AiCompletionResponse& out)
     }
 
     if (protocol_ == AiProtocol::OpenAiCompat) {
+        if (parse_openai_usage_obj(yyjson_obj_get(root, "usage"), usage_)) emit_usage();
         yyjson_val* choices = yyjson_obj_get(root, "choices");
         if (!yyjson_is_arr(choices) || yyjson_arr_size(choices) == 0) return false;
         yyjson_val* choice = yyjson_arr_get_first(choices);
@@ -1138,6 +1804,7 @@ bool AiSseStreamParser::try_parse_plain_json_fallback(AiCompletionResponse& out)
     }
 
     if (protocol_ == AiProtocol::OpenAiResponses) {
+        if (parse_responses_usage_obj(yyjson_obj_get(root, "usage"), usage_)) emit_usage();
         const auto status = json_str_view(root, "status");
         if (status == "failed") {
             out.ok = false;
@@ -1211,6 +1878,7 @@ bool AiSseStreamParser::try_parse_plain_json_fallback(AiCompletionResponse& out)
         return true;
     }
 
+    if (parse_anthropic_usage_obj(yyjson_obj_get(root, "usage"), usage_)) emit_usage();
     yyjson_val* content = yyjson_obj_get(root, "content");
     if (!yyjson_is_arr(content)) return false;
     if (const auto sr = json_str_view(root, "stop_reason"); !sr.empty()) {
@@ -1265,6 +1933,10 @@ bool AiSseStreamParser::finish(AiCompletionResponse& out) {
     out.text = text_;
     out.reasoning = reasoning_;
     out.finish_reason = finish_reason_;
+    out.usage.prompt_tokens = usage_.prompt_tokens;
+    out.usage.completion_tokens = usage_.completion_tokens;
+    out.usage.cached_tokens = usage_.cached_tokens;
+    out.usage.total_tokens = usage_.total_tokens;
     out.tool_calls.clear();
     int32_t synth_id = 1;
     for (auto& [idx, pt] : pending_tools_) {
@@ -1308,6 +1980,12 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
     if (contains_header_control_chars(raw_cfg_key)) {
         resp.error = "API Key 包含非法换行或控制字符，已拒绝发送请求。";
         return resp;
+    }
+    if (const auto* active_prof = active_ai_profile(req.settings)) {
+        if (contains_header_control_chars(trim_copy(active_prof->api_key))) {
+            resp.error = "API Key 包含非法换行或控制字符，已拒绝发送请求。";
+            return resp;
+        }
     }
     const std::string api_key = resolve_effective_ai_api_key(req.settings);
     if (contains_header_control_chars(api_key)) {
@@ -1381,66 +2059,7 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
         return resp;
     }
 
-    // 互斥保护请求句柄：先完成所有 WinHttpSetOption，仅在主线程进入阻塞 I/O 期间允许看门狗关闭句柄，
-    // 彻底避免关闭后句柄被并发使用/复用；正常结束时通过 condition_variable 立即唤醒退出。
-    struct RequestGuard {
-        std::mutex              mu;
-        std::condition_variable cv;
-        HINTERNET               handle = nullptr;
-        bool                    in_io = false;
-        bool                    aborted_by_cancel = false;
-        bool                    finished = false;
-        std::atomic<bool>*      cancel_flag = nullptr;
-        std::thread             watcher;
-
-        RequestGuard(HINTERNET h, std::atomic<bool>* c) : handle(h), cancel_flag(c) {}
-
-        bool arm_for_io() {
-            std::lock_guard<std::mutex> lk(mu);
-            if (!handle || (cancel_flag && cancel_flag->load())) return false;
-            in_io = true;
-            if (cancel_flag && !watcher.joinable()) {
-                watcher = std::thread([this] {
-                    std::unique_lock<std::mutex> wlk(mu);
-                    for (;;) {
-                        if (finished) return;
-                        if (cancel_flag->load() && in_io && handle) {
-                            WinHttpCloseHandle(handle);
-                            handle = nullptr;
-                            aborted_by_cancel = true;
-                            return;
-                        }
-                        cv.wait_for(wlk, std::chrono::milliseconds(25), [&] { return finished; });
-                    }
-                });
-            }
-            return true;
-        }
-
-        void disarm_after_io() {
-            std::lock_guard<std::mutex> lk(mu);
-            in_io = false;
-        }
-
-        bool was_aborted() {
-            std::lock_guard<std::mutex> lk(mu);
-            return aborted_by_cancel;
-        }
-
-        ~RequestGuard() {
-            {
-                std::lock_guard<std::mutex> lk(mu);
-                finished = true;
-                in_io = false;
-                if (handle) {
-                    WinHttpCloseHandle(handle);
-                    handle = nullptr;
-                }
-            }
-            cv.notify_all();
-            if (watcher.joinable()) watcher.join();
-        }
-    } req_guard(raw_request, cancel);
+    WinHttpRequestGuard req_guard(raw_request, cancel);
 
     // 禁止自动重定向，避免携带鉴权头跳转到第三方主机或降级协议。
     DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
@@ -1463,6 +2082,11 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
         resp.cancelled = true;
         resp.error = "已取消 AI 请求。";
         return resp;
+    };
+
+    const auto t_start = std::chrono::steady_clock::now();
+    auto ms_since_start = [&]() -> double {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
     };
 
     if (!req_guard.arm_for_io()) return mark_cancelled();
@@ -1514,7 +2138,67 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
         return resp;
     }
 
-    AiSseStreamParser parser(proto, callbacks);
+    bool saw_first_delta = false;
+    double ttft_ms = 0.0;
+    int64_t est_stream_out_tokens = 0;
+    double last_live_usage_ms = 0.0;
+    AiTokenUsage live_usage{};
+
+    auto fill_speed = [&](AiTokenUsage& u, double now_ms, int64_t fallback_out_tokens) {
+        u.ttft_ms = ttft_ms;
+        u.elapsed_ms = now_ms;
+        const int64_t eff_out = u.completion_tokens > 0 ? u.completion_tokens : fallback_out_tokens;
+        const double gen_ms = (saw_first_delta && (now_ms - ttft_ms) >= 50.0) ? (now_ms - ttft_ms) : now_ms;
+        if (eff_out > 0 && gen_ms > 1.0) {
+            u.tokens_per_sec = static_cast<double>(eff_out) / (gen_ms / 1000.0);
+        } else {
+            u.tokens_per_sec = 0.0;
+        }
+    };
+
+    AiStreamCallbacks wrapped_cbs;
+    wrapped_cbs.on_text_delta = [&](std::string_view delta) {
+        const double now_ms = ms_since_start();
+        if (!saw_first_delta && !delta.empty()) {
+            saw_first_delta = true;
+            ttft_ms = now_ms;
+        }
+        est_stream_out_tokens += estimate_text_tokens(delta);
+        if (callbacks.on_text_delta) callbacks.on_text_delta(delta);
+        if (callbacks.on_usage && (now_ms - last_live_usage_ms) >= 250.0) {
+            last_live_usage_ms = now_ms;
+            AiTokenUsage snap = live_usage;
+            if (snap.completion_tokens <= 0) snap.completion_tokens = est_stream_out_tokens;
+            fill_speed(snap, now_ms, est_stream_out_tokens);
+            callbacks.on_usage(snap);
+        }
+    };
+    wrapped_cbs.on_reasoning_delta = [&](std::string_view delta) {
+        const double now_ms = ms_since_start();
+        if (!saw_first_delta && !delta.empty()) {
+            saw_first_delta = true;
+            ttft_ms = now_ms;
+        }
+        est_stream_out_tokens += estimate_text_tokens(delta);
+        if (callbacks.on_reasoning_delta) callbacks.on_reasoning_delta(delta);
+        if (callbacks.on_usage && (now_ms - last_live_usage_ms) >= 250.0) {
+            last_live_usage_ms = now_ms;
+            AiTokenUsage snap = live_usage;
+            if (snap.completion_tokens <= 0) snap.completion_tokens = est_stream_out_tokens;
+            fill_speed(snap, now_ms, est_stream_out_tokens);
+            callbacks.on_usage(snap);
+        }
+    };
+    wrapped_cbs.on_usage = [&](const AiTokenUsage& u) {
+        live_usage = u;
+        const double now_ms = ms_since_start();
+        last_live_usage_ms = now_ms;
+        AiTokenUsage snap = u;
+        fill_speed(snap, now_ms, est_stream_out_tokens);
+        if (callbacks.on_usage) callbacks.on_usage(snap);
+    };
+
+    AiSseStreamParser parser(proto, wrapped_cbs);
     std::vector<char> buf(16 * 1024);
     for (;;) {
         if (!req_guard.arm_for_io()) return mark_cancelled();
@@ -1532,7 +2216,189 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
     }
 
     parser.finish(resp);
+    const double final_ms = ms_since_start();
+    int64_t fallback_out = estimate_text_tokens(resp.text) + estimate_text_tokens(resp.reasoning);
+    for (const auto& tc : resp.tool_calls) {
+        fallback_out += estimate_text_tokens(tc.name) + estimate_text_tokens(tc.arguments_json);
+    }
+    fill_speed(resp.usage, final_ms, fallback_out);
+    if (callbacks.on_usage) callbacks.on_usage(resp.usage);
     return resp;
+#endif
+}
+
+bool fetch_ai_models(const IdeAiSettings& settings,
+                     std::vector<std::string>& out_models,
+                     std::string& out_error,
+                     std::atomic<bool>* cancel) {
+    out_models.clear();
+    out_error.clear();
+    if (cancel && cancel->load()) {
+        out_error = "已取消拉取模型列表。";
+        return false;
+    }
+
+    const AiProtocol proto = parse_ai_protocol(settings.protocol);
+    const AiParsedEndpoint ep = resolve_ai_models_endpoint(settings.base_url, proto);
+    if (!ep.valid) {
+        out_error = ep.error;
+        return false;
+    }
+
+    const std::string raw_cfg_key = trim_copy(settings.api_key);
+    if (contains_header_control_chars(raw_cfg_key)) {
+        out_error = "API Key 包含非法换行或控制字符，已拒绝发送请求。";
+        return false;
+    }
+    if (const auto* active_prof = active_ai_profile(settings)) {
+        if (contains_header_control_chars(trim_copy(active_prof->api_key))) {
+            out_error = "API Key 包含非法换行或控制字符，已拒绝发送请求。";
+            return false;
+        }
+    }
+    const std::string api_key = resolve_effective_ai_api_key(settings);
+    if (contains_header_control_chars(api_key)) {
+        out_error = "API Key 包含非法换行或控制字符，已拒绝发送请求。";
+        return false;
+    }
+
+#ifndef _WIN32
+    out_error = "当前 POSIX 构建未启用内置 HTTPS 客户端，请在 Windows 易镜中使用。";
+    return false;
+#else
+    using Http = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
+    const bool is_loopback = is_loopback_host(lower_ascii(ep.host));
+    std::wstring proxy_w;
+    if (!is_loopback) {
+        if (std::string penv = trim_copy(get_env_utf8_local("HTTPS_PROXY"));
+            !penv.empty() && penv.starts_with("http://") && penv.find('@') == std::string::npos) {
+            penv.erase(0, 7);
+            while (!penv.empty() && penv.back() == '/') penv.pop_back();
+            proxy_w = utf8_to_wide(penv);
+        }
+    }
+
+    const DWORD access_type = is_loopback
+                                  ? WINHTTP_ACCESS_TYPE_NO_PROXY
+                                  : (proxy_w.empty() ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+                                                     : WINHTTP_ACCESS_TYPE_NAMED_PROXY);
+    Http session(
+        WinHttpOpen(L"EasyLens-AI/1.0", access_type,
+                    proxy_w.empty() ? WINHTTP_NO_PROXY_NAME : proxy_w.c_str(), WINHTTP_NO_PROXY_BYPASS, 0),
+        &WinHttpCloseHandle);
+    if (!session) {
+        out_error = "无法初始化 WinHTTP (Win32 " + std::to_string(GetLastError()) + ")。";
+        return false;
+    }
+    WinHttpSetTimeouts(session.get(), 15000, 15000, 20000, 30000);
+
+    std::string connect_host = ep.host;
+    if (connect_host.size() >= 2 && connect_host.front() == '[' && connect_host.back() == ']') {
+        connect_host = connect_host.substr(1, connect_host.size() - 2);
+    }
+    const std::wstring host_w = utf8_to_wide(connect_host);
+    const std::wstring path_w = utf8_to_wide(ep.path);
+
+    Http conn(WinHttpConnect(session.get(), host_w.c_str(), ep.port, 0), &WinHttpCloseHandle);
+    if (!conn) {
+        out_error = "无法连接到 AI 服务主机 " + ep.host + " (Win32 " + std::to_string(GetLastError()) + ")。";
+        return false;
+    }
+
+    const DWORD flags = ep.is_https ? WINHTTP_FLAG_SECURE : 0u;
+    HINTERNET raw_request = WinHttpOpenRequest(conn.get(), L"GET", path_w.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                               WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!raw_request) {
+        out_error = "无法创建 HTTP 请求 (Win32 " + std::to_string(GetLastError()) + ")。";
+        return false;
+    }
+
+    WinHttpRequestGuard req_guard(raw_request, cancel);
+
+    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!WinHttpSetOption(raw_request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect_policy, sizeof(redirect_policy))) {
+        out_error = "无法配置 WinHTTP 重定向策略 (Win32 " + std::to_string(GetLastError()) + ")。";
+        return false;
+    }
+
+    std::wstring headers = L"Accept: application/json\r\n";
+    if (proto == AiProtocol::Anthropic) {
+        headers += L"anthropic-version: 2023-06-01\r\n";
+        if (!api_key.empty()) {
+            headers += L"x-api-key: " + utf8_to_wide(api_key) + L"\r\n";
+        }
+    } else if (!api_key.empty()) {
+        headers += L"Authorization: Bearer " + utf8_to_wide(api_key) + L"\r\n";
+    }
+
+    if (!req_guard.arm_for_io()) {
+        out_error = "已取消拉取模型列表。";
+        return false;
+    }
+    const bool sent_and_received =
+        WinHttpSendRequest(raw_request, headers.c_str(), static_cast<DWORD>(headers.size()),
+                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+        WinHttpReceiveResponse(raw_request, nullptr);
+    const DWORD send_err = sent_and_received ? 0u : GetLastError();
+    req_guard.disarm_after_io();
+    if (!sent_and_received) {
+        if (req_guard.was_aborted() || (cancel && cancel->load())) {
+            out_error = "已取消拉取模型列表。";
+            return false;
+        }
+        out_error = "拉取模型列表失败，请检查网络或 Base URL (Win32 " + std::to_string(send_err) + ")。";
+        return false;
+    }
+
+    DWORD status_code = 0;
+    DWORD status_len = sizeof(status_code);
+    if (!req_guard.arm_for_io()) {
+        out_error = "已取消拉取模型列表。";
+        return false;
+    }
+    const bool got_headers =
+        WinHttpQueryHeaders(raw_request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &status_code, &status_len, WINHTTP_NO_HEADER_INDEX) != FALSE;
+    const DWORD hdr_err = got_headers ? 0u : GetLastError();
+    req_guard.disarm_after_io();
+    if (!got_headers) {
+        if (req_guard.was_aborted() || (cancel && cancel->load())) {
+            out_error = "已取消拉取模型列表。";
+            return false;
+        }
+        out_error = "未能读取模型列表 HTTP 状态码 (Win32 " + std::to_string(hdr_err) + ")。";
+        return false;
+    }
+
+    std::string body;
+    std::vector<char> buf(16 * 1024);
+    while (body.size() < 4u * 1024u * 1024u) {
+        if (!req_guard.arm_for_io()) {
+            out_error = "已取消拉取模型列表。";
+            return false;
+        }
+        DWORD n = 0;
+        const bool read_ok = WinHttpReadData(raw_request, buf.data(), static_cast<DWORD>(buf.size()), &n) != FALSE;
+        const DWORD read_err = read_ok ? 0u : GetLastError();
+        req_guard.disarm_after_io();
+        if (!read_ok) {
+            if (req_guard.was_aborted() || (cancel && cancel->load())) {
+                out_error = "已取消拉取模型列表。";
+                return false;
+            }
+            out_error = "读取模型列表响应中断 (Win32 " + std::to_string(read_err) + ")。";
+            return false;
+        }
+        if (n == 0) break;
+        body.append(buf.data(), n);
+    }
+
+    if (status_code < 200 || status_code >= 300) {
+        out_error = extract_ai_error_summary(body, static_cast<int32_t>(status_code));
+        return false;
+    }
+
+    return parse_ai_models_response_json(body, out_models, out_error);
 #endif
 }
 

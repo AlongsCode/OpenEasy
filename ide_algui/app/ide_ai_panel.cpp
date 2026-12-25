@@ -8,9 +8,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,6 +30,17 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <objbase.h>
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <wincodec.h>
 #include <process.h>
 #else
 #include <unistd.h>
@@ -77,12 +90,17 @@ struct PendingUiEvent {
         Complete = 5,
         Error = 6,
         WorkerDone = 7,
+        Usage = 8,
+        CompactDone = 9,
     };
-    Kind        kind = Kind::Status;
-    std::string call_id;
-    std::string tool_name;
-    std::string text;
-    bool        ok = true;
+    Kind               kind = Kind::Status;
+    std::string        call_id;
+    std::string        tool_name;
+    std::string        text;
+    bool               ok = true;
+    core::AiTokenUsage step_usage{};
+    core::AiTokenUsage cumulative_usage{};
+    int64_t            estimated_context_tokens = 0;
 };
 
 struct UiSyncTask {
@@ -252,7 +270,47 @@ void style_ai_input_edit(alg_widget ed, bool lt) {
     alg_widget_set_style_number(ed, ALG_STYLE_PADDING_Y, 6.0f, ALG_STYLE_ANY_STATE);
 }
 
-// AI 设置对话框 JSON
+void style_ai_model_combo(alg_widget cb, bool lt, bool configured) {
+    if (!cb) return;
+    const alg_color bg = lt ? alg_color{255, 255, 255, 255} : alg_color{46, 46, 51, 255};
+    const alg_color hbg = lt ? alg_color{244, 244, 250, 255} : alg_color{56, 56, 62, 255};
+    const alg_color dis_bg = lt ? alg_color{239, 239, 244, 255} : alg_color{40, 40, 44, 255};
+    const alg_color bd = lt ? alg_color{198, 198, 210, 255} : alg_color{68, 68, 76, 255};
+    const alg_color hbd = lt ? alg_color{150, 146, 196, 255} : alg_color{104, 98, 152, 255};
+    const alg_color fbd = lt ? alg_color{86, 73, 176, 255} : alg_color{145, 132, 238, 255};
+    const alg_color fg = configured
+        ? (lt ? alg_color{30, 30, 38, 255} : alg_color{228, 228, 234, 255})
+        : (lt ? alg_color{150, 102, 24, 255} : alg_color{242, 201, 125, 255});
+    const alg_color dis_fg = lt ? alg_color{146, 146, 158, 255} : alg_color{116, 116, 126, 255};
+    const alg_color arrow = lt ? alg_color{96, 96, 112, 255} : alg_color{168, 168, 178, 255};
+    const alg_color pop_bg = lt ? alg_color{255, 255, 255, 255} : alg_color{42, 42, 47, 255};
+    const alg_color pop_bd = lt ? alg_color{192, 194, 208, 255} : alg_color{78, 78, 88, 255};
+    const alg_color hover_bg = lt ? alg_color{238, 238, 246, 255} : alg_color{58, 58, 66, 255};
+    const alg_color sel_bg = lt ? alg_color{232, 229, 247, 255} : alg_color{66, 58, 108, 255};
+
+    alg_widget_set_style_color(cb, ALG_STYLE_BACKGROUND, bg, ALG_STATE_NORMAL);
+    alg_widget_set_style_color(cb, ALG_STYLE_BACKGROUND, hbg, ALG_STATE_HOVER);
+    alg_widget_set_style_color(cb, ALG_STYLE_BACKGROUND, dis_bg, ALG_STATE_DISABLED);
+    alg_widget_set_style_color(cb, ALG_STYLE_BORDER_COLOR, bd, ALG_STATE_NORMAL);
+    alg_widget_set_style_color(cb, ALG_STYLE_BORDER_COLOR, hbd, ALG_STATE_HOVER);
+    alg_widget_set_style_color(cb, ALG_STYLE_BORDER_COLOR, fbd, ALG_STATE_FOCUSED);
+    alg_widget_set_style_color(cb, ALG_STYLE_TEXT_COLOR, fg, ALG_STATE_NORMAL);
+    alg_widget_set_style_color(cb, ALG_STYLE_TEXT_COLOR, fg, ALG_STATE_HOVER);
+    alg_widget_set_style_color(cb, ALG_STYLE_TEXT_COLOR, dis_fg, ALG_STATE_DISABLED);
+    alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_TEXT, fg);
+    alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_ARROW, arrow);
+    alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_POPUP_BG, pop_bg);
+    alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_POPUP_BORDER, pop_bd);
+    alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_HOVER_BG, hover_bg);
+    alg_widget_set_style_color_all(cb, ALGUI_STYLE_COMBO_SELECT_BG, sel_bg);
+    alg_widget_set_style_number(cb, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(cb, ALG_STYLE_BORDER_RADIUS, 4.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(cb, ALG_STYLE_PADDING_X, 7.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(cb, ALGUI_STYLE_COMBO_POPUP_ITEMS, 8.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(cb, ALGUI_STYLE_COMBO_POPUP_H, 220.0f, ALG_STYLE_ANY_STATE);
+}
+
+// AI 设置对话框 JSON（多模型预设 + 拉取模型 + 上下文窗口与多模态开关）
 inline constexpr const char* kAiSettingsDialogJson = R"JSON({
   "children": [
     {
@@ -262,13 +320,32 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
         {
           "type": "label",
           "class": "dlg-hint",
-          "text": "配置 Chat Completions / Responses / Anthropic 流式大模型接口（保存到 settings.json 的 ai 节）"
+          "text": "管理多个模型预设（顶栏可一键切换且保留对话历史），保存到 settings.json 的 ai 节"
         },
         {
           "type": "column",
           "class": "dlg-card",
-          "style": { "height": "262px", "gap": "8px", "padding": "12px" },
+          "style": { "height": "358px", "gap": "8px", "padding": "12px" },
           "children": [
+            {
+              "type": "row",
+              "class": "dlg-row",
+              "children": [
+                { "type": "label", "class": "dlg-label", "text": "模型预设：", "style": { "width": "84px" } },
+                { "type": "combo_box", "id": "ai_profile_cb", "class": "dlg-combo", "style": { "flex": "1" } },
+                { "type": "button", "id": "ai_btn_prof_add", "class": "dlg-btn-sm", "text": "新增", "command": "prof_add", "style": { "width": "48px" } },
+                { "type": "button", "id": "ai_btn_prof_dup", "class": "dlg-btn-sm", "text": "复制", "command": "prof_dup", "style": { "width": "48px" } },
+                { "type": "button", "id": "ai_btn_prof_del", "class": "dlg-btn-sm", "text": "删除", "command": "prof_del", "style": { "width": "48px" } }
+              ]
+            },
+            {
+              "type": "row",
+              "class": "dlg-row",
+              "children": [
+                { "type": "label", "class": "dlg-label", "text": "预设名称：", "style": { "width": "84px" } },
+                { "type": "edit_box", "id": "ai_prof_name", "class": "dlg-input", "style": { "flex": "1" } }
+              ]
+            },
             {
               "type": "row",
               "class": "dlg-row",
@@ -306,7 +383,19 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
               "class": "dlg-row",
               "children": [
                 { "type": "label", "class": "dlg-label", "text": "模型名称：", "style": { "width": "84px" } },
-                { "type": "edit_box", "id": "ai_model", "class": "dlg-input", "style": { "flex": "1" } }
+                { "type": "combo_box", "id": "ai_model", "class": "dlg-combo", "style": { "flex": "1" } },
+                { "type": "button", "id": "ai_btn_fetch_models", "class": "dlg-btn-sm", "text": "拉取模型", "command": "fetch_models", "style": { "width": "76px" } }
+              ]
+            },
+            {
+              "type": "row",
+              "class": "dlg-row",
+              "children": [
+                { "type": "label", "class": "dlg-label", "text": "上下文上限：", "style": { "width": "84px" } },
+                { "type": "edit_box", "id": "ai_ctx_window", "class": "dlg-input", "style": { "width": "88px" } },
+                { "type": "label", "class": "dlg-label", "text": "最大输出：", "style": { "width": "68px" } },
+                { "type": "edit_box", "id": "ai_max_tokens", "class": "dlg-input", "style": { "width": "76px" } },
+                { "type": "check_box", "id": "ai_vision", "class": "dlg-check", "text": "支持图片(视觉)", "style": { "flex": "1" } }
               ]
             },
             {
@@ -336,7 +425,7 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
           "class": "dlg-card",
           "style": { "flex": "1", "padding": "8px 10px", "gap": "2px" },
           "children": [
-            { "type": "label", "id": "ai_test_status", "class": "dlg-hint", "text": "点击左下角「测试连接」验证服务端地址、密钥与流式响应（后台执行不阻塞界面）。", "wrap": true, "valign": "middle", "style": { "flex": "1" } }
+            { "type": "label", "id": "ai_test_status", "class": "dlg-hint", "text": "点击「拉取模型」获取远端模型列表，或点击左下角「测试连接」验证接口与流式响应。", "wrap": true, "valign": "middle", "style": { "flex": "1" } }
           ]
         },
         { "type": "box", "class": "dlg-sep" },
@@ -360,16 +449,32 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
 struct IdeAiPanelState {
     // 面板控件句柄（全部直接挂载在 easycore.ai_panel_root 下，由 layout_ai_panel 精确像素排布）
     alg_widget root = 0;
-    alg_widget model_lbl = 0;
+    alg_widget model_combo = 0;
     alg_widget btn_settings = 0;
     alg_widget btn_history = 0;
     alg_widget btn_undo = 0;
     alg_widget btn_new = 0;
     alg_widget feed_view = 0;
+    alg_widget telemetry_lbl = 0;
+    alg_widget btn_compact = 0;
+    alg_widget img_chip_lbl = 0;
+    alg_widget btn_clear_img = 0;
     alg_widget input_edit = 0;
+    alg_widget btn_add_img = 0;
     alg_widget hint_lbl = 0;
     alg_widget btn_continue = 0;
     alg_widget btn_send = 0;
+
+    std::vector<std::string> profile_combo_labels;
+    std::vector<std::string> profile_combo_ids;
+    bool model_combo_syncing = false;
+
+    core::AiTokenUsage last_step_usage{};
+    core::AiTokenUsage cumulative_usage{};
+    int64_t            estimated_context_tokens = 0;
+    bool               compacting = false;
+
+    std::vector<core::AiImageAttachment> pending_images;
 
     bool hit_max_turns = false;
     bool has_styled = false;
@@ -692,6 +797,12 @@ bool load_ai_conversation_from_disk(IdeApp& app, const std::string& session_id) 
     st.session.restore_history(std::move(hist));
     st.feed = std::move(feed);
     st.expanded_step_groups.clear();
+    st.pending_images.clear();
+    st.last_step_usage = {};
+    st.cumulative_usage = {};
+    st.estimated_context_tokens = st.session.history().empty()
+        ? 0
+        : st.session.estimate_context_tokens(app.project_doc, st.settings);
     st.active_session_id = session_id;
     st.hit_max_turns = false;
     st.status_text.clear();
@@ -2051,6 +2162,598 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
     return 0;
 }
 
+constexpr float kAiHeaderH = 64.0f;
+constexpr size_t kAiMaxPendingImages = 4u;
+
+float compute_ai_composer_height(const IdeAiPanelState& st) noexcept {
+    return st.pending_images.empty() ? 138.0f : 164.0f;
+}
+
+std::string format_compact_tokens(int64_t n) {
+    if (n <= 0) return "0";
+    if (n < 1000) return std::to_string(n);
+    char buf[32]{};
+    if (n < 100000) {
+        const double k = static_cast<double>(n) / 1000.0;
+        std::snprintf(buf, sizeof(buf), "%.1f", k);
+        std::string s(buf);
+        if (s.size() >= 2 && s.substr(s.size() - 2) == ".0") s.resize(s.size() - 2);
+        return s + "k";
+    }
+    if (n < 1000000) {
+        return std::to_string((n + 500) / 1000) + "k";
+    }
+    const double m = static_cast<double>(n) / 1000000.0;
+    std::snprintf(buf, sizeof(buf), "%.1f", m);
+    std::string s(buf);
+    if (s.size() >= 2 && s.substr(s.size() - 2) == ".0") s.resize(s.size() - 2);
+    return s + "M";
+}
+
+bool is_supported_image_ext(const fs::path& p) {
+    std::string ext = core::fs_path_to_utf8(p.extension());
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".bmp" || ext == ".gif";
+}
+
+#ifdef _WIN32
+template <typename T>
+struct ComPtrGuard {
+    T* ptr = nullptr;
+    ComPtrGuard() = default;
+    ~ComPtrGuard() { reset(); }
+    ComPtrGuard(const ComPtrGuard&) = delete;
+    ComPtrGuard& operator=(const ComPtrGuard&) = delete;
+    void reset(T* p = nullptr) noexcept {
+        if (ptr) ptr->Release();
+        ptr = p;
+    }
+    T** put() noexcept {
+        reset();
+        return &ptr;
+    }
+    T* operator->() const noexcept { return ptr; }
+    explicit operator bool() const noexcept { return ptr != nullptr; }
+};
+
+struct CoInitGuard {
+    HRESULT hr = E_FAIL;
+    CoInitGuard() noexcept { hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); }
+    ~CoInitGuard() {
+        if (hr == S_OK || hr == S_FALSE) ::CoUninitialize();
+    }
+    bool ok() const noexcept { return SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE; }
+};
+
+constexpr UINT kAiMaxImageSide = 1600u;
+
+bool wic_encode_source_to_png_attachment(IWICImagingFactory* factory,
+                                         IWICBitmapSource* source,
+                                         const std::string& label,
+                                         core::AiImageAttachment& out_att,
+                                         std::string& out_error) {
+    if (!factory || !source) {
+        out_error = "WIC 图像源无效。";
+        return false;
+    }
+    UINT w = 0, h = 0;
+    if (FAILED(source->GetSize(&w, &h)) || w == 0 || h == 0) {
+        out_error = "无法读取图像尺寸。";
+        return false;
+    }
+
+    ComPtrGuard<IWICBitmapScaler> scaler;
+    IWICBitmapSource* encode_src = source;
+    UINT out_w = w, out_h = h;
+    if (w > kAiMaxImageSide || h > kAiMaxImageSide) {
+        const double scale = static_cast<double>(kAiMaxImageSide) /
+                             static_cast<double>(std::max(w, h));
+        out_w = std::max<UINT>(1u, static_cast<UINT>(std::lround(static_cast<double>(w) * scale)));
+        out_h = std::max<UINT>(1u, static_cast<UINT>(std::lround(static_cast<double>(h) * scale)));
+        if (SUCCEEDED(factory->CreateBitmapScaler(scaler.put())) &&
+            SUCCEEDED(scaler->Initialize(source, out_w, out_h, WICBitmapInterpolationModeFant))) {
+            encode_src = scaler.ptr;
+        } else {
+            out_w = w;
+            out_h = h;
+        }
+    }
+
+    ComPtrGuard<IStream> mem_stream;
+    if (FAILED(::CreateStreamOnHGlobal(nullptr, TRUE, mem_stream.put()))) {
+        out_error = "创建内存流失败。";
+        return false;
+    }
+
+    ComPtrGuard<IWICBitmapEncoder> encoder;
+    if (FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.put())) ||
+        FAILED(encoder->Initialize(mem_stream.ptr, WICBitmapEncoderNoCache))) {
+        out_error = "初始化 PNG 编码器失败。";
+        return false;
+    }
+
+    ComPtrGuard<IWICBitmapFrameEncode> frame;
+    if (FAILED(encoder->CreateNewFrame(frame.put(), nullptr)) ||
+        FAILED(frame->Initialize(nullptr)) ||
+        FAILED(frame->SetSize(out_w, out_h))) {
+        out_error = "创建 PNG 编码帧失败。";
+        return false;
+    }
+
+    WICPixelFormatGUID pix_fmt = GUID_WICPixelFormat32bppBGRA;
+    (void)frame->SetPixelFormat(&pix_fmt);
+    if (FAILED(frame->WriteSource(encode_src, nullptr)) ||
+        FAILED(frame->Commit()) ||
+        FAILED(encoder->Commit())) {
+        out_error = "写入 PNG 图像数据失败。";
+        return false;
+    }
+
+    HGLOBAL hglob = nullptr;
+    if (FAILED(::GetHGlobalFromStream(mem_stream.ptr, &hglob)) || !hglob) {
+        out_error = "获取 PNG 内存缓冲失败。";
+        return false;
+    }
+    STATSTG stg{};
+    if (FAILED(mem_stream->Stat(&stg, STATFLAG_NONAME))) {
+        out_error = "读取 PNG 大小失败。";
+        return false;
+    }
+    const uint64_t byte_len = stg.cbSize.QuadPart;
+    if (byte_len == 0 || byte_len > 10u * 1024u * 1024u) {
+        out_error = "编码后的图片体积无效或超过 10MB 上限。";
+        return false;
+    }
+    const void* locked = ::GlobalLock(hglob);
+    if (!locked) {
+        out_error = "锁定 PNG 内存失败。";
+        return false;
+    }
+    std::string b64 = core::base64_encode(
+        static_cast<const uint8_t*>(locked), static_cast<size_t>(byte_len));
+    ::GlobalUnlock(hglob);
+
+    out_att.mime_type = "image/png";
+    out_att.base64_data = std::move(b64);
+    out_att.label = label.empty() ? "剪贴板截图.png" : label;
+    out_att.width = static_cast<int32_t>(out_w);
+    out_att.height = static_cast<int32_t>(out_h);
+    return true;
+}
+
+bool wic_decode_bytes_to_png_attachment(const uint8_t* data,
+                                        size_t size,
+                                        const std::string& label,
+                                        core::AiImageAttachment& out_att,
+                                        std::string& out_error) {
+    if (!data || size == 0 || size > 32u * 1024u * 1024u) {
+        out_error = "图像字节流为空或超过限制。";
+        return false;
+    }
+    CoInitGuard co;
+    if (!co.ok()) {
+        out_error = "COM 初始化失败。";
+        return false;
+    }
+    ComPtrGuard<IWICImagingFactory> factory;
+    if (FAILED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(factory.put())))) {
+        out_error = "无法创建 WIC 图像处理组件。";
+        return false;
+    }
+    ComPtrGuard<IWICStream> wic_stream;
+    if (FAILED(factory->CreateStream(wic_stream.put())) ||
+        FAILED(wic_stream->InitializeFromMemory(
+            const_cast<BYTE*>(reinterpret_cast<const BYTE*>(data)),
+            static_cast<DWORD>(size)))) {
+        out_error = "初始化 WIC 内存流失败。";
+        return false;
+    }
+    ComPtrGuard<IWICBitmapDecoder> decoder;
+    if (FAILED(factory->CreateDecoderFromStream(
+            wic_stream.ptr, nullptr, WICDecodeMetadataCacheOnDemand, decoder.put()))) {
+        out_error = "WIC 无法解码该图片格式。";
+        return false;
+    }
+    ComPtrGuard<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, frame.put()))) {
+        out_error = "读取图像首帧失败。";
+        return false;
+    }
+    return wic_encode_source_to_png_attachment(factory.ptr, frame.ptr, label, out_att, out_error);
+}
+
+bool pick_ai_image_files_win32(IdeApp& app, std::vector<std::string>& out_paths) {
+    out_paths.clear();
+    CoInitGuard co;
+    if (!co.ok()) return false;
+    ComPtrGuard<IFileOpenDialog> dlg;
+    if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(dlg.put())))) {
+        return false;
+    }
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+        (void)dlg->SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT);
+    }
+    static constexpr COMDLG_FILTERSPEC kSpecs[] = {
+        {L"图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)", L"*.png;*.jpg;*.jpeg;*.webp;*.bmp"},
+        {L"所有文件 (*.*)", L"*.*"},
+    };
+    (void)dlg->SetFileTypes(2u, kSpecs);
+    (void)dlg->SetFileTypeIndex(1u);
+    (void)dlg->SetTitle(L"选择要附带给 AI 的图片");
+
+    HWND owner = app.window ? static_cast<HWND>(alg_window_native_handle(app.window)) : nullptr;
+    if (FAILED(dlg->Show(owner))) return false;
+
+    ComPtrGuard<IShellItemArray> items;
+    if (FAILED(dlg->GetResults(items.put()))) return false;
+    DWORD count = 0;
+    if (FAILED(items->GetCount(&count))) return false;
+    for (DWORD i = 0; i < count && out_paths.size() < kAiMaxPendingImages; ++i) {
+        ComPtrGuard<IShellItem> item;
+        if (FAILED(items->GetItemAt(i, item.put()))) continue;
+        PWSTR wpath = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &wpath)) && wpath) {
+            out_paths.push_back(core::fs_path_to_utf8(fs::path(wpath)));
+            ::CoTaskMemFree(wpath);
+        }
+    }
+    return !out_paths.empty();
+}
+#endif
+
+bool load_image_file_attachment_ui(const std::string& path_utf8,
+                                   core::AiImageAttachment& out_att,
+                                   std::string& out_error) {
+    const fs::path p = core::utf8_to_fs_path(path_utf8);
+    const std::string leaf = core::fs_path_to_utf8(p.filename());
+#ifdef _WIN32
+    std::string ext = core::fs_path_to_utf8(p.extension());
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const bool is_bmp = (ext == ".bmp");
+
+    CoInitGuard co;
+    ComPtrGuard<IWICImagingFactory> factory;
+    if (co.ok() && SUCCEEDED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                                IID_PPV_ARGS(factory.put())))) {
+        ComPtrGuard<IWICBitmapDecoder> decoder;
+        if (SUCCEEDED(factory->CreateDecoderFromFilename(
+                p.wstring().c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.put()))) {
+            ComPtrGuard<IWICBitmapFrameDecode> frame;
+            if (SUCCEEDED(decoder->GetFrame(0, frame.put()))) {
+                UINT w = 0, h = 0;
+                const bool got_sz = SUCCEEDED(frame->GetSize(&w, &h));
+                std::error_code ec;
+                const uintmax_t fsz = fs::file_size(p, ec);
+                const bool need_transcode = is_bmp || (got_sz && (w > kAiMaxImageSide || h > kAiMaxImageSide)) ||
+                                            (!ec && fsz > 4u * 1024u * 1024u);
+                if (need_transcode) {
+                    if (wic_encode_source_to_png_attachment(factory.ptr, frame.ptr, leaf, out_att, out_error)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+#endif
+    return core::encode_image_file_to_attachment(path_utf8, out_att, out_error, leaf);
+}
+
+void layout_ai_panel(IdeApp& app);
+
+void refresh_ai_telemetry_ui(IdeApp& app) {
+    if (!app.ai_panel) return;
+    auto& st = *app.ai_panel;
+    const bool lt = app.light_theme;
+
+    const auto* prof = core::active_ai_profile(st.settings);
+    const int64_t ctx_limit = prof ? std::clamp<int64_t>(prof->context_window, 4096, 2000000) : 128000;
+    const int64_t ctx_used = std::max<int64_t>(0, st.estimated_context_tokens);
+    const int pct = std::clamp<int>(
+        static_cast<int>(std::lround(100.0 * static_cast<double>(ctx_used) / static_cast<double>(ctx_limit))),
+        0, 999);
+
+    std::string text;
+    if (st.last_step_usage.tokens_per_sec > 0.05) {
+        char spd[32]{};
+        std::snprintf(spd, sizeof(spd), "%.1f tok/s", st.last_step_usage.tokens_per_sec);
+        text += spd;
+    }
+    if (st.cumulative_usage.prompt_tokens > 0 || st.cumulative_usage.completion_tokens > 0) {
+        if (!text.empty()) text += " · ";
+        text += "↑" + format_compact_tokens(st.cumulative_usage.prompt_tokens) +
+                " ↓" + format_compact_tokens(st.cumulative_usage.completion_tokens);
+    }
+    if (!text.empty()) text += " · ";
+    text += "上下文 " + format_compact_tokens(ctx_used) + "/" +
+            format_compact_tokens(ctx_limit) + " (" + std::to_string(pct) + "%)";
+
+    if (st.telemetry_lbl) {
+        alg_widget_set_text(st.telemetry_lbl, text.c_str());
+        alg_color col = lt ? alg_color{104, 104, 118, 255} : alg_color{148, 148, 158, 255};
+        if (pct >= 95) {
+            col = lt ? alg_color{196, 36, 48, 255} : alg_color{244, 139, 168, 255};
+        } else if (pct >= 80) {
+            col = lt ? alg_color{162, 98, 10, 255} : alg_color{244, 202, 118, 255};
+        }
+        alg_widget_set_style_color_all(st.telemetry_lbl, ALG_STYLE_TEXT_COLOR, col);
+
+        std::string tip = "上下文估算：" + std::to_string(ctx_used) + " / " + std::to_string(ctx_limit) +
+                          " tokens (" + std::to_string(pct) + "%)";
+        if (st.cumulative_usage.total_tokens > 0 || st.cumulative_usage.prompt_tokens > 0) {
+            tip += "\n累计输入：" + std::to_string(st.cumulative_usage.prompt_tokens) +
+                   " · 输出：" + std::to_string(st.cumulative_usage.completion_tokens);
+            if (st.cumulative_usage.cached_tokens > 0) {
+                tip += " · 缓存命中：" + std::to_string(st.cumulative_usage.cached_tokens);
+            }
+        }
+        if (st.last_step_usage.ttft_ms > 0.5) {
+            char buf[64]{};
+            std::snprintf(buf, sizeof(buf), "\n最近首字延迟(TTFT)：%.0f ms · 速率：%.1f tok/s",
+                          st.last_step_usage.ttft_ms, st.last_step_usage.tokens_per_sec);
+            tip += buf;
+        }
+        tip += "\n超过 80% 时将自动安全压缩较早历史（不拆分工具调用对）。";
+        algui_tooltip_attach(st.telemetry_lbl, tip.c_str());
+    }
+
+    if (st.btn_compact) {
+        const bool can_compact = !st.running && !st.compacting && st.session.history().size() >= 3u;
+        alg_widget_set_enabled(st.btn_compact, can_compact ? 1 : 0);
+        alg_widget_set_text(st.btn_compact, st.compacting ? "压缩中" : "压缩");
+    }
+}
+
+void refresh_ai_pending_images_ui(IdeApp& app) {
+    if (!app.ai_panel) return;
+    auto& st = *app.ai_panel;
+    const bool has_imgs = !st.pending_images.empty();
+    if (st.img_chip_lbl) {
+        alg_widget_set_visible(st.img_chip_lbl, has_imgs ? 1 : 0);
+        if (has_imgs) {
+            std::string summary = "附图(" + std::to_string(st.pending_images.size()) + ")：";
+            const auto& first = st.pending_images.front();
+            summary += first.label.empty() ? "图片" : first.label;
+            if (first.width > 0 && first.height > 0) {
+                summary += " " + std::to_string(first.width) + "×" + std::to_string(first.height);
+            }
+            if (st.pending_images.size() > 1u) {
+                summary += " 等";
+            }
+            alg_widget_set_text(st.img_chip_lbl, summary.c_str());
+
+            std::string tip = "待随下条消息发送的图片附件：";
+            for (const auto& img : st.pending_images) {
+                tip += "\n- " + (img.label.empty() ? std::string("图片") : img.label);
+                if (img.width > 0 && img.height > 0) {
+                    tip += " (" + std::to_string(img.width) + "×" + std::to_string(img.height) + ")";
+                }
+            }
+            algui_tooltip_attach(st.img_chip_lbl, tip.c_str());
+        }
+    }
+    if (st.btn_clear_img) {
+        alg_widget_set_visible(st.btn_clear_img, has_imgs ? 1 : 0);
+        alg_widget_set_enabled(st.btn_clear_img, st.running ? 0 : 1);
+    }
+    layout_ai_panel(app);
+    if (st.root) alg_widget_invalidate(st.root);
+}
+
+void append_pending_image_attachments(IdeApp& app, std::vector<core::AiImageAttachment>&& added) {
+    if (!app.ai_panel || added.empty()) return;
+    auto& st = *app.ai_panel;
+    size_t accepted = 0;
+    for (auto& img : added) {
+        if (st.pending_images.size() >= kAiMaxPendingImages) break;
+        st.pending_images.push_back(std::move(img));
+        ++accepted;
+    }
+    if (accepted == 0) {
+        show_ide_toast(app, "单条消息最多附带 4 张图片，请先清除后再添加。", 1);
+        return;
+    }
+    refresh_ai_pending_images_ui(app);
+    const auto* prof = core::active_ai_profile(st.settings);
+    if (!prof || !prof->supports_vision) {
+        show_ide_toast(app, "已添加附图（当前模型未勾选「支持图片(视觉)」，可在设置中开启）。", 1);
+    } else {
+        const auto& last = st.pending_images.back();
+        std::string msg = "已添加附图：" + last.label;
+        if (last.width > 0 && last.height > 0) {
+            msg += " (" + std::to_string(last.width) + "×" + std::to_string(last.height) + ")";
+        }
+        show_ide_toast(app, msg, 0);
+    }
+}
+
+void open_ai_image_picker(IdeApp& app) {
+    if (!app.ai_panel || app.ai_panel->running) return;
+    if (app.ai_panel->pending_images.size() >= kAiMaxPendingImages) {
+        show_ide_toast(app, "单条消息最多附带 4 张图片，请先点击「清图」。", 1);
+        return;
+    }
+#ifdef _WIN32
+    std::vector<std::string> paths;
+    if (!pick_ai_image_files_win32(app, paths)) return;
+    std::vector<core::AiImageAttachment> loaded;
+    std::string last_err;
+    for (const auto& path : paths) {
+        core::AiImageAttachment att;
+        std::string err;
+        if (load_image_file_attachment_ui(path, att, err)) {
+            loaded.push_back(std::move(att));
+        } else {
+            last_err = err;
+        }
+    }
+    if (!loaded.empty()) {
+        append_pending_image_attachments(app, std::move(loaded));
+    } else if (!last_err.empty()) {
+        show_ide_toast(app, "加载图片失败：" + last_err, 2);
+    }
+#else
+    (void)open_ide_file_dialog(
+        app, ALGUI_FILE_DLG_OPEN, "选择图片",
+        "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.webp;*.bmp|所有文件 (*.*)|*.*",
+        [&app](const std::string& path) {
+            core::AiImageAttachment att;
+            std::string err;
+            if (load_image_file_attachment_ui(path, att, err)) {
+                std::vector<core::AiImageAttachment> one;
+                one.push_back(std::move(att));
+                append_pending_image_attachments(app, std::move(one));
+            } else {
+                show_ide_toast(app, "加载图片失败：" + err, 2);
+            }
+        },
+        true, app.window, nullptr, "png");
+#endif
+}
+
+#ifdef _WIN32
+bool try_paste_clipboard_images(IdeApp& app) {
+    if (!app.ai_panel || app.ai_panel->running) return false;
+
+    std::vector<std::string> dropped_image_paths;
+    std::vector<uint8_t> raw_png_bytes;
+    std::vector<uint8_t> raw_dib_bytes;
+
+    {
+        if (!::OpenClipboard(nullptr)) return false;
+        struct ClipGuard {
+            ~ClipGuard() { ::CloseClipboard(); }
+        } clip_guard;
+
+        if (::IsClipboardFormatAvailable(CF_HDROP)) {
+            if (HANDLE h = ::GetClipboardData(CF_HDROP)) {
+                HDROP hdrop = static_cast<HDROP>(h);
+                const UINT cnt = ::DragQueryFileW(hdrop, 0xFFFFFFFFu, nullptr, 0);
+                for (UINT i = 0; i < cnt && dropped_image_paths.size() < kAiMaxPendingImages; ++i) {
+                    const UINT len = ::DragQueryFileW(hdrop, i, nullptr, 0);
+                    if (len == 0 || len > 4096u) continue;
+                    std::wstring wbuf(len + 1u, L'\0');
+                    if (::DragQueryFileW(hdrop, i, wbuf.data(), len + 1u) > 0) {
+                        wbuf.resize(len);
+                        fs::path fp(wbuf);
+                        if (is_supported_image_ext(fp)) {
+                            dropped_image_paths.push_back(core::fs_path_to_utf8(fp));
+                        }
+                    }
+                }
+            }
+        } else if (!::IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+            // 仅当剪贴板无纯文本时拦截位图，避免劫持 Word/Excel 等同时写文本与位图的正常粘贴
+            static const UINT kFmtPng = ::RegisterClipboardFormatW(L"PNG");
+            if (kFmtPng != 0 && ::IsClipboardFormatAvailable(kFmtPng)) {
+                if (HGLOBAL h = static_cast<HGLOBAL>(::GetClipboardData(kFmtPng))) {
+                    const SIZE_T sz = ::GlobalSize(h);
+                    if (sz > 0 && sz <= 32u * 1024u * 1024u) {
+                        if (const void* p = ::GlobalLock(h)) {
+                            raw_png_bytes.assign(static_cast<const uint8_t*>(p),
+                                                 static_cast<const uint8_t*>(p) + sz);
+                            ::GlobalUnlock(h);
+                        }
+                    }
+                }
+            } else if (::IsClipboardFormatAvailable(CF_DIB)) {
+                if (HGLOBAL h = static_cast<HGLOBAL>(::GetClipboardData(CF_DIB))) {
+                    const SIZE_T sz = ::GlobalSize(h);
+                    if (sz >= sizeof(BITMAPINFOHEADER) && sz <= 48u * 1024u * 1024u) {
+                        if (const void* p = ::GlobalLock(h)) {
+                            raw_dib_bytes.assign(static_cast<const uint8_t*>(p),
+                                                 static_cast<const uint8_t*>(p) + sz);
+                            ::GlobalUnlock(h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!dropped_image_paths.empty()) {
+        std::vector<core::AiImageAttachment> loaded;
+        std::string last_err;
+        for (const auto& fp : dropped_image_paths) {
+            core::AiImageAttachment att;
+            std::string err;
+            if (load_image_file_attachment_ui(fp, att, err)) {
+                loaded.push_back(std::move(att));
+            } else {
+                last_err = err;
+            }
+        }
+        if (!loaded.empty()) {
+            append_pending_image_attachments(app, std::move(loaded));
+            return true;
+        }
+        if (!last_err.empty()) {
+            show_ide_toast(app, "粘贴图片文件失败：" + last_err, 2);
+            return true;
+        }
+        return false;
+    }
+
+    if (!raw_png_bytes.empty()) {
+        core::AiImageAttachment att;
+        std::string err;
+        if (wic_decode_bytes_to_png_attachment(raw_png_bytes.data(), raw_png_bytes.size(),
+                                               "剪贴板截图.png", att, err)) {
+            std::vector<core::AiImageAttachment> one;
+            one.push_back(std::move(att));
+            append_pending_image_attachments(app, std::move(one));
+            return true;
+        }
+        show_ide_toast(app, "解析剪贴板 PNG 失败：" + err, 2);
+        return true;
+    }
+
+    if (!raw_dib_bytes.empty()) {
+        BITMAPINFOHEADER bih{};
+        std::memcpy(&bih, raw_dib_bytes.data(), sizeof(bih));
+        if (bih.biSize < sizeof(BITMAPINFOHEADER) || bih.biSize > raw_dib_bytes.size()) {
+            show_ide_toast(app, "剪贴板位图头无效。", 2);
+            return true;
+        }
+        uint32_t palette_bytes = 0;
+        if (bih.biBitCount <= 8) {
+            const uint32_t colors = bih.biClrUsed ? bih.biClrUsed : (1u << bih.biBitCount);
+            palette_bytes = colors * sizeof(RGBQUAD);
+        } else if (bih.biCompression == BI_BITFIELDS && bih.biSize == sizeof(BITMAPINFOHEADER)) {
+            palette_bytes = 3u * sizeof(DWORD);
+        }
+        const uint64_t off_bits = sizeof(BITMAPFILEHEADER) + static_cast<uint64_t>(bih.biSize) + palette_bytes;
+        const uint64_t total_sz = sizeof(BITMAPFILEHEADER) + raw_dib_bytes.size();
+        if (off_bits > total_sz || total_sz > 64ull * 1024ull * 1024ull) {
+            show_ide_toast(app, "剪贴板位图数据超出限制。", 2);
+            return true;
+        }
+        BITMAPFILEHEADER bfh{};
+        bfh.bfType = 0x4D42u;
+        bfh.bfSize = static_cast<DWORD>(total_sz);
+        bfh.bfOffBits = static_cast<DWORD>(off_bits);
+        std::vector<uint8_t> bmp(static_cast<size_t>(total_sz));
+        std::memcpy(bmp.data(), &bfh, sizeof(bfh));
+        std::memcpy(bmp.data() + sizeof(bfh), raw_dib_bytes.data(), raw_dib_bytes.size());
+
+        core::AiImageAttachment att;
+        std::string err;
+        if (wic_decode_bytes_to_png_attachment(bmp.data(), bmp.size(), "剪贴板截图.png", att, err)) {
+            std::vector<core::AiImageAttachment> one;
+            one.push_back(std::move(att));
+            append_pending_image_attachments(app, std::move(one));
+            return true;
+        }
+        show_ide_toast(app, "解析剪贴板截图失败：" + err, 2);
+        return true;
+    }
+
+    return false;
+}
+#endif
+
 constexpr uint32_t kAiRootMagic = 0x45434152u; // 'ECAR'
 
 struct AiRootWidgetState {
@@ -2084,8 +2787,7 @@ void layout_ai_panel(IdeApp& app) {
 
     constexpr float kPadX = 8.0f;
     constexpr float kBtnGap = 6.0f;
-    constexpr float kHeaderH = 60.0f;
-    constexpr float kComposerH = 114.0f;
+    const float comp_h = compute_ai_composer_height(st);
 
     const float x0 = b.x;
     const float y0 = b.y;
@@ -2094,14 +2796,14 @@ void layout_ai_panel(IdeApp& app) {
     const float inner_x = x0 + kPadX;
     const float inner_w = std::max(0.0f, w - kPadX * 2.0f);
 
-    // 1) 顶栏：模型状态行 + 4 均分按钮
-    set_widget_bounds_if_changed(st.model_lbl, {inner_x, y0 + 6.0f, inner_w, 18.0f});
+    // 1) 顶栏：一键模型切换下拉框 + 4 均分按钮
+    set_widget_bounds_if_changed(st.model_combo, {inner_x, y0 + 6.0f, inner_w, 24.0f});
     const float avail_btns = std::max(0.0f, inner_w - kBtnGap * 3.0f);
     const float bw1 = std::floor(avail_btns / 4.0f);
     const float bw2 = std::floor(avail_btns / 4.0f);
     const float bw3 = std::floor(avail_btns / 4.0f);
     const float bw4 = std::max(0.0f, avail_btns - bw1 - bw2 - bw3);
-    const float btn_y = y0 + 29.0f;
+    const float btn_y = y0 + 34.0f;
     float bx = inner_x;
     set_widget_bounds_if_changed(st.btn_settings, {bx, btn_y, bw1, 24.0f});
     bx += bw1 + kBtnGap;
@@ -2111,32 +2813,57 @@ void layout_ai_panel(IdeApp& app) {
     bx += bw3 + kBtnGap;
     set_widget_bounds_if_changed(st.btn_new, {bx, btn_y, bw4, 24.0f});
 
-    // 2) 底栏：输入框 + 底部提示与发送/停止按钮（严格对齐右内边距不溢出）
-    const float comp_y = std::max(y0 + kHeaderH + 1.0f, y0 + h - kComposerH);
-    set_widget_bounds_if_changed(st.input_edit, {inner_x, comp_y + 8.0f, inner_w, 66.0f});
-    const float act_y = comp_y + 80.0f;
-    float send_w = std::min(72.0f, std::max(52.0f, std::floor(inner_w * 0.36f)));
+    // 2) 底栏：遥测/上下文条 + 可选附图条 + 多行输入框 + [+ 图片]/提示/继续/发送
+    const float comp_y = std::max(y0 + kAiHeaderH + 1.0f, y0 + h - comp_h);
+    const float compact_w = std::min(44.0f, std::max(36.0f, inner_w * 0.22f));
+    const float tele_w = std::max(0.0f, inner_w - compact_w - 6.0f);
+    set_widget_bounds_if_changed(st.telemetry_lbl, {inner_x, comp_y + 4.0f, tele_w, 20.0f});
+    set_widget_bounds_if_changed(st.btn_compact, {inner_x + inner_w - compact_w, comp_y + 4.0f, compact_w, 20.0f});
+
+    float cur_y = comp_y + 28.0f;
+    const bool has_imgs = !st.pending_images.empty();
+    if (st.img_chip_lbl) alg_widget_set_visible(st.img_chip_lbl, has_imgs ? 1 : 0);
+    if (st.btn_clear_img) alg_widget_set_visible(st.btn_clear_img, has_imgs ? 1 : 0);
+    if (has_imgs) {
+        const float clr_w = 44.0f;
+        const float chip_w = std::max(0.0f, inner_w - clr_w - 6.0f);
+        set_widget_bounds_if_changed(st.img_chip_lbl, {inner_x, cur_y, chip_w, 20.0f});
+        set_widget_bounds_if_changed(st.btn_clear_img, {inner_x + inner_w - clr_w, cur_y, clr_w, 20.0f});
+        cur_y += 26.0f;
+    }
+
+    set_widget_bounds_if_changed(st.input_edit, {inner_x, cur_y, inner_w, 66.0f});
+    const float act_y = cur_y + 72.0f;
+
+    float send_w = std::min(68.0f, std::max(50.0f, std::floor(inner_w * 0.30f)));
     send_w = std::min(send_w, inner_w);
     const float send_x = inner_x + inner_w - send_w;
+
+    const float img_btn_w = inner_w >= 140.0f ? 56.0f : 44.0f;
+    if (st.btn_add_img) {
+        set_widget_bounds_if_changed(st.btn_add_img, {inner_x, act_y, img_btn_w, 26.0f});
+    }
+    const float left_after_img = inner_x + img_btn_w + 6.0f;
+
     const bool show_cont = !st.running && st.hit_max_turns && st.btn_continue != 0;
     float cont_w = 0.0f;
     if (st.btn_continue) {
         alg_widget_set_visible(st.btn_continue, show_cont ? 1 : 0);
         if (show_cont) {
-            cont_w = std::min(64.0f, std::max(48.0f, send_x - inner_x - 6.0f));
+            cont_w = std::min(58.0f, std::max(44.0f, send_x - left_after_img - 6.0f));
             set_widget_bounds_if_changed(st.btn_continue, {send_x - cont_w - 6.0f, act_y, cont_w, 26.0f});
         }
     }
     const float right_edge = show_cont ? (send_x - cont_w - 12.0f) : (send_x - 6.0f);
-    const float hint_w = std::max(0.0f, right_edge - inner_x);
+    const float hint_w = std::max(0.0f, right_edge - left_after_img);
     if (st.hint_lbl) {
-        alg_widget_set_visible(st.hint_lbl, hint_w >= 44.0f ? 1 : 0);
-        set_widget_bounds_if_changed(st.hint_lbl, {inner_x, act_y, hint_w, 26.0f});
+        alg_widget_set_visible(st.hint_lbl, hint_w >= 46.0f ? 1 : 0);
+        set_widget_bounds_if_changed(st.hint_lbl, {left_after_img, act_y, hint_w, 26.0f});
     }
     set_widget_bounds_if_changed(st.btn_send, {send_x, act_y, send_w, 26.0f});
 
     // 3) 中央可滚动对话流区（完整承接全部剩余垂直空间）
-    const float feed_y = y0 + kHeaderH + 1.0f;
+    const float feed_y = y0 + kAiHeaderH + 1.0f;
     const float feed_h = std::max(0.0f, (comp_y - 1.0f) - feed_y);
     set_widget_bounds_if_changed(st.feed_view, {x0, feed_y, w, feed_h});
 }
@@ -2176,14 +2903,13 @@ int32_t ALG_CALL ai_panel_root_proc(alg_widget self, int32_t event,
         const alg_color header_bg = lt ? alg_color{239, 239, 244, 255} : alg_color{38, 38, 41, 255};
         const alg_color sep_col   = lt ? alg_color{210, 210, 220, 255} : alg_color{56, 56, 62, 255};
 
-        constexpr float kHeaderH = 60.0f;
-        constexpr float kComposerH = 114.0f;
-        const float comp_y = std::max(b.y + kHeaderH + 1.0f, b.y + b.h - kComposerH);
+        const float comp_h = compute_ai_composer_height(st);
+        const float comp_y = std::max(b.y + kAiHeaderH + 1.0f, b.y + b.h - comp_h);
 
         alg_canvas_fill_rect(cv, &b, panel_bg);
-        const alg_rect hdr_r{b.x, b.y, b.w, std::min(kHeaderH, b.h)};
+        const alg_rect hdr_r{b.x, b.y, b.w, std::min(kAiHeaderH, b.h)};
         alg_canvas_fill_rect(cv, &hdr_r, header_bg);
-        const alg_rect hsep_r{b.x, b.y + kHeaderH, b.w, 1.0f};
+        const alg_rect hsep_r{b.x, b.y + kAiHeaderH, b.w, 1.0f};
         alg_canvas_fill_rect(cv, &hsep_r, sep_col);
         const alg_rect csep_r{b.x, comp_y - 1.0f, b.w, 1.0f};
         alg_canvas_fill_rect(cv, &csep_r, sep_col);
@@ -2228,8 +2954,8 @@ void trigger_send_or_stop(IdeApp& app) {
     }
     const char* raw = app.ai_panel->input_edit ? alg_widget_get_text(app.ai_panel->input_edit) : "";
     const std::string prompt = trim_copy(raw ? raw : "");
-    if (prompt.empty()) {
-        show_ide_toast(app, "请先输入需求后再发送。", 1);
+    if (prompt.empty() && app.ai_panel->pending_images.empty()) {
+        show_ide_toast(app, "请先输入需求或附带图片后再发送。", 1);
         return;
     }
     if (start_ai_panel_turn(app, prompt)) {
@@ -2244,21 +2970,61 @@ void refresh_ai_panel_header(IdeApp& app) {
     auto& st = *app.ai_panel;
     const bool lt = app.light_theme;
 
+    core::sync_ai_settings_active_fields(st.settings);
+
     const bool has_model = !trim_copy(st.settings.model).empty();
     const bool has_url = !trim_copy(st.settings.base_url).empty();
 
-    std::string label;
-    if (has_model && has_url) {
-        label = "● " + trim_copy(st.settings.model);
-    } else {
-        label = "○ 未配置 API（点击「设置」）";
-    }
-    if (st.model_lbl) {
-        alg_widget_set_text(st.model_lbl, label.c_str());
-        const alg_color col = (has_model && has_url)
-            ? (lt ? alg_color{36, 130, 74, 255} : alg_color{122, 214, 146, 255})
-            : (lt ? alg_color{150, 102, 24, 255} : alg_color{242, 201, 125, 255});
-        alg_widget_set_style_color_all(st.model_lbl, ALG_STYLE_TEXT_COLOR, col);
+    if (st.model_combo) {
+        st.profile_combo_labels.clear();
+        st.profile_combo_ids.clear();
+        int32_t active_idx = 0;
+
+        for (size_t i = 0; i < st.settings.profiles.size(); ++i) {
+            const auto& p = st.settings.profiles[i];
+            const bool p_ok = !trim_copy(p.base_url).empty() && !trim_copy(p.model).empty();
+            std::string item = p_ok ? "● " : "○ ";
+            const std::string p_name = trim_copy(p.name);
+            const std::string p_model = trim_copy(p.model);
+            if (!p_name.empty() && !p_model.empty() && p_name != p_model) {
+                item += p_name + " · " + p_model;
+            } else if (!p_model.empty()) {
+                item += p_model;
+            } else if (!p_name.empty()) {
+                item += p_name + "（未配置）";
+            } else {
+                item += "未配置 API（点击「设置」）";
+            }
+            if (p.supports_vision) item += " [图]";
+            st.profile_combo_labels.push_back(std::move(item));
+            st.profile_combo_ids.push_back(p.id);
+            if (p.id == st.settings.active_profile_id) {
+                active_idx = static_cast<int32_t>(i);
+            }
+        }
+        if (st.profile_combo_labels.empty()) {
+            st.profile_combo_labels.push_back("○ 未配置 API（点击「设置」）");
+            st.profile_combo_ids.push_back({});
+        }
+
+        st.model_combo_syncing = true;
+        const alg_item_model m = make_string_vec_model(&st.profile_combo_labels);
+        algui_combo_box_set_model(st.model_combo, &m);
+        algui_combo_box_set_selected(st.model_combo, active_idx);
+        st.model_combo_syncing = false;
+
+        style_ai_model_combo(st.model_combo, lt, has_model && has_url);
+        alg_widget_set_enabled(st.model_combo, st.running ? 0 : 1);
+
+        if (const auto* ap = core::active_ai_profile(st.settings)) {
+            std::string tip = "当前模型预设：" + (ap->name.empty() ? ap->id : ap->name) +
+                              "\n模型：" + (ap->model.empty() ? std::string("未设置") : ap->model) +
+                              "\n协议：" + ap->protocol +
+                              " · 上下文上限：" + format_compact_tokens(ap->context_window) +
+                              (ap->supports_vision ? " · 支持视觉" : " · 仅文本") +
+                              "\n下拉可直接切换模型且保留对话历史。";
+            algui_tooltip_attach(st.model_combo, tip.c_str());
+        }
     }
 
     const bool can_undo = !st.running && st.session.can_undo_last_turn();
@@ -2266,6 +3032,8 @@ void refresh_ai_panel_header(IdeApp& app) {
     if (st.btn_history) alg_widget_set_enabled(st.btn_history, st.running ? 0 : 1);
     if (st.btn_new) alg_widget_set_enabled(st.btn_new, st.running ? 0 : 1);
     if (st.btn_settings) alg_widget_set_enabled(st.btn_settings, st.running ? 0 : 1);
+    if (st.btn_add_img) alg_widget_set_enabled(st.btn_add_img, st.running ? 0 : 1);
+    if (st.btn_clear_img) alg_widget_set_enabled(st.btn_clear_img, st.running ? 0 : 1);
 
     if (st.btn_continue) {
         style_ai_compact_btn(st.btn_continue, lt, true, false);
@@ -2277,10 +3045,11 @@ void refresh_ai_panel_header(IdeApp& app) {
     }
     if (st.hint_lbl) {
         alg_widget_set_text(st.hint_lbl,
-                            st.running ? "AI 运行中，可点击停止"
-                                       : (st.hit_max_turns ? "已到轮数上限" : "Ctrl+Enter 发送"));
+                            st.running ? (st.compacting ? "压缩历史中…" : "AI 运行中")
+                                       : (st.hit_max_turns ? "已到轮数上限" : "Ctrl+Enter 发送 · Ctrl+V 贴图"));
     }
-    layout_ai_panel(app);
+    refresh_ai_telemetry_ui(app);
+    refresh_ai_pending_images_ui(app);
 }
 
 void refresh_ai_panel_theme(IdeApp& app) {
@@ -2291,12 +3060,17 @@ void refresh_ai_panel_theme(IdeApp& app) {
     st.styled_light = lt;
 
     const alg_color muted_fg = lt ? alg_color{128, 128, 142, 255} : alg_color{138, 138, 148, 255};
+    const alg_color chip_fg  = lt ? alg_color{86, 73, 176, 255}   : alg_color{168, 156, 245, 255};
     if (st.hint_lbl) alg_widget_set_style_color_all(st.hint_lbl, ALG_STYLE_TEXT_COLOR, muted_fg);
+    if (st.img_chip_lbl) alg_widget_set_style_color_all(st.img_chip_lbl, ALG_STYLE_TEXT_COLOR, chip_fg);
 
     style_ai_compact_btn(st.btn_settings, lt, false, false);
     style_ai_compact_btn(st.btn_history, lt, false, false);
     style_ai_compact_btn(st.btn_undo, lt, false, false);
     style_ai_compact_btn(st.btn_new, lt, false, false);
+    style_ai_compact_btn(st.btn_compact, lt, false, false);
+    style_ai_compact_btn(st.btn_clear_img, lt, false, false);
+    style_ai_compact_btn(st.btn_add_img, lt, false, false);
     style_ai_input_edit(st.input_edit, lt);
     refresh_ai_panel_header(app);
     layout_ai_panel(app);
@@ -2322,16 +3096,40 @@ void mount_ai_panel(IdeApp& app) {
         }
     }
 
-    // 1) 顶栏控件：模型状态 + 4 均分按钮
-    st->model_lbl = alg_label_create(st->root, &kZeroRect, "○ 未配置 API");
-    alg_widget_set_font_size(st->model_lbl, 11.5f);
-    alg_widget_set_font_weight(st->model_lbl, 600);
-    alg_widget_set_text_align(st->model_lbl, ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE);
+    // 1) 顶栏控件：一键模型预设切换下拉框 + 4 均分按钮
+    st->model_combo = alg_widget_create_ex(st->root, ALGUI_CLASS_COMBO_BOX, &kZeroRect);
+    if (st->model_combo) {
+        alg_widget_set_font_size(st->model_combo, 11.5f);
+        alg_widget_set_font_weight(st->model_combo, 600);
+        alg_widget_set_focusable(st->model_combo, 0);
+        algui_combo_box_on_change(st->model_combo, [](alg_widget, int32_t id, void* u) {
+            auto* a = static_cast<IdeApp*>(u);
+            if (!a || !a->ai_panel) return;
+            auto& s = *a->ai_panel;
+            if (s.model_combo_syncing || s.running) return;
+            if (id < 0 || static_cast<size_t>(id) >= s.profile_combo_ids.size()) return;
+            const std::string target_id = s.profile_combo_ids[static_cast<size_t>(id)];
+            if (target_id.empty()) return;
+            if (core::switch_active_ai_profile(s.settings, target_id)) {
+                std::string save_err;
+                (void)core::save_ide_ai_settings(s.settings, &save_err);
+                if (!s.session.history().empty()) {
+                    s.estimated_context_tokens = s.session.estimate_context_tokens(a->project_doc, s.settings);
+                }
+                refresh_ai_panel_header(*a);
+                const auto* ap = core::active_ai_profile(s.settings);
+                const std::string disp = ap
+                    ? (!ap->model.empty() ? ap->model : ap->name)
+                    : target_id;
+                show_ide_toast(*a, "已切换 AI 模型：" + disp, 0);
+            }
+        }, &app);
+    }
 
     st->btn_settings = alg_button_create(st->root, &kZeroRect, "设置");
     alg_widget_set_font_size(st->btn_settings, 11.5f);
     alg_widget_set_focusable(st->btn_settings, 0);
-    algui_tooltip_attach(st->btn_settings, "配置 AI 模型接口地址、协议与密钥");
+    algui_tooltip_attach(st->btn_settings, "管理多个 AI 模型预设、接口协议、密钥与视觉能力");
     alg_widget_on_click(st->btn_settings, [](alg_widget, void* u) {
         (void)open_ai_settings_dialog(*static_cast<IdeApp*>(u), true);
     }, &app);
@@ -2360,7 +3158,7 @@ void mount_ai_panel(IdeApp& app) {
         reset_ai_panel_conversation(*static_cast<IdeApp*>(u));
     }, &app);
 
-    // 2) 中央可滚动对话与工具流区域（无空态卡片、无快捷提示条，完整释放垂直空间）
+    // 2) 中央可滚动对话与工具流区域
     st->feed_view = alg_widget_create_ex(st->root, "easycore.ai_chat_feed", &kZeroRect);
     if (st->feed_view) {
         if (auto* fst = static_cast<AiFeedWidgetState*>(alg_widget_user_data(st->feed_view))) {
@@ -2369,22 +3167,71 @@ void mount_ai_panel(IdeApp& app) {
         alg_widget_set_font_size(st->feed_view, 12.0f);
     }
 
-    // 3) 底栏多行输入区 + 发送/停止按钮
+    // 3) 底栏：Token/速率/上下文遥测条 + 安全压缩按钮 + 附图条 + 多行输入 + [+ 图片]/发送
+    st->telemetry_lbl = alg_label_create(st->root, &kZeroRect, "上下文 0/128k (0%)");
+    alg_widget_set_font_size(st->telemetry_lbl, 10.5f);
+    alg_widget_set_text_align(st->telemetry_lbl, ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE);
+
+    st->btn_compact = alg_button_create(st->root, &kZeroRect, "压缩");
+    alg_widget_set_font_size(st->btn_compact, 10.5f);
+    alg_widget_set_focusable(st->btn_compact, 0);
+    algui_tooltip_attach(st->btn_compact, "安全压缩较早对话轮次释放上下文（保留最近工具调用对完整）");
+    alg_widget_on_click(st->btn_compact, [](alg_widget, void* u) {
+        (void)compact_ai_panel_history(*static_cast<IdeApp*>(u));
+    }, &app);
+
+    st->img_chip_lbl = alg_label_create(st->root, &kZeroRect, "");
+    alg_widget_set_font_size(st->img_chip_lbl, 11.0f);
+    alg_widget_set_text_align(st->img_chip_lbl, ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE);
+    alg_widget_set_visible(st->img_chip_lbl, 0);
+
+    st->btn_clear_img = alg_button_create(st->root, &kZeroRect, "清图");
+    alg_widget_set_font_size(st->btn_clear_img, 10.5f);
+    alg_widget_set_focusable(st->btn_clear_img, 0);
+    alg_widget_set_visible(st->btn_clear_img, 0);
+    algui_tooltip_attach(st->btn_clear_img, "清除当前待发送的图片附件");
+    alg_widget_on_click(st->btn_clear_img, [](alg_widget, void* u) {
+        auto* a = static_cast<IdeApp*>(u);
+        if (!a || !a->ai_panel || a->ai_panel->running) return;
+        a->ai_panel->pending_images.clear();
+        refresh_ai_pending_images_ui(*a);
+    }, &app);
+
     st->input_edit = alg_widget_create_ex(st->root, ALGUI_CLASS_EDIT_BOX, &kZeroRect);
     alg_widget_set_font_size(st->input_edit, 12.0f);
     algui_edit_box_set_multiline(st->input_edit, 1);
     alg_widget_set_style_number(st->input_edit, ALGUI_STYLE_WORD_WRAP, 1.0f, ALG_STYLE_ANY_STATE);
-    algui_edit_box_set_placeholder(st->input_edit, "描述需求，Ctrl+Enter 发送...");
-    alg_widget_on_key(st->input_edit, [](alg_widget, int32_t key, int32_t, int32_t ctrl,
+    algui_edit_box_set_placeholder(st->input_edit, "描述需求，Ctrl+Enter 发送，Ctrl+V 粘贴截图...");
+    alg_widget_on_key(st->input_edit, [](alg_widget, int32_t key, int32_t shift, int32_t ctrl,
                                          int32_t alt, void* u) -> int32_t {
+        auto* a = static_cast<IdeApp*>(u);
+        if (!a) return 0;
         if (key == ALG_KEY_ENTER && ctrl && !alt) {
-            trigger_send_or_stop(*static_cast<IdeApp*>(u));
+            trigger_send_or_stop(*a);
             return 1;
         }
+#ifdef _WIN32
+        if (ctrl && !alt && !shift && key == ALG_KEY_NONE &&
+            (::GetKeyState('V') & 0x8000) != 0) {
+            if (try_paste_clipboard_images(*a)) {
+                return 1;
+            }
+        }
+#else
+        (void)shift;
+#endif
         return 0;
     }, &app);
 
-    st->hint_lbl = alg_label_create(st->root, &kZeroRect, "Ctrl+Enter 发送");
+    st->btn_add_img = alg_button_create(st->root, &kZeroRect, "+ 图片");
+    alg_widget_set_font_size(st->btn_add_img, 11.0f);
+    alg_widget_set_focusable(st->btn_add_img, 0);
+    algui_tooltip_attach(st->btn_add_img, "选择本地图片（PNG/JPG/WebP/BMP），也支持在输入框直接 Ctrl+V 粘贴截图");
+    alg_widget_on_click(st->btn_add_img, [](alg_widget, void* u) {
+        open_ai_image_picker(*static_cast<IdeApp*>(u));
+    }, &app);
+
+    st->hint_lbl = alg_label_create(st->root, &kZeroRect, "Ctrl+Enter 发送 · Ctrl+V 贴图");
     alg_widget_set_font_size(st->hint_lbl, 11.0f);
     alg_widget_set_text_align(st->hint_lbl, ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE);
 
@@ -2426,7 +3273,7 @@ bool start_ai_panel_turn(IdeApp& app, const std::string& prompt_utf8) {
     if (st.running) return false;
 
     const std::string prompt = trim_copy(prompt_utf8);
-    if (prompt.empty()) return false;
+    if (prompt.empty() && st.pending_images.empty()) return false;
 
     if (!app.has_loaded_project || app.empty_workspace) {
         show_ide_toast(app, "请先新建或打开一个工程后再使用 AI 助手。", 1);
@@ -2453,16 +3300,40 @@ bool start_ai_panel_turn(IdeApp& app, const std::string& prompt_utf8) {
         st.worker.join();
     }
 
+    std::vector<core::AiImageAttachment> turn_images = std::move(st.pending_images);
+    st.pending_images.clear();
+    const std::string effective_prompt = prompt.empty() ? "请结合附图分析并回答。" : prompt;
+
+    if (!turn_images.empty()) {
+        const auto* active_prof = core::active_ai_profile(st.settings);
+        if (!active_prof || !active_prof->supports_vision) {
+            show_ide_toast(app, "当前模型未勾选「支持图片(视觉)」，已尝试附带图片发送。", 1);
+        }
+    }
+
     // 开轮前刷新分层 AGENTS.md + skills（自动感知工程目录切换）
     reload_ai_workspace_knowledge(app, st);
 
     FeedEntry user_entry;
     user_entry.kind = FeedEntry::Kind::User;
     user_entry.title = "你";
-    user_entry.text = prompt;
+    user_entry.text = effective_prompt;
+    if (!turn_images.empty()) {
+        user_entry.text += "\n[附图：";
+        for (size_t i = 0; i < turn_images.size(); ++i) {
+            if (i > 0) user_entry.text += "、";
+            user_entry.text += turn_images[i].label.empty() ? "图片" : turn_images[i].label;
+            if (turn_images[i].width > 0 && turn_images[i].height > 0) {
+                user_entry.text += " " + std::to_string(turn_images[i].width) + "×" +
+                                   std::to_string(turn_images[i].height);
+            }
+        }
+        user_entry.text += "]";
+    }
     st.feed.push_back(std::move(user_entry));
 
     st.running = true;
+    st.compacting = false;
     st.hit_max_turns = false;
     st.turn_started_at = std::chrono::steady_clock::now();
     st.anim_tick = 0;
@@ -2500,6 +3371,16 @@ bool start_ai_panel_turn(IdeApp& app, const std::string& prompt_utf8) {
     cbs.on_status = [st_ptr](std::string_view s) {
         push_ui_event(st_ptr, {PendingUiEvent::Kind::Status, {}, {}, std::string(s), true});
     };
+    cbs.on_usage = [st_ptr](const core::AiTokenUsage& step_u,
+                            const core::AiTokenUsage& cum_u,
+                            int64_t est_ctx) {
+        PendingUiEvent ev;
+        ev.kind = PendingUiEvent::Kind::Usage;
+        ev.step_usage = step_u;
+        ev.cumulative_usage = cum_u;
+        ev.estimated_context_tokens = est_ctx;
+        push_ui_event(st_ptr, std::move(ev));
+    };
     cbs.on_complete = [st_ptr](const std::string& final_text) {
         push_ui_event(st_ptr, {PendingUiEvent::Kind::Complete, {}, {}, final_text, true});
     };
@@ -2507,7 +3388,8 @@ bool start_ai_panel_turn(IdeApp& app, const std::string& prompt_utf8) {
         push_ui_event(st_ptr, {PendingUiEvent::Kind::Error, {}, {}, err, false});
     };
 
-    st.worker = std::thread([&app, st_ptr, prompt, settings_copy, hooks, cbs = std::move(cbs)]() mutable {
+    st.worker = std::thread([&app, st_ptr, effective_prompt, settings_copy, hooks,
+                             cbs = std::move(cbs), turn_images = std::move(turn_images)]() mutable {
         struct WorkerFinishGuard {
             std::shared_ptr<IdeAiPanelState> st;
             ~WorkerFinishGuard() {
@@ -2517,8 +3399,8 @@ bool start_ai_panel_turn(IdeApp& app, const std::string& prompt_utf8) {
         } finish_guard{st_ptr};
 
         try {
-            (void)st_ptr->session.run_turn(prompt, settings_copy, app.project_doc, app.sdk_meta,
-                                           hooks, cbs, &st_ptr->cancel);
+            (void)st_ptr->session.run_turn(effective_prompt, settings_copy, app.project_doc, app.sdk_meta,
+                                           hooks, cbs, &st_ptr->cancel, std::move(turn_images));
         } catch (const std::exception& e) {
             push_ui_event(st_ptr, {PendingUiEvent::Kind::Error, {}, {},
                                    std::string("AI 执行异常：") + e.what(), false});
@@ -2528,6 +3410,66 @@ bool start_ai_panel_turn(IdeApp& app, const std::string& prompt_utf8) {
         }
     });
 
+    return true;
+}
+
+bool compact_ai_panel_history(IdeApp& app) {
+    if (!app.ai_panel) return false;
+    auto& st = *app.ai_panel;
+    if (st.running || st.compacting) return false;
+    if (st.session.history().size() < 3u) {
+        show_ide_toast(app, "当前对话轮次较少，暂无需压缩。", 0);
+        return false;
+    }
+
+    if (st.worker.joinable()) {
+        st.worker.join();
+    }
+
+    st.running = true;
+    st.compacting = true;
+    st.turn_started_at = std::chrono::steady_clock::now();
+    st.anim_tick = 0;
+    st.status_text = "正在安全压缩较早对话历史…";
+    st.cancel.store(false);
+    st.worker_done.store(false);
+    {
+        std::lock_guard<std::mutex> lk(st.ui_mtx);
+        st.shutting_down = false;
+    }
+    refresh_ai_panel_header(app);
+    if (st.feed_view) alg_widget_invalidate(st.feed_view);
+    ensure_ai_poll_timer(app, st);
+
+    const core::IdeAiSettings settings_copy = st.settings;
+    std::shared_ptr<IdeAiPanelState> st_ptr = app.ai_panel;
+
+    st.worker = std::thread([st_ptr, settings_copy]() {
+        struct WorkerFinishGuard {
+            std::shared_ptr<IdeAiPanelState> st;
+            ~WorkerFinishGuard() {
+                st->worker_done.store(true);
+                push_ui_event(st, {PendingUiEvent::Kind::WorkerDone, {}, {}, {}, true});
+            }
+        } finish_guard{st_ptr};
+
+        bool ok = false;
+        std::string summary;
+        try {
+            ok = st_ptr->session.compact_history(settings_copy, &summary, &st_ptr->cancel);
+        } catch (const std::exception& e) {
+            ok = false;
+            summary = std::string("压缩历史异常：") + e.what();
+        } catch (...) {
+            ok = false;
+            summary = "压缩历史发生未知异常。";
+        }
+        PendingUiEvent ev;
+        ev.kind = PendingUiEvent::Kind::CompactDone;
+        ev.ok = ok;
+        ev.text = std::move(summary);
+        push_ui_event(st_ptr, std::move(ev));
+    });
     return true;
 }
 
@@ -2571,6 +3513,10 @@ void reset_ai_panel_conversation(IdeApp& app) {
     st.session.reset();
     st.feed.clear();
     st.expanded_step_groups.clear();
+    st.pending_images.clear();
+    st.last_step_usage = {};
+    st.cumulative_usage = {};
+    st.estimated_context_tokens = 0;
     st.active_session_id.clear();
     st.hit_max_turns = false;
     st.status_text.clear();
@@ -2612,9 +3558,14 @@ void reset_ai_panel_for_project_change(IdeApp& app) {
     st.cancel.store(false);
     st.worker_done.store(true);
     st.running = false;
+    st.compacting = false;
     st.session.reset();
     st.feed.clear();
     st.expanded_step_groups.clear();
+    st.pending_images.clear();
+    st.last_step_usage = {};
+    st.cumulative_usage = {};
+    st.estimated_context_tokens = 0;
     st.active_session_id.clear();
     st.hit_max_turns = false;
     st.status_text.clear();
@@ -2669,7 +3620,7 @@ void pump_ai_panel_ui(IdeApp& app) {
         }
     }
 
-    // 2) 批量消费流式文本/思考/工具状态事件并刷到 UI 状态
+    // 2) 批量消费流式文本/思考/工具/用量状态事件并刷到 UI 状态
     std::deque<PendingUiEvent> batch;
     {
         std::lock_guard<std::mutex> lk(st.ui_mtx);
@@ -2698,8 +3649,11 @@ void pump_ai_panel_ui(IdeApp& app) {
 
     bool dirty = false;
     bool finished_now = false;
+    bool telemetry_changed = false;
     for (auto& ev : batch) {
-        dirty = true;
+        if (ev.kind != PendingUiEvent::Kind::Usage) {
+            dirty = true;
+        }
         switch (ev.kind) {
             case PendingUiEvent::Kind::TextDelta: {
                 auto& a = ensure_streaming_assistant();
@@ -2763,6 +3717,32 @@ void pump_ai_panel_ui(IdeApp& app) {
                 st.status_text = std::move(ev.text);
                 break;
             }
+            case PendingUiEvent::Kind::Usage: {
+                st.last_step_usage = ev.step_usage;
+                st.cumulative_usage = ev.cumulative_usage;
+                st.estimated_context_tokens = ev.estimated_context_tokens;
+                telemetry_changed = true;
+                break;
+            }
+            case PendingUiEvent::Kind::CompactDone: {
+                st.compacting = false;
+                st.estimated_context_tokens = st.session.history().empty()
+                    ? 0
+                    : st.session.estimate_context_tokens(app.project_doc, st.settings);
+                telemetry_changed = true;
+                if (ev.ok) {
+                    FeedEntry notice;
+                    notice.kind = FeedEntry::Kind::Notice;
+                    notice.text = "已安全压缩较早对话历史（保留最近工具调用对完整）：\n" +
+                                  utf8_truncate_bytes(ev.text, 220);
+                    st.feed.push_back(std::move(notice));
+                    st.auto_scroll = true;
+                    show_ide_toast(app, "已压缩较早对话历史，释放上下文空间。", 0);
+                } else {
+                    show_ide_toast(app, ev.text.empty() ? "当前历史无需压缩或已取消。" : ev.text, 1);
+                }
+                break;
+            }
             case PendingUiEvent::Kind::Complete: {
                 if (!st.feed.empty() && st.feed.back().kind == FeedEntry::Kind::Assistant) {
                     freeze_elapsed(st.feed.back());
@@ -2805,12 +3785,20 @@ void pump_ai_panel_ui(IdeApp& app) {
         }
     }
 
+    if (telemetry_changed) {
+        refresh_ai_telemetry_ui(app);
+    }
+
     if (finished_now || (st.running && st.worker_done.load())) {
         if (st.worker.joinable()) {
             st.worker.join();
         }
         st.running = false;
+        st.compacting = false;
         st.status_text.clear();
+        if (!st.session.history().empty()) {
+            st.estimated_context_tokens = st.session.estimate_context_tokens(app.project_doc, st.settings);
+        }
         save_ai_conversation_to_disk(app, st);
         if (st.copied_idx < 0) stop_ai_poll_timer(app, st);
         refresh_ai_panel_header(app);
@@ -2863,12 +3851,13 @@ void shutdown_ai_panel(IdeApp& app) {
         st.worker.join();
     }
     st.running = false;
+    st.compacting = false;
 }
 
-// AI 模型设置弹窗（open_ai_settings_dialog）
+// AI 模型设置弹窗（open_ai_settings_dialog · 多预设管理 + 拉取 /models + 上下文与视觉开关）
 
 std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
-    auto sess = create_modal_dialog_shell(app.engine, app.window, "AI 模型设置", 564, 448, false);
+    auto sess = create_modal_dialog_shell(app.engine, app.window, "AI 模型设置", 624, 540, false);
     if (!sess) return nullptr;
 
     alg_widget root = alg_window_root(sess->win);
@@ -2883,17 +3872,33 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             "Anthropic 流式接口 (/v1/messages · Claude)",
             "Responses 流式接口 (/v1/responses · GPT-5/Codex/通用网关)",
         };
+        std::vector<std::string> profile_labels;
+        std::vector<std::string> fetched_models;
+
+        core::IdeAiSettings draft_settings;
+        size_t              selected_idx = 0;
+        bool                syncing_ui = false;
+        uint32_t            next_prof_seq = 1;
+
+        alg_widget w_profile_cb = 0;
+        alg_widget w_btn_prof_del = 0;
+        alg_widget w_prof_name = 0;
         alg_widget w_proto = 0;
         alg_widget w_url = 0;
         alg_widget w_key = 0;
         alg_widget w_key_hint = 0;
         alg_widget w_model = 0;
+        alg_widget w_btn_fetch_models = 0;
+        alg_widget w_ctx_window = 0;
+        alg_widget w_max_tokens = 0;
+        alg_widget w_vision = 0;
         alg_widget w_max_turns = 0;
         alg_widget w_temp = 0;
         alg_widget w_auto_check = 0;
         alg_widget w_status = 0;
         alg_widget w_btn_test = 0;
 
+        // 后台连接测试线程
         std::atomic<bool> test_cancel{false};
         std::atomic<bool> test_running{false};
         std::atomic<bool> test_done{false};
@@ -2902,6 +3907,17 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
         std::string       test_msg;
         std::thread       test_worker;
         alg_timer         test_timer = 0;
+
+        // 后台 /models 拉取线程
+        std::atomic<bool>        fetch_cancel{false};
+        std::atomic<bool>        fetch_running{false};
+        std::atomic<bool>        fetch_done{false};
+        std::mutex               fetch_mtx;
+        bool                     fetch_ok = false;
+        std::string              fetch_err;
+        std::vector<std::string> fetch_result;
+        std::thread              fetch_worker;
+        alg_timer                fetch_timer = 0;
 
         void stop_test_worker() {
             if (test_timer && app && app->engine) {
@@ -2913,6 +3929,23 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
                 test_worker.join();
             }
             test_running.store(false);
+        }
+
+        void stop_fetch_worker() {
+            if (fetch_timer && app && app->engine) {
+                alg_timer_cancel(app->engine, fetch_timer);
+                fetch_timer = 0;
+            }
+            fetch_cancel.store(true);
+            if (fetch_worker.joinable()) {
+                fetch_worker.join();
+            }
+            fetch_running.store(false);
+        }
+
+        void stop_all_workers() {
+            stop_test_worker();
+            stop_fetch_worker();
         }
 
         static const char* proto_id_from_index(int32_t pi) noexcept {
@@ -2927,30 +3960,143 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             return 0;
         }
 
-        core::IdeAiSettings collect_draft() const {
-            core::IdeAiSettings out;
+        static std::string read_combo_text(alg_widget cb) {
+            if (!cb) return {};
+            char buf[512]{};
+            const int32_t n = algui_combo_box_text(cb, buf, static_cast<int32_t>(sizeof(buf)));
+            if (n <= 0) return {};
+            const size_t safe_n = static_cast<size_t>(
+                std::min<int32_t>(n, static_cast<int32_t>(sizeof(buf) - 1)));
+            return trim_copy(std::string_view(buf, safe_n));
+        }
+
+        void ensure_valid_draft() {
+            core::sync_ai_settings_active_fields(draft_settings);
+            if (draft_settings.profiles.empty()) {
+                core::IdeAiModelProfile p;
+                p.id = "default";
+                p.name = "默认模型";
+                draft_settings.profiles.push_back(std::move(p));
+                draft_settings.active_profile_id = "default";
+                core::sync_ai_settings_active_fields(draft_settings);
+            }
+            if (selected_idx >= draft_settings.profiles.size()) {
+                selected_idx = 0;
+            }
+        }
+
+        std::string make_unique_profile_id() {
+            for (;;) {
+                const std::string cand = "profile-" + std::to_string(next_prof_seq++);
+                bool exists = false;
+                for (const auto& p : draft_settings.profiles) {
+                    if (p.id == cand) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists) return cand;
+            }
+        }
+
+        void flush_current_profile_from_ui() {
+            ensure_valid_draft();
+            auto& p = draft_settings.profiles[selected_idx];
+
+            const char* nm = w_prof_name ? alg_widget_get_text(w_prof_name) : "";
             const int32_t pi = w_proto ? algui_combo_box_selected(w_proto) : 0;
-            out.protocol = proto_id_from_index(pi);
             const char* u = w_url ? alg_widget_get_text(w_url) : "";
             const char* k = w_key ? alg_widget_get_text(w_key) : "";
-            const char* m = w_model ? alg_widget_get_text(w_model) : "";
+            const std::string m = read_combo_text(w_model);
+            const char* cw = w_ctx_window ? alg_widget_get_text(w_ctx_window) : "128000";
+            const char* mx = w_max_tokens ? alg_widget_get_text(w_max_tokens) : "4096";
             const char* mt = w_max_turns ? alg_widget_get_text(w_max_turns) : "32";
             const char* tp = w_temp ? alg_widget_get_text(w_temp) : "0.2";
-            out.base_url = trim_copy(u ? u : "");
-            out.api_key = trim_copy(k ? k : "");
-            out.model = trim_copy(m ? m : "");
-            try {
-                out.max_turns = std::clamp(std::stoi(mt ? mt : "32"), 1, 40);
-            } catch (...) {
-                out.max_turns = 32;
+
+            p.name = trim_copy(nm ? nm : "");
+            p.protocol = proto_id_from_index(pi);
+            p.base_url = trim_copy(u ? u : "");
+            p.api_key = trim_copy(k ? k : "");
+            p.model = m;
+            if (p.name.empty()) {
+                p.name = !p.model.empty() ? p.model : "默认模型";
             }
             try {
-                out.temperature = std::clamp(std::stod(tp ? tp : "0.2"), 0.0, 2.0);
+                p.context_window = std::clamp(std::stoi(cw ? cw : "128000"), 4096, 2000000);
             } catch (...) {
-                out.temperature = 0.2;
+                p.context_window = 128000;
             }
-            out.auto_check = w_auto_check ? (algui_check_box_is_checked(w_auto_check) != 0) : true;
-            return out;
+            try {
+                p.max_tokens = std::clamp(std::stoi(mx ? mx : "4096"), 16, 65536);
+            } catch (...) {
+                p.max_tokens = 4096;
+            }
+            p.supports_vision = w_vision ? (algui_check_box_is_checked(w_vision) != 0) : false;
+
+            try {
+                draft_settings.max_turns = std::clamp(std::stoi(mt ? mt : "32"), 1, 40);
+            } catch (...) {
+                draft_settings.max_turns = 32;
+            }
+            try {
+                draft_settings.temperature = std::clamp(std::stod(tp ? tp : "0.2"), 0.0, 2.0);
+            } catch (...) {
+                draft_settings.temperature = 0.2;
+            }
+            draft_settings.auto_check = w_auto_check ? (algui_check_box_is_checked(w_auto_check) != 0) : true;
+
+            draft_settings.active_profile_id = p.id;
+            core::sync_ai_settings_active_fields(draft_settings);
+        }
+
+        void rebuild_profile_combo() {
+            ensure_valid_draft();
+            profile_labels.clear();
+            for (const auto& p : draft_settings.profiles) {
+                std::string label = !trim_copy(p.name).empty() ? trim_copy(p.name) : p.id;
+                if (!trim_copy(p.model).empty() && trim_copy(p.model) != label) {
+                    label += " (" + trim_copy(p.model) + ")";
+                }
+                if (p.supports_vision) label += " [图]";
+                profile_labels.push_back(std::move(label));
+            }
+            if (w_profile_cb) {
+                syncing_ui = true;
+                const alg_item_model m = make_string_vec_model(&profile_labels);
+                algui_combo_box_set_model(w_profile_cb, &m);
+                algui_combo_box_set_selected(w_profile_cb, static_cast<int32_t>(selected_idx));
+                syncing_ui = false;
+            }
+            if (w_btn_prof_del) {
+                alg_widget_set_enabled(w_btn_prof_del, draft_settings.profiles.size() > 1u ? 1 : 0);
+            }
+        }
+
+        void load_selected_profile_to_ui() {
+            ensure_valid_draft();
+            const auto& p = draft_settings.profiles[selected_idx];
+            syncing_ui = true;
+            if (w_prof_name) alg_widget_set_text(w_prof_name, p.name.c_str());
+            if (w_proto) {
+                algui_combo_box_set_selected(
+                    w_proto, proto_index_from_enum(core::parse_ai_protocol(p.protocol)));
+            }
+            if (w_url) alg_widget_set_text(w_url, p.base_url.c_str());
+            if (w_key) alg_widget_set_text(w_key, p.api_key.c_str());
+            if (w_model) algui_combo_box_set_text(w_model, p.model.c_str());
+            if (w_ctx_window) {
+                const std::string s = std::to_string(std::clamp(p.context_window, 4096, 2000000));
+                alg_widget_set_text(w_ctx_window, s.c_str());
+            }
+            if (w_max_tokens) {
+                const std::string s = std::to_string(std::clamp(p.max_tokens, 16, 65536));
+                alg_widget_set_text(w_max_tokens, s.c_str());
+            }
+            if (w_vision) {
+                algui_check_box_set_checked(w_vision, p.supports_vision ? 1 : 0);
+            }
+            syncing_ui = false;
+            refresh_env_key_hint();
         }
 
         void set_status(const std::string& text, int kind) const {
@@ -2984,57 +4130,100 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
     dst->app = &app;
     dst->sess = sess.get();
 
+    dst->w_profile_cb = sess->find("ai_profile_cb");
+    dst->w_btn_prof_del = sess->find("ai_btn_prof_del");
+    dst->w_prof_name = sess->find("ai_prof_name");
     dst->w_proto = sess->find("ai_proto");
     dst->w_url = sess->find("ai_url");
     dst->w_key = sess->find("ai_key");
     dst->w_key_hint = sess->find("ai_key_hint");
     dst->w_model = sess->find("ai_model");
+    dst->w_btn_fetch_models = sess->find("ai_btn_fetch_models");
+    dst->w_ctx_window = sess->find("ai_ctx_window");
+    dst->w_max_tokens = sess->find("ai_max_tokens");
+    dst->w_vision = sess->find("ai_vision");
     dst->w_max_turns = sess->find("ai_max_turns");
     dst->w_temp = sess->find("ai_temp");
     dst->w_auto_check = sess->find("ai_auto_check");
     dst->w_status = sess->find("ai_test_status");
     dst->w_btn_test = sess->find("ai_btn_test");
 
-    const core::IdeAiSettings init = app.ai_panel ? app.ai_panel->settings : core::load_ide_ai_settings();
+    dst->draft_settings = app.ai_panel ? app.ai_panel->settings : core::load_ide_ai_settings();
+    dst->ensure_valid_draft();
+    dst->selected_idx = 0;
+    for (size_t i = 0; i < dst->draft_settings.profiles.size(); ++i) {
+        if (dst->draft_settings.profiles[i].id == dst->draft_settings.active_profile_id) {
+            dst->selected_idx = i;
+            break;
+        }
+    }
+
     if (dst->w_proto) {
         const alg_item_model m = make_string_vec_model(&dst->proto_labels);
         algui_combo_box_set_model(dst->w_proto, &m);
-        algui_combo_box_set_selected(
-            dst->w_proto,
-            DlgState::proto_index_from_enum(core::parse_ai_protocol(init.protocol)));
         algui_combo_box_on_change(dst->w_proto, [](alg_widget, int32_t, void* u) {
-            static_cast<DlgState*>(u)->refresh_env_key_hint();
+            auto* d = static_cast<DlgState*>(u);
+            if (!d || d->syncing_ui) return;
+            d->refresh_env_key_hint();
         }, dst);
+    }
+    if (dst->w_profile_cb) {
+        algui_combo_box_on_change(dst->w_profile_cb, [](alg_widget, int32_t id, void* u) {
+            auto* d = static_cast<DlgState*>(u);
+            if (!d || d->syncing_ui) return;
+            if (id < 0 || static_cast<size_t>(id) >= d->draft_settings.profiles.size()) return;
+            d->flush_current_profile_from_ui();
+            d->selected_idx = static_cast<size_t>(id);
+            d->draft_settings.active_profile_id = d->draft_settings.profiles[d->selected_idx].id;
+            core::sync_ai_settings_active_fields(d->draft_settings);
+            d->rebuild_profile_combo();
+            d->load_selected_profile_to_ui();
+        }, dst);
+    }
+    if (dst->w_prof_name) {
+        algui_edit_box_set_placeholder(dst->w_prof_name, "例如 DeepSeek-V3 / Claude Sonnet / GPT-4o 视觉");
     }
     if (dst->w_url) {
         algui_edit_box_set_placeholder(dst->w_url, "https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1");
-        alg_widget_set_text(dst->w_url, init.base_url.c_str());
     }
     if (dst->w_key) {
         algui_edit_box_set_password(dst->w_key, 1);
         algui_edit_box_set_placeholder(dst->w_key, "留空时自动读取环境变量 EASYCORE_AI_API_KEY");
-        alg_widget_set_text(dst->w_key, init.api_key.c_str());
     }
     if (dst->w_model) {
-        algui_edit_box_set_placeholder(dst->w_model, "如 deepseek-chat / gpt-5 / qwen-plus / claude-sonnet-4-5");
-        alg_widget_set_text(dst->w_model, init.model.c_str());
+        algui_combo_box_set_editable(dst->w_model, 1);
+        alg_widget_set_style_number(dst->w_model, ALGUI_STYLE_COMBO_POPUP_ITEMS, 10.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(dst->w_model, ALGUI_STYLE_COMBO_POPUP_H, 240.0f, ALG_STYLE_ANY_STATE);
+        if (alg_widget ed = algui_combo_box_edit_part(dst->w_model)) {
+            algui_edit_box_set_placeholder(ed, "如 deepseek-chat / gpt-5 / qwen-plus / claude-sonnet-4-5");
+        }
+    }
+    if (dst->w_ctx_window) {
+        algui_edit_box_set_placeholder(dst->w_ctx_window, "128000");
+    }
+    if (dst->w_max_tokens) {
+        algui_edit_box_set_placeholder(dst->w_max_tokens, "4096");
     }
     if (dst->w_max_turns) {
         algui_edit_box_set_placeholder(dst->w_max_turns, "32");
-        const std::string s = std::to_string(std::clamp(init.max_turns, 1, 40));
+        const std::string s = std::to_string(std::clamp(dst->draft_settings.max_turns, 1, 40));
         alg_widget_set_text(dst->w_max_turns, s.c_str());
     }
     if (dst->w_temp) {
         algui_edit_box_set_placeholder(dst->w_temp, "0.2");
         char buf[32]{};
-        std::snprintf(buf, sizeof(buf), "%.2g", std::clamp(init.temperature, 0.0, 2.0));
+        std::snprintf(buf, sizeof(buf), "%.2g", std::clamp(dst->draft_settings.temperature, 0.0, 2.0));
         alg_widget_set_text(dst->w_temp, buf);
     }
-    if (dst->w_auto_check) algui_check_box_set_checked(dst->w_auto_check, init.auto_check ? 1 : 0);
-    dst->refresh_env_key_hint();
+    if (dst->w_auto_check) {
+        algui_check_box_set_checked(dst->w_auto_check, dst->draft_settings.auto_check ? 1 : 0);
+    }
+
+    dst->rebuild_profile_combo();
+    dst->load_selected_profile_to_ui();
 
     sess->cleanup = [dst]() {
-        dst->stop_test_worker();
+        dst->stop_all_workers();
         delete dst;
     };
 
@@ -3043,9 +4232,164 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             s.request_close();
             return;
         }
+        if (std::strcmp(cmd, "prof_add") == 0) {
+            dst->flush_current_profile_from_ui();
+            core::IdeAiModelProfile p;
+            p.id = dst->make_unique_profile_id();
+            p.name = "新模型预设 " + std::to_string(dst->draft_settings.profiles.size() + 1u);
+            p.protocol = "openai_compat";
+            p.context_window = 128000;
+            p.max_tokens = 4096;
+            p.supports_vision = false;
+            dst->draft_settings.profiles.push_back(std::move(p));
+            dst->selected_idx = dst->draft_settings.profiles.size() - 1u;
+            dst->draft_settings.active_profile_id = dst->draft_settings.profiles[dst->selected_idx].id;
+            core::sync_ai_settings_active_fields(dst->draft_settings);
+            dst->rebuild_profile_combo();
+            dst->load_selected_profile_to_ui();
+            dst->set_status("已新增模型预设，请填写 Base URL、模型名称与参数。", 3);
+            if (dst->w_prof_name) alg_widget_set_focus(dst->w_prof_name);
+            return;
+        }
+        if (std::strcmp(cmd, "prof_dup") == 0) {
+            dst->flush_current_profile_from_ui();
+            core::IdeAiModelProfile copy = dst->draft_settings.profiles[dst->selected_idx];
+            copy.id = dst->make_unique_profile_id();
+            copy.name = (copy.name.empty() ? std::string("模型预设") : copy.name) + " 副本";
+            dst->draft_settings.profiles.push_back(std::move(copy));
+            dst->selected_idx = dst->draft_settings.profiles.size() - 1u;
+            dst->draft_settings.active_profile_id = dst->draft_settings.profiles[dst->selected_idx].id;
+            core::sync_ai_settings_active_fields(dst->draft_settings);
+            dst->rebuild_profile_combo();
+            dst->load_selected_profile_to_ui();
+            dst->set_status("已复制当前模型预设。", 1);
+            return;
+        }
+        if (std::strcmp(cmd, "prof_del") == 0) {
+            dst->flush_current_profile_from_ui();
+            if (dst->draft_settings.profiles.size() <= 1u) {
+                dst->set_status("✗ 至少需保留 1 个模型预设。", 2);
+                return;
+            }
+            dst->draft_settings.profiles.erase(
+                dst->draft_settings.profiles.begin() + static_cast<std::ptrdiff_t>(dst->selected_idx));
+            if (dst->selected_idx >= dst->draft_settings.profiles.size()) {
+                dst->selected_idx = dst->draft_settings.profiles.size() - 1u;
+            }
+            dst->draft_settings.active_profile_id = dst->draft_settings.profiles[dst->selected_idx].id;
+            core::sync_ai_settings_active_fields(dst->draft_settings);
+            dst->rebuild_profile_combo();
+            dst->load_selected_profile_to_ui();
+            dst->set_status("已删除该模型预设（点击「保存」后写入配置文件）。", 0);
+            return;
+        }
+        if (std::strcmp(cmd, "fetch_models") == 0) {
+            if (dst->fetch_running.load()) return;
+            dst->flush_current_profile_from_ui();
+            const core::IdeAiSettings draft = dst->draft_settings;
+            const auto ep = core::resolve_ai_models_endpoint(draft.base_url, core::parse_ai_protocol(draft.protocol));
+            if (!ep.valid) {
+                dst->set_status("✗ " + ep.error, 2);
+                if (dst->w_url) {
+                    alg_widget_set_focus(dst->w_url);
+                    algui_edit_box_shake(dst->w_url);
+                }
+                return;
+            }
+            if (dst->fetch_worker.joinable()) dst->fetch_worker.join();
+            dst->fetch_cancel.store(false);
+            dst->fetch_done.store(false);
+            dst->fetch_running.store(true);
+            if (dst->w_btn_fetch_models) {
+                alg_widget_set_enabled(dst->w_btn_fetch_models, 0);
+                alg_widget_set_text(dst->w_btn_fetch_models, "拉取中…");
+            }
+            const std::string show_url =
+                !ep.display_url.empty() ? ep.display_url : strip_url_query_and_fragment(ep.full_url);
+            dst->set_status("正在从 " + show_url + " 拉取模型列表…", 3);
+
+            dst->fetch_worker = std::thread([dst, draft]() {
+                struct DoneGuard {
+                    std::atomic<bool>& flag;
+                    ~DoneGuard() { flag.store(true); }
+                } done_guard{dst->fetch_done};
+
+                std::vector<std::string> models;
+                std::string err;
+                bool ok = false;
+                try {
+                    ok = core::fetch_ai_models(draft, models, err, &dst->fetch_cancel);
+                } catch (const std::exception& e) {
+                    ok = false;
+                    err = std::string("拉取模型异常：") + e.what();
+                } catch (...) {
+                    ok = false;
+                    err = "拉取模型发生未知异常。";
+                }
+                {
+                    std::lock_guard<std::mutex> lk(dst->fetch_mtx);
+                    dst->fetch_ok = ok;
+                    dst->fetch_err = std::move(err);
+                    dst->fetch_result = std::move(models);
+                }
+            });
+
+            if (dst->app && dst->app->engine && !dst->fetch_timer) {
+                dst->fetch_timer = alg_timer_start(
+                    dst->app->engine, 40, 40,
+                    [](alg_engine engine, alg_timer tid, void* u) {
+                        try {
+                            auto* d = static_cast<DlgState*>(u);
+                            if (!d || !d->fetch_done.load()) return;
+                            alg_timer_cancel(engine, tid);
+                            d->fetch_timer = 0;
+                            if (d->fetch_worker.joinable()) d->fetch_worker.join();
+                            d->fetch_running.store(false);
+
+                            bool ok = false;
+                            std::string err;
+                            std::vector<std::string> models;
+                            {
+                                std::lock_guard<std::mutex> lk(d->fetch_mtx);
+                                ok = d->fetch_ok;
+                                err = d->fetch_err;
+                                models = std::move(d->fetch_result);
+                            }
+                            if (d->w_btn_fetch_models) {
+                                alg_widget_set_enabled(d->w_btn_fetch_models, 1);
+                                alg_widget_set_text(d->w_btn_fetch_models, "拉取模型");
+                            }
+                            if (ok && !models.empty()) {
+                                const std::string prev_text = DlgState::read_combo_text(d->w_model);
+                                d->fetched_models = std::move(models);
+                                if (d->w_model) {
+                                    const alg_item_model mm = make_string_vec_model(&d->fetched_models);
+                                    algui_combo_box_set_model(d->w_model, &mm);
+                                    if (!prev_text.empty()) {
+                                        algui_combo_box_set_text(d->w_model, prev_text.c_str());
+                                    } else {
+                                        algui_combo_box_set_text(d->w_model, d->fetched_models.front().c_str());
+                                    }
+                                    algui_combo_box_set_open(d->w_model, 1);
+                                }
+                                d->set_status("✓ 已拉取 " + std::to_string(d->fetched_models.size()) +
+                                                  " 个可用模型，请在「模型名称」下拉列表中选择。",
+                                              1);
+                            } else {
+                                d->set_status("✗ " + (err.empty() ? std::string("未获取到可用模型列表。") : err), 2);
+                            }
+                        } catch (...) {
+                            // 禁止 C++ 异常跨越 C 定时回调边界
+                        }
+                    },
+                    dst);
+            }
+            return;
+        }
         if (std::strcmp(cmd, "test") == 0) {
             if (dst->test_running.load()) return;
-            const core::IdeAiSettings draft = dst->collect_draft();
+            dst->flush_current_profile_from_ui();
+            const core::IdeAiSettings draft = dst->draft_settings;
             const auto ep = core::resolve_ai_endpoint(draft.base_url, core::parse_ai_protocol(draft.protocol));
             if (!ep.valid) {
                 dst->set_status("✗ " + ep.error, 2);
@@ -3123,16 +4467,21 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             return;
         }
         if (std::strcmp(cmd, "ok") == 0) {
-            const core::IdeAiSettings draft = dst->collect_draft();
-            if (!draft.base_url.empty()) {
-                const auto ep = core::resolve_ai_endpoint(draft.base_url, core::parse_ai_protocol(draft.protocol));
-                if (!ep.valid) {
-                    dst->set_status("✗ " + ep.error, 2);
-                    if (dst->w_url) {
-                        alg_widget_set_focus(dst->w_url);
-                        algui_edit_box_shake(dst->w_url);
+            dst->flush_current_profile_from_ui();
+            const core::IdeAiSettings draft = dst->draft_settings;
+            for (size_t i = 0; i < draft.profiles.size(); ++i) {
+                const auto& prof = draft.profiles[i];
+                if (!prof.base_url.empty()) {
+                    const auto ep = core::resolve_ai_endpoint(
+                        prof.base_url, core::parse_ai_protocol(prof.protocol));
+                    if (!ep.valid) {
+                        dst->set_status("✗ 预设「" + prof.name + "」地址无效：" + ep.error, 2);
+                        if (i == dst->selected_idx && dst->w_url) {
+                            alg_widget_set_focus(dst->w_url);
+                            algui_edit_box_shake(dst->w_url);
+                        }
+                        return;
                     }
-                    return;
                 }
             }
             std::string save_err;
@@ -3142,6 +4491,10 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             }
             if (dst->app && dst->app->ai_panel) {
                 dst->app->ai_panel->settings = draft;
+                if (!dst->app->ai_panel->session.history().empty()) {
+                    dst->app->ai_panel->estimated_context_tokens =
+                        dst->app->ai_panel->session.estimate_context_tokens(dst->app->project_doc, draft);
+                }
                 refresh_ai_panel_header(*dst->app);
             }
             if (dst->app) {

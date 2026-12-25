@@ -1515,13 +1515,28 @@ bool contains_header_control_chars(std::string_view sv) noexcept {
     return false;
 }
 
+std::string normalize_ai_protocol_str(std::string_view raw) {
+    std::string p = lower_ascii_copy(trim_copy(raw));
+    if (p == "responses") return "openai_responses";
+    if (p == "anthropic" || p == "openai_responses") return p;
+    return "openai_compat";
+}
+
+IdeAiModelProfile sanitize_ai_profile(IdeAiModelProfile p) {
+    p.id = trim_copy(p.id);
+    p.name = trim_copy(p.name);
+    p.protocol = normalize_ai_protocol_str(p.protocol);
+    p.base_url = trim_copy(p.base_url);
+    p.api_key = trim_copy(p.api_key);
+    if (contains_header_control_chars(p.api_key)) p.api_key.clear();
+    p.model = trim_copy(p.model);
+    p.context_window = (p.context_window <= 0) ? 128000 : std::clamp(p.context_window, 4096, 2000000);
+    p.max_tokens = (p.max_tokens <= 0) ? 4096 : std::clamp(p.max_tokens, 16, 65536);
+    return p;
+}
+
 IdeAiSettings sanitize_ai_settings(IdeAiSettings s) {
-    s.protocol = lower_ascii_copy(trim_copy(s.protocol));
-    if (s.protocol == "responses") {
-        s.protocol = "openai_responses";
-    } else if (s.protocol != "anthropic" && s.protocol != "openai_responses") {
-        s.protocol = "openai_compat";
-    }
+    s.protocol = normalize_ai_protocol_str(s.protocol);
     s.base_url = trim_copy(s.base_url);
     s.api_key = trim_copy(s.api_key);
     if (contains_header_control_chars(s.api_key)) s.api_key.clear();
@@ -1532,10 +1547,91 @@ IdeAiSettings sanitize_ai_settings(IdeAiSettings s) {
     } else {
         s.temperature = std::clamp(s.temperature, 0.0, 2.0);
     }
+    s.active_profile_id = trim_copy(s.active_profile_id);
+
+    std::unordered_map<std::string, bool> used_ids;
+    int next_seq = 1;
+    auto alloc_id = [&]() -> std::string {
+        for (;;) {
+            std::string cand = "profile_" + std::to_string(next_seq++);
+            if (used_ids.find(cand) == used_ids.end()) return cand;
+        }
+    };
+    for (auto& p : s.profiles) {
+        p = sanitize_ai_profile(std::move(p));
+        if (p.id.empty() || used_ids.find(p.id) != used_ids.end()) {
+            p.id = alloc_id();
+        }
+        used_ids.emplace(p.id, true);
+        if (p.name.empty()) {
+            p.name = !p.model.empty() ? p.model : p.id;
+        }
+    }
+
+    if (s.profiles.empty()) {
+        IdeAiModelProfile def;
+        def.id = "default";
+        def.name = !s.model.empty() ? s.model : "默认配置";
+        def.protocol = s.protocol;
+        def.base_url = s.base_url;
+        def.api_key = s.api_key;
+        def.model = s.model;
+        def.context_window = 128000;
+        def.max_tokens = 4096;
+        def.supports_vision = false;
+        s.profiles.push_back(std::move(def));
+        s.active_profile_id = "default";
+    }
+
+    sync_ai_settings_active_fields(s);
     return s;
 }
 
 } // namespace
+
+const IdeAiModelProfile* active_ai_profile(const IdeAiSettings& settings) noexcept {
+    if (settings.profiles.empty()) return nullptr;
+    if (!settings.active_profile_id.empty()) {
+        for (const auto& p : settings.profiles) {
+            if (p.id == settings.active_profile_id) return &p;
+        }
+    }
+    return &settings.profiles.front();
+}
+
+void sync_ai_settings_active_fields(IdeAiSettings& settings) {
+    const IdeAiModelProfile* active = active_ai_profile(settings);
+    if (!active) return;
+    settings.active_profile_id = active->id;
+    settings.protocol = active->protocol;
+    settings.base_url = active->base_url;
+    settings.api_key = active->api_key;
+    settings.model = active->model;
+}
+
+bool switch_active_ai_profile(IdeAiSettings& settings, std::string_view id_or_name) {
+    const std::string want = trim_copy(id_or_name);
+    if (want.empty() || settings.profiles.empty()) return false;
+    const IdeAiModelProfile* found = nullptr;
+    for (const auto& p : settings.profiles) {
+        if (p.id == want) {
+            found = &p;
+            break;
+        }
+    }
+    if (!found) {
+        for (const auto& p : settings.profiles) {
+            if (p.name == want) {
+                found = &p;
+                break;
+            }
+        }
+    }
+    if (!found) return false;
+    settings.active_profile_id = found->id;
+    sync_ai_settings_active_fields(settings);
+    return true;
+}
 
 IdeAiSettings load_ide_ai_settings(const std::string& path_override_utf8) {
     IdeAiSettings out;
@@ -1575,6 +1671,30 @@ IdeAiSettings load_ide_ai_settings(const std::string& path_override_utf8) {
             out.temperature = yyjson_get_num(tv);
         }
         read_bool(ai, "autoCheck", out.auto_check);
+        read_str(ai, "activeProfileId", out.active_profile_id);
+
+        if (yyjson_val* arr = yyjson_obj_get(ai, "profiles"); yyjson_is_arr(arr)) {
+            size_t idx = 0, max = 0;
+            yyjson_val* item = nullptr;
+            yyjson_arr_foreach(arr, idx, max, item) {
+                if (!yyjson_is_obj(item)) continue;
+                IdeAiModelProfile prof;
+                read_str(item, "id", prof.id);
+                read_str(item, "name", prof.name);
+                read_str(item, "protocol", prof.protocol);
+                read_str(item, "baseUrl", prof.base_url);
+                read_str(item, "apiKey", prof.api_key);
+                read_str(item, "model", prof.model);
+                int ctx_win = prof.context_window;
+                read_int(item, "contextWindow", ctx_win);
+                prof.context_window = ctx_win;
+                int max_tok = prof.max_tokens;
+                read_int(item, "maxTokens", max_tok);
+                prof.max_tokens = max_tok;
+                read_bool(item, "supportsVision", prof.supports_vision);
+                out.profiles.push_back(std::move(prof));
+            }
+        }
     }
     return sanitize_ai_settings(out);
 }
@@ -1585,6 +1705,12 @@ bool save_ide_ai_settings(const IdeAiSettings& raw_settings,
     if (contains_header_control_chars(trim_copy(raw_settings.api_key))) {
         if (out_error) *out_error = "API Key 包含非法换行或控制字符，禁止保存。";
         return false;
+    }
+    for (const auto& p : raw_settings.profiles) {
+        if (contains_header_control_chars(trim_copy(p.api_key))) {
+            if (out_error) *out_error = "模型预设「" + (p.name.empty() ? p.id : p.name) + "」的 API Key 包含非法换行或控制字符，禁止保存。";
+            return false;
+        }
     }
     const IdeAiSettings s = sanitize_ai_settings(raw_settings);
     const std::string path_str = path_override_utf8.empty() ? resolve_ide_settings_path() : path_override_utf8;
@@ -1641,6 +1767,22 @@ bool save_ide_ai_settings(const IdeAiSettings& raw_settings,
     yyjson_mut_obj_remove_key(ai, "temperature");
     yyjson_mut_obj_add_real(mdoc.get(), ai, "temperature", s.temperature);
     put_or_replace_bool(mdoc.get(), ai, "autoCheck", s.auto_check);
+    put_or_replace_str(mdoc.get(), ai, "activeProfileId", s.active_profile_id);
+
+    yyjson_mut_obj_remove_key(ai, "profiles");
+    yyjson_mut_val* profs_arr = yyjson_mut_obj_add_arr(mdoc.get(), ai, "profiles");
+    for (const auto& p : s.profiles) {
+        yyjson_mut_val* item = yyjson_mut_arr_add_obj(mdoc.get(), profs_arr);
+        put_or_replace_str(mdoc.get(), item, "id", p.id);
+        put_or_replace_str(mdoc.get(), item, "name", p.name);
+        put_or_replace_str(mdoc.get(), item, "protocol", p.protocol);
+        put_or_replace_str(mdoc.get(), item, "baseUrl", p.base_url);
+        put_or_replace_str(mdoc.get(), item, "apiKey", p.api_key);
+        put_or_replace_str(mdoc.get(), item, "model", p.model);
+        put_or_replace_int(mdoc.get(), item, "contextWindow", p.context_window);
+        put_or_replace_int(mdoc.get(), item, "maxTokens", p.max_tokens);
+        put_or_replace_bool(mdoc.get(), item, "supportsVision", p.supports_vision);
+    }
 
     size_t len = 0;
     char* raw = yyjson_mut_write_opts(mdoc.get(), YYJSON_WRITE_PRETTY_TWO_SPACES, nullptr, &len, nullptr);
@@ -1655,17 +1797,24 @@ bool save_ide_ai_settings(const IdeAiSettings& raw_settings,
 }
 
 std::string resolve_effective_ai_api_key(const IdeAiSettings& settings) {
-    if (std::string k = trim_copy(settings.api_key); !k.empty()) {
-        if (contains_header_control_chars(k)) return {};
-        return k;
-    }
+    const std::string flat_k = trim_copy(settings.api_key);
+    if (contains_header_control_chars(flat_k)) return {};
+    const IdeAiModelProfile* active = active_ai_profile(settings);
+    const std::string prof_k = active ? trim_copy(active->api_key) : std::string{};
+    if (contains_header_control_chars(prof_k)) return {};
+    if (!flat_k.empty()) return flat_k;
+    if (!prof_k.empty()) return prof_k;
+
     auto clean_env = [](const char* name) -> std::string {
         std::string k = trim_copy(get_env_utf8(name));
         if (k.empty() || contains_header_control_chars(k)) return {};
         return k;
     };
     if (std::string k = clean_env("EASYCORE_AI_API_KEY"); !k.empty()) return k;
-    const bool is_anthropic = lower_ascii_copy(trim_copy(settings.protocol)) == "anthropic";
+    const std::string proto = !trim_copy(settings.protocol).empty()
+        ? lower_ascii_copy(trim_copy(settings.protocol))
+        : (active ? lower_ascii_copy(trim_copy(active->protocol)) : std::string{});
+    const bool is_anthropic = proto == "anthropic";
     if (is_anthropic) {
         if (std::string k = clean_env("ANTHROPIC_API_KEY"); !k.empty()) return k;
         if (std::string k = clean_env("OPENAI_API_KEY"); !k.empty()) return k;

@@ -259,11 +259,31 @@ void run_core_tests_attrs_flow(CoreTestContext& ctx) {
         host.raw.moduleRecords.present = true;
         host.raw.moduleRecords.modules.push_back({.name = "旧版模块", .path = "$legacy_mod.ec"});
         req(inspect_ec_module_file(fs_path_to_utf8(p_ert), "", s1, e1) && s1.runtime_kind == EcRuntimeKind::Ert &&
+            !s1.suspected_decompiled_recompiled &&
             inspect_ec_module_file(fs_path_to_utf8(p_leg), "", s2, e2) && s2.is_legacy_unencrypted() &&
+            !s2.suspected_decompiled_recompiled &&
             derive_ert_module_output_path(fs_path_to_utf8(p_leg)).ends_with("legacy_mod.ert.ec") &&
             update_upgraded_module_reference(host.raw, 0, fs_path_to_utf8(p_ert), fs_path_to_utf8(ec_dir / "host.e"), uerr) &&
             host.raw.moduleRecords.modules[0].path == "$modern.ert.ec",
             "ERT/旧版 .ec 识别、路径推导与 $ 相对引用更新");
+
+        // 疑似反编译后重编译模块探测（反编译匿名占位备注特征）
+        IdeProjectDoc decomp_m;
+        create_new_project(ProjectTemplateKind::WinModule, "反编译重编译模块", {}, decomp_m);
+        decomp_m.raw.systemInfo.fileType = eobjparse::sections::FileType::Module;
+        if (!decomp_m.raw.program.assemblies.empty()) {
+            decomp_m.raw.program.assemblies[0].name.clear();
+            decomp_m.raw.program.assemblies[0].remark = "_-@M<匿名程序集_1>";
+        }
+        const auto p_decomp = ec_dir / "decompiled_mod.ec";
+        const auto b_decomp = eobjparse::WriteProjectBytes(decomp_m.raw);
+        std::ofstream(p_decomp, std::ios::binary).write(
+            reinterpret_cast<const char*>(b_decomp.data()), static_cast<std::streamsize>(b_decomp.size()));
+        EcModuleSummary s_decomp;
+        std::string e_decomp;
+        req(inspect_ec_module_file(fs_path_to_utf8(p_decomp), "", s_decomp, e_decomp) &&
+            s_decomp.suspected_decompiled_recompiled && !s_decomp.archive_warnings.empty(),
+            "疑似反编译后重编译 .ec 模块特征探测");
 
         eobjparse::Project p{};
         p.program.handlers.push_back({.id = 0x04000011u, .name = ""});

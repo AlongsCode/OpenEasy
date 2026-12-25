@@ -142,9 +142,17 @@ std::expected<Form, Diagnostic> ParseForm(u32 id, u32 pointerSlot, ByteReader& r
 
     const std::span<const u8> block = reader.Rest().subspan(0, blockBytes);
     form.rawUnitTable.assign(block.data(), block.size());
-    auto table = ReadRecordTable(block, unitCount, "窗口组件表");
+    bool inclusiveUnitLengths = false;
+    auto table = ReadRecordTable(block, unitCount, "窗口组件表", &inclusiveUnitLengths);
     if (!table)
         return std::unexpected(table.error());
+    if (inclusiveUnitLengths) {
+        form.rawUnitTable = WriteRecordTable(*table);
+        warnings.push_back(MakeError(
+            "W0103",
+            Where("窗口记录", formIndex) +
+                "：窗口组件表记录长度含 4 字节头（疑似反编译后重编译或经第三方工具重打包），已按易语言兼容模式解析"));
+    }
 
     form.itemOrder.reserve(table->size());
     for (std::size_t i = 0; i < table->size(); ++i) {
@@ -392,9 +400,20 @@ std::expected<ProgramResource, Diagnostic> ReadProgramResource(
     }
     res.rawConstantCollection.assign(constFrameStart.data(), 8u + static_cast<std::size_t>(constBytes));
     const std::span<const u8> constBlock = reader.Rest().subspan(0, constBytes);
-    auto constTable = ReadRecordTable(constBlock, constCount, "资源常量集合");
+    bool inclusiveConstLengths = false;
+    auto constTable = ReadRecordTable(constBlock, constCount, "资源常量集合", &inclusiveConstLengths);
     if (!constTable)
         return std::unexpected(constTable.error());
+    if (inclusiveConstLengths) {
+        const bytes normalizedBlock = WriteRecordTable(*constTable);
+        ByteWriter normalizedFrame;
+        normalizedFrame.U32(static_cast<u32>(constTable->size()));
+        normalizedFrame.Blob(normalizedBlock);
+        res.rawConstantCollection = std::move(normalizedFrame.buffer);
+        res.warnings.push_back(MakeError(
+            "W0103",
+            "资源常量集合：记录长度含 4 字节头（疑似反编译后重编译或经第三方工具重打包），已按易语言兼容模式解析"));
+    }
 
     res.constants.reserve(constTable->size());
     for (std::size_t i = 0; i < constTable->size(); ++i) {

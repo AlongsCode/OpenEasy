@@ -151,6 +151,9 @@ Result process(const Options& opts, Report& report) {
     auto input = eobjparse::LoadProjectFile(opts.input);
     if (!input) return std::unexpected(input.error().ToString());
     auto& p = *input;
+    for (const auto& w : p.resource.warnings) {
+        report.problem("warning", w.ToString());
+    }
     const auto orig_charset = p.Charset();
     bool ert = false;
     if (auto result = identify(p, report, ert); !result) return result;

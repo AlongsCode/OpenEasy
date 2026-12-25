@@ -2053,6 +2053,35 @@ void populate_ec_module_summary(const eobjparse::Project& mod,
         out_summary.version = std::move(ver);
     }
 
+    // 探测反编译后重编译或第三方工具重打包特征：
+    // 1) 资源段记录表使用含自身 4 字节头的非标准长度（W0103）；
+    // 2) 程序集/类/子程序备注含反编译还原生成的匿名占位名（_-@M<匿名程序集_* / _-@M<匿名类_* / _-@S<匿名子程序_*）。
+    for (const auto& w : mod.resource.warnings) {
+        if (w.code == "W0103") {
+            out_summary.suspected_decompiled_recompiled = true;
+            out_summary.archive_warnings.push_back(w.ToString());
+        }
+    }
+    size_t anon_asm_hits = 0u;
+    size_t anon_sub_hits = 0u;
+    for (const auto& a : mod.program.assemblies) {
+        if (a.remark.find("_-@M<匿名程序集_") != std::string::npos ||
+            a.remark.find("_-@M<匿名类_") != std::string::npos) {
+            ++anon_asm_hits;
+        }
+    }
+    for (const auto& h : mod.program.handlers) {
+        if (h.remark.find("_-@S<匿名子程序_") != std::string::npos) {
+            ++anon_sub_hits;
+        }
+    }
+    if (anon_asm_hits > 0u || anon_sub_hits > 0u) {
+        out_summary.suspected_decompiled_recompiled = true;
+        out_summary.archive_warnings.push_back(
+            "检测到反编译工具生成的匿名占位备注（匿名程序集/类 " + std::to_string(anon_asm_hits) +
+            " 处，匿名子程序 " + std::to_string(anon_sub_hits) + " 处）");
+    }
+
     // 1. 公开子程序（非类成员的公开子程序）
     for (const auto& h : mod.program.handlers) {
         if (!h.IsPublic()) continue;

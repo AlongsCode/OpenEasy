@@ -2418,7 +2418,7 @@ static void ALG_CALL poll_project_migration(alg_engine engine, alg_timer id, voi
     }
     const bool repair = result.code == 2;
     log_out(app, repair ? ALG_CONSOLE_WARN : ALG_CONSOLE_INFO, "工程转换报告：" + result.report);
-    if (repair && !diag.issues.empty()) {
+    if (!diag.issues.empty()) {
         constexpr size_t kMaxRepairIssues = 20u;
         for (size_t i = 0; i < diag.issues.size() && i < kMaxRepairIssues; ++i) {
             log_out(app, ALG_CONSOLE_WARN, "  " + diag.issues[i].display_line);
@@ -2426,7 +2426,7 @@ static void ALG_CALL poll_project_migration(alg_engine engine, alg_timer id, voi
         if (diag.issues.size() > kMaxRepairIssues) {
             log_out(app, ALG_CONSOLE_WARN,
                     "  ... 另有 " + std::to_string(diag.issues.size() - kMaxRepairIssues) +
-                    " 项待修复项，详见报告。");
+                    (repair ? " 项待修复项，详见报告。" : " 项提示，详见报告。"));
         }
     }
     sync_status_and_title(app, repair ? "已生成待修复 e26 文本工程，正在打开…" : "已升级为 e26 文本工程，正在打开…");
@@ -2602,15 +2602,17 @@ static void ALG_CALL poll_module_migration(alg_engine engine, alg_timer id, void
                     log_out(app, ALG_CONSOLE_INFO, "已复用现有 ERT 兼容易模块并更新引用：" + item.output_path);
                 } else {
                     const bool repair = (item.code == 2);
-                    log_out(app, repair ? ALG_CONSOLE_WARN : ALG_CONSOLE_INFO,
+                    IdeApp::MigrationResult mr{item.output_path, item.report_path, item.diagnostic, item.code};
+                    const auto diag = load_migration_diagnostic(mr);
+                    const bool has_warnings = !diag.issues.empty();
+                    log_out(app, (repair || has_warnings) ? ALG_CONSOLE_WARN : ALG_CONSOLE_INFO,
                             std::string(repair ? "旧版易模块已升级（含待修复项）并更新引用：" : "旧版易模块升级完成并更新引用：") +
                             item.output_path);
-                    if (repair) {
-                        IdeApp::MigrationResult mr{item.output_path, item.report_path, item.diagnostic, item.code};
-                        const auto diag = load_migration_diagnostic(mr);
-                        for (size_t k = 0; k < diag.issues.size() && k < 20u; ++k) {
-                            log_out(app, ALG_CONSOLE_WARN, "  " + diag.issues[k].display_line);
-                        }
+                    for (size_t k = 0; k < diag.issues.size() && k < 20u; ++k) {
+                        log_out(app, ALG_CONSOLE_WARN, "  " + diag.issues[k].display_line);
+                    }
+                    if (has_warnings) {
+                        reveal_output_pane(app);
                     }
                     if (!item.report_path.empty()) {
                         log_out(app, ALG_CONSOLE_INFO, "模块转换报告：" + item.report_path);

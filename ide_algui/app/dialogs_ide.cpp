@@ -616,7 +616,7 @@ std::unique_ptr<DialogSession> open_ide_message_dialog(
     IdeApp& app, const char* win_title, const char* instruction, const char* content,
     const char* footer, int32_t common_buttons, const char* verification_text,
     std::function<void(int32_t, bool)> on_done, bool show,
-    int32_t default_button) {
+    int32_t default_button, alg_window owner_win) {
     int32_t init_w = 528;
     int32_t init_h = verification_text ? 236 : 216;
     if (content && content[0]) {
@@ -639,7 +639,8 @@ std::unique_ptr<DialogSession> open_ide_message_dialog(
             init_h = std::clamp(init_h + extra_h, init_h, 520);
         }
     }
-    auto sess = create_modal_dialog_shell(app.engine, app.window, win_title, init_w, init_h, false);
+    auto sess = create_modal_dialog_shell(
+        app.engine, owner_win ? owner_win : app.window, win_title, init_w, init_h, false);
     if (!sess) return nullptr;
 
     struct Ctx {

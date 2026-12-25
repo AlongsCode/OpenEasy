@@ -92,7 +92,8 @@ struct RecordEntry {
 };
 
 [[nodiscard]] std::expected<std::vector<RecordEntry>, Diagnostic> ReadRecordTable(
-    std::span<const u8> block, u32 count, std::string_view what);
+    std::span<const u8> block, u32 count, std::string_view what,
+    bool* normalizedInclusiveLengths = nullptr);
 
 [[nodiscard]] bytes WriteRecordTable(const std::vector<RecordEntry>& entries);
 

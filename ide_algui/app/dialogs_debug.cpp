@@ -1191,6 +1191,65 @@ std::unique_ptr<DialogSession> open_module_manager_dialog(IdeApp& app, bool show
             }
         }
 
+        static std::string build_decompiled_trust_body(const std::string& ec_path,
+                                                       const core::EcModuleSummary& sum) {
+            const std::string disp = sum.name.empty() ? ec_path : sum.name;
+            std::string body = "模块：" + disp + "\n路径：" + ec_path + "\n";
+            if (!sum.archive_warnings.empty()) {
+                body += "\n检测到以下特征：\n";
+                for (const auto& w : sum.archive_warnings) {
+                    body += "  • " + w + "\n";
+                }
+            }
+            body += "\n该模块疑似由反编译还原后重新编译或经第三方工具重打包，可能存在结构异常、逻辑改动或未知风险。\n"
+                    "点击“是”表示信任该模块并继续引入；点击“否”取消导入。";
+            return body;
+        }
+
+        static void commit_import_module(State* s, std::shared_ptr<bool> alive,
+                                         const std::string& ec_path, const std::string& password,
+                                         const core::EcModuleSummary& sum) {
+            if (!alive || !*alive || !s || !s->app) return;
+            if (!ensure_project_doc_ready(*s->app)) {
+                const std::string msg = "当前工程尚未就绪，无法导入易模块。";
+                log_out(*s->app, ALG_CONSOLE_ERROR, msg);
+                if (s->detail) alg_widget_set_text(s->detail, msg.c_str());
+                return;
+            }
+            std::string err;
+            if (!core::add_module_reference(s->app->project_doc.raw, ec_path, password, err)) {
+                const std::string msg = "未能导入易模块：" + err;
+                log_out(*s->app, ALG_CONSOLE_WARN, msg);
+                if (s->detail) alg_widget_set_text(s->detail, msg.c_str());
+                sync_status_and_title(*s->app, msg.c_str());
+                return;
+            }
+            if (!password.empty()) {
+                core::remember_module_password(s->app->project_doc, ec_path, password);
+            }
+            s->app->project_doc.dirty = true;
+            populate_program_tree(*s->app);
+            const std::string disp = sum.name.empty() ? ec_path : sum.name;
+            const std::string ok_msg = "已导入易模块: " + disp;
+            log_out(*s->app, ALG_CONSOLE_INFO, ok_msg + " (" + ec_path + ")");
+            sync_status_and_title(*s->app, ok_msg.c_str());
+            reload_from_project(s);
+            const size_t ref_cnt = s->app->project_doc.raw.moduleRecords.modules.size();
+            const int32_t new_row = ref_cnt > 0 ? static_cast<int32_t>(ref_cnt - 1) : 0;
+            rebuild_list(s, new_row);
+            if (sum.is_legacy_unencrypted() && ref_cnt > 0) {
+                const size_t imported_mod_idx = ref_cnt - 1;
+                offer_legacy_ec_migration(*s->app, {imported_mod_idx}, s->win, [s, alive, new_row]() {
+                    if (!alive || !*alive) return;
+                    State::reload_from_project(s);
+                    State::rebuild_list(s, new_row);
+                });
+            } else if (sum.is_legacy_encrypted_or_protected()) {
+                log_out(*s->app, ALG_CONSOLE_WARN,
+                        "已导入加密/受保护旧版易模块「" + disp + "」，无法直接自动升级，请提供未加密原工程 (.e) 转换。");
+            }
+        }
+
         static void try_import_module(State* s, std::shared_ptr<bool> alive,
                                       const std::string& ec_path, const std::string& password, int attempt) {
             if (!alive || !*alive || !s || !s->app) return;
@@ -1225,43 +1284,33 @@ std::unique_ptr<DialogSession> open_module_manager_dialog(IdeApp& app, bool show
                 sync_status_and_title(*s->app, msg.c_str());
                 return;
             }
-            if (!ensure_project_doc_ready(*s->app)) {
-                const std::string msg = "当前工程尚未就绪，无法导入易模块。";
-                log_out(*s->app, ALG_CONSOLE_ERROR, msg);
-                if (s->detail) alg_widget_set_text(s->detail, msg.c_str());
+            if (sum.suspected_decompiled_recompiled) {
+                const std::string disp = sum.name.empty() ? ec_path : sum.name;
+                const std::string body = build_decompiled_trust_body(ec_path, sum);
+                open_ide_message_dialog(
+                    *s->app, "安全提示",
+                    "该模块疑似反编译后重编译模块，是否信任并继续引入？",
+                    body.c_str(),
+                    "请仅在确认模块来源可靠时选择“是”。",
+                    ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO,
+                    nullptr,
+                    [s, alive, ec_path, password, sum, disp](int32_t btn, bool) {
+                        if (!alive || !*alive || !s || !s->app) return;
+                        if (btn != ALG_MDLG_BUTTON_YES) {
+                            const std::string msg = "已取消引入疑似反编译后重编译模块：" + disp;
+                            log_out(*s->app, ALG_CONSOLE_WARN, msg);
+                            if (s->detail) alg_widget_set_text(s->detail, msg.c_str());
+                            sync_status_and_title(*s->app, msg.c_str());
+                            return;
+                        }
+                        log_out(*s->app, ALG_CONSOLE_WARN,
+                                "用户已确认信任疑似反编译后重编译模块「" + disp + "」，继续引入。");
+                        commit_import_module(s, alive, ec_path, password, sum);
+                    },
+                    true, ALG_MDLG_BUTTON_NO, s->win);
                 return;
             }
-            if (!core::add_module_reference(s->app->project_doc.raw, ec_path, password, err)) {
-                const std::string msg = "未能导入易模块：" + err;
-                log_out(*s->app, ALG_CONSOLE_WARN, msg);
-                if (s->detail) alg_widget_set_text(s->detail, msg.c_str());
-                sync_status_and_title(*s->app, msg.c_str());
-                return;
-            }
-            if (!password.empty()) {
-                core::remember_module_password(s->app->project_doc, ec_path, password);
-            }
-            s->app->project_doc.dirty = true;
-            populate_program_tree(*s->app);
-            const std::string disp = sum.name.empty() ? ec_path : sum.name;
-            const std::string ok_msg = "已导入易模块: " + disp;
-            log_out(*s->app, ALG_CONSOLE_INFO, ok_msg + " (" + ec_path + ")");
-            sync_status_and_title(*s->app, ok_msg.c_str());
-            reload_from_project(s);
-            const size_t ref_cnt = s->app->project_doc.raw.moduleRecords.modules.size();
-            const int32_t new_row = ref_cnt > 0 ? static_cast<int32_t>(ref_cnt - 1) : 0;
-            rebuild_list(s, new_row);
-            if (sum.is_legacy_unencrypted() && ref_cnt > 0) {
-                const size_t imported_mod_idx = ref_cnt - 1;
-                offer_legacy_ec_migration(*s->app, {imported_mod_idx}, s->win, [s, alive, new_row]() {
-                    if (!alive || !*alive) return;
-                    State::reload_from_project(s);
-                    State::rebuild_list(s, new_row);
-                });
-            } else if (sum.is_legacy_encrypted_or_protected()) {
-                log_out(*s->app, ALG_CONSOLE_WARN,
-                        "已导入加密/受保护旧版易模块「" + disp + "」，无法直接自动升级，请提供未加密原工程 (.e) 转换。");
-            }
+            commit_import_module(s, alive, ec_path, password, sum);
         }
 
         static void try_refresh_module(State* s, std::shared_ptr<bool> alive,
@@ -1651,26 +1700,68 @@ std::unique_ptr<DialogSession> open_missing_module_dialog(IdeApp& app, bool show
                 if (sel >= 0 && sel < static_cast<int32_t>(st->rows.size())) {
                     open_ide_file_dialog(
                         *st->app, ALGUI_FILE_DLG_OPEN, "重定位易模块文件", "易语言模块 (*.ec)|*.ec|所有文件|*.*",
-                        [st, alive = st->alive, sel](const std::string& p) {
+                        [st, alive = st->alive, sel, owner = sess.win](const std::string& p) {
                             if (!alive || !*alive) return;
                             if (sel < 0 || sel >= static_cast<int32_t>(st->rows.size())) return;
-                            auto& row = st->rows[static_cast<size_t>(sel)];
-                            std::string err;
-                            if (core::relocate_module_reference(st->app->project_doc.raw, row.mod_index, p, err)) {
-                                st->app->project_doc.dirty = true;
-                                st->modified = true;
-                                row.path = p;
-                                row.status = "已重定位";
-                                populate_program_tree(*st->app);
-                                const std::string msg = "已重定位易模块 " + row.name + " -> " + p;
-                                log_out(*st->app, ALG_CONSOLE_INFO, msg);
-                                sync_status_and_title(*st->app, msg.c_str());
-                                State::rebuild(st, sel);
-                            } else {
-                                const std::string msg = "重定位易模块失败: " + err;
-                                log_out(*st->app, ALG_CONSOLE_ERROR, msg);
-                                sync_status_and_title(*st->app, msg.c_str());
+                            auto commit_relocate = [st, alive, sel, p]() {
+                                if (!alive || !*alive) return;
+                                if (sel < 0 || sel >= static_cast<int32_t>(st->rows.size())) return;
+                                auto& row = st->rows[static_cast<size_t>(sel)];
+                                std::string err;
+                                if (core::relocate_module_reference(st->app->project_doc.raw, row.mod_index, p, err)) {
+                                    st->app->project_doc.dirty = true;
+                                    st->modified = true;
+                                    row.path = p;
+                                    row.status = "已重定位";
+                                    populate_program_tree(*st->app);
+                                    const std::string msg = "已重定位易模块 " + row.name + " -> " + p;
+                                    log_out(*st->app, ALG_CONSOLE_INFO, msg);
+                                    sync_status_and_title(*st->app, msg.c_str());
+                                    State::rebuild(st, sel);
+                                } else {
+                                    const std::string msg = "重定位易模块失败: " + err;
+                                    log_out(*st->app, ALG_CONSOLE_ERROR, msg);
+                                    sync_status_and_title(*st->app, msg.c_str());
+                                }
+                            };
+                            core::EcModuleSummary sum;
+                            std::string inspect_err;
+                            const std::string pw = core::lookup_module_password(st->app->project_doc, p);
+                            if (core::inspect_ec_module_file(p, pw, sum, inspect_err) &&
+                                sum.suspected_decompiled_recompiled) {
+                                const std::string disp = sum.name.empty() ? p : sum.name;
+                                std::string body = "模块：" + disp + "\n路径：" + p + "\n";
+                                if (!sum.archive_warnings.empty()) {
+                                    body += "\n检测到以下特征：\n";
+                                    for (const auto& w : sum.archive_warnings) {
+                                        body += "  • " + w + "\n";
+                                    }
+                                }
+                                body += "\n该模块疑似由反编译还原后重新编译或经第三方工具重打包，可能存在结构异常、逻辑改动或未知风险。\n"
+                                        "点击“是”表示信任该模块并继续重定位；点击“否”取消。";
+                                open_ide_message_dialog(
+                                    *st->app, "安全提示",
+                                    "该模块疑似反编译后重编译模块，是否信任并继续引入？",
+                                    body.c_str(),
+                                    "请仅在确认模块来源可靠时选择“是”。",
+                                    ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO,
+                                    nullptr,
+                                    [st, alive, disp, commit_relocate](int32_t btn, bool) {
+                                        if (!alive || !*alive || !st || !st->app) return;
+                                        if (btn != ALG_MDLG_BUTTON_YES) {
+                                            const std::string msg = "已取消重定位疑似反编译后重编译模块：" + disp;
+                                            log_out(*st->app, ALG_CONSOLE_WARN, msg);
+                                            sync_status_and_title(*st->app, msg.c_str());
+                                            return;
+                                        }
+                                        log_out(*st->app, ALG_CONSOLE_WARN,
+                                                "用户已确认信任疑似反编译后重编译模块「" + disp + "」，继续重定位。");
+                                        commit_relocate();
+                                    },
+                                    true, ALG_MDLG_BUTTON_NO, owner);
+                                return;
                             }
+                            commit_relocate();
                         },
                         true, sess.win);
                 }

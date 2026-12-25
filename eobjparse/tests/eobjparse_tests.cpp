@@ -833,6 +833,111 @@ void TestEmptyPlaceholderFlagsAndFoldedBlocks() {
           byLine.statements[0].tag == TokenByte(Token::SwitchBegin) && byLine.statements[0].offset == 0u);
 }
 
+void TestInclusiveRecordTableCompatibility() {
+    using namespace eobjparse;
+    using namespace eobjparse::sections;
+    auto buildInclusiveTable = [](const std::vector<RecordEntry>& entries) {
+        ByteWriter ids, offsets, records;
+        for (const auto& entry : entries) {
+            ids.U32(entry.id);
+            offsets.U32(static_cast<u32>(records.buffer.size()));
+            records.U32(static_cast<u32>(entry.body.size() + 4u));
+            records.Raw(entry.body);
+        }
+        ids.Raw(offsets.buffer);
+        ids.Raw(records.buffer);
+        return std::move(ids.buffer);
+    };
+
+    const bytes bodyA{'A', 'L', 'P', 'H', 'A'};
+    const bytes bodyB{'B', 'E', 'T', 'A', '_', '1', '2', '3', '4', '5'};
+    const std::vector<RecordEntry> twoEntries{{0x18000001u, bodyA}, {0x18000002u, bodyB}};
+
+    // 1. 标准表不触发兼容归一化
+    const bytes stdBlock = WriteRecordTable(twoEntries);
+    bool normalized = true;
+    auto stdParsed = ReadRecordTable(stdBlock, 2u, "测试标准表", &normalized);
+    CHECK(stdParsed && !normalized && stdParsed->size() == 2u &&
+          BytesEqual((*stdParsed)[0].body, bodyA) && BytesEqual((*stdParsed)[1].body, bodyB));
+
+    // 2. 多记录含自身 4 字节头（常见于第三方混淆/重打包 .ec）
+    const bytes inclTwo = buildInclusiveTable(twoEntries);
+    normalized = false;
+    auto inclParsed = ReadRecordTable(inclTwo, 2u, "测试含头表", &normalized);
+    CHECK(inclParsed && normalized && inclParsed->size() == 2u &&
+          BytesEqual((*inclParsed)[0].body, bodyA) && BytesEqual((*inclParsed)[1].body, bodyB));
+
+    // 3. 单记录含自身 4 字节头
+    const bytes inclOne = buildInclusiveTable({{0x18000003u, bodyB}});
+    normalized = false;
+    auto inclOneParsed = ReadRecordTable(inclOne, 1u, "测试单条含头表", &normalized);
+    CHECK(inclOneParsed && normalized && inclOneParsed->size() == 1u &&
+          BytesEqual((*inclOneParsed)[0].body, bodyB));
+
+    // 4. 真正截断/长度越界的损坏表仍必须报 E0103
+    bytes corrupt = stdBlock;
+    const std::size_t lastRecAt = 2u * 8u + 4u + bodyA.size();
+    const u32 badLen = static_cast<u32>(bodyB.size() + 8u);
+    corrupt.mutable_data()[lastRecAt + 0] = static_cast<u8>(badLen & 0xFFu);
+    corrupt.mutable_data()[lastRecAt + 1] = static_cast<u8>((badLen >> 8) & 0xFFu);
+    corrupt.mutable_data()[lastRecAt + 2] = static_cast<u8>((badLen >> 16) & 0xFFu);
+    corrupt.mutable_data()[lastRecAt + 3] = static_cast<u8>((badLen >> 24) & 0xFFu);
+    auto corruptParsed = ReadRecordTable(corrupt, 2u, "测试损坏表", &normalized);
+    CHECK(!corruptParsed && corruptParsed.error().code == "E0103");
+
+    // 5. ReadProgramResource 端到端：解析成功、常量值无损、rawConstantCollection 规范化为标准格式、发出 W0103 告警
+    ResourceConstant c1;
+    c1.id = 0x18000010u;
+    c1.type = kConstantPublicFlag;
+    c1.kind = edk::ids::ResourceKind::Constant;
+    c1.name = "C1";
+    c1.decodedValue.kind = ConstantValue::Kind::Number;
+    c1.decodedValue.number = 42.0;
+    c1.rawValue = EncodeConstantValue(c1.decodedValue, text::Charset::Utf8);
+    c1.complete = true;
+
+    ResourceConstant c2;
+    c2.id = 0x18000011u;
+    c2.type = kConstantPublicFlag;
+    c2.kind = edk::ids::ResourceKind::Constant;
+    c2.name = "C2";
+    c2.decodedValue.kind = ConstantValue::Kind::Text;
+    c2.decodedValue.text = "hello";
+    c2.decodedValue.textHasNul = true;
+    c2.rawValue = EncodeConstantValue(c2.decodedValue, text::Charset::Utf8);
+    c2.complete = true;
+
+    auto packConstBody = [](const ResourceConstant& c) {
+        ByteWriter bw;
+        bw.U16(c.type);
+        bw.ZeroTerminatedText(c.name, text::Charset::Utf8);
+        bw.ZeroTerminatedText(c.remark, text::Charset::Utf8);
+        bw.Raw(c.rawValue);
+        return std::move(bw.buffer);
+    };
+    const bytes inclConstBlock = buildInclusiveTable({{c1.id, packConstBody(c1)}, {c2.id, packConstBody(c2)}});
+    ByteWriter resSec;
+    WritePointerFrame(resSec, {}); // 0 forms
+    resSec.U32(2u);
+    resSec.Blob(inclConstBlock);
+    WritePointerFrame(resSec, {}); // 0 temp entries
+
+    auto parsedRes = ReadProgramResource(resSec.buffer, text::Charset::Utf8);
+    CHECK(parsedRes && parsedRes->constants.size() == 2u &&
+          parsedRes->constants[0].name == "C1" && parsedRes->constants[0].decodedValue.number == 42.0 &&
+          parsedRes->constants[1].name == "C2" && parsedRes->constants[1].decodedValue.text == "hello");
+    CHECK(parsedRes && parsedRes->warnings.size() == 1u && parsedRes->warnings[0].code == "W0103");
+    if (parsedRes && parsedRes->rawConstantCollection.size() >= 8u) {
+        const u32 nCount = ReadU32At(parsedRes->rawConstantCollection, 0u);
+        const u32 nBytes = ReadU32At(parsedRes->rawConstantCollection, 4u);
+        CHECK(nCount == 2u && nBytes == parsedRes->rawConstantCollection.size() - 8u);
+        bool normAgain = true;
+        const std::span<const u8> normSpan(parsedRes->rawConstantCollection.data() + 8u, nBytes);
+        auto checkNorm = ReadRecordTable(normSpan, nCount, "规范化复检", &normAgain);
+        CHECK(checkNorm && !normAgain && checkNorm->size() == 2u);
+    }
+}
+
 // 可选语料批量回归入口：eobjparse_tests --corpus <dir-or-file>...
 void VerifyCorpusPath(const std::filesystem::path& root, std::size_t& total, std::size_t& skipped,
                       std::size_t& exact, std::size_t& idempotent, std::size_t& fails) {
@@ -900,6 +1005,7 @@ int main(int argc, char** argv) {
     TestStatementsRefsAndJsonSubscripts();
     TestExtendedAttributesRoundTripAndPublish();
     TestEmptyPlaceholderFlagsAndFoldedBlocks();
+    TestInclusiveRecordTableCompatibility();
     if (g_failures == 0) {
         std::cout << "eobjparse_tests: ALL PASSED\n";
         return 0;

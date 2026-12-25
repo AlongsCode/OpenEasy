@@ -1,5 +1,6 @@
 ﻿#include "eobjparse/binary_io.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -300,27 +301,89 @@ void ByteWriter::StringArray(const std::vector<std::string>& items, text::Charse
 }
 
 std::expected<std::vector<RecordEntry>, Diagnostic> ReadRecordTable(
-    std::span<const u8> block, u32 count, std::string_view what) {
+    std::span<const u8> block, u32 count, std::string_view what,
+    bool* normalizedInclusiveLengths) {
+    if (normalizedInclusiveLengths)
+        *normalizedInclusiveLengths = false;
     if (count > block.size() / 8u)
         return std::unexpected(MakeError("E0101", std::string(what) + "：条数超出表长"));
     const std::size_t recordsStart = static_cast<std::size_t>(count) * 8u;
+    const std::size_t dataBytes = block.size() - recordsStart;
     std::vector<RecordEntry> out;
     out.reserve(count);
+    if (count == 0u)
+        return out;
+
+    struct RawHeader {
+        u32 id = 0;
+        u32 offset = 0;
+        u32 recBytes = 0;
+    };
+    std::vector<RawHeader> headers;
+    headers.reserve(count);
+    std::vector<u32> sortedOffsets;
+    sortedOffsets.reserve(count);
     for (u32 i = 0; i < count; ++i) {
         const u32 id = ReadU32At(block, static_cast<std::size_t>(i) * 4u);
         const u32 offset = ReadU32At(block, (static_cast<std::size_t>(count) + i) * 4u);
-        if (offset > block.size() - recordsStart || recordsStart + offset + 4u > block.size())
+        if (offset > dataBytes || dataBytes - offset < 4u)
             return std::unexpected(MakeError("E0102", std::string(what) + "：记录偏移越界"));
         const std::size_t recAt = recordsStart + offset;
         const u32 recBytes = ReadU32At(block, recAt);
-        if (recBytes > block.size() - recAt - 4u)
+        headers.push_back(RawHeader{id, offset, recBytes});
+        sortedOffsets.push_back(offset);
+    }
+
+    // 第三方混淆/重打包工具（以及部分历史工具）会在记录头写入“含自身 4 字节”的总长；
+    // 原版 e.exe 按偏移顺次读取字段、忽略该长度头。这里在全表槽位跨度严格吻合时启用兼容解包，
+    // 对真正截断或损坏的文件仍保留 E0103 强校验。
+    std::sort(sortedOffsets.begin(), sortedOffsets.end());
+    bool distinctOffsets = true;
+    for (std::size_t i = 1; i < sortedOffsets.size(); ++i) {
+        if (sortedOffsets[i] == sortedOffsets[i - 1]) {
+            distinctOffsets = false;
+            break;
+        }
+    }
+    bool inclusiveLengths = false;
+    if (distinctOffsets) {
+        inclusiveLengths = true;
+        for (const auto& h : headers) {
+            auto it = std::upper_bound(sortedOffsets.begin(), sortedOffsets.end(), h.offset);
+            const bool isLast = (it == sortedOffsets.end());
+            const std::size_t nextOff = isLast ? dataBytes : static_cast<std::size_t>(*it);
+            const std::size_t slotSpan = nextOff - static_cast<std::size_t>(h.offset);
+            if (h.recBytes < 4u) {
+                inclusiveLengths = false;
+                break;
+            }
+            if (isLast && count > 1u) {
+                if (static_cast<std::size_t>(h.recBytes) > slotSpan) {
+                    inclusiveLengths = false;
+                    break;
+                }
+            } else if (static_cast<std::size_t>(h.recBytes) != slotSpan) {
+                inclusiveLengths = false;
+                break;
+            }
+        }
+    }
+
+    for (const auto& h : headers) {
+        const std::size_t recAt = recordsStart + h.offset;
+        const std::size_t bodyBytes = inclusiveLengths
+            ? static_cast<std::size_t>(h.recBytes - 4u)
+            : static_cast<std::size_t>(h.recBytes);
+        if (bodyBytes > block.size() - recAt - 4u)
             return std::unexpected(MakeError("E0103", std::string(what) + "：记录长度越界"));
         RecordEntry entry;
-        entry.id = id;
-        if (recBytes > 0u)
-            entry.body.append(block.data() + recAt + 4u, recBytes);
+        entry.id = h.id;
+        if (bodyBytes > 0u)
+            entry.body.append(block.data() + recAt + 4u, bodyBytes);
         out.push_back(std::move(entry));
     }
+    if (normalizedInclusiveLengths)
+        *normalizedInclusiveLengths = inclusiveLengths;
     return out;
 }
 

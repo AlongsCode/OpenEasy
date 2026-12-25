@@ -995,7 +995,7 @@ struct Resolver {
                 a = ctx.proj.program.FindAssembly(a->baseClass);
             }
         }
-        return ctx.sym_names.contains(id);
+        return ctx.find_sym_name(id) != nullptr;
     }
 
     // A window/form member access is encoded with the form ID (or a unit ID),
@@ -1387,7 +1387,7 @@ struct Resolver {
         switch (a.kind) {
         case Arg::Kind::Variable: {
             if (const u32 mapped = resolve_reference_id(a.id)) a.id = mapped;
-            const auto it = ctx.sym_names.find(a.id);
+            const auto* sym_name = ctx.find_sym_name(a.id);
             const bool is_live_form_root = current_form && !current_form->units.empty() &&
                 (a.id & 0xFF000000u) == 0x06000000u && a.id == current_form->units.front().id;
             const bool is_live_form_child = current_form &&
@@ -1396,7 +1396,7 @@ struct Resolver {
             const bool is_implicit_this = is_module && is_class_handler &&
                 (a.id & 0xF0000000u) == 0x20000000u && !live_var_ids.contains(a.id);
             const bool current = is_live_form_root || is_live_form_child ||
-                (it != ctx.sym_names.end() && !it->second.empty()) ||
+                (sym_name && !sym_name->empty()) ||
                 inherited_var_ids.contains(a.id) ||
                 (is_module && live_var_ids.contains(a.id)) ||
                 is_implicit_this ||
@@ -1713,10 +1713,17 @@ struct Writer {
             format.sym_names.try_emplace(entry.id, entry.name);
             format.member_names.try_emplace(entry.id, entry.name);
         }
-        for (const auto& [sym_id, placeholder] : resolver.fallback_sym_names) {
+        auto set_if_empty_sym = [&](u32 sym_id, std::string value) {
+            if (auto lit = format.local_names.find(sym_id); lit != format.local_names.end()) {
+                if (lit->second.empty()) lit->second = std::move(value);
+                return;
+            }
             auto it = format.sym_names.find(sym_id);
             if (it == format.sym_names.end() || it->second.empty())
-                format.sym_names[sym_id] = placeholder;
+                format.sym_names[sym_id] = std::move(value);
+        };
+        for (const auto& [sym_id, placeholder] : resolver.fallback_sym_names) {
+            set_if_empty_sym(sym_id, placeholder);
         }
         for (const auto& [mem_id, placeholder] : resolver.fallback_member_names) {
             auto it = format.member_names.find(mem_id);
@@ -1732,9 +1739,7 @@ struct Writer {
                 return std::string(buf);
             };
             auto ensure_sym = [&](u32 sym_id, const char* prefix) {
-                auto it = format.sym_names.find(sym_id);
-                if (it == format.sym_names.end() || it->second.empty())
-                    format.sym_names[sym_id] = synth(prefix, sym_id);
+                set_if_empty_sym(sym_id, synth(prefix, sym_id));
             };
             for (const auto& v : resolver.handler.localVariables) ensure_sym(v.id, "_loc");
             for (const auto& v : resolver.handler.argumentVariables) ensure_sym(v.id, "_arg");

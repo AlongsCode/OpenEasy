@@ -1,5 +1,6 @@
 #include "migration.hpp"
 #include "ez_export.hpp"
+#include "easy_lang/ez_compiler.hpp"
 #include "easy_lang/ez_project.hpp"
 #include "easy_lang/ui_dsl.hpp"
 #include "easy_libmeta/meta_json_io.hpp"
@@ -815,8 +816,12 @@ Result run_unit_tests() {
         REQ(read_str(out_dir / easy_lang::utf8_to_fs_path("assets/长模板.txt")) == "一\n二" &&
             read_bin(out_dir / easy_lang::utf8_to_fs_path("assets/图标.png")) == png_data, "外置资源字节不符");
         {
+            easy_lang::EzCompileLoadResult reloaded;
+            easy_lang::EzCompileLoadOptions ropts;
+            ropts.skip_statement_bodies = true;
+            REQ(easy_lang::load_ez_project_for_compile(out_dir, reloaded, ropts) && reloaded.ok, "编译态重载外置资源失败");
             bool found_long = false, found_icon = false;
-            for (const auto& rc : skel.project.resource.constants) {
+            for (const auto& rc : reloaded.project.resource.constants) {
                 if (rc.name == "长模板") {
                     found_long = (rc.decodedValue.kind == sec::ConstantValue::Kind::Text &&
                                   rc.decodedValue.text == "一\n二" &&

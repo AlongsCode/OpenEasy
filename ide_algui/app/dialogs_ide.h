@@ -60,7 +60,7 @@ std::unique_ptr<DialogSession> open_ide_message_dialog(
     IdeApp& app, const char* win_title, const char* instruction, const char* content,
     const char* footer, int32_t common_buttons, const char* verification_text,
     std::function<void(int32_t, bool)> on_done = nullptr, bool show = true,
-    int32_t default_button = 0);
+    int32_t default_button = 0, alg_window owner_win = 0);
 
 std::unique_ptr<DialogSession> open_about_dialog(IdeApp& app, bool show = true);
 

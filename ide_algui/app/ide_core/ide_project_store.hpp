@@ -223,6 +223,8 @@ struct EcModuleSummary {
     bool needs_password = false;
     bool wrong_password = false;
     bool protected_module = false;
+    bool suspected_decompiled_recompiled = false;
+    std::vector<std::string> archive_warnings;
     EcRuntimeKind runtime_kind = EcRuntimeKind::Unknown;
     std::vector<EcModuleSymbol> public_subs;
     std::vector<EcModuleSymbol> public_dlls;

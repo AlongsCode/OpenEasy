@@ -76,6 +76,23 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
         alg_window_inject_key_code(app.window, ALG_KEY_NONE, 'F', 0, 0, 1);
         const bool alt_f = algui_menu_bar_open(app.menu_bar) == 0;
         algui_menu_bar_set_open(app.menu_bar, -1);
+        // 通过进程内事件验证实际顶栏命中及弹层切换，不依赖屏幕位置。
+        const auto bar_move = [&](int i) {
+            alg_rect r{};
+            if (!algui_menu_bar_item_rect(app.menu_bar, i, &r)) return -99;
+            alg_window_inject_mouse(app.window, 0, r.x + r.w * .5f, r.y + r.h * .5f);
+            alg_window_inject_tick(app.window, 16.f);
+            return static_cast<int>(algui_menu_bar_open(app.menu_bar));
+        };
+        req(bar_move(0) == -1, "顶栏未激活时悬停不展开");
+        algui_menu_bar_set_open(app.menu_bar, 0);
+        req(bar_move(1) == 1, "顶栏已打开时一帧切换到编辑");
+        req(bar_move(2) == 2, "顶栏继续悬停切换到查看");
+        req(bar_move(9) == 9, "顶栏跨项切换到帮助");
+        req(bar_move(0) == 0, "顶栏反向切换到程序");
+        alg_window_inject_key_code(app.window, ALG_KEY_ESCAPE, 0, 0, 0, 0);
+        req(bar_move(1) == -1, "Esc 关闭后悬停不再展开");
+        algui_menu_bar_set_open(app.menu_bar, -1);
         req(dirty_ok && ctx_ok && loc_ok && close_r && empty_ok &&
             app.dock_work_visible && g_sync && alt_f,
             "标签脏态/右键菜单/批量关闭恢复、停靠重置与 Alt+F 顶栏助记键");

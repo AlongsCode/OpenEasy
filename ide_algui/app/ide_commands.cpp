@@ -1569,10 +1569,15 @@ void finalize_after_doc_tab_close(IdeApp& app, const std::string& status_msg) {
         app.intellisense.hide();
         app.sig_help.hide();
         app.hover_tip.hide();
-        if (app.dock && app.slot_toolbox) {
+        // 已浮动成独立窗口的面板不随空工作区隐藏，否则恢复的浮动布局会被关掉。
+        const bool toolbox_floating =
+            app.slot_toolbox && app.window && alg_widget_window(app.slot_toolbox) != app.window;
+        const bool align_tb_floating =
+            app.slot_align_tb && app.window && alg_widget_window(app.slot_align_tb) != app.window;
+        if (app.dock && app.slot_toolbox && !toolbox_floating) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
         }
-        if (app.dock && app.slot_align_tb) {
+        if (app.dock && app.slot_align_tb && !align_tb_floating) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
         }
         if (app.native_host) alg_widget_set_visible(app.native_host, 0);
@@ -1941,10 +1946,14 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     if (app.no_doc_panel) alg_widget_set_visible(app.no_doc_panel, 0);
     if (app.welcome_panel) alg_widget_set_visible(app.welcome_panel, 1);
     refresh_welcome_recent_list(app);
-    if (app.dock && app.slot_toolbox) {
+    const bool toolbox_floating =
+        app.slot_toolbox && app.window && alg_widget_window(app.slot_toolbox) != app.window;
+    const bool align_tb_floating =
+        app.slot_align_tb && app.window && alg_widget_window(app.slot_align_tb) != app.window;
+    if (app.dock && app.slot_toolbox && !toolbox_floating) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, false);
     }
-    if (app.dock && app.slot_align_tb) {
+    if (app.dock && app.slot_align_tb && !align_tb_floating) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, false);
     }
     if (app.dock && app.slot_prog) {

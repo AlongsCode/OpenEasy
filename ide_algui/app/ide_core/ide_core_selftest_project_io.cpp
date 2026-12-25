@@ -111,6 +111,10 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
                 gs_round.dsl_source_collapsed && gs_round.toolbox_view_mode == "tile" &&
                 std::fabs(gs_round.right_dock_share - 0.31) < 1e-6,
             "通用配置记忆目录、不可视组件托盘与界面布局设置往返");
+        gs.dock_layout = "{\"version\":1}";
+        req(save_ide_general_settings(gs, nullptr, cfg_u8) &&
+                load_ide_general_settings(cfg_u8).dock_layout == "{\"version\":1}",
+            "停靠布局快照字符串往返");
 
         const auto active = resolve_effective_code_colors({}, false);
         const fs::path share = tmp / "theme.json";

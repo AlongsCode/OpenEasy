@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "../../branding/window_icon.h"
 #include <commctrl.h>
+#include "ide_window_placement.hpp"
 #include <shellapi.h>
 #include "../fne_bridge/fne_bridge_protocol.hpp"
 
@@ -192,8 +193,10 @@ int main(int argc, char** argv) {
             easycore_ide::enter_empty_workspace(app);
         }
 #ifdef _WIN32
-        // SW_MAXIMIZE 可在首帧直接以最大化尺寸显示窗口
-        if (!alg_window_is_maximized(win)) alg_window_toggle_maximize(win);
+        ide_placement::State placement;
+        auto hwnd = static_cast<HWND>(alg_window_native_handle(win));
+        const bool maximize = placement.prepare(hwnd, app.general_settings.window_placement);
+        if (maximize && !alg_window_is_maximized(win)) alg_window_toggle_maximize(win);
         else alg_window_show(win);
 #else
         alg_window_show(win);
@@ -203,6 +206,11 @@ int main(int argc, char** argv) {
         easycore_ide::sync_auto_save_timer(app);
         easycore_ide::sync_mouse_gesture_timer(app);
         rc = alg_run(engine);
+#ifdef _WIN32
+        if (auto snapshot = placement.capture(hwnd); !snapshot.empty())
+            app.general_settings.window_placement = snapshot;
+        if (IsWindow(hwnd)) RemoveWindowSubclass(hwnd, ide_placement::State::proc, 2);
+#endif
     }
 
     easycore_ide::shutdown_ai_panel(app);

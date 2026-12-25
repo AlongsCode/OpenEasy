@@ -87,6 +87,13 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
                 raw.contains("\"noiseLevel\": 5") && raw.contains("\"gridWidth\": 12"),
             "编辑器配置往返并保留未知节");
 
+        IdeGeneralSettings placement;
+        placement.window_placement = "0 -1920 40 50 80 1200 700 144";
+        const bool placement_saved = save_ide_general_settings(placement, &serr, cfg_u8);
+        const auto placement_round = load_ide_general_settings(cfg_u8);
+        req(placement_saved && placement_round.window_placement == placement.window_placement,
+            "主窗口位置与尺寸配置往返");
+
         const auto active = resolve_effective_code_colors({}, false);
         const fs::path share = tmp / "theme.json";
         const std::string path = fs_path_to_utf8(share);

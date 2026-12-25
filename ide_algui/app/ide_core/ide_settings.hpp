@@ -189,6 +189,7 @@ std::vector<IdeBuildAction> default_ide_post_build_actions();
 struct IdeGeneralSettings {
     // ui
     bool show_new_project_dialog = false;
+    std::string window_placement;                         // 主窗最大化状态、工作区原点、相对位置、普通尺寸与 DPI
     // compiler
     uint32_t    entry_preference = 1;       // 1 = _启动窗口 (默认), 2 = _启动子程序（对齐 easycl --entry-preference <1|2>）
     std::string target_arch = "x86";        // 目标编译架构："x86" (Win32) | "x64" (Win64静态) | "linux-x64" (Linux glibc ELF)

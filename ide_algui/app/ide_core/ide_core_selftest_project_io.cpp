@@ -115,6 +115,29 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         req(save_ide_general_settings(gs, nullptr, cfg_u8) &&
                 load_ide_general_settings(cfg_u8).dock_layout == "{\"version\":1}",
             "停靠布局快照字符串往返");
+        gs.hint_view_mode = 1;
+        gs.hint_table_line_style = "dashed";
+        gs.hint_table_line_color = "#123456";
+        gs.hint_table_line_width = 2;
+        gs.hint_table_font_family = "SimSun";
+        gs.hint_table_font_size = 14;
+        gs.hint_table_font_bold = true;
+        gs.hint_table_colors[0] = "#010203";
+        gs.hint_table_colors[6] = "#0A0B0C";
+        const bool gs_hint_saved = save_ide_general_settings(gs, &serr, cfg_u8);
+        const IdeGeneralSettings gs_hint = load_ide_general_settings(cfg_u8);
+        req(gs_hint_saved &&
+                gs_hint.hint_view_mode == 1 &&
+                gs_hint.hint_table_line_style == "dashed" &&
+                gs_hint.hint_table_line_color == "#123456" &&
+                gs_hint.hint_table_line_width == 2 &&
+                gs_hint.hint_table_font_family == "SimSun" &&
+                gs_hint.hint_table_font_size == 14 &&
+                gs_hint.hint_table_font_bold &&
+                gs_hint.hint_table_colors[0] == "#010203" &&
+                gs_hint.hint_table_colors[6] == "#0A0B0C" &&
+                gs_hint.hint_table_colors[3] == "#C586FF",
+            "提示面板显示方式与表格样式设置往返");
 
         const auto active = resolve_effective_code_colors({}, false);
         const fs::path share = tmp / "theme.json";

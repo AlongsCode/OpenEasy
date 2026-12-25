@@ -1,6 +1,7 @@
 #include "ide_app.hpp"
 #include <eobjparse/universal_controls.hpp>
 #include "ide_core/ide_lib_discovery.hpp"
+#include "ide_core/ide_lib_hint_table.hpp"
 #include "ide_core/ide_text_utils.hpp"
 
 #include <set>
@@ -11,9 +12,12 @@ namespace easycore_ide {
 void show_ide_hint(IdeApp& app, const std::string& hint_utf8,
                    bool activate_tab, bool update_status) {
     if (hint_utf8.empty()) return;
+    app.hint_raw_text = hint_utf8;
+    app.hint_doc = core::HintTableDoc{}; // 纯文本提示走解析兜底；结构化文档由 show_ide_hint_doc 附带
     if (app.hint_memo) {
         alg_widget_set_text(app.hint_memo, hint_utf8.c_str());
     }
+    if (app.hint_table_view) hint_table_set_source(app, hint_utf8);
     if (activate_tab && app.dock && app.slot_hint) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_hint, true).select(app.slot_hint);
     }
@@ -32,6 +36,21 @@ void show_ide_hint(IdeApp& app, const std::string& hint_utf8,
     }
 }
 
+bool ide_hint_pane_active(const IdeApp& app) {
+    if (!app.dock || !app.slot_hint) return false;
+    return algui::DockPane(app.dock).selected(app.slot_hint) == app.slot_hint;
+}
+
+
+void show_ide_hint_doc(IdeApp& app, const std::string& hint_utf8, core::HintTableDoc doc,
+                       bool activate_tab, bool update_status) {
+    show_ide_hint(app, hint_utf8, activate_tab, update_status);
+    if (!doc.empty()) {
+        app.hint_doc = doc;
+        hint_table_set_doc(app, hint_utf8, app.hint_doc);
+    }
+}
+
 
 void show_unit_type_hint(IdeApp& app, uint32_t data_type, std::string_view fallback_name) {
     const core::SdkTypeMeta* tm = (data_type != 0u) ? app.sdk_meta.find_type_by_id(data_type) : nullptr;
@@ -39,8 +58,9 @@ void show_unit_type_hint(IdeApp& app, uint32_t data_type, std::string_view fallb
         tm = app.sdk_meta.find_type_by_name(fallback_name);
     }
     if (tm) {
-        show_ide_hint(app, core::format_lib_datatype_hint(*tm, app.sdk_meta),
-                      /*activate_tab=*/false, /*update_status=*/false);
+        show_ide_hint_doc(app, core::format_lib_datatype_hint(*tm, app.sdk_meta),
+                          core::build_lib_datatype_table(*tm, app.sdk_meta),
+                          /*activate_tab=*/false, /*update_status=*/false);
         return;
     }
     if (const auto* ui = app.fne_host.find_unit_type_info(data_type)) {
@@ -254,6 +274,11 @@ void populate_library_tree(IdeApp& app) {
         const std::string root_hint = core::format_lib_root_hint(li, total_types, total_cmds, total_consts);
         const int32_t l_root = add(-1, lib_disp.c_str(), CompIcon::LibRoot,
             root_hint, lib_disp.c_str(), available);
+        {
+            auto& nd = app.lib_model.nodes[static_cast<size_t>(l_root)];
+            nd.hint_kind = 1;
+            nd.hint_slot = static_cast<int32_t>(slot);
+        }
         if (auto pit = active_paths.find(slot); pit != active_paths.end()) {
             app.lib_model.nodes[static_cast<size_t>(l_root)].lib_path = pit->second;
         }
@@ -293,8 +318,12 @@ void populate_library_tree(IdeApp& app) {
             for (const auto* cmd : by_cat[ci]) {
                 const std::string hint = core::format_lib_command_hint(*cmd, app.sdk_meta);
                 const std::string ins = cmd->name + " ()";
-                add(n_cat, cmd->name.c_str(), CompIcon::LibCmd,
+                const int32_t n_cmd = add(n_cat, cmd->name.c_str(), CompIcon::LibCmd,
                     hint, ins.c_str(), app.sdk_meta.command_available(*cmd, target_os));
+                auto& nd = app.lib_model.nodes[static_cast<size_t>(n_cmd)];
+                nd.hint_kind = 2;
+                nd.hint_slot = static_cast<int32_t>(cmd->library_slot);
+                nd.hint_id = cmd->command_id;
             }
         }
 
@@ -319,27 +348,53 @@ void populate_library_tree(IdeApp& app) {
                 }
                 const int32_t n_type = add(n_types, tm.name.c_str(), ticon,
                     thint, tm.name.c_str(), app.sdk_meta.type_available(tm, target_os));
+                {
+                    auto& nd = app.lib_model.nodes[static_cast<size_t>(n_type)];
+                    nd.hint_kind = 4;
+                    nd.hint_slot = static_cast<int32_t>(tm.library_slot);
+                    nd.hint_id = tm.type_id;
+                }
                 // 原版顺序：1. 方法 -> 2. 属性 -> 3. 成员/枚举常量值 -> 4. 事件
                 for (const auto* mc : tb.methods) {
                     const std::string mhint = core::format_lib_command_hint(*mc, app.sdk_meta, tm.name);
                     const std::string ins = mc->name + " ()";
-                    add(n_type, mc->name.c_str(), CompIcon::LibMethod,
+                    const int32_t n_m = add(n_type, mc->name.c_str(), CompIcon::LibMethod,
                         mhint, ins.c_str(), app.sdk_meta.command_available(*mc, target_os));
+                    auto& nd = app.lib_model.nodes[static_cast<size_t>(n_m)];
+                    nd.hint_kind = 3;
+                    nd.hint_slot = static_cast<int32_t>(mc->library_slot);
+                    nd.hint_id = mc->command_id;
+                    nd.hint_owner = tm.name;
                 }
                 for (const auto* p : tb.props) {
                     const std::string phint = core::format_lib_property_hint(tm, *p, app.sdk_meta);
-                    add(n_type, p->name.c_str(), CompIcon::LibProp,
+                    const int32_t n_p = add(n_type, p->name.c_str(), CompIcon::LibProp,
                         phint, p->name.c_str(), core::is_property_supported_on_os(*p, target_os, legacy_sys));
+                    auto& nd = app.lib_model.nodes[static_cast<size_t>(n_p)];
+                    nd.hint_kind = 5;
+                    nd.hint_slot = static_cast<int32_t>(tm.library_slot);
+                    nd.hint_id = tm.type_id;
+                    nd.hint_name = p->name;
                 }
                 for (const auto* el : tb.elements) {
                     const std::string ehint = core::format_lib_property_hint(tm, *el, app.sdk_meta);
-                    add(n_type, el->name.c_str(), CompIcon::LibField,
+                    const int32_t n_e = add(n_type, el->name.c_str(), CompIcon::LibField,
                         ehint, el->name.c_str());
+                    auto& nd = app.lib_model.nodes[static_cast<size_t>(n_e)];
+                    nd.hint_kind = 6;
+                    nd.hint_slot = static_cast<int32_t>(tm.library_slot);
+                    nd.hint_id = tm.type_id;
+                    nd.hint_name = el->name;
                 }
                 for (const auto* ev : tb.events) {
                     const std::string evhint = core::format_lib_event_hint(tm, *ev, app.sdk_meta);
-                    add(n_type, ev->name.c_str(), CompIcon::LibEvent,
+                    const int32_t n_ev = add(n_type, ev->name.c_str(), CompIcon::LibEvent,
                         evhint, ev->name.c_str(), core::is_event_supported_on_os(*ev, target_os, legacy_sys));
+                    auto& nd = app.lib_model.nodes[static_cast<size_t>(n_ev)];
+                    nd.hint_kind = 7;
+                    nd.hint_slot = static_cast<int32_t>(tm.library_slot);
+                    nd.hint_id = tm.type_id;
+                    nd.hint_name = ev->name;
                 }
             }
         }
@@ -350,8 +405,12 @@ void populate_library_tree(IdeApp& app) {
             for (const auto* lc : matched_consts) {
                 const std::string lbl = "#" + lc->name;
                 const std::string chint = core::format_lib_constant_hint(*lc);
-                add(n_consts, lbl.c_str(), CompIcon::LibConstItem,
+                const int32_t n_c = add(n_consts, lbl.c_str(), CompIcon::LibConstItem,
                     chint, lbl.c_str());
+                auto& nd = app.lib_model.nodes[static_cast<size_t>(n_c)];
+                nd.hint_kind = 8;
+                nd.hint_slot = static_cast<int32_t>(lc->library_slot);
+                nd.hint_name = lc->name;
             }
         }
     }
@@ -825,6 +884,76 @@ void refresh_prop_target_combo(IdeApp& app, size_t select_idx) {
         populate_fne_property_grid(app, clamped);
     } else {
         app.prop_target_syncing = false;
+    }
+}
+
+bool build_lib_node_doc(const IdeApp& app, const TreeNode& nd, core::HintTableDoc* out) {
+    if (!out || nd.hint_kind <= 0) return false;
+    const auto& sdk = app.sdk_meta;
+    const uint16_t slot = static_cast<uint16_t>(nd.hint_slot);
+    try {
+        switch (nd.hint_kind) {
+        case 1: { // 支持库根
+            const auto* li = sdk.find_library_info(slot);
+            if (!li) return false;
+            int32_t types = 0, cmds = 0, consts = 0;
+            for (const auto& t : sdk.types()) if (t.library_slot == slot) ++types;
+            for (const auto& c : sdk.commands()) if (c.library_slot == slot) ++cmds;
+            for (const auto& c : sdk.constants()) if (c.library_slot == slot) ++consts;
+            *out = core::build_lib_root_table(*li, types, cmds, consts);
+            return !out->empty();
+        }
+        case 2: { // 命令
+            const auto* c = sdk.find_command_by_id(slot, nd.hint_id);
+            if (!c) return false;
+            *out = core::build_lib_command_table(*c, sdk);
+            return !out->empty();
+        }
+        case 3: { // 方法
+            const auto* c = sdk.find_command_by_id(slot, nd.hint_id);
+            if (!c) return false;
+            *out = core::build_lib_command_table(*c, sdk, nd.hint_owner);
+            return !out->empty();
+        }
+        case 4: { // 数据类型
+            const auto* t = sdk.find_type_by_id(nd.hint_id);
+            if (!t) return false;
+            *out = core::build_lib_datatype_table(*t, sdk);
+            return !out->empty();
+        }
+        case 5:
+        case 6: { // 属性 / 子成员
+            const auto* t = sdk.find_type_by_id(nd.hint_id);
+            if (!t) return false;
+            const bool want_elem = (nd.hint_kind == 6);
+            for (const auto& p : t->properties) {
+                if (p.name != nd.hint_name || p.is_element != want_elem) continue;
+                *out = core::build_lib_property_table(*t, p, sdk);
+                return !out->empty();
+            }
+            return false;
+        }
+        case 7: { // 事件
+            const auto* t = sdk.find_type_by_id(nd.hint_id);
+            if (!t) return false;
+            for (const auto& ev : t->events) {
+                if (ev.name != nd.hint_name) continue;
+                *out = core::build_lib_event_table(*t, ev, sdk);
+                return !out->empty();
+            }
+            return false;
+        }
+        case 8: { // 常量
+            const auto* k = sdk.find_const(nd.hint_name);
+            if (!k) return false;
+            *out = core::build_lib_constant_table(*k);
+            return !out->empty();
+        }
+        default:
+            return false;
+        }
+    } catch (...) {
+        return false;
     }
 }
 

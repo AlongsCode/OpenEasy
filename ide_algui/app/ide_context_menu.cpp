@@ -1,4 +1,5 @@
 #include "ide_app.hpp"
+#include "ide_core/ide_lib_hint_table.hpp"
 #include <eobjparse/universal_controls.hpp>
 
 #ifdef _WIN32
@@ -954,53 +955,10 @@ std::string format_hover_tip_as_hint_doc(const core::HoverTipResult& res) {
 }
 
 
-bool show_context_help_cmd(IdeApp& app) {
-    app.intellisense.hide();
-    app.sig_help.hide();
-    app.hover_tip.hide();
-
-    // 1) 窗体设计器上下文：显示当前选中组件（或主窗体）的完整支持库数据类型/属性/事件文档
-    if (is_active_tab_form(app)) {
-        const core::SdkTypeMeta* tm = nullptr;
-        if (app.fne_host.core_loaded() && !app.fne_host.live_units().empty()) {
-            const auto& live = app.fne_host.live_units();
-            const size_t uidx = (app.selected_live_unit < live.size()) ? app.selected_live_unit : 0u;
-            const auto& u = live[uidx];
-            if (u.data_type != 0u) tm = app.sdk_meta.find_type_by_id(u.data_type);
-            if (!tm && uidx == 0u) tm = app.sdk_meta.find_type_by_name("窗口");
-        } else {
-            tm = app.sdk_meta.find_type_by_name("窗口");
-        }
-        if (tm) {
-            app.dock_status_visible = true;
-            show_ide_hint(app, core::format_lib_datatype_hint(*tm, app.sdk_meta), /*activate_tab=*/true);
-            return true;
-        }
-        app.dock_status_visible = true;
-        show_ide_hint(app,
-            "    [窗口设计器] 快捷键指南：\n"
-            "    Tab / Shift+Tab：按序切换子组件 · Enter / 双击：编辑默认事件 · F4：聚焦属性表\n"
-            "    方向键：微调 1px · Ctrl+方向键：8px 步进 · Shift+方向键：调整尺寸 · Esc：返回主窗体\n",
-            /*activate_tab=*/true);
-        return true;
-    }
-
-    // 2) 代码编辑器上下文：按光标处成员链 / 库常量 / 支持库命令 / 数据类型 / 实时 QuickInfo 展示完整文档
-    alg_widget ce = app.active_code_editor();
-    if (!ce) return false;
-
-    int32_t row = -1, col = 0;
-    if (!algui_code_editor_active_cell(ce, &row, &col) || row < 0) {
-        row = app.last_caret_row;
-        col = std::max(0, app.last_caret_col);
-    }
-    if (row < 0) {
-        sync_status_and_title(app, "当前光标处无可用文档说明（请将光标置于命令、常量、类型或符号上按 F1）");
-        return false;
-    }
-
+bool show_context_help_at_cell(IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t caret_b, bool activate_tab) {
+    if (!ce || row < 0) return false;
     const char* raw_text = nullptr;
-    int32_t caret_b = algui_code_editor_active_caret_byte(ce);
+    if (caret_b < 0) caret_b = algui_code_editor_active_caret_byte(ce);
     {
         int32_t ar = -1, ac = -1;
         if (algui_code_editor_active_cell(ce, &ar, &ac) && ar == row && ac == std::max(0, col)) {
@@ -1011,7 +969,7 @@ bool show_context_help_cmd(IdeApp& app) {
     }
     if (!raw_text) raw_text = algui_code_editor_cell_text(ce, row, std::max(0, col));
     const std::string line_str = raw_text ? std::string(raw_text) : std::string{};
-    const int32_t dk = algui_code_editor_row_decl_kind(ce, row);
+    int32_t dk = algui_code_editor_row_decl_kind(ce, row);
 
     std::string token = (dk == ALGUI_CODE_DECL_NONE)
         ? extract_symbol_token_for_jump(line_str, caret_b)
@@ -1048,6 +1006,43 @@ bool show_context_help_cmd(IdeApp& app) {
     hreq.live_extra_sources = extra_views;
     hreq.decl_kind = static_cast<core::HoverDeclKind>(std::clamp<int32_t>(dk, 0, 16));
     hreq.column = std::max(0, col);
+    // 采集声明行（子程序 + 参数 + 各自紧随的 .属性 续行）的多组「属性名/属性值」（列 3/4）
+    auto collect_sub_attrs = [&](alg_widget ed, int32_t srow) {
+        auto cell_sv = [&](int32_t r, int32_t c) -> std::string {
+            const char* t = algui_code_editor_cell_text(ed, r, c);
+            return t ? std::string(t) : std::string();
+        };
+        hreq.sub_attrs.clear();
+        hreq.param_attr_names.clear();
+        hreq.param_attr_values.clear();
+        hreq.param_attrs_list.clear();
+        {
+            std::string an = cell_sv(srow, 3), av = cell_sv(srow, 4);
+            if (!an.empty() || !av.empty()) hreq.sub_attrs.emplace_back(an, av);
+        }
+        int32_t cur_param = -1;
+        for (int32_t r = srow + 1; r < srow + 200; ++r) {
+            const int32_t k = algui_code_editor_row_decl_kind(ed, r);
+            if (k == ALGUI_CODE_DECL_PARAM) {
+                std::string an = cell_sv(r, 3), av = cell_sv(r, 4);
+                hreq.param_attr_names.push_back(an);
+                hreq.param_attr_values.push_back(av);
+                std::vector<std::pair<std::string, std::string>> list;
+                if (!an.empty() || !av.empty()) list.emplace_back(an, av);
+                hreq.param_attrs_list.push_back(std::move(list));
+                cur_param = static_cast<int32_t>(hreq.param_attrs_list.size()) - 1;
+                continue;
+            }
+            if (k == ALGUI_CODE_DECL_ATTRIBUTE) {
+                std::string an = cell_sv(r, 3), av = cell_sv(r, 4);
+                if (an.empty() && av.empty()) continue;
+                if (cur_param < 0) hreq.sub_attrs.emplace_back(an, av);
+                else hreq.param_attrs_list[static_cast<size_t>(cur_param)].emplace_back(an, av);
+                continue;
+            }
+            break;
+        }
+    };
     if (dk == ALGUI_CODE_DECL_NONE) {
         hreq.line_utf8 = line_str;
         hreq.hover_byte = caret_b >= 0 ? static_cast<size_t>(caret_b) : 0u;
@@ -1057,8 +1052,55 @@ bool show_context_help_cmd(IdeApp& app) {
             if (!ct) break;
             hreq.row_cells.emplace_back(ct);
         }
+        if (dk == ALGUI_CODE_DECL_SUB) {
+            collect_sub_attrs(ce, row);
+        } else if (dk == ALGUI_CODE_DECL_PARAM) {
+            // 参数行 + 其后的 .属性 续行：采集全部属性（列 3/4）
+            auto cell_sv = [&](int32_t r, int32_t c) -> std::string {
+                const char* t = algui_code_editor_cell_text(ce, r, c);
+                return t ? std::string(t) : std::string();
+            };
+            std::vector<std::pair<std::string, std::string>> list;
+            std::string an = cell_sv(row, 3), av = cell_sv(row, 4);
+            hreq.param_attr_names.push_back(an);
+            hreq.param_attr_values.push_back(av);
+            if (!an.empty() || !av.empty()) list.emplace_back(an, av);
+            for (int32_t r = row + 1; r < row + 200; ++r) {
+                if (algui_code_editor_row_decl_kind(ce, r) != ALGUI_CODE_DECL_ATTRIBUTE) break;
+                an = cell_sv(r, 3); av = cell_sv(r, 4);
+                if (!an.empty() || !av.empty()) list.emplace_back(an, av);
+            }
+            hreq.param_attrs_list.push_back(std::move(list));
+        }
     }
-    const core::HoverTipResult hres = core::resolve_ide_hover_tip(hreq);
+    core::HoverTipResult hres = core::resolve_ide_hover_tip(hreq);
+    // 代码里引用用户子程序时：从已打开的编辑器里找到该子程序声明行，采集属性后重新生成表格
+    if (dk == ALGUI_CODE_DECL_NONE && hres.active && hreq.sub_attrs.empty() && !hres.title.empty()) {
+        const std::string want = hres.title;
+        bool found = false;
+        auto try_find = [&](alg_widget ed) {
+            if (!ed || found) return;
+            const int32_t rc = algui_code_editor_row_count(ed);
+            for (int32_t r = 0; r < rc && r < 20000; ++r) {
+                if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_SUB) continue;
+                const char* nm = algui_code_editor_cell_text(ed, r, 0);
+                if (nm && want == nm) {
+                    collect_sub_attrs(ed, r);
+                    found = true;
+                    return;
+                }
+            }
+        };
+        try_find(ce);
+        if (!found) {
+            for (const auto& d : app.doc_list) {
+                if (d.editor && d.editor != ce) { try_find(d.editor); if (found) break; }
+            }
+        }
+        if (found && (!hreq.sub_attrs.empty() || !hreq.param_attrs_list.empty())) {
+            hres = core::resolve_ide_hover_tip(hreq);
+        }
+    }
 
     // 命中支持库对象属性或方法时优先展开完整说明
     if (hres.active && hres.title.find('.') != std::string::npos) {
@@ -1079,12 +1121,14 @@ bool show_context_help_cmd(IdeApp& app) {
         if (owner_tm) {
             if (const auto* prop = app.sdk_meta.find_property(owner_tm->type_id, mem_sv)) {
                 app.dock_status_visible = true;
-                show_ide_hint(app, core::format_lib_property_hint(*owner_tm, *prop, app.sdk_meta), true);
+                show_ide_hint_doc(app, core::format_lib_property_hint(*owner_tm, *prop, app.sdk_meta),
+                                  core::build_lib_property_table(*owner_tm, *prop, app.sdk_meta), activate_tab);
                 return true;
             }
             if (const auto* mc = app.sdk_meta.find_method(owner_tm->type_id, mem_sv)) {
                 app.dock_status_visible = true;
-                show_ide_hint(app, core::format_lib_command_hint(*mc, app.sdk_meta, owner_tm->name), true);
+                show_ide_hint_doc(app, core::format_lib_command_hint(*mc, app.sdk_meta, owner_tm->name),
+                                  core::build_lib_command_table(*mc, app.sdk_meta, owner_tm->name), activate_tab);
                 return true;
             }
         }
@@ -1094,12 +1138,14 @@ bool show_context_help_cmd(IdeApp& app) {
     if (is_const_ref && !bare.empty()) {
         if (const auto* c = app.sdk_meta.find_const(bare)) {
             app.dock_status_visible = true;
-            show_ide_hint(app, core::format_lib_constant_hint(*c), true);
+            show_ide_hint_doc(app, core::format_lib_constant_hint(*c),
+                              core::build_lib_constant_table(*c), activate_tab);
             return true;
         }
         if (const auto* c = app.sdk_meta.find_const(token)) {
             app.dock_status_visible = true;
-            show_ide_hint(app, core::format_lib_constant_hint(*c), true);
+            show_ide_hint_doc(app, core::format_lib_constant_hint(*c),
+                              core::build_lib_constant_table(*c), activate_tab);
             return true;
         }
     }
@@ -1108,18 +1154,21 @@ bool show_context_help_cmd(IdeApp& app) {
     if (!bare.empty()) {
         if (const auto* cmd = app.sdk_meta.find_global_command(bare, active_project_target_os(app))) {
             app.dock_status_visible = true;
-            show_ide_hint(app, core::format_lib_command_hint(*cmd, app.sdk_meta), true);
+            show_ide_hint_doc(app, core::format_lib_command_hint(*cmd, app.sdk_meta),
+                              core::build_lib_command_table(*cmd, app.sdk_meta), activate_tab);
             return true;
         }
         if (const auto* dt = app.sdk_meta.find_type_by_name(bare)) {
             app.dock_status_visible = true;
-            show_ide_hint(app, core::format_lib_datatype_hint(*dt, app.sdk_meta), true);
+            show_ide_hint_doc(app, core::format_lib_datatype_hint(*dt, app.sdk_meta),
+                              core::build_lib_datatype_table(*dt, app.sdk_meta), activate_tab);
             return true;
         }
         if (!is_const_ref) {
             if (const auto* c = app.sdk_meta.find_const(bare)) {
                 app.dock_status_visible = true;
-                show_ide_hint(app, core::format_lib_constant_hint(*c), true);
+                show_ide_hint_doc(app, core::format_lib_constant_hint(*c),
+                                  core::build_lib_constant_table(*c), activate_tab);
                 return true;
             }
         }
@@ -1128,13 +1177,81 @@ bool show_context_help_cmd(IdeApp& app) {
     // 2d) 工程用户符号（子程序 / 局部变量 / 程序集变量 / 全局变量 / 自定义类型 / DLL 命令 / 声明格）
     if (hres.active) {
         app.dock_status_visible = true;
-        show_ide_hint(app, format_hover_tip_as_hint_doc(hres), true);
+        show_ide_hint_doc(app, format_hover_tip_as_hint_doc(hres), hres.table_doc, activate_tab);
         return true;
     }
 
     sync_status_and_title(app, "当前光标处无可用文档说明（可将光标置于支持库命令、常量、类型或自定义符号上按 F1）");
     return false;
 }
+
+
+bool show_context_help_cmd(IdeApp& app) {
+    app.intellisense.hide();
+    app.sig_help.hide();
+    app.hover_tip.hide();
+
+    // 1) 窗体设计器上下文：显示当前选中组件（或主窗体）的完整支持库数据类型/属性/事件文档
+    if (is_active_tab_form(app)) {
+        const core::SdkTypeMeta* tm = nullptr;
+        if (app.fne_host.core_loaded() && !app.fne_host.live_units().empty()) {
+            const auto& live = app.fne_host.live_units();
+            const size_t uidx = (app.selected_live_unit < live.size()) ? app.selected_live_unit : 0u;
+            const auto& u = live[uidx];
+            if (u.data_type != 0u) tm = app.sdk_meta.find_type_by_id(u.data_type);
+            if (!tm && uidx == 0u) tm = app.sdk_meta.find_type_by_name("窗口");
+        } else {
+            tm = app.sdk_meta.find_type_by_name("窗口");
+        }
+        if (tm) {
+            app.dock_status_visible = true;
+            show_ide_hint_doc(app, core::format_lib_datatype_hint(*tm, app.sdk_meta),
+                              core::build_lib_datatype_table(*tm, app.sdk_meta), /*activate_tab=*/true);
+            return true;
+        }
+        app.dock_status_visible = true;
+        show_ide_hint(app,
+            "    [窗口设计器] 快捷键指南：\n"
+            "    Tab / Shift+Tab：按序切换子组件 · Enter / 双击：编辑默认事件 · F4：聚焦属性表\n"
+            "    方向键：微调 1px · Ctrl+方向键：8px 步进 · Shift+方向键：调整尺寸 · Esc：返回主窗体\n",
+            /*activate_tab=*/true);
+        return true;
+    }
+
+    // 1.5) 焦点在支持库树：按选中节点的真实元数据重建提示表格（F1 在树上也生效）
+    if (app.window && app.lib_tree && alg_window_focused_widget(app.window) == app.lib_tree) {
+        const int32_t id = algui_tree_selected(app.lib_tree);
+        if (id >= 0 && id < static_cast<int32_t>(app.lib_model.nodes.size())) {
+            const auto& nd = app.lib_model.nodes[static_cast<size_t>(id)];
+            if (!nd.detail_text.empty()) {
+                core::HintTableDoc doc;
+                if (build_lib_node_doc(app, nd, &doc)) {
+                    show_ide_hint_doc(app, nd.detail_text, std::move(doc), /*activate_tab=*/true);
+                } else {
+                    show_ide_hint(app, nd.detail_text, /*activate_tab=*/true);
+                }
+                return true;
+            }
+        }
+    }
+
+    // 2) 代码编辑器上下文：按光标处成员链 / 库常量 / 支持库命令 / 数据类型 / 实时 QuickInfo 展示完整文档
+    alg_widget ce = app.active_code_editor();
+    if (!ce) return false;
+
+    int32_t row = -1, col = 0;
+    if (!algui_code_editor_active_cell(ce, &row, &col) || row < 0) {
+        row = app.last_caret_row;
+        col = std::max(0, app.last_caret_col);
+    }
+    if (row < 0) {
+        sync_status_and_title(app, "当前光标处无可用文档说明（请将光标置于命令、常量、类型或符号上按 F1）");
+        return false;
+    }
+
+    return show_context_help_at_cell(app, ce, row, col, algui_code_editor_active_caret_byte(ce));
+}
+
 
 
 bool open_code_tab_by_title_and_line(IdeApp& app, std::string_view title, int32_t one_based_line,
@@ -1674,28 +1791,51 @@ int32_t show_output_console_context_menu(IdeApp& app, float wx, float wy) {
 }
 
 
-int32_t show_hint_memo_context_menu(IdeApp& app, float wx, float wy) {
-    if (!app.hint_memo) return 0;
+int32_t show_hint_panel_context_menu(IdeApp& app, float wx, float wy) {
+    if (!app.hint_memo && !app.hint_table_view) return 0;
     alg_widget m = prepare_context_menu(app);
     if (!m) return 0;
+    const bool table_mode = hint_table_mode_active(app);
     int32_t s0 = 0, s1 = 0;
-    algui_edit_box_selection(app.hint_memo, &s0, &s1);
-    const bool has_sel = (s0 != s1);
-    const char* all_txt = alg_widget_get_text(app.hint_memo);
-    const bool has_txt = (all_txt && all_txt[0] != '\0');
+    bool has_sel = false;
+    if (app.hint_memo && !table_mode) {
+        algui_edit_box_selection(app.hint_memo, &s0, &s1);
+        has_sel = (s0 != s1);
+    }
+    std::string all_txt = app.hint_raw_text;
+    if (all_txt.empty() && app.hint_memo) {
+        const char* t = alg_widget_get_text(app.hint_memo);
+        if (t) all_txt = t;
+    }
+    const bool has_txt = !all_txt.empty();
+
+    // 文本显示 / 表格显示切换（单选打勾）
+    const int32_t text_id = ctx_menu_add(app, -1, "文本显示", "", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        apply_hint_view_mode(app, false, /*persist=*/true);
+    });
+    const int32_t table_id = ctx_menu_add(app, -1, "表格显示", "", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        apply_hint_view_mode(app, true, /*persist=*/true);
+    });
+    if (text_id >= 0) algui_menu_set_item_check(m, text_id, table_mode ? 0 : 1);
+    if (table_id >= 0) algui_menu_set_item_check(m, table_id, table_mode ? 1 : 0);
+    algui_menu_add_separator(m, -1);
 
     ctx_menu_add(app, -1, "复制选中文本", "Ctrl+C", has_sel ? 0 : ALGUI_MENU_ITEM_DISABLED, [&app]() {
         if (app.hint_memo) (void)algui_edit_box_copy(app.hint_memo);
     });
     ctx_menu_add(app, -1, "复制全部提示", "", has_txt ? 0 : ALGUI_MENU_ITEM_DISABLED, [&app]() {
-        if (!app.hint_memo || !app.window) return;
-        const char* t = alg_widget_get_text(app.hint_memo);
-        if (t && t[0]) {
-            alg_clipboard_set_text(app.window, t);
+        if (!app.window) return;
+        std::string t = app.hint_raw_text;
+        if (t.empty() && app.hint_memo) {
+            const char* raw = alg_widget_get_text(app.hint_memo);
+            if (raw) t = raw;
+        }
+        if (!t.empty()) {
+            alg_clipboard_set_text(app.window, t.c_str());
             sync_status_and_title(app, "已复制全部提示说明到剪贴板");
         }
     });
-    ctx_menu_add(app, -1, "全选", "Ctrl+A", has_txt ? 0 : ALGUI_MENU_ITEM_DISABLED, [&app]() {
+    ctx_menu_add(app, -1, "全选", "Ctrl+A", (has_txt && !table_mode) ? 0 : ALGUI_MENU_ITEM_DISABLED, [&app]() {
         if (app.hint_memo) (void)algui_edit_box_select_all(app.hint_memo);
     });
     algui_menu_add_separator(m, -1);
@@ -1703,6 +1843,10 @@ int32_t show_hint_memo_context_menu(IdeApp& app, float wx, float wy) {
         open_lib_module_search_dialog(app, true);
     });
     return algui_menu_popup(m, wx, wy);
+}
+
+int32_t show_hint_memo_context_menu(IdeApp& app, float wx, float wy) {
+    return show_hint_panel_context_menu(app, wx, wy);
 }
 
 
@@ -2625,7 +2769,14 @@ int32_t show_lib_tree_context_menu(IdeApp& app, int32_t node_id, float wx, float
         if (!nd.detail_text.empty()) {
             ctx_menu_add(app, -1, "在底部「提示」栏查看完整说明",
                 (nd.icon == CompIcon::LibRoot && !nd.lib_path.empty()) ? "" : "Enter", 0,
-                [&app, nd]() { show_ide_hint(app, nd.detail_text, true); });
+                [&app, nd]() {
+                    core::HintTableDoc doc;
+                    if (build_lib_node_doc(app, nd, &doc)) {
+                        show_ide_hint_doc(app, nd.detail_text, std::move(doc), true);
+                    } else {
+                        show_ide_hint(app, nd.detail_text, true);
+                    }
+                });
             ctx_menu_add(app, -1, "复制符号到剪贴板", "Ctrl+C", 0, [&app, nd]() {
                 std::string sym = !nd.insert_text.empty() ? nd.insert_text : nd.label;
                 if (!sym.empty() && app.window) {

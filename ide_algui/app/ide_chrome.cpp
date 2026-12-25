@@ -1,6 +1,7 @@
 #include "../../branding/product.h"
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
+#include "ide_core/ide_lib_hint_table.hpp"
 #include "ide_universal_designer.hpp"
 
 namespace easycore_ide {
@@ -2594,7 +2595,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 if (id >= 0 && id < static_cast<int32_t>(a.lib_model.nodes.size())) {
                     const auto& nd = a.lib_model.nodes[static_cast<size_t>(id)];
                     if (!nd.detail_text.empty()) {
-                        show_ide_hint(a, nd.detail_text, /*activate_tab=*/true);
+                        core::HintTableDoc doc;
+                        if (build_lib_node_doc(a, nd, &doc)) {
+                            show_ide_hint_doc(a, nd.detail_text, std::move(doc), /*activate_tab=*/true);
+                        } else {
+                            show_ide_hint(a, nd.detail_text, /*activate_tab=*/true);
+                        }
                     }
                 }
             }, &app)
@@ -2603,7 +2609,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 if (id >= 0 && id < static_cast<int32_t>(a.lib_model.nodes.size())) {
                     const auto nd = a.lib_model.nodes[static_cast<size_t>(id)];
                     if (!nd.detail_text.empty()) {
-                        show_ide_hint(a, nd.detail_text, /*activate_tab=*/true);
+                        core::HintTableDoc doc;
+                        if (build_lib_node_doc(a, nd, &doc)) {
+                            show_ide_hint_doc(a, nd.detail_text, std::move(doc), /*activate_tab=*/true);
+                        } else {
+                            show_ide_hint(a, nd.detail_text, /*activate_tab=*/true);
+                        }
                     }
                     if (nd.icon == CompIcon::LibRoot && !nd.lib_path.empty()) {
                         (void)open_in_easy_lib_view(a, nd.lib_path, nd.label);
@@ -2684,6 +2695,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             const auto& designer = active_designer(a);
             const auto& units = designer.units(a);
             std::string hint;
+            const core::SdkTypeMeta* hint_tm = nullptr;
+            const core::SdkPropertyMeta* hint_sp = nullptr;
             if (p.index < 0 && p.name == "名称") {
                 hint = "    属性“名称”：\n    当前组件在程序代码中引用的唯一标识符名称。\n";
             } else if (a.selected_live_unit < units.size()) {
@@ -2695,6 +2708,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                         if (designer.kind() == DesignerKind::Win32 && !sp.is_element &&
                             sp.member_id == static_cast<uint32_t>(p.index + 1)) {
                             hint = core::format_lib_property_hint(*tm, sp, a.sdk_meta);
+                            hint_tm = tm;
+                            hint_sp = &sp;
                             break;
                         }
                     }
@@ -2702,6 +2717,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                         for (const auto& sp : tm->properties) {
                             if (!sp.is_element && sp.name == p.name) {
                                 hint = core::format_lib_property_hint(*tm, sp, a.sdk_meta);
+                                hint_tm = tm;
+                                hint_sp = &sp;
                                 break;
                             }
                         }
@@ -2730,7 +2747,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 }
             }
             if (!hint.empty()) {
-                show_ide_hint(a, hint, /*activate_tab=*/false, /*update_status=*/false);
+                if (hint_tm && hint_sp) {
+                    show_ide_hint_doc(a, hint, core::build_lib_property_table(*hint_tm, *hint_sp, a.sdk_meta),
+                                      /*activate_tab=*/false, /*update_status=*/false);
+                } else {
+                    show_ide_hint(a, hint, /*activate_tab=*/false, /*update_status=*/false);
+                }
             }
             if (a.debug_readonly) {
                 sync_status_and_title(a, "当前处于调试只读模式，结束调试后可修改属性");
@@ -2833,11 +2855,29 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     auto& d_hint = mount(app.slot_hint, kHintPanelJson);
     app.hint_memo = d_hint.find("hint_memo");
     if (app.hint_memo) {
+        algui::layout_item(app.hint_memo).flex_grow(1.0f);
         algui_edit_box_on_context_menu(app.hint_memo, [](alg_widget, float wx, float wy, void* u) -> int32_t {
             return show_hint_memo_context_menu(*static_cast<IdeApp*>(u), wx, wy);
         }, &app);
+        const char* init_hint = alg_widget_get_text(app.hint_memo);
+        if (init_hint) app.hint_raw_text = init_hint;
     }
-
+    // 提示面板表格视图（与文本编辑框互斥显示，按 ui.hintViewMode 切换）
+    if (alg_widget hint_root = d_hint.find("hint_root")) {
+        app.hint_table_view = alg_widget_create_ex(hint_root, "easycore.hint_table", &kZeroRect);
+        if (app.hint_table_view) {
+            alg_widget_set_focusable(app.hint_table_view, 0);
+            algui::layout_item(app.hint_table_view).flex_grow(1.0f);
+            alg_widget_set_visible(app.hint_table_view, 0);
+            if (auto* hs = static_cast<HintTableState*>(alg_widget_user_data(app.hint_table_view));
+                hs && hs->magic == kHintTableMagic) {
+                hs->app = &app;
+                hs->source_text = app.hint_raw_text;
+                hs->doc_dirty = true;
+            }
+        }
+    }
+    apply_hint_view_mode(app, app.general_settings.hint_view_mode == 1, /*persist=*/false);
     auto& d_err = mount(app.slot_errors, kErrorListPanelJson);
     app.err_list = d_err.find("err_list");
     app.err_search = d_err.find("err_search");

@@ -916,6 +916,60 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         out.right_dock_share = std::clamp(out.right_dock_share, 0.05, 0.60);
         read_str_v(ui, "windowPlacement", out.window_placement);
         read_str_v(ui, "dockLayout", out.dock_layout);
+        {
+            int32_t hvm = static_cast<int32_t>(out.hint_view_mode);
+            read_int_v(ui, "hintViewMode", hvm);
+            out.hint_view_mode = (hvm == 1) ? 1 : 0;
+        }
+        if (yyjson_val* ht = yyjson_obj_get(ui, "hintTable"); yyjson_is_obj(ht)) {
+            auto norm_style = [](std::string s) -> std::string {
+                for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (s == "dashed" || s == "dotted" || s == "dashdot") return s;
+                return "solid";
+            };
+            auto norm_color = [](const std::string& in, const std::string& fallback) -> std::string {
+                uint8_t r = 0, g = 0, b = 0, a = 255;
+                if (!parse_ide_hex_color(in, r, g, b, a)) return fallback;
+                return format_ide_hex_color(r, g, b, 255);
+            };
+            std::string s;
+            read_str_v(ht, "lineStyle", s);
+            if (!s.empty()) out.hint_table_line_style = norm_style(s);
+            read_str_v(ht, "lineColor", s);
+            if (!s.empty()) out.hint_table_line_color = norm_color(s, default_ide_hint_table_line_color());
+            int32_t lw = out.hint_table_line_width;
+            read_int_v(ht, "lineWidth", lw);
+            out.hint_table_line_width = std::clamp(lw, 1, 4);
+            read_str_v(ht, "fontFamily", out.hint_table_font_family);
+            // 旧默认字体（Microsoft YaHei UI）迁移到更宽的新默认字体，用户自定义字体保留
+            if (out.hint_table_font_family == "Microsoft YaHei UI") out.hint_table_font_family = default_ide_hint_table_font_family();
+            if (out.hint_table_font_family.empty()) out.hint_table_font_family = default_ide_hint_table_font_family();
+            int32_t fs = out.hint_table_font_size;
+            read_int_v(ht, "fontSize", fs);
+            out.hint_table_font_size = std::clamp(fs, 8, 32);
+            read_bool_v(ht, "bold", out.hint_table_font_bold);
+            if (yyjson_val* arr = yyjson_obj_get(ht, "colors"); yyjson_is_arr(arr)) {
+                size_t idx = 0, max = 0;
+                yyjson_val* val = nullptr;
+                yyjson_arr_foreach(arr, idx, max, val) {
+                    if (idx >= static_cast<size_t>(kIdeHintRoleCount)) break;
+                    if (!yyjson_is_str(val)) continue;
+                    const std::string hex(yyjson_get_str(val), yyjson_get_len(val));
+                    out.hint_table_colors[idx] = norm_color(hex, out.hint_table_colors[idx]);
+                }
+            }
+        }
+    }
+
+    // 旧版默认配色迁移：整组仍等于首版默认值时换为新默认（备注改绿等），用户自定义过则保留
+    {
+        static const char* kLegacyColors[kIdeHintRoleCount] = {
+            "#9AA4B2", "#5A9BF5", "#6FD08C", "#D69A3C", "#C586FF", "#8B939E", "#4EC5D6"};
+        bool legacy = true;
+        for (size_t i = 0; i < static_cast<size_t>(kIdeHintRoleCount); ++i) {
+            if (out.hint_table_colors[i] != kLegacyColors[i]) { legacy = false; break; }
+        }
+        if (legacy) out.hint_table_colors = default_ide_hint_table_colors();
     }
 
     if (yyjson_val* comp = yyjson_obj_get(root, "compiler"); yyjson_is_obj(comp)) {
@@ -1092,6 +1146,35 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     put_or_replace_real(mdoc.get(), ui, "rightDockWidthShare", std::clamp(settings.right_dock_share, 0.05, 0.60));
     put_or_replace_str(mdoc.get(), ui, "windowPlacement", settings.window_placement.c_str());
     put_or_replace_str(mdoc.get(), ui, "dockLayout", settings.dock_layout.c_str());
+    put_or_replace_int(mdoc.get(), ui, "hintViewMode", settings.hint_view_mode == 1 ? 1 : 0);
+    {
+        yyjson_mut_val* ht = yyjson_mut_obj_get(ui, "hintTable");
+        if (!yyjson_mut_is_obj(ht)) {
+            yyjson_mut_obj_remove_key(ui, "hintTable");
+            ht = yyjson_mut_obj_add_obj(mdoc.get(), ui, "hintTable");
+        }
+        const std::string style = (settings.hint_table_line_style == "dashed" ||
+                                   settings.hint_table_line_style == "dotted" ||
+                                   settings.hint_table_line_style == "dashdot")
+                                      ? settings.hint_table_line_style
+                                      : std::string("solid");
+        put_or_replace_str(mdoc.get(), ht, "lineStyle", style);
+        put_or_replace_str(mdoc.get(), ht, "lineColor", settings.hint_table_line_color);
+        put_or_replace_int(mdoc.get(), ht, "lineWidth", std::clamp<int32_t>(settings.hint_table_line_width, 1, 4));
+        put_or_replace_str(mdoc.get(), ht, "fontFamily",
+                           settings.hint_table_font_family.empty() ? std::string(default_ide_hint_table_font_family())
+                                                                    : settings.hint_table_font_family);
+        put_or_replace_int(mdoc.get(), ht, "fontSize", std::clamp<int32_t>(settings.hint_table_font_size, 8, 32));
+        put_or_replace_bool(mdoc.get(), ht, "bold", settings.hint_table_font_bold);
+        yyjson_mut_val* arr = yyjson_mut_arr(mdoc.get());
+        const auto defaults = default_ide_hint_table_colors();
+        for (int32_t i = 0; i < kIdeHintRoleCount; ++i) {
+            const std::string& c = settings.hint_table_colors[static_cast<size_t>(i)];
+            yyjson_mut_arr_add_str(mdoc.get(), arr, c.empty() ? defaults[static_cast<size_t>(i)].c_str() : c.c_str());
+        }
+        yyjson_mut_obj_remove_key(ht, "colors");
+        yyjson_mut_obj_add_val(mdoc.get(), ht, "colors", arr);
+    }
 
     yyjson_mut_val* comp = ensure_obj("compiler");
     put_or_replace_int(mdoc.get(), comp, "entryPreference", settings.entry_preference == 2u ? 2 : 1);

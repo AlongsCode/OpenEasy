@@ -1,5 +1,7 @@
 #include "ide_completion.hpp"
 #include "ide_completion_internal.hpp"
+#include "ide_lib_hint_table.hpp"
+#include "ide_user_hint_table.hpp"
 #include "ide_window_types.hpp"
 
 #include "../ec_core/ec_formatter.h"
@@ -473,6 +475,21 @@ bool build_type_hover_tip(const CompletionRequest& creq,
             if (st.members.size() > n) desc += " 等";
         }
         out.description = std::move(desc);
+        {
+            UserTypeInfo ti;
+            ti.name = st.name;
+            ti.remark = st.remark;
+            ti.tag = "自定义数据类型";
+            for (const auto& m : st.members) {
+                UserTypeMember um;
+                um.name = m.name;
+                um.type_text = m.type_name.empty() ? std::string("—") : append_array_suffix(m.type_name, m.array_spec);
+                um.remark = m.remark;
+                um.is_array = !m.array_spec.empty() || ut::flags_has(m.flags, "数组");
+                ti.members.push_back(std::move(um));
+            }
+            out.table_doc = build_user_datatype_table(ti);
+        }
         return true;
     }
 
@@ -515,6 +532,22 @@ bool build_type_hover_tip(const CompletionRequest& creq,
                 if (dt.memberList.size() > n) desc += " 等";
             }
             out.description = std::move(desc);
+            {
+                UserTypeInfo ti;
+                ti.name = dt.name;
+                ti.remark = dt.remark;
+                ti.tag = "自定义数据类型";
+                ti.is_public = (dt.flags & 0x0001u) != 0;
+                for (const auto& m : dt.memberList) {
+                    UserTypeMember um;
+                    um.name = m.name;
+                    um.type_text = describe_type(creq.project, creq.sdk, m.type);
+                    um.remark = m.remark;
+                    um.is_array = !ec::core::array_dims_text(m).empty();
+                    ti.members.push_back(std::move(um));
+                }
+                out.table_doc = build_user_datatype_table(ti);
+            }
             return true;
         }
         for (const auto& a : creq.project->program.assemblies) {
@@ -629,6 +662,15 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
                                 : (c.res_kind == 2u ? "工程内嵌声音资源，运行时以字节集形式读取。"
                                                     : "当前工程中定义的常量。"))
             : c.remark;
+        {
+            UserConstInfo ci;
+            ci.name = c.name;
+            ci.value = c.value;
+            ci.remark = c.remark;
+            ci.tag = out.kind_tag;
+            if (c.res_kind == 1u || c.res_kind == 2u) ci.type_name = "字节集";
+            out.table_doc = build_user_constant_table(ci);
+        }
         return true;
     }
 
@@ -658,6 +700,20 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
                 }
             }
             out.description = c.remark;
+            {
+                UserConstInfo ci;
+                ci.name = c.name;
+                ci.value = val;
+                ci.remark = c.remark;
+                ci.tag = out.kind_tag;
+                ci.is_public = (c.type & 0x02u) != 0;
+                if (is_pic || is_snd) ci.type_name = "字节集";
+                else if (!out.return_type.empty()) {
+                    if (out.return_type == "双精度小数型" || out.return_type == "整数型") ci.type_name = "数值型";
+                    else ci.type_name = out.return_type;
+                }
+                out.table_doc = build_user_constant_table(ci);
+            }
             return true;
         }
     }
@@ -675,6 +731,7 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
             if (!lc->explain.empty()) {
                 out.description = lc->explain;
             }
+            out.table_doc = build_lib_constant_table(*lc);
             return true;
         }
     }
@@ -699,7 +756,13 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
                               const LiveSymbolIndex& live,
                               std::string_view expr,
                               bool is_sub_ptr,
-                              HoverTipResult& out) {
+                              HoverTipResult& out,
+                              const std::string& decl_attr_name = {},
+                              const std::string& decl_attr_value = {},
+                              const std::vector<std::string>& param_attr_names = {},
+                              const std::vector<std::string>& param_attr_values = {},
+                              const std::vector<std::pair<std::string, std::string>>& sub_attrs = {},
+                              const std::vector<std::vector<std::pair<std::string, std::string>>>& param_attrs = {}) {
     SignatureHelpResult sig;
     if (!resolve_callee_signature_impl(creq, live, expr, sig) || !sig.active) {
         return false;
@@ -723,10 +786,11 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
 
     // 1) 查实时子程序 / 类方法备注与归属
     bool matched_user = false;
+    bool table_public = false; // 子程序/方法是否公开（提示表格「公开」列）
     for (const auto& s : live.subs) {
         if (s.name == sig.callee_name) {
             matched_user = true;
-            if (s.is_public) meta_a = join_meta(meta_a, "公开");
+            if (s.is_public) { meta_a = join_meta(meta_a, "公开"); table_public = true; }
             if (!live.active_asm_name.empty()) meta_b = "程序集: " + live.active_asm_name;
             desc = s.remark;
             break;
@@ -737,7 +801,7 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
             for (const auto& m : cls.methods) {
                 if (m.name == sig.callee_name || (cls.name + "." + m.name) == sig.callee_name) {
                     matched_user = true;
-                    if (m.is_public) meta_a = join_meta(meta_a, "公开");
+                    if (m.is_public) { meta_a = join_meta(meta_a, "公开"); table_public = true; }
                     meta_b = "所属类: " + cls.name;
                     desc = m.remark;
                     break;
@@ -767,7 +831,7 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
                 (sig.callee_name.size() > h.name.size() + 1 &&
                  sig.callee_name.ends_with("." + h.name))) {
                 matched_user = true;
-                if (h.IsPublic()) meta_a = join_meta(meta_a, "公开");
+                if (h.IsPublic()) { meta_a = join_meta(meta_a, "公开"); table_public = true; }
                 if (const auto* a = creq.project->program.FindAssembly(h.assembly)) {
                     meta_b = std::string(a->IsClass() ? "所属类: " : "所属程序集: ") + a->name;
                 }
@@ -814,6 +878,7 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
         }
     }
 
+    const std::string base_desc = desc; // 参数说明单独成表，不混进备注
     const std::string pdocs = format_param_docs_summary(sig.params);
     if (!pdocs.empty()) {
         if (!desc.empty()) desc.push_back('\n');
@@ -822,6 +887,54 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
 
     out.meta_line = join_meta(meta_a, meta_b);
     out.description = std::move(desc);
+
+    // 声明表「属性名/属性值」列（来自声明行，非空才在表格里出现）
+    if (!decl_attr_name.empty() || !decl_attr_value.empty()) {
+        sig.attr_name = decl_attr_name;
+        sig.attr_value = decl_attr_value;
+    }
+    // 多条子程序属性（声明行首条 + 紧随的 .属性 续行）
+    if (!sub_attrs.empty()) {
+        for (const auto& pr : sub_attrs) {
+            if (!pr.first.empty() || !pr.second.empty()) sig.attrs.push_back(pr);
+        }
+        if (!sig.attrs.empty()) {
+            sig.attr_name = sig.attrs[0].first;
+            sig.attr_value = sig.attrs[0].second;
+        }
+    } else if (!sig.attr_name.empty() || !sig.attr_value.empty()) {
+        sig.attrs.push_back({sig.attr_name, sig.attr_value});
+    }
+    // 声明表参数行的「属性名/属性值」列（按参数顺序从单元格采集）
+    for (size_t i = 0; i < sig.params.size(); ++i) {
+        if (i < param_attr_names.size() && sig.params[i].attr_name.empty()) sig.params[i].attr_name = param_attr_names[i];
+        if (i < param_attr_values.size() && sig.params[i].attr_value.empty()) sig.params[i].attr_value = param_attr_values[i];
+        if (i < param_attrs.size()) {
+            std::vector<std::pair<std::string, std::string>> keep;
+            for (const auto& pr : param_attrs[i]) {
+                if (!pr.first.empty() || !pr.second.empty()) keep.push_back(pr);
+            }
+            if (!keep.empty()) {
+                sig.params[i].attrs = keep;
+                sig.params[i].attr_name = keep[0].first;
+                sig.params[i].attr_value = keep[0].second;
+            }
+        }
+        if (sig.params[i].attrs.empty() &&
+            (!sig.params[i].attr_name.empty() || !sig.params[i].attr_value.empty())) {
+            sig.params[i].attrs.push_back({sig.params[i].attr_name, sig.params[i].attr_value});
+        }
+    }
+    // 真实结构表格文档：列按真实数据动态出现（公开/参考/可空/数组/属性名/属性值），参数取自 SignatureHelpResult，不靠解析文本
+    {
+        std::string owner = meta_b;
+        if (owner.empty() && !sig.library_name.empty()) {
+            owner = sig.category_name.empty() ? sig.library_name
+                                              : (sig.library_name + "->" + sig.category_name);
+        }
+        if (!meta_a.empty() && meta_a != "公开") owner += owner.empty() ? meta_a : ("（" + meta_a + "）");
+        out.table_doc = build_sig_hint_table(sig, owner, base_desc, table_public);
+    }
     return true;
 }
 
@@ -838,6 +951,19 @@ bool build_simple_var_hover_tip(const CompletionRequest& creq,
         out.return_type = append_array_suffix(v.type_name, v.array_spec);
         out.meta_line = join_meta(v.flags, scope_extra);
         out.description = v.remark;
+        UserVarInfo vi;
+        vi.name = v.name;
+        vi.type_text = out.return_type;
+        vi.remark = v.remark;
+        vi.tag = tag;
+        vi.owner_label = std::string(scope_extra);
+        vi.is_static = ut::flags_has(v.flags, "静态");
+        vi.is_public = ut::flags_has(v.flags, "公开");
+        vi.is_ref = ut::flags_has(v.flags, "参考");
+        vi.is_optional = ut::flags_has(v.flags, "可空");
+        vi.is_array = ut::flags_has(v.flags, "数组") || !v.array_spec.empty();
+        vi.is_byref = ut::flags_has(v.flags, "传址");
+        out.table_doc = build_user_var_table(vi);
     };
 
     // 1) 实时局部 / 参数 / 程序集变量
@@ -891,6 +1017,19 @@ bool build_simple_var_hover_tip(const CompletionRequest& creq,
         }
         out.meta_line = join_meta(fl, owner_label);
         out.description = v.remark;
+        UserVarInfo vi;
+        vi.name = v.name;
+        vi.type_text = out.return_type;
+        vi.remark = v.remark;
+        vi.tag = tag;
+        vi.owner_label = std::string(owner_label);
+        vi.is_static = (ck == CompletionKind::LocalVar && (v.flags & 0x0001u) != 0);
+        vi.is_public = ((ck == CompletionKind::GlobalVar || ck == CompletionKind::AssemblyVar) && (v.flags & 0x0100u) != 0);
+        vi.is_ref = (ck == CompletionKind::Param && (v.flags & 0x0002u) != 0);
+        vi.is_optional = (ck == CompletionKind::Param && (v.flags & 0x0004u) != 0);
+        vi.is_array = (ck == CompletionKind::Param && (v.flags & 0x0008u) != 0) || !dims.empty();
+        vi.is_byref = (ck == CompletionKind::Member && (v.flags & 0x0002u) != 0);
+        out.table_doc = build_user_var_table(vi);
     };
 
     if (creq.handler && !live.has_active_sub) {
@@ -929,6 +1068,7 @@ bool build_simple_var_hover_tip(const CompletionRequest& creq,
                     out.return_type = describe_type(creq.project, creq.sdk, u.dataType);
                     out.meta_line = "所属窗口: " + f.name;
                     out.description = "窗口内的可视化组件，可通过“" + u.name + ".属性名”或“" + u.name + ".方法()”操作。";
+                    out.table_doc = build_user_component_table(u.name, out.return_type, f.name, out.description);
                     return true;
                 }
             }
@@ -964,6 +1104,7 @@ bool build_simple_var_hover_tip(const CompletionRequest& creq,
                     out.return_type = describe_type(creq.project, creq.sdk, u.dataType);
                     out.meta_line = "所属窗口: " + f.name;
                     out.description = "窗口内的可视化组件。";
+                    out.table_doc = build_user_component_table(u.name, out.return_type, f.name, out.description);
                     return true;
                 }
             }
@@ -1005,6 +1146,17 @@ bool build_member_hover_tip(const CompletionRequest& creq,
             out.return_type = append_array_suffix(m.type_name, m.array_spec);
             out.meta_line = join_meta(m.flags, "所属数据类型: " + owner.live_struct->name);
             out.description = m.remark;
+            {
+                UserVarInfo vi;
+                vi.name = m.name;
+                vi.type_text = out.return_type;
+                vi.remark = m.remark;
+                vi.tag = "数据类型成员";
+                vi.owner_label = "所属数据类型: " + owner.live_struct->name;
+                vi.is_byref = ut::flags_has(m.flags, "传址");
+                vi.is_array = !m.array_spec.empty() || ut::flags_has(m.flags, "数组");
+                out.table_doc = build_user_var_table(vi);
+            }
             return true;
         }
     }
@@ -1024,6 +1176,17 @@ bool build_member_hover_tip(const CompletionRequest& creq,
                 std::string fl = (m.flags & 0x0002u) ? "传址" : "";
                 out.meta_line = join_meta(fl, "所属数据类型: " + dt.name);
                 out.description = m.remark;
+                {
+                    UserVarInfo vi;
+                    vi.name = m.name;
+                    vi.type_text = out.return_type;
+                    vi.remark = m.remark;
+                    vi.tag = "数据类型成员";
+                    vi.owner_label = "所属数据类型: " + dt.name;
+                    vi.is_byref = (m.flags & 0x0002u) != 0;
+                    vi.is_array = !ec::core::array_dims_text(m).empty();
+                    out.table_doc = build_user_var_table(vi);
+                }
                 return true;
             }
         }
@@ -1042,6 +1205,7 @@ bool build_member_hover_tip(const CompletionRequest& creq,
                     out.return_type = describe_type(creq.project, creq.sdk, u.dataType);
                     out.meta_line = "所属窗口: " + f.name;
                     out.description = "窗口“" + f.name + "”内的可视化组件。";
+                    out.table_doc = build_user_component_table(u.name, out.return_type, f.name, out.description);
                     return true;
                 }
             }
@@ -1179,11 +1343,24 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
             : cell_sv(base_rem_col);
     };
 
+    // 属性名/属性值点击：先取属性说明，再挂上「属性名 | 属性值」真实表格
+    auto show_attr_table = [&](std::string_view aname, std::string_view aval) -> bool {
+        if (aname.empty() && aval.empty()) return false;
+        if (!show_attr_info(aname, aval)) {
+            out.active = true;
+            out.kind = CompletionKind::Constant;
+            out.kind_tag = "属性";
+            out.title = aname.empty() ? "属性" : ("@" + std::string(aname));
+            if (!aval.empty()) out.signature = "= " + std::string(aval);
+        }
+        out.table_doc = build_user_attr_table(std::string(aname), std::string(aval));
+        return true;
+    };
     auto try_show_tail_attr_or_remark = [&](int base_rem_col) -> bool {
         const size_t min_with_attrs = static_cast<size_t>(base_rem_col + 3);
         if (req.row_cells.size() >= min_with_attrs) {
             if (col == base_rem_col || col == base_rem_col + 1) {
-                return show_attr_info(cell_sv(base_rem_col), cell_sv(base_rem_col + 1));
+                return show_attr_table(cell_sv(base_rem_col), cell_sv(base_rem_col + 1));
             }
             if (col == base_rem_col + 2) {
                 return show_remark(cell_sv(base_rem_col + 2));
@@ -1230,7 +1407,11 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
         case HoverDeclKind::Sub: {
             const std::string_view rem = tail_remark(3);
             if (col == 0 && !c0.empty()) {
-                if (build_callable_hover_tip(creq, live, c0, false, out)) return true;
+                const std::string sub_attr_n = (req.row_cells.size() >= 6) ? std::string(cell_sv(3)) : std::string();
+                const std::string sub_attr_v = (req.row_cells.size() >= 6) ? std::string(cell_sv(4)) : std::string();
+                if (build_callable_hover_tip(creq, live, c0, false, out, sub_attr_n, sub_attr_v,
+                                             req.param_attr_names, req.param_attr_values,
+                                             req.sub_attrs, req.param_attrs_list)) return true;
                 out.active = true;
                 out.kind = CompletionKind::Command;
                 out.kind_tag = "子程序";
@@ -1238,6 +1419,62 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 out.return_type = std::string(c1);
                 out.meta_line = std::string(c2);
                 out.description = std::string(rem);
+                {
+                    // 回退：未命中实时/工程签名时，仍按声明行真实单元格（含属性名/属性值）生成表格
+                    SignatureHelpResult sig;
+                    sig.active = true;
+                    sig.callee_name = std::string(c0);
+                    sig.return_type = std::string(c1);
+                    sig.attr_name = sub_attr_n;
+                    sig.attr_value = sub_attr_v;
+                    for (const auto& pr : req.sub_attrs) {
+                        if (!pr.first.empty() || !pr.second.empty()) sig.attrs.push_back(pr);
+                    }
+                    if (sig.attrs.empty() && (!sig.attr_name.empty() || !sig.attr_value.empty())) {
+                        sig.attrs.push_back({sig.attr_name, sig.attr_value});
+                    }
+                    const std::string remark_s = std::string(rem);
+                    // 从已保存工程子程序补参数（按顺序附带参数属性列）
+                    if (creq.project) {
+                        for (const auto& h : creq.project->program.handlers) {
+                            if (h.name != c0) continue;
+                            for (size_t i = 0; i < h.argumentVariables.size(); ++i) {
+                                const auto& v = h.argumentVariables[i];
+                                SignatureParam sp;
+                                sp.name = v.name;
+                                sp.type_name = describe_type(creq.project, creq.sdk, v.type);
+                                const std::string dims = ec::core::array_dims_text(v);
+                                if (!dims.empty()) sp.type_name = append_array_suffix(sp.type_name, dims);
+                                if ((v.flags & 0x0002u) != 0) sp.flags += "参考";
+                                if ((v.flags & 0x0004u) != 0) { sp.optional = true; sp.flags += "可空"; }
+                                if ((v.flags & 0x0008u) != 0 || !dims.empty()) sp.flags += "数组";
+                                sp.remark = v.remark;
+                                if (i < req.param_attr_names.size()) sp.attr_name = req.param_attr_names[i];
+                                if (i < req.param_attr_values.size()) sp.attr_value = req.param_attr_values[i];
+                                if (i < req.param_attrs_list.size()) {
+                                    for (const auto& pr : req.param_attrs_list[i]) {
+                                        if (!pr.first.empty() || !pr.second.empty()) sp.attrs.push_back(pr);
+                                    }
+                                    if (!sp.attrs.empty()) {
+                                        sp.attr_name = sp.attrs[0].first;
+                                        sp.attr_value = sp.attrs[0].second;
+                                    }
+                                }
+                                if (sp.attrs.empty() && (!sp.attr_name.empty() || !sp.attr_value.empty())) {
+                                    sp.attrs.push_back({sp.attr_name, sp.attr_value});
+                                }
+                                sig.params.push_back(std::move(sp));
+                            }
+                            break;
+                        }
+                    }
+                    std::string owner = c2.empty() || c2 == "—" ? std::string() : ("公开");
+                    if (creq.assembly) {
+                        std::string a = (creq.assembly->IsClass() ? "所属类: " : "所属程序集: ") + creq.assembly->name;
+                        owner = owner.empty() ? a : (a + "（" + owner + "）");
+                    }
+                    out.table_doc = build_sig_hint_table(sig, owner, remark_s, !c2.empty() && c2 != "—");
+                }
                 return true;
             }
             if (col == 1 && !c1.empty()) return build_type_hover_tip(creq, live, c1, out);
@@ -1254,6 +1491,32 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 out.return_type = std::string(c1);
                 out.meta_line = std::string(c2);
                 out.description = std::string(rem);
+                {
+                    UserVarInfo vi;
+                    vi.name = std::string(c0);
+                    vi.type_text = std::string(c1);
+                    vi.tag = "子程序参数";
+                    if (!creq.live_active_sub.empty()) vi.owner_label = "子程序: " + std::string(creq.live_active_sub);
+                    else if (creq.handler) vi.owner_label = "子程序: " + creq.handler->name;
+                    vi.is_ref = ut::flags_has(c2, "参考") || ut::flags_has(c2, "传址");
+                    vi.is_optional = ut::flags_has(c2, "可空");
+                    vi.is_array = ut::flags_has(c2, "数组");
+                    vi.remark = std::string(rem);
+                    if (req.row_cells.size() >= 6) {
+                        vi.attr_name = std::string(cell_sv(3));
+                        vi.attr_value = std::string(cell_sv(4));
+                    }
+                    if (!req.param_attrs_list.empty()) {
+                        for (const auto& pr : req.param_attrs_list[0]) {
+                            if (!pr.first.empty() || !pr.second.empty()) vi.attrs.push_back(pr);
+                        }
+                        if (!vi.attrs.empty()) {
+                            vi.attr_name = vi.attrs[0].first;
+                            vi.attr_value = vi.attrs[0].second;
+                        }
+                    }
+                    out.table_doc = build_user_var_table(vi);
+                }
                 return true;
             }
             if (col == 1 && !c1.empty()) return build_type_hover_tip(creq, live, c1, out);
@@ -1295,6 +1558,35 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 out.return_type = append_array_suffix(std::string(c1), c3);
                 out.meta_line = std::string(c2);
                 out.description = std::string(rem);
+                {
+                    UserVarInfo vi;
+                    vi.name = std::string(c0);
+                    vi.type_text = std::string(c1);
+                    vi.tag = out.kind_tag;
+                    if (req.decl_kind == HoverDeclKind::Local) {
+                        if (!creq.live_active_sub.empty()) vi.owner_label = "子程序: " + std::string(creq.live_active_sub);
+                        else if (creq.handler) vi.owner_label = "子程序: " + creq.handler->name;
+                    } else if (req.decl_kind == HoverDeclKind::AssemblyVar) {
+                        if (!live.active_asm_name.empty())
+                            vi.owner_label = (live.active_is_class ? "所属类: " : "所属程序集: ") + live.active_asm_name;
+                        else if (creq.assembly)
+                            vi.owner_label = (creq.assembly->IsClass() ? "所属类: " : "所属程序集: ") + creq.assembly->name;
+                    } else if (req.decl_kind == HoverDeclKind::Global) {
+                        vi.owner_label = "工程全局作用域";
+                    } else {
+                        vi.owner_label = "数据类型成员";
+                    }
+                    vi.is_static = ut::flags_has(c2, "静态");
+                    vi.is_public = ut::flags_has(c2, "公开");
+                    vi.is_byref = ut::flags_has(c2, "传址") || ut::flags_has(c2, "参考");
+                    vi.is_array = !c3.empty() && c3 != "—" && c3 != "0";
+                    vi.remark = std::string(rem);
+                    if (req.row_cells.size() >= 7) {
+                        vi.attr_name = std::string(cell_sv(4));
+                        vi.attr_value = std::string(cell_sv(5));
+                    }
+                    out.table_doc = build_user_var_table(vi);
+                }
                 return true;
             }
             if (col == 1 && !c1.empty()) return build_type_hover_tip(creq, live, c1, out);
@@ -1307,7 +1599,16 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
             return try_show_tail_attr_or_remark(4);
         }
         case HoverDeclKind::DataType: {
-            if (col == 0 && !c0.empty()) return build_type_hover_tip(creq, live, c0, out);
+            if (col == 0 && !c0.empty()) {
+                const bool ok = build_type_hover_tip(creq, live, c0, out);
+                if (ok && !out.table_doc.segs.empty()) {
+                    auto& seg0 = out.table_doc.segs[0];
+                    if (seg0.rows.size() >= 2 && seg0.rows[1].cells.size() >= 3) {
+                        seg0.rows[1].cells[1].text = c1.empty() ? std::string() : std::string("√");
+                    }
+                }
+                return ok;
+            }
             if (col == 1) return show_flag_guide(c1, "公开");
             return try_show_tail_attr_or_remark(2);
         }
@@ -1377,6 +1678,15 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 out.title = "#" + std::string(c0);
                 if (!c1.empty()) out.signature = "= " + std::string(c1);
                 out.description = std::string(c3);
+                {
+                    UserConstInfo ci;
+                    ci.name = std::string(c0);
+                    ci.value = std::string(c1);
+                    ci.tag = out.kind_tag;
+                    ci.is_public = !c2.empty();
+                    ci.remark = std::string(tail_remark(3));
+                    out.table_doc = build_user_constant_table(ci);
+                }
                 return true;
             }
             if (col == 1 && !c1.empty()) {
@@ -1440,11 +1750,11 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 const int an_idx = static_cast<int>(req.row_cells.size()) - 3;
                 const int av_idx = an_idx + 1;
                 if (col == an_idx || col == av_idx) {
-                    return show_attr_info(cell_sv(an_idx), cell_sv(av_idx));
+                    return show_attr_table(cell_sv(an_idx), cell_sv(av_idx));
                 }
                 return false;
             }
-            return show_attr_info(c0, c1);
+            return show_attr_table(c0, c1);
         }
         default:
             return false;
@@ -1539,7 +1849,7 @@ HoverTipResult resolve_ide_hover_tip(const HoverTipRequest& req) {
             out.description = kw->desc;
             return out;
         }
-        if (build_callable_hover_tip(creq, live, expr, false, out)) return out;
+        if (build_callable_hover_tip(creq, live, expr, false, out, {}, {}, req.param_attr_names, req.param_attr_values, req.sub_attrs, req.param_attrs_list)) return out;
         if (build_simple_var_hover_tip(creq, live, expr, out)) return out;
         if (build_type_hover_tip(creq, live, expr, out)) return out;
     } else {
@@ -1554,7 +1864,7 @@ HoverTipResult resolve_ide_hover_tip(const HoverTipRequest& req) {
             out.description = kw->desc;
             return out;
         }
-        if (build_callable_hover_tip(creq, live, expr, false, out)) return out;
+        if (build_callable_hover_tip(creq, live, expr, false, out, {}, {}, req.param_attr_names, req.param_attr_values, req.sub_attrs, req.param_attrs_list)) return out;
         if (build_type_hover_tip(creq, live, expr, out)) return out;
     }
 

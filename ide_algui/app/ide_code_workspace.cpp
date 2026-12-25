@@ -782,6 +782,10 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         }
         refresh_editor_overlays(a, ed, row, col, txt ? txt : "", caret_byte,
                                 auto_attr_val, auto_attr_val, false, auto_attr_val);
+        // 提示页处于激活状态时：点击/切到函数或符号格自动在提示页刷新文档，无需按 F1
+        if (ide_hint_pane_active(a)) {
+            (void)show_context_help_at_cell(a, ed, row, col, caret_byte, /*activate_tab=*/false);
+        }
         sync_statusbar_context_only(a);
     }, &app);
 
@@ -887,6 +891,11 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
     algui_code_editor_on_cell_activate(ce, [](alg_widget ed, int32_t row, int32_t col,
                                               int32_t trigger, void* u) -> int32_t {
         auto& a = *static_cast<IdeApp*>(u);
+        // 提示页激活时单击函数/符号格即自动显示提示（无需 F1）
+        if (trigger == 0 && ide_hint_pane_active(a) &&
+            algui_code_editor_row_decl_kind(ed, row) != ALGUI_CODE_DECL_NONE) {
+            (void)show_context_help_at_cell(a, ed, row, col, -1, /*activate_tab=*/false);
+        }
         if (!ed || row < 0 || col != 1) return 0;
         const int32_t dk = algui_code_editor_row_decl_kind(ed, row);
         if (dk != ALGUI_CODE_DECL_CONSTANT && dk != ALGUI_CODE_DECL_RESOURCE) return 0;

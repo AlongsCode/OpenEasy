@@ -531,6 +531,38 @@ bool show_code_editor_hover_tip(IdeApp& app, alg_widget ed, const algui_code_hov
                 if (!ct) break;
                 hreq.row_cells.emplace_back(ct);
             }
+            if (dk == ALGUI_CODE_DECL_SUB) {
+                auto cell_sv = [&](int32_t r, int32_t c) -> std::string {
+                    const char* t = algui_code_editor_cell_text(ed, r, c);
+                    return t ? std::string(t) : std::string();
+                };
+                {
+                    std::string an = cell_sv(info.row, 3), av = cell_sv(info.row, 4);
+                    if (!an.empty() || !av.empty()) hreq.sub_attrs.emplace_back(an, av);
+                }
+                int32_t cur_param = -1;
+                for (int32_t r = info.row + 1; r < info.row + 200; ++r) {
+                    const int32_t k = algui_code_editor_row_decl_kind(ed, r);
+                    if (k == ALGUI_CODE_DECL_PARAM) {
+                        std::string an = cell_sv(r, 3), av = cell_sv(r, 4);
+                        hreq.param_attr_names.push_back(an);
+                        hreq.param_attr_values.push_back(av);
+                        std::vector<std::pair<std::string, std::string>> list;
+                        if (!an.empty() || !av.empty()) list.emplace_back(an, av);
+                        hreq.param_attrs_list.push_back(std::move(list));
+                        cur_param = static_cast<int32_t>(hreq.param_attrs_list.size()) - 1;
+                        continue;
+                    }
+                    if (k == ALGUI_CODE_DECL_ATTRIBUTE) {
+                        std::string an = cell_sv(r, 3), av = cell_sv(r, 4);
+                        if (an.empty() && av.empty()) continue;
+                        if (cur_param < 0) hreq.sub_attrs.emplace_back(an, av);
+                        else hreq.param_attrs_list[static_cast<size_t>(cur_param)].emplace_back(an, av);
+                        continue;
+                    }
+                    break;
+                }
+            }
         }
     }
 
@@ -538,6 +570,61 @@ bool show_code_editor_hover_tip(IdeApp& app, alg_widget ed, const algui_code_hov
     if (info.on_heading != 0 || info.byte_offset >= 0 ||
         algui_code_editor_row_decl_kind(ed, info.row) != ALGUI_CODE_DECL_NONE) {
         res = core::resolve_ide_hover_tip(hreq);
+        // 代码里引用用户子程序：从打开的子程序声明行采集属性后重新生成表格
+        if (algui_code_editor_row_decl_kind(ed, info.row) == ALGUI_CODE_DECL_NONE &&
+            res.active && hreq.sub_attrs.empty() && !res.title.empty()) {
+            const std::string want = res.title;
+            auto try_find = [&](alg_widget e2) -> bool {
+                if (!e2) return false;
+                const int32_t rc = algui_code_editor_row_count(e2);
+                for (int32_t r = 0; r < rc && r < 20000; ++r) {
+                    if (algui_code_editor_row_decl_kind(e2, r) != ALGUI_CODE_DECL_SUB) continue;
+                    const char* nm = algui_code_editor_cell_text(e2, r, 0);
+                    if (!nm || want != nm) continue;
+                    auto cell_sv2 = [&](int32_t rr, int32_t cc) -> std::string {
+                        const char* t = algui_code_editor_cell_text(e2, rr, cc);
+                        return t ? std::string(t) : std::string();
+                    };
+                    {
+                        std::string an = cell_sv2(r, 3), av = cell_sv2(r, 4);
+                        if (!an.empty() || !av.empty()) hreq.sub_attrs.emplace_back(an, av);
+                    }
+                    int32_t cp = -1;
+                    for (int32_t rr = r + 1; rr < r + 200; ++rr) {
+                        const int32_t k = algui_code_editor_row_decl_kind(e2, rr);
+                        if (k == ALGUI_CODE_DECL_PARAM) {
+                            std::string an = cell_sv2(rr, 3), av = cell_sv2(rr, 4);
+                            hreq.param_attr_names.push_back(an);
+                            hreq.param_attr_values.push_back(av);
+                            std::vector<std::pair<std::string, std::string>> list;
+                            if (!an.empty() || !av.empty()) list.emplace_back(an, av);
+                            hreq.param_attrs_list.push_back(std::move(list));
+                            cp = static_cast<int32_t>(hreq.param_attrs_list.size()) - 1;
+                            continue;
+                        }
+                        if (k == ALGUI_CODE_DECL_ATTRIBUTE) {
+                            std::string an = cell_sv2(rr, 3), av = cell_sv2(rr, 4);
+                            if (an.empty() && av.empty()) continue;
+                            if (cp < 0) hreq.sub_attrs.emplace_back(an, av);
+                            else hreq.param_attrs_list[static_cast<size_t>(cp)].emplace_back(an, av);
+                            continue;
+                        }
+                        break;
+                    }
+                    return true;
+                }
+                return false;
+            };
+            bool found = try_find(ed);
+            if (!found) {
+                for (const auto& d : app.doc_list) {
+                    if (d.editor && d.editor != ed && try_find(d.editor)) { found = true; break; }
+                }
+            }
+            if (found && (!hreq.sub_attrs.empty() || !hreq.param_attrs_list.empty())) {
+                res = core::resolve_ide_hover_tip(hreq);
+            }
+        }
     }
     if (!info.on_heading && info.byte_offset >= 0 && app.debug_session.is_paused() && !app.debug_variables.empty()) {
         std::string var_query;

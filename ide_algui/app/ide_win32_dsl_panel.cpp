@@ -670,25 +670,64 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
 
     style_single_dsl_panel(app, d);
     if (d.collapsed) apply_dsl_collapse_layout(app, d);
-}
-
-void sync_win32_dsl_panel(IdeApp& app, bool force) {
-    auto* dp = active_dsl_panel(app);
-    if (!dp) return;
-    auto& d = *dp;
-    if (!d.host || !d.editor || d.syncing) return;
-
     const bool show = !app.empty_workspace &&
                       app.project_doc.loaded &&
                       !is_project_windowless(app) &&
                       active_designer(app).kind() != DesignerKind::Universal &&
                       !app.project_doc.raw.resource.forms.empty();
-    const bool was_vis = (alg_widget_is_visible(d.host) != 0);
-    if (was_vis != show) {
-        alg_widget_set_visible(d.host, show ? 1 : 0);
+    if (!show && d.host) {
+        alg_widget_set_visible(d.host, 0);
         if (d.page) algui_layout_apply(d.page);
     }
-    if (!show) return;
+}
+
+void sync_win32_dsl_panel(IdeApp& app, bool force) {
+    prune_closed_dsl_panels(app);
+    const bool show = !app.empty_workspace &&
+                      app.project_doc.loaded &&
+                      !is_project_windowless(app) &&
+                      active_designer(app).kind() != DesignerKind::Universal &&
+                      !app.project_doc.raw.resource.forms.empty();
+    if (!show) {
+        for (auto& [pg, d] : app.win32_dsl_panels) {
+            cancel_dsl_sync_timer(app, d);
+            cancel_dsl_refresh_timer(app, pg);
+            if (auto mit = g_dsl_sync_meta.find(pg); mit != g_dsl_sync_meta.end()) {
+                mit->second.has_synced = false;
+                mit->second.last_form_id = 0;
+                mit->second.last_form_index = -1;
+                mit->second.last_content_rev = 0;
+            }
+            d.dirty = false;
+            if (!d.last_dsl.empty()) {
+                d.last_dsl.clear();
+                if (d.editor) {
+                    d.syncing = true;
+                    alg_widget_set_text(d.editor, "");
+                    d.syncing = false;
+                }
+            }
+            if (d.host && alg_widget_is_visible(d.host) != 0) {
+                alg_widget_set_visible(d.host, 0);
+                if (d.page) {
+                    algui_layout_apply(d.page);
+                    alg_widget_invalidate(d.page);
+                }
+            }
+        }
+        return;
+    }
+
+    auto* dp = active_dsl_panel(app);
+    if (!dp) return;
+    auto& d = *dp;
+    if (!d.host || !d.editor || d.syncing) return;
+
+    const bool was_vis = (alg_widget_is_visible(d.host) != 0);
+    if (!was_vis) {
+        alg_widget_set_visible(d.host, 1);
+        if (d.page) algui_layout_apply(d.page);
+    }
 
     if (!d.has_styled || d.styled_light != app.light_theme) {
         style_single_dsl_panel(app, d);

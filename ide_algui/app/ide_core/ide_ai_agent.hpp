@@ -42,6 +42,16 @@ bool read_ai_skill_content(const AiWorkspaceKnowledge& knowledge,
 
 // 宿主 UI / 编译器桥接回调（使 ide_core 保持零 UI 耦合）
 
+struct AiLocalModuleInfo {
+    std::string name;
+    std::string file_name;
+    std::string path;
+    std::string version;
+    bool        encrypted = false;
+    bool        referenced = false;
+    bool        is_legacy = false;
+};
+
 struct AiHostHooks {
     std::function<void(std::function<void()>)> run_on_ui_thread;
     std::function<bool(size_t form_idx,
@@ -60,6 +70,21 @@ struct AiHostHooks {
     std::function<void()> on_project_mutated;
     std::function<std::vector<std::string>()> list_available_libraries;
     std::function<bool(const std::string& stem, std::string& out_err)> enable_library;
+    // 本地 .ec 易模块目录枚举与增/删/重载（未挂载时由 ide_core 回退默认目录直接执行）
+    std::function<std::vector<AiLocalModuleInfo>()> list_local_modules;
+    std::function<bool(const std::string& name_or_path,
+                       const std::string& password,
+                       std::string& out_name,
+                       std::string& out_path,
+                       std::string& out_err)> add_module;
+    std::function<bool(const std::string& name_or_path,
+                       std::string& out_name,
+                       std::string& out_err)> remove_module;
+    std::function<bool(const std::string& name_or_path,
+                       const std::string& password,
+                       std::string& out_name,
+                       bool& out_changed,
+                       std::string& out_err)> reload_module;
     // 按控件名写入 Win32 控件属性（如 标题/内容/背景颜色），并同步回工程文档
     std::function<bool(size_t form_idx,
                        const std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>>& unit_props,
@@ -69,7 +94,7 @@ struct AiHostHooks {
                        std::vector<std::vector<std::pair<std::string, std::string>>>& out_unit_props)> read_win32_properties;
 };
 
-// 工具注册表与单工具直接调用接口（16 项内置 IDE 工具）
+// 工具注册表与单工具直接调用接口（20 项内置 IDE 工具）
 
 struct AiToolExecutionResult {
     bool        ok = false;

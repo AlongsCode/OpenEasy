@@ -322,7 +322,7 @@
                     {
                       "type": "column",
                       "id": "sc_color_grid",
-                      "style": { "flex": "1", "gap": "9px" }
+                      "style": { "flex": "1", "gap": "6px" }
                     },
                     {
                       "type": "row",

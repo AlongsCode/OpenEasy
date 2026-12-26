@@ -155,6 +155,7 @@ add_library(easy_ide_core STATIC
   app/ide_core/ide_updater.cpp
   app/ide_core/ide_ai_agent.cpp
   app/ide_core/ide_lib_usage.cpp
+  app/ide_core/ide_lib_trust.cpp
   app/ide_core/ide_libmeta_adapter.cpp
   app/ide_core/ide_plugin_contributes.cpp
   app/ide_core/ide_ez_project_io.cpp

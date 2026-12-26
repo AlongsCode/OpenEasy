@@ -1686,6 +1686,7 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
     }
 
     const bool has_forms = !is_project_windowless(app);
+    sync_win32_dsl_panel(app);
     if (has_forms && using_universal(app)) {
         universal::mount(app);
     } else if (has_forms) {
@@ -3069,8 +3070,9 @@ static void expand_binary_e_doc_to_ez_and_open(
 }
 
 
-void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
-                                bool confirm_upgrade) {
+static void install_or_upgrade_project_proceed(
+    IdeApp& app, core::IdeProjectDoc doc, bool trusted, bool confirm_upgrade,
+    std::function<void(bool)> on_after_install) {
     if (trusted && doc.raw.program.libraries.empty()) {
         log_out(app, ALG_CONSOLE_ERROR, "工程没有声明核心运行时，请先检查依赖。");
         return;
@@ -3101,6 +3103,7 @@ void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trust
     }
     if (!confirm_upgrade || !trusted || doc.project_format != core::ProjectFormat::BinaryE) {
         install_project_doc(app, std::move(doc), trusted, false);
+        if (on_after_install) on_after_install(trusted);
         return;
     }
 
@@ -3179,6 +3182,38 @@ void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trust
 }
 
 
+void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
+                                bool confirm_upgrade, std::function<void(bool)> on_after_install) {
+    if (trusted) {
+        const std::string prev_proj_path = app.has_loaded_project ? app.project_doc.path_utf8 : std::string{};
+        auto untrusted = collect_untrusted_project_libraries(app, doc.raw, doc.path_utf8);
+        if (!untrusted.empty() && !app.suppress_mru_persist && app.window) {
+            auto held = std::make_shared<core::IdeProjectDoc>(std::move(doc));
+            ensure_libraries_trusted(
+                app, "安全信任确认 — 工程引用了未认证支持库", std::move(untrusted),
+                /*allow_safe_view=*/true,
+                [&app, held, confirm_upgrade, prev_proj_path, cb = std::move(on_after_install)](int decision) mutable {
+                    if (decision == 2) {
+                        install_or_upgrade_project_proceed(
+                            app, std::move(*held), /*trusted=*/true, confirm_upgrade, std::move(cb));
+                    } else if (decision == 1) {
+                        log_out(app, ALG_CONSOLE_WARN,
+                                "已跳过未信任支持库，按只读安全查看模式打开工程（零未授权 DLL 执行）。");
+                        install_project_doc(app, std::move(*held), /*trusted=*/false, false);
+                        if (cb) cb(false);
+                    } else {
+                        (void)sync_project_library_directory(app, prev_proj_path, /*force_rescan=*/false);
+                        sync_status_and_title(app, "已取消打开包含未信任支持库的工程");
+                    }
+                });
+            return;
+        }
+    }
+    install_or_upgrade_project_proceed(
+        app, std::move(doc), trusted, confirm_upgrade, std::move(on_after_install));
+}
+
+
 void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool prompt_trust,
                            const std::string& password_utf8, int attempt) {
     if (app.debug_readonly) return;
@@ -3239,16 +3274,19 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
             show_ide_toast(app, "打开 e26 工程失败", 2);
             return;
         }
-        auto finalize_ez = [&app, ws = std::move(ws)](core::IdeProjectDoc doc) {
+        auto finalize_ez = [&app, ws = std::move(ws)](core::IdeProjectDoc doc) mutable {
             const std::string opened_path = doc.path_utf8;
-            install_or_upgrade_project(app, std::move(doc), /*trusted=*/true, /*confirm_upgrade=*/false);
-            if (!ws.ide_enabled_libraries.empty() && app.fne_host.core_loaded()) {
-                // 恢复 .easy/<stem>.workspace.json 中用户本地勾选的支持库视图（不污染 *.eproj 真实依赖）
-                (void)apply_support_library_selection(
-                    app, ws.ide_enabled_libraries, /*persist_settings=*/false, /*sync_project=*/false,
-                    nullptr, /*persist_cache=*/false);
-            }
-            log_out(app, ALG_CONSOLE_INFO, "已打开 e26 工程: " + opened_path);
+            install_or_upgrade_project(
+                app, std::move(doc), /*trusted=*/true, /*confirm_upgrade=*/false,
+                [&app, enabled_libs = std::move(ws.ide_enabled_libraries), opened_path](bool loaded_trusted) {
+                    if (loaded_trusted && !enabled_libs.empty() && app.fne_host.core_loaded()) {
+                        // 恢复 .easy/<stem>.workspace.json 中用户本地勾选的支持库视图（仅放行已通过 SHA-256 校验的库）
+                        (void)apply_support_library_selection(
+                            app, enabled_libs, /*persist_settings=*/false, /*sync_project=*/false,
+                            nullptr, /*persist_cache=*/false);
+                    }
+                    log_out(app, ALG_CONSOLE_INFO, "已打开 e26 工程: " + opened_path);
+                });
         };
         finalize_ez(std::move(pending));
         return;

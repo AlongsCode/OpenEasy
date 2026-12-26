@@ -56,7 +56,7 @@ struct IdeCodeColorScheme {
     std::string comment;     // 注释与备注
     std::string selection;   // 代码选区底色
     std::string active_row;  // 当前行高亮底色
-    std::string global_variable, member, parameter, inactive;
+    std::string global_variable, member, parameter, inactive, macro;
     std::string header, header_text, rule, gutter, line_number, active_border;
     std::string flow, bracket;
 };
@@ -79,6 +79,7 @@ inline constexpr IdeCodeColorField kIdeCodeColorFields[] = {
     {"member", "成员变量", &IdeCodeColorScheme::member},
     {"parameter", "参数", &IdeCodeColorScheme::parameter},
     {"constant", "常量", &IdeCodeColorScheme::constant},
+    {"macro", "编译宏", &IdeCodeColorScheme::macro},
     {"inactive", "未启用", &IdeCodeColorScheme::inactive},
     {"string", "字符串", &IdeCodeColorScheme::string},
     {"number", "数字日期", &IdeCodeColorScheme::number},

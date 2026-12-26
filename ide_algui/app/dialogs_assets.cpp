@@ -1074,80 +1074,260 @@ std::unique_ptr<DialogSession> open_folder_organize_dialog(IdeApp& app, bool sho
         show, out_zero_diag);
 }
 
-/// DLG 592：长文本输入对话框（支持从磁盘导入 UTF-8 文本并直接新建工程长文本常量）
-std::unique_ptr<DialogSession> open_long_text_dialog(IdeApp& app, bool show,
-                                                            bool* out_zero_diag) {
-    auto alive = std::make_shared<bool>(true);
+namespace {
+
+bool is_valid_utf8_bytes(std::string_view s) noexcept {
+    size_t i = 0;
+    const size_t n = s.size();
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80u) {
+            ++i;
+            continue;
+        }
+        size_t need = 0;
+        uint32_t cp = 0;
+        uint32_t min_cp = 0;
+        if ((c & 0xE0u) == 0xC0u) { need = 1; cp = c & 0x1Fu; min_cp = 0x80u; }
+        else if ((c & 0xF0u) == 0xE0u) { need = 2; cp = c & 0x0Fu; min_cp = 0x800u; }
+        else if ((c & 0xF8u) == 0xF0u) { need = 3; cp = c & 0x07u; min_cp = 0x10000u; }
+        else return false;
+        if (i + need >= n) return false;
+        for (size_t k = 1; k <= need; ++k) {
+            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0u) != 0x80u) return false;
+            cp = (cp << 6) | (cc & 0x3Fu);
+        }
+        if (cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
+        i += need + 1;
+    }
+    return true;
+}
+
+void append_utf8_cp(std::string& out, uint32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+std::string normalize_text_to_lf(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\r') {
+            if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
+            out.push_back('\n');
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
+std::string decode_imported_text_file(std::string_view raw) {
+    if (raw.size() >= 3u &&
+        static_cast<unsigned char>(raw[0]) == 0xEFu &&
+        static_cast<unsigned char>(raw[1]) == 0xBBu &&
+        static_cast<unsigned char>(raw[2]) == 0xBFu) {
+        return normalize_text_to_lf(raw.substr(3));
+    }
+    if (raw.size() >= 2u &&
+        ((static_cast<unsigned char>(raw[0]) == 0xFFu && static_cast<unsigned char>(raw[1]) == 0xFEu) ||
+         (static_cast<unsigned char>(raw[0]) == 0xFEu && static_cast<unsigned char>(raw[1]) == 0xFFu))) {
+        const bool le = (static_cast<unsigned char>(raw[0]) == 0xFFu);
+        std::string utf8;
+        utf8.reserve(raw.size());
+        for (size_t i = 2; i + 1 < raw.size(); i += 2) {
+            const uint16_t u1 = le
+                ? static_cast<uint16_t>(static_cast<unsigned char>(raw[i]) | (static_cast<unsigned char>(raw[i + 1]) << 8))
+                : static_cast<uint16_t>((static_cast<unsigned char>(raw[i]) << 8) | static_cast<unsigned char>(raw[i + 1]));
+            uint32_t cp = u1;
+            if (u1 >= 0xD800u && u1 <= 0xDBFFu && i + 3 < raw.size()) {
+                const uint16_t u2 = le
+                    ? static_cast<uint16_t>(static_cast<unsigned char>(raw[i + 2]) | (static_cast<unsigned char>(raw[i + 3]) << 8))
+                    : static_cast<uint16_t>((static_cast<unsigned char>(raw[i + 2]) << 8) | static_cast<unsigned char>(raw[i + 3]));
+                if (u2 >= 0xDC00u && u2 <= 0xDFFFu) {
+                    cp = 0x10000u + ((static_cast<uint32_t>(u1 - 0xD800u) << 10) | static_cast<uint32_t>(u2 - 0xDC00u));
+                    i += 2;
+                }
+            }
+            append_utf8_cp(utf8, cp);
+        }
+        return normalize_text_to_lf(utf8);
+    }
+    if (is_valid_utf8_bytes(raw)) {
+        return normalize_text_to_lf(raw);
+    }
+    return normalize_text_to_lf(eobjparse::text::GbkToUtf8(raw));
+}
+
+} // namespace
+
+/// DLG 592：长文本输入对话框（支持组件文本型属性多行编辑、从磁盘导入 UTF-8/GBK/UTF-16 文本、以及新建工程长文本常量）
+std::unique_ptr<DialogSession> open_long_text_dialog(
+    IdeApp& app, bool show, bool* out_zero_diag,
+    const std::string& initial_text_utf8,
+    std::function<void(const std::string&)> on_confirm,
+    const std::string& title_override_utf8,
+    const std::string& prompt_override_utf8) {
+    struct State {
+        IdeApp* app = nullptr;
+        DialogSession* sess = nullptr;
+        alg_widget memo = 0;
+        alg_widget info = 0;
+        std::function<void(const std::string&)> on_confirm;
+        std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+        void sync_info() const {
+            if (!info || !memo) return;
+            const char* raw = alg_widget_get_text(memo);
+            const std::string_view sv = raw ? std::string_view(raw) : std::string_view{};
+            int32_t lines = 1;
+            for (char ch : sv) {
+                if (ch == '\n') ++lines;
+            }
+            const std::string msg = "行数：" + std::to_string(lines) +
+                                    "  ·  字节：" + std::to_string(sv.size()) +
+                                    "  ·  提示：回车换行，Ctrl+Enter 确认，Esc 取消";
+            alg_widget_set_text(info, msg.c_str());
+        }
+
+        void commit_and_close() {
+            if (!app || !sess || sess->closing) return;
+            const char* raw = memo ? alg_widget_get_text(memo) : nullptr;
+            const std::string txt = raw ? std::string(raw) : std::string{};
+            if (on_confirm) {
+                auto cb = on_confirm;
+                sess->request_close();
+                cb(txt);
+                return;
+            }
+            if (!app->debug_readonly && ensure_project_doc_ready(*app)) {
+                (void)sync_all_code_editors_to_doc(*app);
+                auto& raw_proj = app->project_doc.raw;
+                const std::string cname = core::generate_unique_res_name(
+                    raw_proj, edk::ids::ResourceKind::Constant, "常量");
+                uint32_t max_serial = raw_proj.program.allocatedId;
+                for (const auto& existing_c : raw_proj.resource.constants) {
+                    const uint32_t low = existing_c.id & 0x00FFFFFFu;
+                    if (low >= max_serial) max_serial = low + 1u;
+                }
+                if (max_serial == 0u) max_serial = 1u;
+                eobjparse::sections::ResourceConstant rc;
+                rc.id = edk::ids::SetLow24((1u << 28u) | edk::ids::kKindResource, max_serial);
+                raw_proj.program.allocatedId = max_serial + 1u;
+                rc.kind = edk::ids::ResourceKind::Constant;
+                rc.type = eobjparse::sections::kConstantLongTextFlag;
+                rc.hidden = false;
+                rc.name = cname;
+                rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
+                rc.decodedValue.text = txt;
+                rc.decodedValue.textHasNul = true;
+                rc.decodedValue.textLengthZero = false;
+                rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw_proj.Charset());
+                rc.complete = true;
+                raw_proj.resource.constants.push_back(std::move(rc));
+                raw_proj.resource.rawConstantCollection.clear();
+                raw_proj.resource.present = true;
+                app->project_doc.dirty = true;
+                populate_program_tree(*app);
+                reload_open_constants_tab(*app);
+                const std::string msg = "已新建长文本常量「" + cname + "」(" +
+                                        std::to_string(txt.size()) + " 字节)";
+                log_out(*app, ALG_CONSOLE_INFO, msg);
+                sync_status_and_title(*app, msg.c_str());
+            } else {
+                log_out(*app, ALG_CONSOLE_INFO, "长文本编辑已提交（" + std::to_string(txt.size()) + " 字节）");
+            }
+            sess->request_close();
+        }
+    };
+
+    const bool prop_mode = static_cast<bool>(on_confirm);
+    const std::string dlg_title = !title_override_utf8.empty()
+        ? title_override_utf8
+        : (prop_mode ? std::string("请输入文本:") : std::string("请输入长文本常量"));
+    auto st = std::make_shared<State>(State{&app, nullptr, 0, 0, std::move(on_confirm)});
+    const std::string init_lf = normalize_text_to_lf(initial_text_utf8);
+
     return open_json_dialog(
-        app.engine, app.window, "long_text", "请输入长文本常量", 552, 384, true,
-        [alive](DialogSession& sess) {
-            sess.cleanup = [alive] { *alive = false; };
+        app.engine, app.window, "long_text", dlg_title.c_str(), 552, 384, true,
+        [st, prop_mode, init_lf, prompt_override_utf8](DialogSession& sess) {
+            st->sess = &sess;
+            st->memo = sess.find("lt_memo");
+            st->info = sess.find("lt_info");
+            if (!prompt_override_utf8.empty()) {
+                if (alg_widget lbl = sess.find("lt_prompt")) {
+                    alg_widget_set_text(lbl, prompt_override_utf8.c_str());
+                }
+            }
+            if (st->memo) {
+                if (prop_mode || !init_lf.empty()) {
+                    alg_widget_set_text(st->memo, init_lf.c_str());
+                }
+                algui_edit_box_focus(st->memo);
+                algui::EditBox(st->memo).on_change(
+                    [](alg_widget, void* u) {
+                        if (auto* s = static_cast<State*>(u)) s->sync_info();
+                    },
+                    st.get());
+                alg_widget_on_key(
+                    st->memo,
+                    [](alg_widget, int32_t key, int32_t shift, int32_t ctrl, int32_t alt, void* u) -> int32_t {
+                        auto* s = static_cast<State*>(u);
+                        if (!s || !s->sess) return 0;
+                        if (key == ALG_KEY_ENTER && ctrl != 0 && alt == 0) {
+                            s->commit_and_close();
+                            return 1;
+                        }
+                        if (key == ALG_KEY_ESCAPE && shift == 0 && ctrl == 0 && alt == 0) {
+                            s->sess->request_close();
+                            return 1;
+                        }
+                        return 0;
+                    },
+                    st.get());
+            }
+            st->sync_info();
+            sess.cleanup = [st] {
+                *st->alive = false;
+                st->sess = nullptr;
+            };
         },
-        [&app, alive](DialogSession& sess, const char* cmd, const char*) {
+        [st](DialogSession& sess, const char* cmd, const char*) {
             if (std::strcmp(cmd, "import_txt") == 0) {
-                alg_widget memo = sess.find("lt_memo");
+                auto alive = st->alive;
                 open_ide_file_dialog(
-                    app, ALGUI_FILE_DLG_OPEN, "导入文本文件",
+                    *st->app, ALGUI_FILE_DLG_OPEN, "导入文本文件",
                     "文本文件 (*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv)|*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv|所有文件 (*.*)|*.*",
-                    [&app, memo, alive](const std::string& p) {
-                        if (!alive || !*alive || p.empty() || !memo) return;
+                    [st, alive](const std::string& p) {
+                        if (!alive || !*alive || p.empty() || !st->memo) return;
                         std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary);
                         if (ifs) {
                             std::ostringstream oss;
                             oss << ifs.rdbuf();
-                            std::string content = oss.str();
-                            if (content.size() >= 3u &&
-                                static_cast<unsigned char>(content[0]) == 0xEFu &&
-                                static_cast<unsigned char>(content[1]) == 0xBBu &&
-                                static_cast<unsigned char>(content[2]) == 0xBFu) {
-                                content.erase(0, 3);
-                            }
-                            alg_widget_set_text(memo, content.c_str());
-                            log_out(app, ALG_CONSOLE_INFO,
+                            const std::string content = decode_imported_text_file(oss.str());
+                            alg_widget_set_text(st->memo, content.c_str());
+                            st->sync_info();
+                            log_out(*st->app, ALG_CONSOLE_INFO,
                                     "已导入文本文件 (" + std::to_string(content.size()) + " 字节): " + p);
                         }
                     },
                     true, sess.win);
             } else if (std::strcmp(cmd, "ok") == 0) {
-                const std::string txt = sess.find("lt_memo") ? alg_widget_get_text(sess.find("lt_memo")) : "";
-                if (!app.debug_readonly && ensure_project_doc_ready(app)) {
-                    (void)sync_all_code_editors_to_doc(app);
-                    auto& raw = app.project_doc.raw;
-                    const std::string cname = core::generate_unique_res_name(
-                        raw, edk::ids::ResourceKind::Constant, "常量");
-                    uint32_t max_serial = raw.program.allocatedId;
-                    for (const auto& existing_c : raw.resource.constants) {
-                        const uint32_t low = existing_c.id & 0x00FFFFFFu;
-                        if (low >= max_serial) max_serial = low + 1u;
-                    }
-                    if (max_serial == 0u) max_serial = 1u;
-                    eobjparse::sections::ResourceConstant rc;
-                    rc.id = edk::ids::SetLow24((1u << 28u) | edk::ids::kKindResource, max_serial);
-                    raw.program.allocatedId = max_serial + 1u;
-                    rc.kind = edk::ids::ResourceKind::Constant;
-                    rc.type = eobjparse::sections::kConstantLongTextFlag;
-                    rc.hidden = false;
-                    rc.name = cname;
-                    rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
-                    rc.decodedValue.text = txt;
-                    rc.decodedValue.textHasNul = true;
-                    rc.decodedValue.textLengthZero = false;
-                    rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw.Charset());
-                    rc.complete = true;
-                    raw.resource.constants.push_back(std::move(rc));
-                    raw.resource.rawConstantCollection.clear();
-                    raw.resource.present = true;
-                    app.project_doc.dirty = true;
-                    populate_program_tree(app);
-                    reload_open_constants_tab(app);
-                    const std::string msg = "已新建长文本常量「" + cname + "」(" +
-                                            std::to_string(txt.size()) + " 字节)";
-                    log_out(app, ALG_CONSOLE_INFO, msg);
-                    sync_status_and_title(app, msg.c_str());
-                } else {
-                    log_out(app, ALG_CONSOLE_INFO, "长文本编辑已提交（" + std::to_string(txt.size()) + " 字节）");
-                }
-                sess.request_close();
+                st->commit_and_close();
             } else if (std::strcmp(cmd, "cancel") == 0) {
                 sess.request_close();
             }
@@ -1552,6 +1732,17 @@ std::unique_ptr<DialogSession> open_install_lib_dialog(
                 rescan_support_library_directory(*st->app, lib_dir_utf8);
 
                 if (ext == ".fne" || ext == ".fnl") {
+                    const std::string installed_sha = ec::platform::sha256_file_hex(dst_utf8);
+                    if (!installed_sha.empty()) {
+                        const auto pre_trust = core::evaluate_library_trust(
+                            fname_utf8, installed_sha, st->app->official_lib_manifest, st->app->lib_meta_cache);
+                        if (pre_trust == core::LibTrustStatus::UntrustedModified) {
+                            log_buf += "[提示] 该文件哈希与官方发行清单不一致，已按本地显式安装写入用户信任清单。\n";
+                        }
+                        if (core::grant_library_sha256_trust(st->app->lib_meta_cache, installed_sha, fname_utf8)) {
+                            (void)core::save_ide_lib_meta_cache(st->app->lib_meta_cache);
+                        }
+                    }
                     const size_t sidx = st->app->fne_host.find_scanned_index(fname_utf8);
                     if (sidx != static_cast<size_t>(-1)) {
                         std::string perr;

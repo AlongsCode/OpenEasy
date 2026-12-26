@@ -351,6 +351,11 @@ static void on_designer_scrollbar_changed(alg_widget bar, float value, void* u) 
     }
     IdeApp& app = *st->app;
     const alg_widget owner = alg_widget_parent(bar);
+    if (owner && owner == app.universal.overlay) {
+        universal::apply_design_scroll(app, st->scroll_x, st->scroll_y, st->view_w, st->view_h);
+        alg_widget_invalidate(owner);
+        return;
+    }
     if (active_designer(app).kind() != DesignerKind::Universal && app.native_host &&
         !app.fne_host.is_bridged() && !is_project_windowless(app) && owner) {
         const alg_rect cb = alg_widget_get_bounds(owner);
@@ -365,8 +370,8 @@ static void on_designer_scrollbar_changed(alg_widget bar, float value, void* u) 
 }
 
 static void ensure_designer_scrollbars(alg_widget canvas, IdeApp& app, DesignerCanvasState* st) {
-    if (!canvas || !st || active_designer(app).kind() == DesignerKind::Universal ||
-        canvas == app.universal.overlay) return;
+    if (!canvas || !st ||
+        (active_designer(app).kind() == DesignerKind::Universal && canvas != app.universal.overlay)) return;
     if (st->hbar && st->vbar) return;
     const alg_rect zero{0.0f, 0.0f, 0.0f, 0.0f};
     if (!st->hbar) {
@@ -397,7 +402,9 @@ void sync_designer_scrollbars(alg_widget canvas) {
     if (!st || st->magic != kDesignerMagic || !st->app) return;
     IdeApp& app = *st->app;
     const alg_rect b = alg_widget_get_bounds(canvas);
-    if (active_designer(app).kind() == DesignerKind::Universal || canvas == app.universal.overlay) {
+    const bool is_uni = (active_designer(app).kind() == DesignerKind::Universal);
+    const bool is_uni_overlay = (canvas == app.universal.overlay && canvas != 0);
+    if (is_uni && !is_uni_overlay) {
         st->scroll_x = 0.0f;
         st->scroll_y = 0.0f;
         st->max_scroll_x = 0.0f;
@@ -411,8 +418,8 @@ void sync_designer_scrollbars(alg_widget canvas) {
         apply_designer_scrollbar_theme(app, st);
     }
 
-    const DesignerTrayLayout tray = compute_designer_tray_layout_cached(canvas, app, st, b, false);
-    const float tray_h = tray.visible ? tray.band.h : 0.0f;
+    const DesignerTrayLayout tray = compute_designer_tray_layout_cached(canvas, app, st, b, is_uni_overlay);
+    const float tray_h = (!is_uni_overlay && tray.visible) ? tray.band.h : 0.0f;
     const float avail_h = std::max(1.0f, b.h - tray_h);
     st->tray_h = tray_h;
 
@@ -467,6 +474,9 @@ void sync_designer_scrollbars(alg_widget canvas) {
         }
     }
     st->scroll_syncing = false;
+    if (is_uni_overlay && !app.universal.preview) {
+        universal::apply_design_scroll(app, st->scroll_x, st->scroll_y, st->view_w, st->view_h);
+    }
 }
 
 void reset_designer_scroll(alg_widget canvas) {
@@ -522,8 +532,8 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
     if (!portable && !overlay && std::fabs((tray.visible ? tray.band.h : 0.0f) - st->tray_h) > 0.5f) {
         sync_designer_scrollbars(self);
     }
-    const float sx = (!portable && !overlay) ? st->scroll_x : 0.0f;
-    const float sy = (!portable && !overlay) ? st->scroll_y : 0.0f;
+    const float sx = (!portable || overlay) ? st->scroll_x : 0.0f;
+    const float sy = (!portable || overlay) ? st->scroll_y : 0.0f;
     const alg_rect form_dst{b.x + static_cast<float>(app.form_x) - sx,
                             b.y + static_cast<float>(app.form_y) - sy,
                             static_cast<float>(app.form_w),
@@ -697,11 +707,11 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             const alg_color canvas_bg = app.light_theme ? alg_color{236, 236, 242, 255}
                                                         : alg_color{40, 40, 41, 255};
             if (!overlay) alg_canvas_fill_rect(info->canvas, &b, canvas_bg);
-            if (!overlay && !portable && st->hbar && st->vbar &&
+            if ((!portable || overlay) && st->hbar && st->vbar &&
                 (!st->theme_applied || st->theme_light != app.light_theme)) {
                 apply_designer_scrollbar_theme(app, st);
             }
-            if (!overlay && !portable && st->hbar && st->vbar &&
+            if ((!portable || overlay) && st->hbar && st->vbar &&
                 alg_widget_is_visible(st->hbar) && alg_widget_is_visible(st->vbar)) {
                 const alg_color corner_bg = app.light_theme ? alg_color{226, 228, 234, 255}
                                                             : alg_color{34, 34, 36, 255};
@@ -719,7 +729,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                     if (canvas) alg_canvas_pop_clip(canvas);
                 }
             } vp_clip;
-            if (!overlay && !portable) {
+            if (!portable || overlay) {
                 const float vw = (st->view_w > 0.0f) ? st->view_w : b.w;
                 const float vh = (st->view_h > 0.0f) ? st->view_h : b.h;
                 const alg_rect vp_rect{b.x, b.y, vw, vh};
@@ -904,7 +914,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
             }
             return 1;
         case ALG_WE_WHEEL: {
-            if (portable || overlay || is_project_windowless(app) || !info || info->delta == 0.0f) {
+            if ((portable && !overlay) || is_project_windowless(app) || !info || info->delta == 0.0f) {
                 return 0;
             }
             sync_designer_scrollbars(self);
@@ -932,7 +942,9 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
                 if (st->hbar) algui_scrollbar_set_value(st->hbar, st->scroll_x);
                 if (st->vbar) algui_scrollbar_set_value(st->vbar, st->scroll_y);
                 st->scroll_syncing = false;
-                if (app.native_host && !app.fne_host.is_bridged()) {
+                if (overlay) {
+                    universal::apply_design_scroll(app, st->scroll_x, st->scroll_y, st->view_w, st->view_h);
+                } else if (app.native_host && !app.fne_host.is_bridged()) {
                     const alg_rect host_r{b.x + static_cast<float>(app.form_x) - st->scroll_x,
                                           b.y + static_cast<float>(app.form_y) - st->scroll_y,
                                           static_cast<float>(app.form_w),
@@ -1622,6 +1634,18 @@ void populate_fne_property_grid(IdeApp& app, size_t unit_index) {
     if (!app.prop_grid || !app.fne_host.core_loaded()) return;
     const auto& live = designer.units(app);
     if (unit_index >= live.size()) return;
+
+    const std::string prev_unit_name =
+        (!app.live_props.empty() && app.live_props.front().name == "名称")
+            ? app.live_props.front().value_utf8
+            : std::string{};
+    const size_t prev_unit_index = app.selected_live_unit;
+    const bool prev_multi_mode = app.prop_grid_multi_mode;
+    const int32_t prev_scroll_row = algui_prop_grid_scroll_row(app.prop_grid);
+    const int32_t prev_sel_row = algui_prop_grid_selected(app.prop_grid);
+    const char* prev_sel_cstr = (prev_sel_row >= 0) ? algui_prop_grid_row_name(app.prop_grid, prev_sel_row) : nullptr;
+    const std::string prev_sel_name = prev_sel_cstr ? std::string(prev_sel_cstr) : std::string{};
+
     app.selected_live_unit = unit_index;
     app.live_props.clear();
     app.live_prop_bindings.clear();
@@ -1771,10 +1795,18 @@ void populate_fne_property_grid(IdeApp& app, size_t unit_index) {
                     }
                     rd.kind = ALGUI_PROP_ENUM;
                     rd.options_utf8 = opts_joined.c_str();
+                    if (bind.mixed) val_disp.clear();
+                } else if (is_prop_multiline_text_ellipsis(p)) {
+                    const bool has_multiline_or_long = !bind.mixed &&
+                        (p.value_utf8.find('\n') != std::string::npos ||
+                         p.value_utf8.find('\r') != std::string::npos ||
+                         p.value_utf8.size() > 512u);
+                    rd.kind = has_multiline_or_long ? ALGUI_PROP_ELLIPSIS : ALGUI_PROP_TEXT_ELLIPSIS;
+                    val_disp = bind.mixed ? std::string{} : format_prop_single_line_preview(p.value_utf8, 256u);
                 } else {
                     rd.kind = ALGUI_PROP_TEXT;
+                    if (bind.mixed) val_disp.clear();
                 }
-                if (bind.mixed) val_disp.clear();
                 break;
             case abi::PropertyKind::Color:
             case abi::PropertyKind::ColorTrans:
@@ -1788,9 +1820,25 @@ void populate_fne_property_grid(IdeApp& app, size_t unit_index) {
                     rd.flags |= ALGUI_PROP_FLAG_COLOR_ALLOW_DEFAULT;
                 }
                 break;
+            case abi::PropertyKind::Text:
+            case abi::PropertyKind::QueryText:
+            case abi::PropertyKind::QuerySql:
+                if (is_prop_multiline_text_ellipsis(p)) {
+                    const bool has_multiline_or_long = !bind.mixed &&
+                        (p.value_utf8.find('\n') != std::string::npos ||
+                         p.value_utf8.find('\r') != std::string::npos ||
+                         p.value_utf8.size() > 512u);
+                    rd.kind = has_multiline_or_long ? ALGUI_PROP_ELLIPSIS : ALGUI_PROP_TEXT_ELLIPSIS;
+                    val_disp = bind.mixed ? std::string{} : format_prop_single_line_preview(p.value_utf8, 256u);
+                } else {
+                    rd.kind = ALGUI_PROP_TEXT;
+                    val_disp = bind.mixed ? std::string{} : format_prop_single_line_preview(p.value_utf8, 256u);
+                }
+                break;
             default:
                 rd.kind = ALGUI_PROP_TEXT;
                 if (bind.mixed) val_disp.clear();
+                else val_disp = format_prop_single_line_preview(p.value_utf8, 256u);
                 break;
         }
 
@@ -1799,6 +1847,26 @@ void populate_fne_property_grid(IdeApp& app, size_t unit_index) {
         if (abi::HasFlag(p.state, abi::PropertyState::HasIndent)) rd.indent = 1;
         if (abi::HasFlag(p.state, abi::PropertyState::GroupLine)) rd.flags |= ALGUI_PROP_FLAG_GROUP_LINE;
         algui_prop_grid_add_row(app.prop_grid, &rd);
+    }
+    const bool same_target_refresh =
+        (prev_unit_index == unit_index && prev_multi_mode == app.prop_grid_multi_mode &&
+         (app.prop_grid_multi_mode || (!prev_unit_name.empty() && prev_unit_name == live[unit_index].name)));
+    if (same_target_refresh) {
+        int32_t restore_sel = -1;
+        if (!prev_sel_name.empty()) {
+            for (size_t i = 0; i < app.live_prop_bindings.size(); ++i) {
+                if (app.live_prop_bindings[i].item.name == prev_sel_name) {
+                    restore_sel = static_cast<int32_t>(i);
+                    break;
+                }
+            }
+        }
+        if (restore_sel >= 0) {
+            algui_prop_grid_set_selected(app.prop_grid, restore_sel);
+        }
+        if (prev_scroll_row > 0) {
+            algui_prop_grid_set_scroll_row(app.prop_grid, prev_scroll_row);
+        }
     }
     refresh_prop_event_combo(app);
 }

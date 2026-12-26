@@ -877,6 +877,14 @@ std::unique_ptr<DialogSession> open_lib_config_dialog(IdeApp& app, bool show,
             if (meta.from_project_dir) {
                 status_tag = "[工程目录] " + status_tag;
             }
+            if (!meta.is_core && !meta.is_com && app) {
+                const auto trust_st = library_trust_status(*app, s);
+                if (trust_st == core::LibTrustStatus::UntrustedModified) {
+                    status_tag = "[哈希与官方不符] " + status_tag;
+                } else if (trust_st == core::LibTrustStatus::UntrustedUnknown) {
+                    status_tag = "[未信任] " + status_tag;
+                }
+            }
             if (meta.in_use) {
                 status_tag = "[使用中] " + status_tag;
             }
@@ -1397,16 +1405,32 @@ std::unique_ptr<DialogSession> open_lib_config_dialog(IdeApp& app, bool show,
                                     "COM 包装支持库 [" + st->entries[real].file_name + "] 仅展示，不进入 .fne 沙盒探测");
                         } else if (st->entries[real].scanned_idx < st->app->fne_host.scanned_libraries().size()) {
                             const size_t sidx = st->entries[real].scanned_idx;
-                            std::string err;
-                            const bool ok = probe_scanned_library_and_cache(*st->app, sidx, err);
-                            const auto& updated = st->app->fne_host.scanned_libraries()[sidx];
-                            st->fill_item_from_summary(
-                                updated, st->entries[real], st->model.all_items[real].checked,
-                                st->model.all_items[real]);
-                            st->apply_current_filter(st->entries[real].stem);
-                            log_out(*st->app, ok ? ALG_CONSOLE_INFO : ALG_CONSOLE_WARN,
-                                    ok ? ("已在独立沙盒探测并缓存支持库: " + updated.name + " [" + updated.file_name + "]")
-                                       : ("探测支持库失败 [" + updated.file_name + "]: " + err));
+                            auto run_probe = [st, alive = st->alive, real, sidx]() {
+                                if (!alive || !*alive || !st->app) return;
+                                if (real >= st->entries.size() || sidx >= st->app->fne_host.scanned_libraries().size()) return;
+                                std::string err;
+                                const bool ok = probe_scanned_library_and_cache(*st->app, sidx, err);
+                                const auto& updated = st->app->fne_host.scanned_libraries()[sidx];
+                                st->fill_item_from_summary(
+                                    updated, st->entries[real], st->model.all_items[real].checked,
+                                    st->model.all_items[real]);
+                                st->apply_current_filter(st->entries[real].stem);
+                                log_out(*st->app, ok ? ALG_CONSOLE_INFO : ALG_CONSOLE_WARN,
+                                        ok ? ("已在独立沙盒探测并缓存支持库: " + updated.name + " [" + updated.file_name + "]")
+                                           : ("探测支持库失败 [" + updated.file_name + "]: " + err));
+                            };
+                            auto untrusted = collect_untrusted_selected_libraries(*st->app, {st->entries[real].stem});
+                            if (!untrusted.empty()) {
+                                ensure_libraries_trusted(
+                                    *st->app, "安全信任确认 — 探测未认证支持库", std::move(untrusted),
+                                    /*allow_safe_view=*/false,
+                                    [run_probe](int decision) {
+                                        if (decision == 2) run_probe();
+                                    },
+                                    sess.win);
+                            } else {
+                                run_probe();
+                            }
                         }
                     }
                 }
@@ -1457,18 +1481,33 @@ std::unique_ptr<DialogSession> open_lib_config_dialog(IdeApp& app, bool show,
                         selected_stems.push_back(st->entries[i].stem);
                     }
                 }
-                std::string summary;
-                const bool applied = apply_support_library_selection(
-                    *st->app, selected_stems, /*persist_settings=*/true, /*sync_project=*/true, &summary,
-                    /*persist_cache=*/true, /*allow_project_dir=*/!st->app->safe_view_only);
-                if (!summary.empty()) {
-                    log_out(*st->app, applied ? ALG_CONSOLE_INFO : ALG_CONSOLE_ERROR, summary);
-                    if (!applied) {
-                        st->set_count_status(summary, true);
-                        if (st->detail) alg_widget_set_text(st->detail, summary.c_str());
+                auto apply_and_close = [st, alive = st->alive, sess_ptr = &sess, selected_stems]() {
+                    if (!alive || !*alive || !st->app) return;
+                    std::string summary;
+                    const bool applied = apply_support_library_selection(
+                        *st->app, selected_stems, /*persist_settings=*/true, /*sync_project=*/true, &summary,
+                        /*persist_cache=*/true);
+                    if (!summary.empty()) {
+                        log_out(*st->app, applied ? ALG_CONSOLE_INFO : ALG_CONSOLE_ERROR, summary);
+                        if (!applied) {
+                            st->set_count_status(summary, true);
+                            if (st->detail) alg_widget_set_text(st->detail, summary.c_str());
+                        }
                     }
+                    if (applied) sess_ptr->request_close();
+                };
+                auto untrusted = collect_untrusted_selected_libraries(*st->app, selected_stems);
+                if (!untrusted.empty()) {
+                    ensure_libraries_trusted(
+                        *st->app, "安全信任确认 — 启用未认证支持库", std::move(untrusted),
+                        /*allow_safe_view=*/false,
+                        [apply_and_close](int decision) {
+                            if (decision == 2) apply_and_close();
+                        },
+                        sess.win);
+                } else {
+                    apply_and_close();
                 }
-                if (applied) sess.request_close();
             } else if (std::strcmp(cmd, "cancel") == 0) {
                 sess.request_close();
             }

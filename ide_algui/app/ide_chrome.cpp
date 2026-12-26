@@ -677,10 +677,10 @@ void rebuild_recent_files_menu(IdeApp& app) {
 
     add_item(-1, "N.新建工程（起始页）...", "Ctrl+Shift+N", 0, [&app]() { request_new_project_page(app); });
     add_item(-1, "O.打开工程...", "Ctrl+O", 0, [&app]() { request_open_eproject_dialog(app); });
-    add_item(-1, "打开工程目录 (e26)...", "", 0, [&app]() { request_open_ez_project_dir_dialog(app); });
+    add_item(-1, "打开文本目录工程 (.eproj)...", "", 0, [&app]() { request_open_ez_project_dir_dialog(app); });
     add_item(-1, "S.保存", "Ctrl+S", 0, [&app]() { (void)save_current_project(app, false); });
     add_item(-1, "A.另存为...", "Ctrl+Shift+S", 0, [&app]() { (void)save_current_project(app, true); });
-    add_item(-1, "导出为 .ez 目录工程 (e26)...", "", 0, [&app]() { request_export_ez_project_dialog(app); });
+    add_item(-1, "导出为文本目录工程 (.eproj)...", "", 0, [&app]() { request_export_ez_project_dialog(app); });
     add_item(-1, "导出为旧版二进制 .e...", "", 0, [&app]() { request_export_legacy_e_dialog(app); });
     add_item(-1, "B.历史备份与恢复...", "", 0, [&app]() { (void)open_backup_history_dialog(app, true); });
     add_item(-1, "C.关闭工程", "", 0, [&app]() { close_current_project_cmd(app); });
@@ -734,13 +734,6 @@ void rebuild_recent_files_menu(IdeApp& app) {
     }
     algui_menu_add_separator(app.recent_menu, -1);
     add_item(-1, "U.程序配置...", "", 0, [&app]() { open_program_config_dialog(app, true); });
-#ifdef _WIN32
-    add_item(-1, "打开设计窗", "", 0, [&app]() { open_doc_by_key(app, "form:0"); });
-#endif
-    add_item(-1, "打开代码页", "", 0, [&app]() { open_doc_by_key(app, "code:main"); });
-    algui_menu_add_separator(app.recent_menu, -1);
-    add_item(-1, "V.打印预览...", "", 0, [&app]() { open_print_preview_bar_dialog(app, true); });
-    add_item(-1, "P.打印状态...", "", 0, [&app]() { open_print_status_dialog(app, true); });
     algui_menu_add_separator(app.recent_menu, -1);
     add_item(-1, "X.退出", "Alt+F4", 0, [&app]() { request_exit_ide(app); });
     refresh_welcome_recent_list(app);
@@ -793,14 +786,10 @@ void rebuild_insert_menu(IdeApp& app) {
     algui_menu_add_separator(m_insert, -1);
     add_edit_item(-1, "插入资源...", "", 0, [&app]() { open_image_res_prop_dialog(app, true); });
     add_edit_item(-1, "批量导入资源...", "", 0, [&app]() { (void)open_batch_import_resources_dialog(app, true); });
-    add_top_item(-1, "图片组设置...", "", 0, [&app]() { open_image_group_dialog(app, true); });
-    add_top_item(-1, "图片浏览选择...", "", 0, [&app]() { open_image_browser_dialog(app, true); });
-    add_top_item(-1, "图片属性...", "", 0, [&app]() { open_image_prop_dialog(app, true); });
+    add_top_item(-1, "长文本输入...", "", 0, [&app]() { open_long_text_dialog(app, true); });
     algui_menu_add_separator(m_insert, -1);
     add_top_item(-1, "新建文件夹...", "", 0, [&app]() { create_folder_cmd(app, 0, 0); });
     add_top_item(-1, "T.整理文件夹...", "", 0, [&app]() { open_folder_organize_dialog(app, true); });
-    add_top_item(-1, "长文本输入...", "", 0, [&app]() { open_long_text_dialog(app, true); });
-    add_top_item(-1, "通用列表选择...", "", 0, [&app]() { open_list_select_dialog(app, true); });
 
     // 支持库插件插入菜单项（按当前启用支持库过滤）
     const auto enabled_stems = core::collect_enabled_library_stems(
@@ -956,6 +945,122 @@ void setup_title_menu(IdeApp& app) {
     auto m_view = make_popup_menu(app);
     app.view_menu = m_view;
     bind_top_menu_dispatch(m_view);
+    app.view_menu_checks = {};
+    const auto tb_menu = algui_menu_add_item(m_view, -1, "工具条", ALGUI_MENU_ITEM_SUB);
+    auto toggle_dock_slot = [&app](alg_widget slot) {
+        if (!app.dock || !slot) return;
+        alg_rect rc{};
+        const bool shown = algui_dock_pane_rect(app.dock, slot, &rc) != 0;
+        algui::DockPane(app.dock).set_pane_visible(slot, !shown);
+        sync_toolbar_state(app);
+        sync_view_menu_checks(app);
+    };
+    app.view_menu_checks.std_tb = add_top_item(m_view, tb_menu, "标准工具条", "", ALGUI_MENU_ITEM_CHECK, [&app, toggle_dock_slot]() {
+        toggle_dock_slot(app.slot_std_tb);
+    });
+    app.view_menu_checks.build_tb = add_top_item(m_view, tb_menu, "快速编译工具条", "", ALGUI_MENU_ITEM_CHECK, [&app, toggle_dock_slot]() {
+        toggle_dock_slot(app.slot_build_tb);
+    });
+    app.view_menu_checks.align_tb = add_top_item(m_view, tb_menu, "对齐工具条", "", ALGUI_MENU_ITEM_CHECK, [&app, toggle_dock_slot]() {
+        toggle_dock_slot(app.slot_align_tb);
+    });
+    app.view_menu_checks.statusbar = add_top_item(m_view, tb_menu, "状态条", "", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        if (!app.statusbar) return;
+        const bool shown = alg_widget_is_visible(app.statusbar) != 0;
+        alg_widget_set_visible(app.statusbar, shown ? 0 : 1);
+        if (app.root_col) algui_layout_apply(app.root_col);
+        if (app.window) alg_widget_invalidate(alg_window_root(app.window));
+        sync_view_menu_checks(app);
+    });
+    algui_menu_add_separator(m_view, tb_menu);
+    app.view_menu_checks.work_dock = add_top_item(m_view, tb_menu, "工作夹", "Alt+1", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        (void)execute_ide_accel_command(app, IDE_CMD_TOGGLE_WORK_DOCK);
+        sync_view_menu_checks(app);
+    });
+    app.view_menu_checks.status_dock = add_top_item(m_view, tb_menu, "状态夹", "Alt+2", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        (void)execute_ide_accel_command(app, IDE_CMD_TOGGLE_STATUS_DOCK);
+        sync_view_menu_checks(app);
+    });
+    app.view_menu_checks.work_and_status = add_top_item(m_view, tb_menu, "工作夹与状态夹", "Alt+3", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        (void)execute_ide_accel_command(app, IDE_CMD_TOGGLE_WORK_AND_STATUS_DOCK);
+        sync_view_menu_checks(app);
+    });
+    app.view_menu_checks.toolbox = add_top_item(m_view, tb_menu, "窗口组件箱", "Alt+4", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        if (!app.dock || !app.slot_toolbox) return;
+        alg_rect rc{};
+        const bool shown = algui_dock_pane_rect(app.dock, app.slot_toolbox, &rc) != 0;
+        app.toolbox_visible_pref = !shown;
+        algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, !shown);
+        if (!shown) algui::DockPane(app.dock).select(app.slot_toolbox);
+        sync_toolbar_state(app);
+        sync_view_menu_checks(app);
+    });
+    app.view_menu_checks.ai = add_top_item(m_view, tb_menu, "AI 助手", "Ctrl+Shift+A", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        if (!app.dock || !app.slot_ai) return;
+        alg_rect rc{};
+        const bool shown = algui_dock_pane_rect(app.dock, app.slot_ai, &rc) != 0;
+        if (shown) {
+            algui::DockPane(app.dock).set_pane_visible(app.slot_ai, false);
+        } else {
+            show_ai_panel(app, true);
+        }
+        sync_toolbar_state(app);
+        sync_view_menu_checks(app);
+    });
+    algui_menu_add_separator(m_view, tb_menu);
+    add_top_item(m_view, tb_menu, "恢复默认界面布局", "", 0, [&app]() {
+        reset_dock_layout_cmd(app);
+    });
+
+    const auto pane_menu = algui_menu_add_item(m_view, -1, "切换面板", ALGUI_MENU_ITEM_SUB);
+    add_top_item(m_view, pane_menu, "支持库", "", 0, [&app]() {
+        if (app.dock && app.slot_lib) {
+            app.dock_work_visible = true;
+            algui::DockPane(app.dock).set_pane_visible(app.slot_lib, true).select(app.slot_lib);
+            sync_view_menu_checks(app);
+        }
+    });
+    add_top_item(m_view, pane_menu, "程序树", "", 0, [&app]() {
+        if (app.dock && app.slot_prog) {
+            app.dock_work_visible = true;
+            algui::DockPane(app.dock).set_pane_visible(app.slot_prog, true).select(app.slot_prog);
+            sync_view_menu_checks(app);
+        }
+    });
+    add_top_item(m_view, pane_menu, "属性", "F4", 0, [&app]() {
+        (void)execute_ide_accel_command(app, IDE_CMD_FOCUS_PROP);
+        sync_view_menu_checks(app);
+    });
+    algui_menu_add_separator(m_view, pane_menu);
+    add_top_item(m_view, pane_menu, "提示", "", 0, [&app]() {
+        if (app.dock && app.slot_hint) {
+            app.dock_status_visible = true;
+            algui::DockPane(app.dock).set_pane_visible(app.slot_hint, true).select(app.slot_hint);
+            sync_view_menu_checks(app);
+        }
+    });
+    add_top_item(m_view, pane_menu, "错误列表", "", 0, [&app]() {
+        if (app.dock && app.slot_errors) {
+            app.dock_status_visible = true;
+            algui::DockPane(app.dock).set_pane_visible(app.slot_errors, true).select(app.slot_errors);
+            sync_view_menu_checks(app);
+        }
+    });
+    add_top_item(m_view, pane_menu, "输出", "", 0, [&app]() {
+        if (app.dock && app.slot_output) {
+            app.dock_status_visible = true;
+            algui::DockPane(app.dock).set_pane_visible(app.slot_output, true).select(app.slot_output);
+            sync_view_menu_checks(app);
+        }
+    });
+    add_top_item(m_view, pane_menu, "查找符号结果", "", 0, [&app]() {
+        if (app.dock && app.slot_sym) {
+            app.dock_status_visible = true;
+            algui::DockPane(app.dock).set_pane_visible(app.slot_sym, true).select(app.slot_sym);
+            sync_view_menu_checks(app);
+        }
+    });
+
     const auto ui_menu = algui_menu_add_item(m_view, -1, "全平台界面", ALGUI_MENU_ITEM_SUB);
     add_top_item(m_view, ui_menu, "返回设计页", "", 0, [&app]() { open_universal_designer(app); });
     add_top_item(m_view, ui_menu, "桌面预览", "", 0, [&app]() { universal::preview(app, 1); });
@@ -973,44 +1078,6 @@ void setup_title_menu(IdeApp& app) {
         if (active_designer(app).kind() == DesignerKind::Universal) open_doc_by_key(app, "code:constants");
     });
     algui_menu_add_separator(m_view, -1);
-    add_top_item(m_view, -1, "支持库", "", 0, [&app]() {
-        if (app.dock && app.slot_lib) algui::DockPane(app.dock).set_pane_visible(app.slot_lib, true).select(app.slot_lib);
-    });
-    add_top_item(m_view, -1, "程序树", "Alt+1", 0, [&app]() {
-        if (app.dock && app.slot_prog) {
-            app.dock_work_visible = true;
-            algui::DockPane(app.dock).set_pane_visible(app.slot_prog, true).select(app.slot_prog);
-        }
-    });
-    add_top_item(m_view, -1, "属性", "F4", 0, [&app]() {
-        (void)execute_ide_accel_command(app, IDE_CMD_FOCUS_PROP);
-    });
-    add_top_item(m_view, -1, "窗口组件箱", "Alt+4", 0, [&app]() {
-        if (app.dock && app.slot_toolbox) {
-            app.toolbox_visible_pref = true;
-            algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, true);
-        }
-    });
-    add_top_item(m_view, -1, "AI 助手", "Ctrl+Shift+A", 0, [&app]() {
-        show_ai_panel(app, true);
-    });
-    algui_menu_add_separator(m_view, -1);
-    add_top_item(m_view, -1, "提示", "Alt+2", 0, [&app]() {
-        if (app.dock && app.slot_hint) {
-            app.dock_status_visible = true;
-            algui::DockPane(app.dock).set_pane_visible(app.slot_hint, true).select(app.slot_hint);
-        }
-    });
-    add_top_item(m_view, -1, "错误列表", "", 0, [&app]() {
-        if (app.dock && app.slot_errors) algui::DockPane(app.dock).set_pane_visible(app.slot_errors, true).select(app.slot_errors);
-    });
-    add_top_item(m_view, -1, "输出", "", 0, [&app]() {
-        if (app.dock && app.slot_output) algui::DockPane(app.dock).set_pane_visible(app.slot_output, true).select(app.slot_output);
-    });
-    add_top_item(m_view, -1, "查找符号结果", "", 0, [&app]() {
-        if (app.dock && app.slot_sym) algui::DockPane(app.dock).set_pane_visible(app.slot_sym, true).select(app.slot_sym);
-    });
-    algui_menu_add_separator(m_view, -1);
     app.view_menu_grid_id = add_top_item(m_view, -1, "显示对齐点阵", "", ALGUI_MENU_ITEM_CHECK, [&app]() {
         toggle_design_grid_cmd(app);
     });
@@ -1023,7 +1090,6 @@ void setup_title_menu(IdeApp& app) {
     if (app.view_menu_tray_id >= 0) {
         algui_menu_set_item_check(m_view, app.view_menu_tray_id, app.general_settings.nonvisual_component_tray ? 1 : 0);
     }
-    add_top_item(m_view, -1, "K.书签跳转...", "Ctrl+F7", 0, [&app]() { open_bookmark_jump_dialog(app, true); });
     add_top_item(m_view, -1, "切换组件箱视图 (列表/图标/平铺)", "", 0, [&app]() { cycle_toolbox_mode(app); });
     add_top_item(m_view, -1, "全部折叠子程序与流程块", "", 0, [&app]() {
         if (auto ce = app.active_code_editor()) algui_code_editor_fold_all(ce, 1);
@@ -1039,13 +1105,6 @@ void setup_title_menu(IdeApp& app) {
     bind_top_menu_dispatch(m_insert);
     app.insert_menu = m_insert;
     rebuild_insert_menu(app);
-
-    // B.数据库
-    auto m_db = make_popup_menu(app);
-    bind_top_menu_dispatch(m_db);
-    algui_menu_add_item(m_db, -1, "结构编辑器", 0);
-    algui_menu_add_item(m_db, -1, "记录查看器", 0);
-    algui_menu_add_item(m_db, -1, "导入/导出数据", 0);
 
     // R.运行
     auto m_run = make_popup_menu(app);
@@ -1066,8 +1125,10 @@ void setup_title_menu(IdeApp& app) {
     add_top_item(m_run, -1, "G.到现行执行位置", "Ctrl+.", 0, [&app]() {
         (void)execute_ide_accel_command(app, IDE_CMD_GOTO_EXEC_ROW);
     });
-    add_top_item(m_run, -1, "N.到运行时错误位置...", "", 0, [&app]() {
-        if (!debug_goto_error_location_cmd(app)) open_runtime_error_loc_dialog(app, true);
+    add_top_item(m_run, -1, "N.到运行时错误位置", "", 0, [&app]() {
+        if (!debug_goto_error_location_cmd(app)) {
+            show_ide_toast(app, "当前没有运行时错误位置", 1);
+        }
     });
 
     // C.编译
@@ -1085,13 +1146,6 @@ void setup_title_menu(IdeApp& app) {
     app.build_menu_android_id = add_edit_item(m_build, -1, "Android 打包设置...", "", 0, [&app]() {
         open_android_settings(app);
     });
-    algui_menu_add_separator(m_build, -1);
-    add_top_item(m_build, -1, "D.独立编译依赖选择...", "", 0, [&app]() { open_standalone_deps_dialog(app, true); });
-    add_top_item(m_build, -1, "批量编译...", "", 0, [&app]() { open_batch_compile_dialog(app, true); });
-    algui_menu_add_separator(m_build, -1);
-    add_top_item(m_build, -1, "写出依赖文件询问...", "", 0, [&app]() { open_deps_ask_dialog(app, true); });
-    add_top_item(m_build, -1, "编译错误：新增变量...", "", 0, [&app]() { open_missing_var_dialog(app, true); });
-    add_top_item(m_build, -1, "编译错误：新增常量...", "", 0, [&app]() { open_missing_const_dialog(app, true); });
 
     // T.工具
     // TODO: 原版「COM 类型库/OCX -> 支持库」封装工具还没做
@@ -1100,6 +1154,7 @@ void setup_title_menu(IdeApp& app) {
     add_edit_item(m_tools, -1, "M.菜单编辑器...", "Ctrl+E", 0, [&app]() { open_menu_editor_dialog(app, true); });
     add_edit_item(m_tools, -1, "L.支持库配置...", "", 0, [&app]() { open_lib_config_dialog(app, true); });
     add_top_item(m_tools, -1, "支持库包管理...", "", 0, [&app]() { open_pkg_manager_dialog(app, true); });
+    add_top_item(m_tools, -1, "安装新支持库...", "", 0, [&app]() { open_install_lib_dialog(app, true); });
     add_top_item(m_tools, -1, "O.系统配置...", "", 0, [&app]() { open_sys_config_dialog(app, true); });
     add_top_item(m_tools, -1, "AI 模型设置...", "", 0, [&app]() { (void)open_ai_settings_dialog(app, true); });
 #ifdef _WIN32
@@ -1135,7 +1190,6 @@ void setup_title_menu(IdeApp& app) {
     add_edit_item(m_tools, -1, "一键更新全部模块引用", "", 0, [&app]() { reload_all_project_modules_cmd(app); });
     add_edit_item(m_tools, -1, "缺失模块重定位...", "", 0, [&app]() { open_missing_module_dialog(app, true); });
     add_top_item(m_tools, -1, "F.在模块及支持库中查找...", "Ctrl+Shift+F", 0, [&app]() { open_lib_module_search_dialog(app, true); });
-    add_top_item(m_tools, -1, "C.数字签名或验证...", "", 0, [&app]() { open_code_sign_dialog(app, true); });
     algui_menu_add_separator(m_tools, -1);
     add_top_item(m_tools, -1, "组件模板收藏箱...", "", 0, [&app]() { (void)open_widget_preset_box_dialog(app, true); });
     add_top_item(m_tools, -1, "屏幕吸管取色...", "Ctrl+Alt+C", 0, [&app]() { (void)open_screen_color_picker_dialog(app, true); });
@@ -1147,12 +1201,7 @@ void setup_title_menu(IdeApp& app) {
             ? "已启用右键拖拽鼠标手势（←后退 / →前进 / ↓→关闭标签 / ↑切设计代码 / ↓运行）"
             : "已关闭右键鼠标手势");
     });
-    add_top_item(m_tools, -1, "名称词组编辑...", "", 0, [&app]() { open_phrase_editor_dialog(app, true); });
-    add_top_item(m_tools, -1, "安装新支持库...", "", 0, [&app]() { open_install_lib_dialog(app, true); });
     add_top_item(m_tools, -1, "字体选择...", "", 0, [&app]() { open_ide_font_dialog(app, true); });
-    algui_menu_add_separator(m_tools, -1);
-    add_top_item(m_tools, -1, "G.全部对话框索引 (46 个)...", "", 0, [&app]() { open_dialog_gallery_dialog(app, true); });
-    add_top_item(m_tools, -1, "切换暗色 / 亮色主题 (VS 2026)", "", 0, [&app]() { toggle_ide_theme(app); });
 
     // W.窗口
     auto m_win = make_popup_menu(app);
@@ -1168,15 +1217,12 @@ void setup_title_menu(IdeApp& app) {
     add_top_item(m_win, -1, "关闭其他标签页", "", 0, [&app]() { (void)close_other_doc_tabs_cmd(app); });
     add_top_item(m_win, -1, "关闭全部标签页", "", 0, [&app]() { (void)close_all_closable_doc_tabs_cmd(app); });
     algui_menu_add_separator(m_win, -1);
-    add_top_item(m_win, -1, "重置停靠布局", "", 0, [&app]() { reset_dock_layout_cmd(app); });
+    add_top_item(m_win, -1, "恢复默认界面布局", "", 0, [&app]() { reset_dock_layout_cmd(app); });
 
     // H.帮助
     auto m_help = make_popup_menu(app);
     bind_top_menu_dispatch(m_help);
     add_top_item(m_help, -1, "查看命令/符号文档", "F1", 0, [&app]() { (void)show_context_help_cmd(app); });
-    algui_menu_add_separator(m_help, -1);
-    add_top_item(m_help, -1, "全部 IDE 对话框索引 (46 个)...", "", 0, [&app]() { open_dialog_gallery_dialog(app, true); });
-    add_top_item(m_help, -1, "帮助安装等待提示...", "", 0, [&app]() { open_loading_tip_dialog(app, true); });
     algui_menu_add_separator(m_help, -1);
     add_top_item(m_help, -1, "检查更新...", "", 0, [&app]() { open_update_dialog(app, true); });
     add_top_item(m_help, -1, "更新日志...", "", 0, [&app]() { open_changelog_dialog(app, true); });
@@ -1184,12 +1230,15 @@ void setup_title_menu(IdeApp& app) {
 
     const struct { const char* title; alg_widget menu; } items[] = {
         {"F.程序", m_prog}, {"E.编辑", m_edit}, {"V.查看", m_view}, {"I.插入", m_insert},
-        {"B.数据库", m_db}, {"R.运行", m_run}, {"C.编译", m_build}, {"T.工具", m_tools},
+        {"R.运行", m_run}, {"C.编译", m_build}, {"T.工具", m_tools},
         {"W.窗口", m_win}, {"H.帮助", m_help},
     };
     for (const auto& it : items) algui_menu_bar_add(app.menu_bar, it.title, it.menu);
+    alg_widget_on_focus(app.menu_bar, [](alg_widget, int32_t focused, void* u) {
+        if (focused != 0 && u) sync_view_menu_checks(*static_cast<IdeApp*>(u));
+    }, &app);
     alg_rect last{};
-    if (algui_menu_bar_item_rect(app.menu_bar, 9, &last)) {
+    if (algui_menu_bar_item_rect(app.menu_bar, static_cast<int32_t>(std::size(items)) - 1, &last)) {
         const float menu_w = std::ceil(last.x - b.x + last.w);
         constexpr float kModGap = 4.0f;
         constexpr float kModW = 54.0f;
@@ -1527,6 +1576,8 @@ void sync_toolbar_state(IdeApp& app) {
         if (checked) flags |= ALGUI_TOOL_ITEM_CHECKED;
         if (old != flags) algui_toolbar_set_item_flags(bar, i, flags);
     };
+    sync_view_menu_checks(app);
+
     const int n = app.std_toolbar ? algui_toolbar_count(app.std_toolbar) : 0;
     for (int i = 0; i < n; ++i) {
         if (algui_toolbar_item_kind(app.std_toolbar, i) != ALGUI_TOOL_ITEM_BUTTON) continue;
@@ -1865,6 +1916,80 @@ bool apply_prop_grid_blob_change(IdeApp& app, int32_t row, const std::vector<uin
 }
 
 
+bool is_prop_multiline_text_ellipsis(const FnePropertyItem& p) {
+    namespace abi = edk::abi;
+    if (p.is_readonly) return false;
+    if (p.index == -1 || p.name == "名称" || p.extra_utf8 == "name") return false;
+    if (p.extra_utf8 == "class" || p.extra_utf8 == "style.padding" || p.extra_utf8 == "style.margin") {
+        return false;
+    }
+    if (p.kind == abi::PropertyKind::Text ||
+        p.kind == abi::PropertyKind::QueryText ||
+        p.kind == abi::PropertyKind::QuerySql) {
+        return true;
+    }
+    if (p.kind == abi::PropertyKind::EditPickText && p.choices.empty()) {
+        return true;
+    }
+    return false;
+}
+
+std::string format_prop_single_line_preview(std::string_view raw, size_t max_bytes) {
+    if (raw.find('\n') == std::string_view::npos &&
+        raw.find('\r') == std::string_view::npos &&
+        raw.size() <= max_bytes) {
+        return std::string(raw);
+    }
+    std::string out;
+    out.reserve(std::min<size_t>(raw.size(), max_bytes) + 8u);
+    bool truncated = false;
+    for (size_t i = 0; i < raw.size();) {
+        if (raw[i] == '\r' || raw[i] == '\n') {
+            if (raw[i] == '\r' && i + 1 < raw.size() && raw[i + 1] == '\n') i += 2;
+            else ++i;
+            static constexpr std::string_view kNlMarker = " ↵ ";
+            if (out.size() + kNlMarker.size() > max_bytes) {
+                truncated = true;
+                break;
+            }
+            out.append(kNlMarker);
+            continue;
+        }
+        const unsigned char lead = static_cast<unsigned char>(raw[i]);
+        size_t clen = 1u;
+        if ((lead & 0xE0u) == 0xC0u) clen = 2u;
+        else if ((lead & 0xF0u) == 0xE0u) clen = 3u;
+        else if ((lead & 0xF8u) == 0xF0u) clen = 4u;
+        if (i + clen > raw.size()) clen = raw.size() - i;
+        if (out.size() + clen > max_bytes) {
+            truncated = true;
+            break;
+        }
+        out.append(raw.substr(i, clen));
+        i += clen;
+    }
+    if (truncated) out += "...";
+    return out;
+}
+
+std::string normalize_prop_text_newlines(std::string_view text, bool use_crlf) {
+    std::string out;
+    out.reserve(text.size() + (use_crlf ? 16u : 0u));
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\r') {
+            if (i + 1 < text.size() && text[i + 1] == '\n') ++i;
+            if (use_crlf) out += "\r\n";
+            else out.push_back('\n');
+        } else if (text[i] == '\n') {
+            if (use_crlf) out += "\r\n";
+            else out.push_back('\n');
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
 bool apply_prop_grid_value_change(IdeApp& app, int32_t row, const std::string& v, uint32_t col) {
     return active_designer(app).apply_property(app, row, v, col);
 }
@@ -1957,6 +2082,27 @@ void handle_prop_grid_action(IdeApp& app, int32_t row) {
                 (void)apply_prop_grid_value_change(app, row, path, ALGUI_PROP_COLOR_UNSET);
             },
             true);
+        return;
+    }
+
+    // 3.5) 文本型属性（UD_TEXT / QueryText / QuerySql / 无候选 EditPickText -> 弹出“请输入文本:”多行对话框）
+    if (is_prop_multiline_text_ellipsis(p)) {
+        const std::string init_txt = bind.mixed ? std::string{} : p.value_utf8;
+        const DesignerKind dk = active_designer(app).kind();
+        const std::string title = bind.targets.size() > 1u
+            ? ("请输入文本: (批量 " + std::to_string(bind.targets.size()) + " 个组件)")
+            : std::string("请输入文本:");
+        const std::string prompt = bind.targets.size() > 1u
+            ? ("批量编辑 " + std::to_string(bind.targets.size()) + " 个组件的属性「" + p.name + "」（支持回车换行与导入文本）：")
+            : ("编辑属性「" + p.name + "」文本内容（支持回车换行与导入文本）：");
+        open_long_text_dialog(
+            app, true, nullptr, init_txt,
+            [&app, row, dk](const std::string& lf_txt) {
+                if (active_designer(app).kind() != dk) return;
+                const std::string payload = normalize_prop_text_newlines(lf_txt, dk == DesignerKind::Win32);
+                (void)apply_prop_grid_value_change(app, row, payload, ALGUI_PROP_COLOR_UNSET);
+            },
+            title, prompt);
         return;
     }
 
@@ -2246,6 +2392,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     algui_dock_set_pane_key(app.dock, app.slot_std_tb,     "std_tb");
     algui_dock_set_pane_key(app.dock, app.slot_build_tb,   "build_tb");
     algui_dock_set_pane_key(app.dock, app.slot_align_tb,   "align_tb");
+    // 保留一份干净的出厂默认停靠布局快照，供「恢复默认界面布局」真正一键还原位置、比例与可见性
+    if (const char* def_json = algui_dock_export_layout(app.dock); def_json && *def_json) {
+        app.default_dock_layout_json = def_json;
+    }
     if (!app.suppress_mru_persist && !app.general_settings.dock_layout.empty()) {
         // 此时输出面板尚未挂载，导入失败直接保留默认布局。
         algui_dock_import_layout(app.dock, app.general_settings.dock_layout.c_str());
@@ -2326,6 +2476,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         }
     }
     enrich_scanned_from_cache(app);
+    refresh_official_lib_manifest(app);
     refresh_offline_meta_catalog(app);
     if (app.fne_host.core_loaded()) {
         (void)app.fne_host.populate_sdk_metadata(app.sdk_meta, eobjparse::text::Charset::Gbk);

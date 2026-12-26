@@ -2687,12 +2687,16 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
 
                 for (int row_i = 0; row_i * 3 < kFieldCount; ++row_i) {
                     auto row_w = algui::row(algui::Ui(grid)).gap(12.0f);
-                    algui::layout_item(row_w.handle()).height(28.0f);
+                    algui::layout_item(row_w.handle()).height(26.0f);
                     for (int col_i = 0; col_i < 3; ++col_i) {
                         const int idx = row_i * 3 + col_i;
-                        if (idx >= kFieldCount) break;
+                        if (idx >= kFieldCount) {
+                            auto pad = algui::row(algui::Ui(row_w.handle()));
+                            algui::layout_item(pad.handle()).flex_grow(1.0f).height(24.0f);
+                            continue;
+                        }
                         auto cell = algui::row(algui::Ui(row_w.handle())).gap(5.0f);
-                        algui::layout_item(cell.handle()).flex_grow(1.0f).height(26.0f);
+                        algui::layout_item(cell.handle()).flex_grow(1.0f).height(24.0f);
 
                         alg_widget lbl = alg_label_create(cell.handle(), &zr, kColorFields[idx].label);
                         alg_widget_set_font_size(lbl, 12.0f);

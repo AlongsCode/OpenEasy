@@ -52,8 +52,10 @@ void run_core_tests_attrs_flow(CoreTestContext& ctx) {
         const auto vals = collect_ide_completions(q);
         q.line_utf8 = "PRO 且 (Lin)"; q.caret_byte = q.line_utf8.size() - 1;
         const auto suf = collect_ide_completions(q);
-        req(has_completion_label(vals, "PRO=真") && has_completion_label(vals, "Linux=真") &&
-            !suf.items.empty() && suf.replace_start == q.line_utf8.find("Lin") &&
+        req(has_completion_label(vals, "PRO=真") && has_completion_label(vals, "LINUX=真") &&
+            has_completion_label(vals, "WINDOWS=真") && has_completion_label(vals, "X86=真") &&
+            !suf.items.empty() && has_completion_label(suf, "LINUX=真") &&
+            suf.replace_start == q.line_utf8.find("Lin") &&
             !commit_assembly_source(doc.raw, 0,
                 ".程序集 程序集1\n.子程序 _启动子程序, 整数型\n.属性 启用条件, Windows 或\n返回 (0)\n", sdk, cr),
             "启用条件补全与非法表达式拦截");

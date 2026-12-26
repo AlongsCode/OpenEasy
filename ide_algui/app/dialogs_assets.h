@@ -54,7 +54,11 @@ std::unique_ptr<DialogSession> open_folder_organize_dialog(
     IdeApp& app, bool show = true, bool* out_zero_diag = nullptr);
 
 std::unique_ptr<DialogSession> open_long_text_dialog(
-    IdeApp& app, bool show = true, bool* out_zero_diag = nullptr);
+    IdeApp& app, bool show = true, bool* out_zero_diag = nullptr,
+    const std::string& initial_text_utf8 = {},
+    std::function<void(const std::string&)> on_confirm = nullptr,
+    const std::string& title_override_utf8 = {},
+    const std::string& prompt_override_utf8 = {});
 
 std::unique_ptr<DialogSession> open_password_input_dialog(
     IdeApp& app, bool show = true, bool* out_zero_diag = nullptr,

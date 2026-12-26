@@ -703,6 +703,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         .show_gutter_marks(true);
     populate_krnln_syntax_words(ce, &app.sdk_meta, active_project_target_os(app));
     sync_global_word_list(app, ce);
+    sync_defined_macro_words(app, ce);
     apply_code_editor_settings_to_widget(app, ce);
 
     app.intellisense.on_after_apply = [&app](alg_widget ed) {

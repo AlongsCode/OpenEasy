@@ -162,7 +162,7 @@
                   "type": "column",
                   "class": "dlg-tab-page",
                   "children": [
-                    { "type": "label", "class": "dlg-label", "text": "★ 表示当前方案。Windows / Linux、x86 / x64、调试版等由编译器自动提供。" },
+                    { "type": "label", "class": "dlg-label", "text": "★ 表示当前方案。WINDOWS / LINUX、X86 / X64、调试版等由编译器自动提供。" },
                     {
                       "type": "row",
                       "class": "dlg-body",

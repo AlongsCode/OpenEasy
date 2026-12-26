@@ -1065,6 +1065,8 @@ void checkTargetPlatform(const projection::Input& input, text::Charset charset,
     for (const auto &pd : semantics::CheckTargetPlatformSupport(
              input, charset, spec.toExtOs(),
              findLibMeta, findLibTypeMeta, nullptr, &packages)) {
+        if (pd.diagnostic.severity != Severity::Error)
+            continue;
         if (pd.hasStatementOffset) {
             diagnostics.push_back(std::format(
                 "错误({}): {} {}",

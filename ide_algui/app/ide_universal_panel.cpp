@@ -486,4 +486,17 @@ bool apply_source(IdeApp& app, bool silent) {
     return true;
 }
 
+void refresh_theme(IdeApp& app) {
+    auto& u = app.universal;
+    if (!u.tools && !u.inspector) return;
+    theme(app);
+    if (u.overlay) {
+        sync_designer_scrollbars(u.overlay);
+        alg_widget_invalidate(u.overlay);
+    }
+    if (u.tools) alg_widget_invalidate(u.tools);
+    if (u.inspector) alg_widget_invalidate(u.inspector);
+    if (u.canvas) alg_widget_invalidate(u.canvas);
+}
+
 } // namespace easycore_ide::universal

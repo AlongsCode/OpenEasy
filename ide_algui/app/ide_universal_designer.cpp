@@ -605,6 +605,43 @@ static eobjparse::universal::InitialPages initial_pages(const IdeApp& app) {
     return graph;
 }
 
+static void shift_widget_subtree(alg_widget w, float dx, float dy) {
+    if (!w) return;
+    alg_rect r = alg_widget_get_bounds(w);
+    r.x += dx;
+    r.y += dy;
+    alg_widget_set_bounds(w, &r);
+    const int32_t n = alg_widget_child_count(w);
+    for (int32_t i = 0; i < n; ++i) {
+        shift_widget_subtree(alg_widget_child_at(w, i), dx, dy);
+    }
+}
+
+void apply_design_scroll(IdeApp& app, float scroll_x, float scroll_y, float view_w, float view_h) {
+    auto& u = app.universal;
+    if (u.updating || u.preview || !u.overlay || !u.surface || !u.view) return;
+    const alg_rect work = alg_widget_get_bounds(u.overlay);
+    const float vw = (view_w > 1.0f) ? std::min(view_w, work.w) : work.w;
+    const float vh = (view_h > 1.0f) ? std::min(view_h, work.h) : work.h;
+    const alg_rect vp{work.x, work.y, std::max(1.0f, vw), std::max(1.0f, vh)};
+    alg_widget_set_bounds(u.surface, &vp);
+    alg_widget_set_style_number(u.surface, ALGUI_STYLE_CONTENT_HEIGHT, 1.0f, ALG_STYLE_ANY_STATE);
+    algui_scroll_view_set_offset(u.surface, 0.0f);
+    if (u.chrome) alg_widget_set_bounds(u.chrome, &vp);
+
+    const float want_x = work.x + static_cast<float>(app.form_x) - scroll_x;
+    const float want_y = work.y + static_cast<float>(app.form_y) - scroll_y;
+    const alg_rect cur = alg_widget_get_bounds(u.view);
+    const float dx = want_x - cur.x;
+    const float dy = want_y - cur.y;
+    if (std::fabs(dx) > 0.01f || std::fabs(dy) > 0.01f) {
+        shift_widget_subtree(u.view, dx, dy);
+    }
+    u.screen_rect.x = want_x;
+    u.screen_rect.y = want_y;
+    if (u.canvas) alg_widget_invalidate(u.canvas);
+}
+
 static bool render(IdeApp& app, std::string json, std::string css, bool force = false) {
     auto& u = app.universal;
     const auto* model = active_form(app);
@@ -645,10 +682,23 @@ static bool render(IdeApp& app, std::string json, std::string css, bool force = 
     };
     const int w = dimension("width", 400), h = dimension("height", 280);
     const auto work = layout_panel(app, b);
+    app.form_w = w;
+    app.form_h = h;
+    alg_widget_set_bounds(u.overlay, &work);
 
     float view_w = float(w), view_h = float(h);
-    float ox = work.x + float(app.form_x), oy = work.y + float(app.form_y);
-    float content_h = work.h;
+    float sx = 0.0f, sy = 0.0f;
+    alg_rect surf_rect = work;
+    if (!u.preview) {
+        sync_designer_scrollbars(u.overlay);
+        designer_scroll_offset(u.overlay, sx, sy);
+        if (auto* st = static_cast<DesignerCanvasState*>(alg_widget_user_data(u.overlay))) {
+            if (st->view_w > 1.0f) surf_rect.w = std::min(st->view_w, work.w);
+            if (st->view_h > 1.0f) surf_rect.h = std::min(st->view_h, work.h);
+        }
+    }
+    float ox = work.x + float(app.form_x) - sx, oy = work.y + float(app.form_y) - sy;
+    float content_h = u.preview ? work.h : 1.0f;
 
     if (u.preview) {
         if (u.device == 1) {
@@ -681,9 +731,9 @@ static bool render(IdeApp& app, std::string json, std::string css, bool force = 
     const alg_rect box{ox, oy, view_w, view_h};
     u.screen_rect = box;
 
+    alg_widget_set_bounds(u.surface, &surf_rect);
+    alg_widget_set_style_number(u.surface, ALGUI_STYLE_CONTENT_HEIGHT, content_h, ALG_STYLE_ANY_STATE);
     algui_scroll_view_set_offset(u.surface, 0);
-    alg_widget_set_bounds(u.surface, &work);
-    alg_widget_set_bounds(u.overlay, &work);
 
     // 自由定位容器内将节点 rect 偏移到画布坐标；自动布局容器内保留节点相对宽高
     const std::string root_mode = layout_mode_of(tree.window, true);
@@ -804,7 +854,7 @@ static bool render(IdeApp& app, std::string json, std::string css, bool force = 
 
     alg_widget_set_style_number(u.surface, ALGUI_STYLE_CONTENT_HEIGHT, content_h, ALG_STYLE_ANY_STATE);
     alg_widget_set_visible(u.overlay, !u.preview);
-    if (u.chrome) alg_widget_set_bounds(u.chrome, &work);
+    if (u.chrome) alg_widget_set_bounds(u.chrome, &surf_rect);
     if (u.touch_layer) {
         alg_widget_set_bounds(u.touch_layer, &box);
         alg_widget_set_visible(u.touch_layer, u.preview && u.touch_sim ? 1 : 0);
@@ -856,6 +906,10 @@ void mount(IdeApp& app, int32_t tab_index) {
     const alg_widget_class tc_cls{sizeof(alg_widget_class), touch_class, sizeof(UniversalWidgetRef), ALG_WCF_INTERACTIVE, ALG_CURSOR_HAND, touch_capture_proc, nullptr};
     alg_widget_class_register(app.engine, &tc_cls);
 
+    // 先隐藏并清空传统 Win32 的 .ui.ez 侧栏，避免切到全平台工程后旧窗口源码栏残留占位
+    sync_win32_dsl_panel(app);
+    if (tab.page) algui_layout_apply(tab.page);
+
     auto& u = app.universal;
     auto b = alg_widget_get_bounds(app.universal.canvas);
     u.surface = alg_widget_create_ex(app.universal.canvas, ALGUI_CLASS_SCROLL_VIEW, &b);
@@ -879,6 +933,7 @@ void mount(IdeApp& app, int32_t tab_index) {
 
 void activate(IdeApp& app, int32_t tab_index) {
     if (tab_index < 0 || static_cast<size_t>(tab_index) >= app.doc_list.size()) return;
+    sync_win32_dsl_panel(app);
     auto& u = app.universal;
     const auto canvas = app.doc_list[tab_index].canvas;
     if (!canvas || u.updating) return;

@@ -280,6 +280,11 @@ IdeCodeColorScheme preset_ide_code_colors(std::string_view id, bool light_theme)
     c.member = light ? "#000000" : "#D6BBEF";
     c.parameter = light ? "#000000" : "#A1DDCB";
     c.inactive = light ? "#6D717C" : "#A0A4AE";
+    c.macro = light ? "#881798"
+        : id == "high_contrast" ? "#F0A3FF"
+        : id == "ocean_blue" ? "#DC9EFF"
+        : id == "vs2026_dark" ? "#CE84E8"
+        : "#D28CE8";
     c.header = classic ? "#303036" : "#00000000";
     c.header_text = classic ? "#B6BAC5" : light ? "#000000" : "#AAAAAA";
     c.rule = classic ? "#39393F" : light ? "#888888" : "#3C3C3C";

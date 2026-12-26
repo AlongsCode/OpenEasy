@@ -1748,16 +1748,69 @@ bool cycle_doc_tab_cmd(IdeApp& app, int32_t delta) {
 }
 
 
+static bool dock_slot_is_shown(const IdeApp& app, alg_widget slot) {
+    if (!app.dock || !slot) return false;
+    alg_rect rc{};
+    if (algui_dock_pane_rect(app.dock, slot, &rc) != 0) return true;
+    const alg_window host_win = alg_widget_window(app.dock);
+    const alg_window slot_win = alg_widget_window(slot);
+    return slot_win != 0 && host_win != 0 && slot_win != host_win &&
+           alg_widget_is_visible(slot) != 0;
+}
+
+void sync_view_menu_checks(IdeApp& app) {
+    const bool work_shown = dock_slot_is_shown(app, app.slot_lib) ||
+                            dock_slot_is_shown(app, app.slot_prog) ||
+                            dock_slot_is_shown(app, app.slot_prop);
+    const bool status_shown = dock_slot_is_shown(app, app.slot_hint) ||
+                              dock_slot_is_shown(app, app.slot_errors) ||
+                              dock_slot_is_shown(app, app.slot_output) ||
+                              dock_slot_is_shown(app, app.slot_sym) ||
+                              dock_slot_is_shown(app, app.slot_stk) ||
+                              dock_slot_is_shown(app, app.slot_var) ||
+                              dock_slot_is_shown(app, app.slot_wat) ||
+                              dock_slot_is_shown(app, app.slot_telemetry);
+    if (app.dock) {
+        app.dock_work_visible = work_shown;
+        app.dock_status_visible = status_shown;
+    }
+    if (!app.view_menu) return;
+    auto set_chk = [&](int32_t id, bool on) {
+        if (id >= 0) algui_menu_set_item_check(app.view_menu, id, on ? 1 : 0);
+    };
+    set_chk(app.view_menu_checks.std_tb, dock_slot_is_shown(app, app.slot_std_tb));
+    set_chk(app.view_menu_checks.build_tb, dock_slot_is_shown(app, app.slot_build_tb));
+    set_chk(app.view_menu_checks.align_tb, dock_slot_is_shown(app, app.slot_align_tb));
+    set_chk(app.view_menu_checks.statusbar, app.statusbar && alg_widget_is_visible(app.statusbar) != 0);
+    set_chk(app.view_menu_checks.work_dock, work_shown);
+    set_chk(app.view_menu_checks.status_dock, status_shown);
+    set_chk(app.view_menu_checks.work_and_status, work_shown && status_shown);
+    set_chk(app.view_menu_checks.toolbox, dock_slot_is_shown(app, app.slot_toolbox));
+    set_chk(app.view_menu_checks.ai, dock_slot_is_shown(app, app.slot_ai));
+    set_chk(app.view_menu_grid_id, app.show_grid);
+    set_chk(app.view_menu_tray_id, app.general_settings.nonvisual_component_tray);
+}
+
+
 void reset_dock_layout_cmd(IdeApp& app) {
     if (!app.dock) return;
     algui::DockPane dk(app.dock);
+    const bool on_form = !app.empty_workspace && is_active_tab_form(app);
+    // 优先使用启动时捕获的出厂默认停靠快照，真正还原拖乱的位置、分割比例、浮动窗与侧边自动隐藏状态
+    if (!app.default_dock_layout_json.empty()) {
+        (void)algui_dock_import_layout(app.dock, app.default_dock_layout_json.c_str());
+    }
     app.dock_work_visible = true;
     app.dock_status_visible = true;
     app.toolbox_visible_pref = true;
+    if (app.statusbar) {
+        alg_widget_set_visible(app.statusbar, 1);
+        if (app.root_col) algui_layout_apply(app.root_col);
+    }
     if (app.slot_std_tb)    dk.set_pane_visible(app.slot_std_tb, true);
     if (app.slot_build_tb)  dk.set_pane_visible(app.slot_build_tb, true);
-    if (app.slot_align_tb)  dk.set_pane_visible(app.slot_align_tb, !app.empty_workspace && is_active_tab_form(app));
-    // 先恢复底部状态夹（保持左右顶满），再恢复左侧工作夹（停靠在状态夹上方、文档区左侧），避免左侧拉通顶到底
+    if (app.slot_align_tb)  dk.set_pane_visible(app.slot_align_tb, on_form);
+    if (app.slot_telemetry) dk.set_pane_visible(app.slot_telemetry, true);
     if (app.slot_wat)       dk.set_pane_visible(app.slot_wat, true);
     if (app.slot_var)       dk.set_pane_visible(app.slot_var, true);
     if (app.slot_stk)       dk.set_pane_visible(app.slot_stk, true);
@@ -1768,15 +1821,22 @@ void reset_dock_layout_cmd(IdeApp& app) {
     if (app.slot_prop)      dk.set_pane_visible(app.slot_prop, true);
     if (app.slot_lib)       dk.set_pane_visible(app.slot_lib, true);
     if (app.slot_prog)      dk.set_pane_visible(app.slot_prog, true);
-    const bool on_form = is_active_tab_form(app);
     if (app.slot_ai)        dk.set_pane_visible(app.slot_ai, true);
     if (app.slot_toolbox)   dk.set_pane_visible(app.slot_toolbox, on_form);
     if (on_form && app.slot_toolbox) dk.select(app.slot_toolbox);
+    else if (app.slot_ai) dk.select(app.slot_ai);
     if (app.slot_prog)      dk.select(app.slot_prog);
     if (on_form && app.slot_hint) dk.select(app.slot_hint);
     else if (!on_form && app.slot_errors) dk.select(app.slot_errors);
-    log_out(app, ALG_CONSOLE_INFO, "已重置停靠面板布局（工作夹 / 状态夹 / 组件箱 / 工具条全部恢复显示）");
-    sync_status_and_title(app, "已重置停靠面板布局");
+    if (!app.suppress_mru_persist) {
+        app.general_settings.dock_layout.clear();
+        app.general_settings.right_dock_share = 0.165;
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
+    sync_toolbar_state(app);
+    sync_view_menu_checks(app);
+    log_out(app, ALG_CONSOLE_INFO, "已恢复默认界面布局（停靠位置、分割比例、工具条与状态条均已还原）");
+    sync_status_and_title(app, "已恢复默认界面布局");
 }
 
 
@@ -1816,25 +1876,27 @@ void toggle_nonvisual_tray_cmd(IdeApp& app) {
 
 
 void open_project_folder_cmd(IdeApp& app) {
-    std::string target;
-    if (app.project_doc.loaded && !app.project_doc.path_utf8.empty()) {
-        target = app.project_doc.path_utf8;
-    } else if (!app.fne_host.lib_dir_utf8().empty()) {
-        target = app.fne_host.lib_dir_utf8();
-    } else {
-        std::error_code ec;
-        target = core::fs_path_to_utf8(std::filesystem::current_path(ec));
-    }
-    if (target.empty()) {
-        sync_status_and_title(app, "当前工程尚未保存，无法定位所在目录");
+    if (app.empty_workspace) {
+        constexpr const char* kMsg = "当前未打开工程";
+        sync_status_and_title(app, kMsg);
+        show_ide_toast(app, kMsg, 1);
         return;
     }
+    if (!app.project_doc.loaded || app.project_doc.path_utf8.empty()) {
+        constexpr const char* kMsg = "当前为内存工程，暂未保存到本地磁盘（按 Ctrl+S 保存后可打开目录）";
+        log_out(app, ALG_CONSOLE_INFO, kMsg);
+        sync_status_and_title(app, kMsg);
+        show_ide_toast(app, kMsg, 1);
+        return;
+    }
+    const std::string target = app.project_doc.path_utf8;
     if (ec_open_in_file_manager(target.c_str()) != 0) {
         log_out(app, ALG_CONSOLE_INFO, "已在系统文件管理器中打开: " + target);
         sync_status_and_title(app, ("已打开目录: " + target).c_str());
     } else {
         log_out(app, ALG_CONSOLE_WARN, "无法在文件管理器中打开路径: " + target);
         sync_status_and_title(app, "打开目录失败：目标路径不存在或不可访问");
+        show_ide_toast(app, "打开目录失败：目标路径不存在或不可访问", 2);
     }
 }
 
@@ -1891,6 +1953,7 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     app.safe_view_only = false;
     if (app.code_editor) algui_code_editor_set_readonly(app.code_editor, 0);
     app.empty_workspace = true;
+    sync_win32_dsl_panel(app);
     app.active_form_index = -1;
     app.toolbox_drop_seq = 0;
     app.locked_unit_ids.clear();
@@ -2379,7 +2442,10 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
             if (!app.dock) return 0;
             {
                 algui::DockPane dk(app.dock);
-                app.dock_work_visible = !app.dock_work_visible;
+                const bool cur_shown = dock_slot_is_shown(app, app.slot_lib) ||
+                                       dock_slot_is_shown(app, app.slot_prog) ||
+                                       dock_slot_is_shown(app, app.slot_prop);
+                app.dock_work_visible = !cur_shown;
                 if (app.dock_work_visible) {
                     if (app.slot_prop) dk.set_pane_visible(app.slot_prop, true);
                     if (app.slot_lib)  dk.set_pane_visible(app.slot_lib, true);
@@ -2397,25 +2463,45 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
             if (!app.dock) return 0;
             {
                 algui::DockPane dk(app.dock);
-                app.dock_status_visible = !app.dock_status_visible;
+                const bool cur_shown = dock_slot_is_shown(app, app.slot_hint) ||
+                                       dock_slot_is_shown(app, app.slot_errors) ||
+                                       dock_slot_is_shown(app, app.slot_output) ||
+                                       dock_slot_is_shown(app, app.slot_sym) ||
+                                       dock_slot_is_shown(app, app.slot_stk) ||
+                                       dock_slot_is_shown(app, app.slot_var) ||
+                                       dock_slot_is_shown(app, app.slot_wat) ||
+                                       dock_slot_is_shown(app, app.slot_telemetry);
+                app.dock_status_visible = !cur_shown;
                 if (app.dock_status_visible) {
-                    if (app.slot_wat)    dk.set_pane_visible(app.slot_wat, true);
-                    if (app.slot_var)    dk.set_pane_visible(app.slot_var, true);
-                    if (app.slot_stk)    dk.set_pane_visible(app.slot_stk, true);
-                    if (app.slot_sym)    dk.set_pane_visible(app.slot_sym, true);
-                    if (app.slot_errors) dk.set_pane_visible(app.slot_errors, true);
-                    if (app.slot_output) dk.set_pane_visible(app.slot_output, true);
-                    if (app.slot_hint)   dk.set_pane_visible(app.slot_hint, true);
-                    if (app.slot_hint)   dk.select(app.slot_hint);
+                    if (app.slot_telemetry) dk.set_pane_visible(app.slot_telemetry, true);
+                    if (app.slot_wat)       dk.set_pane_visible(app.slot_wat, true);
+                    if (app.slot_var)       dk.set_pane_visible(app.slot_var, true);
+                    if (app.slot_stk)       dk.set_pane_visible(app.slot_stk, true);
+                    if (app.slot_sym)       dk.set_pane_visible(app.slot_sym, true);
+                    if (app.slot_errors)    dk.set_pane_visible(app.slot_errors, true);
+                    if (app.slot_output)    dk.set_pane_visible(app.slot_output, true);
+                    if (app.slot_hint)      dk.set_pane_visible(app.slot_hint, true);
+                    if (app.slot_hint)      dk.select(app.slot_hint);
                 } else {
-                    if (app.slot_hint)   dk.set_pane_visible(app.slot_hint, false);
-                    if (app.slot_output) dk.set_pane_visible(app.slot_output, false);
-                    if (app.slot_errors) dk.set_pane_visible(app.slot_errors, false);
-                    if (app.slot_sym)    dk.set_pane_visible(app.slot_sym, false);
-                    if (app.slot_stk)    dk.set_pane_visible(app.slot_stk, false);
-                    if (app.slot_var)    dk.set_pane_visible(app.slot_var, false);
-                    if (app.slot_wat)    dk.set_pane_visible(app.slot_wat, false);
+                    if (app.slot_hint)      dk.set_pane_visible(app.slot_hint, false);
+                    if (app.slot_output)    dk.set_pane_visible(app.slot_output, false);
+                    if (app.slot_errors)    dk.set_pane_visible(app.slot_errors, false);
+                    if (app.slot_sym)       dk.set_pane_visible(app.slot_sym, false);
+                    if (app.slot_stk)       dk.set_pane_visible(app.slot_stk, false);
+                    if (app.slot_var)       dk.set_pane_visible(app.slot_var, false);
+                    if (app.slot_wat)       dk.set_pane_visible(app.slot_wat, false);
+                    if (app.slot_telemetry) dk.set_pane_visible(app.slot_telemetry, false);
                 }
+            }
+            sync_toolbar_state(app);
+            return 1;
+        case IDE_CMD_TOGGLE_WORK_AND_STATUS_DOCK:
+            if (!app.dock) return 0;
+            {
+                sync_view_menu_checks(app);
+                const bool show = !app.dock_work_visible || !app.dock_status_visible;
+                if (app.dock_work_visible != show) (void)execute_ide_accel_command(app, IDE_CMD_TOGGLE_WORK_DOCK);
+                if (app.dock_status_visible != show) (void)execute_ide_accel_command(app, IDE_CMD_TOGGLE_STATUS_DOCK);
             }
             sync_toolbar_state(app);
             return 1;
@@ -2427,6 +2513,7 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
                 dk.set_pane_visible(app.slot_prop, true).select(app.slot_prop);
                 if (app.prop_grid) alg_widget_set_focus(app.prop_grid);
             }
+            sync_view_menu_checks(app);
             return 1;
         case IDE_CMD_TOGGLE_TOOLBOX_DOCK:
             if (!app.dock) return 0;
@@ -2437,9 +2524,11 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
                     dk.set_pane_visible(app.slot_toolbox, is_active_tab_form(app) && app.toolbox_visible_pref);
                 }
             }
+            sync_view_menu_checks(app);
             return 1;
         case IDE_CMD_VIEW_AI:
             show_ai_panel(app, true);
+            sync_view_menu_checks(app);
             return 1;
         case IDE_CMD_TOOLS_AI_SETTINGS:
             (void)open_ai_settings_dialog(app, true);
@@ -2456,6 +2545,7 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
         case IDE_CMD_MENU_BAR_9:
             if (app.menu_bar) {
                 const int32_t idx = static_cast<int32_t>(command_id - IDE_CMD_MENU_BAR_0);
+                if (idx == 2) sync_view_menu_checks(app);
                 app.intellisense.hide();
                 app.sig_help.hide();
                 algui_menu_bar_set_open(app.menu_bar, idx);
@@ -2540,23 +2630,22 @@ void install_ide_accelerators(IdeApp& app) {
         {IDE_CMD_GLOBAL_REPLACE,        ALG_KEY_NONE, 'H',  ALG_ACCEL_CTRL | ALG_ACCEL_SHIFT},
         {IDE_CMD_MODULE_QUICK_DROPDOWN, ALG_KEY_NONE, 'M',  ALG_ACCEL_ALT},
         {IDE_CMD_SCREEN_COLOR_PICK,  ALG_KEY_NONE, 'C',  ALG_ACCEL_CTRL | ALG_ACCEL_ALT},
-        // Alt+1 / Alt+2 / Alt+3 / Alt+4：切换工作夹 / 状态夹 / 属性 / 窗口组件箱
-        {IDE_CMD_TOGGLE_WORK_DOCK,   ALG_KEY_NONE, '1',  ALG_ACCEL_ALT},
-        {IDE_CMD_TOGGLE_STATUS_DOCK, ALG_KEY_NONE, '2',  ALG_ACCEL_ALT},
-        {IDE_CMD_TOGGLE_PROP_DOCK,   ALG_KEY_NONE, '3',  ALG_ACCEL_ALT},
-        {IDE_CMD_TOGGLE_TOOLBOX_DOCK,ALG_KEY_NONE, '4',  ALG_ACCEL_ALT},
+        // Alt+1 / Alt+2 / Alt+3 / Alt+4：切换工作夹 / 状态夹 / 工作夹与状态夹 / 窗口组件箱
+        {IDE_CMD_TOGGLE_WORK_DOCK,            ALG_KEY_NONE, '1',  ALG_ACCEL_ALT},
+        {IDE_CMD_TOGGLE_STATUS_DOCK,          ALG_KEY_NONE, '2',  ALG_ACCEL_ALT},
+        {IDE_CMD_TOGGLE_WORK_AND_STATUS_DOCK, ALG_KEY_NONE, '3',  ALG_ACCEL_ALT},
+        {IDE_CMD_TOGGLE_TOOLBOX_DOCK,         ALG_KEY_NONE, '4',  ALG_ACCEL_ALT},
         {IDE_CMD_VIEW_AI,            ALG_KEY_NONE, 'A',  ALG_ACCEL_CTRL | ALG_ACCEL_SHIFT},
-        // Alt+F/E/V/I/B/R/C/T/W/H：顶部菜单栏标准助记键展开
+        // Alt+F/E/V/I/R/C/T/W/H：顶部菜单栏标准助记键展开
         {IDE_CMD_MENU_BAR_0,         ALG_KEY_NONE, 'F',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
         {IDE_CMD_MENU_BAR_1,         ALG_KEY_NONE, 'E',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
         {IDE_CMD_MENU_BAR_2,         ALG_KEY_NONE, 'V',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
         {IDE_CMD_MENU_BAR_3,         ALG_KEY_NONE, 'I',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
-        {IDE_CMD_MENU_BAR_4,         ALG_KEY_NONE, 'B',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
-        {IDE_CMD_MENU_BAR_5,         ALG_KEY_NONE, 'R',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
-        {IDE_CMD_MENU_BAR_6,         ALG_KEY_NONE, 'C',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
-        {IDE_CMD_MENU_BAR_7,         ALG_KEY_NONE, 'T',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
-        {IDE_CMD_MENU_BAR_8,         ALG_KEY_NONE, 'W',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
-        {IDE_CMD_MENU_BAR_9,         ALG_KEY_NONE, 'H',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
+        {IDE_CMD_MENU_BAR_4,         ALG_KEY_NONE, 'R',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
+        {IDE_CMD_MENU_BAR_5,         ALG_KEY_NONE, 'C',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
+        {IDE_CMD_MENU_BAR_6,         ALG_KEY_NONE, 'T',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
+        {IDE_CMD_MENU_BAR_7,         ALG_KEY_NONE, 'W',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
+        {IDE_CMD_MENU_BAR_8,         ALG_KEY_NONE, 'H',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
     };
     alg_window_set_accelerators(app.window, kIdeAccelerators,
                                 static_cast<int32_t>(std::size(kIdeAccelerators)));

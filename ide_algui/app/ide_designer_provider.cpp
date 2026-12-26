@@ -287,7 +287,7 @@ bool Win32DesignerProvider::apply_property(IdeApp& app, int32_t row, const std::
         refresh_designer_frame(app);
     }
 
-    std::string disp_val = v;
+    std::string disp_val = format_prop_single_line_preview(v, 80u);
     if (p.kind == edk::abi::PropertyKind::Font) {
         fne_codec::UnitFontSpec fs{};
         if (fne_codec::decode_unit_font_spec(v, fs)) {

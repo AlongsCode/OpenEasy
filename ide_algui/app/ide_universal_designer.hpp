@@ -41,6 +41,8 @@ void preview(IdeApp& app, int device);
 void toggle_touch_sim(IdeApp& app);
 void arrange(IdeApp& app);
 void set_window_layout(IdeApp& app, const std::string& mode);
+void apply_design_scroll(IdeApp& app, float scroll_x, float scroll_y, float view_w, float view_h);
+void refresh_theme(IdeApp& app);
 }
 void open_universal_designer(IdeApp& app);
 } // namespace easycore_ide

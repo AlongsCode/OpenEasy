@@ -410,10 +410,17 @@ void TestAll17SectionsRoundTrip() {
         return false;
     };
     const MacroTarget arm{.androidArm64 = true}, arm32{.androidArmv7a = true}, emu{.androidX64 = true};
-    CHECK(macroOn("Android", arm) && macroOn("arm64", arm) && macroOn("64位", arm) && !macroOn("32位", arm) && !macroOn("x64", arm) && !macroOn("Linux", arm));
-    CHECK(macroOn("Android", arm32) && macroOn("armv7a", arm32) && macroOn("32位", arm32) && !macroOn("64位", arm32) && !macroOn("arm64", arm32) && !macroOn("x86", arm32));
-    CHECK(macroOn("Android", emu) && macroOn("x64", emu) && !macroOn("arm64", emu) && !macroOn("armv7a", emu));
-    CHECK(macroOn("x86", {}) && macroOn("Linux", {.linuxX64 = true}) && !macroOn("Windows", {.linuxX64 = true}));
+    CHECK(macroOn("ANDROID", arm) && macroOn("ARM64", arm) && macroOn("64位", arm) && !macroOn("32位", arm) && !macroOn("X64", arm) && !macroOn("LINUX", arm));
+    CHECK(macroOn("ANDROID", arm32) && macroOn("ARMV7A", arm32) && macroOn("32位", arm32) && !macroOn("64位", arm32) && !macroOn("ARM64", arm32) && !macroOn("X86", arm32));
+    CHECK(macroOn("ANDROID", emu) && macroOn("X64", emu) && !macroOn("ARM64", emu) && !macroOn("ARMV7A", emu));
+    CHECK(macroOn("X86", {}) && macroOn("WIN32", {}) && macroOn("WIN64", {.windowsX64 = true}) &&
+          macroOn("LINUX", {.linuxX64 = true}) && !macroOn("WINDOWS", {.linuxX64 = true}));
+    {
+        CompileConditions ci;
+        ci.target = MacroTarget{};
+        CHECK(ci.IsDefined("WINDOWS") && ci.IsDefined("Windows") && ci.IsDefined("windows"));
+        CHECK(ci.IsDefined("X86") && ci.IsDefined("x86") && !ci.IsDefined("x64"));
+    }
 
     orig.compileConditions.present = true;
     orig.compileConditions.activeIndex = 0;

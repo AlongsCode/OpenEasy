@@ -8,22 +8,34 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
     namespace fs = std::filesystem;
     std::error_code ec;
 
-    // 信任弹窗与二进制 SHA-256 绑定 + 左侧支持库树实载展示与 `#换行符` 提示联动
+    // 未信任支持库 SHA-256 确认弹窗与官方清单/用户授信判据 + 左侧支持库树实载展示与 `#换行符` 提示联动
     {
-        eobjparse::Project fp; fp.hasSystemInfo = true; fp.systemInfo.charset = eobjparse::text::Charset::Gbk;
-        eobjparse::sections::LibraryDescriptor l0, l1;
-        l0.file = "ert"; l0.guid = edk::abi::kErtLibraryGuid; l0.name = "Easy Runtime"; l0.major = 1;
-        l1.file = "third.fne"; l1.guid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"; l1.name = "第三方库"; l1.major = 1;
-        fp.program.libraries.push_back(std::move(l0));
-        fp.program.libraries.push_back(std::move(l1));
-        auto ts = open_trust_confirm_dialog(app.engine, app.window, fp, "untrusted.e",
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", app.trust_registry, nullptr, false);
+        std::vector<core::UntrustedLibCandidate> sample_untrusted;
+        sample_untrusted.push_back(core::UntrustedLibCandidate{
+            "third", "third.fne", "第三方库", "C:\\demo\\third.fne",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", true, core::LibTrustStatus::UntrustedUnknown});
+        sample_untrusted.push_back(core::UntrustedLibCandidate{
+            "spec", "spec.fne", "特殊功能支持库", "C:\\bin\\libs\\spec\\native\\win32\\spec.fne",
+            "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            "", false, core::LibTrustStatus::UntrustedModified});
+        auto ts = open_lib_trust_confirm_dialog(
+            app.engine, app.window, "安全信任确认 — 单元测试", sample_untrusted, true, nullptr, false);
         const bool ts_ok = ts != 0 && ts->win != 0;
         ts.reset();
-        ec::core::TrustRegistry tr;
+        const auto saved_cache = app.lib_meta_cache;
         const std::string bsha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        const bool tr_pre = !tr.is_binary_trusted(bsha);
-        tr.trust_binary(bsha, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        const bool tr_pre = !core::is_lib_trust_allowed(
+            core::evaluate_library_trust("third.fne", bsha, app.official_lib_manifest, app.lib_meta_cache));
+        grant_libraries_trust(app, {core::UntrustedLibCandidate{
+            "third", "third.fne", "第三方库", "", bsha, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            true, core::LibTrustStatus::UntrustedUnknown}}, /*persist=*/false);
+        const bool tr_post = core::evaluate_library_trust(
+            "third.fne", bsha, app.official_lib_manifest, app.lib_meta_cache) == core::LibTrustStatus::UserTrusted;
+        const bool tr_other_blocked = !core::is_lib_trust_allowed(core::evaluate_library_trust(
+            "third.fne", "0000000000000000000000000000000000000000000000000000000000000000",
+            app.official_lib_manifest, app.lib_meta_cache));
+        app.lib_meta_cache = saved_cache;
 
         populate_library_tree(app);
         bool has_core = false, has_dt = false;
@@ -36,10 +48,9 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
         }
         if (nl_id >= 0) show_ide_hint(app, app.lib_model.nodes[static_cast<size_t>(nl_id)].detail_text, true);
         const char* ht = alg_widget_get_text(app.hint_memo);
-        req(ts_ok && alg_engine_window_count(app.engine) == 1 && tr_pre && tr.is_binary_trusted(bsha) &&
-            !tr.is_binary_trusted("0000000000000000000000000000000000000000000000000000000000000000") &&
+        req(ts_ok && alg_engine_window_count(app.engine) == 1 && tr_pre && tr_post && tr_other_blocked &&
             has_core && has_dt && ht && std::strstr(ht, "字符（13）+字符（10）") != nullptr,
-            "信任确认弹窗、SHA-256 绑定与支持库树实载/提示联动");
+            "未信任支持库确认弹窗、SHA-256 授信门禁与支持库树实载/提示联动");
     }
 
     // 多支持库沙盒热载入（SHA-256 缓存校验、纯探测不隐式信任、lib_config 筛选、spec/iext 热载入与卸载恢复）

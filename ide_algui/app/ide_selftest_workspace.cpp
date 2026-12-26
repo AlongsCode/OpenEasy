@@ -88,7 +88,7 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
         algui_menu_bar_set_open(app.menu_bar, 0);
         req(bar_move(1) == 1, "顶栏已打开时一帧切换到编辑");
         req(bar_move(2) == 2, "顶栏继续悬停切换到查看");
-        req(bar_move(9) == 9, "顶栏跨项切换到帮助");
+        req(bar_move(8) == 8, "顶栏跨项切换到帮助");
         req(bar_move(0) == 0, "顶栏反向切换到程序");
         alg_window_inject_key_code(app.window, ALG_KEY_ESCAPE, 0, 0, 0, 0);
         req(bar_move(1) == -1, "Esc 关闭后悬停不再展开");
@@ -96,6 +96,107 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
         req(dirty_ok && ctx_ok && loc_ok && close_r && empty_ok &&
             app.dock_work_visible && g_sync && alt_f,
             "标签脏态/右键菜单/批量关闭恢复、停靠重置与 Alt+F 顶栏助记键");
+
+        // V.查看 -> 工具条 实时对勾、Alt+3 同步显隐、恢复默认界面布局快照、标题栏路径提示与程序树打开项目目录
+        {
+            sync_view_menu_checks(app);
+            auto chk = [&](int32_t id) {
+                return app.view_menu && id >= 0 && algui_menu_is_item_check(app.view_menu, id) != 0;
+            };
+            const bool init_chk = !app.default_dock_layout_json.empty() &&
+                                  chk(app.view_menu_checks.std_tb) &&
+                                  chk(app.view_menu_checks.build_tb) &&
+                                  chk(app.view_menu_checks.statusbar) &&
+                                  chk(app.view_menu_checks.work_dock) &&
+                                  chk(app.view_menu_checks.status_dock) &&
+                                  chk(app.view_menu_checks.work_and_status);
+
+            if (app.dock && app.slot_std_tb) algui::DockPane(app.dock).set_pane_visible(app.slot_std_tb, false);
+            if (app.statusbar) {
+                alg_widget_set_visible(app.statusbar, 0);
+                if (app.root_col) algui_layout_apply(app.root_col);
+            }
+            (void)execute_ide_accel_command(app, IDE_CMD_TOGGLE_WORK_AND_STATUS_DOCK);
+            sync_view_menu_checks(app);
+            const bool off_chk = !chk(app.view_menu_checks.std_tb) &&
+                                 !chk(app.view_menu_checks.statusbar) &&
+                                 !chk(app.view_menu_checks.work_dock) &&
+                                 !chk(app.view_menu_checks.status_dock) &&
+                                 !chk(app.view_menu_checks.work_and_status);
+
+            reset_dock_layout_cmd(app);
+            const bool restored_chk = chk(app.view_menu_checks.std_tb) &&
+                                      chk(app.view_menu_checks.statusbar) &&
+                                      chk(app.view_menu_checks.work_dock) &&
+                                      chk(app.view_menu_checks.status_dock) &&
+                                      chk(app.view_menu_checks.work_and_status) &&
+                                      app.statusbar && alg_widget_is_visible(app.statusbar) != 0;
+
+            bool prog_dir_menu_ok = false;
+            if (show_prog_tree_context_menu(app, 0, 120.0f, 120.0f) == 1 && app.ctx_menu) {
+                const int32_t cnt = algui_menu_item_count(app.ctx_menu);
+                for (int32_t i = 0; i < cnt; ++i) {
+                    const char* txt = algui_menu_item_text(app.ctx_menu, i);
+                    if (txt && std::string_view(txt) == "打开项目所在目录") {
+                        prog_dir_menu_ok = true;
+                        break;
+                    }
+                }
+                algui_menu_close(app.ctx_menu);
+            }
+
+            alg_widget title_lbl = alg_window_title_part(app.window, ALG_TITLE_LABEL);
+            const bool saved_empty = app.empty_workspace;
+            const bool saved_loaded = app.project_doc.loaded;
+            const std::string saved_path = app.project_doc.path_utf8;
+
+            app.empty_workspace = false;
+            app.project_doc.loaded = true;
+            app.project_doc.path_utf8 = "F:\\desk\\demo\\demo.eproj";
+            sync_status_and_title(app);
+            const char* tip_saved = title_lbl ? algui_tooltip_text(title_lbl) : nullptr;
+            const bool tip_saved_ok = tip_saved && std::string_view(tip_saved) == "F:\\desk\\demo\\demo.eproj";
+
+            app.project_doc.path_utf8.clear();
+            sync_status_and_title(app);
+            const char* tip_mem = title_lbl ? algui_tooltip_text(title_lbl) : nullptr;
+            const bool tip_mem_ok = tip_mem &&
+                                    std::string_view(tip_mem).find("内存工程，暂未保存") != std::string_view::npos;
+
+            app.empty_workspace = true;
+            sync_status_and_title(app);
+            const char* tip_empty = title_lbl ? algui_tooltip_text(title_lbl) : nullptr;
+            const bool tip_empty_ok = tip_empty && std::string_view(tip_empty) == "当前未打开工程";
+
+            app.empty_workspace = saved_empty;
+            app.project_doc.loaded = saved_loaded;
+            app.project_doc.path_utf8 = saved_path;
+            sync_status_and_title(app);
+
+            bool title_hover_ok = false;
+            if (title_lbl) {
+                alg_widget title_bar = alg_window_title_part(app.window, ALG_TITLE_BAR);
+                const alg_rect bar_b = title_bar ? alg_widget_get_bounds(title_bar) : alg_rect{};
+                const alg_rect lbl_b = alg_widget_get_bounds(title_lbl);
+                const float hx = std::clamp(bar_b.w * 0.5f, lbl_b.x + 8.0f, lbl_b.x + lbl_b.w - 8.0f);
+                const float hy = lbl_b.y + lbl_b.h * 0.5f;
+                alg_window_inject_mouse(app.window, 0, hx, hy);
+                for (int i = 0; i < 12; ++i) alg_window_inject_tick(app.window, 60.0f);
+                alg_widget tip_w = algui_tooltip_widget(title_lbl);
+                const alg_rect tip_b = tip_w ? alg_widget_get_bounds(tip_w) : alg_rect{};
+                title_hover_ok = (algui_tooltip_visible(title_lbl) == 1) && tip_w != 0 &&
+                                 tip_b.w > 20.0f && tip_b.y >= 3.5f;
+                alg_window_inject_mouse(app.window, 0, 20.0f, 120.0f);
+                algui_tooltip_hide(title_lbl);
+            }
+
+            req(init_chk && off_chk && restored_chk,
+                "查看工具条实时对勾、Alt+3 同步显隐与出厂默认布局恢复");
+            req(prog_dir_menu_ok,
+                "程序树右键菜单包含打开项目所在目录");
+            req(tip_saved_ok && tip_mem_ok && tip_empty_ok && title_hover_ok,
+                "标题栏项目路径悬停提示（已保存/内存工程/空工作区与徽章悬停弹出）");
+        }
     }
 
     // F1 上下文帮助、错误列表筛选与 Alt+F8 跳行、全局查找面板与输出控制台跳行
@@ -195,6 +296,55 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
                              find_prop(1u, "字体", p1f) && p1f.value_utf8.find("微软雅黑") != std::string::npos;
         req(w1 && bmp_ok && batch_ok && wrote_both && undo_ok,
             "富属性(标记/指针/字体/图片)写回与多选批量字体单步撤销");
+
+        // 文本型属性多行长文本输入（... 按钮、名称排除、对话框编辑回调与 Win32 CRLF 写回）
+        {
+            select_designer_units(app, {2u}, 2u);
+            const int32_t name_r = find_row("名称");
+            const int32_t content_r = find_row("内容");
+            alg_rect btn_rc{};
+            algui_prop_grid_set_selected(app.prop_grid, name_r);
+            const bool name_no_btn = (name_r >= 0) && (algui_prop_grid_button_rect(app.prop_grid, name_r, &btn_rc) == 0);
+            algui_prop_grid_set_selected(app.prop_grid, content_r);
+            const bool content_has_btn = (content_r >= 0) && (algui_prop_grid_button_rect(app.prop_grid, content_r, &btn_rc) != 0);
+
+            bool dlg_committed = false;
+            std::string init_seen;
+            if (content_r >= 0) {
+                auto dlg = open_long_text_dialog(
+                    app, /*show=*/false, nullptr, "旧一行\r\n旧二行",
+                    [&](const std::string& lf) {
+                        const std::string payload = normalize_prop_text_newlines(lf, true);
+                        dlg_committed = apply_prop_grid_value_change(app, content_r, payload, ALGUI_PROP_COLOR_UNSET);
+                    },
+                    "请输入文本:", "编辑属性「内容」");
+                if (dlg && dlg->find("lt_memo") && dlg->on_command) {
+                    const char* t0 = alg_widget_get_text(dlg->find("lt_memo"));
+                    init_seen = t0 ? t0 : "";
+                    alg_widget_set_text(dlg->find("lt_memo"), "第一行\n第二行\n第三行");
+                    dlg->on_command(*dlg, "ok", "");
+                }
+            }
+            FnePropertyItem pc{};
+            const bool readback_ok = find_prop(2u, "内容", pc) &&
+                                     pc.value_utf8.find("第一行") != std::string::npos &&
+                                     pc.value_utf8.find("第三行") != std::string::npos &&
+                                     pc.value_utf8.find('\n') != std::string::npos;
+            char disp_buf[512]{};
+            const int32_t content_r2 = find_row("内容");
+            if (content_r2 >= 0) {
+                algui_prop_grid_get_value(app.prop_grid, content_r2, disp_buf, static_cast<int32_t>(sizeof(disp_buf)));
+            }
+            const std::string disp_str(disp_buf);
+            const bool single_line_disp = disp_str.find('\n') == std::string::npos &&
+                                          disp_str.find('\r') == std::string::npos &&
+                                          disp_str.find("第一行") != std::string::npos;
+            const bool norm_ok = normalize_prop_text_newlines("a\nb", true) == "a\r\nb" &&
+                                 normalize_prop_text_newlines("a\r\nb", false) == "a\nb";
+            req(name_no_btn && content_has_btn && init_seen == "旧一行\n旧二行" &&
+                dlg_committed && readback_ok && single_line_disp && norm_ok,
+                "文本型属性 ... 长文本对话框、名称排除与 Win32 多行内容写回");
+        }
 
         if (saved_orig) (void)restore_designer_form_state(app, orig_state);
         app.designer_undo.clear();

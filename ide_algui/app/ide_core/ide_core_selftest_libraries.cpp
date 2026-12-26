@@ -4,6 +4,7 @@
 #include "../../fne_bridge/fne_text_codec.hpp"
 #include "ide_core/ide_lib_discovery.hpp"
 #include "ide_core/ide_lib_hint.hpp"
+#include "ide_core/ide_lib_trust.hpp"
 #include "ide_core/ide_lib_usage.hpp"
 #include "ide_core/ide_settings.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
@@ -460,6 +461,41 @@ void run_core_tests_libraries(CoreTestContext& ctx) {
                 msg.contains("取消引用失败") && msg.contains("等共 ") &&
                 has_hit(h3, "组件", "折线图") && u_used.count(3u) == 1 && u_used.count(2u) == 0,
             "支持库使用扫描(命令/常量/声明/Win32/AlGUI 布局)与取消引用诊断");
+    }
+
+    // 统一 SHA-256 支持库信任判据（ert-manifest.json 官方基准、篡改检测、未知库拦截与用户显式授信）
+    {
+        const fs::path man_dir = tmp / "trust_manifest_test";
+        fs::create_directories(man_dir / "libs", ec);
+        const std::string spec_sha_up = "FF7A39C1DD29B602686F5F4F93F310B08093EFEBAA90E1A6D046ACB795C95376";
+        const std::string spec_sha_lo = normalize_sha256_lower(spec_sha_up);
+        const std::string fake_sha    = "1111111111111111111111111111111111111111111111111111111111111111";
+        const std::string third_sha   = "2222222222222222222222222222222222222222222222222222222222222222";
+        write_test_file(man_dir / "ert-manifest.json",
+            std::string(R"([
+                {"path":"EasyLens.exe","sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+                {"path":"ToBeDel/krnln.fne","sha256":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"},
+                {"path":"libs/spec/native/win32/spec.fne","sha256":")") + spec_sha_up + R"("}
+            ])");
+        const auto official = load_official_lib_manifest("", fs_path_to_utf8(man_dir / "libs"));
+        std::unordered_map<std::string, IdeLibCacheEntry> cache;
+        cache[third_sha].sha256 = third_sha;
+        cache[third_sha].name = "自定义库";
+        cache[third_sha].cmd_count = 7;
+        cache[third_sha].trusted = false;
+
+        const bool st_official = evaluate_library_trust("spec.fne", spec_sha_lo, official, cache) == LibTrustStatus::OfficialManifest;
+        const bool st_modified = evaluate_library_trust("spec.fne", fake_sha, official, cache) == LibTrustStatus::UntrustedModified;
+        const bool st_unknown  = evaluate_library_trust("custom.fne", third_sha, official, cache) == LibTrustStatus::UntrustedUnknown;
+        const bool st_invalid  = evaluate_library_trust("custom.fne", "not-a-sha", official, cache) == LibTrustStatus::UntrustedUnknown;
+        const bool granted     = grant_library_sha256_trust(cache, third_sha, "custom.fne", "忽略覆盖名");
+        const bool st_trusted  = evaluate_library_trust("custom.fne", third_sha, official, cache) == LibTrustStatus::UserTrusted;
+        const bool keep_meta   = cache[third_sha].name == "自定义库" && cache[third_sha].cmd_count == 7 && cache[third_sha].trusted;
+        const bool ignore_non_lib = official.hashes.count("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == 0u &&
+                                    official.hashes.count("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") == 0u;
+        req(!official.empty() && st_official && st_modified && st_unknown && st_invalid &&
+                granted && st_trusted && keep_meta && ignore_non_lib,
+            "SHA-256 支持库信任判据(官方清单/篡改识别/未知拦截/显式授信保留元数据)");
     }
 }
 

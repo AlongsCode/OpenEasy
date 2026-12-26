@@ -25,10 +25,40 @@ MacroTarget preview_target(const IdeApp& app) {
             .androidX64 = arch == core::BuildArch::AndroidX64};
 }
 
+void apply_defined_macro_words(alg_widget ed, const CompileConditions& cc) {
+    if (!ed) return;
+    std::vector<std::string> storage;
+    storage.reserve(24);
+    if (cc.target) {
+        for (const auto& macro : BuiltinCompileMacros()) {
+            if (!cc.ShadowsBuiltin(macro) && macro.enabled(*cc.target)) {
+                storage.emplace_back(macro.name);
+            }
+        }
+    }
+    if (const auto* active = cc.ActiveMacros()) {
+        std::string_view list = *active;
+        while (!list.empty()) {
+            const size_t comma = list.find(',');
+            std::string_view tok = (comma == std::string_view::npos) ? list : list.substr(0, comma);
+            while (!tok.empty() && static_cast<unsigned char>(tok.front()) <= 0x20u) tok.remove_prefix(1);
+            while (!tok.empty() && static_cast<unsigned char>(tok.back()) <= 0x20u) tok.remove_suffix(1);
+            if (!tok.empty()) storage.emplace_back(tok);
+            if (comma == std::string_view::npos) break;
+            list.remove_prefix(comma + 1);
+        }
+    }
+    std::vector<const char*> ptrs;
+    ptrs.reserve(storage.size());
+    for (const auto& s : storage) ptrs.push_back(s.c_str());
+    algui_code_editor_set_words(ed, ALGUI_CODE_WORDS_MACROS, ptrs.data(), static_cast<int32_t>(ptrs.size()));
+}
+
 void apply_preview(const IdeApp& app, DocTabInfo& tab) {
     const auto ed = tab.editor;
     if (!ed || tab.kind != DocTabInfo::Kind::Code) return;
     const auto& cc = app.preview_conditions;
+    apply_defined_macro_words(ed, cc);
     const auto& assemblies = app.project_doc.raw.program.assemblies;
     const bool inactive_window = !core::project_windows_enabled(app.project_doc.raw) && tab.asm_index >= 0 &&
         static_cast<size_t>(tab.asm_index) < assemblies.size() && assemblies[tab.asm_index].IsWindow();
@@ -102,7 +132,7 @@ void apply_preview(const IdeApp& app, DocTabInfo& tab) {
             ranges.push_back({row, row, reason});
     };
 
-    const std::string implicit_condition = inactive_window ? "Windows" : "";
+    const std::string implicit_condition = inactive_window ? "WINDOWS" : "";
     std::string assembly = implicit_condition, block = assembly;
     for (int row = 0; row < count;) {
         const auto kind = algui_code_editor_row_decl_kind(ed, row);
@@ -139,6 +169,24 @@ void apply_preview(const IdeApp& app, DocTabInfo& tab) {
 }
 
 } // namespace
+
+void sync_defined_macro_words(const IdeApp& app, alg_widget target) {
+    CompileConditions effective = app.preview_conditions;
+    if (!effective.target) {
+        effective.activeIndex = app.project_doc.raw.compileConditions.activeIndex;
+        effective.macros = app.project_doc.raw.compileConditions.macros;
+        effective.target = preview_target(app);
+    }
+    if (target) {
+        apply_defined_macro_words(target, effective);
+        return;
+    }
+    for (const auto& tab : app.doc_list) {
+        if (tab.kind == DocTabInfo::Kind::Code && tab.editor) {
+            apply_defined_macro_words(tab.editor, effective);
+        }
+    }
+}
 
 void sync_condition_preview(IdeApp& app) {
     auto& current = app.preview_conditions;

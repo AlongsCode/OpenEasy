@@ -1,4 +1,5 @@
 #include "ide_app.hpp"
+#include "ide_ai_panel.hpp"
 
 namespace easycore_ide {
 
@@ -1099,6 +1100,8 @@ void apply_ide_theme(IdeApp& app) {
     if (app.telemetry_view) alg_widget_invalidate(app.telemetry_view);
     if (app.designer_canvas) alg_widget_invalidate(app.designer_canvas);
     refresh_win32_dsl_panel_theme(app);
+    universal::refresh_theme(app);
+    refresh_ai_panel_theme(app);
     if (auto r = alg_window_root(app.window)) alg_widget_invalidate(r);
 }
 

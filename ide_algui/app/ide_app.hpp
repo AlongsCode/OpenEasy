@@ -10,6 +10,7 @@
 #include "ide_core/ide_designer_ops.hpp"
 #include "ide_core/ide_ez_project_io.hpp"
 #include "ide_core/ide_lib_hint.hpp"
+#include "ide_core/ide_lib_trust.hpp"
 #include "ide_core/ide_libmeta_adapter.hpp"
 #include "ide_core/ide_plugin_contributes.hpp"
 #include "ide_core/ide_project_store.hpp"
@@ -544,6 +545,18 @@ struct IdeApp {
     alg_widget                 view_menu = 0;
     int32_t                    view_menu_grid_id = -1;
     int32_t                    view_menu_tray_id = -1;
+    struct ViewMenuCheckIds {
+        int32_t std_tb = -1;
+        int32_t build_tb = -1;
+        int32_t align_tb = -1;
+        int32_t statusbar = -1;
+        int32_t work_dock = -1;
+        int32_t status_dock = -1;
+        int32_t work_and_status = -1;
+        int32_t toolbox = -1;
+        int32_t ai = -1;
+    } view_menu_checks;
+    std::string                default_dock_layout_json;
     alg_widget                 run_menu = 0;
     int32_t                    run_menu_start_id = -1;
     alg_widget                 insert_menu = 0;
@@ -579,6 +592,7 @@ struct IdeApp {
     core::IdeGeneralSettings general_settings;
     core::IdeSupportLibSettings support_lib_settings;
     std::unordered_map<std::string, core::IdeLibCacheEntry> lib_meta_cache;
+    core::OfficialLibManifest official_lib_manifest;
     int32_t form_x = 20, form_y = 18, form_w = 360, form_h = 236;
     std::string form_title = "_启动窗口";
     uint32_t form_bg_rgb = 0xF0F0F0u;
@@ -1141,6 +1155,7 @@ enum IdeAccelCmd : uint32_t {
     IDE_CMD_SCREEN_COLOR_PICK,
     IDE_CMD_TOGGLE_WORK_DOCK,
     IDE_CMD_TOGGLE_STATUS_DOCK,
+    IDE_CMD_TOGGLE_WORK_AND_STATUS_DOCK,
     IDE_CMD_TOGGLE_PROP_DOCK,
     IDE_CMD_TOGGLE_TOOLBOX_DOCK,
     IDE_CMD_VIEW_AI,
@@ -1216,6 +1231,7 @@ void sync_statusbar_drag_preview(IdeApp& app, const char* msg, const char* ctx);
 core::BuildArch active_build_arch(const IdeApp& app) noexcept;
 core::BuildArch effective_build_arch(const IdeApp& app) noexcept;
 void sync_condition_preview(IdeApp& app);
+void sync_defined_macro_words(const IdeApp& app, alg_widget target = 0);
 void update_condition_rows(IdeApp& app, alg_widget editor, int32_t changed_row = -1);
 std::string_view inactive_condition(const IdeApp& app, alg_widget editor, int32_t row);
 const char* format_build_arch_statusbar(core::BuildArch arch) noexcept;
@@ -1317,6 +1333,13 @@ void open_doc_by_key(IdeApp& app, const std::string& key, int32_t asm_index = -1
 alg_item_model make_string_vec_model(std::vector<std::string>* vec);
 void refresh_locate_toolbar(IdeApp& app);
 std::string lib_stem_lower(std::string_view file_or_stem);
+void refresh_official_lib_manifest(IdeApp& app);
+core::LibTrustStatus library_trust_status(const IdeApp& app, const FneLibrarySummary& entry, std::string* out_sha256 = nullptr);
+std::vector<core::UntrustedLibCandidate> collect_untrusted_project_libraries(IdeApp& app, const eobjparse::Project& raw, const std::string& project_path_utf8);
+std::vector<core::UntrustedLibCandidate> collect_untrusted_selected_libraries(IdeApp& app, const std::vector<std::string>& selected_stems);
+void grant_libraries_trust(IdeApp& app, const std::vector<core::UntrustedLibCandidate>& items, bool persist = true);
+void trust_installed_package_libraries(IdeApp& app, std::string_view pkg_name);
+void ensure_libraries_trusted(IdeApp& app, const std::string& context_title, std::vector<core::UntrustedLibCandidate> untrusted, bool allow_safe_view, std::function<void(int)> on_decision, alg_window owner_win = 0);
 core::IdeLibCacheEntry make_lib_cache_entry(const FneLibrarySummary& s, bool trusted);
 void enrich_scanned_from_cache(IdeApp& app);
 edk::abi::OsFlag active_project_target_os(const IdeApp& app) noexcept;
@@ -1332,7 +1355,7 @@ void refresh_offline_meta_catalog(IdeApp& app);
 void rebuild_insert_menu(IdeApp& app);
 bool sync_project_library_directory(IdeApp& app, const std::string& project_path_utf8, bool force_rescan = true);
 bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::string& error);
-bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems, bool persist_settings, bool sync_project, std::string* out_summary = nullptr, bool persist_cache = true, bool allow_project_dir = false);
+bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems, bool persist_settings, bool sync_project, std::string* out_summary = nullptr, bool persist_cache = true);
 void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, bool trusted, std::vector<MissingLibIssue>* out_missing = nullptr);
 void load_trusted_project_libraries(IdeApp& app, bool trusted, std::vector<MissingLibIssue>* out_missing = nullptr);
 void load_startup_trusted_default_libraries(IdeApp& app);
@@ -1391,7 +1414,7 @@ void request_open_eproject_dialog(IdeApp& app);
 void request_open_ez_project_dir_dialog(IdeApp& app);
 void request_export_ez_project_dialog(IdeApp& app);
 void request_export_legacy_e_dialog(IdeApp& app);
-void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trusted, bool confirm_upgrade);
+void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trusted, bool confirm_upgrade, std::function<void(bool)> on_after_install = {});
 void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool prompt_trust, const std::string& password_utf8 = {}, int attempt = 0);
 IdeApp::EcStatusCacheEntry probe_ec_module_status_cached(IdeApp& app, const std::string& resolved_path, const std::string& password = {});
 void offer_legacy_ec_migration(IdeApp& app, std::vector<size_t> mod_indices, alg_window owner_win = 0, std::function<void()> on_done = {});
@@ -1493,6 +1516,8 @@ bool locate_doc_tab_in_prog_tree(IdeApp& app, int32_t tab_idx);
 int32_t close_all_closable_doc_tabs_cmd(IdeApp& app);
 bool cycle_doc_tab_cmd(IdeApp& app, int32_t delta);
 void reset_dock_layout_cmd(IdeApp& app);
+void sync_view_menu_checks(IdeApp& app);
+std::string format_project_title_tooltip(const IdeApp& app);
 void toggle_design_grid_cmd(IdeApp& app);
 void toggle_nonvisual_tray_cmd(IdeApp& app);
 void open_project_folder_cmd(IdeApp& app);
@@ -1589,6 +1614,9 @@ void rebuild_recent_files_menu(IdeApp& app);
 void setup_title_menu(IdeApp& app);
 alg_widget add_dock_toolbar(IdeApp& app, bool alignment, alg_widget relative = 0, int32_t side = ALGUI_DOCK_TOP);
 bool read_binary_file_bytes(const std::string& path_utf8, std::vector<uint8_t>& out, size_t max_bytes = 32u * 1024u * 1024u);
+bool is_prop_multiline_text_ellipsis(const FnePropertyItem& p);
+std::string format_prop_single_line_preview(std::string_view raw, size_t max_bytes = 256u);
+std::string normalize_prop_text_newlines(std::string_view text, bool use_crlf);
 bool apply_prop_grid_blob_change(IdeApp& app, int32_t row, const std::vector<uint8_t>& blob, const char* verb_utf8 = nullptr);
 bool apply_prop_grid_value_change(IdeApp& app, int32_t row, const std::string& v, uint32_t col);
 void invoke_unit_customize_property(IdeApp& app, size_t uidx, int32_t prop_index, const std::string& prop_name);

@@ -63,6 +63,10 @@ struct HintTableState {
     int32_t sel_seg = -1;
     int32_t sel_row = -1;
     int32_t sel_col = -1;
+
+    bool    sb_dragging = false;
+    bool    sb_hover = false;
+    float   sb_drag_offset = 0.0f;
 };
 
 int32_t ALG_CALL hint_table_proc(alg_widget self, int32_t event,

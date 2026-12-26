@@ -12,7 +12,7 @@
             { "type": "edit_box", "id": "cc_name", "class": "dlg-input", "style": { "flex": "1", "placeholder": "如：Debug_Win64 / Release_Pro" } }
           ]
         },
-        { "type": "label", "id": "cc_hint", "class": "dlg-label", "text": "自定义宏用英文逗号分隔。Windows、Linux、x64 等由编译器提供。" },
+        { "type": "label", "id": "cc_hint", "class": "dlg-label", "text": "自定义宏用英文逗号分隔。WINDOWS、LINUX、X64 等由编译器提供。" },
         {
           "type": "edit_box",
           "id": "cc_macros",

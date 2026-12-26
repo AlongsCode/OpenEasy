@@ -4,6 +4,7 @@
 #include "ec_core/ec_formatter.h"
 #include "ide_core/ide_designer_ops.hpp"
 #include "ide_core/ide_ez_project_io.hpp"
+#include "ide_core/ide_module_catalog.hpp"
 #include "ide_core/ide_settings.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include "eobjparse/universal_events.hpp"
@@ -2482,6 +2483,389 @@ std::string extract_declared_assembly_name(std::string_view src) {
     return {};
 }
 
+bool is_safe_ai_text_asset_rel_path(std::string_view rel) {
+    if (rel.empty() || !easy_lang::is_safe_project_rel_path(rel)) return false;
+    const std::string low = lower_ascii(rel);
+    if (low.starts_with(".easy/") || low == ".easy" || low.starts_with(".git/") || low == ".git") {
+        return false;
+    }
+    static constexpr std::string_view kAllowedExts[] = {
+        ".txt", ".json", ".jsonc", ".md", ".css", ".xml", ".csv", ".ini",
+        ".yaml", ".yml", ".svg", ".html", ".htm", ".js", ".ts", ".toml",
+        ".conf", ".cfg", ".sql",
+    };
+    for (std::string_view ext : kAllowedExts) {
+        if (low.ends_with(ext)) return true;
+    }
+    return false;
+}
+
+std::string strip_dollar_prefix(std::string_view s) {
+    std::string out = trim_copy(s);
+    if (!out.empty() && out.front() == '$') out.erase(0, 1);
+    return out;
+}
+
+std::string module_leaf_name(std::string_view p) {
+    std::string s = strip_dollar_prefix(p);
+    for (char& c : s) if (c == '\\') c = '/';
+    const size_t sl = s.rfind('/');
+    return (sl == std::string::npos) ? s : s.substr(sl + 1);
+}
+
+std::vector<AiLocalModuleInfo> collect_local_modules_for_ai(const IdeProjectDoc& doc, const AiHostHooks& hooks) {
+    if (hooks.list_local_modules) {
+        return hooks.list_local_modules();
+    }
+    std::vector<AiLocalModuleInfo> out;
+    const auto dirs = collect_module_search_dirs({});
+    const auto entries = scan_local_ec_modules(dirs, doc.module_passwords, /*index_symbols=*/false);
+    std::unordered_set<std::string> ref_stems;
+    std::unordered_set<std::string> ref_leaves;
+    for (const auto& mr : doc.raw.moduleRecords.modules) {
+        if (!mr.name.empty()) ref_stems.insert(lower_ascii(normalize_module_stem_for_match(mr.name)));
+        const std::string lf = lower_ascii(module_leaf_name(mr.path));
+        if (!lf.empty()) {
+            ref_leaves.insert(lf);
+            ref_stems.insert(lower_ascii(normalize_module_stem_for_match(lf)));
+        }
+    }
+    out.reserve(entries.size());
+    for (const auto& e : entries) {
+        AiLocalModuleInfo item;
+        item.name = e.display_name;
+        item.file_name = e.file_name;
+        item.path = e.path;
+        item.version = e.version;
+        item.encrypted = e.encrypted;
+        item.is_legacy = e.is_legacy;
+        const std::string lf = lower_ascii(e.file_name);
+        const std::string st = lower_ascii(normalize_module_stem_for_match(e.display_name.empty() ? e.file_name : e.display_name));
+        item.referenced = (ref_leaves.count(lf) != 0u) || (!st.empty() && ref_stems.count(st) != 0u);
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+size_t find_referenced_module_index_for_ai(const eobjparse::Project& raw, std::string_view spec) {
+    const std::string cleaned = strip_dollar_prefix(spec);
+    if (cleaned.empty()) return std::string::npos;
+    const std::string want_low = lower_ascii(cleaned);
+    const std::string want_leaf = lower_ascii(module_leaf_name(cleaned));
+    const std::string want_stem = lower_ascii(normalize_module_stem_for_match(cleaned));
+    const auto& mods = raw.moduleRecords.modules;
+    for (size_t i = 0; i < mods.size(); ++i) {
+        const std::string p_low = lower_ascii(strip_dollar_prefix(mods[i].path));
+        const std::string n_low = lower_ascii(mods[i].name);
+        const std::string l_low = lower_ascii(module_leaf_name(mods[i].path));
+        if (p_low == want_low || n_low == want_low || (!want_leaf.empty() && l_low == want_leaf)) {
+            return i;
+        }
+    }
+    if (!want_stem.empty()) {
+        for (size_t i = 0; i < mods.size(); ++i) {
+            const std::string ns = lower_ascii(normalize_module_stem_for_match(mods[i].name));
+            const std::string ps = lower_ascii(normalize_module_stem_for_match(module_leaf_name(mods[i].path)));
+            if ((!ns.empty() && ns == want_stem) || (!ps.empty() && ps == want_stem)) {
+                return i;
+            }
+        }
+    }
+    return std::string::npos;
+}
+
+bool resolve_local_module_path_for_ai(const IdeProjectDoc& doc, const AiHostHooks& hooks,
+                                      std::string_view spec, std::string& out_path, std::string& out_name) {
+    const std::string cleaned = strip_dollar_prefix(spec);
+    if (cleaned.empty()) return false;
+    std::error_code ec;
+    const fs::path direct = utf8_to_fs_path(cleaned);
+    if (fs::is_regular_file(direct, ec) && !ec) {
+        out_path = fs_path_to_utf8(fs::weakly_canonical(direct, ec));
+        if (ec || out_path.empty()) out_path = fs_path_to_utf8(direct);
+        out_name = fs_path_to_utf8(direct.stem());
+        return true;
+    }
+    const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
+    if (!pdir.empty()) {
+        const fs::path rel_cand = pdir / direct;
+        if (fs::is_regular_file(rel_cand, ec) && !ec) {
+            out_path = fs_path_to_utf8(fs::weakly_canonical(rel_cand, ec));
+            if (ec || out_path.empty()) out_path = fs_path_to_utf8(rel_cand);
+            out_name = fs_path_to_utf8(rel_cand.stem());
+            return true;
+        }
+    }
+    const auto locals = collect_local_modules_for_ai(doc, hooks);
+    const std::string want_low = lower_ascii(cleaned);
+    const std::string want_leaf = lower_ascii(module_leaf_name(cleaned));
+    const std::string want_stem = lower_ascii(normalize_module_stem_for_match(cleaned));
+
+    const AiLocalModuleInfo* best = nullptr;
+    int best_rank = -1;
+    std::vector<uint32_t> best_ver;
+    for (const auto& m : locals) {
+        int rank = -1;
+        const std::string p_low = lower_ascii(m.path);
+        const std::string f_low = lower_ascii(m.file_name);
+        const std::string n_low = lower_ascii(m.name);
+        const std::string s_low = lower_ascii(normalize_module_stem_for_match(m.name.empty() ? m.file_name : m.name));
+        const std::string sf_low = lower_ascii(normalize_module_stem_for_match(m.file_name));
+        if (p_low == want_low || f_low == want_leaf || f_low == want_low) {
+            rank = 4;
+        } else if (!n_low.empty() && n_low == want_low) {
+            rank = 3;
+        } else if (!want_stem.empty() && (s_low == want_stem || sf_low == want_stem)) {
+            rank = 2;
+        } else if (contains_ci(m.name, cleaned) || contains_ci(m.file_name, cleaned)) {
+            rank = 1;
+        }
+        if (rank < 0) continue;
+        const auto ver = extract_module_version_tuple(m.file_name.empty() ? m.path : m.file_name);
+        if (!best || rank > best_rank || (rank == best_rank && ver > best_ver)) {
+            best = &m;
+            best_rank = rank;
+            best_ver = ver;
+        }
+    }
+    if (!best) return false;
+    out_path = best->path;
+    out_name = !best->name.empty() ? best->name : best->file_name;
+    return true;
+}
+
+bool add_module_for_ai(IdeProjectDoc& doc, const AiHostHooks& hooks,
+                       const std::string& spec, const std::string& password,
+                       std::string& out_name, std::string& out_path,
+                       bool& out_already_ref, std::string& out_err) {
+    out_already_ref = false;
+    if (const size_t existing = find_referenced_module_index_for_ai(doc.raw, spec); existing != std::string::npos) {
+        out_already_ref = true;
+        out_name = doc.raw.moduleRecords.modules[existing].name;
+        out_path = doc.raw.moduleRecords.modules[existing].path;
+        return true;
+    }
+    if (hooks.add_module) {
+        if (!hooks.add_module(spec, password, out_name, out_path, out_err)) {
+            return false;
+        }
+        return true;
+    }
+    std::string resolved_path, resolved_name;
+    if (!resolve_local_module_path_for_ai(doc, hooks, spec, resolved_path, resolved_name)) {
+        out_err = "未在本地模块目录找到匹配的 .ec 模块：" + spec + "（请先调用 manage_module(action=\"list_local\") 查看可用模块）。";
+        return false;
+    }
+    if (const size_t existing = find_referenced_module_index_for_ai(doc.raw, resolved_path); existing != std::string::npos) {
+        out_already_ref = true;
+        out_name = doc.raw.moduleRecords.modules[existing].name;
+        out_path = doc.raw.moduleRecords.modules[existing].path;
+        return true;
+    }
+    const std::string pw = !password.empty() ? password : lookup_module_password(doc, resolved_path, resolved_name);
+    if (!add_module_reference(doc.raw, resolved_path, pw, out_err)) {
+        return false;
+    }
+    if (!pw.empty()) remember_module_password(doc, resolved_path, pw);
+    doc.dirty = true;
+    if (!doc.raw.moduleRecords.modules.empty()) {
+        out_name = doc.raw.moduleRecords.modules.back().name;
+        out_path = doc.raw.moduleRecords.modules.back().path;
+    } else {
+        out_name = resolved_name;
+        out_path = resolved_path;
+    }
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+    return true;
+}
+
+bool remove_module_for_ai(IdeProjectDoc& doc, const AiHostHooks& hooks,
+                          const std::string& spec, std::string& out_name, std::string& out_err) {
+    if (hooks.remove_module) {
+        return hooks.remove_module(spec, out_name, out_err);
+    }
+    const size_t idx = find_referenced_module_index_for_ai(doc.raw, spec);
+    if (idx == std::string::npos) {
+        out_err = "当前工程未引用匹配的易模块：" + spec;
+        return false;
+    }
+    out_name = !doc.raw.moduleRecords.modules[idx].name.empty()
+        ? doc.raw.moduleRecords.modules[idx].name
+        : doc.raw.moduleRecords.modules[idx].path;
+    const std::string removed_path = doc.raw.moduleRecords.modules[idx].path;
+    if (!remove_module_reference(doc.raw, idx, out_err)) {
+        return false;
+    }
+    remember_module_password(doc, removed_path, "");
+    doc.dirty = true;
+    if (hooks.on_project_mutated) hooks.on_project_mutated();
+    return true;
+}
+
+AiToolExecutionResult tool_manage_module(IdeProjectDoc& doc,
+                                         const AiHostHooks& hooks,
+                                         yyjson_val* args) {
+    const std::string action = lower_ascii(get_arg_str(args, "action", "list_referenced"));
+    const std::string mod_spec = trim_copy(get_arg_str(args, "module"));
+    const std::string query = trim_copy(get_arg_str(args, "query"));
+    const std::string password = get_arg_str(args, "password");
+
+    if (action == "list_local") {
+        const auto locals = collect_local_modules_for_ai(doc, hooks);
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        yyjson_mut_val* arr = yyjson_mut_obj_add_arr(m.get(), root, "modules");
+        size_t count = 0;
+        for (const auto& item : locals) {
+            if (!query.empty() && !contains_ci(item.name, query) && !contains_ci(item.file_name, query)) {
+                continue;
+            }
+            yyjson_mut_val* o = yyjson_mut_arr_add_obj(m.get(), arr);
+            add_str(m.get(), o, "name", item.name);
+            add_str(m.get(), o, "fileName", item.file_name);
+            add_str(m.get(), o, "path", item.path);
+            if (!item.version.empty()) add_str(m.get(), o, "version", item.version);
+            yyjson_mut_obj_add_bool(m.get(), o, "encrypted", item.encrypted);
+            yyjson_mut_obj_add_bool(m.get(), o, "referenced", item.referenced);
+            yyjson_mut_obj_add_bool(m.get(), o, "isLegacy", item.is_legacy);
+            ++count;
+        }
+        yyjson_mut_obj_add_uint(m.get(), root, "count", count);
+        return {true, false, dump_mut_doc(m.get())};
+    }
+
+    if (action == "list_referenced") {
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        yyjson_mut_val* arr = yyjson_mut_obj_add_arr(m.get(), root, "modules");
+        const auto& mods = doc.raw.moduleRecords.modules;
+        for (size_t i = 0; i < mods.size(); ++i) {
+            yyjson_mut_val* o = yyjson_mut_arr_add_obj(m.get(), arr);
+            yyjson_mut_obj_add_uint(m.get(), o, "index", i);
+            add_str(m.get(), o, "name", mods[i].name);
+            add_str(m.get(), o, "path", mods[i].path);
+            yyjson_mut_obj_add_bool(m.get(), o, "reexport", (mods[i].flags & 1u) != 0u);
+            const std::string resolved = resolve_module_reference_path(mods[i].path, doc.path_utf8, {});
+            if (!resolved.empty()) add_str(m.get(), o, "resolvedPath", resolved);
+            yyjson_mut_obj_add_bool(m.get(), o, "existsOnDisk", !resolved.empty());
+        }
+        yyjson_mut_obj_add_uint(m.get(), root, "count", mods.size());
+        return {true, false, dump_mut_doc(m.get())};
+    }
+
+    if (action == "add") {
+        if (mod_spec.empty()) return {false, false, make_error_json("action=add 时必须提供 module（模块名、文件名或 .ec 路径）。")};
+        std::string out_name, out_path, err;
+        bool already_ref = false;
+        if (!add_module_for_ai(doc, hooks, mod_spec, password, out_name, out_path, already_ref, err)) {
+            return {false, false, make_error_json(err.empty() ? "添加易模块引用失败。" : err)};
+        }
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        yyjson_mut_obj_add_bool(m.get(), root, "alreadyReferenced", already_ref);
+        add_str(m.get(), root, "name", out_name);
+        add_str(m.get(), root, "path", out_path);
+        return {true, !already_ref, dump_mut_doc(m.get())};
+    }
+
+    if (action == "remove") {
+        if (mod_spec.empty()) return {false, false, make_error_json("action=remove 时必须提供 module（模块名或路径）。")};
+        std::string out_name, err;
+        if (!remove_module_for_ai(doc, hooks, mod_spec, out_name, err)) {
+            return {false, false, make_error_json(err.empty() ? "移除易模块引用失败。" : err)};
+        }
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        add_str(m.get(), root, "removed", out_name);
+        return {true, true, dump_mut_doc(m.get())};
+    }
+
+    if (action == "reload") {
+        if (mod_spec.empty()) {
+            return {false, false, make_error_json("action=reload 时必须提供 module（模块名或路径）。")};
+        }
+        std::string out_name, err;
+        bool changed = false;
+        if (hooks.reload_module) {
+            if (!hooks.reload_module(mod_spec, password, out_name, changed, err)) {
+                return {false, false, make_error_json(err.empty() ? "重载易模块失败。" : err)};
+            }
+        } else {
+            const size_t idx = find_referenced_module_index_for_ai(doc.raw, mod_spec);
+            if (idx == std::string::npos) {
+                return {false, false, make_error_json("当前工程未引用匹配的易模块：" + mod_spec)};
+            }
+            ModuleRefreshResult rres;
+            if (!refresh_module_reference(doc, idx, password, rres, err, {})) {
+                return {false, false, make_error_json(err.empty() ? "重载易模块失败。" : err)};
+            }
+            out_name = !rres.summary.name.empty() ? rres.summary.name : doc.raw.moduleRecords.modules[idx].name;
+            changed = rres.changed;
+            if (hooks.on_project_mutated) hooks.on_project_mutated();
+        }
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        add_str(m.get(), root, "name", out_name);
+        yyjson_mut_obj_add_bool(m.get(), root, "changed", changed);
+        return {true, changed, dump_mut_doc(m.get())};
+    }
+
+    return {false, false, make_error_json("不支持的 action：" + action + "（仅支持 list_local / list_referenced / add / remove / reload）。")};
+}
+
+std::string synthesize_live_eproj_json(const IdeProjectDoc& doc) {
+    MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    yyjson_mut_val* root = yyjson_mut_obj(m.get());
+    yyjson_mut_doc_set_root(m.get(), root);
+    yyjson_mut_obj_add_str(m.get(), root, "standard", "e26");
+    add_str(m.get(), root, "name",
+            doc.raw.userInfo.programName.empty() ? std::string("未命名工程") : doc.raw.userInfo.programName);
+    add_str(m.get(), root, "target", compile_target_name(doc.raw.systemInfo.target));
+    if (!doc.raw.userInfo.author.empty()) add_str(m.get(), root, "author", doc.raw.userInfo.author);
+    if (!doc.raw.userInfo.programDescription.empty()) add_str(m.get(), root, "description", doc.raw.userInfo.programDescription);
+
+    yyjson_mut_val* ver = yyjson_mut_obj_add_obj(m.get(), root, "version");
+    yyjson_mut_obj_add_uint(m.get(), ver, "major", doc.raw.userInfo.major);
+    yyjson_mut_obj_add_uint(m.get(), ver, "minor", doc.raw.userInfo.minor);
+    yyjson_mut_obj_add_uint(m.get(), ver, "build", doc.raw.userInfo.build);
+    yyjson_mut_obj_add_uint(m.get(), ver, "revision", doc.raw.userInfo.revision);
+
+    yyjson_mut_val* libs = yyjson_mut_obj_add_arr(m.get(), root, "libraries");
+    std::unordered_set<std::string> seen_libs;
+    for (const auto& lib : doc.raw.program.libraries) {
+        std::string stem = lib.file;
+        if (const size_t dot = stem.rfind('.'); dot != std::string::npos) stem.resize(dot);
+        const std::string low = lower_ascii(stem);
+        if (!low.empty() && seen_libs.insert(low).second) {
+            yyjson_mut_arr_add_strcpy(m.get(), libs, stem.c_str());
+        }
+    }
+
+    yyjson_mut_val* mods = yyjson_mut_obj_add_arr(m.get(), root, "modules");
+    for (const auto& mr : doc.raw.moduleRecords.modules) {
+        yyjson_mut_val* mo = yyjson_mut_arr_add_obj(m.get(), mods);
+        add_str(m.get(), mo, "name", mr.name);
+        add_str(m.get(), mo, "path", mr.path);
+        yyjson_mut_obj_add_bool(m.get(), mo, "reExport", (mr.flags & 1u) != 0u);
+    }
+
+    char* raw_str = yyjson_mut_write(m.get(), YYJSON_WRITE_PRETTY, nullptr);
+    if (!raw_str) return "{}";
+    std::string out(raw_str);
+    std::free(raw_str);
+    return out;
+}
+
 bool format_universal_form_to_ui_dsl(const eobjparse::Project& proj, size_t form_idx,
                                      std::string& out_dsl, std::string& out_err) {
     if (form_idx >= proj.resource.forms.size()) return false;
@@ -2554,6 +2938,29 @@ AiToolExecutionResult tool_list_project_files(const IdeProjectDoc& doc) {
         if (!label.empty()) add_str(m.get(), o, "name", label);
     };
 
+    // 1) 始终列出工程清单 *.eproj（落盘工程取真实文件名，未保存工程提供逻辑清单名）
+    const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
+    std::string manifest_name;
+    if (!doc.path_utf8.empty()) {
+        const fs::path pp = utf8_to_fs_path(doc.path_utf8);
+        if (lower_ascii(fs_path_to_utf8(pp.extension())) == ".eproj") {
+            manifest_name = fs_path_to_utf8(pp.filename());
+        }
+    }
+    if (manifest_name.empty() && !pdir.empty()) {
+        std::error_code ec0;
+        const fs::path resolved_manifest = resolve_ez_manifest_path(pdir);
+        if (!resolved_manifest.empty() && fs::is_regular_file(resolved_manifest, ec0)) {
+            manifest_name = fs_path_to_utf8(resolved_manifest.filename());
+        }
+    }
+    if (manifest_name.empty()) {
+        const std::string base = is_safe_leaf_utf8(doc.raw.userInfo.programName)
+            ? doc.raw.userInfo.programName : std::string("project");
+        manifest_name = base + ".eproj";
+    }
+    push_file(manifest_name, "project_manifest", doc.raw.userInfo.programName);
+
     for (const auto& f : doc.raw.resource.forms) {
         push_file("src/" + f.name + ".ui.ez",
                   eobjparse::universal::is_form(f) ? "algui_ui" : "win32_ui", f.name);
@@ -2580,8 +2987,7 @@ AiToolExecutionResult tool_list_project_files(const IdeProjectDoc& doc) {
     push_file("src/extern.extern.ez", "dll");
     push_file("src/consts.const.ez", "constants");
 
-    // 若工程已落盘，补充列出根目录可见文本文件（如 *.eproj / README.md）
-    const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
+    // 若工程已落盘，补充列出根目录及 assets/ 下的可见文本文件
     std::error_code ec;
     if (!pdir.empty() && fs::is_directory(pdir, ec) && !ec) {
         size_t extra = 0;
@@ -2589,9 +2995,23 @@ AiToolExecutionResult tool_list_project_files(const IdeProjectDoc& doc) {
             if (!it->is_regular_file(ec)) continue;
             const std::string fname = fs_path_to_utf8(it->path().filename());
             const std::string low = lower_ascii(fname);
-            if (low.ends_with(".eproj") || low.ends_with(".md") || low.ends_with(".json") || low.ends_with(".txt")) {
-                push_file(fname, "disk_text");
+            if (low.ends_with(".eproj") || is_safe_ai_text_asset_rel_path(fname)) {
+                push_file(fname, low.ends_with(".eproj") ? "project_manifest" : "disk_text");
                 ++extra;
+            }
+        }
+        const fs::path assets_dir = pdir / "assets";
+        if (fs::is_directory(assets_dir, ec) && !ec) {
+            size_t asset_cnt = 0;
+            for (fs::recursive_directory_iterator it(assets_dir, ec), end; !ec && it != end && asset_cnt < 32; it.increment(ec)) {
+                if (!it->is_regular_file(ec)) continue;
+                const fs::path relp = fs::relative(it->path(), pdir, ec);
+                if (ec) continue;
+                const std::string rel_u8 = normalize_rel_project_path(fs_path_to_utf8(relp));
+                if (is_safe_ai_text_asset_rel_path(rel_u8)) {
+                    push_file(rel_u8, "asset_text");
+                    ++asset_cnt;
+                }
             }
         }
     }
@@ -2662,6 +3082,11 @@ AiToolExecutionResult tool_read_project_file(IdeProjectDoc& doc, const SdkMetada
         if (content.empty()) {
             if (ai == std::string::npos) return {false, false, make_error_json("未找到代码文件：" + rel)};
             content = ec::core::format_assembly_source(doc.raw, ai, &sdk);
+        }
+    } else if (low.ends_with(".eproj")) {
+        const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
+        if (pdir.empty() || !read_file_utf8_capped(pdir / utf8_to_fs_path(rel), 256u * 1024u, content)) {
+            content = synthesize_live_eproj_json(doc);
         }
     } else {
         const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
@@ -2876,7 +3301,149 @@ AiToolExecutionResult tool_write_project_file(IdeProjectDoc& doc, const SdkMetad
         return {true, true, dump_mut_doc(m.get())};
     }
 
-    return {false, false, make_error_json("write_project_file 仅支持写入 .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez 工程源码文件。")};
+    if (low.ends_with(".eproj")) {
+        constexpr yyjson_read_flag kJsonc = YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS;
+        yyjson_read_err rerr{};
+        DocPtr jd(yyjson_read_opts(const_cast<char*>(content.data()), content.size(), kJsonc, nullptr, &rerr),
+                  &yyjson_doc_free);
+        if (!jd || !yyjson_is_obj(yyjson_doc_get_root(jd.get()))) {
+            return {false, false, make_error_json(std::string(".eproj JSONC 语法错误：") +
+                                                  (rerr.msg ? rerr.msg : "根节点必须是对象"))};
+        }
+        yyjson_val* jr = yyjson_doc_get_root(jd.get());
+        if (has_arg(jr, "name")) {
+            const std::string nm = trim_copy(get_arg_str(jr, "name"));
+            if (!nm.empty()) doc.raw.userInfo.programName = nm;
+        }
+        if (has_arg(jr, "author")) doc.raw.userInfo.author = get_arg_str(jr, "author");
+        if (has_arg(jr, "description")) doc.raw.userInfo.programDescription = get_arg_str(jr, "description");
+        if (yyjson_val* ver = yyjson_obj_get(jr, "version"); yyjson_is_obj(ver)) {
+            if (auto v = get_arg_int(ver, "major")) doc.raw.userInfo.major = static_cast<uint32_t>(std::max<int64_t>(0, *v));
+            if (auto v = get_arg_int(ver, "minor")) doc.raw.userInfo.minor = static_cast<uint32_t>(std::max<int64_t>(0, *v));
+            if (auto v = get_arg_int(ver, "build")) doc.raw.userInfo.build = static_cast<uint32_t>(std::max<int64_t>(0, *v));
+            if (auto v = get_arg_int(ver, "revision")) doc.raw.userInfo.revision = static_cast<uint32_t>(std::max<int64_t>(0, *v));
+        }
+
+        std::vector<std::string> enabled_libs;
+        if (yyjson_val* libs = yyjson_obj_get(jr, "libraries"); yyjson_is_arr(libs)) {
+            size_t idx, max;
+            yyjson_val* item;
+            yyjson_arr_foreach(libs, idx, max, item) {
+                std::string stem;
+                if (yyjson_is_str(item)) stem = trim_copy(yyjson_get_str(item));
+                else if (yyjson_is_obj(item)) stem = trim_copy(get_arg_str(item, "name"));
+                if (stem.empty()) continue;
+                const std::string want = lower_ascii(stem);
+                bool loaded = false;
+                for (const auto& lib : doc.raw.program.libraries) {
+                    std::string cur = lib.file;
+                    if (const size_t dot = cur.rfind('.'); dot != std::string::npos) cur.resize(dot);
+                    if (lower_ascii(cur) == want) { loaded = true; break; }
+                }
+                if (!loaded && hooks.enable_library) {
+                    std::string lerr;
+                    if (!hooks.enable_library(stem, lerr)) {
+                        doc.raw = backup;
+                        return {false, false, make_error_json("启用 .eproj 支持库失败(" + stem + ")：" + lerr)};
+                    }
+                    enabled_libs.push_back(stem);
+                }
+            }
+        }
+
+        std::vector<std::string> added_mods;
+        std::vector<std::string> removed_mods;
+        if (yyjson_val* mods = yyjson_obj_get(jr, "modules"); yyjson_is_arr(mods)) {
+            std::vector<std::string> desired_specs;
+            size_t idx, max;
+            yyjson_val* item;
+            yyjson_arr_foreach(mods, idx, max, item) {
+                std::string spec;
+                if (yyjson_is_str(item)) {
+                    spec = trim_copy(yyjson_get_str(item));
+                } else if (yyjson_is_obj(item)) {
+                    spec = trim_copy(get_arg_str(item, "path"));
+                    if (spec.empty()) spec = trim_copy(get_arg_str(item, "name"));
+                }
+                if (!spec.empty()) desired_specs.push_back(spec);
+            }
+            // 移除未在清单中保留的已有模块
+            for (size_t i = doc.raw.moduleRecords.modules.size(); i-- > 0;) {
+                const auto& cur = doc.raw.moduleRecords.modules[i];
+                bool keep = false;
+                for (const auto& spec : desired_specs) {
+                    if (find_referenced_module_index_for_ai(doc.raw, spec) == i) {
+                        keep = true;
+                        break;
+                    }
+                }
+                if (!keep) {
+                    const std::string spec_rm = !cur.path.empty() ? cur.path : cur.name;
+                    std::string rname, rm_err;
+                    if (!remove_module_for_ai(doc, hooks, spec_rm, rname, rm_err)) {
+                        doc.raw = backup;
+                        return {false, false, make_error_json("同步移除 .eproj 模块失败：" + rm_err)};
+                    }
+                    removed_mods.push_back(rname);
+                }
+            }
+            // 添加新声明的模块
+            for (const auto& spec : desired_specs) {
+                if (find_referenced_module_index_for_ai(doc.raw, spec) != std::string::npos) continue;
+                std::string aname, apath, aerr;
+                bool already = false;
+                if (!add_module_for_ai(doc, hooks, spec, {}, aname, apath, already, aerr)) {
+                    doc.raw = backup;
+                    return {false, false, make_error_json("同步添加 .eproj 模块失败(" + spec + ")：" + aerr)};
+                }
+                if (!already) added_mods.push_back(aname);
+            }
+        }
+
+        doc.dirty = true;
+        if (hooks.on_project_mutated) hooks.on_project_mutated();
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        add_str(m.get(), root, "path", rel);
+        yyjson_mut_val* el = yyjson_mut_obj_add_arr(m.get(), root, "enabledLibraries");
+        for (const auto& s : enabled_libs) yyjson_mut_arr_add_strcpy(m.get(), el, s.c_str());
+        yyjson_mut_val* am = yyjson_mut_obj_add_arr(m.get(), root, "addedModules");
+        for (const auto& s : added_mods) yyjson_mut_arr_add_strcpy(m.get(), am, s.c_str());
+        yyjson_mut_val* rm = yyjson_mut_obj_add_arr(m.get(), root, "removedModules");
+        for (const auto& s : removed_mods) yyjson_mut_arr_add_strcpy(m.get(), rm, s.c_str());
+        return {true, true, dump_mut_doc(m.get())};
+    }
+
+    if (is_safe_ai_text_asset_rel_path(rel)) {
+        const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
+        if (pdir.empty()) {
+            return {false, false, make_error_json("当前工程尚未保存到磁盘目录，无法写入外部文本资源文件：" + rel + "（请先保存工程或改用 .const.ez 常量表）。")};
+        }
+        if (content.size() > 2u * 1024u * 1024u) {
+            return {false, false, make_error_json("文本文件内容超过 2MB 上限。")};
+        }
+        const fs::path target = (pdir / utf8_to_fs_path(rel)).lexically_normal();
+        std::error_code ec;
+        if (target.has_parent_path()) {
+            fs::create_directories(target.parent_path(), ec);
+            if (ec) return {false, false, make_error_json("创建目标目录失败：" + ec.message())};
+        }
+        std::ofstream ofs(target, std::ios::binary | std::ios::trunc);
+        if (!ofs) return {false, false, make_error_json("无法写入工程文本文件：" + rel)};
+        ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!ofs.good()) return {false, false, make_error_json("写入工程文本文件失败：" + rel)};
+        MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+        yyjson_mut_val* root = yyjson_mut_obj(m.get());
+        yyjson_mut_doc_set_root(m.get(), root);
+        yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
+        add_str(m.get(), root, "path", rel);
+        yyjson_mut_obj_add_uint(m.get(), root, "bytesWritten", content.size());
+        return {true, false, dump_mut_doc(m.get())};
+    }
+
+    return {false, false, make_error_json("write_project_file 仅支持写入 .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez / .eproj 及工程内 UTF-8 文本文件（.json/.txt/.md/.css 等）。")};
 }
 
 } // namespace
@@ -3048,8 +3615,13 @@ std::vector<AiToolDefinition> builtin_ai_tool_definitions() {
         },
         {
             "ensure_support_library",
-            "列出可用支持库(action=list)或按短名启用支持库(action=enable，如 algui / spec / ejson)。",
+            "列出可用支持库(action=list)或按短名启用支持库(action=enable，如 algui / spec / ejson)。注意：.ec 易模块请使用 manage_module 工具。",
             R"({"type":"object","properties":{"action":{"type":"string","enum":["list","enable"]},"library":{"type":"string","description":"支持库短名"}}})"
+        },
+        {
+            "manage_module",
+            "管理工程的 .ec 易模块引用：扫描本地 ecom/ 模块目录(list_local)、查看当前工程已引用模块(list_referenced)、直接添加模块引用(add，支持短名如“精易模块”/文件名/完整路径)、移除模块引用(remove)或从磁盘重载(reload)。",
+            R"({"type":"object","properties":{"action":{"type":"string","enum":["list_local","list_referenced","add","remove","reload"]},"module":{"type":"string","description":"模块名、文件名或 .ec 路径（add/remove/reload 必填，如 精易模块 或 精易模块[v11.1.5].ec）"},"query":{"type":"string","description":"可选：list_local 时的关键词过滤"},"password":{"type":"string","description":"可选：加密 .ec 模块访问密码"}},"required":["action"]})"
         },
         {
             "check_project",
@@ -3063,18 +3635,18 @@ std::vector<AiToolDefinition> builtin_ai_tool_definitions() {
         },
         {
             "list_project_files",
-            "列出当前工程的全部文本源码文件（src/*.ez / *.win.ez / *.cls.ez / *.ui.ez / globals.global.ez / types.type.ez / extern.extern.ez / consts.const.ez 及工程目录文本文件）。",
+            "列出当前工程的全部文本文件（<工程>.eproj 清单、src/*.ez / *.win.ez / *.cls.ez / *.ui.ez / globals.global.ez / types.type.ez / extern.extern.ez / consts.const.ez，以及根目录与 assets/ 下的文本文件）。",
             R"({"type":"object","properties":{}})"
         },
         {
             "read_project_file",
-            "直接按工程相对路径读取文本源码文件内容（支持 .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez 等）。",
-            R"({"type":"object","properties":{"path":{"type":"string","description":"如 src/extern.extern.ez 或 src/_启动窗口.ui.ez"}},"required":["path"]})"
+            "直接按工程相对路径读取任意文本源码或配置文件（支持 *.eproj / .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez 及工程内 .json/.txt/.md/.css 等）。",
+            R"({"type":"object","properties":{"path":{"type":"string","description":"如 project.eproj、src/extern.extern.ez 或 src/_启动窗口.ui.ez"}},"required":["path"]})"
         },
         {
             "write_project_file",
-            "直接写入并编译校验工程文本源码文件（自动新建缺失程序集/类模块/窗体，编译失败自动回滚并实时同步设计器）：支持 .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez。",
-            R"({"type":"object","properties":{"path":{"type":"string","description":"如 src/extern.extern.ez、src/设置窗口.ui.ez、src/报告格式化器.cls.ez"},"content":{"type":"string","description":"完整的 UTF-8 易语言源码或 .ui.ez 文本"}},"required":["path","content"]})"
+            "直接写入并编译校验工程文本文件（自动新建缺失程序集/类模块/窗体，编译失败自动回滚并实时同步设计器）：支持 .ez / .win.ez / .cls.ez / .ui.ez / .global.ez / .type.ez / .extern.ez / .const.ez、*.eproj（JSONC 清单：可修改名称/版本/支持库/模块引用）以及已保存工程内的 UTF-8 文本资源（assets/*.json/.txt/.md/.css 等）。",
+            R"({"type":"object","properties":{"path":{"type":"string","description":"如 src/extern.extern.ez、src/设置窗口.ui.ez、project.eproj、assets/config.json"},"content":{"type":"string","description":"完整的 UTF-8 易语言源码、.ui.ez、.eproj JSONC 或文本内容"}},"required":["path","content"]})"
         },
     };
 }
@@ -3088,6 +3660,7 @@ bool is_ai_write_tool(std::string_view name) noexcept {
            name == "edit_declarations" ||
            name == "bind_event" ||
            name == "ensure_support_library" ||
+           name == "manage_module" ||
            name == "write_project_file";
 }
 
@@ -3140,6 +3713,8 @@ AiToolExecutionResult execute_ai_tool(std::string_view tool_name,
             result = tool_bind_event(doc, sdk, hooks, args);
         } else if (tool_name == "ensure_support_library") {
             result = tool_ensure_support_library(doc, sdk, hooks, args);
+        } else if (tool_name == "manage_module") {
+            result = tool_manage_module(doc, hooks, args);
         } else if (tool_name == "capture_designer_preview") {
             result = tool_capture_designer_preview(doc, hooks, args);
         } else if (tool_name == "list_project_files") {

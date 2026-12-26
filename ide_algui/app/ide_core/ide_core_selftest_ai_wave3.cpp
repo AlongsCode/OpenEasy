@@ -895,6 +895,62 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             verify_tool_pairing_intact(vsess.history()),
             "超 80% 上下文自动安全压缩、capture_designer_preview 视觉自动附带与 Token 用量累计");
     }
+
+    // manage_module + *.eproj / 文本资源文件完整读写回归
+    {
+        const fs::path mdir = tmp / "ai_mod_proj";
+        fs::create_directories(mdir, ec);
+        IdeProjectDoc mod_doc, pdoc;
+        CoreLibraryMeta rt; rt.guid = edk::abi::kErtLibraryGuid; rt.name = "ERT"; rt.major_ver = 1;
+        CodeCommitResult cr;
+        std::string err;
+        const fs::path ec_file = mdir / utf8_to_fs_path("精易测试模块[v2.0].ec");
+        const std::string ec_path_u8 = fs_path_to_utf8(ec_file);
+        create_new_project(ProjectTemplateKind::WinModule, "精易测试模块", {}, mod_doc);
+        (void)commit_assembly_source(mod_doc.raw, 0, ".版本 2\n.程序集 程序集1\n.子程序 文本_测试折行, 文本型, 公开\n返回 (“ok”)\n", sdk, cr);
+        (void)save_project_to_file(mod_doc, ec_path_u8, err);
+
+        create_new_project(ProjectTemplateKind::UniversalApp, "AI模块工程", rt, pdoc);
+        pdoc.path_utf8 = fs_path_to_utf8(mdir / utf8_to_fs_path("AI模块工程.eproj"));
+
+        AiHostHooks mhooks;
+        mhooks.list_local_modules = [&]() {
+            AiLocalModuleInfo info;
+            info.name = "精易测试模块";
+            info.file_name = "精易测试模块[v2.0].ec";
+            info.path = ec_path_u8;
+            info.version = "2.0";
+            info.referenced = !pdoc.raw.moduleRecords.modules.empty();
+            return std::vector<AiLocalModuleInfo>{info};
+        };
+
+        const auto list_loc = execute_ai_tool("manage_module", R"({"action":"list_local","query":"精易"})", pdoc, ai_sdk, {}, mhooks);
+        const auto add_res  = execute_ai_tool("manage_module", R"({"action":"add","module":"精易测试模块"})", pdoc, ai_sdk, {}, mhooks);
+        const auto list_ref = execute_ai_tool("manage_module", R"({"action":"list_referenced"})", pdoc, ai_sdk, {}, mhooks);
+        req(list_loc.ok && list_loc.result_json.find("精易测试模块") != std::string::npos &&
+            add_res.ok && add_res.mutated_project && !pdoc.raw.moduleRecords.modules.empty() &&
+            list_ref.ok && list_ref.result_json.find("精易测试模块") != std::string::npos,
+            "AI manage_module list_local/add/list_referenced");
+
+        const auto eproj_r  = execute_ai_tool("read_project_file", R"({"path":"AI模块工程.eproj"})", pdoc, ai_sdk, {}, mhooks);
+        const auto asset_w  = execute_ai_tool("write_project_file", R"({"path":"assets/theme.json","content":"{\"accent\":\"#2563eb\"}\n"})", pdoc, ai_sdk, {}, mhooks);
+        const auto bad_w    = execute_ai_tool("write_project_file", R"({"path":"evil.exe","content":"MZ"})", pdoc, ai_sdk, {}, mhooks);
+        const auto files_r  = execute_ai_tool("list_project_files", R"({})", pdoc, ai_sdk, {}, mhooks);
+        const bool ok_eproj_r = eproj_r.ok && eproj_r.result_json.find("e26") != std::string::npos;
+        const bool ok_asset_w = asset_w.ok && fs::is_regular_file(mdir / "assets" / "theme.json", ec);
+        const bool ok_bad_w   = !bad_w.ok;
+        const bool ok_files_r = files_r.ok && files_r.result_json.find("AI模块工程.eproj") != std::string::npos &&
+                                files_r.result_json.find("assets/theme.json") != std::string::npos;
+        req(ok_eproj_r && ok_asset_w && ok_bad_w && ok_files_r,
+            "AI read/write_project_file 读取 live .eproj 与写入安全 assets 文本文件");
+
+        const auto eproj_w  = execute_ai_tool("write_project_file", R"({"path":"AI模块工程.eproj","content":"{\n  // 清空模块测试\n  \"name\": \"AI模块工程V2\",\n  \"modules\": [],\n}"})", pdoc, ai_sdk, {}, mhooks);
+        const auto readd    = execute_ai_tool("manage_module", R"({"action":"add","module":"精易测试模块[v2.0].ec"})", pdoc, ai_sdk, {}, mhooks);
+        const auto rm_res   = execute_ai_tool("manage_module", R"({"action":"remove","module":"精易测试模块"})", pdoc, ai_sdk, {}, mhooks);
+        req(eproj_w.ok && pdoc.raw.userInfo.programName == "AI模块工程V2" &&
+            readd.ok && rm_res.ok && rm_res.mutated_project && pdoc.raw.moduleRecords.modules.empty(),
+            "AI write_project_file 修改 .eproj 清单与 manage_module remove");
+    }
 }
 
 } // namespace easycore_ide::core_selftest

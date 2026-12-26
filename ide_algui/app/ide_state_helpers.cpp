@@ -354,6 +354,28 @@ static std::string project_title_label(const IdeApp& app) {
     return core::fs_path_to_utf8(p.filename());
 }
 
+std::string format_project_title_tooltip(const IdeApp& app) {
+    if (app.empty_workspace) {
+        return "当前未打开工程";
+    }
+    if (!app.project_doc.loaded || app.project_doc.path_utf8.empty()) {
+        return "内存工程，暂未保存（定时自动保存未生效，按 Ctrl+S 保存到本地）";
+    }
+    return app.project_doc.path_utf8;
+}
+
+static void sync_title_label_tooltip(const IdeApp& app, alg_widget lbl) {
+    if (!lbl) return;
+    const std::string tip = format_project_title_tooltip(app);
+    const char* cur = algui_tooltip_text(lbl);
+    if (cur && tip == cur) return;
+    if (cur) {
+        (void)algui_tooltip_set_text(lbl, tip.c_str());
+    } else if (alg_widget tip_w = algui_tooltip_attach(lbl, tip.c_str())) {
+        alg_widget_set_style_number(tip_w, ALGUI_STYLE_TOOLTIP_MAX_W, 540.0f, ALG_STYLE_ANY_STATE);
+    }
+}
+
 void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_override) {
     sync_toolbar_state(app);
     sync_build_toolbar(app);
@@ -366,6 +388,7 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
     if (app.empty_workspace) {
         if (auto lbl = alg_window_title_part(app.window, ALG_TITLE_LABEL)) {
             alg_widget_set_text(lbl, OE_PRODUCT);
+            sync_title_label_tooltip(app, lbl);
         }
         if (!app.statusbar) return;
         const std::string ctx = (ctx_override && ctx_override[0])
@@ -395,6 +418,7 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
             if (app.has_loaded_project && app.safe_view_only) full += " [安全查看]";
             if (app.debug_readonly) full += " [调试只读]";
             alg_widget_set_text(lbl, full.c_str());
+            sync_title_label_tooltip(app, lbl);
         }
         if (!app.statusbar) return;
         const std::string ctx = (ctx_override && ctx_override[0])
@@ -434,6 +458,7 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
         if (app.has_loaded_project && app.safe_view_only) full += " [安全查看]";
         if (app.debug_readonly) full += " [调试只读]";
         alg_widget_set_text(lbl, full.c_str());
+        sync_title_label_tooltip(app, lbl);
     }
     if (!app.statusbar) return;
     const std::string ctx = (ctx_override && ctx_override[0])

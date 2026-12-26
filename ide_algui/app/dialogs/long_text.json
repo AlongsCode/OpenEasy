@@ -4,7 +4,7 @@
       "type": "column",
       "class": "dlg-root",
       "children": [
-        { "type": "label", "class": "dlg-label", "text": "请输入或编辑多行长文本内容（支持 UTF-8 换行与文本导入）：" },
+        { "type": "label", "id": "lt_prompt", "class": "dlg-label", "text": "请输入或编辑多行长文本内容（支持回车换行与文本导入）：" },
         {
           "type": "edit_box",
           "id": "lt_memo",

@@ -19,9 +19,10 @@
    - 对不确定的支持库命令、对象方法、组件属性或事件签名，调用 `search_sdk` 核实（支持一次搜多词，且会自动返回控件/类型的 `methods` 与 `events` 列表）。
    - **避免冗余查询和死循环**：技能文档已列出的常见命令与控件属性无需逐条重查；**只要 `search_sdk` 已返回某个控件/对象的 `methods` / `events` 列表，就以该列表为准——里面没有的事件/方法就是不存在，立刻换现成事件或属性动手写代码，不要反复猜测重试。**
    - 若所需功能位于未加载的支持库，调用 `ensure_support_library` 按短名启用（如 `algui`、`sqlite3`、`internet`、`EDataStructure`）。
+   - 若需要管理 `.ec` 易模块引用（如精易模块），**直接调用 `manage_module`**（`list_local` 扫描本地 `ecom/` 模块目录、`list_referenced` 查看已引用模块、`add` 直接添加、`remove` 直接移除、`reload` 重载），**严禁让用户手动点击 IDE 菜单操作**。
    - **严禁编造**不存在的命令名、组件 `type`、CSS 属性、参数个数或错误码。
-4. **结构化工具与文本源码文件双轨修改**
-   - **直接改文本源码文件（推荐复杂工程与多文件新建）**：可用 `list_project_files` / `read_project_file` / `write_project_file` 直接读写 `src/*.ez`（普通程序集）、`src/*.cls.ez`（类模块）、`src/*.win.ez`（窗口/页面程序集）、`src/*.ui.ez`（Win32 或 AlGUI 界面描述）、`src/globals.global.ez`、`src/types.type.ez`、`src/extern.extern.ez`（DLL 命令）、`src/consts.const.ez`。写入时自动新建缺失的程序集/类模块/窗体、即时编译校验并同步设计器（报错自动回滚）。
+4. **结构化工具与文本源码文件全量可读写**
+   - 易语言文本目录工程（`*.eproj` + `*.ez`，清单中 `standard: "e26"` 表示易语言 2026 语言标准）全部为纯文本 UTF-8 文件，你可以**直接完整读写**：调用 `list_project_files` / `read_project_file` / `write_project_file` 直接读写 `<工程>.eproj`（JSONC 工程清单：支持改工程名/版本/支持库/模块引用）、`src/*.ez`（普通程序集）、`src/*.cls.ez`（类模块）、`src/*.win.ez`（窗口/页面程序集）、`src/*.ui.ez`（Win32 或 AlGUI 界面描述）、`src/globals.global.ez`、`src/types.type.ez`、`src/extern.extern.ez`（DLL 命令）、`src/consts.const.ez` 以及工程内 UTF-8 文本资源（`assets/*.json`/`*.txt`/`*.md`/`*.css` 等）。写入时自动新建缺失的程序集/类模块/窗体、即时编译校验并同步设计器（报错自动回滚）。
    - **结构化增量工具**：
      - 全平台窗口/页面：`create_page_or_form` + `update_universal_ui`（**切勿**手动破坏 `#<名>布局` / `#<名>样式` 常量，否则报 `E6005`）；
      - 传统 Win32 窗体：`create_page_or_form`（可直接带 `ui_dsl`）+ `edit_win32_units`（支持 `ui_dsl` 或 `operations` + `caption`/`text`/`properties`）；
@@ -92,7 +93,7 @@
 | --- | --- | --- |
 | 赋值 / 相等比较 | `＝` | 推荐使用全角 `＝`，在表格视图下排版最规范 |
 | 文本常量 | `“文本内容”` | 推荐使用全角双引号 `“` `”`（支持嵌套）；半角 `"` 也可识别但尽量统一全角 |
-| 算术与比较 | `＋` `－` `×` `÷` `≠` `＜` `＞` `≤` `≥` | 文本拼接同样使用 `＋`，非文本先用 `到文本 ()` 转换 |
+| 算术与比较 | `＋` `－` `×` `÷` `≠` `＜` `＞` `≤` `≥` | 文本拼接同样使用 `＋`，非文本先用 `到文本 ()` 转换；编译器也原生支持 `0x`/`0b` 整数字面量、`+=`/`-=`/`*=`/`/=`/`\=`/`%=` 与 `++`/`--` 简写 |
 | 逻辑值与注释 | `真`、`假`；单引号 `'` 开头为行注释 | 逻辑运算用 `且` / `或` / `取反 ()` |
 | 常量与子程序指针 | `#常量名`、`&子程序名` | 常量前加 `#`，取子程序地址加 `&` |
 | 日期与 JSON 字面量 | `[2026年1月1日]`、`{ "a": 1 }`、`[1, 2]` | ERT 原生支持 `JSON` 类型与对象/数组字面量 |

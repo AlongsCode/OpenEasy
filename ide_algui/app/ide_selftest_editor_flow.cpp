@@ -65,12 +65,142 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         algui_code_editor_focus_cell(app.code_editor, r_tail, 0, 1);
         algui_code_editor_set_active_text_ex(app.code_editor, "判断", -1);
         alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
-        algui_code_editor_focus_cell(app.code_editor, r_tail + 1, 0, 1);
+        // 1) 在 .默认 首行（r_tail + 2）输入「判断 (数值 = 5)」回车 -> 插入同级 .判断 分支到 .默认 之前（对齐原版 e.exe）
+        algui_code_editor_focus_cell(app.code_editor, r_tail + 2, 0, 1);
         algui_code_editor_set_active_text_ex(app.code_editor, "判断 (数值 = 5)", -1);
         alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
-        const std::string exp_sw = exp_s();
-        req(disp_ok && exp_sw.find(".判断开始 ()") != std::string::npos && exp_sw.find(".判断 (数值 ＝ 5)") != std::string::npos,
-            ".判断开始 视图显示为判断且块内输入判断追加分支");
+        const std::string exp_sw1 = exp_s();
+        const size_t p_s1 = exp_sw1.find(".判断开始 ()");
+        const size_t p_b2 = exp_sw1.find(".判断 (数值 ＝ 5)", p_s1);
+        const size_t p_df = exp_sw1.find(".默认", p_s1);
+        const bool sibling_before_default =
+            p_s1 != std::string::npos && p_b2 != std::string::npos && p_df != std::string::npos &&
+            p_s1 < p_b2 && p_b2 < p_df && exp_sw1.find(".判断开始 (数值 ＝ 5)") == std::string::npos;
+
+        // 2) 在新顺延的 .默认 首行（r_tail + 4）输入裸「判断」回车 -> 追加同级 .判断 () 且光标落入括号内
+        algui_code_editor_focus_cell(app.code_editor, r_tail + 4, 0, 1);
+        algui_code_editor_set_active_text_ex(app.code_editor, "判断", -1);
+        alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+        const std::string exp_sw2 = exp_s();
+        const bool bare_sibling_ok =
+            exp_sw2.find(".判断 ()") != std::string::npos &&
+            exp_sw2.find(".判断 ()") < exp_sw2.find(".默认", p_s1);
+
+        // 3) 在分支 1 块体内部（r_tail + 1）输入「判断 (数值 = 9)」回车 -> 嵌套新的 .判断开始 块（对齐原版 e.exe）
+        algui_code_editor_focus_cell(app.code_editor, r_tail + 1, 0, 1);
+        algui_code_editor_set_active_text_ex(app.code_editor, "判断 (数值 = 9)", -1);
+        alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+        const std::string exp_sw3 = exp_s();
+        const bool inner_nest_ok = exp_sw3.find(".判断开始 (数值 ＝ 9)") != std::string::npos;
+
+        // 4) 条件判断块：.条件默认 首行输入「条件判断 (WIN)」追加同级分支 + 右键插入判断分支生成 .条件判断 () + 失焦展开
+        algui_code_editor_load_source(app.code_editor,
+            ".版本 2\n\n.程序集 程序集_条件\n.子程序 测\n"
+            ".条件判断开始 (WIN 且 x64)\n    输出调试文本 (\"x64\")\n.条件默认\n    \n.条件判断结束\n", &err_ln);
+        int32_t cf_first = -1, cf_else = -1, cf_last = -1;
+        const bool has_cf = algui_code_editor_flow_range(app.code_editor, 0, &cf_first, &cf_else, &cf_last) != 0 &&
+                            cf_else >= 0;
+        if (has_cf) {
+            algui_code_editor_focus_cell(app.code_editor, cf_else, 0, 1);
+            algui_code_editor_set_active_text_ex(app.code_editor, "条件判断 (WIN)", -1);
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+        }
+        const std::string exp_cf1 = exp_s();
+        const size_t pc1 = exp_cf1.find(".条件判断开始 (WIN 且 x64)");
+        const size_t pc2 = exp_cf1.find(".条件判断 (WIN)");
+        const size_t pcd = exp_cf1.find(".条件默认");
+        const bool cond_sibling_ok =
+            has_cf && pc1 != std::string::npos && pc2 != std::string::npos && pcd != std::string::npos &&
+            pc1 < pc2 && pc2 < pcd && exp_cf1.find(".条件判断开始 (WIN)") == std::string::npos;
+        if (has_cf) {
+            int32_t cf2_f = -1, cf2_e = -1, cf2_l = -1;
+            if (algui_code_editor_flow_range(app.code_editor, 0, &cf2_f, &cf2_e, &cf2_l) != 0 && cf2_e >= 0) {
+                algui_code_editor_focus_cell(app.code_editor, cf2_e, 0, 1);
+                algui_code_editor_set_active_text_ex(app.code_editor, "条件判断 (Linux)", -1);
+                alg_widget_set_focus(app.code_editor); // 失焦提交展开同样插入同级分支
+            }
+            algui_code_editor_focus_cell(app.code_editor, cf_first, 0, 0);
+            algui_code_editor_exec_action(app.code_editor, ALGUI_CODE_ACT_INSERT_SWITCH_CASE, 0);
+        }
+        const std::string exp_cf2 = exp_s();
+        const bool cond_blur_and_act_ok =
+            exp_cf2.find(".条件判断 (Linux)") != std::string::npos &&
+            exp_cf2.find(".条件判断 ()") != std::string::npos &&
+            exp_cf2.find(".条件判断 ()") < exp_cf2.find(".条件默认");
+
+        // 5) 非空 .默认 保留：在 .默认 已有语句上方首空行输入「判断 (数值 = 7)」不丢原默认语句
+        algui_code_editor_load_source(app.code_editor,
+            ".版本 2\n\n.程序集 程序集_保默认\n.子程序 测\n.参数 数值, 整数型\n"
+            ".判断开始 (数值 ＝ 1)\n    返回 (1)\n.默认\n    \n    返回 (99)\n.判断结束\n", &err_ln);
+        int32_t nf_f = -1, nf_e = -1, nf_l = -1;
+        const bool has_nf = algui_code_editor_flow_range(app.code_editor, 0, &nf_f, &nf_e, &nf_l) != 0 && nf_e >= 0;
+        if (has_nf) {
+            algui_code_editor_focus_cell(app.code_editor, nf_e, 0, 1);
+            algui_code_editor_set_active_text_ex(app.code_editor, "判断 (数值 = 7)", -1);
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+        }
+        const std::string exp_nf = exp_s();
+        const size_t p_n7 = exp_nf.find(".判断 (数值 ＝ 7)");
+        const size_t p_nd = exp_nf.find(".默认");
+        const size_t p_n99 = exp_nf.find("返回 (99)");
+        const bool preserve_default_ok =
+            has_nf && p_n7 != std::string::npos && p_nd != std::string::npos && p_n99 != std::string::npos &&
+            p_n7 < p_nd && p_nd < p_n99;
+
+        // 6) 流控头下方非空行行首退格与流控头行尾 Delete 向上合并（对齐原版 JoinStatementRow）
+        auto find_exact_stmt_row = [&](std::string_view exact) -> int32_t {
+            const int32_t n = algui_code_editor_row_count(app.code_editor);
+            for (int32_t r = 0; r < n; ++r) {
+                if (algui_code_editor_row_decl_kind(app.code_editor, r) != ALGUI_CODE_DECL_NONE) continue;
+                const char* txt = algui_code_editor_cell_text(app.code_editor, r, 0);
+                if (txt && std::string_view(txt) == exact) return r;
+            }
+            return -1;
+        };
+        algui_code_editor_load_source(app.code_editor,
+            ".版本 2\n\n.程序集 程序集_退格合并\n.子程序 测\n"
+            ".条件判断开始 (Windows 且 x64)\n    \n.条件判断 (W\n    )\n    \n.条件默认\n    \n.条件判断结束\n", &err_ln);
+        const int32_t r_rparen = find_exact_stmt_row(")");
+        if (r_rparen >= 0) {
+            algui_code_editor_focus_cell(app.code_editor, r_rparen, 0, 1);
+            algui_code_editor_set_active_text_ex(app.code_editor, ")", 0);
+            alg_window_inject_key_ex(app.window, ALG_KEY_BACKSPACE, 0, 0, 0);
+        }
+        const std::string exp_join1 = exp_s();
+        const bool join_bs_ok = r_rparen >= 0 && exp_join1.find(".条件判断 (W)") != std::string::npos &&
+                                find_exact_stmt_row(")") < 0;
+
+        // 唯一块体行向 .判断开始 合并时保留「开始」关键字并留出可编辑空体行；流控头行尾按 Delete 同样合并
+        algui_code_editor_load_source(app.code_editor,
+            ".版本 2\n\n.程序集 程序集_退格合并2\n.子程序 测\n"
+            ".判断开始 (W\n    )\n.默认\n    \n.判断结束\n", &err_ln);
+        const int32_t r_rp2 = find_exact_stmt_row(")");
+        if (r_rp2 >= 0) {
+            algui_code_editor_focus_cell(app.code_editor, r_rp2, 0, 1);
+            algui_code_editor_set_active_text_ex(app.code_editor, ")", 0);
+            alg_window_inject_key_ex(app.window, ALG_KEY_BACKSPACE, 0, 0, 0);
+        }
+        const std::string exp_join2 = exp_s();
+        const bool join_keep_start_ok = r_rp2 >= 0 && exp_join2.find(".判断开始 (W)") != std::string::npos &&
+                                        find_exact_stmt_row(")") < 0;
+
+        algui_code_editor_load_source(app.code_editor,
+            ".版本 2\n\n.程序集 程序集_前删合并\n.子程序 测\n"
+            ".条件判断开始 (Windows)\n    \n.条件判断 (W\n    )\n    \n.条件默认\n    \n.条件判断结束\n", &err_ln);
+        const int32_t r_head_w = find_exact_stmt_row("条件判断 (W");
+        if (r_head_w >= 0) {
+            algui_code_editor_focus_cell(app.code_editor, r_head_w, 0, 1);
+            alg_window_inject_key_ex(app.window, ALG_KEY_DELETE, 0, 0, 0);
+        }
+        const std::string exp_join3 = exp_s();
+        const bool join_del_ok = r_head_w >= 0 && exp_join3.find(".条件判断 (W)") != std::string::npos &&
+                                 find_exact_stmt_row(")") < 0;
+
+        req(disp_ok && sibling_before_default && bare_sibling_ok && inner_nest_ok &&
+            cond_sibling_ok && cond_blur_and_act_ok && preserve_default_ok,
+            ".判断开始/.条件判断开始 默认首行追加同级分支、分支体内嵌套、右键插分支与非空默认保留");
+        req(join_bs_ok && join_keep_start_ok && join_del_ok,
+            "流控头下方非空行行首退格、保留开始关键字与流控头行尾 Delete 向上合并");
 
 #ifndef ALGUI_USE_SHARED
         // 多分支删 .判断开始 晋升第 2 分支；单分支删 .判断开始 脱壳保留体语句；如果真↔如果 与循环首尾互转
@@ -463,6 +593,112 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         req(align_shown && row_ok && wrap_adapt_ok && align_hidden && side_ok && header_pos_ok &&
                 prop_page_ok && prog_page_ok && keep_lib_tab_ok,
             "对齐工具条宽屏同行/窄屏自动折行与收起、页眉/头栏/源码侧栏同线对齐、文档标签栏上/下位置切换、设计/代码页属性与程序停靠页切换");
+        if (prev_tab >= 0) select_doc_tab(app, prev_tab);
+    }
+
+    // 多页签停靠组 VS 风格整组自动隐藏/钉回、布局往返与反序恢复防串入顶部工具条回归
+    if (app.doc_tabs && app.dock && app.slot_toolbox && app.slot_ai && app.slot_docs && app.slot_std_tb) {
+        const int32_t prev_tab = algui_tab_selected(app.doc_tabs);
+        select_doc_tab(app, 0);
+        (void)algui_dock_set_pane_visible(app.dock, app.slot_toolbox, 1);
+        (void)algui_dock_set_pane_visible(app.dock, app.slot_ai, 1);
+        (void)algui_dock_select(app.dock, app.slot_toolbox);
+        alg_window_render_to_png(app.window, nullptr, 0, 0);
+
+        alg_rect r_tb0{}, r_ai0{}, r_docs0{}, r_std0{};
+        const bool init_ok =
+            algui_dock_pane_rect(app.dock, app.slot_toolbox, &r_tb0) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_ai, &r_ai0) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_docs, &r_docs0) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_std_tb, &r_std0) != 0 &&
+            std::fabs(r_tb0.x - r_ai0.x) < 1.5f && r_tb0.x > r_docs0.x;
+
+        auto click_pt = [&](float x, float y) {
+            alg_window_inject_mouse(app.window, 1, x, y);
+            alg_window_inject_mouse(app.window, 2, x, y);
+        };
+
+        // 1) 点右侧停靠组图钉：窗口组件箱 + AI 助手整组一起收起到右侧边栏
+        click_pt(r_tb0.x + r_tb0.w - 33.0f, r_tb0.y + 13.0f);
+        alg_rect tmp{};
+        const bool both_unpinned =
+            algui_dock_pane_rect(app.dock, app.slot_toolbox, &tmp) == 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_ai, &tmp) == 0;
+
+        // 2) 自动隐藏状态下导出并重载停靠布局 JSON，再点侧边页签展开抽屉并点图钉整组钉回
+        bool layout_rt_ok = false;
+        if (const char* json = algui_dock_export_layout(app.dock); json && *json) {
+            const std::string saved_json(json);
+            layout_rt_ok = algui_dock_import_layout(app.dock, saved_json.c_str()) == 1;
+        }
+        alg_window_render_to_png(app.window, nullptr, 0, 0);
+        const alg_rect dock_b = alg_widget_get_bounds(app.dock);
+        click_pt(dock_b.x + dock_b.w - 10.0f, r_tb0.y + 20.0f);
+        for (int ti = 0; ti < 25; ++ti) alg_window_inject_tick(app.window, 40.0f);
+        alg_rect fly_rc{};
+        const bool fly_opened =
+            algui_dock_pane_rect(app.dock, app.slot_toolbox, &fly_rc) != 0 ||
+            algui_dock_pane_rect(app.dock, app.slot_ai, &fly_rc) != 0;
+        if (fly_opened) {
+            click_pt(fly_rc.x + fly_rc.w - 33.0f, fly_rc.y + 13.0f);
+        }
+        alg_window_render_to_png(app.window, nullptr, 0, 0);
+        alg_rect r_tb1{}, r_ai1{}, r_docs1{}, r_std1{};
+        const bool group_repinned_ok =
+            algui_dock_pane_rect(app.dock, app.slot_toolbox, &r_tb1) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_ai, &r_ai1) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_docs, &r_docs1) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_std_tb, &r_std1) != 0 &&
+            std::fabs(r_tb1.x - r_ai1.x) < 1.5f &&
+            std::fabs(r_tb1.w - r_tb0.w) < 6.0f &&
+            r_tb1.x > r_docs1.x &&
+            r_tb1.y >= r_std1.y + r_std1.h - 1.5f &&
+            r_std1.h < 48.0f;
+
+        // 3) 逐个关闭再反序恢复（先关窗口组件箱 -> 再关 AI 助手 -> 先恢复窗口组件箱 -> 再恢复 AI 助手）
+        const bool close_both =
+            algui_dock_set_pane_visible(app.dock, app.slot_toolbox, 0) != 0 &&
+            algui_dock_set_pane_visible(app.dock, app.slot_ai, 0) != 0;
+        const bool reopen_first = algui_dock_set_pane_visible(app.dock, app.slot_toolbox, 1) != 0;
+        alg_window_render_to_png(app.window, nullptr, 0, 0);
+        alg_rect r_tb2{}, r_docs2{}, r_std2{};
+        const bool first_on_right_ok =
+            reopen_first &&
+            algui_dock_pane_rect(app.dock, app.slot_toolbox, &r_tb2) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_docs, &r_docs2) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_std_tb, &r_std2) != 0 &&
+            r_tb2.x > r_docs2.x &&
+            r_tb2.y >= r_std2.y + r_std2.h - 1.5f &&
+            r_std2.h < 48.0f;
+        const bool reopen_second = algui_dock_set_pane_visible(app.dock, app.slot_ai, 1) != 0;
+        alg_window_render_to_png(app.window, nullptr, 0, 0);
+        alg_rect r_tb3{}, r_ai3{};
+        const bool second_merged_ok =
+            reopen_second &&
+            algui_dock_pane_rect(app.dock, app.slot_toolbox, &r_tb3) != 0 &&
+            algui_dock_pane_rect(app.dock, app.slot_ai, &r_ai3) != 0 &&
+            std::fabs(r_tb3.x - r_ai3.x) < 1.5f &&
+            std::fabs(r_tb3.w - r_ai3.w) < 1.5f;
+
+        const bool all_dock_group_ok = init_ok && both_unpinned && layout_rt_ok && fly_opened &&
+                                       group_repinned_ok && close_both && first_on_right_ok && second_merged_ok;
+        if (!all_dock_group_ok) {
+            std::fprintf(stderr,
+                         "[selftest-dock] init=%d unpin=%d rt=%d fly=%d repin=%d close=%d first=%d second=%d "
+                         "tb0=(%.1f,%.1f,%.1f,%.1f) fly=(%.1f,%.1f,%.1f,%.1f) tb1=(%.1f,%.1f,%.1f,%.1f) "
+                         "std1=(%.1f,%.1f,%.1f,%.1f) tb2=(%.1f,%.1f,%.1f,%.1f)\n",
+                         init_ok, both_unpinned, layout_rt_ok, fly_opened, group_repinned_ok,
+                         close_both, first_on_right_ok, second_merged_ok,
+                         r_tb0.x, r_tb0.y, r_tb0.w, r_tb0.h,
+                         fly_rc.x, fly_rc.y, fly_rc.w, fly_rc.h,
+                         r_tb1.x, r_tb1.y, r_tb1.w, r_tb1.h,
+                         r_std1.x, r_std1.y, r_std1.w, r_std1.h,
+                         r_tb2.x, r_tb2.y, r_tb2.w, r_tb2.h);
+        }
+        req(all_dock_group_ok,
+            "右侧多页签组 VS 风格整组自动隐藏/钉回、布局往返及反序恢复防串入顶部工具条");
+
+        (void)algui_dock_select(app.dock, app.slot_toolbox);
         if (prev_tab >= 0) select_doc_tab(app, prev_tab);
     }
 

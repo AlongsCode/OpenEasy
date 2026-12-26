@@ -1,5 +1,6 @@
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
+#include "ide_core/ide_module_catalog.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include "ide_universal_designer.hpp"
 
@@ -1259,6 +1260,254 @@ core::AiHostHooks build_ai_host_hooks(IdeApp& app) {
             &out_err, /*persist_cache=*/true);
     };
 
+    hooks.list_local_modules = [&app]() -> std::vector<core::AiLocalModuleInfo> {
+        std::vector<core::AiLocalModuleInfo> out;
+        const auto dirs = core::collect_module_search_dirs(app.general_settings.module_dirs);
+        const auto entries = core::scan_local_ec_modules(
+            dirs, app.general_settings.saved_module_passwords, /*index_symbols=*/false);
+        std::unordered_set<std::string> ref_leaves;
+        std::unordered_set<std::string> ref_stems;
+        auto to_low = [](std::string s) {
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+        auto leaf_of = [](std::string s) {
+            if (!s.empty() && s.front() == '$') s.erase(0, 1);
+            for (char& ch : s) if (ch == '\\') ch = '/';
+            const size_t sl = s.rfind('/');
+            return (sl == std::string::npos) ? s : s.substr(sl + 1);
+        };
+        for (const auto& mr : app.project_doc.raw.moduleRecords.modules) {
+            if (!mr.name.empty()) ref_stems.insert(to_low(core::normalize_module_stem_for_match(mr.name)));
+            const std::string lf = to_low(leaf_of(mr.path));
+            if (!lf.empty()) {
+                ref_leaves.insert(lf);
+                ref_stems.insert(to_low(core::normalize_module_stem_for_match(lf)));
+            }
+        }
+        out.reserve(entries.size());
+        for (const auto& e : entries) {
+            core::AiLocalModuleInfo item;
+            item.name = e.display_name;
+            item.file_name = e.file_name;
+            item.path = e.path;
+            item.version = e.version;
+            item.encrypted = e.encrypted;
+            item.is_legacy = e.is_legacy;
+            const std::string lf = to_low(e.file_name);
+            const std::string st_key = to_low(core::normalize_module_stem_for_match(
+                e.display_name.empty() ? e.file_name : e.display_name));
+            item.referenced = (ref_leaves.count(lf) != 0u) || (!st_key.empty() && ref_stems.count(st_key) != 0u);
+            out.push_back(std::move(item));
+        }
+        return out;
+    };
+
+    hooks.add_module = [&app](const std::string& name_or_path,
+                              const std::string& password,
+                              std::string& out_name,
+                              std::string& out_path,
+                              std::string& out_err) -> bool {
+        if (app.safe_view_only || app.debug_readonly) {
+            out_err = "当前工程处于只读或调试锁定状态，拒绝修改易模块引用。";
+            return false;
+        }
+        std::string spec = name_or_path;
+        while (!spec.empty() && std::isspace(static_cast<unsigned char>(spec.front()))) spec.erase(0, 1);
+        while (!spec.empty() && std::isspace(static_cast<unsigned char>(spec.back()))) spec.pop_back();
+        if (!spec.empty() && spec.front() == '$') spec.erase(0, 1);
+        if (spec.empty()) {
+            out_err = "模块名或路径不能为空。";
+            return false;
+        }
+        auto to_low = [](std::string s) {
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+        auto leaf_of = [](std::string s) {
+            if (!s.empty() && s.front() == '$') s.erase(0, 1);
+            for (char& ch : s) if (ch == '\\') ch = '/';
+            const size_t sl = s.rfind('/');
+            return (sl == std::string::npos) ? s : s.substr(sl + 1);
+        };
+
+        std::string ec_path;
+        std::error_code ec;
+        const std::filesystem::path direct = core::utf8_to_fs_path(spec);
+        if (std::filesystem::is_regular_file(direct, ec) && !ec) {
+            ec_path = core::fs_path_to_utf8(std::filesystem::weakly_canonical(direct, ec));
+            if (ec || ec_path.empty()) ec_path = core::fs_path_to_utf8(direct);
+        } else {
+            const auto dirs = core::collect_module_search_dirs(app.general_settings.module_dirs);
+            const auto entries = core::scan_local_ec_modules(
+                dirs, app.general_settings.saved_module_passwords, /*index_symbols=*/false);
+            const std::string want_low = to_low(spec);
+            const std::string want_leaf = to_low(leaf_of(spec));
+            const std::string want_stem = to_low(core::normalize_module_stem_for_match(spec));
+            const core::ModuleCatalogEntry* best = nullptr;
+            int best_rank = -1;
+            std::vector<uint32_t> best_ver;
+            for (const auto& e : entries) {
+                int rank = -1;
+                const std::string p_low = to_low(e.path);
+                const std::string f_low = to_low(e.file_name);
+                const std::string n_low = to_low(e.display_name);
+                const std::string sn_low = to_low(core::normalize_module_stem_for_match(e.display_name));
+                const std::string sf_low = to_low(core::normalize_module_stem_for_match(e.file_name));
+                if (p_low == want_low || f_low == want_leaf || f_low == want_low) rank = 4;
+                else if (!n_low.empty() && n_low == want_low) rank = 3;
+                else if (!want_stem.empty() && (sn_low == want_stem || sf_low == want_stem)) rank = 2;
+                else if (n_low.find(want_low) != std::string::npos || f_low.find(want_low) != std::string::npos) rank = 1;
+                if (rank < 0) continue;
+                const auto ver = core::extract_module_version_tuple(e.file_name.empty() ? e.path : e.file_name);
+                if (!best || rank > best_rank || (rank == best_rank && ver > best_ver)) {
+                    best = &e;
+                    best_rank = rank;
+                    best_ver = ver;
+                }
+            }
+            if (best) ec_path = best->path;
+        }
+        if (ec_path.empty()) {
+            out_err = "未在本地模块目录找到匹配的 .ec 模块：" + name_or_path + "（可先调 manage_module(action=\"list_local\") 查看）。";
+            return false;
+        }
+        std::string pw = password;
+        if (pw.empty()) pw = core::lookup_module_password(app.project_doc, ec_path, name_or_path);
+        if (pw.empty()) pw = core::lookup_saved_module_password(app.general_settings.saved_module_passwords, ec_path, name_or_path);
+        if (!core::add_module_reference(app.project_doc.raw, ec_path, pw, out_err)) {
+            return false;
+        }
+        if (!pw.empty()) core::remember_module_password(app.project_doc, ec_path, pw);
+        app.project_doc.dirty = true;
+        if (!app.project_doc.raw.moduleRecords.modules.empty()) {
+            out_name = app.project_doc.raw.moduleRecords.modules.back().name;
+            out_path = app.project_doc.raw.moduleRecords.modules.back().path;
+        } else {
+            out_name = name_or_path;
+            out_path = ec_path;
+        }
+        populate_program_tree(app);
+        refresh_all_code_editor_syntax_words(app);
+        sync_status_and_title(app, ("AI 已引用易模块: " + out_name).c_str());
+        return true;
+    };
+
+    hooks.remove_module = [&app](const std::string& name_or_path,
+                                 std::string& out_name,
+                                 std::string& out_err) -> bool {
+        if (app.safe_view_only || app.debug_readonly) {
+            out_err = "当前工程处于只读或调试锁定状态，拒绝移除易模块引用。";
+            return false;
+        }
+        auto to_low = [](std::string s) {
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+        auto leaf_of = [](std::string s) {
+            if (!s.empty() && s.front() == '$') s.erase(0, 1);
+            for (char& ch : s) if (ch == '\\') ch = '/';
+            const size_t sl = s.rfind('/');
+            return (sl == std::string::npos) ? s : s.substr(sl + 1);
+        };
+        std::string spec = name_or_path;
+        if (!spec.empty() && spec.front() == '$') spec.erase(0, 1);
+        const std::string want_low = to_low(spec);
+        const std::string want_leaf = to_low(leaf_of(spec));
+        const std::string want_stem = to_low(core::normalize_module_stem_for_match(spec));
+        const auto& mods = app.project_doc.raw.moduleRecords.modules;
+        size_t found = std::string::npos;
+        for (size_t i = 0; i < mods.size(); ++i) {
+            const std::string p_low = to_low(mods[i].path);
+            const std::string n_low = to_low(mods[i].name);
+            const std::string l_low = to_low(leaf_of(mods[i].path));
+            if (p_low == want_low || n_low == want_low || (!want_leaf.empty() && l_low == want_leaf)) {
+                found = i;
+                break;
+            }
+        }
+        if (found == std::string::npos && !want_stem.empty()) {
+            for (size_t i = 0; i < mods.size(); ++i) {
+                const std::string ns = to_low(core::normalize_module_stem_for_match(mods[i].name));
+                const std::string ps = to_low(core::normalize_module_stem_for_match(leaf_of(mods[i].path)));
+                if ((!ns.empty() && ns == want_stem) || (!ps.empty() && ps == want_stem)) {
+                    found = i;
+                    break;
+                }
+            }
+        }
+        if (found == std::string::npos) {
+            out_err = "当前工程未引用匹配的易模块：" + name_or_path;
+            return false;
+        }
+        out_name = !mods[found].name.empty() ? mods[found].name : mods[found].path;
+        const std::string removed_path = mods[found].path;
+        if (!core::remove_module_reference(app.project_doc.raw, found, out_err)) {
+            return false;
+        }
+        core::remember_module_password(app.project_doc, removed_path, "");
+        app.project_doc.dirty = true;
+        populate_program_tree(app);
+        refresh_all_code_editor_syntax_words(app);
+        sync_status_and_title(app, ("AI 已移除易模块引用: " + out_name).c_str());
+        return true;
+    };
+
+    hooks.reload_module = [&app](const std::string& name_or_path,
+                                 const std::string& password,
+                                 std::string& out_name,
+                                 bool& out_changed,
+                                 std::string& out_err) -> bool {
+        if (app.safe_view_only || app.debug_readonly) {
+            out_err = "当前工程处于只读或调试锁定状态，拒绝重载易模块引用。";
+            return false;
+        }
+        auto to_low = [](std::string s) {
+            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+        auto leaf_of = [](std::string s) {
+            if (!s.empty() && s.front() == '$') s.erase(0, 1);
+            for (char& ch : s) if (ch == '\\') ch = '/';
+            const size_t sl = s.rfind('/');
+            return (sl == std::string::npos) ? s : s.substr(sl + 1);
+        };
+        std::string spec = name_or_path;
+        if (!spec.empty() && spec.front() == '$') spec.erase(0, 1);
+        const std::string want_low = to_low(spec);
+        const std::string want_leaf = to_low(leaf_of(spec));
+        const std::string want_stem = to_low(core::normalize_module_stem_for_match(spec));
+        const auto& mods = app.project_doc.raw.moduleRecords.modules;
+        size_t found = std::string::npos;
+        for (size_t i = 0; i < mods.size(); ++i) {
+            const std::string p_low = to_low(mods[i].path);
+            const std::string n_low = to_low(mods[i].name);
+            const std::string l_low = to_low(leaf_of(mods[i].path));
+            const std::string ns = to_low(core::normalize_module_stem_for_match(mods[i].name));
+            const std::string ps = to_low(core::normalize_module_stem_for_match(leaf_of(mods[i].path)));
+            if (p_low == want_low || n_low == want_low || (!want_leaf.empty() && l_low == want_leaf) ||
+                (!want_stem.empty() && (ns == want_stem || ps == want_stem))) {
+                found = i;
+                break;
+            }
+        }
+        if (found == std::string::npos) {
+            out_err = "当前工程未引用匹配的易模块：" + name_or_path;
+            return false;
+        }
+        core::ModuleRefreshResult rres;
+        if (!core::refresh_module_reference(
+                app.project_doc, found, password, rres, out_err, app.general_settings.module_dirs)) {
+            return false;
+        }
+        out_name = !rres.summary.name.empty() ? rres.summary.name : app.project_doc.raw.moduleRecords.modules[found].name;
+        out_changed = rres.changed;
+        populate_program_tree(app);
+        refresh_all_code_editor_syntax_words(app);
+        sync_status_and_title(app, ("AI 已重载易模块: " + out_name).c_str());
+        return true;
+    };
+
     hooks.apply_win32_properties = [&app](
         size_t form_idx,
         const std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>>& unit_props,
@@ -1672,9 +1921,12 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
         return 1;
     }
     if (event == ALG_WE_POINTER_DOWN && info) {
+        const alg_rect b = alg_widget_get_bounds(self);
+        const float wx = b.x + info->x;
+        const float wy = b.y + info->y;
         // 1) 点消息复制图标
         for (const auto& [rc, idx] : st.copy_hit_rects) {
-            if (rect_contains(rc, info->x, info->y) && idx < st.feed.size()) {
+            if (rect_contains(rc, wx, wy) && idx < st.feed.size()) {
                 const auto& entry = st.feed[idx];
                 const std::string payload = !entry.text.empty() ? entry.text : entry.reasoning;
                 if (!payload.empty() && app.window) {
@@ -1690,32 +1942,34 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
         }
         // 2) 点折叠步骤组头展开/收起中间思考与工具流
         for (const auto& [rc, grp_key] : st.group_hit_rects) {
-            if (rect_contains(rc, info->x, info->y)) {
+            if (rect_contains(rc, wx, wy)) {
                 if (st.expanded_step_groups.count(grp_key)) st.expanded_step_groups.erase(grp_key);
                 else st.expanded_step_groups.insert(grp_key);
+                st.auto_scroll = false;
                 alg_widget_invalidate(self);
                 return 1;
             }
         }
         // 3) 点思考状态条展开/折叠完整思考过程
         for (const auto& [rc, idx] : st.think_hit_rects) {
-            if (rect_contains(rc, info->x, info->y) && idx < st.feed.size()) {
+            if (rect_contains(rc, wx, wy) && idx < st.feed.size()) {
                 st.feed[idx].reasoning_expanded = !st.feed[idx].reasoning_expanded;
+                st.auto_scroll = false;
                 alg_widget_invalidate(self);
                 return 1;
             }
         }
         // 4) 右侧滚动条拖动
         if (st.max_scroll_y > 0.5f && st.sb_track_rect.w > 0.0f &&
-            info->x >= st.sb_track_rect.x - 4.0f && info->x <= st.sb_track_rect.x + st.sb_track_rect.w + 4.0f &&
-            info->y >= st.sb_track_rect.y && info->y <= st.sb_track_rect.y + st.sb_track_rect.h) {
+            wx >= st.sb_track_rect.x - 6.0f && wx <= st.sb_track_rect.x + st.sb_track_rect.w + 4.0f &&
+            wy >= st.sb_track_rect.y && wy <= st.sb_track_rect.y + st.sb_track_rect.h) {
             st.dragging_sb = true;
-            if (info->y >= st.sb_thumb_rect.y && info->y <= st.sb_thumb_rect.y + st.sb_thumb_rect.h) {
-                st.drag_sb_offset = info->y - st.sb_thumb_rect.y;
+            if (wy >= st.sb_thumb_rect.y && wy <= st.sb_thumb_rect.y + st.sb_thumb_rect.h) {
+                st.drag_sb_offset = wy - st.sb_thumb_rect.y;
             } else {
                 st.drag_sb_offset = st.sb_thumb_rect.h * 0.5f;
                 const float avail = std::max(1.0f, st.sb_track_rect.h - st.sb_thumb_rect.h);
-                const float ratio = std::clamp((info->y - st.sb_track_rect.y - st.drag_sb_offset) / avail, 0.0f, 1.0f);
+                const float ratio = std::clamp((wy - st.sb_track_rect.y - st.drag_sb_offset) / avail, 0.0f, 1.0f);
                 st.scroll_y = ratio * st.max_scroll_y;
                 st.auto_scroll = (st.scroll_y >= st.max_scroll_y - 4.0f);
                 alg_widget_invalidate(self);
@@ -1725,9 +1979,12 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
         return 0;
     }
     if (event == ALG_WE_POINTER_MOVE && info) {
+        const alg_rect b = alg_widget_get_bounds(self);
+        const float wx = b.x + info->x;
+        const float wy = b.y + info->y;
         if (st.dragging_sb) {
             const float avail = std::max(1.0f, st.sb_track_rect.h - st.sb_thumb_rect.h);
-            const float ratio = std::clamp((info->y - st.sb_track_rect.y - st.drag_sb_offset) / avail, 0.0f, 1.0f);
+            const float ratio = std::clamp((wy - st.sb_track_rect.y - st.drag_sb_offset) / avail, 0.0f, 1.0f);
             st.scroll_y = ratio * st.max_scroll_y;
             st.auto_scroll = (st.scroll_y >= st.max_scroll_y - 4.0f);
             alg_widget_invalidate(self);
@@ -1735,7 +1992,7 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
         }
         int new_hover = -1;
         for (const auto& [rc, idx] : st.copy_hit_rects) {
-            if (rect_contains(rc, info->x, info->y)) {
+            if (rect_contains(rc, wx, wy)) {
                 new_hover = static_cast<int>(idx);
                 break;
             }
@@ -1745,6 +2002,33 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
             alg_widget_invalidate(self);
         }
         return 0;
+    }
+    if (event == ALG_WE_POINTER_LEAVE) {
+        if (st.hover_copy_idx != -1) {
+            st.hover_copy_idx = -1;
+            alg_widget_invalidate(self);
+        }
+        return 0;
+    }
+    if (event == ALG_WE_CURSOR_QUERY && info) {
+        const alg_rect b = alg_widget_get_bounds(self);
+        const float wx = b.x + info->x;
+        const float wy = b.y + info->y;
+        for (const auto& [rc, _] : st.copy_hit_rects) {
+            if (rect_contains(rc, wx, wy)) return ALG_CURSOR_HAND;
+        }
+        for (const auto& [rc, _] : st.group_hit_rects) {
+            if (rect_contains(rc, wx, wy)) return ALG_CURSOR_HAND;
+        }
+        for (const auto& [rc, _] : st.think_hit_rects) {
+            if (rect_contains(rc, wx, wy)) return ALG_CURSOR_HAND;
+        }
+        if (st.max_scroll_y > 0.5f && st.sb_track_rect.w > 0.0f &&
+            wx >= st.sb_track_rect.x - 6.0f && wx <= st.sb_track_rect.x + st.sb_track_rect.w + 4.0f &&
+            wy >= st.sb_track_rect.y && wy <= st.sb_track_rect.y + st.sb_track_rect.h) {
+            return ALG_CURSOR_HAND;
+        }
+        return ALG_CURSOR_ARROW;
     }
     if (event == ALG_WE_POINTER_UP && st.dragging_sb) {
         st.dragging_sb = false;
@@ -1929,7 +2213,8 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
             if (entry.kind == FeedEntry::Kind::User) {
                 blk.body_lines = wrap_utf8_lines(cv, self, entry.text, content_w - 20.0f);
                 blk.body_h = std::max(kBodyLineH, static_cast<float>(blk.body_lines.size()) * kBodyLineH);
-                blk.height = 24.0f + blk.body_h + 10.0f;
+                const float bot_pad = !entry.text.empty() ? 28.0f : 10.0f;
+                blk.height = 24.0f + blk.body_h + bot_pad;
             } else if (entry.kind == FeedEntry::Kind::Assistant) {
                 if (!entry.reasoning.empty()) {
                     blk.think_hdr_h = kThinkRowH;
@@ -1940,7 +2225,8 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
                 }
                 blk.body_lines = wrap_utf8_lines(cv, self, entry.text, content_w - 20.0f);
                 blk.body_h = std::max(kBodyLineH, static_cast<float>(blk.body_lines.size()) * kBodyLineH);
-                blk.height = 24.0f + blk.think_hdr_h + blk.reason_h + blk.body_h + 10.0f;
+                const bool has_copy_footer = (!entry.text.empty() || !entry.reasoning.empty());
+                blk.height = 24.0f + blk.think_hdr_h + blk.reason_h + blk.body_h + (has_copy_footer ? 28.0f : 10.0f);
             } else {
                 blk.body_lines = wrap_utf8_lines(cv, self, entry.text, content_w - 38.0f);
                 blk.body_h = std::max(kBodyLineH, static_cast<float>(blk.body_lines.size()) * kBodyLineH);
@@ -2060,16 +2346,24 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
                         alg_canvas_fill_round_rect(cv, &box, 8.0f, pal.user_bg);
                         alg_canvas_stroke_round_rect(cv, &box, 8.0f, pal.user_border, 1.0f);
 
-                        const alg_rect hdr{box.x + 10.0f, box.y + 5.0f, box.w - 42.0f, 16.0f};
+                        const alg_rect hdr{box.x + 10.0f, box.y + 5.0f, box.w - 20.0f, 16.0f};
                         alg_canvas_draw_text_weighted(cv, self, "你", &hdr, pal.accent,
                                                       ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 600);
-                        const alg_rect cbtn{box.x + box.w - 26.0f, box.y + 3.0f, 20.0f, 20.0f};
-                        st.copy_hit_rects.push_back({cbtn, i});
-                        draw_copy_icon(cv, cbtn, pal.text_muted, st.hover_copy_idx == static_cast<int>(i),
-                                       st.copied_idx == static_cast<int>(i), pal.ok_fg);
                         draw_wrapped_lines(cv, self, blk.body_lines,
                                            box.x + 10.0f, box.y + 23.0f, box.w - 20.0f,
                                            kBodyLineH, pal.text);
+                        if (!entry.text.empty()) {
+                            const bool is_copied = (st.copied_idx == static_cast<int>(i));
+                            const alg_rect cbtn{box.x + 8.0f, box.y + box.h - 24.0f, 20.0f, 20.0f};
+                            st.copy_hit_rects.push_back({cbtn, i});
+                            draw_copy_icon(cv, cbtn, pal.text_muted, st.hover_copy_idx == static_cast<int>(i),
+                                           is_copied, pal.ok_fg);
+                            if (is_copied) {
+                                const alg_rect clbl{cbtn.x + cbtn.w + 4.0f, cbtn.y, 56.0f, cbtn.h};
+                                alg_canvas_draw_text_sized(cv, self, "已复制", &clbl, pal.ok_fg,
+                                                           ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 11.0f);
+                            }
+                        }
                     } else if (entry.kind == FeedEntry::Kind::Assistant) {
                         const alg_rect box{x, y, content_w, blk.height};
                         alg_canvas_fill_round_rect(cv, &box, 8.0f, pal.card_bg);
@@ -2078,15 +2372,10 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
                         const alg_rect rail{box.x + 1.0f, box.y + 7.0f, 3.0f, std::max(8.0f, box.h - 14.0f)};
                         alg_canvas_fill_round_rect(cv, &rail, 1.5f, pal.accent);
 
-                        const alg_rect hdr{box.x + 10.0f, box.y + 5.0f, box.w - 42.0f, 16.0f};
+                        const alg_rect hdr{box.x + 10.0f, box.y + 5.0f, box.w - 20.0f, 16.0f};
                         alg_canvas_draw_text_weighted(cv, self, "易镜 AI", &hdr, pal.accent,
                                                       ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 600);
-                        if (!entry.text.empty() || !entry.reasoning.empty()) {
-                            const alg_rect cbtn{box.x + box.w - 26.0f, box.y + 3.0f, 20.0f, 20.0f};
-                            st.copy_hit_rects.push_back({cbtn, i});
-                            draw_copy_icon(cv, cbtn, pal.text_muted, st.hover_copy_idx == static_cast<int>(i),
-                                           st.copied_idx == static_cast<int>(i), pal.ok_fg);
-                        }
+                        const bool has_copy_payload = (!entry.text.empty() || !entry.reasoning.empty());
 
                         float cy = box.y + 23.0f;
                         if (blk.think_hdr_h > 0.0f) {
@@ -2111,6 +2400,18 @@ int32_t ALG_CALL ai_feed_proc(alg_widget self, int32_t event,
                             draw_wrapped_lines(cv, self, blk.body_lines,
                                                box.x + 10.0f, cy, box.w - 20.0f,
                                                kBodyLineH, pal.text);
+                        }
+                        if (has_copy_payload) {
+                            const bool is_copied = (st.copied_idx == static_cast<int>(i));
+                            const alg_rect cbtn{box.x + 8.0f, box.y + box.h - 24.0f, 20.0f, 20.0f};
+                            st.copy_hit_rects.push_back({cbtn, i});
+                            draw_copy_icon(cv, cbtn, pal.text_muted, st.hover_copy_idx == static_cast<int>(i),
+                                           is_copied, pal.ok_fg);
+                            if (is_copied) {
+                                const alg_rect clbl{cbtn.x + cbtn.w + 4.0f, cbtn.y, 56.0f, cbtn.h};
+                                alg_canvas_draw_text_sized(cv, self, "已复制", &clbl, pal.ok_fg,
+                                                           ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 11.0f);
+                            }
                         }
                     } else {
                         const bool is_err = (entry.kind == FeedEntry::Kind::Error);

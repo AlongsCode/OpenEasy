@@ -934,6 +934,39 @@ void TestTargetPlatformSupport() {
     checkDirection(true);
     checkDirection(false);
 
+    // UniversalApp 下未消费的模块类成员 / 全局变量 / 自定义类型 / DLL 参数退化为警告，已消费的仍报错误 10202
+    {
+        auto f = MakeFixture({CallStmt(577)});
+        auto& m = f.model;
+        m.mainMethod = kHandlerId;
+        m.libraries.resize(3);
+        m.libraries[0].guid = edk::abi::kErtLibraryGuid;
+        m.libraries[2].guid = edk::abi::kWin32LibraryGuid;
+        constexpr u32 kWinEditType = 0x00030001u; // win32 window unit
+        easyc::program::Assembly unusedCls;
+        unusedCls.id = 0x49010010u;
+        unusedCls.name = "类_编辑框透明";
+        unusedCls.baseClass = 0u;
+        unusedCls.variableList.push_back(MakeVar(0x15010080u, "集_编辑框", kWinEditType));
+        m.assemblies.push_back(std::move(unusedCls));
+        eobjparse::sections::SystemInfo sys;
+        sys.target = eobjparse::sections::CompileTarget::UniversalApp;
+        easyc::projection::Input input{.program = &m};
+        input.systemInfo = &sys;
+        input.findLibraryCommand = findCmd;
+        const auto dUnused = easyc::semantics::CheckTargetPlatformSupport(
+            input, easyc::text::Charset::Utf8, edk::abi::OsFlag::Windows, findLibMeta, findTypeMeta);
+        CHECK(dUnused.size() == 1 && dUnused[0].diagnostic.code == "10202" &&
+              dUnused[0].diagnostic.severity == easyc::Severity::Warning);
+
+        // 一旦可达子程序声明了该类的局部变量，该类的 Win32 成员必须恢复为硬错误
+        m.handlers[0].localVariables.push_back(MakeVar(0x25010082u, "透明", 0x49010010u));
+        const auto dUsed = easyc::semantics::CheckTargetPlatformSupport(
+            input, easyc::text::Charset::Utf8, edk::abi::OsFlag::Windows, findLibMeta, findTypeMeta);
+        CHECK(dUsed.size() == 1 && dUsed[0].diagnostic.code == "10202" &&
+              dUsed[0].diagnostic.severity == easyc::Severity::Error);
+    }
+
     // 64 位扩展平台表（HarmonyOS）：DefaultsRequireLegacyAndroid 继承、Exclude 排除、纯鸿蒙库在 Windows 不误放行
     {
         namespace plat = edk::platform;

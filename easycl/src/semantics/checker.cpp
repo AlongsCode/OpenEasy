@@ -3167,6 +3167,9 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
     // 同一语句可能同时有组件引用和带类型的属性访问器。先去重，确定可达性后再查元数据。
     std::set<std::tuple<u32, u32, u32>> referencedTypes;
     std::set<std::pair<u32, u32>> missingWindowRows;
+    std::unordered_map<u32, std::vector<u32>> handlerRefVars;
+    std::unordered_map<u32, std::vector<u32>> handlerRefDlls;
+    std::unordered_map<u32, std::vector<u32>> handlerRefUserTypes;
 
     const auto checkCommand = [&](u16 slot, u32 cmdId, u32 handlerId, u32 stmtOffset) {
         if (slot >= 0xFFFCu)
@@ -3289,12 +3292,15 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
                     activeCalls.sites.push_back({handler.id, row.offset, kind, library, id,
                                                  receiver ? program::ReceiverType(variables, *receiver) : 0,
                                                  bool(receiver)});
+                } else if (library == 0xFFFDu) {
+                    handlerRefDlls[handler.id].push_back(id);
                 } else {
                     checkCommand(library, id, handler.id, row.offset);
                 }
             };
             const auto visit = [&](const auto& self, const Argument& arg) -> void {
                 if (arg.kind == Argument::Kind::Variable || arg.kind == Argument::Kind::Member) {
+                    if (arg.id != 0u) handlerRefVars[handler.id].push_back(arg.id);
                     if (auto unit = resourceTypes.find(arg.id); unit != resourceTypes.end())
                         referencedTypes.emplace(handler.id, row.offset, unit->second);
                     else if (!isWindows && !availability.universal && input.savedNames) {
@@ -3311,8 +3317,12 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
                         }
                     }
                 }
-                if (arg.owner && edk::ids::IsLibraryDataType(arg.owner))
-                    referencedTypes.emplace(handler.id, row.offset, arg.owner);
+                if (arg.owner) {
+                    if (edk::ids::IsLibraryDataType(arg.owner))
+                        referencedTypes.emplace(handler.id, row.offset, arg.owner);
+                    else
+                        handlerRefUserTypes[handler.id].push_back(arg.owner);
+                }
                 if (arg.kind == Argument::Kind::Constant &&
                     arg.token == eobjparse::program::TokenByte(eobjparse::program::Token::SubprogramAddress))
                     activeCalls.addressTaken.push_back({handler.id, row.offset, arg.id});
@@ -3346,6 +3356,10 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
     }
 
     project::Reachability reach;
+    std::unordered_set<u32> consumedGlobals;
+    std::unordered_set<u32> consumedAsmVars;
+    std::unordered_set<u32> consumedDlls;
+    std::unordered_set<u32> consumedTypes;
     if (input.systemInfo) {
         reach = project::AnalyzeReachableCalls(
             model, program::ClassModel::Build(model, charset),
@@ -3354,12 +3368,82 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
             std::erase_if(stmtDiags, [&](const PlatformDiagnostic& item) {
                 return !reach.reachable.contains(item.handlerId);
             });
+            std::vector<u32> typeQueue;
+            const auto markType = [&](u32 tid) {
+                if (tid != 0u && tid != 0xFFFFFFFFu && consumedTypes.insert(tid).second)
+                    typeQueue.push_back(tid);
+            };
+            std::unordered_map<u32, const program::DataType*> dtById;
+            dtById.reserve(model.dataTypes.size());
+            for (const auto& dt : model.dataTypes) dtById.emplace(dt.id, &dt);
+            std::unordered_map<u32, const program::Assembly*> classById;
+            for (const auto& a : model.assemblies) {
+                if (a.IsClass()) classById.emplace(a.id, &a);
+            }
+            for (const auto& handler : model.handlers) {
+                if (!reach.reachable.contains(handler.id)) continue;
+                if (const auto* owner = model.FindAssembly(handler.assembly); owner && owner->IsClass())
+                    markType(owner->id);
+                markType(handler.resultType);
+                for (const auto& p : handler.argumentVariables) markType(p.type);
+                for (const auto& v : handler.localVariables) markType(v.type);
+                if (const auto it = handlerRefVars.find(handler.id); it != handlerRefVars.end()) {
+                    for (u32 vid : it->second) {
+                        consumedGlobals.insert(vid);
+                        consumedAsmVars.insert(vid);
+                    }
+                }
+                if (const auto it = handlerRefDlls.find(handler.id); it != handlerRefDlls.end()) {
+                    for (u32 did : it->second) consumedDlls.insert(did);
+                }
+                if (const auto it = handlerRefUserTypes.find(handler.id); it != handlerRefUserTypes.end()) {
+                    for (u32 tid : it->second) markType(tid);
+                }
+            }
+            for (const auto& g : model.globals) {
+                if (consumedGlobals.contains(g.id)) markType(g.type);
+            }
+            for (const auto& a : model.assemblies) {
+                for (const auto& v : a.variableList) {
+                    if (consumedAsmVars.contains(v.id)) {
+                        markType(v.type);
+                        if (a.IsClass()) markType(a.id);
+                    }
+                }
+            }
+            for (const auto& dll : model.dllCommands) {
+                if (!consumedDlls.contains(dll.id)) continue;
+                markType(dll.returnType);
+                const auto params = eobjparse::sections::DecodeVariables(
+                    dll.parameterCount, {dll.parametersRaw.data(), dll.parametersRaw.size()}, charset);
+                for (const auto& p : params) markType(p.type);
+            }
+            for (std::size_t q = 0; q < typeQueue.size(); ++q) {
+                const u32 tid = typeQueue[q];
+                if (const auto it = dtById.find(tid); it != dtById.end()) {
+                    const auto& dt = *it->second;
+                    std::vector<program::Variable> decoded;
+                    const auto& members = !dt.memberList.empty()
+                        ? dt.memberList
+                        : (decoded = eobjparse::sections::DecodeVariables(
+                               dt.memberCount, {dt.membersRaw.data(), dt.membersRaw.size()}, charset));
+                    for (const auto& m : members) markType(m.type);
+                } else if (const auto cit = classById.find(tid); cit != classById.end()) {
+                    const auto& cls = *cit->second;
+                    if (cls.baseClass && cls.baseClass != 0xFFFFFFFFu) markType(cls.baseClass);
+                    for (const auto& v : cls.variableList) {
+                        consumedAsmVars.insert(v.id);
+                        markType(v.type);
+                    }
+                }
+            }
         }
     }
 
     const auto checkDataType = [&](u32 type, const std::string& subject,
                                    DiagnosticTargetKind kind, u32 handlerId, u32 ownerId,
-                                   u32 itemId, i32 itemIndex, std::optional<u32> offset = {}) {
+                                   u32 itemId, i32 itemIndex, std::optional<u32> offset = {},
+                                   Severity severity = Severity::Error) {
         if (!edk::ids::IsLibraryDataType(type))
             return;
         const u32 libOneBased = (type & ~0x20000000u) >> 16;
@@ -3377,8 +3461,9 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
             : (" " + HexId(type));
 
         const auto report = [&](std::string reason) {
+            if (severity == Severity::Warning) reason += "（未在可达链路中消费，已退化为警告）";
             PlatformDiagnostic d{handlerId, offset.value_or(0), offset.has_value(),
-                Diagnostic{Severity::Error, "10202", subject + "使用的数据类型" + dtLabel + reason,
+                Diagnostic{severity, "10202", subject + "使用的数据类型" + dtLabel + reason,
                            kind, handlerId, ownerId, itemId, itemIndex}};
             (offset ? stmtDiags : result).push_back(std::move(d));
         };
@@ -3427,23 +3512,30 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
         checkDataType(type, "表达式", DiagnosticTargetKind::None, handler, 0, 0, -1, offset);
     }
 
+    const bool filterUnconsumed = input.systemInfo && !reach.allReachable;
+
     for (std::size_t i = 0; i < model.globals.size(); ++i) {
         const auto& v = model.globals[i];
         if (input.compileConditions && !input.compileConditions->IncludesRemark(v.remark))
             continue;
+        const Severity sev = (!filterUnconsumed || consumedGlobals.contains(v.id))
+            ? Severity::Error : Severity::Warning;
         checkDataType(v.type, "全局变量" + VariableLabel(v),
-                      DiagnosticTargetKind::GlobalVariable, 0, 0, v.id, static_cast<i32>(i));
+                      DiagnosticTargetKind::GlobalVariable, 0, 0, v.id, static_cast<i32>(i), {}, sev);
     }
     for (const auto& assembly : model.assemblies) {
         if (input.compileConditions && !input.compileConditions->IncludesRemark(assembly.remark))
             continue;
+        const bool classConsumed = assembly.IsClass() && consumedTypes.contains(assembly.id);
         for (std::size_t i = 0; i < assembly.variableList.size(); ++i) {
             const auto& v = assembly.variableList[i];
             if (input.compileConditions && !input.compileConditions->IncludesRemark(v.remark))
                 continue;
+            const Severity sev = (!filterUnconsumed || classConsumed || consumedAsmVars.contains(v.id))
+                ? Severity::Error : Severity::Warning;
             checkDataType(v.type,
                           "程序集“" + std::string(assembly.name.c_str()) + "”的变量" + VariableLabel(v),
-                          DiagnosticTargetKind::AssemblyVariable, 0, assembly.id, v.id, static_cast<i32>(i));
+                          DiagnosticTargetKind::AssemblyVariable, 0, assembly.id, v.id, static_cast<i32>(i), {}, sev);
         }
     }
     for (const auto& dt : model.dataTypes) {
@@ -3452,11 +3544,13 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
             ? dt.memberList
             : (decodedMembers = eobjparse::sections::DecodeVariables(
                    dt.memberCount, {dt.membersRaw.data(), dt.membersRaw.size()}, charset));
+        const Severity sev = (!filterUnconsumed || consumedTypes.contains(dt.id))
+            ? Severity::Error : Severity::Warning;
         for (std::size_t i = 0; i < members.size(); ++i) {
             const auto& m = members[i];
             checkDataType(m.type,
                           "自定义数据类型“" + std::string(dt.name.c_str()) + "”的成员" + VariableLabel(m),
-                          DiagnosticTargetKind::DataTypeMember, 0, dt.id, m.id, static_cast<i32>(i));
+                          DiagnosticTargetKind::DataTypeMember, 0, dt.id, m.id, static_cast<i32>(i), {}, sev);
         }
     }
     for (std::size_t slot = 0; slot < model.handlers.size(); ++slot) {
@@ -3487,11 +3581,13 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
     for (const auto& dll : model.dllCommands) {
         const auto params = eobjparse::sections::DecodeVariables(
             dll.parameterCount, {dll.parametersRaw.data(), dll.parametersRaw.size()}, charset);
+        const Severity sev = (!filterUnconsumed || consumedDlls.contains(dll.id))
+            ? Severity::Error : Severity::Warning;
         for (std::size_t i = 0; i < params.size(); ++i) {
             const auto& p = params[i];
             checkDataType(p.type,
                           "DLL 命令“" + std::string(dll.name.c_str()) + "”的参数" + VariableLabel(p),
-                          DiagnosticTargetKind::DllParameter, 0, dll.id, p.id, static_cast<i32>(i));
+                          DiagnosticTargetKind::DllParameter, 0, dll.id, p.id, static_cast<i32>(i), {}, sev);
         }
     }
 

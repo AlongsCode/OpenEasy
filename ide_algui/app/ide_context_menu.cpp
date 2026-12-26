@@ -1,6 +1,9 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
 #include <eobjparse/universal_controls.hpp>
+#include <platform/ec_platform.h>
+
+#include <filesystem>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -2641,8 +2644,10 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
                 const int32_t mod_idx = nd.mod_index;
                 const size_t mi = static_cast<size_t>(nd.mod_index);
                 std::string resolved_ec;
+                std::string mod_disp = nd.label;
                 if (app.has_loaded_project && mi < app.project_doc.raw.moduleRecords.modules.size()) {
                     const auto& mr = app.project_doc.raw.moduleRecords.modules[mi];
+                    if (!mr.name.empty()) mod_disp = mr.name;
                     resolved_ec = core::resolve_module_reference_path(
                         mr.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
                 }
@@ -2655,9 +2660,55 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
                 ctx_menu_add(app, -1, "在模块查看器中查看 (EasyLibView)", "",
                     resolved_ec.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
                     [&app, mod_idx]() { (void)open_module_in_easy_lib_view(app, mod_idx); });
+                ctx_menu_add(app, -1, "打开模块所在目录", "",
+                    resolved_ec.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
+                    [&app, resolved_ec]() {
+                        const std::filesystem::path ep = core::utf8_to_fs_path(resolved_ec);
+                        const std::filesystem::path dir = ep.has_parent_path() ? ep.parent_path() : ep;
+                        const std::string dir_u8 = core::fs_path_to_utf8(dir);
+                        if (!dir_u8.empty()) (void)ec_open_in_file_manager(dir_u8.c_str());
+                    });
                 algui_menu_add_separator(m, -1);
+                ctx_menu_add(app, -1, "添加模块引用...", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
+                    [&app]() {
+                        open_ide_file_dialog(
+                            app, ALGUI_FILE_DLG_OPEN, "添加模块引用", "易语言模块 (*.ec)|*.ec|所有文件|*.*",
+                            [&app](const std::string& p) { reference_ec_module_interactive(app, p); },
+                            true);
+                    });
+                ctx_menu_add(app, -1, "删除此模块引用", "Del", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
+                    [&app, mi, mod_disp]() {
+                        if (app.safe_view_only || app.debug_readonly || !app.has_loaded_project) return;
+                        if (mi >= app.project_doc.raw.moduleRecords.modules.size()) return;
+                        const std::string removed_path = app.project_doc.raw.moduleRecords.modules[mi].path;
+                        const std::string disp = !app.project_doc.raw.moduleRecords.modules[mi].name.empty()
+                            ? app.project_doc.raw.moduleRecords.modules[mi].name : mod_disp;
+                        std::string err;
+                        if (core::remove_module_reference(app.project_doc.raw, mi, err)) {
+                            core::remember_module_password(app.project_doc, removed_path, "");
+                            app.project_doc.dirty = true;
+                            populate_program_tree(app);
+                            refresh_all_code_editor_syntax_words(app);
+                            const std::string msg = "已移除易模块引用: " + disp;
+                            log_out(app, ALG_CONSOLE_INFO, msg);
+                            sync_status_and_title(app, msg.c_str());
+                            show_ide_toast(app, msg);
+                        } else {
+                            const std::string msg = "移除易模块失败: " + err;
+                            log_out(app, ALG_CONSOLE_WARN, msg);
+                            show_ide_toast(app, msg, 2);
+                        }
+                    });
                 ctx_menu_add(app, -1, "一键更新此模块引用", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
                     [&app, mi]() { reload_project_module_cmd(app, mi); });
+            } else {
+                ctx_menu_add(app, -1, "添加模块引用...", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
+                    [&app]() {
+                        open_ide_file_dialog(
+                            app, ALGUI_FILE_DLG_OPEN, "添加模块引用", "易语言模块 (*.ec)|*.ec|所有文件|*.*",
+                            [&app](const std::string& p) { reference_ec_module_interactive(app, p); },
+                            true);
+                    });
             }
             ctx_menu_add(app, -1, "一键更新全部模块引用", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
                 [&app]() { reload_all_project_modules_cmd(app); });
@@ -2709,6 +2760,8 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
     ctx_menu_add(app, -1, "全部折叠", "", 0, [&app]() {
         if (app.prog_tree) algui::Tree(app.prog_tree).collapse_all();
     });
+    ctx_menu_add(app, -1, "打开项目所在目录", "", app.empty_workspace ? ALGUI_MENU_ITEM_DISABLED : 0,
+        [&app]() { open_project_folder_cmd(app); });
     ctx_menu_add(app, -1, "程序配置...", "", 0, [&app]() { open_program_config_dialog(app, true); });
 
     return algui_menu_popup(m, wx, wy);

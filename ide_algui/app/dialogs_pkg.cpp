@@ -576,8 +576,9 @@ std::unique_ptr<DialogSession> open_pkg_manager_dialog(
                 if (s->app) {
                     const std::string dir = s->app->fne_host.lib_dir_utf8();
                     if (!dir.empty()) rescan_support_library_directory(*s->app, dir);
+                    trust_installed_package_libraries(*s->app, target.name);
                     populate_library_tree(*s->app);
-                    log_out(*s->app, ALG_CONSOLE_INFO, "已通过 easy_pkg 安装支持库：" + target.display + " (" + target.name + ")");
+                    log_out(*s->app, ALG_CONSOLE_INFO, "已通过 easy_pkg 校验安装并加入信任清单：" + target.display + " (" + target.name + ")");
                 }
                 alg_widget_set_text(s->lbl_status, ("安装完成：" + target.display + "，已刷新支持库目录。").c_str());
                 if (refresh_fn && *refresh_fn) (*refresh_fn)();

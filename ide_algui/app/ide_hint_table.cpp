@@ -896,6 +896,31 @@ constexpr float kHintPadX = 0.0f; // 表格从控件最左 0 位置开始绘制�
 constexpr float kHintCellPadX = 6.0f;
 constexpr float kHintCellPadY = 4.0f;
 constexpr float kHintSegGap = 0.0f; // 段与段紧贴相连，不留间隙
+constexpr float kHintScrollTrackW = 12.0f;
+constexpr float kHintScrollHitW   = 15.0f;
+constexpr float kHintScrollPadY   = 3.0f;
+
+struct HintScrollGeo {
+    bool  visible = false;
+    float max_scroll = 0.0f;
+    float track_y = 0.0f; // 控件局部坐标 Y
+    float track_h = 0.0f;
+    float thumb_y = 0.0f; // 控件局部坐标 Y
+    float thumb_h = 0.0f;
+};
+
+HintScrollGeo ht_scroll_geo(const HintTableState& st, const alg_rect& b) {
+    HintScrollGeo g{};
+    if (st.content_h <= b.h + 0.5f || b.h <= 16.0f) return g;
+    g.visible = true;
+    g.max_scroll = std::max(1.0f, st.content_h - b.h);
+    g.track_y = kHintScrollPadY;
+    g.track_h = std::max(16.0f, b.h - 2.0f * kHintScrollPadY);
+    g.thumb_h = std::clamp(g.track_h * (b.h / st.content_h), 24.0f, g.track_h);
+    const float ratio = std::clamp(st.scroll / g.max_scroll, 0.0f, 1.0f);
+    g.thumb_y = g.track_y + (g.track_h - g.thumb_h) * ratio;
+    return g;
+}
 
 alg_color ht_hex_color(const std::string& hex, alg_color fallback) {
     uint8_t r = 0, g = 0, b = 0, a = 255;
@@ -957,7 +982,7 @@ void ht_draw_cell_border(alg_canvas* cv, const alg_rect& r, alg_color c, float t
 void ht_layout(HintTableState& st, alg_canvas* cv, alg_widget self, float width) {
     st.rows.clear();
     float y = 0.0f;
-    const float usable = std::max(60.0f, width - 1.0f);
+    const float usable = std::max(60.0f, width - kHintScrollTrackW - 1.0f);
 
     // 固定列宽：前 fixed_cols 列按内容（表头/名称/类型文字实测宽度）定宽，同构段各段同列等宽对齐；
     // 其余列再按权重分掉剩余宽度（原版易语言提示表格的做法）。
@@ -1191,15 +1216,22 @@ void ht_paint(alg_canvas* cv, alg_widget self, HintTableState& st, IdeApp& app, 
         }
     }
 
-    // 右侧细滚动指示条
-    if (st.content_h > b.h + 0.5f) {
-        const float track_x = b.x + b.w - 5.0f;
-        const float thumb_h = std::max(24.0f, b.h * b.h / st.content_h);
-        const float max_scroll = std::max(1.0f, st.content_h - b.h);
-        const float thumb_y = b.y + (b.h - thumb_h) * (st.scroll / max_scroll);
-        const alg_rect thumb{track_x, thumb_y, 3.0f, thumb_h};
-        const alg_color tc = lt ? alg_color{120, 120, 140, 140} : alg_color{150, 155, 175, 130};
-        alg_canvas_fill_round_rect(cv, &thumb, 1.5f, tc);
+    // 右侧可交互竖向滚动条
+    const HintScrollGeo sg = ht_scroll_geo(st, b);
+    if (sg.visible) {
+        const alg_rect track{b.x + b.w - kHintScrollTrackW, b.y, kHintScrollTrackW, b.h};
+        const alg_color track_c = lt ? alg_color{0, 0, 0, 10} : alg_color{255, 255, 255, 10};
+        alg_canvas_fill_rect(cv, &track, track_c);
+        const bool active = st.sb_dragging || st.sb_hover;
+        const float thumb_w = active ? 7.0f : 5.0f;
+        const float thumb_x = b.x + b.w - kHintScrollTrackW + (kHintScrollTrackW - thumb_w) * 0.5f;
+        const alg_rect thumb{thumb_x, b.y + sg.thumb_y, thumb_w, sg.thumb_h};
+        const alg_color tc = st.sb_dragging
+            ? (lt ? alg_color{90, 96, 118, 225} : alg_color{180, 186, 208, 220})
+            : (st.sb_hover
+                ? (lt ? alg_color{105, 110, 132, 195} : alg_color{166, 172, 194, 185})
+                : (lt ? alg_color{120, 120, 140, 140} : alg_color{150, 155, 175, 130}));
+        alg_canvas_fill_round_rect(cv, &thumb, thumb_w * 0.5f, tc);
     }
 
     alg_canvas_pop_clip(cv);
@@ -1258,6 +1290,22 @@ int32_t ALG_CALL hint_table_proc(alg_widget self, int32_t event,
     }
     case ALG_WE_POINTER_DOWN: {
         if (!info) return 0;
+        const HintScrollGeo sg = ht_scroll_geo(*st, b);
+        if (sg.visible && info->x >= b.w - kHintScrollHitW && info->x <= b.w &&
+            info->y >= 0.0f && info->y <= b.h) {
+            st->sb_dragging = true;
+            st->sb_hover = true;
+            if (info->y >= sg.thumb_y && info->y <= sg.thumb_y + sg.thumb_h) {
+                st->sb_drag_offset = info->y - sg.thumb_y;
+            } else {
+                st->sb_drag_offset = sg.thumb_h * 0.5f;
+                const float avail = std::max(1.0f, sg.track_h - sg.thumb_h);
+                const float ratio = std::clamp((info->y - sg.track_y - st->sb_drag_offset) / avail, 0.0f, 1.0f);
+                st->scroll = ratio * sg.max_scroll;
+            }
+            alg_widget_invalidate(self);
+            return 1;
+        }
         int r = -1, c = -1;
         if (ht_hit_cell(*st, b, info->x, info->y, &r, &c)) {
             const auto& lr = st->rows[static_cast<size_t>(r)];
@@ -1269,8 +1317,50 @@ int32_t ALG_CALL hint_table_proc(alg_widget self, int32_t event,
         }
         return 0;
     }
+    case ALG_WE_POINTER_MOVE: {
+        if (!info) return 0;
+        const HintScrollGeo sg = ht_scroll_geo(*st, b);
+        if (st->sb_dragging) {
+            if (sg.visible) {
+                const float avail = std::max(1.0f, sg.track_h - sg.thumb_h);
+                const float ratio = std::clamp((info->y - sg.track_y - st->sb_drag_offset) / avail, 0.0f, 1.0f);
+                st->scroll = ratio * sg.max_scroll;
+                alg_widget_invalidate(self);
+            }
+            return 1;
+        }
+        const bool over_sb = sg.visible && info->x >= b.w - kHintScrollHitW && info->x <= b.w &&
+                             info->y >= 0.0f && info->y <= b.h;
+        if (over_sb != st->sb_hover) {
+            st->sb_hover = over_sb;
+            alg_widget_invalidate(self);
+        }
+        return 0;
+    }
+    case ALG_WE_POINTER_UP: {
+        if (st->sb_dragging) {
+            st->sb_dragging = false;
+            const HintScrollGeo sg = ht_scroll_geo(*st, b);
+            st->sb_hover = info && sg.visible && info->x >= b.w - kHintScrollHitW && info->x <= b.w &&
+                           info->y >= 0.0f && info->y <= b.h;
+            alg_widget_invalidate(self);
+            return 1;
+        }
+        return 0;
+    }
+    case ALG_WE_POINTER_LEAVE: {
+        if (st->sb_hover && !st->sb_dragging) {
+            st->sb_hover = false;
+            alg_widget_invalidate(self);
+        }
+        return 0;
+    }
     case ALG_WE_DOUBLE_CLICK: {
         if (!info) return 0;
+        const HintScrollGeo sg = ht_scroll_geo(*st, b);
+        if (sg.visible && info->x >= b.w - kHintScrollHitW && info->x <= b.w) {
+            return 1;
+        }
         int r = -1, c = -1;
         if (ht_hit_cell(*st, b, info->x, info->y, &r, &c)) {
             const HintCell* cell = ht_cell_at(*st, r, c);
@@ -1310,6 +1400,7 @@ void hint_table_set_source(IdeApp& app, const std::string& hint_utf8) {
                 st->doc_dirty = false;
                 st->laid_out = false; // 文档变了必须重排，否则沿用旧布局
                 st->scroll = 0.0f;
+                st->sb_dragging = false;
                 st->sel_seg = st->sel_row = st->sel_col = -1;
             }
         } else if (st->source_text != hint_utf8) {
@@ -1317,6 +1408,7 @@ void hint_table_set_source(IdeApp& app, const std::string& hint_utf8) {
             st->doc_dirty = true;
             st->laid_out = false;
             st->scroll = 0.0f;
+            st->sb_dragging = false;
             st->sel_seg = st->sel_row = st->sel_col = -1;
         }
         alg_widget_invalidate(app.hint_table_view);
@@ -1332,6 +1424,7 @@ void hint_table_set_doc(IdeApp& app, const std::string& hint_utf8, const core::H
         st->doc_dirty = false;
         st->laid_out = false; // 强制重排：新文档绝不复用旧布局
         st->scroll = 0.0f;
+        st->sb_dragging = false;
         st->sel_seg = st->sel_row = st->sel_col = -1;
         alg_widget_invalidate(app.hint_table_view);
     }

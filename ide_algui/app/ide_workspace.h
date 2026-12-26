@@ -3,6 +3,7 @@
 #include "dialog_host.h"
 #include "ec_core/ec_formatter.h"
 #include "ide_core/ide_completion.hpp"
+#include "ide_core/ide_lib_trust.hpp"
 #include "ide_core/ide_settings.hpp"
 #include "eobjparse/sections/compile_conditions.hpp"
 
@@ -193,6 +194,8 @@ inline void apply_code_editor_theme(alg_widget ce, bool lt,
     alg_widget_set_style_color_all(ce, ALGUI_CODE_MEMBER_COLOR, parse_c(pal.member, {}));
     alg_widget_set_style_color_all(ce, ALGUI_CODE_PARAMETER_COLOR, parse_c(pal.parameter, {}));
     alg_widget_set_style_color_all(ce, ALGUI_CODE_INACTIVE_COLOR, parse_c(pal.inactive, {}));
+    alg_widget_set_style_color_all(ce, ALGUI_CODE_MACRO_COLOR,
+        parse_c(pal.macro, lt ? alg_color{136, 23, 152, 255} : alg_color{210, 140, 232, 255}));
     alg_widget_set_style_color_all(ce, ALG_STYLE_BACKGROUND, bg);
     alg_widget_set_style_color_all(ce, ALG_STYLE_TEXT_COLOR,
         parse_c(pal.text, lt ? alg_color{0, 0, 0, 255} : alg_color{228, 228, 228, 255}));
@@ -1967,19 +1970,21 @@ struct HoverTipOverlay {
     }
 };
 
-//  4) VS 2026 风格支持库与 .e 工程信任确认对话框
-//     decision: 2 = 信任并加载支持库, 1 = 仅安全查看代码(零第三方执行), 0 = 拒绝并关闭
+//  4) VS 2026 风格未信任支持库（SHA-256）确认对话框
+//     decision: 2 = 信任并载入, 1 = 仅安全查看(不加载未信任库), 0 = 取消
 
-inline std::unique_ptr<DialogSession> open_trust_confirm_dialog(
-    alg_engine engine, alg_window owner, const eobjparse::Project& pending,
-    const std::string& path_utf8, const std::string& file_sha256,
-    const ec::core::TrustRegistry& registry,
-    std::function<void(int)> on_decision, bool show = true,
-    std::optional<eobjparse::text::Charset> source_charset = std::nullopt) {
+inline std::unique_ptr<DialogSession> open_lib_trust_confirm_dialog(
+    alg_engine engine, alg_window owner,
+    const std::string& context_title,
+    const std::vector<core::UntrustedLibCandidate>& items,
+    bool allow_safe_view,
+    std::function<void(int)> on_decision,
+    bool show = true) {
     const bool lt = active_light_theme();
-    auto sess = create_modal_dialog_shell(engine, owner,
-                                          "安全信任确认 — 打开易语言工程与支持库",
-                                          580, 404, false);
+    const std::string title = context_title.empty()
+        ? "安全信任确认 — 未认证支持库 (SHA-256)"
+        : context_title;
+    auto sess = create_modal_dialog_shell(engine, owner, title.c_str(), 640, 396, false);
     if (!sess) return nullptr;
 
     struct TrustCtx {
@@ -1993,14 +1998,23 @@ inline std::unique_ptr<DialogSession> open_trust_confirm_dialog(
         delete ctx;
     };
 
+    const bool has_modified = std::any_of(items.begin(), items.end(), [](const core::UntrustedLibCandidate& c) {
+        return c.status == core::LibTrustStatus::UntrustedModified;
+    });
     const alg_color bg      = lt ? alg_color{244, 244, 248, 255} : alg_color{34, 34, 36, 255};
     const alg_color card_bg = lt ? alg_color{255, 255, 255, 255} : alg_color{43, 43, 46, 255};
     const alg_color border  = lt ? alg_color{208, 208, 218, 255} : alg_color{64, 64, 68, 255};
     const alg_color ink     = lt ? alg_color{28, 28, 34, 255}    : alg_color{236, 236, 238, 255};
     const alg_color muted   = lt ? alg_color{92, 92, 106, 255}   : alg_color{168, 168, 178, 255};
-    const alg_color warn_bg = lt ? alg_color{255, 246, 224, 255} : alg_color{62, 52, 28, 255};
-    const alg_color warn_bd = lt ? alg_color{218, 166, 48, 255}  : alg_color{198, 148, 42, 255};
-    const alg_color warn_fg = lt ? alg_color{128, 82, 0, 255}    : alg_color{248, 212, 126, 255};
+    const alg_color warn_bg = has_modified
+        ? (lt ? alg_color{254, 238, 238, 255} : alg_color{68, 32, 36, 255})
+        : (lt ? alg_color{255, 246, 224, 255} : alg_color{62, 52, 28, 255});
+    const alg_color warn_bd = has_modified
+        ? (lt ? alg_color{220, 72, 78, 255} : alg_color{214, 92, 98, 255})
+        : (lt ? alg_color{218, 166, 48, 255} : alg_color{198, 148, 42, 255});
+    const alg_color warn_fg = has_modified
+        ? (lt ? alg_color{168, 24, 32, 255} : alg_color{255, 162, 166, 255})
+        : (lt ? alg_color{128, 82, 0, 255}  : alg_color{248, 212, 126, 255});
     const alg_color accent  = lt ? alg_color{86, 73, 176, 255}   : alg_color{124, 110, 236, 255};
 
     alg_widget root = alg_window_root(sess->win);
@@ -2008,10 +2022,8 @@ inline std::unique_ptr<DialogSession> open_trust_confirm_dialog(
 
     auto col = algui::column(algui::Ui(root)).fill_parent(true).padding(16.0f).gap(10.0f);
 
-    // 风险提示横幅
-    const auto untrusted = registry.untrusted_libraries(pending);
     auto banner = algui::column(algui::Ui(col.handle())).padding(10.0f).gap(4.0f);
-    algui::layout_item(banner.handle()).height(84.0f);
+    algui::layout_item(banner.handle()).height(86.0f);
     alg_widget_set_style_color_all(banner.handle(), ALG_STYLE_BACKGROUND, warn_bg);
     alg_widget_set_style_color_all(banner.handle(), ALG_STYLE_BORDER_COLOR, warn_bd);
     alg_widget_set_style_number(banner.handle(), ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
@@ -2028,34 +2040,19 @@ inline std::unique_ptr<DialogSession> open_trust_confirm_dialog(
         return w;
     };
 
-    const std::string title_line = untrusted.empty()
-        ? "确认是否信任此易语言工程（仅引用内置系统核心支持库）"
-        : ("安全警告：该工程引用了 " + std::to_string(untrusted.size()) + " 个未信任的第三方支持库");
+    const std::string title_line = has_modified
+        ? ("高风险提醒：检测到 " + std::to_string(items.size()) + " 个支持库与官方发行哈希不一致或未认证")
+        : ("安全确认：检测到 " + std::to_string(items.size()) + " 个未在官方/本地信任清单中的支持库");
     make_label(banner.handle(), title_line.c_str(), 13.0f, warn_fg, 20.0f, 600);
     make_label(banner.handle(),
-        "原版 .fne / .so 支持库包含可执行原生代码。读取 .e 代码表本身零执行第三方二进制；",
+        "支持库 (.fne/.fnl) 包含原生可执行代码；仅确认来源可靠时再允许在独立沙盒中载入并还原源码。",
         11.5f, ink, 18.0f);
     make_label(banner.handle(),
-        "启用窗体设计器或动态加载支持库前，请确认该工程及下方支持库清单来源可靠。",
+        "点击「信任并载入」会将下列文件的 SHA-256 写入本地信任清单，后续同哈希文件不再重复提示。",
         11.5f, ink, 18.0f);
 
-    // 工程指纹摘要
-    const std::string sha_short = file_sha256.size() >= 16
-        ? (file_sha256.substr(0, 16) + "…") : file_sha256;
-    const std::string meta1 =
-        "文件: " + (path_utf8.empty() ? "(内存工程)" : path_utf8);
-    const eobjparse::text::Charset display_charset = source_charset.value_or(pending.Charset());
-    const std::string meta2 =
-        "编码: " + std::string(eobjparse::text::CharsetName(display_charset)) +
-        (display_charset == eobjparse::text::Charset::Utf8 ? "（UTF-8 直通）" : "（边界转 UTF-8）") +
-        "  |  目标: " + std::string(eobjparse::sections::CompileTargetName(pending.systemInfo.target)) +
-        "  |  SHA-256: " + sha_short;
-    make_label(col.handle(), meta1.c_str(), 11.5f, muted, 17.0f);
-    make_label(col.handle(), meta2.c_str(), 11.5f, muted, 17.0f);
-
-    // 支持库清单列表
     alg_widget lv_w = alg_widget_create_ex(col.handle(), ALGUI_CLASS_LIST_VIEW, &zr);
-    algui::layout_item(lv_w).flex_grow(1.0f).min_height(132.0f);
+    algui::layout_item(lv_w).flex_grow(1.0f).min_height(150.0f);
     alg_widget_set_font_size(lv_w, 12.0f);
     alg_widget_set_style_color_all(lv_w, ALG_STYLE_BACKGROUND, card_bg);
     alg_widget_set_style_color_all(lv_w, ALG_STYLE_BORDER_COLOR, border);
@@ -2065,48 +2062,53 @@ inline std::unique_ptr<DialogSession> open_trust_confirm_dialog(
     alg_widget_set_style_color_all(lv_w, ALGUI_STYLE_LIST_HEADER_TEXT_COLOR, ink);
     alg_widget_set_style_color_all(lv_w, ALGUI_STYLE_LIST_TEXT_COLOR, ink);
     const alg_list_column cols[4] = {
-        {"支持库文件", 112.0f, 80.0f, ALG_ALIGN_LEFT, 0, ALG_LIST_CELL_TEXT},
-        {"中文名称", 168.0f, 110.0f, ALG_ALIGN_LEFT, 0, ALG_LIST_CELL_TEXT},
-        {"版本", 62.0f, 50.0f, ALG_ALIGN_CENTER, 0, ALG_LIST_CELL_TEXT},
-        {"安全状态", 180.0f, 120.0f, ALG_ALIGN_LEFT, 0, ALG_LIST_CELL_TEXT},
+        {"支持库文件", 128.0f, 88.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+        {"来源", 94.0f, 76.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+        {"校验结果", 148.0f, 110.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+        {"SHA-256 / 路径", 0.0f, 160.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
     };
     algui::ListView lv(lv_w);
     lv.column_defs(cols, 4).row_height(24.0f).header_height(24.0f);
-    if (pending.program.libraries.empty()) {
-        const char* r[4] = {"(无)", "未声明外部支持库", "-", "安全"};
+    for (const auto& item : items) {
+        const std::string disp = (!item.display_name.empty() && item.display_name != item.file_name)
+            ? (item.display_name + " (" + item.file_name + ")") : item.file_name;
+        const char* src_txt = item.from_project_dir ? "工程目录自带" : "本地支持库目录";
+        const char* st_txt = (item.status == core::LibTrustStatus::UntrustedModified)
+            ? "与官方哈希不一致" : "未知第三方支持库";
+        const std::string sha_short = item.sha256.size() >= 16
+            ? (item.sha256.substr(0, 16) + "…") : item.sha256;
+        const std::string info = sha_short + (item.path_utf8.empty() ? std::string{} : ("  " + item.path_utf8));
+        const char* r[4] = {disp.c_str(), src_txt, st_txt, info.c_str()};
         lv.add_row(r, 4);
-    } else {
-        for (const auto& lib : pending.program.libraries) {
-            const std::string ver = std::to_string(lib.major) + "." + std::to_string(lib.minor);
-            const char* status = registry.is_builtin_safe(lib) ? "内置只读元数据（安全）"
-                               : registry.is_library_trusted(lib) ? "已加入本地信任清单"
-                               : "未信任（含可执行代码）";
-            const char* r[4] = {
-                lib.file.c_str(),
-                lib.name.empty() ? lib.file.c_str() : lib.name.c_str(),
-                ver.c_str(),
-                status
-            };
-            lv.add_row(r, 4);
-        }
     }
 
-    // 底部三按钮操作栏
+    make_label(col.handle(),
+        "提示：使用官方安装包或「支持库包管理」安装的官方支持库会自动通过哈希校验，无需确认。",
+        11.0f, muted, 16.0f);
+
     auto actions = algui::row(algui::Ui(col.handle())).gap(8.0f);
     algui::layout_item(actions.handle()).height(30.0f);
     struct ActionPair { TrustCtx* c; int decision; };
+    const int btn_count = allow_safe_view ? 3 : 2;
     auto* pairs = new ActionPair[3]{{ctx, 2}, {ctx, 1}, {ctx, 0}};
     auto prev_cleanup = std::move(sess->cleanup);
     sess->cleanup = [prev = std::move(prev_cleanup), pairs]() mutable {
         if (prev) prev();
         delete[] pairs;
     };
-    const struct { const char* text; bool primary; int idx; } kBtns[3] = {
-        {"信任并打开（允许支持库）", true, 0},
-        {"仅安全查看代码", false, 1},
-        {"不信任并关闭", false, 2},
+    struct BtnSpec { const char* text; bool primary; int pair_idx; };
+    const BtnSpec kBtns3[3] = {
+        {"信任并载入", true, 0},
+        {"仅安全查看（不加载）", false, 1},
+        {"取消", false, 2},
     };
-    for (const auto& kb : kBtns) {
+    const BtnSpec kBtns2[2] = {
+        {"信任并载入", true, 0},
+        {"取消", false, 2},
+    };
+    const BtnSpec* specs = allow_safe_view ? kBtns3 : kBtns2;
+    for (int bi = 0; bi < btn_count; ++bi) {
+        const auto& kb = specs[bi];
         alg_widget bw = alg_button_create(actions.handle(), &zr, kb.text);
         algui::layout_item(bw).flex_grow(1.0f).height(28.0f);
         alg_widget_set_font_size(bw, 12.0f);
@@ -2127,7 +2129,7 @@ inline std::unique_ptr<DialogSession> open_trust_confirm_dialog(
             ap->c->decided = true;
             if (ap->c->cb) ap->c->cb(ap->decision);
             if (ap->c->sess) ap->c->sess->request_close();
-        }, &pairs[kb.idx]);
+        }, &pairs[kb.pair_idx]);
     }
 
     algui_layout_apply(root);

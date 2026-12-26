@@ -25,6 +25,7 @@ enum CtrlId : int {
     IDC_EDIT_NUM3 = 1014,
     IDC_EDIT_NUM4 = 1015,
     IDC_COMBO_KIND = 1020,
+    IDC_PIC = 1040,
     IDC_CHK_1 = 1030,
     IDC_CHK_2 = 1031,
     IDC_CHK_3 = 1032,
@@ -144,6 +145,7 @@ struct ToolbarDialogState {
     HWND owner{};
     HFONT font{};
     std::vector<Button> items;
+    HIMAGELIST images{};  // [local-patch] 图片组，用于图片索引预览
     int current = -1;
     bool loading = false;
 
@@ -201,6 +203,7 @@ struct ToolbarDialogState {
             set_item_utf8(dlg, IDC_EDIT_TIP, "");
             set_item_utf8(dlg, IDC_EDIT_NUM1, "");
         }
+        InvalidateRect(GetDlgItem(dlg, IDC_PIC), nullptr, TRUE);  // [local-patch] 刷新图片预览
         loading = false;
     }
 
@@ -266,8 +269,10 @@ INT_PTR CALLBACK toolbar_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         make_ctrl(dlg, st->font, L"STATIC", L"动态提示:", 0, 0, rx, 70, 76, 20, -1);
         make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 80, 68, 224, 24, IDC_EDIT_TIP);
         make_ctrl(dlg, st->font, L"STATIC", L"图片索引:", 0, 0, rx, 104, 76, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 80, 102, 100, 24, IDC_EDIT_NUM1);
-        make_ctrl(dlg, st->font, L"STATIC", L"(-1 无图片)", 0, 0, rx + 188, 104, 110, 20, -1);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 80, 102, 70, 24, IDC_EDIT_NUM1);
+        // [local-patch] 图片索引实时预览（自绘，从图片组取对应图片）
+        make_ctrl(dlg, st->font, L"STATIC", L"", SS_OWNERDRAW, 0, rx + 156, 92, 46, 40, IDC_PIC);
+        make_ctrl(dlg, st->font, L"STATIC", L"(-1 无图片)", 0, 0, rx + 208, 104, 96, 20, -1);
         make_ctrl(dlg, st->font, L"STATIC", L"按钮类型:", 0, 0, rx, 138, 76, 20, -1);
         HWND cb = make_ctrl(dlg, st->font, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, rx + 80, 136, 224, 160, IDC_COMBO_KIND);
         for (auto* label : {L"普通按钮", L"多选按钮", L"单选按钮", L"下拉按钮", L"分隔条"})
@@ -290,6 +295,34 @@ INT_PTR CALLBACK toolbar_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         st->font = nullptr;
         return FALSE;
     }
+    if (msg == WM_DRAWITEM && st) {  // [local-patch] 图片索引预览绘制
+        auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+        if (dis && dis->CtlID == IDC_PIC) {
+            FillRect(dis->hDC, &dis->rcItem, reinterpret_cast<HBRUSH>(GetSysColorBrush(COLOR_WINDOW)));
+            FrameRect(dis->hDC, &dis->rcItem, reinterpret_cast<HBRUSH>(GetSysColorBrush(COLOR_3DDKSHADOW)));
+            const int idx = get_item_int(dlg, IDC_EDIT_NUM1, -1);
+            if (st->images && idx >= 0 && idx < ImageList_GetImageCount(st->images)) {
+                IMAGEINFO ii{};
+                if (ImageList_GetImageInfo(st->images, idx, &ii)) {
+                    HICON icon = ImageList_GetIcon(st->images, idx, ILD_NORMAL);
+                    if (icon) {
+                        const int cx = ii.rcImage.right - ii.rcImage.left;
+                        const int cy = ii.rcImage.bottom - ii.rcImage.top;
+                        const int px = dis->rcItem.left + ((dis->rcItem.right - dis->rcItem.left) - cx) / 2;
+                        const int py = dis->rcItem.top + ((dis->rcItem.bottom - dis->rcItem.top) - cy) / 2;
+                        DrawIconEx(dis->hDC, px, py, icon, 0, 0, 0, nullptr, DI_NORMAL);
+                        DestroyIcon(icon);
+                    }
+                }
+            } else {
+                SetBkMode(dis->hDC, TRANSPARENT);
+                SetTextColor(dis->hDC, GetSysColor(COLOR_GRAYTEXT));
+                DrawTextW(dis->hDC, L"无图片", -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            return TRUE;
+        }
+        return FALSE;
+    }
     if (msg != WM_COMMAND || !st) return FALSE;
     const int id = LOWORD(wp), code = HIWORD(wp);
     if (id == IDC_LIST && code == LBN_SELCHANGE) {
@@ -297,6 +330,10 @@ INT_PTR CALLBACK toolbar_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         int next = static_cast<int>(SendDlgItemMessageW(dlg, IDC_LIST, LB_GETCURSEL, 0, 0));
         st->current = next;
         st->load_current(dlg);
+        return TRUE;
+    }
+    if (id == IDC_EDIT_NUM1 && code == EN_CHANGE && !st->loading) {  // [local-patch] 输入索引即时刷新预览
+        InvalidateRect(GetDlgItem(dlg, IDC_PIC), nullptr, TRUE);
         return TRUE;
     }
     if (id == IDC_EDIT_TEXT && code == EN_CHANGE && !st->loading && st->current >= 0) {
@@ -921,7 +958,7 @@ abi::bool_t EDK_WINAPI customize_dialog(abi::hunit_t unit, int property, abi::bo
     try {
         if (auto tb = std::dynamic_pointer_cast<Toolbar>(u); tb && property == Toolbar::Buttons) {
             tb->sync();
-            ToolbarDialogState st{owner, nullptr, tb->buttons};
+            ToolbarDialogState st{owner, nullptr, tb->buttons, tb->images[0]};
             if (run_modal_dialog(owner, 560, 380, toolbar_dlg_proc, reinterpret_cast<LPARAM>(&st))) {
                 tb->buttons = std::move(st.items);
                 tb->blob(Toolbar::Buttons) = write_entries(tb->buttons);

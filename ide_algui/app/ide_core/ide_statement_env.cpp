@@ -1579,7 +1579,11 @@ LiveStatementDiagnostic validate_live_statement(
         for (const std::string_view kw : kCtrlHeads) {
             if (!starts_with_directive(body, kw)) continue;
             const std::string_view tail = trim_ascii_sv(body.substr(kw.size()));
-            if (!had_dot && ((tail.starts_with("=") && !tail.starts_with("==")) || tail.starts_with("＝"))) {
+            if (!had_dot && ((tail.starts_with("=") && !tail.starts_with("==")) || tail.starts_with("＝") ||
+                             tail.starts_with("+=") || tail.starts_with("-=") ||
+                             tail.starts_with("*=") || tail.starts_with("/=") ||
+                             tail.starts_with("\\=") || tail.starts_with("%=") ||
+                             tail.starts_with("++") || tail.starts_with("--"))) {
                 continue;
             }
             if (is_empty_paren_tail(tail)) return diag;

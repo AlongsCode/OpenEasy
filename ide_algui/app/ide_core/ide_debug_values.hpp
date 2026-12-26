@@ -85,24 +85,32 @@ inline bool parse_edit(const DebugVariableSnapshot& var, std::string_view input,
 #ifdef _WIN32
 // The target supplies ERT allocations. Keep this adapter for one stop only:
 // once execution resumes the program can free or reassign every live slot.
+template<size_t PtrWidth = 4>
 struct WindowsMemory {
-    static constexpr size_t pointer_width = 4;
+    static constexpr size_t pointer_width = PtrWidth;
+    static_assert(PtrWidth == 4 || PtrWidth == 8);
     HANDLE process;
     eobjparse::text::Charset charset;
-    uint32_t pool_address = 0;
-    uint32_t owner_thread = 0, release_frame = 0;
+    uint64_t pool_address = 0;
+    uint32_t owner_thread = 0;
+    uint64_t release_frame = 0;
     const char* error = nullptr;
     bool invalid_pool = false;
-    struct Replacement { uint64_t slot; uint32_t buffer; };
+    struct Replacement { uint64_t slot; uint64_t buffer; };
     Replacement replacements[EASY_DEBUG_TEXT_SLOTS]{};
+
+    static constexpr bool valid_address(uint64_t at) noexcept {
+        if constexpr (PtrWidth == 4) return at != 0 && at <= UINT32_MAX;
+        else return at != 0;
+    }
 
     bool read(uint64_t at, void* out, size_t n) const {
         SIZE_T got = 0;
-        return at && at <= UINT32_MAX && ::ReadProcessMemory(process,
+        return valid_address(at) && ::ReadProcessMemory(process,
             reinterpret_cast<const void*>(static_cast<uintptr_t>(at)), out, n, &got) && got == n;
     }
     bool write(uint64_t at, const void* data, size_t n) const {
-        if (!at || at > UINT32_MAX) return false;
+        if (!valid_address(at)) return false;
         auto ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(at));
         MEMORY_BASIC_INFORMATION info{};
         SIZE_T wrote = 0;
@@ -134,8 +142,8 @@ struct WindowsMemory {
         const auto bytes = eobjparse::text::EncodeFromUtf8(input, charset);
         if (bytes.size() >= EASY_DEBUG_TEXT_CAPACITY ||
             eobjparse::text::DecodeToUtf8(bytes, charset) != input) return false;
-        uint32_t ptr{};
-        if (!read(slot, &ptr, sizeof(ptr))) return false;
+        uint64_t ptr = 0;
+        if (!read(slot, &ptr, PtrWidth)) return false;
         if (!pool_address) {
             // Previously built images have no allocator handshake.
             if (!ptr) return bytes.empty();
@@ -168,8 +176,8 @@ struct WindowsMemory {
             }
         }
         const auto index = pool.pending;
-        const auto fresh = pool.buffers[index];
-        if (!fresh || fresh == ptr || !write(fresh, bytes.c_str(), bytes.size() + 1)) return false;
+        const uint64_t fresh = pool.buffers[index];
+        if (!valid_address(fresh) || fresh == ptr || !write(fresh, bytes.c_str(), bytes.size() + 1)) return false;
 
         // All target threads are stopped. Hand ownership of the old string
         // back to ERT and switch the slot. Roll back before allowing resume
@@ -179,7 +187,7 @@ struct WindowsMemory {
         pool.owner_thread[index] = owner_thread;
         pool.release_frame[index] = release_frame;
         ++pool.pending;
-        if (!write(pool_address, &pool, sizeof(pool)) || !write(slot, &fresh, sizeof(fresh))) {
+        if (!write(pool_address, &pool, sizeof(pool)) || !write(slot, &fresh, PtrWidth)) {
             invalid_pool = !write(pool_address, &original, sizeof(original));
             return false;
         }

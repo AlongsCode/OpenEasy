@@ -2367,6 +2367,11 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
             app.sig_help.hide();
             (void)open_global_replace_dialog(app, true);
             return 1;
+        case IDE_CMD_MODULE_QUICK_DROPDOWN:
+            app.intellisense.hide();
+            app.sig_help.hide();
+            toggle_module_quick_dropdown(app);
+            return 1;
         case IDE_CMD_SCREEN_COLOR_PICK:
             (void)open_screen_color_picker_dialog(app, true);
             return 1;
@@ -2532,7 +2537,8 @@ void install_ide_accelerators(IdeApp& app) {
         {IDE_CMD_FILE_EXIT,          ALG_KEY_NONE, 0x73, ALG_ACCEL_ALT},
         {IDE_CMD_SEARCH_LIB_MODULE,  ALG_KEY_NONE, 'F',  ALG_ACCEL_CTRL | ALG_ACCEL_SHIFT},
         {IDE_CMD_SEARCH_GLOBAL,      ALG_KEY_NONE, 'F',  ALG_ACCEL_CTRL | ALG_ACCEL_ALT},
-        {IDE_CMD_GLOBAL_REPLACE,     ALG_KEY_NONE, 'H',  ALG_ACCEL_CTRL | ALG_ACCEL_SHIFT},
+        {IDE_CMD_GLOBAL_REPLACE,        ALG_KEY_NONE, 'H',  ALG_ACCEL_CTRL | ALG_ACCEL_SHIFT},
+        {IDE_CMD_MODULE_QUICK_DROPDOWN, ALG_KEY_NONE, 'M',  ALG_ACCEL_ALT},
         {IDE_CMD_SCREEN_COLOR_PICK,  ALG_KEY_NONE, 'C',  ALG_ACCEL_CTRL | ALG_ACCEL_ALT},
         // Alt+1 / Alt+2 / Alt+3 / Alt+4：切换工作夹 / 状态夹 / 属性 / 窗口组件箱
         {IDE_CMD_TOGGLE_WORK_DOCK,   ALG_KEY_NONE, '1',  ALG_ACCEL_ALT},

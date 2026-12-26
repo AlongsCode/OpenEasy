@@ -158,6 +158,7 @@ add_library(easy_ide_core STATIC
   app/ide_core/ide_libmeta_adapter.cpp
   app/ide_core/ide_plugin_contributes.cpp
   app/ide_core/ide_ez_project_io.cpp
+  app/ide_core/ide_module_catalog.cpp
 )
 target_link_libraries(easy_ide_core
   PUBLIC
@@ -273,6 +274,7 @@ add_library(easy_ide_app OBJECT
   app/ide_universal_panel.cpp
   app/ide_ai_panel.cpp
   app/ide_productivity_ui.cpp
+  app/ide_module_quick_bar.cpp
   app/dialogs_ide.cpp
   app/dialogs_update.cpp
   app/dialogs_pkg.cpp

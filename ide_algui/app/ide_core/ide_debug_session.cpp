@@ -691,7 +691,7 @@ struct StepSource {
 struct StepFrame {
     uint32_t handler = 0;
     uint32_t source = 0xFFFFFFFFu;
-    uint32_t frame = 0;
+    uint64_t frame = 0;
 };
 
 struct StepTarget {
@@ -1204,7 +1204,7 @@ struct RawDebugVariable {
     uint32_t id = 0;
     uint32_t offset = 0;
     uint32_t width = 0;
-    uint32_t group = 0; // 1=参数(间接/栈), 2=局部(ebp-off), 3=全局/程序集(varBase+off)
+    uint32_t group = 0; // 1=参数(x86栈), 2=局部(bp-off), 3=全局/程序集(varBase+off), 4=局部(bp+off), 5=间接参数(bp-off), 6=间接参数(bp+off)
 };
 
 struct ParsedDebugPayload {
@@ -1551,60 +1551,74 @@ struct BreakpointConditionState {
 
 #ifdef _WIN32
 
-struct TargetCtx32 {
-    uint32_t eip = 0;
-    uint32_t esp = 0;
-    uint32_t ebp = 0;
-    uint32_t eax = 0;
-    uint32_t eflags = 0;
+struct TargetCtx {
+    uint64_t ip = 0;
+    uint64_t sp = 0;
+    uint64_t bp = 0;
+    uint64_t ax = 0;
+    uint32_t flags = 0;
 };
 
-bool read_target_ctx32(HANDLE thread, bool target_is_wow64, bool full, TargetCtx32& out) {
+bool read_target_ctx(HANDLE thread, bool target_is_64, bool full, TargetCtx& out) {
 #if defined(_WIN64)
-    if (target_is_wow64) {
+    if (!target_is_64) {
         WOW64_CONTEXT wc{};
         wc.ContextFlags = full ? WOW64_CONTEXT_FULL : WOW64_CONTEXT_CONTROL;
         if (!::Wow64GetThreadContext(thread, &wc)) return false;
-        out.eip = wc.Eip;
-        out.esp = wc.Esp;
-        out.ebp = wc.Ebp;
-        out.eax = wc.Eax;
-        out.eflags = wc.EFlags;
+        out.ip = wc.Eip;
+        out.sp = wc.Esp;
+        out.bp = wc.Ebp;
+        out.ax = wc.Eax;
+        out.flags = wc.EFlags;
         return true;
     }
-    return false; // 64 位原生存根预留
+    CONTEXT c{};
+    // Win64 中 Rbp 位于 CONTEXT_INTEGER，必须连同 CONTEXT_CONTROL 一并读取。
+    c.ContextFlags = full ? CONTEXT_FULL : (CONTEXT_CONTROL | CONTEXT_INTEGER);
+    if (!::GetThreadContext(thread, &c)) return false;
+    out.ip = c.Rip;
+    out.sp = c.Rsp;
+    out.bp = c.Rbp;
+    out.ax = c.Rax;
+    out.flags = c.EFlags;
+    return true;
 #else
-    (void)target_is_wow64;
+    if (target_is_64) return false;
     CONTEXT c{};
     c.ContextFlags = full ? CONTEXT_FULL : CONTEXT_CONTROL;
     if (!::GetThreadContext(thread, &c)) return false;
-    out.eip = c.Eip;
-    out.esp = c.Esp;
-    out.ebp = c.Ebp;
-    out.eax = c.Eax;
-    out.eflags = c.EFlags;
+    out.ip = c.Eip;
+    out.sp = c.Esp;
+    out.bp = c.Ebp;
+    out.ax = c.Eax;
+    out.flags = c.EFlags;
     return true;
 #endif
 }
 
-bool write_target_control32(HANDLE thread, bool target_is_wow64, uint32_t new_eip, uint32_t new_eflags) {
+bool write_target_control(HANDLE thread, bool target_is_64, uint64_t new_ip, uint32_t new_flags) {
 #if defined(_WIN64)
-    if (target_is_wow64) {
+    if (!target_is_64) {
         WOW64_CONTEXT wc{};
         wc.ContextFlags = WOW64_CONTEXT_CONTROL;
         if (!::Wow64GetThreadContext(thread, &wc)) return false;
-        wc.Eip = new_eip;
-        wc.EFlags = new_eflags;
+        wc.Eip = static_cast<DWORD>(new_ip);
+        wc.EFlags = new_flags;
         return ::Wow64SetThreadContext(thread, &wc) != FALSE;
     }
-    return false;
-#else
-    (void)target_is_wow64;
     CONTEXT c{};
     c.ContextFlags = CONTEXT_CONTROL;
     if (!::GetThreadContext(thread, &c)) return false;
-    c.Eip = new_eip;
-    c.EFlags = new_eflags;
+    c.Rip = new_ip;
+    c.EFlags = new_flags;
+    return ::SetThreadContext(thread, &c) != FALSE;
+#else
+    if (target_is_64) return false;
+    CONTEXT c{};
+    c.ContextFlags = CONTEXT_CONTROL;
+    if (!::GetThreadContext(thread, &c)) return false;
+    c.Eip = static_cast<DWORD>(new_ip);
+    c.EFlags = new_flags;
     return ::SetThreadContext(thread, &c) != FALSE;
 #endif
 }
@@ -1714,7 +1728,7 @@ std::string decode_target_bytes(std::string_view raw, eobjparse::text::Charset c
 }
 
 struct LiveBreakpoint {
-    uint32_t at = 0;
+    uint64_t at = 0;
     uint8_t  original = 0;
     bool     armed = false;
     bool     persistent = false;
@@ -1732,17 +1746,20 @@ struct LiveDebugEngine {
     };
     std::vector<HeldThread> held_threads;
     bool                        target_is_wow64 = false;
-    uint32_t                    entry = 0;
+    bool                        target_is_64 = false;
+    uint64_t                    entry = 0;
     uint32_t                    stage = 0;
-    uint32_t                    code_base = 0;
-    uint32_t                    text_pool = 0;
-    uint32_t                    thread_table = 0;
-    uint32_t                    variable_base = 0;
-    uint32_t                    pending = 0;
+    uint64_t                    code_base = 0;
+    uint64_t                    text_pool = 0;
+    uint64_t                    thread_table = 0;
+    uint64_t                    variable_base = 0;
+    uint64_t                    pending = 0;
     DWORD                       pending_thread = 0;
     uint32_t                    step_mode = 0;
-    uint32_t                    step_frame = 0;
+    uint64_t                    step_frame = 0;
     DWORD                       step_thread = 0;
+
+    uint32_t ptr_size() const noexcept { return target_is_64 ? 8u : 4u; }
 
     ~LiveDebugEngine() { release_threads(); }
 
@@ -1780,14 +1797,14 @@ struct LiveDebugEngine {
         return ok;
     }
 
-    static bool write_mem(HANDLE process, uint32_t at, const void* data, size_t size) {
+    static bool write_mem(HANDLE process, uint64_t at, const void* data, size_t size) {
         SIZE_T written = 0;
         void* ptr = reinterpret_cast<void*>(static_cast<uintptr_t>(at));
         return ::WriteProcessMemory(process, ptr, data, size, &written) != FALSE &&
                written == size && ::FlushInstructionCache(process, ptr, size) != FALSE;
     }
 
-    static bool read_mem(HANDLE process, uint32_t at, void* out, size_t size) {
+    static bool read_mem(HANDLE process, uint64_t at, void* out, size_t size) {
         SIZE_T got = 0;
         const void* ptr = reinterpret_cast<const void*>(static_cast<uintptr_t>(at));
         return ::ReadProcessMemory(process, ptr, out, size, &got) != FALSE && got == size;
@@ -1804,7 +1821,7 @@ struct LiveDebugEngine {
     bool bind(HANDLE process, uint32_t handler, uint32_t source, bool enabled) {
         const int idx = find_point(handler, source);
         if (stage != 4u || idx < 0) return false;
-        const uint32_t at = code_base + payload.points[static_cast<size_t>(idx)].code;
+        const uint64_t at = code_base + payload.points[static_cast<size_t>(idx)].code;
         payload.points[static_cast<size_t>(idx)].marked = enabled ? 4u : 0u;
 
         bool any_marked = false;
@@ -1837,12 +1854,13 @@ struct LiveDebugEngine {
         return true;
     }
 
-    // 断点和其他挂起线程使用同一套源码映射。只读 EBP 链，不改步进规划器。
-    std::vector<StepFrame> walk_stack(HANDLE process, const TargetCtx32& ctx, uint32_t ip) const {
+    // 断点和其他挂起线程使用同一套源码映射。优先通过运行期登记的 EasyDebugFrame
+    // 链还原调用者（兼容 Win64 大栈帧与无帧指针外部回调），无登记表时回退 BP 链。
+    std::vector<StepFrame> walk_stack(HANDLE process, DWORD tid, const TargetCtx& ctx, uint64_t ip) const {
         std::vector<StepFrame> frames;
-        const auto append = [&](uint32_t pc, uint32_t ebp) {
-            if (pc < code_base || !ebp) return;
-            const uint32_t off = pc - code_base;
+        const auto append = [&](uint64_t pc, uint64_t bp) {
+            if (pc < code_base || (pc - code_base) > UINT32_MAX || !bp) return;
+            const uint32_t off = static_cast<uint32_t>(pc - code_base);
             const auto h = std::ranges::find_if(payload.handlers, [off](const auto& handler) {
                 return off >= handler.start && off - handler.start < handler.size;
             });
@@ -1852,36 +1870,65 @@ struct LiveDebugEngine {
                 if (pt.handler == h->handler && pt.code <= off && (!best || pt.code > best->code))
                     best = &pt;
             }
-            // 其他线程可能还在子程序序言中，此时 EBP 尚未建立。
-            if (best) frames.push_back({best->handler, best->source, ebp});
+            // 其他线程可能还在子程序序言中，此时 BP 尚未建立。
+            if (best) frames.push_back({best->handler, best->source, bp});
         };
         // 显式断点直接用语句表，兼容缺少完整函数范围的旧映射。
-        const auto point = ip >= code_base ? std::ranges::find(payload.points, ip - code_base, &RawDebugPoint::code)
-                                          : payload.points.end();
-        if (point != payload.points.end()) frames.push_back({point->handler, point->source, ctx.ebp});
-        else append(ip, ctx.ebp);
-        uint32_t frame = ctx.ebp;
+        const auto point = (ip >= code_base && (ip - code_base) <= UINT32_MAX)
+            ? std::ranges::find(payload.points, static_cast<uint32_t>(ip - code_base), &RawDebugPoint::code)
+            : payload.points.end();
+        if (point != payload.points.end()) frames.push_back({point->handler, point->source, ctx.bp});
+        else append(ip, ctx.bp);
+
+        if (thread_table && tid) {
+            EasyDebugThread table[EASY_DEBUG_THREAD_SLOTS]{};
+            if (read_mem(process, thread_table, table, sizeof(table))) {
+                const auto slot = std::ranges::find(table, static_cast<uint32_t>(tid), &EasyDebugThread::tid);
+                if (slot != std::end(table)) {
+                    const uint64_t slot_addr = thread_table + static_cast<uint64_t>(slot - table) * sizeof(*slot);
+                    const auto reg_frames = source_stack(process, slot->top, slot_addr);
+                    for (const auto& rf : reg_frames) {
+                        if (frames.size() >= wire::MaxFrames) break;
+                        if (!frames.empty() && rf.frame <= frames.back().frame) continue;
+                        frames.push_back(rf);
+                    }
+                    return frames;
+                }
+            }
+        }
+
+        uint64_t frame = ctx.bp;
         for (unsigned depth = 1; depth < wire::MaxFrames && frame; ++depth) {
-            uint32_t parent[2]{};
-            if (!read_mem(process, frame, parent, sizeof(parent)) ||
-                parent[0] <= frame || (parent[0] - frame) > 16u * 1024u * 1024u) break;
-            if (parent[1]) append(parent[1] - 1u, parent[0]);
-            frame = parent[0];
+            uint64_t next_frame = 0, ret_addr = 0;
+            if (target_is_64) {
+                uint64_t parent[2]{};
+                if (!read_mem(process, frame, parent, sizeof(parent))) break;
+                next_frame = parent[0];
+                ret_addr = parent[1];
+            } else {
+                uint32_t parent[2]{};
+                if (!read_mem(process, frame, parent, sizeof(parent))) break;
+                next_frame = parent[0];
+                ret_addr = parent[1];
+            }
+            if (next_frame <= frame || (next_frame - frame) > 16u * 1024u * 1024u) break;
+            if (ret_addr) append(ret_addr - 1u, next_frame);
+            frame = next_frame;
         }
         return frames;
     }
 
-    // 外部调用可能省略 EBP，按调试版程序登记的语句地址还原被挂起的易语言帧。
-    std::vector<StepFrame> source_stack(HANDLE process, uint32_t head, uint32_t slot) const {
+    // 外部调用可能省略帧指针，Win64 大栈帧也会把 RBP 设在 RSP+128；按程序登记链还原。
+    std::vector<StepFrame> source_stack(HANDLE process, uint64_t head, uint64_t slot) const {
         std::vector<StepFrame> frames;
         for (uint32_t i = 0; head && i < wire::MaxFrames; ++i) {
             EasyDebugFrame f{};
-            if (!read_mem(process, head, &f, sizeof(f)) || f.slot != slot || !f.ebp ||
-                (!frames.empty() && f.ebp <= frames.back().frame)) break;
-            if (f.pc >= code_base) {
-                const auto p = std::ranges::find(payload.points, f.pc - code_base, &RawDebugPoint::code);
+            if (!read_mem(process, head, &f, sizeof(f)) || f.slot != slot || !f.bp ||
+                (!frames.empty() && f.bp <= frames.back().frame)) break;
+            if (f.pc >= code_base && (f.pc - code_base) <= UINT32_MAX) {
+                const auto p = std::ranges::find(payload.points, static_cast<uint32_t>(f.pc - code_base), &RawDebugPoint::code);
                 if (p == payload.points.end()) break;
-                frames.push_back({p->handler, p->source, f.ebp});
+                frames.push_back({p->handler, p->source, f.bp});
             }
             head = f.previous;
         }
@@ -1904,12 +1951,12 @@ struct LiveDebugEngine {
             if (registered) {
                 const auto slot = std::ranges::find(table, t.tid, &EasyDebugThread::tid);
                 if (slot == std::end(table)) continue;
-                const auto address = thread_table + static_cast<uint32_t>((slot - table) * sizeof(*slot));
+                const uint64_t address = thread_table + static_cast<uint64_t>(slot - table) * sizeof(*slot);
                 t.frames = source_stack(process, slot->top, address);
             } else {
-                TargetCtx32 ctx{};
-                if (!read_target_ctx32(t.handle, target_is_wow64, false, ctx)) continue;
-                t.frames = walk_stack(process, ctx, ctx.eip);
+                TargetCtx ctx{};
+                if (!read_target_ctx(t.handle, target_is_64, false, ctx)) continue;
+                t.frames = walk_stack(process, t.tid, ctx, ctx.ip);
             }
             add(t.tid, t.frames);
         }
@@ -1956,7 +2003,7 @@ struct LiveDebugEngine {
         for (const auto& tgt : planner.targets) {
             const int pidx = find_point(tgt.handler, tgt.source);
             if (pidx < 0) return false;
-            const uint32_t at = code_base + payload.points[static_cast<size_t>(pidx)].code;
+            const uint64_t at = code_base + payload.points[static_cast<size_t>(pidx)].code;
             size_t bi = 0;
             for (; bi < breaks.size(); ++bi) {
                 if (breaks[bi].at == at) break;
@@ -1980,7 +2027,7 @@ struct LiveDebugEngine {
     }
 
     // 返回值：0=非源码断点, 1=已完成重装/继续, 2=命中源码断点暂停, -1=致命错误
-    int handle_hit(HANDLE process, HANDLE thread, DWORD pid, DWORD tid, uint32_t address,
+    int handle_hit(HANDLE process, HANDLE thread, DWORD pid, DWORD tid, uint64_t address,
                    DWORD norm_code, RawDebugPoint& out_point, bool& out_is_temp_only) {
         out_is_temp_only = false;
         if (norm_code == EXCEPTION_SINGLE_STEP && pending != 0u && pending_thread == tid) {
@@ -1991,9 +2038,9 @@ struct LiveDebugEngine {
                     b.armed = true;
                 }
             }
-            TargetCtx32 ctx{};
-            if (!read_target_ctx32(thread, target_is_wow64, false, ctx)) return -1;
-            if (!write_target_control32(thread, target_is_wow64, ctx.eip, ctx.eflags & ~0x100u))
+            TargetCtx ctx{};
+            if (!read_target_ctx(thread, target_is_64, false, ctx)) return -1;
+            if (!write_target_control(thread, target_is_64, ctx.ip, ctx.flags & ~0x100u))
                 return -1;
             pending = 0u;
             release_threads();
@@ -2003,22 +2050,22 @@ struct LiveDebugEngine {
 
         for (auto& b : breaks) {
             if (b.at == address && b.armed) {
-                TargetCtx32 ctx{};
-                if (!read_target_ctx32(thread, target_is_wow64, false, ctx) ||
+                TargetCtx ctx{};
+                if (!read_target_ctx(thread, target_is_64, false, ctx) ||
                     !write_mem(process, address, &b.original, 1)) {
                     return -1;
                 }
                 const bool is_caller_frame = planner.frames.size() > 1 &&
                     std::find_if(planner.frames.begin() + 1, planner.frames.end(),
-                        [&](const auto& f) { return f.frame == ctx.ebp; }) != planner.frames.end();
+                        [&](const auto& f) { return f.frame == ctx.bp; }) != planner.frames.end();
                 const bool stop_here =
                     b.persistent ||
                     (b.temporary && tid == step_thread &&
-                     (step_mode == 1u || (step_mode == 2u && ctx.ebp == step_frame) || is_caller_frame));
+                     (step_mode == 1u || (step_mode == 2u && ctx.bp == step_frame) || is_caller_frame));
                 out_is_temp_only = (!b.persistent && b.temporary);
 
                 if (!hold_other_threads(pid, tid)) return -1;
-                if (!write_target_control32(thread, target_is_wow64, address, ctx.eflags | 0x100u))
+                if (!write_target_control(thread, target_is_64, address, ctx.flags | 0x100u))
                     return -1;
                 b.armed = false;
                 pending = address;
@@ -2621,11 +2668,12 @@ struct IdeDebugSession::Impl {
         if (frame >= frames.size()) return {};
         const auto& activation = frames[frame];
         const uint32_t handler = activation.handler;
-        const uint32_t ebp = activation.frame;
+        const uint64_t bp = activation.frame;
+        const uint32_t ptr_size = r.engine.ptr_size();
         // LLVM x86 只有在栈重对齐时才以对齐后的 ESP 为基准。建立 EBP 后、
         // 对齐前可能已保存 EBX/ESI/EDI，必须先扣掉这些槽，不能扫描任意指令字节。
-        uint32_t local_frame_base = ebp;
-        if (r.engine.payload.llvm_debug_map && ebp) {
+        uint64_t local_frame_base = bp;
+        if (r.engine.payload.llvm_debug_map && !r.engine.target_is_64 && bp) {
             for (const auto& h : r.engine.payload.handlers) {
                 if (h.handler != handler) continue;
                 uint8_t pro[16]{};
@@ -2637,7 +2685,7 @@ struct IdeDebugSession::Impl {
                 if (pro[i] == 0x83 && pro[i + 1] == 0xe4) {
                     const auto alignment = 256u - pro[i + 2];
                     if (alignment && (alignment & (alignment - 1)) == 0)
-                        local_frame_base = (ebp - 4u * static_cast<uint32_t>(i - 3)) & ~(alignment - 1);
+                        local_frame_base = (bp - 4u * static_cast<uint64_t>(i - 3)) & ~static_cast<uint64_t>(alignment - 1);
                 }
                 break;
             }
@@ -2646,9 +2694,16 @@ struct IdeDebugSession::Impl {
 
         for (const auto& row : r.engine.payload.variables) {
             if (row.handler != handler && row.group != 3u) continue;
-            uint32_t address = (row.group == 1u) ? (ebp + row.offset)
-                             : (row.group == 3u) ? (r.engine.variable_base + row.offset)
-                                                 : (local_frame_base - row.offset);
+            uint64_t address = 0;
+            switch (row.group) {
+                case 1u: address = bp + row.offset; break;
+                case 2u: address = local_frame_base - row.offset; break;
+                case 3u: address = r.engine.variable_base + row.offset; break;
+                case 4u: address = bp + row.offset; break;
+                case 5u: address = bp - row.offset; break;
+                case 6u: address = bp + row.offset; break;
+                default: continue;
+            }
 
             const auto dit = r.declarations.find(row.id);
             if (dit == r.declarations.end()) continue;
@@ -2660,13 +2715,15 @@ struct IdeDebugSession::Impl {
             const bool by_ref = edk::abi::HasFlag(decl.flags, edk::abi::EventArgState::ByRef);
             const bool record = r.type_names.contains(type);
             const bool owned = type == edk::abi::sdt_text || type == edk::abi::sdt_bin;
-            if (row.group == 1u && (by_ref || decl.is_array ||
-                (r.engine.payload.llvm_debug_map && (owned || type == edk::abi::kJsonDataType || record)))) {
-                uint32_t ptr = 0;
-                address = LiveDebugEngine::read_mem(process, address, &ptr, sizeof(ptr)) ? ptr : 0;
+            const bool explicit_indirect = (row.group == 5u || row.group == 6u);
+            const bool legacy_indirect = (row.group == 1u && (by_ref || decl.is_array ||
+                (r.engine.payload.llvm_debug_map && (owned || type == edk::abi::kJsonDataType || record))));
+            if (explicit_indirect || legacy_indirect) {
+                uint64_t ptr = 0;
+                address = LiveDebugEngine::read_mem(process, address, &ptr, ptr_size) ? ptr : 0;
             }
             uint32_t flags = decl.is_array ? wire::Array : 0u;
-            uint32_t width = detail::scalar_width(type, 4);
+            uint32_t width = detail::scalar_width(type, ptr_size);
             if (type == edk::abi::sdt_text) {
                 flags |= wire::Text;
                 if (decl.group == 1 && by_ref) flags |= wire::ReadOnly;
@@ -2674,11 +2731,16 @@ struct IdeDebugSession::Impl {
             else if (record) flags |= wire::Complex;
             else if (!width) flags |= wire::Complex | wire::ReadOnly;
             if (!r.engine.payload.llvm_debug_map) flags |= wire::ReadOnly;
-            r.slots.push_back({address, row.id, type, decl.group, width ? width : 4u, flags});
+            r.slots.push_back({address, row.id, type, decl.group, width ? width : ptr_size, flags});
         }
-        detail::WindowsMemory memory{process, r.target_charset};
-        r.tree.capture(memory, r.slots);
-        return describe_rows(r, handler, r.tree.rows, 4);
+        if (r.engine.target_is_64) {
+            detail::WindowsMemory<8> memory{process, r.target_charset};
+            r.tree.capture(memory, r.slots);
+        } else {
+            detail::WindowsMemory<4> memory{process, r.target_charset};
+            r.tree.capture(memory, r.slots);
+        }
+        return describe_rows(r, handler, r.tree.rows, ptr_size);
     }
 
     static DWORD WINAPI worker_proc(void* param) {
@@ -2757,8 +2819,10 @@ struct IdeDebugSession::Impl {
         BOOL is_wow64 = FALSE;
         ::IsWow64Process(pi.hProcess, &is_wow64);
         r->engine.target_is_wow64 = (is_wow64 != FALSE);
+        r->engine.target_is_64 = !r->engine.target_is_wow64;
 #else
         r->engine.target_is_wow64 = false;
+        r->engine.target_is_64 = false;
 #endif
 
         self->pid.store(pi.dwProcessId);
@@ -2839,19 +2903,19 @@ struct IdeDebugSession::Impl {
                 case EXCEPTION_DEBUG_EVENT: {
                     const EXCEPTION_RECORD& ex = ev.u.Exception.ExceptionRecord;
                     const DWORD raw_code = ex.ExceptionCode;
-                    const uint32_t address = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ex.ExceptionAddress));
+                    const uint64_t address = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ex.ExceptionAddress));
 
                     if (stopping) break;
 
                     // 1) 接收 easycl 运行时 ImageReady 握手异常 (0x40655944)
                     if (r->engine.payload.runtime_reports_image && r->engine.stage == 0u &&
                         raw_code == protocol::ImageReady && ex.NumberParameters >= protocol::ThreadTable) {
-                        r->engine.code_base     = static_cast<uint32_t>(ex.ExceptionInformation[protocol::CodeBase]);
-                        r->engine.variable_base = static_cast<uint32_t>(ex.ExceptionInformation[protocol::VariableBase]);
+                        r->engine.code_base     = static_cast<uint64_t>(ex.ExceptionInformation[protocol::CodeBase]);
+                        r->engine.variable_base = static_cast<uint64_t>(ex.ExceptionInformation[protocol::VariableBase]);
                         if (r->engine.payload.llvm_debug_map) {
                             if (ex.NumberParameters >= protocol::FieldCount)
-                                r->engine.thread_table = static_cast<uint32_t>(ex.ExceptionInformation[protocol::ThreadTable]);
-                            r->engine.text_pool = static_cast<uint32_t>(ex.ExceptionInformation[protocol::ConstantBase]);
+                                r->engine.thread_table = static_cast<uint64_t>(ex.ExceptionInformation[protocol::ThreadTable]);
+                            r->engine.text_pool = static_cast<uint64_t>(ex.ExceptionInformation[protocol::ConstantBase]);
                             uint32_t magic = 0;
                             if (!LiveDebugEngine::read_mem(pi.hProcess, r->engine.text_pool, &magic, sizeof(magic)) ||
                                 magic != EASY_DEBUG_TEXT_MAGIC) r->engine.text_pool = 0;
@@ -2929,13 +2993,24 @@ struct IdeDebugSession::Impl {
                         std::string reg_line;
                         r->engine.planner.frames.clear();
                         if (th) {
-                            TargetCtx32 ctx{};
-                            if (read_target_ctx32(th, r->engine.target_is_wow64, true, ctx)) {
-                                char rbuf[128]{};
-                                std::snprintf(rbuf, sizeof(rbuf), "EIP=%08X ESP=%08X EBP=%08X EAX=%08X",
-                                              ctx.eip, ctx.esp, ctx.ebp, ctx.eax);
+                            TargetCtx ctx{};
+                            if (read_target_ctx(th, r->engine.target_is_64, true, ctx)) {
+                                char rbuf[160]{};
+                                if (r->engine.target_is_64) {
+                                    std::snprintf(rbuf, sizeof(rbuf), "RIP=%016llX RSP=%016llX RBP=%016llX RAX=%016llX",
+                                                  static_cast<unsigned long long>(ctx.ip),
+                                                  static_cast<unsigned long long>(ctx.sp),
+                                                  static_cast<unsigned long long>(ctx.bp),
+                                                  static_cast<unsigned long long>(ctx.ax));
+                                } else {
+                                    std::snprintf(rbuf, sizeof(rbuf), "EIP=%08X ESP=%08X EBP=%08X EAX=%08X",
+                                                  static_cast<unsigned>(ctx.ip),
+                                                  static_cast<unsigned>(ctx.sp),
+                                                  static_cast<unsigned>(ctx.bp),
+                                                  static_cast<unsigned>(ctx.ax));
+                                }
                                 reg_line = rbuf;
-                                r->engine.planner.frames = r->engine.walk_stack(pi.hProcess, ctx, address);
+                                r->engine.planner.frames = r->engine.walk_stack(pi.hProcess, ev.dwThreadId, ctx, address);
                             }
                             ::CloseHandle(th);
                         }
@@ -2956,13 +3031,22 @@ struct IdeDebugSession::Impl {
 
                         const bool is_rt_err = (norm_code != EXCEPTION_BREAKPOINT && norm_code != EXCEPTION_SINGLE_STEP);
                         {
-                            char msg[256]{};
-                            std::snprintf(msg, sizeof(msg),
-                                          "调试暂停：%s (0x%08X) @ 0x%08X%s",
-                                          win32_exception_name(norm_code),
-                                          static_cast<unsigned>(norm_code),
-                                          static_cast<unsigned>(address),
-                                          reg_line.empty() ? "" : ("  [" + reg_line + "]").c_str());
+                            char msg[320]{};
+                            if (r->engine.target_is_64) {
+                                std::snprintf(msg, sizeof(msg),
+                                              "调试暂停：%s (0x%08X) @ 0x%016llX%s",
+                                              win32_exception_name(norm_code),
+                                              static_cast<unsigned>(norm_code),
+                                              static_cast<unsigned long long>(address),
+                                              reg_line.empty() ? "" : ("  [" + reg_line + "]").c_str());
+                            } else {
+                                std::snprintf(msg, sizeof(msg),
+                                              "调试暂停：%s (0x%08X) @ 0x%08X%s",
+                                              win32_exception_name(norm_code),
+                                              static_cast<unsigned>(norm_code),
+                                              static_cast<unsigned>(address),
+                                              reg_line.empty() ? "" : ("  [" + reg_line + "]").c_str());
+                            }
                             self->post_output(msg, is_rt_err, is_rt_err);
                         }
 
@@ -2973,8 +3057,9 @@ struct IdeDebugSession::Impl {
                                             ev.dwThreadId, std::move(threads), std::move(ui_frames), std::move(ui_vars));
 
                         uint32_t frame_index = 0;
-                        detail::WindowsMemory memory{pi.hProcess, r->target_charset, r->engine.text_pool};
-                        memory.owner_thread = ev.dwThreadId;
+                        detail::WindowsMemory<4> memory32{pi.hProcess, r->target_charset, r->engine.text_pool};
+                        detail::WindowsMemory<8> memory64{pi.hProcess, r->target_charset, r->engine.text_pool};
+                        memory32.owner_thread = memory64.owner_thread = ev.dwThreadId;
                         HANDLE waits[2] = {self->stop_event, self->resume_event};
                         DWORD sel = WAIT_OBJECT_0;
                         for (;;) {
@@ -2993,25 +3078,40 @@ struct IdeDebugSession::Impl {
                                     auto vars = self->read_live_variables(pi.hProcess, *r, frames, frame_index);
                                     self->publish_variables(frame_index, std::move(vars), true);
                                 } else if (edit.op) {
-                                    memory.error = nullptr;
+                                    uint64_t release_frame = 0;
                                     if (edit.op == wire::Assign && edit.node && edit.node <= r->tree.rows.size()) {
                                         // 只有独立局部槽能确定所属帧。间接形参、成员及全局量
                                         // 可能与更早的调用者共享，等最外层语句完成再回收。
                                         const auto& var = r->tree.rows[edit.node - 1].value;
                                         const auto dit = r->declarations.find(var.id);
                                         const bool is_static = dit != r->declarations.end() && (dit->second.flags & 0x01u) != 0u;
-                                        memory.release_frame = var.group == 2 && !var.parent && !is_static
+                                        release_frame = var.group == 2 && !var.parent && !is_static
                                             ? frames[frame_index].frame : frames.back().frame;
                                     }
-                                    const bool success = r->tree.apply(memory, r->slots, edit);
-                                    if (memory.invalid_pool) {
+                                    bool success = false;
+                                    const char* edit_err = nullptr;
+                                    bool invalid_pool = false;
+                                    if (r->engine.target_is_64) {
+                                        memory64.error = nullptr;
+                                        if (edit.op == wire::Assign) memory64.release_frame = release_frame;
+                                        success = r->tree.apply(memory64, r->slots, edit);
+                                        edit_err = memory64.error;
+                                        invalid_pool = memory64.invalid_pool;
+                                    } else {
+                                        memory32.error = nullptr;
+                                        if (edit.op == wire::Assign) memory32.release_frame = release_frame;
+                                        success = r->tree.apply(memory32, r->slots, edit);
+                                        edit_err = memory32.error;
+                                        invalid_pool = memory32.invalid_pool;
+                                    }
+                                    if (invalid_pool) {
                                         self->post_output("无法恢复文本缓冲区，已停止本次调试。", true);
                                         sel = WAIT_OBJECT_0;
                                         break;
                                     }
                                     const auto handler = frames[frame_index].handler;
-                                    auto vars = describe_rows(*r, handler, r->tree.rows, 4);
-                                    self->publish_variables(frame_index, std::move(vars), success, memory.error);
+                                    auto vars = describe_rows(*r, handler, r->tree.rows, r->engine.ptr_size());
+                                    self->publish_variables(frame_index, std::move(vars), success, edit_err);
                                 }
                                 continue;
                             }
@@ -3108,7 +3208,7 @@ bool IdeDebugSession::start(const DebugStartOptions& opts, std::string& out_erro
     out_error.clear();
 #ifndef _WIN32
     (void)opts;
-    out_error = "当前平台暂未接入源码级单步调试器（Windows 支持 Win32/Win64-WOW64 原生源码调试）。";
+    out_error = "当前平台暂未接入源码级单步调试器（Windows 支持 x86/x64 原生源码调试）。";
     return false;
 #else
     if (impl_->active.load()) {

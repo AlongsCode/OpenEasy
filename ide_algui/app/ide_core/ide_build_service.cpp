@@ -814,8 +814,10 @@ std::vector<std::string> build_easycl_compile_args(
         args.push_back("--linux-x64");
         if (mode == BuildMode::Debug) args.push_back("--source-debug");
     } else if (mode == BuildMode::Debug) {
-        // easycl 契约：--debug 仅支持 Win32 动态编译载体
         args.push_back("--debug");
+        if (arch == BuildArch::X64) {
+            args.push_back("--x64");
+        }
     } else if (!effective_ec_module && (mode == BuildMode::Static || arch == BuildArch::X64)) {
         if (mode == BuildMode::Static) args.push_back("--static");
         if (arch == BuildArch::X64) {
@@ -1730,7 +1732,7 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
             emit("[构建] 目标架构: Linux x64 (glibc 2.28 静态交叉链接 ELF)");
         }
     } else if (req.mode == BuildMode::Debug && req.arch == BuildArch::X64) {
-        emit("[构建] 提示：easycl 调试运行 (--debug) 当前仅支持 Win32 动态载体，本次调试使用 x86。");
+        emit("[构建] 目标架构: x64 (Windows 64位动态调试)");
     } else if (is_package) {
         emit(req.arch == BuildArch::X64
                  ? "[构建] 目标架构: x64 易包 (Windows 64位 .epk + 配套 .ec)"

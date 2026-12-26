@@ -615,12 +615,14 @@ void EdkFneHost::set_grid_options(bool show_grid, int32_t grid_w, int32_t grid_h
 }
 bool EdkFneHost::set_form_menus(const std::vector<eobjparse::sections::FormMenu>&) { return false; }
 bool EdkFneHost::move_unit(size_t, int32_t, int32_t, int32_t, int32_t) { return false; }
+bool EdkFneHost::move_units_batch(const std::vector<UnitMoveSpec>&) { return false; }
 bool EdkFneHost::add_unit_with_data(uint32_t, const std::string&, int32_t, int32_t, int32_t, int32_t,
                                     const std::vector<uint8_t>&, std::string& out_error, uint32_t) {
     out_error = "POSIX/Linux 宿主未启用原生窗体设计器";
     return false;
 }
 bool EdkFneHost::remove_unit(size_t) { return false; }
+size_t EdkFneHost::remove_units_batch(const std::vector<uint32_t>&) { return 0u; }
 bool EdkFneHost::render_active_form(alg_engine, alg_image&, bool, bool) { return false; }
 uint64_t EdkFneHost::active_form_content_revision() const noexcept { return 0; }
 uint64_t EdkFneHost::active_form_visual_revision() const noexcept { return 0; }

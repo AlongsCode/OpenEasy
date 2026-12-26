@@ -314,7 +314,15 @@ std::unique_ptr<DialogSession> open_update_dialog(IdeApp& app, bool show) {
                 if (s->lbl_ver) alg_widget_set_text(s->lbl_ver, hdr.c_str());
 
                 std::string detail = res.notes;
-                if (res.has_update) {
+                if (res.requires_reinstall) {
+                    const std::string hint = res.reinstall_hint.empty()
+                        ? ("当前版本 v" + res.current_version + " 低于新基准版本 v" + res.min_incremental_version +
+                           "，请前往内测群下载最新安装包直接覆盖安装（安装器已支持平滑覆盖并保留个人文件与 ecom 模块）。")
+                        : res.reinstall_hint;
+                    detail = "【需要重新安装安装包】\n" + hint + "\n\n" + detail;
+                    if (s->lbl_status) alg_widget_set_text(s->lbl_status, "当前版本低于增量更新基准，请前往群内下载最新安装包覆盖安装");
+                    if (s->btn_action) alg_widget_set_text(s->btn_action, "需重装安装包");
+                } else if (res.has_update) {
                     detail += "\n\n本次增量更新组件（共 " + std::to_string(res.pending_packages.size()) +
                               " 项，合计 " + format_bytes(res.download_bytes) +
                               "，跳过 " + std::to_string(res.skipped_packages) + " 个未变更组件）：\n";
@@ -367,14 +375,25 @@ std::unique_ptr<DialogSession> open_update_dialog(IdeApp& app, bool show) {
                                         (res.date.empty() ? "" : (" (" + res.date + ")"));
                 if (s->lbl_ver) alg_widget_set_text(s->lbl_ver, hdr.c_str());
                 if (s->prog) algui_progress_bar_set_progress(s->prog, res.has_update ? 0.0f : 1.0f);
-                if (s->lbl_status) {
-                    const std::string st_txt = res.has_update
-                        ? ("发现新版本（" + res.used_mirror + "），增量 " + format_bytes(res.download_bytes))
-                        : ("已是最新版本（" + res.used_mirror + "）");
-                    alg_widget_set_text(s->lbl_status, st_txt.c_str());
+                std::string detail = res.notes;
+                if (res.requires_reinstall) {
+                    const std::string hint = res.reinstall_hint.empty()
+                        ? ("当前版本 v" + res.current_version + " 低于新基准版本 v" + res.min_incremental_version +
+                           "，请前往内测群下载最新安装包直接覆盖安装（安装器已支持平滑覆盖并保留个人文件与 ecom 模块）。")
+                        : res.reinstall_hint;
+                    detail = "【需要重新安装安装包】\n" + hint + "\n\n" + detail;
+                    if (s->lbl_status) alg_widget_set_text(s->lbl_status, "当前版本低于增量更新基准，请前往群内下载最新安装包覆盖安装");
+                    if (s->btn_action) alg_widget_set_text(s->btn_action, "需重装安装包");
+                } else {
+                    if (s->lbl_status) {
+                        const std::string st_txt = res.has_update
+                            ? ("发现新版本（" + res.used_mirror + "），增量 " + format_bytes(res.download_bytes))
+                            : ("已是最新版本（" + res.used_mirror + "）");
+                        alg_widget_set_text(s->lbl_status, st_txt.c_str());
+                    }
+                    if (s->btn_action) alg_widget_set_text(s->btn_action, res.has_update ? "立即更新" : "已是最新");
                 }
-                if (s->ed_notes) alg_widget_set_text(s->ed_notes, res.notes.c_str());
-                if (s->btn_action) alg_widget_set_text(s->btn_action, res.has_update ? "立即更新" : "已是最新");
+                if (s->ed_notes) alg_widget_set_text(s->ed_notes, detail.c_str());
             });
         }).detach();
     }, holder);
@@ -398,6 +417,13 @@ std::unique_ptr<DialogSession> open_update_dialog(IdeApp& app, bool show) {
             return;
         }
         if (!s->last_info.ok || !s->last_info.has_update) return;
+        if (s->last_info.requires_reinstall) {
+            if (s->lbl_status) {
+                alg_widget_set_text(s->lbl_status,
+                                    "当前版本低于增量更新基准，请前往群内下载最新安装包覆盖安装（将保留个人文件与 ecom）");
+            }
+            return;
+        }
 
         s->busy.store(true);
         s->cancel.store(false);

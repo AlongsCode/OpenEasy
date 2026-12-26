@@ -60,6 +60,8 @@
           "type": "row",
           "class": "dlg-footer",
           "children": [
+            { "type": "button", "class": "dlg-btn", "text": "整体替换(&R)...", "command": "open_replace", "style": { "width": "106px" } },
+            { "type": "box", "style": { "flex": "1" } },
             { "type": "button", "class": "dlg-btn-primary", "text": "开始搜寻(&F)", "command": "ok", "style": { "width": "98px" } },
             { "type": "button", "class": "dlg-btn", "text": "关闭(&C)", "command": "cancel", "style": { "width": "84px" } }
           ]

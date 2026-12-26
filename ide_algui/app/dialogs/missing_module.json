@@ -17,6 +17,7 @@
           "type": "row",
           "class": "dlg-footer-split",
           "children": [
+            { "type": "button", "class": "dlg-btn", "text": "智能匹配新版(&A)", "command": "auto_match_missing", "style": { "width": "124px" } },
             { "type": "button", "class": "dlg-btn", "text": "浏览(&V)...", "command": "browse_missing", "style": { "width": "94px" } },
             { "type": "box", "style": { "flex": "1" } },
             { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },

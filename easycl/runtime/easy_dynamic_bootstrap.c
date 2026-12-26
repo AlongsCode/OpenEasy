@@ -680,11 +680,11 @@ void* EASY_DYN_CC krnl_EpkResolve(const char* pkgNameUtf8, const char* exportSym
         : NULL;
 }
 
-#if defined(_WIN32) && !defined(_WIN64)
+#if defined(_WIN32)
 EASY_OS_IMPORT uint32_t EASY_OS_STDCALL GetCurrentThreadId(void);
 
 /* Only the paused thread can prove it has returned to the caller's next
- * statement. x86 frames grow downwards. A null frame means program shutdown. */
+ * statement. x86/x64 frames grow downwards. A null frame means program shutdown. */
 void EASY_DYN_CC easy_dyn_debug_flush(EasyDebugTextPool* pool, void* frame) {
     uint32_t count = __atomic_load_n(&pool->pending, __ATOMIC_ACQUIRE);
     if ((frame && !count) || count > EASY_DEBUG_TEXT_SLOTS ||
@@ -698,9 +698,9 @@ void EASY_DYN_CC easy_dyn_debug_flush(EasyDebugTextPool* pool, void* frame) {
     const uint32_t tid = GetCurrentThreadId();
     uint32_t kept = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t old = pool->buffers[i];
+        const uint64_t old = pool->buffers[i];
         if (frame && old && (pool->owner_thread[i] != tid ||
-                             (uintptr_t)frame < pool->release_frame[i])) {
+                             (uint64_t)(uintptr_t)frame < pool->release_frame[i])) {
             /* Keep pending entries contiguous, returning spares to the tail. */
             pool->buffers[i] = pool->buffers[kept];
             pool->buffers[kept] = old;
@@ -709,7 +709,7 @@ void EASY_DYN_CC easy_dyn_debug_flush(EasyDebugTextPool* pool, void* frame) {
             continue;
         }
         if (old) krnl_MFree((void*)(uintptr_t)old);
-        pool->buffers[i] = frame ? (uint32_t)(uintptr_t)krnl_MMalloc(EASY_DEBUG_TEXT_CAPACITY) : 0;
+        pool->buffers[i] = frame ? (uint64_t)(uintptr_t)krnl_MMalloc(EASY_DEBUG_TEXT_CAPACITY) : 0u;
     }
     __atomic_store_n(&pool->pending, kept, __ATOMIC_RELEASE);
 }
@@ -718,8 +718,8 @@ static EasyDebugThread* debug_threads;
 
 /* One slot per active source thread. Only the owner touches its frame chain.
  * The debugger reads it while all target threads are suspended. */
-void EASY_DYN_CC easy_dyn_debug_enter(EasyDebugFrame* frame, void* ebp) {
-    frame->slot = 0;
+void EASY_DYN_CC easy_dyn_debug_enter(EasyDebugFrame* frame, void* bp) {
+    frame->slot = 0u;
     if (!debug_threads) return;
     const uint32_t tid = GetCurrentThreadId();
     EasyDebugThread* slot = 0;
@@ -741,17 +741,19 @@ void EASY_DYN_CC easy_dyn_debug_enter(EasyDebugFrame* frame, void* ebp) {
         }
     }
     if (!slot) return; /* Native unwinding remains available. */
-    frame->pc = 0;
-    frame->ebp = (uint32_t)(uintptr_t)ebp;
-    frame->slot = (uint32_t)(uintptr_t)slot;
+    frame->pc = 0u;
+    frame->bp = (uint64_t)(uintptr_t)bp;
+    frame->slot = (uint64_t)(uintptr_t)slot;
     frame->previous = slot->top;
-    __atomic_store_n(&slot->top, (uint32_t)(uintptr_t)frame, __ATOMIC_RELEASE);
+    slot->top = (uint64_t)(uintptr_t)frame;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
 }
 
 void EASY_DYN_CC easy_dyn_debug_leave(EasyDebugFrame* frame) {
     EasyDebugThread* slot = (EasyDebugThread*)(uintptr_t)frame->slot;
     if (!slot) return;
-    __atomic_store_n(&slot->top, frame->previous, __ATOMIC_RELEASE);
+    slot->top = frame->previous;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     if (!frame->previous) __atomic_store_n(&slot->tid, 0, __ATOMIC_RELEASE);
 }
 
@@ -761,7 +763,7 @@ void EASY_DYN_CC easy_dyn_debug_ready(const void* debugSectionAnchor, EasyDebugT
     if (!IsDebuggerPresent())
         return;
     for (uint32_t i = 0; i < EASY_DEBUG_TEXT_SLOTS; ++i)
-        pool->buffers[i] = (uint32_t)(uintptr_t)krnl_MMalloc(EASY_DEBUG_TEXT_CAPACITY);
+        pool->buffers[i] = (uint64_t)(uintptr_t)krnl_MMalloc(EASY_DEBUG_TEXT_CAPACITY);
     pool->magic = EASY_DEBUG_TEXT_MAGIC;
     const uintptr_t imageBase = (uintptr_t)GetModuleHandleW(NULL);
     debug_threads = threads;

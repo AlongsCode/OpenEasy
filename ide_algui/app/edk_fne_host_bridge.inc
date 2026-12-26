@@ -1877,6 +1877,44 @@ bool EdkFneHost::remove_unit(size_t unit_index) {
     return true;
 }
 
+size_t EdkFneHost::remove_units_batch(const std::vector<uint32_t>& unit_ids) {
+    if (!bridge_ || unit_ids.empty() || live_units_.size() <= 1u) return 0u;
+    fb::WireWriter wr;
+    wr.u32(form_id_);
+    wr.u32(static_cast<uint32_t>(unit_ids.size()));
+    for (uint32_t uid : unit_ids) wr.u32(uid);
+    fb::RpcReplyHeader rh{};
+    std::vector<uint8_t> rp;
+    if (bridge_->call_raw(fb::RpcOp::RemoveUnitsBatch, wr.data(), wr.size(), rh, rp, nullptr)) {
+        fb::WireReader rd(rp.data(), rp.size());
+        const uint32_t removed = rd.u32();
+        uint32_t rfid = 0; int32_t rw = 0, rh_v = 0;
+        std::vector<FneLiveUnit> units;
+        if (rd.ok() && br_read_live_units(rd, rfid, rw, rh_v, units)) {
+            live_units_ = units;
+            if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+                it->second.units = std::move(units);
+                if (removed > 0u) {
+                    const uint64_t rev = ++bridge_->rev_seq;
+                    it->second.content_revision = rev;
+                    it->second.visual_revision = rev;
+                }
+            }
+            return static_cast<size_t>(removed);
+        }
+    }
+    // 兼容旧版宿主二进制的回退路径
+    size_t deleted = 0u;
+    for (auto it = unit_ids.rbegin(); it != unit_ids.rend(); ++it) {
+        size_t found_idx = 0u;
+        for (size_t k = 1u; k < live_units_.size(); ++k) {
+            if (live_units_[k].id == *it) { found_idx = k; break; }
+        }
+        if (found_idx > 0u && remove_unit(found_idx)) ++deleted;
+    }
+    return deleted;
+}
+
 bool EdkFneHost::move_unit(size_t unit_index, int32_t left, int32_t top, int32_t width, int32_t height) {
     if (!bridge_ || unit_index >= live_units_.size()) return false;
     fb::WireWriter wr;
@@ -1901,6 +1939,46 @@ bool EdkFneHost::move_unit(size_t unit_index, int32_t left, int32_t top, int32_t
         it->second.visual_revision = rev;
     }
     return true;
+}
+
+bool EdkFneHost::move_units_batch(const std::vector<UnitMoveSpec>& moves) {
+    if (!bridge_ || moves.empty() || live_units_.empty()) return false;
+    if (moves.size() == 1u) {
+        const auto& m = moves.front();
+        return move_unit(m.unit_index, m.left, m.top, m.width, m.height);
+    }
+    fb::WireWriter wr;
+    wr.u32(form_id_);
+    wr.u32(static_cast<uint32_t>(moves.size()));
+    for (const auto& m : moves) {
+        wr.u32(static_cast<uint32_t>(m.unit_index));
+        wr.i32(m.left);
+        wr.i32(m.top);
+        wr.i32(m.width);
+        wr.i32(m.height);
+    }
+    fb::RpcReplyHeader rh{};
+    std::vector<uint8_t> rp;
+    if (bridge_->call_raw(fb::RpcOp::MoveUnitsBatch, wr.data(), wr.size(), rh, rp, nullptr)) {
+        fb::WireReader rd(rp.data(), rp.size());
+        uint32_t rfid = 0; int32_t rw = 0, rh_v = 0;
+        std::vector<FneLiveUnit> units;
+        if (br_read_live_units(rd, rfid, rw, rh_v, units)) {
+            live_units_ = units;
+            if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+                it->second.units = std::move(units);
+                const uint64_t rev = ++bridge_->rev_seq;
+                it->second.content_revision = rev;
+                it->second.visual_revision = rev;
+            }
+            return true;
+        }
+    }
+    bool any = false;
+    for (const auto& m : moves) {
+        if (move_unit(m.unit_index, m.left, m.top, m.width, m.height)) any = true;
+    }
+    return any;
 }
 
 static void br_read_tab_child_ids_trailer(fb::WireReader& rd,

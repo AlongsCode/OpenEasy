@@ -102,7 +102,7 @@
         if (searchesDirectory)
             entry << "  %directory_search = alloca ptr\n  store ptr null, ptr %directory_search\n";
         if (debugState)
-            entry << "  %dbg_frame = alloca [" << sizeof(EasyDebugFrame) << " x i8], align 4\n";
+            entry << "  %dbg_frame = alloca [" << sizeof(EasyDebugFrame) << " x i8], align 8\n";
         emitDebugFrame();
         sequence();
         if (pos != rows.size())
@@ -499,8 +499,15 @@
         u32 argStackOffset = isClassMethod ? 12u : 8u;
         if ((debugState || useRuntimeHooks()) && !native && isClassMethod) {
             records.layout(method.assembly);
-            if (debugState)
-                debugState->argVariables.push_back({method.id, method.assembly, 8u, irBytes("ptr"), 1u});
+            if (debugState) {
+                if (target.is64Bit()) {
+                    const auto selfSlot = w.value("alloca ptr, align 8");
+                    w.line("store ptr %self, ptr " + selfSlot + ", align 8");
+                    emitDebugDeclare(selfSlot, method.assembly, method.assembly, false, true);
+                } else {
+                    debugState->argVariables.push_back({method.id, method.assembly, 8u, irBytes("ptr"), 1u});
+                }
+            }
         }
         for (const auto &a : method.argumentVariables) {
             if ((a.dimensions && !(a.flags & 8)) || (a.flags & ~14u))
@@ -532,9 +539,15 @@
                     continue;
                 }
                 if (debugState && !native) {
-                    debugState->argVariables.push_back({
-                        method.id, a.id, argStackOffset,
-                        irBytes(scalarType(a.type)), 1u});
+                    if (target.is64Bit()) {
+                        const auto dbgSlot = w.value("alloca ptr, align 8");
+                        w.line("store ptr " + arg + ", ptr " + dbgSlot + ", align 8");
+                        emitDebugDeclare(dbgSlot, a.id, a.type, bool(a.flags & 8), true);
+                    } else {
+                        debugState->argVariables.push_back({
+                            method.id, a.id, argStackOffset,
+                            irBytes(scalarType(a.type)), 1u});
+                    }
                 }
                 argStackOffset += argBytes;
                 const bool isBoundaryTextP = (handlerEnc != edk::attrs::BoundaryEncoding::Utf8) &&

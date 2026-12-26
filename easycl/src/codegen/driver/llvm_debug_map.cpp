@@ -59,9 +59,10 @@ struct PendingLocal {
     u32 handler = 0;
     u32 id = 0;
     u32 width = 4;
+    bool indirect = false;
 };
 
-// Parse "evar_<handlerHex>_<varHex>_<widthDec>" emitted by EmitLlvmProgram.
+// Parse "evar_<handlerHex>_<varHex>_<widthDec>[_i]" emitted by EmitLlvmProgram.
 std::optional<PendingLocal> parseEncodedLocalName(std::string_view name) {
     constexpr std::string_view prefix = "evar_";
     if (!name.starts_with(prefix))
@@ -71,10 +72,15 @@ std::optional<PendingLocal> parseEncodedLocalName(std::string_view name) {
     if (p1 == std::string_view::npos) return std::nullopt;
     const size_t p2 = name.find('_', p1 + 1);
     if (p2 == std::string_view::npos) return std::nullopt;
+    std::string_view tail = name.substr(p2 + 1);
     PendingLocal loc{};
+    if (tail.ends_with("_i")) {
+        loc.indirect = true;
+        tail.remove_suffix(2);
+    }
     if (!parseHexU32(name.substr(0, p1), loc.handler) ||
         !parseHexU32(name.substr(p1 + 1, p2 - p1 - 1), loc.id) ||
-        !parseDecU32(name.substr(p2 + 1), loc.width))
+        !parseDecU32(tail, loc.width))
         return std::nullopt;
     return loc;
 }
@@ -140,8 +146,11 @@ CodeViewInfo parseCoffCodeView(std::span<const u8> obj) {
                     } else if ((recKind == 0x1142u || recKind == 0x1144u) && pending) {
                         // S_DEFRANGE_FRAMEPOINTER_REL / S_DEFRANGE_FRAMEPOINTER_REL_FULL_SCOPE
                         i32 fpOffset = 0;
-                        if (readAt(payload, 0, fpOffset) && fpOffset != 0) {
-                            const u32 group = fpOffset < 0 ? 2u : 1u;
+                        if (readAt(payload, 0, fpOffset)) {
+                            // group: 2=(bp-off direct), 4=(bp+off direct), 5=(bp-off indirect), 6=(bp+off indirect)
+                            const u32 group = pending->indirect
+                                ? (fpOffset < 0 ? 5u : 6u)
+                                : (fpOffset < 0 ? 2u : 4u);
                             const u32 absOffset = fpOffset < 0
                                 ? static_cast<u32>(-static_cast<i64>(fpOffset))
                                 : static_cast<u32>(fpOffset);
@@ -149,11 +158,13 @@ CodeViewInfo parseCoffCodeView(std::span<const u8> obj) {
                         }
                         pending.reset();
                     } else if (recKind == 0x1145u && pending) {
-                        // S_DEFRANGE_REGISTER_REL (CV_REG_EBP = 22 on x86)
+                        // S_DEFRANGE_REGISTER_REL (CV_REG_EBP = 22 on x86, CV_AMD64_RBP = 334 on x64)
                         u16 reg = 0;
                         i32 bpOffset = 0;
-                        if (readAt(payload, 0, reg) && reg == 22u && readAt(payload, 4, bpOffset) && bpOffset != 0) {
-                            const u32 group = bpOffset < 0 ? 2u : 1u;
+                        if (readAt(payload, 0, reg) && (reg == 22u || reg == 334u) && readAt(payload, 4, bpOffset)) {
+                            const u32 group = pending->indirect
+                                ? (bpOffset < 0 ? 5u : 6u)
+                                : (bpOffset < 0 ? 2u : 4u);
                             const u32 absOffset = bpOffset < 0
                                 ? static_cast<u32>(-static_cast<i64>(bpOffset))
                                 : static_cast<u32>(bpOffset);
@@ -181,13 +192,14 @@ struct PeSection {
 
 struct PeView {
     std::span<const u8> bytes;
-    u32 imageBase = 0;
+    u64 imageBase = 0;
+    bool is64 = false;
     std::vector<PeSection> sections;
 
-    std::optional<size_t> vaToOffset(u32 va) const {
-        if (va < imageBase)
+    std::optional<size_t> vaToOffset(u64 va) const {
+        if (va < imageBase || va - imageBase > UINT32_MAX)
             return std::nullopt;
-        const u32 rva = va - imageBase;
+        const u32 rva = static_cast<u32>(va - imageBase);
         for (const auto &sec : sections) {
             const u32 span = std::max(sec.virtualSize, sec.rawSize);
             if (rva >= sec.virtualAddress && rva - sec.virtualAddress < span) {
@@ -208,7 +220,7 @@ struct PeView {
     }
 };
 
-PeView parsePe32(std::span<const u8> pe) {
+PeView parsePe(std::span<const u8> pe) {
     u16 mz = 0;
     u32 peOff = 0;
     if (!readAt(pe, 0, mz) || mz != 0x5A4Du || !readAt(pe, 0x3C, peOff))
@@ -217,11 +229,18 @@ PeView parsePe32(std::span<const u8> pe) {
     u16 numSec = 0, optSize = 0, optMagic = 0;
     if (!readAt(pe, peOff, peSig) || peSig != 0x00004550u ||
         !readAt(pe, peOff + 6, numSec) || !readAt(pe, peOff + 20, optSize) ||
-        !readAt(pe, peOff + 24, optMagic) || optMagic != 0x010Bu)
-        throw std::runtime_error("LLVM debug: invalid PE32 header");
-    PeView view{pe, 0, {}};
-    if (!readAt(pe, peOff + 24 + 28, view.imageBase))
-        throw std::runtime_error("LLVM debug: missing PE32 ImageBase");
+        !readAt(pe, peOff + 24, optMagic) || (optMagic != 0x010Bu && optMagic != 0x020Bu))
+        throw std::runtime_error("LLVM debug: invalid PE header");
+    PeView view{pe, 0, optMagic == 0x020Bu, {}};
+    if (view.is64) {
+        if (!readAt(pe, peOff + 24 + 24, view.imageBase))
+            throw std::runtime_error("LLVM debug: missing PE32+ ImageBase");
+    } else {
+        u32 base32 = 0;
+        if (!readAt(pe, peOff + 24 + 28, base32))
+            throw std::runtime_error("LLVM debug: missing PE32 ImageBase");
+        view.imageBase = base32;
+    }
     const size_t shBase = static_cast<size_t>(peOff) + 24u + optSize;
     view.sections.reserve(numSec);
     for (u16 i = 0; i < numSec; ++i) {
@@ -240,22 +259,60 @@ PeView parsePe32(std::span<const u8> pe) {
     return view;
 }
 
-} // namespace
+// Target-width .edbg structures matching LLVM IR layout on both x86 and x64
+// regardless of whether easycl itself is built as 32-bit or 64-bit.
+template <class Ptr>
+struct EdbgHeaderT {
+    u32 magic;
+    u32 version;
+    u32 handlerCount;
+    u32 pointCount;
+    u32 globalCount;
+    Ptr handlers;
+    Ptr points;
+    Ptr globals;
+};
+template <class Ptr>
+struct EdbgHandlerT {
+    u32 handlerId;
+    Ptr startAddr;
+};
+template <class Ptr>
+struct EdbgPointT {
+    u32 handlerId;
+    u32 sourceOffset;
+    Ptr codeAddr;
+    u32 flags;
+};
+template <class Ptr>
+struct EdbgGlobalT {
+    u32 varId;
+    u32 width;
+    u32 group;
+    Ptr addr;
+};
+static_assert(sizeof(EdbgHeaderT<u32>) == 32 && sizeof(EdbgHeaderT<u64>) == 48);
+static_assert(sizeof(EdbgHandlerT<u32>) == 8 && sizeof(EdbgHandlerT<u64>) == 16);
+static_assert(sizeof(EdbgPointT<u32>) == 16 && sizeof(EdbgPointT<u64>) == 24);
+static_assert(sizeof(EdbgGlobalT<u32>) == 16 && sizeof(EdbgGlobalT<u64>) == 24);
 
-edk::bytes BuildLlvmDebugPayload(const edk::bytes &objectBytes,
-                                   const edk::bytes &peBytes,
-                                   const EncodedProgram &program) {
-    const auto cv = parseCoffCodeView({objectBytes.data(), objectBytes.size()});
-    const auto pe = parsePe32({peBytes.data(), peBytes.size()});
-    const auto *edbg = pe.findSection(".edbg");
-    if (!edbg || edbg->rawPtr > peBytes.size() || edbg->rawSize > peBytes.size() - edbg->rawPtr)
-        throw std::runtime_error("LLVM debug: missing .edbg section in linked executable");
+struct HandlerRow { u32 id, startRva, size; };
+struct PointRow { u32 handler, source, codeRva, flags; };
 
-    // Locate EasyDebugSectionHeader inside .edbg.
-    std::optional<EasyDebugSectionHeader> header;
-    for (size_t off = 0; off + sizeof(EasyDebugSectionHeader) <= edbg->rawSize; off += 4) {
-        EasyDebugSectionHeader candidate{};
-        if (readAt(pe.bytes, edbg->rawPtr + off, candidate) &&
+template <class Ptr>
+void extractEdbgTables(const PeView &pe, const PeSection &edbg, const CodeViewInfo &cv,
+                       std::vector<HandlerRow> &handlers,
+                       std::vector<PointRow> &points,
+                       std::vector<EncodedProgram::DebugVariableMeta> &variables) {
+    using Header = EdbgHeaderT<Ptr>;
+    using HandlerRec = EdbgHandlerT<Ptr>;
+    using PointRec = EdbgPointT<Ptr>;
+    using GlobalRec = EdbgGlobalT<Ptr>;
+
+    std::optional<Header> header;
+    for (size_t off = 0; off + sizeof(Header) <= edbg.rawSize; off += 4) {
+        Header candidate{};
+        if (readAt(pe.bytes, edbg.rawPtr + off, candidate) &&
             candidate.magic == EASY_DEBUG_SECTION_MAGIC &&
             candidate.version == EASY_DEBUG_SECTION_VERSION) {
             header = candidate;
@@ -265,27 +322,20 @@ edk::bytes BuildLlvmDebugPayload(const edk::bytes &objectBytes,
     if (!header)
         throw std::runtime_error("LLVM debug: EasyDebugSectionHeader not found in .edbg");
 
-    struct HandlerRow { u32 id, startRva, size; };
-    struct PointRow { u32 handler, source, codeRva, flags; };
-    std::vector<HandlerRow> handlers;
-    std::vector<PointRow> points;
-    std::vector<EncodedProgram::DebugVariableMeta> variables = program.debugVariables;
-    variables.insert(variables.end(), cv.locals.begin(), cv.locals.end());
-
     std::map<u32, size_t> handlerIndex;
     if (header->handlerCount > 0) {
-        const auto tableOff = pe.vaToOffset(static_cast<u32>(reinterpret_cast<uintptr_t>(header->handlers)));
+        const auto tableOff = pe.vaToOffset(static_cast<u64>(header->handlers));
         if (!tableOff)
             throw std::runtime_error("LLVM debug: invalid .edbg handler table pointer");
         handlers.reserve(header->handlerCount);
         for (u32 i = 0; i < header->handlerCount; ++i) {
-            EasyDebugHandlerRecord rec{};
+            HandlerRec rec{};
             if (!readAt(pe.bytes, *tableOff + static_cast<size_t>(i) * sizeof(rec), rec))
                 throw std::runtime_error("LLVM debug: truncated handler table");
-            const u32 va = static_cast<u32>(reinterpret_cast<uintptr_t>(rec.startAddr));
-            if (va < pe.imageBase)
+            const u64 va = static_cast<u64>(rec.startAddr);
+            if (va < pe.imageBase || va - pe.imageBase > UINT32_MAX)
                 throw std::runtime_error("LLVM debug: invalid handler address");
-            const u32 startRva = va - pe.imageBase;
+            const u32 startRva = static_cast<u32>(va - pe.imageBase);
             u32 codeSize = 0;
             if (auto it = cv.handlerSizes.find(rec.handlerId); it != cv.handlerSizes.end())
                 codeSize = it->second;
@@ -295,18 +345,18 @@ edk::bytes BuildLlvmDebugPayload(const edk::bytes &objectBytes,
     }
 
     if (header->pointCount > 0) {
-        const auto tableOff = pe.vaToOffset(static_cast<u32>(reinterpret_cast<uintptr_t>(header->points)));
+        const auto tableOff = pe.vaToOffset(static_cast<u64>(header->points));
         if (!tableOff)
             throw std::runtime_error("LLVM debug: invalid .edbg point table pointer");
         points.reserve(header->pointCount);
         for (u32 i = 0; i < header->pointCount; ++i) {
-            EasyDebugPointRecord rec{};
+            PointRec rec{};
             if (!readAt(pe.bytes, *tableOff + static_cast<size_t>(i) * sizeof(rec), rec))
                 throw std::runtime_error("LLVM debug: truncated point table");
-            const u32 va = static_cast<u32>(reinterpret_cast<uintptr_t>(rec.codeAddr));
-            if (va < pe.imageBase)
+            const u64 va = static_cast<u64>(rec.codeAddr);
+            if (va < pe.imageBase || va - pe.imageBase > UINT32_MAX)
                 continue; // 跳过被 LLVM 消除的不可达死代码基本块（blockaddress 折叠为常量 1）
-            const u32 codeRva = va - pe.imageBase;
+            const u32 codeRva = static_cast<u32>(va - pe.imageBase);
             auto it = handlerIndex.find(rec.handlerId);
             if (it == handlerIndex.end())
                 throw std::runtime_error("LLVM debug: point references unknown handler");
@@ -326,18 +376,39 @@ edk::bytes BuildLlvmDebugPayload(const edk::bytes &objectBytes,
     }
 
     if (header->globalCount > 0) {
-        const auto tableOff = pe.vaToOffset(static_cast<u32>(reinterpret_cast<uintptr_t>(header->globals)));
+        const auto tableOff = pe.vaToOffset(static_cast<u64>(header->globals));
         if (!tableOff)
             throw std::runtime_error("LLVM debug: invalid .edbg global table pointer");
         for (u32 i = 0; i < header->globalCount; ++i) {
-            EasyDebugGlobalRecord rec{};
+            GlobalRec rec{};
             if (!readAt(pe.bytes, *tableOff + static_cast<size_t>(i) * sizeof(rec), rec))
                 throw std::runtime_error("LLVM debug: truncated global table");
-            const u32 va = static_cast<u32>(reinterpret_cast<uintptr_t>(rec.addr));
-            if (va >= pe.imageBase)
-                variables.push_back({0u, rec.varId, va - pe.imageBase, rec.width, rec.group});
+            const u64 va = static_cast<u64>(rec.addr);
+            if (va >= pe.imageBase && va - pe.imageBase <= UINT32_MAX)
+                variables.push_back({0u, rec.varId, static_cast<u32>(va - pe.imageBase), rec.width, rec.group});
         }
     }
+}
+
+} // namespace
+
+edk::bytes BuildLlvmDebugPayload(const edk::bytes &objectBytes,
+                                   const edk::bytes &peBytes,
+                                   const EncodedProgram &program) {
+    const auto cv = parseCoffCodeView({objectBytes.data(), objectBytes.size()});
+    const auto pe = parsePe({peBytes.data(), peBytes.size()});
+    const auto *edbg = pe.findSection(".edbg");
+    if (!edbg || edbg->rawPtr > peBytes.size() || edbg->rawSize > peBytes.size() - edbg->rawPtr)
+        throw std::runtime_error("LLVM debug: missing .edbg section in linked executable");
+
+    std::vector<HandlerRow> handlers;
+    std::vector<PointRow> points;
+    std::vector<EncodedProgram::DebugVariableMeta> variables = program.debugVariables;
+    variables.insert(variables.end(), cv.locals.begin(), cv.locals.end());
+    if (pe.is64)
+        extractEdbgTables<u64>(pe, *edbg, cv, handlers, points, variables);
+    else
+        extractEdbgTables<u32>(pe, *edbg, cv, handlers, points, variables);
 
     std::vector<u32> words;
     words.reserve(5u + handlers.size() * 3u + points.size() * 4u + variables.size() * 5u);

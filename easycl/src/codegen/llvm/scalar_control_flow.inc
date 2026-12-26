@@ -60,13 +60,20 @@
         }
         return debugState->ensureSubprogram(method.id, symbolName, fileMetaId, line);
     }
+    string emitDebugFrameAddress() {
+        // On Win64 SEH frames, llvm.frameaddress(0) yields RSP while CodeView
+        // S_DEFRANGE_FRAMEPOINTER_REL offsets are relative to RBP.
+        if (target.is64Bit())
+            return w.value("call ptr asm \"movq %rbp, $0\", \"=r\"()");
+        return w.value("call ptr @llvm.frameaddress.p0(i32 0)");
+    }
     void emitDebugTextFlush() {
         const auto pending = w.value("load atomic i32, ptr getelementptr (%EasyDebugTextPool, ptr @easy_dbg_text, i32 0, i32 1) monotonic, align 4");
         const auto empty = w.value("icmp eq i32 " + pending + ", 0");
         const auto refill = fresh("dbg_refill"), body = fresh("dbg_body");
         w.line("br i1 " + empty + ", label %" + body + ", label %" + refill);
         label(refill);
-        const auto frame = w.value("call ptr @llvm.frameaddress.p0(i32 0)");
+        const auto frame = emitDebugFrameAddress();
         w.line("call void @easy_dyn_debug_flush(ptr @easy_dbg_text, ptr " + frame + ")");
         w.line("br label %" + body);
         label(body);
@@ -125,8 +132,8 @@
     }
     void emitDebugFrame() {
         if (debugState) {
-            const auto ebp = w.value("call ptr @llvm.frameaddress.p0(i32 0)");
-            w.line("call void @easy_dyn_debug_enter(ptr %dbg_frame, ptr " + ebp + ")");
+            const auto bp = emitDebugFrameAddress();
+            w.line("call void @easy_dyn_debug_enter(ptr %dbg_frame, ptr " + bp + ")");
         }
         if (!useRuntimeHooks()) return;
         w.line(std::format("call void @easy_debug_enter(i32 {})", method.id));
@@ -178,24 +185,24 @@
         // volatile 栈帧写与原子文本回收轮询（循环外、函数退出及含外部调用语句仍完整同步）。
         if (lightInLoop) return;
         // One store per debug statement lets another thread inspect this call inside native code.
-        w.line(std::format("store volatile ptr blockaddress(@{}{}, %{}), ptr %dbg_frame, align 4",
-                           scalarName(method.id), trackEventReturn ? ".event_body" : "", blk));
+        w.line(std::format("store volatile ptr blockaddress(@{}{}, %{}), ptr %dbg_frame, align {}",
+                           scalarName(method.id), trackEventReturn ? ".event_body" : "", blk, stackAlign()));
         // Keep the breakpoint on the NOP. After resuming, reclaim exchanged
         // text before the user statement, without a call on the normal path.
         emitDebugTextFlush();
     }
-    void emitDebugDeclare(const string &slotPtr, u32 varId, u32 varType, bool isArray) {
+    void emitDebugDeclare(const string &slotPtr, u32 varId, u32 varType, bool isArray, bool indirect = false) {
         if (!debugState) return;
         const auto [subMeta, locMeta] = ensureHandlerSubprogram(scalarName(method.id));
         const u32 fileMeta = debugState->handlerFileMetaId(method.id);
         const u32 declLine = debugState->handlerStartLine(method.id);
         const u32 width = irBytes(scalarType(varType));
-        const u32 slotWidth = isArray ? irBytes("ptr") : width;
+        const u32 slotWidth = (isArray || indirect) ? irBytes("ptr") : width;
         const u32 varMeta = debugState->nextMetaId++;
         const char *diType = slotWidth == 8 ? "!7" : slotWidth == 2 ? "!5" : slotWidth == 1 ? "!4" : "!6";
         debugState->metadataDefs.push_back(std::format(
-            "!{} = !DILocalVariable(name: \"evar_{:08X}_{:08X}_{}\", scope: !{}, file: !{}, line: {}, type: {})",
-            varMeta, method.id, varId, width, subMeta, fileMeta, declLine, diType));
+            "!{} = !DILocalVariable(name: \"evar_{:08X}_{:08X}_{}{}\", scope: !{}, file: !{}, line: {}, type: {})",
+            varMeta, method.id, varId, width, indirect ? "_i" : "", subMeta, fileMeta, declLine, diType));
         w.line(std::format("#dbg_declare(ptr {}, !{}, !DIExpression(), !{})", slotPtr, varMeta, locMeta));
     }
     // 原版 e.exe 语句头 CallPrefix::flags 的纯编辑器 UI 标志位（bit0=展开子行、bit1=书签/UI 状态、

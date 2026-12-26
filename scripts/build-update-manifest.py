@@ -165,6 +165,8 @@ def main() -> int:
     ap.add_argument("--sign-key", default="", help="Ed25519 私钥 PEM 路径（可选）")
     ap.add_argument("--only-libs", default="", help="只打包指定支持库并输出 packages-index.json（逗号分隔，如 btdownload）")
     ap.add_argument("--only-groups", default="", help="只打包指定更新组并输出 update-manifest.json（逗号分隔，如 ide,ide-tools）")
+    ap.add_argument("--min-version", default="", help="最低支持在线增量更新的旧版本号（低于此版本将提示群内下载安装包覆盖安装）")
+    ap.add_argument("--reinstall-hint", default="", help="低于 --min-version 时的自定义重装引导提示")
     args = ap.parse_args()
 
     if args.keygen:
@@ -247,6 +249,10 @@ def main() -> int:
             "notes": notes or f"版本 {version} 更新",
             "packages": packages,
         }
+        if args.min_version.strip():
+            manifest["min_incremental_version"] = args.min_version.strip()
+        if args.reinstall_hint.strip():
+            manifest["reinstall_hint"] = args.reinstall_hint.strip()
         raw = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         manifest_path = out_dir / "update-manifest.json"
         manifest_path.write_bytes(raw)

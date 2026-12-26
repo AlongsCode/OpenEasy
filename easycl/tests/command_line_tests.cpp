@@ -59,6 +59,8 @@ void TestValidCommandsAndOptions() {
     CHECK(lDbg && lDbg->DebugBuild() && !lDbg->debug && lDbg->sourceDebugToken == "");
     const auto x64Dyn = ParseCommandLine({"compile", "b.e", "--x64", "-o", "d.exe"});
     CHECK(x64Dyn && x64Dyn->targetX64 && !x64Dyn->staticLink);
+    const auto x64Dbg = ParseCommandLine({"compile", "b.e", "--x64", "--debug", "-o", "d.exe"});
+    CHECK(x64Dbg && x64Dbg->targetX64 && x64Dbg->debug && !x64Dbg->staticLink);
     const auto x64Stat = ParseCommandLine({"compile", "b.e", "--static", "--x64", "-o", "d.exe"});
     CHECK(x64Stat && x64Stat->targetX64 && x64Stat->staticLink);
 
@@ -105,7 +107,7 @@ void TestInvalidCombinationsAndErrorCodes() {
         {"info", "b.e", "-o", "d.exe"},
         {"compile", "b.e"},
         {"check", "b.e", "--x64", "--linux-x64"},
-        {"compile", "b.e", "--x64", "--debug", "-o", "d.exe"},
+        {"compile", "b.e", "--x64", "--static", "--debug", "-o", "d.exe"},
         {"compile", "c.e", "--linux-x64", "--source-debug", kTicket, "-o", "c"},
         {"compile", "c.e", "--android-x64", "-o", "c.so", "--source-debug"},
         {"compile", "c.e", "--source-debug", kTicket, "-o", "c.exe"},

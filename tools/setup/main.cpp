@@ -15,8 +15,8 @@
 #include <thread>
 #include <vector>
 
-extern "C" bool setup_payload(bool, const char *, const char *, uint64_t, bool (*)(uint64_t, uint64_t), char *,
-                              size_t);
+extern "C" bool setup_payload_ex(bool, bool, const char *, const char *, uint64_t, bool (*)(uint64_t, uint64_t), char *,
+                                 size_t);
 
 namespace {
 constexpr float kPi = 3.14159265358979323846f;
@@ -34,14 +34,14 @@ bool progress_cb(uint64_t done, uint64_t total) {
     return !g_cancel.load();
 }
 
-bool deploy(const fs::path &path, bool remove, std::string &error) {
+bool deploy(const fs::path &path, bool remove, bool overwrite, std::string &error) {
     if (running(path)) {
         error = "请先关闭此目录下正在运行的易镜及相关程序。";
         return false;
     }
     char message[2048]{};
-    const bool ok = setup_payload(remove, utf8(path.native()).c_str(), index_hash, installed_size, progress_cb,
-                                  message, sizeof(message));
+    const bool ok = setup_payload_ex(remove, overwrite, utf8(path.native()).c_str(), index_hash, installed_size,
+                                     progress_cb, message, sizeof(message));
     error = message;
     return ok;
 }
@@ -721,13 +721,43 @@ struct App {
             MessageBoxW(hwnd, L"安装盘剩余空间不足。", OE_PRODUCT_W, MB_ICONWARNING);
             return;
         }
+        bool overwriteInstall = false;
+        if (fs::exists(dest, ec)) {
+            if (!fs::is_directory(dest, ec)) {
+                if (!expanded) toggleLocation();
+                alg_spring_impulse(&spPathShake, 260.0f);
+                MessageBoxW(hwnd, L"安装路径已存在且不是目录，请重新选择安装位置。", L"安装位置", MB_ICONWARNING);
+                return;
+            }
+            const bool hasEntries = fs::directory_iterator(dest, ec) != fs::directory_iterator();
+            if (!ec && hasEntries) {
+                const bool isExistingInstall =
+                    fs::is_regular_file(dest / L"ert-manifest.json", ec) ||
+                    fs::is_regular_file(dest / OE_IDE_EXE_W, ec);
+                if (isExistingInstall) {
+                    // 已有易镜目录（含在线自动更新后或绿色解压目录）：直接覆盖更新程序文件，保留用户数据。
+                    overwriteInstall = true;
+                } else {
+                    const std::wstring prompt =
+                        L"目标目录已有其他文件：\n" + dest.native() +
+                        L"\n\n继续覆盖安装将仅替换易镜自身程序文件，保留您原有的其他文件。\n是否继续覆盖安装到此目录？";
+                    if (MessageBoxW(hwnd, prompt.c_str(), L"覆盖安装确认",
+                                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+                        if (!expanded) toggleLocation();
+                        alg_spring_impulse(&spPathShake, 260.0f);
+                        return;
+                    }
+                    overwriteInstall = true;
+                }
+            }
+        }
         g_cancel = false;
         g_percent = 0;
         ended = false;
         alg_spring_snap(&spProgress, 0.0f);
         setPage(Page::Installing);
-        worker = std::thread([this] {
-            ok = deploy(dest, false, error);
+        worker = std::thread([this, overwriteInstall] {
+            ok = deploy(dest, false, overwriteInstall, error);
             ended = true;
         });
     }
@@ -1737,7 +1767,8 @@ int run(int argc, wchar_t **argv) {
     if (argc == 3) {
         const bool silent = !wcscmp(argv[1], L"--silent-remove");
         const bool remove = silent || !wcscmp(argv[1], L"--remove");
-        if (remove || !wcscmp(argv[1], L"--extract")) {
+        const bool extractOverwrite = !wcscmp(argv[1], L"--extract-overwrite");
+        if (remove || !wcscmp(argv[1], L"--extract") || extractOverwrite) {
             auto root = fs::path(argv[2]).lexically_normal();
             if (root.has_relative_path() && root.filename().empty()) root = root.parent_path();
             std::string error;
@@ -1745,7 +1776,7 @@ int run(int argc, wchar_t **argv) {
                 error = "请先关闭此目录下正在运行的易镜及相关程序。";
             else if (remove && !silent)
                 Sleep(400);
-            const bool ok = error.empty() && deploy(root, remove, error);
+            const bool ok = error.empty() && deploy(root, remove, extractOverwrite, error);
             if (ok && remove) unregister_install(root);
             if (remove && !silent) {
                 MessageBoxW(nullptr, ok ? L"卸载完成，已保留个人文件。" : wide(error).c_str(), OE_PRODUCT_W,

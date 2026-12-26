@@ -44,6 +44,8 @@ enum class RpcOp : uint32_t {
     ExportDslSnapshot   = 26,
     ClickTabHeader      = 27,
     ConvertUnitProperties = 28,
+    MoveUnitsBatch      = 29,
+    RemoveUnitsBatch    = 30,
 };
 
 #pragma pack(push, 1)

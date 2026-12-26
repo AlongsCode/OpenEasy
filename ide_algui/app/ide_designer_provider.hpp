@@ -62,8 +62,22 @@ struct IDesignerProvider {
     virtual bool place_unit(IdeApp& app, const char* comp_name_utf8, uint32_t data_type,
                             int32_t x, int32_t y, int32_t w, int32_t h,
                             bool use_default_size, uint32_t parent_id = 0u) const = 0;
+    struct UnitMoveReq {
+        size_t  unit_index = 0;
+        int32_t left = 0;
+        int32_t top = 0;
+        int32_t width = 0;
+        int32_t height = 0;
+    };
     virtual bool move_unit(IdeApp& app, size_t unit_index,
                            int32_t x, int32_t y, int32_t w, int32_t h) const = 0;
+    virtual bool move_units_batch(IdeApp& app, const std::vector<UnitMoveReq>& moves) const {
+        bool any = false;
+        for (const auto& m : moves) {
+            if (move_unit(app, m.unit_index, m.left, m.top, m.width, m.height)) any = true;
+        }
+        return any;
+    }
     virtual void resize_form(IdeApp& app, int32_t w, int32_t h) const = 0;
     virtual bool erase_selected(IdeApp& app) const = 0;
     [[nodiscard]] virtual bool has_clipboard(const IdeApp& app) const = 0;
@@ -104,6 +118,7 @@ public:
                     bool use_default_size, uint32_t parent_id = 0u) const override;
     bool move_unit(IdeApp& app, size_t unit_index,
                    int32_t x, int32_t y, int32_t w, int32_t h) const override;
+    bool move_units_batch(IdeApp& app, const std::vector<UnitMoveReq>& moves) const override;
     void resize_form(IdeApp& app, int32_t w, int32_t h) const override;
     bool erase_selected(IdeApp& app) const override;
     bool has_clipboard(const IdeApp& app) const override;

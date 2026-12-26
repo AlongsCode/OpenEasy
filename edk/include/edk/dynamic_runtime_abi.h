@@ -43,30 +43,37 @@ enum EasyDynamicProgramFlags {
 #define EASY_DEBUG_SECTION_MAGIC 0x47424445u /* "EDBG" */
 #define EASY_DEBUG_SECTION_VERSION 1u
 
-/* Win32 LLVM debug images publish this pool in ImageReady's second word.
+/* Windows (x86/x64) LLVM debug images publish this pool in ImageReady's second word.
  * During a stop the IDE swaps ERT-owned spare buffers into text variables.
- * The first pending entries then own the displaced values, including null. */
-#define EASY_DEBUG_TEXT_MAGIC 0x3254454fu /* "OET2" */
+ * The first pending entries then own the displaced values, including null.
+ * All target pointers are fixed-width uint64_t with zero padding on x86/x64. */
+#define EASY_DEBUG_TEXT_MAGIC 0x3354454fu /* "OET3" */
 #define EASY_DEBUG_TEXT_SLOTS 32u
 #define EASY_DEBUG_TEXT_CAPACITY 16385u
 #define EASY_DEBUG_TEXT_BUSY 0xffffffffu
 typedef struct EasyDebugTextPool {
     uint32_t magic;
     uint32_t pending;
-    uint32_t buffers[EASY_DEBUG_TEXT_SLOTS];
+    uint64_t buffers[EASY_DEBUG_TEXT_SLOTS];
     /* An unfinished expression in a caller may still use the displaced text. */
     uint32_t owner_thread[EASY_DEBUG_TEXT_SLOTS];
-    uint32_t release_frame[EASY_DEBUG_TEXT_SLOTS];
+    uint64_t release_frame[EASY_DEBUG_TEXT_SLOTS];
 } EasyDebugTextPool;
 
-/* Debug-only x86 source frames survive calls into libraries which omit EBP.
+/* Debug-only source frames survive calls into libraries which omit frame pointers
+ * and Win64 large frames where [rbp] does not link to the caller's saved rbp.
  * pc is the address of an existing statement marker, never a host pointer. */
 #define EASY_DEBUG_THREAD_SLOTS 256u
 typedef struct EasyDebugThread {
-    uint32_t tid, top;
+    uint32_t tid;
+    uint32_t reserved;
+    uint64_t top;
 } EasyDebugThread;
 typedef struct EasyDebugFrame {
-    uint32_t pc, ebp, previous, slot;
+    uint64_t pc;
+    uint64_t bp;
+    uint64_t previous;
+    uint64_t slot;
 } EasyDebugFrame;
 
 typedef struct EasyDebugSectionHeader {

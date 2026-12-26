@@ -861,6 +861,17 @@ std::vector<std::string> split_ide_module_dirs(std::string_view raw) {
     return out;
 }
 
+std::string normalize_ide_module_pref_key(std::string_view raw) {
+    std::string k = trim_copy(raw);
+    for (char& ch : k) {
+        if (ch == '\\') ch = '/';
+#ifdef _WIN32
+        else if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+#endif
+    }
+    return k;
+}
+
 IdeGeneralSettings load_ide_general_settings(const std::string& path_override_utf8) {
     IdeGeneralSettings out;
     const std::string path_u8 = path_override_utf8.empty() ? resolve_ide_settings_path() : path_override_utf8;
@@ -1083,6 +1094,43 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         out.ime_mode = std::clamp(out.ime_mode, 0, 2);
         out.auto_backup_keep_count = std::clamp(out.auto_backup_keep_count, 1, 100);
     }
+    if (yyjson_val* mods = yyjson_obj_get(root, "modules"); yyjson_is_obj(mods)) {
+        out.modules_settings_explicit = true;
+        auto read_str_list = [](yyjson_val* obj, const char* key, std::vector<std::string>& dst) {
+            yyjson_val* arr = yyjson_obj_get(obj, key);
+            if (!yyjson_is_arr(arr)) return;
+            dst.clear();
+            std::vector<std::string> seen;
+            size_t idx = 0, max_n = 0;
+            yyjson_val* item = nullptr;
+            yyjson_arr_foreach(arr, idx, max_n, item) {
+                if (!yyjson_is_str(item)) continue;
+                const std::string val = trim_copy(std::string_view(yyjson_get_str(item), yyjson_get_len(item)));
+                if (val.empty()) continue;
+                const std::string k = normalize_ide_module_pref_key(val);
+                if (std::find(seen.begin(), seen.end(), k) == seen.end()) {
+                    seen.push_back(k);
+                    dst.push_back(val);
+                }
+            }
+        };
+        read_str_list(mods, "autoLoad", out.auto_load_modules);
+        read_str_list(mods, "favorites", out.favorite_modules);
+        if (yyjson_val* pws = yyjson_obj_get(mods, "passwords"); yyjson_is_obj(pws)) {
+            size_t idx = 0, max_n = 0;
+            yyjson_val* k = nullptr;
+            yyjson_val* v = nullptr;
+            yyjson_obj_foreach(pws, idx, max_n, k, v) {
+                if (!yyjson_is_str(k) || !yyjson_is_str(v)) continue;
+                const std::string key = normalize_ide_module_pref_key(
+                    std::string_view(yyjson_get_str(k), yyjson_get_len(k)));
+                const std::string pw(yyjson_get_str(v), yyjson_get_len(v));
+                if (!key.empty() && !pw.empty()) {
+                    out.saved_module_passwords[key] = pw;
+                }
+            }
+        }
+    }
     return out;
 }
 
@@ -1273,6 +1321,42 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     put_or_replace_bool(mdoc.get(), ed, "autoBackupOnBuild", settings.auto_backup_on_build);
     put_or_replace_bool(mdoc.get(), ed, "autoFillParamPlaceholders", settings.auto_fill_param_placeholders);
     put_or_replace_bool(mdoc.get(), ed, "mouseGesturesEnabled", settings.mouse_gestures_enabled);
+
+    if (settings.modules_settings_explicit ||
+        !settings.auto_load_modules.empty() ||
+        !settings.favorite_modules.empty() ||
+        !settings.saved_module_passwords.empty() ||
+        yyjson_mut_obj_get(root, "modules") != nullptr) {
+        yyjson_mut_val* mods = ensure_obj("modules");
+        auto write_str_list = [&](const char* key, const std::vector<std::string>& src) {
+            yyjson_mut_obj_remove_key(mods, key);
+            yyjson_mut_val* arr = yyjson_mut_obj_add_arr(mdoc.get(), mods, key);
+            std::vector<std::string> seen;
+            for (const auto& item : src) {
+                const std::string clean = trim_copy(item);
+                if (clean.empty()) continue;
+                const std::string k = normalize_ide_module_pref_key(clean);
+                if (std::find(seen.begin(), seen.end(), k) == seen.end()) {
+                    seen.push_back(k);
+                    yyjson_mut_arr_add_strcpy(mdoc.get(), arr, clean.c_str());
+                }
+            }
+        };
+        write_str_list("autoLoad", settings.auto_load_modules);
+        write_str_list("favorites", settings.favorite_modules);
+        yyjson_mut_obj_remove_key(mods, "passwords");
+        yyjson_mut_val* pws = yyjson_mut_obj_add_obj(mdoc.get(), mods, "passwords");
+        std::vector<std::pair<std::string, std::string>> sorted_pws(
+            settings.saved_module_passwords.begin(), settings.saved_module_passwords.end());
+        std::sort(sorted_pws.begin(), sorted_pws.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [k, v] : sorted_pws) {
+            const std::string nk = normalize_ide_module_pref_key(k);
+            if (!nk.empty() && !v.empty()) {
+                yyjson_mut_obj_add_strcpy(mdoc.get(), pws, nk.c_str(), v.c_str());
+            }
+        }
+    }
 
     size_t len = 0;
     char* raw = yyjson_mut_write_opts(mdoc.get(), YYJSON_WRITE_PRETTY_TWO_SPACES, nullptr, &len, nullptr);

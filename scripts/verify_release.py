@@ -3,9 +3,13 @@ import argparse
 import hashlib
 import json
 import mmap
+import os
 import re
 import shutil
 import struct
+import subprocess
+import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -170,7 +174,7 @@ def check_artifact(name, data):
             require(data.find(symbol) == -1, f"old runtime dependency: {symbol!r}")
 
 
-def validate(root, linux_ide=False, *, write_manifest=False, without_migration=False, exclude_libs=None):
+def validate(root, linux_ide=False, *, write_manifest=False, without_migration=False, exclude_libs=None, smoke_test=True):
     manifest = json.loads(Path(__file__).with_name("thirdrt.json").read_text(encoding="utf-8"))
     excluded = {name.lower() for name in (exclude_libs or ())}
     errors = []
@@ -414,6 +418,31 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
                 errors.append(f"unmanaged legacy runtime outside ToBeDel: {path}")
     if errors:
         raise SystemExit("\n".join(errors))
+    if smoke_test and sys.platform == "win32" and "ert" not in excluded:
+        ide_exe = root / "EasyLens.exe"
+        if ide_exe.is_file():
+            with tempfile.TemporaryDirectory(prefix="easylens_smoke_") as smoke_tmp:
+                smoke_env = os.environ.copy()
+                smoke_env["EASY_NO_CRASH_DIALOG"] = "1"
+                smoke_env["EASYCORE_CONFIG"] = str(Path(smoke_tmp) / "settings.json")
+                try:
+                    proc = subprocess.run(
+                        [str(ide_exe), "--smoke-startup"],
+                        cwd=str(root),
+                        env=smoke_env,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    if proc.returncode != 0:
+                        detail = (proc.stderr + proc.stdout).decode("utf-8", errors="replace").strip()
+                        errors.append(
+                            f"{ide_exe}: --smoke-startup failed (exit {proc.returncode:#x})"
+                            + (f": {detail[-500:]}" if detail else "")
+                        )
+                except subprocess.TimeoutExpired:
+                    errors.append(f"{ide_exe}: --smoke-startup timed out after 30s")
+    if errors:
+        raise SystemExit("\n".join(errors))
     index = root / "ert-manifest.json"
     require(len(managed) == len(files), "duplicate release entries")
     records.sort(key=lambda item: item["path"])
@@ -472,8 +501,9 @@ if __name__ == "__main__":
     parser.add_argument("--zip", type=Path, help="create a new verified ZIP with the canonical bin/ layout")
     parser.add_argument("--write-manifest", action="store_true", help="record SHA-256 after validating all managed files")
     parser.add_argument("--without-migration", action="store_true", help="require a package with no converter or old FNEs")
+    parser.add_argument("--no-smoke", action="store_true", help="skip EasyLens.exe --smoke-startup check")
     args = parser.parse_args()
     checked = validate(args.bin, args.linux_ide, write_manifest=args.write_manifest,
-                       without_migration=args.without_migration)
+                       without_migration=args.without_migration, smoke_test=not args.no_smoke)
     if args.zip:
         package(args.bin, checked, args.zip)

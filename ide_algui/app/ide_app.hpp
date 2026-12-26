@@ -211,6 +211,27 @@ struct DesignerCanvasState {
     bool     theme_light = false;
     std::vector<std::pair<size_t, core::DesignerRect>> drag_group_start;
     std::vector<std::pair<size_t, core::DesignerRect>> drag_preview_rects;
+    // 不可视组件托盘布局缓存，避免悬停/移动/光标查询重复遍历全部组件并测量文本
+    bool        tray_cache_valid = false;
+    alg_rect    tray_cache_bounds{};
+    uint32_t    tray_cache_form_id = 0;
+    uint64_t    tray_cache_rev = 0;
+    size_t      tray_cache_unit_count = 0;
+    bool        tray_cache_enabled = false;
+    bool        tray_cache_armed_nv = false;
+    bool        tray_cache_visible = false;
+    size_t      tray_cache_total = 0;
+    size_t      tray_cache_overflow = 0;
+    alg_rect    tray_cache_band{};
+    alg_rect    tray_cache_header{};
+    alg_rect    tray_cache_toggle{};
+    struct CachedTrayChip {
+        size_t      unit_idx = 0;
+        alg_rect    rect{};
+        std::string label;
+        std::string type_tag;
+    };
+    std::vector<CachedTrayChip> tray_cache_chips;
 };
 
 struct DesignerClipUnit {
@@ -346,6 +367,8 @@ struct IdeApp {
     alg_widget root_col =  0;
     alg_widget dock =  0;
     alg_widget menu_bar =  0;
+    alg_widget module_quick_btn = 0;
+    std::shared_ptr<void> module_quick_state;
     alg_widget theme_switch =  0;
     alg_widget statusbar =  0;
 
@@ -855,6 +878,43 @@ inline void draw_dotted_drag_rect(alg_canvas* canvas, const alg_rect& r_in,
               &sd);
 }
 
+// 批量绘制多个同裁剪区的双色虚线拖拉框（单次 PathBuilder + 2 次描边，避免多选 70+ 组件每帧建百余条 PathGeometry）
+inline void draw_dotted_drag_rects_batched(alg_canvas* canvas, const std::vector<alg_rect>& rects) {
+    if (!canvas || rects.empty()) return;
+    algui::PathBuilder pb;
+    bool any = false;
+    for (const auto& r_in : rects) {
+        const float x0 = std::floor(r_in.x);
+        const float y0 = std::floor(r_in.y);
+        const float w  = std::floor(r_in.w);
+        const float h  = std::floor(r_in.h);
+        if (w < 2.0f && h < 2.0f) continue;
+        const float px0 = x0 + 0.5f;
+        const float py0 = y0 + 0.5f;
+        const float px1 = x0 + std::max(1.0f, w) - 0.5f;
+        const float py1 = y0 + std::max(1.0f, h) - 0.5f;
+        pb.move_to(px0, py0)
+          .line_to(px1, py0)
+          .line_to(px1, py1)
+          .line_to(px0, py1)
+          .close();
+        any = true;
+    }
+    if (!any) return;
+    static constexpr float kDash[2] = {4.0f, 3.0f};
+    alg_path_stroke_desc sd{};
+    sd.struct_size = sizeof(sd);
+    sd.width = 1.0f;
+    sd.cap = ALG_CAP_BUTT;
+    sd.join = ALG_JOIN_MITER;
+    sd.dash_intervals = kDash;
+    sd.dash_count = 2;
+    sd.dash_phase = 0.0f;
+    pb.stroke(canvas, alg_color{248, 248, 255, 235}, &sd);
+    sd.dash_phase = 3.5f;
+    pb.stroke(canvas, alg_color{24, 24, 30, 240}, &sd);
+}
+
 
 inline int32_t snap_designer_grid(int32_t v, int32_t grid = 8) {
     if (grid <= 1) return v;
@@ -1077,6 +1137,7 @@ enum IdeAccelCmd : uint32_t {
     IDE_CMD_SEARCH_LIB_MODULE,
     IDE_CMD_SEARCH_GLOBAL,
     IDE_CMD_GLOBAL_REPLACE,
+    IDE_CMD_MODULE_QUICK_DROPDOWN,
     IDE_CMD_SCREEN_COLOR_PICK,
     IDE_CMD_TOGGLE_WORK_DOCK,
     IDE_CMD_TOGGLE_STATUS_DOCK,
@@ -1151,6 +1212,7 @@ void mark_active_form_tab_unsaved(IdeApp& app);
 void clear_all_doc_tabs_unsaved(IdeApp& app);
 std::string format_statusbar_context_info(const IdeApp& app, bool is_form);
 void sync_statusbar_context_only(IdeApp& app, const char* override_text = nullptr);
+void sync_statusbar_drag_preview(IdeApp& app, const char* msg, const char* ctx);
 core::BuildArch active_build_arch(const IdeApp& app) noexcept;
 core::BuildArch effective_build_arch(const IdeApp& app) noexcept;
 void sync_condition_preview(IdeApp& app);
@@ -1173,6 +1235,7 @@ void designer_scroll_offset(alg_widget canvas, float& out_x, float& out_y);
 int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event, const alg_widget_event_info* info, void*);
 void attach_native_form(IdeApp& app);
 void populate_fne_property_grid(IdeApp& app, size_t unit_index);
+void refresh_fne_property_grid_geometry(IdeApp& app);
 CompIcon guess_extra_unit_icon(const std::string& name);
 void rebuild_toolbox(IdeApp& app);
 void apply_toolbox_mode(IdeApp& app, alg_list_view_mode mode);
@@ -1332,6 +1395,17 @@ void install_or_upgrade_project(IdeApp& app, core::IdeProjectDoc doc, bool trust
 void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool prompt_trust, const std::string& password_utf8 = {}, int attempt = 0);
 IdeApp::EcStatusCacheEntry probe_ec_module_status_cached(IdeApp& app, const std::string& resolved_path, const std::string& password = {});
 void offer_legacy_ec_migration(IdeApp& app, std::vector<size_t> mod_indices, alg_window owner_win = 0, std::function<void()> on_done = {});
+std::string lookup_ide_module_password(const IdeApp& app, std::string_view ec_path_utf8, std::string_view mod_name_utf8 = {});
+void save_ide_module_password(IdeApp& app, std::string_view ec_path_utf8, std::string_view password_utf8);
+void clear_ide_module_password(IdeApp& app, std::string_view ec_path_utf8);
+void reference_ec_module_interactive(IdeApp& app, const std::string& ec_path, alg_window owner = 0, std::function<void(bool)> on_done = {}, const std::string& explicit_password = {}, int attempt = 0);
+void style_title_module_quick_button(IdeApp& app);
+bool module_quick_dropdown_is_open(const IdeApp& app);
+void close_module_quick_dropdown(IdeApp& app);
+void toggle_module_quick_dropdown(IdeApp& app);
+void set_module_quick_dropdown_query_for_test(IdeApp& app, const char* query_utf8);
+int32_t module_quick_dropdown_node_count_for_test(const IdeApp& app);
+void handle_ide_dropped_files(IdeApp& app, const char* const* paths_utf8, int32_t count);
 bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit_path = {}, std::function<void(bool)> on_finished = nullptr, bool force_utf8_upgrade = false);
 void confirm_source_repair_for_build(IdeApp& app, std::function<void()> resume);
 core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode, const std::string& explicit_output = {}, int arch_override = -1, std::function<void()> resume_after_repair = {}, const std::string& android_device = {});

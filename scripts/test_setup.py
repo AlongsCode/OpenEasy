@@ -119,13 +119,24 @@ def smoke(setup, without_migration):
                 manifest_file.read_bytes() != conflicted_manifest):
             raise RuntimeError("Rejected conflict changed the existing installation")
         manifest_file.write_bytes(release_manifest)
-        # A modified installer-owned file is also a conflict, not overwrite bait.
+        # A modified installer-owned file is a conflict in strict --extract mode...
         changed = target / "ERT.md"
         changed.write_bytes(b"changed")
         if not subprocess.run([setup, "--extract", target]).returncode:
             raise RuntimeError("Installer overwrote a modified managed file")
         if changed.read_bytes() != b"changed" or personal.read_bytes() != b"keep":
             raise RuntimeError("Rejected upgrade changed existing user data")
+        # ...and succeeds cleanly with --extract-overwrite (e.g. after online auto-update),
+        # replacing release files while still preserving user files.
+        changelog = target / "CHANGELOG.md"
+        changelog.write_bytes(b"online-updated changelog\n")
+        if subprocess.run([setup, "--extract-overwrite", target]).returncode:
+            raise RuntimeError("Installer --extract-overwrite failed over modified release files")
+        validate(target, without_migration=without_migration)
+        if changed.read_bytes() != release_bytes or personal.read_bytes() != b"keep":
+            raise RuntimeError("Overwrite install did not restore release files or preserve user data")
+        # Re-modify ERT.md before uninstall to verify uninstaller still preserves modified files.
+        changed.write_bytes(b"changed")
         helper = Path(tmp) / "remove.exe"
         shutil.copyfile(stub, helper)
         subprocess.run([helper, "--silent-remove", target], check=True, cwd=tmp)

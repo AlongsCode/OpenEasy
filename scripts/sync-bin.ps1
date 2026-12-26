@@ -38,6 +38,7 @@ param(
     [switch]$WithoutLinuxIde,
     [switch]$ValidateRelease = $true,
     [switch]$WithoutMigration,
+    [switch]$Clean,
     [string]$LinuxIdeStage = "",
     [string]$LlvmBin = "",
     [string]$ScaffoldX86 = "",
@@ -107,10 +108,35 @@ function Find-VsInstall {
     throw '请安装 Visual Studio C++ 桌面开发工具，或从 VS 开发者命令行运行。'
 }
 
+$script:cleanedBuildDirs = @{}
 function Build-CMakeTarget($project, $directory, $arch, $target) {
     $env:EASY_BUILD_VS = Join-Path (Find-VsInstall) 'Common7\Tools\VsDevCmd.bat'
     $env:EASY_BUILD_SOURCE = if ([IO.Path]::IsPathRooted($project)) { $project } else { Join-Path $repoRoot $project }
     $env:EASY_BUILD_DIR = Join-Path $env:EASY_BUILD_SOURCE $directory
+    $normBuildDir = [IO.Path]::GetFullPath($env:EASY_BUILD_DIR)
+    $dirKey = $normBuildDir.ToLowerInvariant()
+    if ($Clean -and -not $script:cleanedBuildDirs.ContainsKey($dirKey)) {
+        if (Test-Path -LiteralPath $normBuildDir) {
+            Write-Host "[sync-bin] -Clean: 清理构建目录 $normBuildDir"
+            Remove-Item -LiteralPath $normBuildDir -Recurse -Force
+        }
+        $script:cleanedBuildDirs[$dirKey] = $true
+    } elseif (Test-Path -LiteralPath (Join-Path $normBuildDir 'CMakeFiles\rules.ninja')) {
+        # 防御 CP936/UTF-8 msvc_deps_prefix 编码错配导致 Ninja 静默忽略全部头文件依赖（v0.0.30 根因）
+        $rulesPath = Join-Path $normBuildDir 'CMakeFiles\rules.ninja'
+        $strictUtf8 = New-Object Text.UTF8Encoding($false, $true)
+        $rulesUtf8Ok = $true
+        try {
+            [void]$strictUtf8.GetString([IO.File]::ReadAllBytes($rulesPath))
+        } catch {
+            $rulesUtf8Ok = $false
+        }
+        if (-not $rulesUtf8Ok) {
+            Write-Warning "[sync-bin] 检测到 $rulesPath 非 UTF-8 编码（疑似 CP936 配置残留），自动清理后全量重配: $normBuildDir"
+            Remove-Item -LiteralPath $normBuildDir -Recurse -Force
+            $script:cleanedBuildDirs[$dirKey] = $true
+        }
+    }
     cmd /d /c "call `"%EASY_BUILD_VS%`" -arch=$arch >nul && chcp 65001 >nul && cmake -S `"%EASY_BUILD_SOURCE%`" -B `"%EASY_BUILD_DIR%`" -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build `"%EASY_BUILD_DIR%`" --target $target --parallel 6"
     if ($LASTEXITCODE -ne 0) { throw "$target 构建失败" }
 }

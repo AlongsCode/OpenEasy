@@ -25,8 +25,11 @@ struct UpdatePackage {
 struct UpdateCheckResult {
     bool                       ok = false;
     bool                       has_update = false;
+    bool                       requires_reinstall = false;
     std::string                current_version;
     std::string                latest_version;
+    std::string                min_incremental_version;
+    std::string                reinstall_hint;
     std::string                tag;
     std::string                date;
     std::string                repo;

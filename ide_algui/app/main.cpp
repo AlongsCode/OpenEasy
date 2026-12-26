@@ -3,6 +3,10 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_updater.hpp"
 #include "ide_universal_designer.hpp"
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cwchar>
 #ifdef _WIN32
 #include <windows.h>
 #include "../../branding/window_icon.h"
@@ -10,6 +14,169 @@
 #include "ide_window_placement.hpp"
 #include <shellapi.h>
 #include "../fne_bridge/fne_bridge_protocol.hpp"
+
+namespace {
+
+std::atomic<bool> g_suppress_crash_dialog{false};
+std::atomic<bool> g_in_crash_handler{false};
+
+void format_module_rva(const void* addr, char* out, size_t out_cap) {
+    HMODULE mod = nullptr;
+    if (addr && ::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                     reinterpret_cast<LPCWSTR>(addr), &mod) && mod) {
+        wchar_t wpath[MAX_PATH] = {};
+        const DWORD n = ::GetModuleFileNameW(mod, wpath, MAX_PATH);
+        const wchar_t* base_name = wpath;
+        if (n > 0) {
+            for (DWORD i = 0; i < n; ++i) {
+                if (wpath[i] == L'\\' || wpath[i] == L'/') base_name = wpath + i + 1;
+            }
+        }
+        char utf8_name[MAX_PATH] = {};
+        ::WideCharToMultiByte(CP_UTF8, 0, base_name, -1, utf8_name, sizeof(utf8_name), nullptr, nullptr);
+        const uintptr_t rva = reinterpret_cast<uintptr_t>(addr) - reinterpret_cast<uintptr_t>(mod);
+        std::snprintf(out, out_cap, "%s+0x%llX",
+                      utf8_name[0] ? utf8_name : "<unknown>",
+                      static_cast<unsigned long long>(rva));
+    } else {
+        std::snprintf(out, out_cap, "<unknown>@0x%llX",
+                      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(addr)));
+    }
+}
+
+void resolve_crash_log_path(wchar_t* out_path, size_t cap) {
+    out_path[0] = L'\0';
+    wchar_t base[MAX_PATH] = {};
+    DWORD n = ::GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    if (n > 0 && n < MAX_PATH - 40) {
+        wchar_t dir[MAX_PATH] = {};
+        std::swprintf(dir, MAX_PATH, L"%ls\\EasyLens", base);
+        ::CreateDirectoryW(dir, nullptr);
+        std::swprintf(out_path, cap, L"%ls\\crash.log", dir);
+        return;
+    }
+    n = ::GetTempPathW(MAX_PATH, base);
+    if (n > 0 && n < MAX_PATH - 32) {
+        std::swprintf(out_path, cap, L"%lsEasyLens_crash.log", base);
+        return;
+    }
+    std::swprintf(out_path, cap, L"EasyLens_crash.log");
+}
+
+LONG WINAPI easy_unhandled_exception_filter(EXCEPTION_POINTERS* ep) {
+    if (g_in_crash_handler.exchange(true, std::memory_order_acq_rel)) {
+        ::TerminateProcess(::GetCurrentProcess(), 0xC0000005u);
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+    const DWORD code = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionCode : 0u;
+    const void* addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+
+    char mod_rva[320] = {};
+    format_module_rva(addr, mod_rva, sizeof(mod_rva));
+
+    SYSTEMTIME st{};
+    ::GetLocalTime(&st);
+
+    char report[8192];
+    int pos = std::snprintf(
+        report, sizeof(report),
+        "============================================================\r\n"
+        "%s (%s) Unhandled Exception\r\n"
+        "Time: %04u-%02u-%02u %02u:%02u:%02u.%03u  PID=%lu  TID=%lu\r\n"
+        "Code: 0x%08lX  Addr: 0x%016llX (%s)\r\n",
+        OE_IDE_EN, OE_VERSION_LABEL,
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+        static_cast<unsigned long>(::GetCurrentProcessId()),
+        static_cast<unsigned long>(::GetCurrentThreadId()),
+        static_cast<unsigned long>(code),
+        static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(addr)),
+        mod_rva);
+
+    if (ep && ep->ExceptionRecord && code == EXCEPTION_ACCESS_VIOLATION &&
+        ep->ExceptionRecord->NumberParameters >= 2 && pos > 0 && static_cast<size_t>(pos) < sizeof(report)) {
+        const ULONG_PTR op = ep->ExceptionRecord->ExceptionInformation[0];
+        const ULONG_PTR target = ep->ExceptionRecord->ExceptionInformation[1];
+        const char* op_str = (op == 0) ? "read" : (op == 1) ? "write" : (op == 8) ? "DEP" : "access";
+        pos += std::snprintf(report + pos, sizeof(report) - static_cast<size_t>(pos),
+                             "AccessViolation: %s 0x%016llX\r\n",
+                             op_str, static_cast<unsigned long long>(target));
+    }
+
+#if defined(_M_AMD64) || defined(__x86_64__)
+    if (ep && ep->ContextRecord && pos > 0 && static_cast<size_t>(pos) < sizeof(report)) {
+        const CONTEXT& c = *ep->ContextRecord;
+        pos += std::snprintf(
+            report + pos, sizeof(report) - static_cast<size_t>(pos),
+            "Regs: RIP=0x%016llX RSP=0x%016llX RBP=0x%016llX\r\n"
+            "      RAX=0x%016llX RBX=0x%016llX RCX=0x%016llX RDX=0x%016llX\r\n"
+            "      RSI=0x%016llX RDI=0x%016llX R8 =0x%016llX R9 =0x%016llX\r\n",
+            static_cast<unsigned long long>(c.Rip), static_cast<unsigned long long>(c.Rsp),
+            static_cast<unsigned long long>(c.Rbp), static_cast<unsigned long long>(c.Rax),
+            static_cast<unsigned long long>(c.Rbx), static_cast<unsigned long long>(c.Rcx),
+            static_cast<unsigned long long>(c.Rdx), static_cast<unsigned long long>(c.Rsi),
+            static_cast<unsigned long long>(c.Rdi), static_cast<unsigned long long>(c.R8),
+            static_cast<unsigned long long>(c.R9));
+    }
+#endif
+
+    void* frames[32] = {};
+    const USHORT nframes = ::CaptureStackBackTrace(0, 32, frames, nullptr);
+    if (pos > 0 && static_cast<size_t>(pos) < sizeof(report)) {
+        pos += std::snprintf(report + pos, sizeof(report) - static_cast<size_t>(pos),
+                             "Backtrace (%u frames):\r\n", static_cast<unsigned>(nframes));
+        for (USHORT i = 0; i < nframes && pos > 0 && static_cast<size_t>(pos) < sizeof(report); ++i) {
+            char fmod[320] = {};
+            format_module_rva(frames[i], fmod, sizeof(fmod));
+            pos += std::snprintf(report + pos, sizeof(report) - static_cast<size_t>(pos),
+                                 "  #%02u 0x%016llX %s\r\n",
+                                 static_cast<unsigned>(i),
+                                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(frames[i])),
+                                 fmod);
+        }
+    }
+
+    wchar_t log_path[MAX_PATH] = {};
+    resolve_crash_log_path(log_path, MAX_PATH);
+    HANDLE hf = ::CreateFileW(log_path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf != INVALID_HANDLE_VALUE) {
+        DWORD written = 0;
+        const DWORD len = (pos > 0) ? static_cast<DWORD>(std::min<size_t>(static_cast<size_t>(pos), sizeof(report) - 1)) : 0u;
+        if (len > 0) ::WriteFile(hf, report, len, &written, nullptr);
+        ::CloseHandle(hf);
+    }
+
+    std::fprintf(stderr, "[EasyLens] CRASH 0x%08lX at %s\n", static_cast<unsigned long>(code), mod_rva);
+    std::fflush(stderr);
+
+    if (!g_suppress_crash_dialog.load(std::memory_order_acquire)) {
+        wchar_t wmod[320] = {};
+        ::MultiByteToWideChar(CP_UTF8, 0, mod_rva, -1, wmod, 320);
+        wchar_t msg[1024] = {};
+        std::swprintf(
+            msg, 1024,
+            L"%ls 发生未捕获异常并即将退出。\n\n"
+            L"异常代码: 0x%08lX\n"
+            L"出错位置: %ls\n\n"
+            L"详细崩溃堆栈已写入:\n%ls",
+            OE_IDE_W, static_cast<unsigned long>(code), wmod, log_path);
+        ::MessageBoxW(nullptr, msg, OE_IDE_W L" 崩溃报告", MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+    }
+
+    ::TerminateProcess(::GetCurrentProcess(), code ? code : 0xC0000005u);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+void install_windows_crash_handler() {
+    wchar_t env_val[16] = {};
+    if (::GetEnvironmentVariableW(L"EASY_NO_CRASH_DIALOG", env_val, 16) > 0 && env_val[0] == L'1') {
+        g_suppress_crash_dialog.store(true, std::memory_order_release);
+    }
+    ::SetUnhandledExceptionFilter(&easy_unhandled_exception_filter);
+}
+
+} // namespace
 
 static LRESULT CALLBACK on_designer_frame(HWND window, UINT msg, WPARAM wp, LPARAM lp,
                                           UINT_PTR id, DWORD_PTR context) {
@@ -33,6 +200,7 @@ static LRESULT CALLBACK on_designer_frame(HWND window, UINT msg, WPARAM wp, LPAR
 
 #ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    install_windows_crash_handler();
     // 窄字符 argv 受系统代码页限制，统一从宽字符命令行转 UTF-8 以支持文件关联路径。
     int count = 0;
     auto** wide = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -57,11 +225,13 @@ int main(int argc, char** argv) {
     bool start_code = false;
     bool start_icon_mode = false;
     bool start_light = false;
+    bool smoke_startup = false;
     const char* open_e_path = nullptr;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--code") == 0) start_code = true;
         else if (std::strcmp(argv[i], "--icon-mode") == 0) start_icon_mode = true;
         else if (std::strcmp(argv[i], "--light") == 0) start_light = true;
+        else if (std::strcmp(argv[i], "--smoke-startup") == 0) smoke_startup = true;
         else if (std::strcmp(argv[i], "--cleanup-update-stage") == 0 && i + 1 < argc) {
             ide::core::schedule_cleanup_update_stage(argv[++i]);
         }
@@ -72,6 +242,12 @@ int main(int argc, char** argv) {
             open_e_path = argv[i];
         }
     }
+#ifdef _WIN32
+    if (smoke_startup) {
+        g_suppress_crash_dialog.store(true, std::memory_order_release);
+        ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    }
+#endif
 
     alg_engine_desc ed{};
     ed.struct_size = sizeof(ed);
@@ -179,29 +355,41 @@ int main(int argc, char** argv) {
             "请将 ert.fne 放入运行目录 libs/ert/native/win32/（或 lib/win32），或在 settings.json 中配置有效的支持库目录后重新启动。";
         std::fprintf(stderr, "[easycore_ide] FATAL: 缺少 ERT 运行时— %s\n",
                      app.fne_init_error.empty() ? "未找到核心支持库" : app.fne_init_error.c_str());
-        const alg_window saved_win = app.window;
-        app.window = 0; // 作为独立顶层错误提示窗显示，主窗口保持隐藏
-        auto sess = easycore_ide::open_ide_message_dialog(
-            app,
-            "无法启动" OE_IDE,
-            "缺少 ERT 运行时",
-            detail.c_str(),
-            "请安装或配置有效的核心支持库后重新启动 IDE。",
-            ALG_MDLG_BUTTON_OK,
-            nullptr,
-            [engine](int32_t, bool) { alg_quit(engine); },
-            /*show=*/false);
-        app.window = saved_win;
-        if (sess && sess->win) {
-            auto prev_cleanup = std::move(sess->cleanup);
-            sess->cleanup = [prev_cleanup = std::move(prev_cleanup), engine]() {
-                if (prev_cleanup) prev_cleanup();
-                alg_quit(engine);
-            };
-            easycore_ide::finalize_and_show_dialog(std::move(sess), true);
-            (void)alg_run(engine);
+        if (!smoke_startup) {
+            const alg_window saved_win = app.window;
+            app.window = 0; // 作为独立顶层错误提示窗显示，主窗口保持隐藏
+            auto sess = easycore_ide::open_ide_message_dialog(
+                app,
+                "无法启动" OE_IDE,
+                "缺少 ERT 运行时",
+                detail.c_str(),
+                "请安装或配置有效的核心支持库后重新启动 IDE。",
+                ALG_MDLG_BUTTON_OK,
+                nullptr,
+                [engine](int32_t, bool) { alg_quit(engine); },
+                /*show=*/false);
+            app.window = saved_win;
+            if (sess && sess->win) {
+                auto prev_cleanup = std::move(sess->cleanup);
+                sess->cleanup = [prev_cleanup = std::move(prev_cleanup), engine]() {
+                    if (prev_cleanup) prev_cleanup();
+                    alg_quit(engine);
+                };
+                easycore_ide::finalize_and_show_dialog(std::move(sess), true);
+                (void)alg_run(engine);
+            }
         }
         rc = 3;
+    } else if (smoke_startup) {
+        if (open_e_path) {
+            easycore_ide::request_open_eproject(app, open_e_path, true);
+        }
+        easycore_ide::load_startup_trusted_default_libraries(app);
+        if (!open_e_path) {
+            easycore_ide::enter_empty_workspace(app);
+        }
+        easycore_ide::sync_native_form(app);
+        rc = 0;
     } else {
         if (open_e_path) {
             easycore_ide::request_open_eproject(app, open_e_path, true);
@@ -232,7 +420,9 @@ int main(int argc, char** argv) {
 #endif
     }
 
-    easycore_ide::save_ide_ui_state(app);
+    if (!smoke_startup) {
+        easycore_ide::save_ide_ui_state(app);
+    }
     easycore_ide::shutdown_ai_panel(app);
     easycore_ide::stop_mouse_gesture_timer(app);
     easycore_ide::stop_async_probe_libraries(app);

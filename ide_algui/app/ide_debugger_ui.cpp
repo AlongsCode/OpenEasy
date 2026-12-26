@@ -1006,6 +1006,8 @@ void refresh_debug_stack_panel(IdeApp& app) {
                           f.stmt_index + 1, static_cast<unsigned>(f.stmt_offset));
         } else if (f.stmt_offset != 0xFFFFFFFFu) {
             std::snprintf(loc_buf, sizeof(loc_buf), "+0x%X", static_cast<unsigned>(f.stmt_offset));
+        } else if (f.frame_ebp > 0xFFFFFFFFull) {
+            std::snprintf(loc_buf, sizeof(loc_buf), "RBP=0x%016llX", static_cast<unsigned long long>(f.frame_ebp));
         } else {
             std::snprintf(loc_buf, sizeof(loc_buf), "EBP=0x%08X", static_cast<unsigned>(f.frame_ebp));
         }

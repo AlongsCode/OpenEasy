@@ -248,6 +248,22 @@ void sync_statusbar_context_only(IdeApp& app, const char* override_text) {
 }
 
 
+void sync_statusbar_drag_preview(IdeApp& app, const char* msg, const char* ctx) {
+    if (!app.statusbar) return;
+    algui::StatusBar sb(app.statusbar);
+    if (msg && msg[0] != '\0') sb.panel_text(0, msg);
+    if (ctx && ctx[0] != '\0') {
+        if (ctx[0] == '\t') {
+            sb.panel_text(1, ctx);
+        } else {
+            std::string t = "\t";
+            t += ctx;
+            sb.panel_text(1, t.c_str());
+        }
+    }
+}
+
+
 core::BuildArch active_build_arch(const IdeApp& app) noexcept {
     return core::parse_build_arch_key(app.general_settings.target_arch);
 }

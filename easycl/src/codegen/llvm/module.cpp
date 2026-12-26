@@ -282,7 +282,7 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
     const bool dll = target.isDllLike();
     const bool dynamicLink = target.isDynamic();
     const bool emitDebug = target.debug == SourceDebug::CodeView && dynamicLink &&
-                           target.isWindows() && target.isX86();
+                           target.isWindows();
     const auto main = model.mainMethod;
     const auto *startup = model.FindHandler(main);
     if (!p.windowEntry && (!dll || main) &&
@@ -321,8 +321,8 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
     if (emitDebug) {
         static_assert(EASY_DEBUG_TEXT_CAPACITY == source_debug::wire::MaxText + 1);
         out << "%EasyDebugTextPool = type { i32, i32, [" << (sizeof(EasyDebugTextPool) - 8) << " x i8] }\n"
-               "@easy_dbg_text = internal global %EasyDebugTextPool zeroinitializer, align 4\n"
-               "@easy_dbg_threads = internal global [" << (sizeof(EasyDebugThread) * EASY_DEBUG_THREAD_SLOTS) << " x i8] zeroinitializer, align 4\n"
+               "@easy_dbg_text = internal global %EasyDebugTextPool zeroinitializer, align 8\n"
+               "@easy_dbg_threads = internal global [" << (sizeof(EasyDebugThread) * EASY_DEBUG_THREAD_SLOTS) << " x i8] zeroinitializer, align 8\n"
                "declare void @easy_dyn_debug_ready(ptr, ptr, ptr)\n"
                "declare void @easy_dyn_debug_enter(ptr, ptr)\n"
                "declare void @easy_dyn_debug_leave(ptr)\n"

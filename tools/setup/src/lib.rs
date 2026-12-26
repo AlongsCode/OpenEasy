@@ -108,7 +108,7 @@ fn ordinary(p: &Path) -> io::Result<bool> {
     }
 }
 
-fn installed(root: &Path) -> Result<Option<Manifest>> {
+fn installed(root: &Path, overwrite: bool) -> Result<Option<Manifest>> {
     if !root.is_dir() {
         return Err("安装路径已存在且不是目录。请选择空目录或已有安装目录。".into());
     }
@@ -117,6 +117,16 @@ fn installed(root: &Path) -> Result<Option<Manifest>> {
     }
     let index = root.join(INDEX);
     let uninstaller = root.join(UNINSTALL);
+    if overwrite {
+        if ordinary(&index)? && index.is_file() {
+            if let Ok(raw) = fs::read(&index) {
+                if let Ok(m) = entries(&raw) {
+                    return Ok(Some(m));
+                }
+            }
+        }
+        return Ok(Some(BTreeMap::new()));
+    }
     if !ordinary(&index)? || !index.is_file() || !ordinary(&uninstaller)? || !uninstaller.is_file() {
         return Err("此目录已有文件，且不是可升级的安装目录。请选择空目录，原有文件不会被覆盖。".into());
     }
@@ -256,35 +266,40 @@ struct UpgradePlan {
     prune_dirs: BTreeSet<PathBuf>,
 }
 
-fn plan_upgrade(root: &Path, old: &Manifest, new: &Manifest) -> Result<UpgradePlan> {
+fn plan_upgrade(root: &Path, old: &Manifest, new: &Manifest, overwrite: bool) -> Result<UpgradePlan> {
     let mut replace = Vec::new();
     let mut install_new = Vec::new();
     let mut prune_dirs = BTreeSet::new();
     for (key, new_entry) in new {
         match inspect_new_target(root, &new_entry.path, old, new, &mut prune_dirs)? {
             TargetState::File(actual) => {
-                let Some(old_entry) = old.get(key) else {
-                    return Err(format!(
-                        "升级冲突：{} 已被修改或不是安装器管理的文件。请备份后改选空目录。",
-                        new_entry.path
-                    )
-                    .into());
-                };
-                if actual == new_entry.digest && old_entry.path == new_entry.path {
-                    continue;
+                if let Some(old_entry) = old.get(key) {
+                    if actual == new_entry.digest && old_entry.path == new_entry.path {
+                        continue;
+                    }
+                    if !overwrite && actual != old_entry.digest && actual != new_entry.digest {
+                        return Err(format!(
+                            "升级冲突：{} 已被修改或不是安装器管理的文件。请备份后改选空目录。",
+                            new_entry.path
+                        )
+                        .into());
+                    }
+                    replace.push(old_entry.path.clone());
+                    if old_entry.path != new_entry.path {
+                        collect_ancestors(root, &old_entry.path, &mut prune_dirs);
+                    }
+                    install_new.push(new_entry.path.clone());
+                } else {
+                    if !overwrite {
+                        return Err(format!(
+                            "升级冲突：{} 已被修改或不是安装器管理的文件。请备份后改选空目录。",
+                            new_entry.path
+                        )
+                        .into());
+                    }
+                    replace.push(new_entry.path.clone());
+                    install_new.push(new_entry.path.clone());
                 }
-                if actual != old_entry.digest && actual != new_entry.digest {
-                    return Err(format!(
-                        "升级冲突：{} 已被修改或不是安装器管理的文件。请备份后改选空目录。",
-                        new_entry.path
-                    )
-                    .into());
-                }
-                replace.push(old_entry.path.clone());
-                if old_entry.path != new_entry.path {
-                    collect_ancestors(root, &old_entry.path, &mut prune_dirs);
-                }
-                install_new.push(new_entry.path.clone());
             }
             TargetState::Missing | TargetState::RemovableDir => {
                 install_new.push(new_entry.path.clone());
@@ -359,14 +374,23 @@ fn apply_upgrade_with<F>(
     stage: &Path,
     old: &Manifest,
     new: &Manifest,
+    overwrite: bool,
     mut rename: F,
 ) -> Result<()>
 where
     F: FnMut(&Path, &Path) -> io::Result<()>,
 {
-    let mut plan = plan_upgrade(root, old, new)?;
-    plan.replace.push(INDEX.into());
-    plan.replace.push(UNINSTALL.into());
+    let mut plan = plan_upgrade(root, old, new, overwrite)?;
+    for special in [INDEX, UNINSTALL] {
+        let p = root.join(special);
+        if ordinary(&p)? {
+            if p.is_file() {
+                plan.replace.push(special.into());
+            } else {
+                return Err(format!("升级冲突：{special} 已存在且不是普通文件").into());
+            }
+        }
+    }
     plan.install_new.push(INDEX.into());
     plan.install_new.push(UNINSTALL.into());
 
@@ -451,16 +475,16 @@ where
     Ok(())
 }
 
-fn apply_upgrade(root: &Path, stage: &Path, old: &Manifest, new: &Manifest) -> Result<()> {
-    apply_upgrade_with(root, stage, old, new, |from, to| fs::rename(from, to))
+fn apply_upgrade(root: &Path, stage: &Path, old: &Manifest, new: &Manifest, overwrite: bool) -> Result<()> {
+    apply_upgrade_with(root, stage, old, new, overwrite, |from, to| fs::rename(from, to))
 }
 
-fn unpack(root: &Path, expected: &str, total: u64, report: Report) -> Result<()> {
+fn unpack(root: &Path, expected: &str, total: u64, report: Report, overwrite: bool) -> Result<()> {
     let parent = root.parent().ok_or("请指定一个新的安装目录")?;
     if !root.is_absolute() || root.file_name().is_none() {
         return Err("请选择绝对路径".into());
     }
-    let old = if ordinary(root)? { installed(root)? } else { None };
+    let old = if ordinary(root)? { installed(root, overwrite)? } else { None };
     fs::create_dir_all(parent)?;
     let stage = tempfile::Builder::new()
         .prefix(".easymaxcore-")
@@ -476,7 +500,7 @@ fn unpack(root: &Path, expected: &str, total: u64, report: Report) -> Result<()>
         return Err("压缩包内容与发行清单不符".into());
     }
     if let Some(old) = &old {
-        plan_upgrade(root, old, &entries)?;
+        plan_upgrade(root, old, &entries, overwrite)?;
     }
     let mut done = 0;
     let mut buffer = vec![0u8; 256 * 1024];
@@ -525,7 +549,7 @@ fn unpack(root: &Path, expected: &str, total: u64, report: Report) -> Result<()>
     }
     let empty = ordinary(root)?;
     if let Some(old) = old {
-        apply_upgrade(root, stage.path(), &old, &entries)?;
+        apply_upgrade(root, stage.path(), &old, &entries, overwrite)?;
         let stage_path = stage.path().to_path_buf();
         if let Err(e) = stage.close() {
             return Err(format!(
@@ -607,8 +631,9 @@ fn remove(root: &Path, expected: &str) -> Result<()> {
 // C++ passes NUL-terminated UTF-8 and owns the error buffer for the duration
 // of the call. The progress callback only touches atomic counters.
 #[no_mangle]
-pub unsafe extern "C" fn setup_payload(
+pub unsafe extern "C" fn setup_payload_ex(
     uninstall: bool,
+    overwrite: bool,
     path: *const c_char,
     expected: *const c_char,
     total: u64,
@@ -622,7 +647,7 @@ pub unsafe extern "C" fn setup_payload(
         if uninstall {
             remove(root, hash)
         } else {
-            unpack(root, hash, total, report)
+            unpack(root, hash, total, report, overwrite)
         }
     });
     let message = match result {
@@ -639,6 +664,19 @@ pub unsafe extern "C" fn setup_payload(
         *error.add(size) = 0;
     }
     false
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn setup_payload(
+    uninstall: bool,
+    path: *const c_char,
+    expected: *const c_char,
+    total: u64,
+    report: Report,
+    error: *mut u8,
+    capacity: usize,
+) -> bool {
+    setup_payload_ex(uninstall, false, path, expected, total, report, error, capacity)
 }
 
 #[cfg(test)]
@@ -700,7 +738,7 @@ mod tests {
         }
         write(&stage.join(INDEX), "new index");
         write(&stage.join(UNINSTALL), "new uninstaller");
-        apply_upgrade(&root, &stage, &old, &new).unwrap();
+        apply_upgrade(&root, &stage, &old, &new, false).unwrap();
         assert_eq!(fs::read_to_string(root.join("a.bin")).unwrap(), "new-a");
         assert_eq!(fs::read_to_string(root.join("new.bin")).unwrap(), "new");
         assert!(!root.join("old/deep/old.bin").exists());
@@ -734,7 +772,7 @@ mod tests {
         write(&stage.join(UNINSTALL), "new uninstaller");
         let old = BTreeMap::from([owned("a.bin", "old-a"), owned("b.bin", "old-b")]);
         let new = BTreeMap::from([owned("a.bin", "new-a"), owned("b.bin", "new-b")]);
-        assert!(apply_upgrade(&root, &stage, &old, &new).is_err());
+        assert!(apply_upgrade(&root, &stage, &old, &new, false).is_err());
         assert_eq!(fs::read_to_string(root.join("a.bin")).unwrap(), "old-a");
         assert_eq!(fs::read_to_string(root.join("b.bin")).unwrap(), "old-b");
         assert_eq!(fs::read_to_string(root.join("user.txt")).unwrap(), "mine");
@@ -759,7 +797,7 @@ mod tests {
         let old = BTreeMap::from([owned("a.bin", "old-a"), owned("b.bin", "old-b")]);
         let new = BTreeMap::from([owned("a.bin", "new-a"), owned("b.bin", "new-b")]);
 
-        let err = apply_upgrade_with(&root, &stage, &old, &new, |from, to| {
+        let err = apply_upgrade_with(&root, &stage, &old, &new, false, |from, to| {
             // Simulate a restore failure when moving a.bin back out of backup.
             let from_backup = from
                 .components()
@@ -808,7 +846,7 @@ mod tests {
         write(&stage.join("a.bin"), "new-a");
         let old = BTreeMap::new();
         let new = BTreeMap::from([owned("a.bin", "new-a")]);
-        assert!(apply_upgrade(&root, &stage, &old, &new).is_err());
+        assert!(apply_upgrade(&root, &stage, &old, &new, false).is_err());
         assert_eq!(fs::read_to_string(root.join("a.bin")).unwrap(), "user file");
         assert!(stage.join("a.bin").is_file());
     }
@@ -842,7 +880,7 @@ mod tests {
             owned("docs/guide.txt", "guide-v2"),
         ]);
 
-        apply_upgrade(&root, &stage, &old, &new).unwrap();
+        apply_upgrade(&root, &stage, &old, &new, false).unwrap();
 
         let root_names: BTreeSet<String> = fs::read_dir(&root)
             .unwrap()
@@ -886,7 +924,7 @@ mod tests {
         write(&stage.join(UNINSTALL), "new uninstaller");
         let old1 = BTreeMap::from([owned("slot", "old-file")]);
         let new1 = BTreeMap::from([owned("slot/child.txt", "new-child")]);
-        apply_upgrade(&root, &stage, &old1, &new1).unwrap();
+        apply_upgrade(&root, &stage, &old1, &new1, false).unwrap();
         assert!(root.join("slot").is_dir());
         assert_eq!(fs::read_to_string(root.join("slot/child.txt")).unwrap(), "new-child");
 
@@ -899,7 +937,7 @@ mod tests {
         // Intentionally omit `slot/child.txt` from stage_rb so rename fails after creating `slot/`.
         write(&stage_rb.join(INDEX), "new index");
         write(&stage_rb.join(UNINSTALL), "new uninstaller");
-        assert!(apply_upgrade(&root_rb, &stage_rb, &old1, &new1).is_err());
+        assert!(apply_upgrade(&root_rb, &stage_rb, &old1, &new1, false).is_err());
         assert!(root_rb.join("slot").is_file());
         assert_eq!(fs::read_to_string(root_rb.join("slot")).unwrap(), "old-file");
 
@@ -914,7 +952,7 @@ mod tests {
         write(&stage2.join(UNINSTALL), "new uninstaller");
         let old2 = BTreeMap::from([owned("bundle/sub/item.txt", "old-item")]);
         let new2 = BTreeMap::from([owned("bundle", "new-bundle-file")]);
-        apply_upgrade(&root2, &stage2, &old2, &new2).unwrap();
+        apply_upgrade(&root2, &stage2, &old2, &new2, false).unwrap();
         assert!(root2.join("bundle").is_file());
         assert_eq!(fs::read_to_string(root2.join("bundle")).unwrap(), "new-bundle-file");
 
@@ -928,7 +966,7 @@ mod tests {
         write(&stage3.join("bundle"), "new-bundle-file");
         write(&stage3.join(INDEX), "new index");
         write(&stage3.join(UNINSTALL), "new uninstaller");
-        assert!(apply_upgrade(&root3, &stage3, &old2, &new2).is_err());
+        assert!(apply_upgrade(&root3, &stage3, &old2, &new2, false).is_err());
         assert_eq!(fs::read_to_string(root3.join("bundle/user.txt")).unwrap(), "keep-me");
     }
 
@@ -937,7 +975,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let file_root = tmp.path().join("not-a-dir");
         fs::write(&file_root, "plain file").unwrap();
-        let err = installed(&file_root).unwrap_err().to_string();
+        let err = installed(&file_root, false).unwrap_err().to_string();
         assert!(err.contains("不是目录"), "unexpected error: {err}");
     }
 
@@ -959,7 +997,7 @@ mod tests {
         write(&stage.join(UNINSTALL), "new uninstaller");
         let old = BTreeMap::from([owned("EasyLens.exe", "old-ide")]);
         let new = BTreeMap::from([owned("EasyLens.exe", "new-ide")]);
-        apply_upgrade(&root, &stage, &old, &new).unwrap();
+        apply_upgrade(&root, &stage, &old, &new, false).unwrap();
         assert_eq!(fs::read_to_string(root.join("EasyLens.exe")).unwrap(), "new-ide");
 
         // Now hold a running-image-like handle (read/delete shared, write denied -> ERROR_SHARING_VIOLATION).
@@ -973,8 +1011,58 @@ mod tests {
             .open(root.join("EasyLens.exe"))
             .unwrap();
         let new2 = BTreeMap::from([owned("EasyLens.exe", "v3-ide")]);
-        let err = apply_upgrade(&root, &stage2, &new, &new2).unwrap_err().to_string();
+        let err = apply_upgrade(&root, &stage2, &new, &new2, false).unwrap_err().to_string();
         assert!(err.contains("被占用"), "expected sharing violation error, got: {err}");
         assert_eq!(fs::read_to_string(root.join(INDEX)).unwrap(), "new index");
+    }
+
+    #[test]
+    fn overwrite_replaces_online_updated_and_portable_files_while_preserving_user_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("install");
+        let stage = tmp.path().join("stage");
+        // Simulate an install that received an online auto-update (CHANGELOG.md & EasyLens.exe
+        // no longer match old ert-manifest.json) plus a new file not in old manifest + user files.
+        write(&root.join("EasyLens.exe"), "v0.0.30-online");
+        write(&root.join("CHANGELOG.md"), "v0.0.30-online-log");
+        write(&root.join("ai/AGENTS.md"), "online-added-file");
+        write(&root.join("ecom/my_mod.ec"), "user-module");
+        write(&root.join("user.txt"), "keep-me");
+        write(&root.join(INDEX), "old-index");
+
+        write(&stage.join("EasyLens.exe"), "v0.0.31");
+        write(&stage.join("CHANGELOG.md"), "v0.0.31-log");
+        write(&stage.join("ai/AGENTS.md"), "v0.0.31-agents");
+        write(&stage.join(INDEX), "new-index");
+        write(&stage.join(UNINSTALL), "new-uninstaller");
+
+        let old = BTreeMap::from([
+            owned("EasyLens.exe", "v0.0.28"),
+            owned("CHANGELOG.md", "v0.0.28-log"),
+        ]);
+        let new = BTreeMap::from([
+            owned("EasyLens.exe", "v0.0.31"),
+            owned("CHANGELOG.md", "v0.0.31-log"),
+            owned("ai/AGENTS.md", "v0.0.31-agents"),
+        ]);
+
+        // Strict mode still refuses modified files.
+        assert!(apply_upgrade(&root, &stage, &old, &new, false).is_err());
+        // Overwrite mode succeeds even without Uninstall.exe and replaces only release paths.
+        apply_upgrade(&root, &stage, &old, &new, true).unwrap();
+        assert_eq!(fs::read_to_string(root.join("EasyLens.exe")).unwrap(), "v0.0.31");
+        assert_eq!(fs::read_to_string(root.join("CHANGELOG.md")).unwrap(), "v0.0.31-log");
+        assert_eq!(fs::read_to_string(root.join("ai/AGENTS.md")).unwrap(), "v0.0.31-agents");
+        assert_eq!(fs::read_to_string(root.join(INDEX)).unwrap(), "new-index");
+        assert_eq!(fs::read_to_string(root.join(UNINSTALL)).unwrap(), "new-uninstaller");
+        // User data is untouched.
+        assert_eq!(fs::read_to_string(root.join("ecom/my_mod.ec")).unwrap(), "user-module");
+        assert_eq!(fs::read_to_string(root.join("user.txt")).unwrap(), "keep-me");
+
+        // Portable dir without manifest or uninstaller is accepted in overwrite mode.
+        let portable = tmp.path().join("portable");
+        write(&portable.join("EasyLens.exe"), "portable-old");
+        let parsed = installed(&portable, true).unwrap();
+        assert!(parsed.is_some());
     }
 }

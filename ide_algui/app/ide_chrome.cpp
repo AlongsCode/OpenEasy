@@ -1190,9 +1190,23 @@ void setup_title_menu(IdeApp& app) {
     for (const auto& it : items) algui_menu_bar_add(app.menu_bar, it.title, it.menu);
     alg_rect last{};
     if (algui_menu_bar_item_rect(app.menu_bar, 9, &last)) {
-        alg_window_title_custom_slot(app.window, std::ceil(last.x - b.x + last.w));
+        const float menu_w = std::ceil(last.x - b.x + last.w);
+        constexpr float kModGap = 4.0f;
+        constexpr float kModW = 54.0f;
+        alg_window_title_custom_slot(app.window, menu_w + kModGap + kModW);
         const alg_rect fb = alg_widget_get_bounds(slot);
-        alg_widget_set_bounds(app.menu_bar, &fb);
+        const alg_rect mb_rc{fb.x, fb.y, menu_w, fb.h};
+        alg_widget_set_bounds(app.menu_bar, &mb_rc);
+        const alg_rect mod_rc{fb.x + menu_w + kModGap, fb.y + 4.0f, kModW, std::max(18.0f, fb.h - 8.0f)};
+        app.module_quick_btn = alg_button_create(slot, &mod_rc, "模块 ▾");
+        if (app.module_quick_btn) {
+            alg_widget_set_focusable(app.module_quick_btn, 0);
+            style_title_module_quick_button(app);
+            algui_tooltip_attach(app.module_quick_btn, "快捷模块面板 (Alt+M)：自动加载 / 常用收藏 / ecom 命令搜索");
+            alg_widget_on_click(app.module_quick_btn, [](alg_widget, void* u) {
+                toggle_module_quick_dropdown(*static_cast<IdeApp*>(u));
+            }, &app);
+        }
     }
 
     // 标题栏右上角（最小化按钮左侧）：日夜主题快速切换开关
@@ -1228,7 +1242,10 @@ void layout_title_theme_switch(IdeApp& app) {
     const float sx = min_b.x - kSwW - 10.0f;
     const float sy = bar_b.y + (bar_b.h - kSwH) * 0.5f;
     float left_limit = 36.0f;
-    if (app.menu_bar && alg_widget_is_visible(app.menu_bar)) {
+    if (app.module_quick_btn && alg_widget_is_visible(app.module_quick_btn)) {
+        const alg_rect mq = alg_widget_get_bounds(app.module_quick_btn);
+        left_limit = std::max(left_limit, mq.x + mq.w + 8.0f);
+    } else if (app.menu_bar && alg_widget_is_visible(app.menu_bar)) {
         const alg_rect mb = alg_widget_get_bounds(app.menu_bar);
         left_limit = mb.x + mb.w + 8.0f;
     }
@@ -3257,8 +3274,13 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         }
     }
 
-    // 7) 窗口级快捷键表（XP TranslateAccelerator 模型）与初始主题/选中页落定
+    // 7) 窗口级快捷键表（XP TranslateAccelerator 模型）、拖放与初始主题/选中页落定
     install_ide_accelerators(app);
+    alg_window_set_drop_files_handler(app.window, [](alg_window, const char* const* paths_utf8, int32_t count, float, float, void* u) {
+        if (auto* a = static_cast<IdeApp*>(u)) {
+            handle_ide_dropped_files(*a, paths_utf8, count);
+        }
+    }, &app);
     layout_title_theme_switch(app);
     alg_window_on_resize(app.window, [](alg_window, float, float, void* u) {
         auto& a = *static_cast<IdeApp*>(u);

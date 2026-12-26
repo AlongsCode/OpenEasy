@@ -889,6 +889,7 @@ void apply_ide_theme(IdeApp& app) {
         alg_widget_set_style_color_all(app.menu_bar, ALGUI_STYLE_MENU_BAR_OPEN_BG,
                                        lt ? alg_color{214, 214, 226, 255} : alg_color{64, 64, 64, 255});
     }
+    style_title_module_quick_button(app);
     for (alg_widget m : app.popup_menus) {
         if (!m) continue;
         alg_widget_set_style_color_all(m, ALGUI_STYLE_MENU_BG,

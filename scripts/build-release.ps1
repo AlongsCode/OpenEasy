@@ -16,7 +16,7 @@ if ((Test-Path -LiteralPath $dest) -and
      (Get-ChildItem -LiteralPath $dest -Force | Select-Object -First 1))) {
     throw "Choose an empty release directory. Existing files would hide missing outputs: $dest"
 }
-& "$PSScriptRoot\sync-bin.ps1" -BinDir $dest -LlvmBin $LlvmBin -BuildIde -BuildEasycl -BuildRuntime -BuildThirdrt -BuildJavaEdk -BuildLinuxIde:$IncludeLinuxIde -WithoutLinuxIde:(!$IncludeLinuxIde) -WithoutMigration:$WithoutMigration -ValidateRelease
+& "$PSScriptRoot\sync-bin.ps1" -BinDir $dest -LlvmBin $LlvmBin -Clean -BuildIde -BuildEasycl -BuildRuntime -BuildThirdrt -BuildJavaEdk -BuildLinuxIde:$IncludeLinuxIde -WithoutLinuxIde:(!$IncludeLinuxIde) -WithoutMigration:$WithoutMigration -ValidateRelease
 $options = @()
 if ($WithoutMigration) { $options += '--without-migration' }
 & python -X utf8 "$PSScriptRoot\test_matrix.py" --bin $dest --full --ide-test "$root\ide_algui\build-x64\easy_ide_core_test.exe" @options

@@ -4,6 +4,7 @@ EXPORTS
     EnterCriticalSection
     ExitProcess
     FreeLibrary
+    GetCurrentThreadId
     GetEnvironmentVariableW
     GetLocaleInfoW
     GetModuleFileNameW

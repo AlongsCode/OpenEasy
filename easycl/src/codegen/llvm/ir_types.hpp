@@ -111,9 +111,9 @@ struct IrTypes {
     bool isDynamicLink() const { return target.isDynamic(); }
     bool emitCodeViewDebug() const {
         return target.debug == config::SourceDebug::CodeView &&
-               target.isDynamic() && target.isWindows() && target.isX86();
+               target.isDynamic() && target.isWindows();
     }
-    const char *stackAlign() const { return emitCodeViewDebug() ? "4" : "8"; }
+    const char *stackAlign() const { return (emitCodeViewDebug() && target.isX86()) ? "4" : "8"; }
     const char *userCallingConvention() const { return target.usesX86Stdcall() ? "x86_stdcallcc " : ""; }
     u32 libraryTranscodeCp(u16 library) const {
         if (!target.usesBoundaryTranscode() || library == 0 || library >= libraries.size() || !libraries[library])

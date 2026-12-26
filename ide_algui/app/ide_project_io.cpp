@@ -2,6 +2,8 @@
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
 #include "ide_core/ide_libmeta_adapter.hpp"
+#include "ide_core/ide_module_catalog.hpp"
+#include "ide_core/ide_productivity.hpp"
 #include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include <edk/lib_package.hpp>
@@ -21,6 +23,7 @@
 namespace easycore_ide {
 
 void reload_open_resources_tab(IdeApp& app);
+void reload_open_constants_tab(IdeApp& app);
 
 static bool sync_selected_form(IdeApp& app, size_t form_idx, bool active) {
     std::vector<core::FormUnitSnapshot> snaps;
@@ -1992,6 +1995,29 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
     if (kind == core::ProjectTemplateKind::WinForm && active_build_arch(app) == core::BuildArch::LinuxX64)
         app.general_settings.target_arch = core::build_arch_key(core::BuildArch::X64);
 
+    // 新建非模块工程时自动引用用户配置的「自动加载」易模块（无头自检模式跳过以保持测试确定性）
+    std::vector<std::string> auto_loaded_names;
+    if (!app.suppress_mru_persist &&
+        !app.general_settings.auto_load_modules.empty() &&
+        kind != core::ProjectTemplateKind::WinModule &&
+        kind != core::ProjectTemplateKind::LinuxModule) {
+        namespace fs = std::filesystem;
+        for (const auto& mod_path : app.general_settings.auto_load_modules) {
+            if (mod_path.empty()) continue;
+            std::error_code mec;
+            const fs::path mp = core::utf8_to_fs_path(mod_path);
+            if (!fs::is_regular_file(mp, mec) || mec) continue;
+            const std::string pw = core::lookup_saved_module_password(
+                app.general_settings.saved_module_passwords, mod_path);
+            std::string add_err;
+            if (core::add_module_reference(doc.raw, mod_path, pw, add_err)) {
+                auto_loaded_names.push_back(core::fs_path_to_utf8(mp.filename()));
+            } else if (!add_err.empty()) {
+                log_out(app, ALG_CONSOLE_WARN, "自动加载模块失败 [" + mod_path + "]: " + add_err);
+            }
+        }
+    }
+
     // 指定创建路径：新工程直接落盘到该目录（e26 文本工程，目录名作为工程名）
     if (!project_dir_utf8.empty()) {
         namespace fs = std::filesystem;
@@ -2047,6 +2073,14 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
         remember_ide_file_dialog_dir(app, ALGUI_FILE_DLG_FOLDER, dir_utf8);
     }
     install_project_doc(app, std::move(doc), /*trusted=*/true, /*open_designer_if_form=*/true);
+    if (!auto_loaded_names.empty()) {
+        std::string joined;
+        for (size_t i = 0; i < auto_loaded_names.size(); ++i) {
+            if (i > 0) joined += ", ";
+            joined += auto_loaded_names[i];
+        }
+        log_out(app, ALG_CONSOLE_INFO, "已自动加载常用模块: " + joined);
+    }
     if (!app.project_doc.path_utf8.empty()) {
         log_out(app, ALG_CONSOLE_INFO,
                 std::string("已新建 ") + core::template_kind_title(kind) + " 工程: " + app.project_doc.path_utf8);
@@ -2243,6 +2277,114 @@ void request_open_eproject_dialog(IdeApp& app) {
     (void)confirm_project_change(app, "打开工程", [&app]() {
         defer_ui_task(app, [&app]() { request_open_eproject_dialog_confirmed(app); });
     });
+}
+
+
+void handle_ide_dropped_files(IdeApp& app, const char* const* paths_utf8, int32_t count) {
+    if (!paths_utf8 || count <= 0) return;
+    if (app.debug_readonly) {
+        show_ide_toast(app, "调试只读状态下暂不支持拖放导入。", 1);
+        return;
+    }
+    namespace fs = std::filesystem;
+    auto lower_ext = [](const fs::path& p) {
+        std::string ext = core::fs_path_to_utf8(p.extension());
+        for (char& ch : ext) {
+            if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        return ext;
+    };
+
+    std::string project_to_open;
+    std::vector<std::string> ec_files;
+    std::vector<std::string> asset_files;
+
+    for (int32_t i = 0; i < count; ++i) {
+        if (!paths_utf8[i] || !paths_utf8[i][0]) continue;
+        const std::string raw(paths_utf8[i]);
+        const fs::path p = core::utf8_to_fs_path(raw);
+        std::error_code ec;
+        if (fs::is_directory(p, ec)) {
+            if (project_to_open.empty()) {
+                for (const auto& ent : fs::directory_iterator(p, ec)) {
+                    if (ec) break;
+                    if (!ent.is_regular_file(ec)) continue;
+                    if (lower_ext(ent.path()) == ".eproj") {
+                        project_to_open = core::fs_path_to_utf8(ent.path());
+                        break;
+                    }
+                }
+            }
+            if (project_to_open.empty()) asset_files.push_back(raw);
+            continue;
+        }
+        const std::string ext = lower_ext(p);
+        if (ext == ".e" || ext == ".eproj" || ext == ".ez") {
+            if (project_to_open.empty()) project_to_open = raw;
+        } else if (ext == ".ec") {
+            ec_files.push_back(raw);
+        } else {
+            asset_files.push_back(raw);
+        }
+    }
+
+    if (!project_to_open.empty()) {
+        (void)confirm_project_change(app, "打开拖放的工程", [&app, project_to_open]() {
+            defer_ui_task(app, [&app, project_to_open]() {
+                request_open_eproject(app, project_to_open, true);
+            });
+        });
+        return;
+    }
+
+    if (!ec_files.empty()) {
+        if (!app.has_loaded_project) {
+            show_ide_toast(app, "请先打开或新建一个工程，再拖放引用 .ec 模块。", 1);
+            return;
+        }
+        auto queue = std::make_shared<std::vector<std::string>>(std::move(ec_files));
+        auto idx = std::make_shared<size_t>(0);
+        auto step = std::make_shared<std::function<void()>>();
+        *step = [&app, queue, idx, step]() {
+            if (*idx >= queue->size()) return;
+            const std::string cur = (*queue)[(*idx)++];
+            reference_ec_module_interactive(app, cur, app.window, [step](bool) {
+                (*step)();
+            });
+        };
+        (*step)();
+        return;
+    }
+
+    if (!asset_files.empty()) {
+        if (!app.has_loaded_project) {
+            show_ide_toast(app, "请先打开或新建一个工程，再拖放导入资源文件。", 1);
+            return;
+        }
+        const auto plan = core::plan_batch_resource_import(app.project_doc.raw, asset_files, {}, false);
+        if (plan.empty()) {
+            show_ide_toast(app, "未找到可导入的资源文件。", 1);
+            return;
+        }
+        core::BatchResourceImportSummary summary;
+        if (core::execute_batch_resource_import(app.project_doc.raw, plan, summary)) {
+            app.project_doc.dirty = true;
+            populate_program_tree(app);
+            reload_open_resources_tab(app);
+            reload_open_constants_tab(app);
+            const int32_t total = summary.pictures_added + summary.sounds_added + summary.constants_added;
+            const std::string msg = "已通过拖放导入 " + std::to_string(total) + " 项资源"
+                "（图片 " + std::to_string(summary.pictures_added) +
+                " / 声音 " + std::to_string(summary.sounds_added) +
+                " / 常量 " + std::to_string(summary.constants_added) + "）";
+            log_out(app, ALG_CONSOLE_INFO, msg);
+            sync_status_and_title(app, msg.c_str());
+            show_ide_toast(app, msg);
+        } else {
+            const std::string err = summary.errors.empty() ? "导入失败" : summary.errors.front();
+            show_ide_toast(app, "拖放导入资源失败: " + err, 2);
+        }
+    }
 }
 
 

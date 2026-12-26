@@ -107,12 +107,32 @@ std::string infer_literal_value_type(std::string_view raw) {
     if (raw.front() == '{' && raw.back() == '}') return "字节集";
     size_t i = 0;
     if (raw[i] == '+' || raw[i] == '-') ++i;
+    if (i + 2 < raw.size() && raw[i] == '0' && (raw[i + 1] == 'x' || raw[i + 1] == 'X')) {
+        bool ok_hex = false;
+        for (size_t k = i + 2; k < raw.size(); ++k) {
+            const unsigned char hc = static_cast<unsigned char>(raw[k]);
+            if ((hc >= '0' && hc <= '9') || (hc >= 'a' && hc <= 'f') || (hc >= 'A' && hc <= 'F')) ok_hex = true;
+            else if (hc != '_') return {};
+        }
+        return ok_hex ? "整数型" : "";
+    }
+    if (i + 2 < raw.size() && raw[i] == '0' && (raw[i + 1] == 'b' || raw[i + 1] == 'B')) {
+        bool ok_bin = false;
+        for (size_t k = i + 2; k < raw.size(); ++k) {
+            const unsigned char bc = static_cast<unsigned char>(raw[k]);
+            if (bc == '0' || bc == '1') ok_bin = true;
+            else if (bc != '_') return {};
+        }
+        return ok_bin ? "整数型" : "";
+    }
     bool has_digit = false;
     bool has_dot = false;
     for (; i < raw.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(raw[i]);
         if (c >= '0' && c <= '9') {
             has_digit = true;
+        } else if (c == '_') {
+            continue;
         } else if (c == '.' && !has_dot) {
             has_dot = true;
         } else {
@@ -908,6 +928,10 @@ std::vector<Token> lex_statement(std::string_view s) {
                 i + 2 < n && is_hex(static_cast<unsigned char>(s[i + 2]))) {
                 i += 2;
                 scan_digits(true);
+            } else if (c == '0' && i + 1 < n && (s[i + 1] == 'b' || s[i + 1] == 'B') &&
+                       i + 2 < n && (s[i + 2] == '0' || s[i + 2] == '1')) {
+                i += 2;
+                while (i < n && (s[i] == '0' || s[i] == '1' || s[i] == '_')) ++i;
             } else {
                 scan_digits(false);
                 if (i + 1 < n && s[i] == '.' && is_dec(static_cast<unsigned char>(s[i + 1]))) {
@@ -973,6 +997,19 @@ std::vector<Token> lex_statement(std::string_view s) {
         // ASCII 2-char operators
         if (i + 1 < n) {
             const std::string_view two = s.substr(i, 2);
+            if (two == "+=" || two == "-=" || two == "*=" || two == "/=" || two == "\\=" || two == "%=") {
+                out.push_back(Token{TokKind::Eq, "="});
+                i += 2;
+                continue;
+            }
+            if (two == "++" || two == "--") {
+                if (!out.empty()) {
+                    out.push_back(Token{TokKind::Eq, "="});
+                    out.push_back(Token{TokKind::IntLit, "1"});
+                }
+                i += 2;
+                continue;
+            }
             if (two == "==") { out.push_back(Token{TokKind::Eq, "=="}); i += 2; continue; }
             if (two == "||") { out.push_back(Token{TokKind::Or, "||"}); i += 2; continue; }
             if (two == "!=" || two == "<>" || two == ">=" || two == "<=" || two == "?=") {

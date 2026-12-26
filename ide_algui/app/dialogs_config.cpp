@@ -1510,6 +1510,12 @@ std::unique_ptr<DialogSession> open_global_search_dialog(IdeApp& app, bool show,
                 if (!query.empty()) {
                     (void)run_project_global_search(app, query, std::max(0, scope), match_case, auto_expand, out2);
                 }
+            } else if (std::strcmp(cmd, "open_replace") == 0) {
+                char qbuf[256]{};
+                if (auto cmb = sess.find("gs_query")) algui_combo_box_text(cmb, qbuf, sizeof(qbuf));
+                if (qbuf[0]) app.last_find_query = qbuf;
+                sess.request_close();
+                defer_ui_task(app, [&app]() { (void)open_global_replace_dialog(app, true); });
             } else if (std::strcmp(cmd, "cancel") == 0) {
                 sess.request_close();
             }

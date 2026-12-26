@@ -263,8 +263,8 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
                            androidTargetCount > 1 || line.checkX64 || line.emitX64Ir ||
                            line.debug || !line.icon.empty() || !line.manifest.empty()))
         return std::unexpected(MakeError("C0001", "请选择单一 Android 目标，仅用于 compile/check/reach。"));
-    if (line.debug && (!targetAware || line.staticLink || line.targetX64 || line.targetLinuxX64 || line.emitX64Ir || line.checkX64))
-        return std::unexpected(MakeError("C0005", "--debug 需要 Win32 动态编译"));
+    if (line.debug && (!targetAware || line.staticLink || line.targetLinuxX64 || line.emitX64Ir || line.checkX64))
+        return std::unexpected(MakeError("C0005", "--debug 需要 Windows 动态编译（支持 x86 / --x64）"));
     if (line.targetX64 && (!targetAware || line.targetLinuxX64 || line.checkX64 || line.emitX64Ir))
         return std::unexpected(MakeError("C0001", "--x64 用于 compile/check/reach，不能与其他目标开关同时使用"));
     if (line.targetLinuxX64 && (!targetAware || line.checkX64 || line.emitX64Ir))

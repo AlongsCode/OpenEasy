@@ -2,6 +2,7 @@
 #include "ec_core/ec_formatter.h"
 #include "ide_core/ide_build_service.hpp"
 #include "ide_core/ide_debug_values.hpp"
+#include "ide_core/ide_module_catalog.hpp"
 #include "ide_core/ide_settings.hpp"
 #include "ide_core/ide_smart_var.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
@@ -500,6 +501,104 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
             req(timer_t && destroy_m && destroy_m->command_id == 216u &&
                 move_m == nullptr && menu_destroy == nullptr,
                 "FunctionProvider 组件按标志位继承 销毁(216) 且排除视觉方法与菜单");
+        }
+
+        // 原生十六进制/二进制字面量 + 复合赋值 (+=/-=/*=//=/\=/%=) + 自增/自减 (++/--) 编译与往返
+        {
+            IdeProjectDoc op_doc;
+            create_new_project(ProjectTemplateKind::WinConsole, "OpSugar", {}, op_doc);
+            const std::string src =
+                ".版本 2\n"
+                ".程序集 程序集1\n"
+                ".子程序 _启动子程序, 整数型\n"
+                ".局部变量 计数, 整数型\n"
+                ".局部变量 文本值, 文本型\n"
+                ".局部变量 列表, 整数型, , \"2\"\n"
+                ".局部变量 兼容, 整数型\n"
+                "计数 = 0x1A\n"
+                "计数 += 0b101\n"
+                "计数 -= 1\n"
+                "计数 *= 2\n"
+                "计数 \\= 3\n"
+                "计数 %= 7\n"
+                "计数++\n"
+                "++计数\n"
+                "计数--\n"
+                "--计数\n"
+                "计数 ＋＝ 1\n"
+                "计数＋＋\n"
+                "计数－－\n"
+                "文本值 = \"你好\"\n"
+                "文本值 += \"世界\"\n"
+                "列表 [1] = 10\n"
+                "列表 [1] += 5\n"
+                "列表 [1]++\n"
+                "兼容 = 1--2\n"
+                "返回 (计数)\n";
+            CodeCommitResult cr_op;
+            const bool committed = commit_assembly_source(op_doc.raw, 0, src, sdk, cr_op);
+            const std::string fmt_op = ec::core::format_assembly_source(op_doc.raw, 0, &sdk);
+            const bool fmt_ok = fmt_op.find("计数 ＝ 26") != std::string::npos &&
+                                fmt_op.find("计数 ＝ 计数 ＋ 5") != std::string::npos &&
+                                fmt_op.find("计数 ＝ 计数 ＋ 1") != std::string::npos &&
+                                fmt_op.find("文本值 ＝ 文本值 ＋ \"世界\"") != std::string::npos &&
+                                fmt_op.find("列表 [1] ＝ 列表 [1] ＋ 5") != std::string::npos &&
+                                fmt_op.find("兼容 ＝ 1 ＋ 2") != std::string::npos;
+            req(committed && cr_op.ok && err_cnt(cr_op) == 0 && fmt_ok,
+                "原生 0x/0b 字面量、复合赋值 (+=/-=/*=/\\=/%=) 与 ++/-- 语义编译和 legacy 1--2 兼容");
+        }
+
+        // 模块偏好持久化 (autoLoad / favorites / passwords) + 本地 ecom 命令搜索 + 缺失模块智能匹配新版
+        {
+            const fs::path mod_dir = tmp / "ecom_catalog_test";
+            std::error_code ec;
+            fs::create_directories(mod_dir, ec);
+
+            auto write_test_ec = [&](const std::string& filename, const std::string& sub_name) -> fs::path {
+                IdeProjectDoc mdoc;
+                create_new_project(ProjectTemplateKind::WinModule, "精易模块", {}, mdoc);
+                CodeCommitResult mcr;
+                const std::string msrc =
+                    ".版本 2\n.程序集 模块集\n.子程序 " + sub_name + ", 整数型, 公开\n返回 (42)\n";
+                (void)commit_assembly_source(mdoc.raw, 0, msrc, sdk, mcr);
+                const fs::path p = mod_dir / utf8_to_fs_path(filename);
+                std::string serr;
+                (void)write_project_snapshot(mdoc, fs_path_to_utf8(p), serr);
+                return p;
+            };
+            const fs::path ec_v9 = write_test_ec("精易模块[v9.1.0].ec", "旧版接口");
+            const fs::path ec_v11 = write_test_ec("精易模块[v11.1.5].ec", "进程_极速查询ID");
+
+            const std::string settings_path = fs_path_to_utf8(tmp / "modules_pref_settings.json");
+            IdeGeneralSettings gs;
+            gs.modules_settings_explicit = true;
+            gs.auto_load_modules = {fs_path_to_utf8(ec_v11)};
+            gs.favorite_modules = {fs_path_to_utf8(ec_v11)};
+            gs.saved_module_passwords[normalize_ide_module_pref_key(fs_path_to_utf8(ec_v11))] = "secret123";
+            req(save_ide_general_settings(gs, nullptr, settings_path), "保存模块偏好至 settings.json");
+            const IdeGeneralSettings loaded_gs = load_ide_general_settings(settings_path);
+            const bool prefs_ok =
+                loaded_gs.auto_load_modules.size() == 1u &&
+                loaded_gs.favorite_modules.size() == 1u &&
+                lookup_saved_module_password(loaded_gs.saved_module_passwords, fs_path_to_utf8(ec_v11)) == "secret123";
+
+            invalidate_local_ec_module_cache();
+            const auto catalog = scan_local_ec_modules({fs_path_to_utf8(mod_dir)}, loaded_gs.saved_module_passwords, true);
+            const auto hits_pinyin = search_module_catalog(catalog, "jymk");
+            const auto hits_cmd = search_module_catalog(catalog, "进程_极速查询ID");
+            const bool search_ok = catalog.size() == 2u &&
+                                   !hits_pinyin.empty() &&
+                                   hits_cmd.size() == 1u &&
+                                   hits_cmd.front().matched_symbol == "进程_极速查询ID";
+
+            const auto auto_match = find_best_module_replacement(
+                "精易模块", "C:\\old_dir\\精易模块[v8.0.0].ec", catalog);
+            const bool match_ok = auto_match.has_value() &&
+                                  auto_match->matched_file_name == "精易模块[v11.1.5].ec" &&
+                                  normalize_module_stem_for_match("精易模块[v9.1.0].ec") ==
+                                      normalize_module_stem_for_match("精易模块[v11.1.5].ec");
+            req(prefs_ok && search_ok && match_ok,
+                "模块偏好持久化、ecom 公开命令联合搜索与缺失模块按基名自动匹配最高版本");
         }
     }
 }

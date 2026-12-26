@@ -301,6 +301,8 @@ bool Win32DesignerProvider::apply_property(IdeApp& app, int32_t row, const std::
     log_out(app, ALG_CONSOLE_INFO, msg);
     if (p.index == -1) {
         refresh_prop_target_combo(app, app.selected_live_unit);
+    } else if (is_geom_prop && !recreated_any && !root_touched) {
+        refresh_fne_property_grid_geometry(app);
     } else {
         populate_fne_property_grid(app, app.selected_live_unit);
     }
@@ -422,6 +424,16 @@ bool Win32DesignerProvider::move_unit(IdeApp& app, size_t unit_index,
     return app.fne_host.move_unit(unit_index, x, y, w, h);
 }
 
+bool Win32DesignerProvider::move_units_batch(IdeApp& app, const std::vector<UnitMoveReq>& moves) const {
+    if (moves.empty()) return false;
+    std::vector<EdkFneHost::UnitMoveSpec> specs;
+    specs.reserve(moves.size());
+    for (const auto& m : moves) {
+        specs.push_back(EdkFneHost::UnitMoveSpec{m.unit_index, m.left, m.top, m.width, m.height});
+    }
+    return app.fne_host.move_units_batch(specs);
+}
+
 void Win32DesignerProvider::resize_form(IdeApp& app, int32_t w, int32_t h) const {
     app.form_w = w;
     app.form_h = h;
@@ -436,18 +448,23 @@ bool Win32DesignerProvider::erase_selected(IdeApp& app) const {
     std::vector<uint32_t> target_ids;
     {
         const auto& live = units(app);
+        target_ids.reserve(sel.size());
         for (size_t idx : sel) {
             if (idx > 0 && idx < live.size()) target_ids.push_back(live[idx].id);
         }
     }
     size_t deleted = 0;
-    for (auto it = target_ids.rbegin(); it != target_ids.rend(); ++it) {
-        const auto& live = units(app);
-        size_t found_idx = 0;
-        for (size_t k = 1; k < live.size(); ++k) {
-            if (live[k].id == *it) { found_idx = k; break; }
+    if (app.fne_host.is_bridged() && target_ids.size() > 1u) {
+        deleted = app.fne_host.remove_units_batch(target_ids);
+    } else {
+        for (auto it = target_ids.rbegin(); it != target_ids.rend(); ++it) {
+            const auto& live = units(app);
+            size_t found_idx = 0;
+            for (size_t k = 1; k < live.size(); ++k) {
+                if (live[k].id == *it) { found_idx = k; break; }
+            }
+            if (found_idx > 0 && app.fne_host.remove_unit(found_idx)) ++deleted;
         }
-        if (found_idx > 0 && app.fne_host.remove_unit(found_idx)) ++deleted;
     }
     if (deleted == 0u) return false;
     if (has_before) push_captured_designer_undo(app, std::move(before_st));

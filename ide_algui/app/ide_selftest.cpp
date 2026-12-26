@@ -288,18 +288,124 @@ int run_self_test(IdeApp& app) {
             const char* lx = algui_code_editor_active_text(app.code_editor);
             const bool sp_exp = lx && std::string_view(lx) == "信息框 (, 0, , )" && app.sig_help.is_visible();
             alg_window_inject_text(app.window, "\"测试\"");
-            // TODO(code_editor): algui auto_paren_commit 仅认 tail_sv==")"，预填 `, 0, , )` 后在首参位直接按 Enter 会拆行
-            alg_window_inject_key_ex(app.window, ALG_KEY_END, 0, 0, 0);
+            // 首参位输入完毕后直接按 Enter，自动提交整行（不把 `, 0, , )` 拆到下一行）
             alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
             const char* c_ent = algui_code_editor_cell_text(app.code_editor, r0, 0);
             const bool ent_exp = c_ent && std::string_view(c_ent) == "信息框 (\"测试\", 0, , )";
+            const char* c_next = algui_code_editor_cell_text(app.code_editor, r0 + 1, 0);
+            const bool no_split = c_next && std::string_view(c_next).empty();
+            // 再测一次：首参输入后按 Tab 跳至第二参数槽并改写，直接按 Enter 同样不拆行
             algui_code_editor_focus_cell(app.code_editor, r0 + 1, 0, 1);
+            algui_code_editor_set_active_text(app.code_editor, "");
+            alg_window_inject_text(app.window, "xxk");
+            alg_window_inject_key_ex(app.window, ALG_KEY_SPACE, 0, 0, 0);
+            alg_window_inject_text(app.window, "\"甲\"");
+            alg_window_inject_key_ex(app.window, ALG_KEY_TAB, 0, 0, 0);
+            alg_window_inject_text(app.window, "1");
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+            const char* c_tab_ent = algui_code_editor_cell_text(app.code_editor, r0 + 1, 0);
+            const bool tab_ent_exp = c_tab_ent && std::string_view(c_tab_ent) == "信息框 (\"甲\", 1, , )";
+            algui_code_editor_focus_cell(app.code_editor, r0 + 2, 0, 1);
             algui_code_editor_set_active_text(app.code_editor, "");
             alg_window_inject_text(app.window, "信息框");
             algui_code_editor_focus_cell(app.code_editor, r0, 0, 0);
-            const char* c_blur = algui_code_editor_cell_text(app.code_editor, r0 + 1, 0);
+            const char* c_blur = algui_code_editor_cell_text(app.code_editor, r0 + 2, 0);
             const bool blur_exp = c_blur && std::string_view(c_blur) == "信息框 (, 0, , )";
-            req(sp_exp && ent_exp && blur_exp, "精准匹配 xxk 空格/回车/失焦自动补齐参数槽与默认值");
+            req(sp_exp && ent_exp && no_split && tab_ent_exp && blur_exp,
+                "精准匹配 xxk 空格/首参直接回车/Tab跳参直接回车/失焦自动补齐参数槽与默认值");
+
+            // 边界1：已有 `信息框 ()`，手动将光标点入括号中间 `信息框 (|)` 后按回车，必须对齐原版拆成两行 `信息框 (` + `)`
+            algui_code_editor_load_source(app.code_editor,
+                ".版本 2\n\n.程序集 程序集1\n\n.子程序 _对齐\n    信息框 ()\n    \n", &err_l);
+            int32_t rm = -1;
+            for (int32_t rr = 0; rr < algui_code_editor_row_count(app.code_editor); ++rr)
+                if (algui_code_editor_row_decl_kind(app.code_editor, rr) == ALGUI_CODE_DECL_NONE) { rm = rr; break; }
+            algui_code_editor_focus_cell(app.code_editor, rm, 0, 1);
+            // 手动移动光标到 `)` 前（清除自动补全尾缀态），模拟鼠标点入既有 `信息框 (|)`
+            alg_window_inject_key_ex(app.window, ALG_KEY_END, 0, 0, 0);
+            alg_window_inject_key_ex(app.window, ALG_KEY_LEFT, 0, 0, 0);
+            const bool not_auto_tail = (algui_code_editor_edit_state(app.code_editor) & ALGUI_CODE_IN_AUTO_CLOSE_TAIL) == 0;
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+            const char* sp_l = algui_code_editor_cell_text(app.code_editor, rm, 0);
+            const char* sp_r = algui_code_editor_cell_text(app.code_editor, rm + 1, 0);
+            const bool manual_split_ok = not_auto_tail &&
+                                         sp_l && std::string_view(sp_l) == "信息框 (" &&
+                                         sp_r && std::string_view(sp_r) == ")";
+
+            // 边界2：`xxk` + Space -> 键入 `"`（自动闭合）-> 键入 `测试` -> 按右方向键 `→` 跨过 `"` -> 按 Enter 不拆行；
+            // 以及直接按 Enter（未按 `→`）同样不拆行
+            algui_code_editor_load_source(app.code_editor,
+                ".版本 2\n\n.程序集 程序集1\n\n.子程序 _对齐2\n    \n    \n    \n", &err_l);
+            int32_t r2 = -1;
+            for (int32_t rr = 0; rr < algui_code_editor_row_count(app.code_editor); ++rr)
+                if (algui_code_editor_row_decl_kind(app.code_editor, rr) == ALGUI_CODE_DECL_NONE) { r2 = rr; break; }
+            algui_code_editor_focus_cell(app.code_editor, r2, 0, 1);
+            algui_code_editor_set_active_text(app.code_editor, "");
+            alg_window_inject_text(app.window, "xxk");
+            alg_window_inject_key_ex(app.window, ALG_KEY_SPACE, 0, 0, 0);
+            alg_window_inject_text(app.window, "\"");
+            alg_window_inject_text(app.window, "测试");
+            alg_window_inject_key_ex(app.window, ALG_KEY_RIGHT, 0, 0, 0);
+            const bool still_auto_tail = (algui_code_editor_edit_state(app.code_editor) & ALGUI_CODE_IN_AUTO_CLOSE_TAIL) != 0;
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+            const char* q_line_raw = algui_code_editor_cell_text(app.code_editor, r2, 0);
+            const char* q_next_raw = algui_code_editor_cell_text(app.code_editor, r2 + 1, 0);
+            const std::string q_line = q_line_raw ? q_line_raw : "";
+            const std::string q_next = q_next_raw ? q_next_raw : "";
+            // 再测直接 Enter（不按 `→`）
+            algui_code_editor_focus_cell(app.code_editor, r2 + 1, 0, 1);
+            algui_code_editor_set_active_text(app.code_editor, "");
+            alg_window_inject_text(app.window, "xxk");
+            alg_window_inject_key_ex(app.window, ALG_KEY_SPACE, 0, 0, 0);
+            alg_window_inject_text(app.window, "\"");
+            alg_window_inject_text(app.window, "直提交");
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+            const char* q2_raw = algui_code_editor_cell_text(app.code_editor, r2 + 1, 0);
+            const std::string q2_line = q2_raw ? q2_raw : "";
+            const bool quote_right_ok = still_auto_tail &&
+                                        q_line == "信息框 (\"测试\", 0, , )" &&
+                                        q_next.empty() &&
+                                        q2_line == "信息框 (\"直提交\", 0, , )";
+
+            // 选区自动包裹（Shift+Home 选中当前格内文本后键入引号与括号）
+            algui_code_editor_focus_cell(app.code_editor, r2 + 2, 0, 1);
+            algui_code_editor_set_active_text(app.code_editor, "hello");
+            alg_window_inject_key_ex(app.window, ALG_KEY_HOME, 1, 0, 0);
+            alg_window_inject_text(app.window, "\"");
+            const char* wrapped_q_raw = algui_code_editor_active_text(app.code_editor);
+            const std::string wrapped_q = wrapped_q_raw ? wrapped_q_raw : "";
+            alg_window_inject_text(app.window, "(");
+            const char* wrapped_p_raw = algui_code_editor_active_text(app.code_editor);
+            const std::string wrapped_p = wrapped_p_raw ? wrapped_p_raw : "";
+            const bool wrap_ok = (wrapped_q == "\"hello\"") && (wrapped_p == "\"(hello)\"");
+            alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
+
+            // 复合赋值/自增/0x 语句格式化不拆分
+            algui_code_editor_focus_cell(app.code_editor, r2 + 2, 0, 1);
+            algui_code_editor_set_active_text(app.code_editor, "计数+=0x1A");
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+            const char* fmt_c1_raw = algui_code_editor_cell_text(app.code_editor, r2 + 2, 0);
+            const std::string fmt_c1 = fmt_c1_raw ? fmt_c1_raw : "";
+            algui_code_editor_focus_cell(app.code_editor, r2 + 3, 0, 1);
+            algui_code_editor_set_active_text(app.code_editor, "计数++");
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+            const char* fmt_c2_raw = algui_code_editor_cell_text(app.code_editor, r2 + 3, 0);
+            const std::string fmt_c2 = fmt_c2_raw ? fmt_c2_raw : "";
+            const bool sugar_fmt_ok = fmt_c1 == "计数 += 0x1A" && fmt_c2 == "计数++";
+
+            // 顶栏「模块」快捷下拉面板开关与搜索过滤
+            toggle_module_quick_dropdown(app);
+            const bool mod_pop_open = module_quick_dropdown_is_open(app);
+            const int32_t mod_nodes = module_quick_dropdown_node_count_for_test(app);
+            set_module_quick_dropdown_query_for_test(app, "不存在的模块关键字_xyz");
+            close_module_quick_dropdown(app);
+            const bool mod_pop_closed = !module_quick_dropdown_is_open(app);
+
+            req(manual_split_ok, "信息框(|)手动点入括号中间按回车对齐原版拆行");
+            req(quote_right_ok, "xxk 空格后键入引号与右方向键跨过引号再按回车不拆行");
+            req(wrap_ok, "代码编辑器选区键入引号与括号自动包裹");
+            req(sugar_fmt_ok, "复合赋值 +=、自增 ++ 与十六进制 0x1A 语句格式化不拆分");
+            req(mod_pop_open && mod_nodes >= 3 && mod_pop_closed, "顶栏模块快捷下拉开关与分组渲染");
         }
         if (ctx.has_windows_designer) {
             bool cd = false, tm = false, pr = false;

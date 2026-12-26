@@ -1829,7 +1829,14 @@ void Compile(const project::Project &project, const config::CommandLine &line,
                         throw std::runtime_error("缺少 64 位动态支持库: libs/" +
                                                  text::WideToUtf8(runtime.stem().wstring()) + "/native/win64/" +
                                                  text::WideToUtf8(runtime.filename().wstring()));
-                    stageDependency(x64Runtime, target.parent_path() / x64Runtime.filename(), false);
+                    if (i == 0 && line.debug) {
+                        auto release = x64Runtime.filename();
+                        release.replace_extension(L".fnr");
+                        // F5 调试载体固定加载同目录的 ert.fnr。
+                        stageDependency(x64Runtime, target.parent_path() / release, true);
+                    } else {
+                        stageDependency(x64Runtime, target.parent_path() / x64Runtime.filename(), line.debug);
+                    }
                 } else if (i == 0) {
                     if (line.debug) {
                         auto release = runtime;

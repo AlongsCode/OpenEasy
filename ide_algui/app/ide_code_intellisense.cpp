@@ -901,8 +901,10 @@ bool try_normalize_statement_calls_in_editor(IdeApp& app, alg_widget ed) {
     const size_t pos = (cb >= 0 && static_cast<size_t>(cb) <= live_sv.size())
         ? static_cast<size_t>(cb) : live_sv.size();
     const std::string_view tail_sv = live_sv.substr(pos);
-    // 仅在行尾或紧邻末尾闭合括号处按回车时执行整行调用规整，保留行中回车折行拆分语义（如 `甲=0x10|&&甲>=1`）
-    const bool at_commit_tail = tail_sv.empty() || tail_sv == ")" || tail_sv == "）";
+    // 仅在行尾或光标仍紧贴自动补全括号/参数槽尾缀时执行整行调用规整；
+    // 若用户手动将光标点入既有 `信息框 (|)` 中间按回车，则保留与原版一致的拆行语义。
+    const bool in_auto_close = (algui_code_editor_edit_state(ed) & ALGUI_CODE_IN_AUTO_CLOSE_TAIL) != 0;
+    const bool at_commit_tail = tail_sv.empty() || in_auto_close;
     if (!at_commit_tail) return false;
 
     std::string next;

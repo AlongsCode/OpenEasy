@@ -250,7 +250,8 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
         BuildCompilerOptions copts; copts.manifest_mode = 1;
         const auto a_s86 = build_easycl_compile_args("s.e", "o.e", "a.exe", BuildMode::Static, BuildArch::X86, false, "/tc");
         const auto a_s64 = build_easycl_compile_args("s.e", "o.e", "a.exe", BuildMode::Static, BuildArch::X64, false, "/tc", false, &copts, "Pw1");
-        const auto a_dbg = build_easycl_compile_args("s.e", "o.e", "a.exe", BuildMode::Debug, BuildArch::X64, false, "/tc");
+        const auto a_dbg86 = build_easycl_compile_args("s.e", "o.e", "a.exe", BuildMode::Debug, BuildArch::X86, false, "/tc");
+        const auto a_dbg64 = build_easycl_compile_args("s.e", "o.e", "a.exe", BuildMode::Debug, BuildArch::X64, false, "/tc");
         const auto a_mod = build_easycl_compile_args("s.e", "o.e", "a.ec", BuildMode::Static, BuildArch::X64, true, "/tc");
         const auto a_lx  = build_easycl_compile_args("s.e", "o.e", "elf", BuildMode::Debug, BuildArch::LinuxX64, false, "/tc", true);
         const auto a_epk = build_easycl_compile_args("s.e", "o.e", "p.epk", BuildMode::Package, BuildArch::LinuxX64, false, "/tc", false, &copts, "LPw");
@@ -267,7 +268,8 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
         constexpr std::string_view kNoGuidId = "org.alongscode.openeasy.pefe899c74558f20b08bbc19bf0228c0c";
         req(has_cli_arg(a_s86, "--static") && !has_cli_arg(a_s86, "--x64") && arg_val(a_s86, "--source-origin") == "o.e" &&
                 has_cli_arg(a_s64, "--static") && has_cli_arg(a_s64, "--x64") && arg_val(a_s64, "--password") == "Pw1" &&
-                has_cli_arg(a_dbg, "--debug") && !has_cli_arg(a_dbg, "--x64") &&
+                has_cli_arg(a_dbg86, "--debug") && !has_cli_arg(a_dbg86, "--x64") &&
+                has_cli_arg(a_dbg64, "--debug") && has_cli_arg(a_dbg64, "--x64") &&
                 !has_cli_arg(a_mod, "--static") && !has_cli_arg(a_mod, "--toolchain") &&
                 has_cli_arg(a_lx, "--linux-x64") && has_cli_arg(a_lx, "--source-debug") &&
                 has_cli_arg(a_epk, "--static") && has_cli_arg(a_epk, "--linux-x64") && !has_cli_arg(a_epk, "--no-manifest") &&
@@ -348,8 +350,8 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
                 req(ok, "真实 easycl Linux x64 ELF 交叉编译与 Win64 运行库隔离防覆写");
             }
 #ifdef _WIN32
-            // 真实调试会话：静态局部变量（PrepareStaticLocals 迁移后 id &= 0x0FFFFFFF）+ 普通局部/参数/程序集/全局变量读写与跨帧隔离
-            {
+            // 真实调试会话（x86 + x64 双架构）：静态局部变量 + 普通局部/参数/程序集/全局变量读写与跨帧隔离
+            for (const BuildArch dbg_arch : {BuildArch::X86, BuildArch::X64}) {
                 IdeProjectDoc sdoc; CodeCommitResult scc;
                 (void)create_new_project(ProjectTemplateKind::WinConsole, "静态调试", {}, sdoc);
                 (void)commit_globals_source(sdoc.raw, ".版本 2\n.全局变量 全局计数, 整数型\n", sdk, scc);
@@ -366,7 +368,7 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
                 dreq.easycl_path_utf8 = ecl;
                 dreq.toolchain_root_utf8 = tc;
                 dreq.mode = BuildMode::Debug;
-                dreq.arch = BuildArch::X86;
+                dreq.arch = dbg_arch;
                 dreq.use_saved_settings = false;
                 const auto dres = run_easycl_build(sdoc, dreq);
                 const auto* add_h = [&]() -> const eobjparse::sections::Handler* {
@@ -438,7 +440,144 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
                     }
                     (void)dses.stop();
                 }
-                req(live_ok, "真实调试会话支持静态局部/普通局部/参数/程序集/全局变量读写与跨帧隔离");
+                req(live_ok, dbg_arch == BuildArch::X64
+                    ? "真实 x64 调试会话支持静态局部/普通局部/参数/程序集/全局变量读写与跨帧隔离"
+                    : "真实 x86 调试会话支持静态局部/普通局部/参数/程序集/全局变量读写与跨帧隔离");
+            }
+
+            // Windows x64 原生专项调试：参考参数/文本替换池(OET3)/类 _自身 成员/平台整数 64 位/单步进入-步过-跳出与栈帧还原
+            {
+                IdeProjectDoc xdoc; CodeCommitResult xcc;
+                (void)create_new_project(ProjectTemplateKind::WinConsole, "X64原生调试", {}, xdoc);
+                // 新增类模块：计数器类（带多局部变量确保 Win64 大栈帧 leaq 128(%rsp), %rbp 正负偏移均覆盖）
+                eobjparse::sections::Assembly cls;
+                cls.id = 0x49000000u | (++xdoc.raw.program.allocatedId & edk::ids::kLow24Mask);
+                cls.name = "计数器类";
+                xdoc.raw.program.assemblies.push_back(cls);
+                const size_t cls_idx = xdoc.raw.program.assemblies.size() - 1;
+                (void)commit_assembly_source(xdoc.raw, cls_idx,
+                    ".程序集 计数器类\n.程序集变量 偏移值, 整数型\n"
+                    ".子程序 累加, 整数型, 公开\n.参数 输入, 整数型, 参考\n.参数 标签, 文本型\n"
+                    ".局部变量 临时文本, 文本型\n.局部变量 大地址, 平台整数型\n"
+                    ".局部变量 占01, 长整数型\n.局部变量 占02, 长整数型\n.局部变量 占03, 长整数型\n.局部变量 占04, 长整数型\n"
+                    ".局部变量 占05, 长整数型\n.局部变量 占06, 长整数型\n.局部变量 占07, 长整数型\n.局部变量 占08, 长整数型\n"
+                    ".局部变量 占09, 长整数型\n.局部变量 占10, 长整数型\n.局部变量 占11, 长整数型\n.局部变量 占12, 长整数型\n"
+                    ".局部变量 占13, 长整数型\n.局部变量 占14, 长整数型\n.局部变量 占15, 长整数型\n.局部变量 占16, 长整数型\n"
+                    ".局部变量 占17, 长整数型\n.局部变量 占18, 长整数型\n.局部变量 占19, 长整数型\n.局部变量 占20, 长整数型\n"
+                    "偏移值 ＝ 偏移值 ＋ 10\n"
+                    "大地址 ＝ 5000000000\n"
+                    "临时文本 ＝ 标签 ＋ “_OK”\n"
+                    "输入 ＝ 输入 ＋ 偏移值\n"
+                    "返回 (输入 ＋ 取文本长度 (临时文本))\n",
+                    sdk, xcc);
+                (void)commit_assembly_source(xdoc.raw, 0,
+                    ".程序集 程序集1\n"
+                    ".子程序 _启动子程序, 整数型\n"
+                    ".局部变量 计数, 整数型\n.局部变量 标题, 文本型\n"
+                    ".局部变量 器, 计数器类\n.局部变量 结果, 整数型\n"
+                    "计数 ＝ 7\n标题 ＝ “初始”\n"
+                    "结果 ＝ 器.累加 (计数, 标题)\n"
+                    "返回 (结果)\n",
+                    sdk, xcc);
+
+                BuildRequest xreq;
+                xreq.easycl_path_utf8 = ecl;
+                xreq.toolchain_root_utf8 = tc;
+                xreq.mode = BuildMode::Debug;
+                xreq.arch = BuildArch::X64;
+                xreq.use_saved_settings = false;
+                const auto xres = run_easycl_build(xdoc, xreq);
+
+                const eobjparse::sections::Handler* main_h = nullptr;
+                const eobjparse::sections::Handler* meth_h = nullptr;
+                for (const auto& h : xdoc.raw.program.handlers) {
+                    if (h.name == "_启动子程序") main_h = &h;
+                    else if (h.name == "累加") meth_h = &h;
+                }
+                bool x64_ok = xres.ok && !xres.debug_payload_path_utf8.empty() && main_h && meth_h;
+                if (x64_ok) {
+                    const auto main_rows = collect_handler_statement_rows(*main_h, xdoc.raw.Charset());
+                    const auto meth_rows = collect_handler_statement_rows(*meth_h, xdoc.raw.Charset());
+                    uint32_t call_off = 0, first_meth_off = 0;
+                    int exec_idx = 0;
+                    for (const auto& r : main_rows) {
+                        if (!r.executable) continue;
+                        if (exec_idx == 2) { call_off = r.offset; break; } // 结果 ＝ 器.累加 (计数, 标题)
+                        ++exec_idx;
+                    }
+                    for (const auto& r : meth_rows) {
+                        if (r.executable) { first_meth_off = r.offset; break; }
+                    }
+                    DebugStartOptions xopts;
+                    xopts.snapshot_path_utf8 = xres.snapshot_path_utf8;
+                    xopts.executable_utf8 = xres.output_path_utf8;
+                    xopts.working_dir_utf8 = xres.stage_dir_utf8;
+                    xopts.payload_path_utf8 = xres.debug_payload_path_utf8;
+                    xopts.stage_dir_to_cleanup = xres.stage_dir_utf8;
+                    xopts.initial_breakpoints.push_back({main_h->id, call_off, {}, 0});
+                    IdeDebugSession xses;
+                    std::string xerr;
+                    auto find_v = [](const std::vector<DebugVariableSnapshot>& vs, std::string_view nm) -> const DebugVariableSnapshot* {
+                        for (const auto& v : vs) if (v.name == nm) return &v;
+                        return nullptr;
+                    };
+                    x64_ok = xses.start(xopts, xerr) && xses.wait_for_paused(6000);
+                    if (x64_ok) {
+                        // 在 _启动子程序 暂停时修改文本变量 "初始" -> "改后"，验证 OET3 64 位文本替换池
+                        const auto mvars = xses.latest_variables();
+                        const auto* vtitle = find_v(mvars, "标题");
+                        x64_ok = vtitle && vtitle->text_value == "初始" && vtitle->editable &&
+                                 xses.set_variable(*vtitle, "改后", xerr);
+                        for (int i = 0; x64_ok && i < 100; ++i) {
+                            const auto cur = xses.latest_variables();
+                            const auto* cv = find_v(cur, "标题");
+                            if (cv && cv->revision != vtitle->revision && cv->text_value == "改后") break;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                        // 单步进入 (Into) 类方法 计数器类.累加
+                        x64_ok = x64_ok && xses.step(DebugStepMode::Into) && xses.wait_for_paused(6000) &&
+                                 xses.current_handler() == meth_h->id && xses.current_source() == first_meth_off;
+                        // 连续单步步过 (Over) 4 步，停在 返回 (输入 ＋ 取文本长度 (临时文本))
+                        for (int s = 0; x64_ok && s < 4; ++s) {
+                            x64_ok = xses.step(DebugStepMode::Over) && xses.wait_for_paused(6000);
+                        }
+                        if (x64_ok) {
+                            const auto kvars = xses.latest_variables();
+                            const auto* vin  = find_v(kvars, "输入");
+                            const auto* vtag = find_v(kvars, "标签");
+                            const auto* vtmp = find_v(kvars, "临时文本");
+                            const auto* vbig = find_v(kvars, "大地址");
+                            const auto* vslf = find_v(kvars, "_自身");
+                            x64_ok = vin && vin->value_text == "17" &&
+                                     vtag && vtag->text_value == "改后" &&
+                                     vtmp && vtmp->text_value == "改后_OK" &&
+                                     vbig && vbig->width == 8u && vbig->value_text == "5000000000" &&
+                                     vslf && vslf->expandable;
+                            // 展开类实例 _自身 验证 偏移值 == 10
+                            if (x64_ok) {
+                                x64_ok = xses.expand_variable(*vslf, true, xerr);
+                                for (int i = 0; x64_ok && i < 100; ++i) {
+                                    const auto cur = xses.latest_variables();
+                                    const auto* vm = find_v(cur, "_自身.偏移值");
+                                    if (vm && vm->value_text == "10") break;
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                                }
+                                const auto expanded = xses.latest_variables();
+                                const auto* vm = find_v(expanded, "_自身.偏移值");
+                                x64_ok = x64_ok && vm && vm->value_text == "10";
+                            }
+                            // 跟踪返回 (Out) 回到 _启动子程序 的 返回 (结果)
+                            x64_ok = x64_ok && xses.step(DebugStepMode::Out) && xses.wait_for_paused(6000) &&
+                                     xses.current_handler() == main_h->id &&
+                                     xses.evaluate("结果").value_text == "26" && // 17 + len("改后_OK"(UTF-8=9)) = 26
+                                     xses.evaluate("计数").value_text == "17" &&
+                                     xses.resume() && xses.wait_for_exit(6000) &&
+                                     xses.exit_code() == 26u;
+                        }
+                    }
+                    (void)xses.stop();
+                }
+                req(x64_ok, "Windows x64 原生源码调试（参考参数/OET3 文本替换/类 _自身 展开/64 位平台整数/Into-Over-Out）");
             }
 #endif
         }

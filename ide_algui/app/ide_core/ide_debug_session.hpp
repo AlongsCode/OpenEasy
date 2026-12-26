@@ -36,7 +36,7 @@ struct DebugThread {
 struct DebugStackFrame {
     uint32_t    handler_id = 0;
     uint32_t    stmt_offset = 0xFFFFFFFFu;
-    uint32_t    frame_ebp = 0;
+    uint64_t    frame_ebp = 0;
     std::string handler_name;
     std::string assembly_name;
     int32_t     stmt_index = -1; // 在 handler 可见语句表中的 0-based 下标（-1 表示未知）

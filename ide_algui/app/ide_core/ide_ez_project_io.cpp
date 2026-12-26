@@ -98,6 +98,24 @@ bool write_bytes_atomic_ez(const fs::path& target,
                            size_t size,
                            std::string& out_err) {
     std::error_code ec;
+    // 若目标文件已存在且字节完全一致，直接跳过临时文件写入与原子替换（大幅加速含大量 .bin 的工程保存并保留时间戳）
+    if (fs::is_regular_file(target, ec) && !ec) {
+        const auto existing_sz = fs::file_size(target, ec);
+        if (!ec && existing_sz == static_cast<std::uintmax_t>(size)) {
+            if (size == 0u) return true;
+            if (data) {
+                std::ifstream ifs(target, std::ios::binary);
+                if (ifs) {
+                    std::vector<char> existing(size);
+                    if (ifs.read(existing.data(), static_cast<std::streamsize>(size)) &&
+                        std::memcmp(existing.data(), data, size) == 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        ec.clear();
+    }
     if (target.has_parent_path()) {
         fs::create_directories(target.parent_path(), ec);
         if (ec) {

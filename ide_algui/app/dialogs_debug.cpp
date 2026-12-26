@@ -1,4 +1,5 @@
 #include "ide_app.hpp"
+#include "ide_core/ide_module_catalog.hpp"
 #include "ide_core/ide_pinyin.hpp"
 
 #include <algorithm>
@@ -669,7 +670,7 @@ std::unique_ptr<DialogSession> open_module_tree_info_dialog(
             std::string err;
             core::EcModuleSummary cand;
             const std::string resolved = detail::resolve_ide_module_path(app, rec.path);
-            const std::string pw = core::lookup_module_password(app.project_doc, rec.path, rec.name);
+            const std::string pw = lookup_ide_module_password(app, rec.path, rec.name);
             if (core::inspect_ec_module_file(resolved, pw, cand, err) && cand.loaded) {
                 fallback_summary = std::move(cand);
                 active = &fallback_summary;
@@ -887,7 +888,7 @@ std::unique_ptr<DialogSession> open_module_info_dialog(
         const auto& rec = app.project_doc.raw.moduleRecords.modules.front();
         std::string err;
         const std::string resolved = detail::resolve_ide_module_path(app, rec.path);
-        const std::string pw = core::lookup_module_password(app.project_doc, rec.path, rec.name);
+        const std::string pw = lookup_ide_module_password(app, rec.path, rec.name);
         const bool ok = core::inspect_ec_module_file(resolved, pw, st->summary, err);
         if (st->summary.name.empty() && !rec.name.empty()) st->summary.name = rec.name;
         st->has_summary = true;
@@ -995,7 +996,7 @@ std::unique_ptr<DialogSession> open_module_manager_dialog(IdeApp& app, bool show
                     seen_paths.insert(normalize_key(rec.path));
                     seen_fnames.insert(normalize_key(core::fs_path_to_utf8(core::utf8_to_fs_path(rec.path).filename())));
                 }
-                const std::string pw = core::lookup_module_password(s->app->project_doc, rec.path, rec.name);
+                const std::string pw = lookup_ide_module_password(*s->app, rec.path, rec.name);
 
                 core::EcModuleSummary sum;
                 std::string err;
@@ -1695,7 +1696,48 @@ std::unique_ptr<DialogSession> open_missing_module_dialog(IdeApp& app, bool show
             };
         },
         [st](DialogSession& sess, const char* cmd, const char*) {
-            if (std::strcmp(cmd, "browse_missing") == 0 && st->list) {
+            if (std::strcmp(cmd, "auto_match_missing") == 0 && st->app) {
+                const auto scan_dirs = core::collect_module_search_dirs(st->app->general_settings.module_dirs);
+                const auto candidates = core::scan_local_ec_modules(
+                    scan_dirs, st->app->general_settings.saved_module_passwords, /*index_symbols=*/false);
+                int matched_count = 0;
+                int skipped_untrusted = 0;
+                for (auto& row : st->rows) {
+                    if (row.status != "未找到") continue;
+                    const auto match = core::find_best_module_replacement(row.name, row.path, candidates);
+                    if (!match) continue;
+                    core::EcModuleSummary sum;
+                    std::string inspect_err;
+                    const std::string pw = lookup_ide_module_password(*st->app, match->matched_path, row.name);
+                    if (core::inspect_ec_module_file(match->matched_path, pw, sum, inspect_err) &&
+                        sum.suspected_decompiled_recompiled) {
+                        ++skipped_untrusted;
+                        row.status = "疑似重编译(需手动确认)";
+                        continue;
+                    }
+                    std::string rel_err;
+                    if (core::relocate_module_reference(st->app->project_doc.raw, row.mod_index, match->matched_path, rel_err)) {
+                        st->app->project_doc.dirty = true;
+                        st->modified = true;
+                        row.path = match->matched_path;
+                        row.status = "已自动匹配";
+                        ++matched_count;
+                        log_out(*st->app, ALG_CONSOLE_INFO,
+                                "智能匹配缺失模块: " + row.name + " -> " + match->matched_file_name + " (" + match->reason + ")");
+                    }
+                }
+                if (matched_count > 0) {
+                    populate_program_tree(*st->app);
+                    State::rebuild(st, 0);
+                    const std::string msg = "已自动匹配并重定位 " + std::to_string(matched_count) + " 个缺失模块" +
+                        (skipped_untrusted > 0 ? ("（跳过 " + std::to_string(skipped_untrusted) + " 个疑似重编译模块）") : "");
+                    sync_status_and_title(*st->app, msg.c_str());
+                    show_ide_toast(*st->app, msg);
+                } else {
+                    State::rebuild(st, 0);
+                    show_ide_toast(*st->app, "在 ecom 及模块目录中未找到可自动匹配的同名/新版模块。", 1);
+                }
+            } else if (std::strcmp(cmd, "browse_missing") == 0 && st->list) {
                 const int32_t sel = algui_list_view_selected(st->list);
                 if (sel >= 0 && sel < static_cast<int32_t>(st->rows.size())) {
                     open_ide_file_dialog(

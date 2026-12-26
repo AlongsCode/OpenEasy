@@ -104,6 +104,14 @@ enum class StatementTokenKind : uint8_t {
     Colon,      // : / ：
     Dot,        // . / ． / 。
     AssignOrEq, // = / ＝ (statement-level assign or equality)
+    PlusAssign, // += / ＋＝
+    MinusAssign,// -= / －＝
+    MulAssign,  // *= / ×＝ / ＊＝
+    DivAssign,  // /= / ÷＝ / ／＝
+    IDivAssign, // \= / ＼＝
+    ModAssign,  // %= / ％＝
+    PlusPlus,   // ++ / ＋＋
+    MinusMinus, // -- / －－
     EqualEqual, // == / ＝＝ (always equality, never assignment)
     Neq,        // ≠ / <> / !=
     Lt,         // < / ＜

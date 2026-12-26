@@ -3472,9 +3472,75 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     form->units.end());
                 if (!form->units.empty() && form->units.front().hwnd && ::IsWindow(form->units.front().hwnd)) {
                     ::InvalidateRect(form->units.front().hwnd, nullptr, TRUE);
-                    ::UpdateWindow(form->units.front().hwnd);
                 }
                 pump_messages_brief();
+                write_live_units(rep, *form);
+                send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
+                break;
+            }
+            case RpcOp::RemoveUnitsBatch: {
+                const uint32_t form_id = rd.u32();
+                const uint32_t id_count = rd.u32();
+                LiveForm* form = state.find_form(form_id);
+                if (!rd.ok() || !form || form->units.size() <= 1u || id_count == 0u || id_count > 4096u) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "批量删除参数无效");
+                    break;
+                }
+                std::vector<uint32_t> doomed_ids;
+                doomed_ids.reserve(id_count);
+                for (uint32_t i = 0; i < id_count && rd.ok(); ++i) {
+                    const uint32_t uid = rd.u32();
+                    if (uid == 0u || uid == form->units.front().id) continue;
+                    bool exists = false;
+                    for (size_t k = 1; k < form->units.size(); ++k) {
+                        if (form->units[k].id == uid) { exists = true; break; }
+                    }
+                    if (exists && std::find(doomed_ids.begin(), doomed_ids.end(), uid) == doomed_ids.end()) {
+                        doomed_ids.push_back(uid);
+                    }
+                }
+                if (!rd.ok()) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "批量删除载荷解析失败");
+                    break;
+                }
+                // 级联收集所有被删容器的后代组件（先毁子组件再毁容器）
+                for (size_t di = 0; di < doomed_ids.size(); ++di) {
+                    const uint32_t pid = doomed_ids[di];
+                    for (size_t k = 1; k < form->units.size(); ++k) {
+                        if (form->units[k].parent_id == pid &&
+                            std::find(doomed_ids.begin(), doomed_ids.end(), form->units[k].id) == doomed_ids.end()) {
+                            doomed_ids.push_back(form->units[k].id);
+                        }
+                    }
+                }
+                uint32_t removed = 0u;
+                for (auto it = doomed_ids.rbegin(); it != doomed_ids.rend(); ++it) {
+                    for (size_t k = 1; k < form->units.size(); ++k) {
+                        if (form->units[k].id == *it) {
+                            if (form->units[k].hunit) {
+                                destroy_hunit(form->units[k].hunit, form->units[k].data_type);
+                            } else if (form->units[k].hwnd && ::IsWindow(form->units[k].hwnd)) {
+                                ::DestroyWindow(form->units[k].hwnd);
+                            }
+                            form->units[k].hunit = 0;
+                            form->units[k].hwnd = nullptr;
+                            ++removed;
+                            break;
+                        }
+                    }
+                }
+                if (removed > 0u) {
+                    form->units.erase(
+                        std::remove_if(form->units.begin() + 1, form->units.end(), [&](const LiveUnit& lu) {
+                            return std::find(doomed_ids.begin(), doomed_ids.end(), lu.id) != doomed_ids.end();
+                        }),
+                        form->units.end());
+                    if (!form->units.empty() && form->units.front().hwnd && ::IsWindow(form->units.front().hwnd)) {
+                        ::InvalidateRect(form->units.front().hwnd, nullptr, TRUE);
+                    }
+                    pump_messages_brief();
+                }
+                rep.u32(removed);
                 write_live_units(rep, *form);
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
                 break;
@@ -3494,13 +3560,51 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 auto& u = form->units[unit_index];
                 u.left = x; u.top = y; u.width = w; u.height = h;
                 if (u.hwnd && ::IsWindow(u.hwnd)) {
-                    ::MoveWindow(u.hwnd, x, y, w, h, TRUE);
+                    ::MoveWindow(u.hwnd, x, y, w, h, FALSE);
                     if (is_win32_auto_dock_control(u.hwnd)) {
                         ::SendMessageW(u.hwnd, WM_SIZE, 0, 0);
                     }
                 }
                 pump_messages_brief();
                 sync_child_rects_from_hwnds(*form);
+                write_live_units(rep, *form);
+                send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
+                break;
+            }
+            case RpcOp::MoveUnitsBatch: {
+                const uint32_t form_id = rd.u32();
+                const uint32_t move_count = rd.u32();
+                LiveForm* form = state.find_form(form_id);
+                if (!rd.ok() || !form || move_count == 0u || move_count > 4096u) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "批量移动参数无效");
+                    break;
+                }
+                bool any_moved = false;
+                for (uint32_t i = 0; i < move_count && rd.ok(); ++i) {
+                    const uint32_t unit_index = rd.u32();
+                    const int32_t x = rd.i32();
+                    const int32_t y = rd.i32();
+                    const int32_t w = std::max<int32_t>(1, rd.i32());
+                    const int32_t h = std::max<int32_t>(1, rd.i32());
+                    if (unit_index >= form->units.size()) continue;
+                    auto& u = form->units[unit_index];
+                    u.left = x; u.top = y; u.width = w; u.height = h;
+                    if (u.hwnd && ::IsWindow(u.hwnd)) {
+                        ::MoveWindow(u.hwnd, x, y, w, h, FALSE);
+                        if (is_win32_auto_dock_control(u.hwnd)) {
+                            ::SendMessageW(u.hwnd, WM_SIZE, 0, 0);
+                        }
+                    }
+                    any_moved = true;
+                }
+                if (!rd.ok()) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "批量移动载荷解析失败");
+                    break;
+                }
+                if (any_moved) {
+                    pump_messages_brief();
+                    sync_child_rects_from_hwnds(*form);
+                }
                 write_live_units(rep, *form);
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
                 break;
@@ -4385,10 +4489,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     send_error(pipe, hdr.op, hdr.seq, -3, elapsed_us(), "设计窗体取帧失败");
                     break;
                 }
+                // PrintWindow 已完成离屏整帧采集，清除之前 MoveWindow/RemoveUnit 遗留的无效区域，
+                // 避免空闲循环紧接着因旧 WM_PAINT 误报一次冗余的 kDesignerFrameDirty。
+                ::RedrawWindow(target, nullptr, nullptr, RDW_VALIDATE | RDW_ALLCHILDREN);
                 ::GdiFlush();
 
-                auto* dst = reinterpret_cast<uint32_t*>(state.shm_base + kShmPixelOffset);
-                const auto* src = reinterpret_cast<const uint32_t*>(state.dib_bits);
+                uint32_t* __restrict dst = reinterpret_cast<uint32_t*>(state.shm_base + kShmPixelOffset);
+                const uint32_t* __restrict src = reinterpret_cast<const uint32_t*>(state.dib_bits);
                 const size_t px_count = static_cast<size_t>(w) * static_cast<size_t>(h);
                 for (size_t i = 0; i < px_count; ++i) {
                     dst[i] = src[i] | 0xFF000000u;

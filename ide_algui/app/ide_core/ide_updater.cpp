@@ -1,5 +1,6 @@
 #include "ide_updater.hpp"
 
+#include "../../../branding/product.h"
 #include "ide_project_store.hpp"
 
 #include <yyjson.h>
@@ -34,7 +35,7 @@ namespace {
 
 // 源码正式开源前走独立的公开内测发布仓（仅存放发行包与清单）
 constexpr const char* kDefaultRepo    = "AlongsCode/OpenEasy-Releases";
-constexpr const char* kFallbackVer    = "0.0.27";
+constexpr const char* kFallbackVer    = OE_VERSION;
 constexpr const char* kMirrorBases[]  = {
     "https://gh-proxy.com/",
     "https://ghfast.top/",
@@ -404,12 +405,18 @@ UpdateCheckResult check_for_updates(
         yyjson_val* v = yyjson_obj_get(root, k);
         return yyjson_is_str(v) ? std::string(yyjson_get_str(v)) : std::string{};
     };
-    res.latest_version = get_str("version");
-    res.tag            = get_str("tag");
-    res.date           = get_str("date");
-    res.repo           = get_str("repo");
+    res.latest_version          = get_str("version");
+    res.min_incremental_version = get_str("min_incremental_version");
+    res.reinstall_hint          = get_str("reinstall_hint");
+    res.tag                     = get_str("tag");
+    res.date                    = get_str("date");
+    res.repo                    = get_str("repo");
     if (res.repo.empty()) res.repo = kDefaultRepo;
     res.notes          = get_str("notes");
+    if (!res.min_incremental_version.empty() &&
+        compare_semver(res.current_version, res.min_incremental_version) < 0) {
+        res.requires_reinstall = true;
+    }
 
     const auto local_hashes = load_local_hashes(app_dir_utf8);
     yyjson_val* pkgs = yyjson_obj_get(root, "packages");

@@ -172,8 +172,17 @@ public:
                             int32_t x, int32_t y, int32_t w, int32_t h,
                             const std::vector<uint8_t>& prop_blob,
                             std::string& out_error, uint32_t parent_id = 0);
+    struct UnitMoveSpec {
+        size_t  unit_index = 0;
+        int32_t left = 0;
+        int32_t top = 0;
+        int32_t width = 0;
+        int32_t height = 0;
+    };
     bool remove_unit(size_t unit_index);
+    size_t remove_units_batch(const std::vector<uint32_t>& unit_ids);
     bool move_unit(size_t unit_index, int32_t left, int32_t top, int32_t width, int32_t height);
+    bool move_units_batch(const std::vector<UnitMoveSpec>& moves);
     void destroy_form();
     void destroy_all_forms();
 

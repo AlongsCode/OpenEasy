@@ -1,4 +1,6 @@
 #include "ide_app.hpp"
+#include "ide_core/ide_project_store.hpp"
+#include "ide_core/ide_build_service.hpp"
 #include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_text_utils.hpp"
 #include "ide_core/ide_window_types.hpp"
@@ -6,6 +8,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <fstream>
+#include <filesystem>
+#include <atomic>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -720,7 +725,90 @@ std::string revalidate_code_tab(IdeApp& app, const DocTabInfo& tab) {
             if (!d.empty()) last = d;
         }
     }
+    (void)refresh_code_tab_compile_diagnostics(app, tab);
     return last;
+}
+
+bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
+    if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) return false;
+    if (!app.project_doc.loaded || app.safe_view_only || app.debug_readonly) return false;
+    if (tab.asm_index < 0 ||
+        static_cast<size_t>(tab.asm_index) >= app.project_doc.raw.program.assemblies.size()) return false;
+    if (!is_assembly_code_tab(app, tab.editor)) return false;
+
+    const std::string src = export_code_editor_source_utf8(tab.editor);
+    eobjparse::Project temp = app.project_doc.raw;
+    core::CodeCommitResult commit_res;
+    (void)core::commit_assembly_source(temp, static_cast<size_t>(tab.asm_index), src, app.sdk_meta,
+                                       commit_res, core::StatementPolicy::PreservePending);
+    if (!commit_res.ok) return false;
+
+    const std::string easycl = core::resolve_easycl_path();
+    if (easycl.empty()) return false;
+
+    std::error_code ec;
+    const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path(ec) / "easylens_live_check";
+    if (ec) return false;
+    std::filesystem::create_directories(tmp_dir, ec);
+    if (ec) return false;
+    static std::atomic<uint64_t> s_live_seq{0};
+    const std::filesystem::path snap_path = tmp_dir / ("live_" + std::to_string(++s_live_seq) + ".e");
+    const std::string snap_utf8 = core::fs_path_to_utf8(snap_path);
+    {
+        const auto bytes = eobjparse::WriteProjectBytes(temp);
+        std::ofstream ofs(snap_path, std::ios::binary | std::ios::trunc);
+        if (!ofs) return false;
+        ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!ofs) { ofs.close(); std::filesystem::remove(snap_path, ec); return false; }
+    }
+
+    core::IdeProjectDoc tdoc = app.project_doc;
+    tdoc.raw = std::move(temp);
+    std::vector<core::BuildDiagnostic> diags;
+    std::vector<std::string> args = {"check", snap_utf8};
+    if (!app.project_doc.path_utf8.empty()) {
+        args.push_back("--source-origin");
+        args.push_back(app.project_doc.path_utf8);
+    }
+    const std::string toolchain = core::resolve_toolchain_root(easycl);
+    if (!toolchain.empty()) {
+        args.push_back("--toolchain");
+        args.push_back(toolchain);
+    }
+    int32_t exit_code = -1;
+    const bool launched = ec::platform::run_process_capture(
+        easycl, args, "",
+        [&](const std::string& line) {
+            core::BuildDiagnostic d;
+            std::string clean;
+            if (core::parse_easycl_diagnostic_line(line, tdoc, d, clean)) {
+                diags.push_back(std::move(d));
+            }
+        },
+        exit_code);
+    std::filesystem::remove(snap_path, ec);
+    if (!launched) return false;
+
+    const uint32_t asm_id = tdoc.raw.program.assemblies[static_cast<size_t>(tab.asm_index)].id;
+    const std::string title = tab.title;
+    std::erase_if(app.build_diagnostics, [&](const core::BuildDiagnostic& bd) {
+        if (bd.file == title || bd.file.rfind(title + " › ", 0) == 0 || bd.file.rfind(title + " [", 0) == 0) {
+            return true;
+        }
+        if (bd.handler_id != 0) {
+            if (const auto* h = tdoc.raw.program.FindHandler(bd.handler_id)) {
+                if (h->assembly == asm_id) return true;
+            }
+        }
+        return false;
+    });
+    for (auto& d : diags) {
+        if (d.kind == 1 && d.code == "D1011") continue; // 仅保留编译/类型相关诊断，避免刷屏提示
+        app.build_diagnostics.push_back(std::move(d));
+    }
+    rebuild_error_list(app);
+    apply_build_diagnostics_to_editor(app, tab);
+    return true;
 }
 
 void revalidate_all_code_tabs(IdeApp& app) {
@@ -1099,6 +1187,11 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
             } else if (dk == ALGUI_CODE_DECL_LOCAL || dk == ALGUI_CODE_DECL_PARAM ||
                        dk == ALGUI_CODE_DECL_ASSEMBLY_VAR || dk == ALGUI_CODE_DECL_SUB) {
                 revalidate_errored_statement_rows(a, ed);
+            }
+        }
+        if (!is_smart_var_busy() && is_assembly_code_tab(a, ed)) {
+            if (const DocTabInfo* dt = find_doc_tab_for_editor(a, ed)) {
+                (void)refresh_code_tab_compile_diagnostics(a, *dt);
             }
         }
         sync_status_and_title(a, row_diag.empty() ? buf : row_diag.c_str());

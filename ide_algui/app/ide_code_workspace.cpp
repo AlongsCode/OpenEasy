@@ -858,6 +858,9 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                             }
                             if (row < 0) row = resolve_diagnostic_editor_row(app, tab, d);
                             if (row >= 0 && row < algui_code_editor_row_count(tab.editor)) {
+                                d.target_kind = core::BuildDiagTargetKind::None;
+                                d.handler_id = 0;
+                                d.stmt_offset = 0;
                                 d.line = row + 1;
                                 d.file = title;
                                 push_diag(std::move(d));

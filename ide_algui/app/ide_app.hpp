@@ -1585,6 +1585,7 @@ bool jump_to_error_diag(IdeApp& app, size_t visible_row, bool focus_editor = tru
 bool jump_adjacent_error_cmd(IdeApp& app, int32_t delta);
 std::string format_error_diag_line(const core::BuildDiagnostic& d);
 bool copy_selected_error_diag_cmd(IdeApp& app, bool copy_all = false);
+bool copy_error_code_line_cmd(IdeApp& app, bool copy_all = false);
 void clear_error_list_cmd(IdeApp& app);
 int32_t show_debug_watch_context_menu(IdeApp& app, float wx, float wy);
 int32_t show_error_list_context_menu(IdeApp& app, float wx, float wy);

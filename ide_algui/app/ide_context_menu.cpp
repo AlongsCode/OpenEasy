@@ -4,6 +4,7 @@
 #include <platform/ec_platform.h>
 
 #include <filesystem>
+#include <fstream>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -1482,6 +1483,78 @@ bool copy_selected_error_diag_cmd(IdeApp& app, bool copy_all) {
 }
 
 
+namespace {
+
+std::string error_diag_source_line(IdeApp& app, const core::BuildDiagnostic& d) {
+    if (d.line <= 0) return {};
+    // 1) 已打开的代码页：直接取编辑器单元格（与跳转/实时校验一致）
+    for (const auto& tab : app.doc_list) {
+        if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) continue;
+        if (tab.title != d.file && tab.key != d.file) continue;
+        const int32_t rc = algui_code_editor_row_count(tab.editor);
+        int32_t row = resolve_diagnostic_editor_row(app, tab, d);
+        if (row < 0) row = d.line - 1;
+        if (row < 0 || row >= rc) continue;
+        if (const char* cell = algui_code_editor_cell_text(tab.editor, row, 0); cell && cell[0] != '\0') {
+            return cell;
+        }
+    }
+    // 2) 未打开的源码文件：按工程目录解析相对路径后读对应行
+    if (app.project_doc.path_utf8.empty() || d.file.empty()) return {};
+    const auto proj_dir = core::utf8_to_fs_path(app.project_doc.path_utf8).parent_path();
+    std::vector<std::filesystem::path> cands;
+    const auto direct = core::utf8_to_fs_path(d.file);
+    if (direct.is_absolute()) cands.push_back(direct);
+    cands.push_back(proj_dir / direct);
+    cands.push_back(proj_dir / direct.filename());
+    for (const auto& path : cands) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec)) continue;
+        std::ifstream in(path, std::ios::binary);
+        if (!in) continue;
+        std::string line;
+        for (int32_t ln = 1; ln <= d.line && std::getline(in, line); ++ln) {
+            if (ln == d.line) {
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                return line;
+            }
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+bool copy_error_code_line_cmd(IdeApp& app, bool copy_all) {
+    if (!app.window || app.visible_diag_indices.empty()) {
+        sync_status_and_title(app, "错误列表没有可复制的条目");
+        return false;
+    }
+    std::string out;
+    auto append_one = [&](size_t idx) {
+        if (idx >= app.build_diagnostics.size()) return;
+        const std::string line = error_diag_source_line(app, app.build_diagnostics[idx]);
+        if (line.empty()) return;
+        if (!out.empty()) out.push_back('\n');
+        out += line;
+    };
+    if (copy_all) {
+        for (size_t idx : app.visible_diag_indices) append_one(idx);
+    } else {
+        int32_t sel = app.err_list ? algui_list_view_selected(app.err_list) : -1;
+        if (sel < 0 || static_cast<size_t>(sel) >= app.visible_diag_indices.size()) sel = 0;
+        append_one(app.visible_diag_indices[static_cast<size_t>(sel)]);
+    }
+    if (out.empty()) {
+        sync_status_and_title(app, "未找到对应的错误代码行");
+        return false;
+    }
+    alg_clipboard_set_text(app.window, out.c_str());
+    sync_status_and_title(app, "已复制错误代码行到剪贴板");
+    return true;
+}
+
+
 void clear_error_list_cmd(IdeApp& app) {
     app.build_diagnostics.clear();
     rebuild_error_list(app);
@@ -1532,7 +1605,9 @@ int32_t show_error_list_context_menu(IdeApp& app, float wx, float wy) {
     ctx_menu_add(app, -1, "上一条错误", "Alt+Shift+F8", has_rows ? 0 : ALGUI_MENU_ITEM_DISABLED,
         [&app]() { (void)jump_adjacent_error_cmd(app, -1); });
     algui_menu_add_separator(m, -1);
-    ctx_menu_add(app, -1, "复制当前诊断", "Ctrl+C", has_rows ? 0 : ALGUI_MENU_ITEM_DISABLED,
+    ctx_menu_add(app, -1, "复制错误代码行", "", has_rows ? 0 : ALGUI_MENU_ITEM_DISABLED,
+        [&app]() { (void)copy_error_code_line_cmd(app, false); });
+    ctx_menu_add(app, -1, "复制错误信息", "Ctrl+C", has_rows ? 0 : ALGUI_MENU_ITEM_DISABLED,
         [&app]() { (void)copy_selected_error_diag_cmd(app, false); });
     ctx_menu_add(app, -1, "复制全部可见诊断", "", has_rows ? 0 : ALGUI_MENU_ITEM_DISABLED,
         [&app]() { (void)copy_selected_error_diag_cmd(app, true); });
@@ -1543,7 +1618,7 @@ int32_t show_error_list_context_menu(IdeApp& app, float wx, float wy) {
         rebuild_error_list(app);
     });
     if (sc_id >= 0) algui_menu_set_item_check(m, sc_id, app.err_scope_mode == 1 ? 1 : 0);
-    ctx_menu_add(app, -1, "清空错误列表", "", app.build_diagnostics.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
+    ctx_menu_add(app, -1, "清空全部", "", app.build_diagnostics.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
         [&app]() { clear_error_list_cmd(app); });
     return algui_menu_popup(m, wx, wy);
 }

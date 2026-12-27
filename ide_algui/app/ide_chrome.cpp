@@ -3336,6 +3336,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     algui_list_view_on_activate(app.err_list, [](alg_widget, int32_t row, void* u) {
         if (row >= 0) (void)jump_to_error_diag(*static_cast<IdeApp*>(u), static_cast<size_t>(row), /*focus_editor=*/true);
     }, &app);
+    algui_list_view_on_context_menu(app.err_list, [](alg_widget, float wx, float wy, void* u) -> int32_t {
+        return show_error_list_context_menu(*static_cast<IdeApp*>(u), wx, wy);
+    }, &app);
     rebuild_error_list(app);
     if (app.err_search) {
         alg_widget_set_style_number(app.err_search, "search-mode", 1.0f, ALG_STYLE_ANY_STATE);

@@ -1191,6 +1191,13 @@ lf << "FAIL hid=" << d.handler_id << " tk=" << static_cast<int>(d.target_kind)
         }
         return false;
     });
+    // 同一行同类型的旧诊断（如内置实时校验）被 easycl 结果替换，避免重复报错
+    std::erase_if(app.build_diagnostics, [&](const core::BuildDiagnostic& bd) {
+        for (const auto& d : merged) {
+            if (bd.kind == d.kind && bd.file == d.file && bd.line == d.line) return true;
+        }
+        return false;
+    });
     for (auto& d : merged) app.build_diagnostics.push_back(std::move(d));
     rebuild_error_list(app);
     apply_build_diagnostics_to_editor(app, tab);

@@ -340,9 +340,21 @@ mod tests {
 
         let info = unsafe { &*edk_lib_info() };
         let notify = info.notify.unwrap();
-        let syms_ptr = unsafe { notify(NotifyLib::GET_CMD_FUNC_NAMES, 0, 0) } as *const *const c_char;
-        assert_eq!(unsafe { CStr::from_ptr(*syms_ptr).to_str().unwrap() }, "demo_rs_fnAdd");
-        assert_eq!(unsafe { CStr::from_ptr(*syms_ptr.add(9)).to_str().unwrap() }, "demo_rs_fnEditClear");
+        #[cfg(not(feature = "static-lib"))]
+        {
+            let syms_ptr =
+                unsafe { notify(NotifyLib::GET_CMD_FUNC_NAMES, 0, 0) } as *const *const c_char;
+            assert_eq!(unsafe { CStr::from_ptr(*syms_ptr).to_str().unwrap() }, "demo_rs_fnAdd");
+            assert_eq!(
+                unsafe { CStr::from_ptr(*syms_ptr.add(9)).to_str().unwrap() },
+                "demo_rs_fnEditClear"
+            );
+        }
+        #[cfg(feature = "static-lib")]
+        assert_eq!(
+            unsafe { notify(NotifyLib::GET_CMD_FUNC_NAMES, 0, 0) },
+            edk::abi::notify_result::ERR
+        );
 
         let notify_name_ptr =
             unsafe { notify(NotifyLib::GET_NOTIFY_LIB_FUNC_NAME, 0, 0) } as *const c_char;

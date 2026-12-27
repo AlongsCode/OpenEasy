@@ -1205,7 +1205,9 @@ macro_rules! edk_unit_stubs {
 /// - `#[no_mangle] pub extern "system" fn GetNewInf() -> *mut LibInfo` (in dynamic `.fne` mode,
 ///   i.e. when `not(feature = "static-lib")`)
 /// - `<stem>_ProcessNotifyLib` handling `SysNotifyFunction`, `FreeLibData`,
-///   `GetCmdFuncNames`, `GetNotifyLibFuncName`, `GetDependentLibs`, plus optional `on_notify` hook
+///   `GetCmdFuncNames` (dynamic `.fne` builds only; returns `notify_result::ERR` under
+///   `feature = "static-lib"` so unused command symbol strings can be dead-stripped),
+///   `GetNotifyLibFuncName`, `GetDependentLibs`, plus optional `on_notify` hook
 ///   (exported as `#[export_name = "<stem>_ProcessNotifyLib"]` under `feature = "static-lib"`)
 /// - Static descriptor tables for commands, categories, constants, and custom data types.
 #[macro_export]
@@ -1243,6 +1245,8 @@ macro_rules! edk_library {
         static __EDK_CMD_FUNCS: [$crate::abi::PfnExecuteCmd; __EDK_CMD_COUNT] = [
             $($cmd.func),*
         ];
+        #[allow(unexpected_cfgs)]
+        #[cfg(not(feature = "static-lib"))]
         static __EDK_CMD_SYMS: $crate::library::SyncPtrs<__EDK_CMD_COUNT> =
             $crate::library::SyncPtrs([$($cmd.symbol),*]);
         static __EDK_CONSTS: [$crate::abi::LibConstInfo; __EDK_CONST_COUNT] = [
@@ -1290,12 +1294,17 @@ macro_rules! edk_library {
                         $crate::ui::clear_all();
                         r
                     }
+                    #[cfg(not(feature = "static-lib"))]
                     $crate::abi::NotifyLib::GET_CMD_FUNC_NAMES => {
                         if __EDK_CMD_COUNT == 0 {
                             0
                         } else {
                             __EDK_CMD_SYMS.0.as_ptr() as $crate::abi::NotifyRet
                         }
+                    }
+                    #[cfg(feature = "static-lib")]
+                    $crate::abi::NotifyLib::GET_CMD_FUNC_NAMES => {
+                        $crate::abi::notify_result::ERR
                     }
                     $crate::abi::NotifyLib::GET_NOTIFY_LIB_FUNC_NAME => {
                         __EDK_NOTIFY_NAME.as_ptr() as $crate::abi::NotifyRet
@@ -1748,6 +1757,8 @@ macro_rules! __edk_scaffold_cmds_defs {
     ([none], [$($ic:tt)*]) => {
         const __EDK_CMD_COUNT: usize = 0;
 
+        #[allow(unexpected_cfgs)]
+        #[cfg(not(feature = "static-lib"))]
         #[inline]
         fn __edk_get_cmd_syms_ptr() -> $crate::abi::NotifyRet {
             $crate::abi::notify_result::ERR
@@ -1764,9 +1775,13 @@ macro_rules! __edk_scaffold_cmds_defs {
             $crate::library::extract_cmd_infos(&$p);
         static __EDK_CMD_FUNCS: [$crate::abi::PfnExecuteCmd; __EDK_CMD_COUNT] =
             $crate::library::extract_cmd_funcs(&$p);
+        #[allow(unexpected_cfgs)]
+        #[cfg(not(feature = "static-lib"))]
         static __EDK_CMD_SYMS: $crate::library::SyncPtrs<__EDK_CMD_COUNT> =
             $crate::library::SyncPtrs($crate::library::extract_cmd_syms(&$p));
 
+        #[allow(unexpected_cfgs)]
+        #[cfg(not(feature = "static-lib"))]
         #[inline]
         fn __edk_get_cmd_syms_ptr() -> $crate::abi::NotifyRet {
             if __EDK_CMD_COUNT == 0 {
@@ -1785,9 +1800,13 @@ macro_rules! __edk_scaffold_cmds_defs {
             $crate::SyncTable::new($crate::library::extract_cmd_infos(&$p));
         static __EDK_CMD_FUNCS: [$crate::abi::PfnExecuteCmd; __EDK_CMD_COUNT] =
             $crate::library::extract_cmd_funcs(&$p);
+        #[allow(unexpected_cfgs)]
+        #[cfg(not(feature = "static-lib"))]
         static __EDK_CMD_SYMS: $crate::library::SyncPtrs<__EDK_CMD_COUNT> =
             $crate::library::SyncPtrs($crate::library::extract_cmd_syms(&$p));
 
+        #[allow(unexpected_cfgs)]
+        #[cfg(not(feature = "static-lib"))]
         #[inline]
         fn __edk_get_cmd_syms_ptr() -> $crate::abi::NotifyRet {
             if __EDK_CMD_COUNT == 0 {
@@ -1927,7 +1946,10 @@ macro_rules! __edk_scaffold_emit {
                     $crate::ui::clear_all();
                     $crate::abi::notify_result::OK
                 }
+                #[cfg(not(feature = "static-lib"))]
                 $crate::abi::NotifyLib::GET_CMD_FUNC_NAMES => __edk_get_cmd_syms_ptr(),
+                #[cfg(feature = "static-lib")]
+                $crate::abi::NotifyLib::GET_CMD_FUNC_NAMES => $crate::abi::notify_result::ERR,
                 $crate::abi::NotifyLib::GET_NOTIFY_LIB_FUNC_NAME => {
                     __EDK_NOTIFY_NAME as $crate::abi::NotifyRet
                 }

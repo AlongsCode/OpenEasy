@@ -532,8 +532,9 @@ int Run(int argc, wchar_t** argv) {
         if (!fs::is_regular_file(sdkPath / L"Cargo.toml") ||
             !fs::is_regular_file(sdkPath / L"crates/edk-abi/Cargo.toml") ||
             !fs::is_regular_file(sdkPath / L"crates/edk-macros/Cargo.toml") ||
-            !fs::is_regular_file(sdkPath / L"crates/edk/Cargo.toml")) {
-            throw std::runtime_error("工具旁缺少 rust-sdk 目录中的 edk-rs 源码包");
+            !fs::is_regular_file(sdkPath / L"crates/edk/Cargo.toml") ||
+            !fs::is_regular_file(sdkPath / L"tools/isolate_staticlib.py")) {
+            throw std::runtime_error("工具旁缺少 rust-sdk 目录中的 edk-rs 源码包或静态库隔离脚本");
         }
     }
 

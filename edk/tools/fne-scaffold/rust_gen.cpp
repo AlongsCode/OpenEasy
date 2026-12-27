@@ -88,9 +88,10 @@ void CopyDirectorySkippingBuildArtifacts(const fs::path& src, const fs::path& ds
     for (const auto& entry : fs::directory_iterator(src)) {
         const auto name = LowerAscii(easyc::text::WideToUtf8(entry.path().filename().wstring()));
         if (entry.is_directory()) {
-            if (name == "target" || name == ".git") continue;
+            if (name == "target" || name == ".git" || name == "__pycache__") continue;
             CopyDirectorySkippingBuildArtifacts(entry.path(), dst / entry.path().filename());
         } else if (entry.is_regular_file()) {
+            if (name.ends_with(".pyc")) continue;
             fs::copy_file(entry.path(), dst / entry.path().filename(),
                           fs::copy_options::overwrite_existing);
         }
@@ -874,7 +875,12 @@ fn find_rc_exe() -> Option<PathBuf> {
     out.close();
 }
 
-void WriteBuildPs1(const fs::path& root, std::string_view binary_name, std::string_view crate_name) {
+void WriteBuildPs1(const fs::path& root,
+                   std::string_view binary_name,
+                   std::string_view crate_name,
+                   std::string_view iso_prefix,
+                   std::string_view notify_symbol,
+                   const std::vector<std::string>& component_export_symbols) {
     constexpr std::string_view default_target =
         sizeof(void*) == 4 ? "i686-pc-windows-msvc" : "x86_64-pc-windows-msvc";
 
@@ -887,6 +893,25 @@ void WriteBuildPs1(const fs::path& root, std::string_view binary_name, std::stri
         << "    [string]$RustRoot = \"\"\n"
         << ")\n\n"
         << "$ErrorActionPreference = \"Stop\"\n\n"
+        << "function Resolve-Python {\n"
+        << "    $candidates = @(\n"
+        << "        @{ Exe = \"python\";  Prefix = @() },\n"
+        << "        @{ Exe = \"py\";      Prefix = @(\"-3\") },\n"
+        << "        @{ Exe = \"python3\"; Prefix = @() }\n"
+        << "    )\n"
+        << "    foreach ($c in $candidates) {\n"
+        << "        $cmd = Get-Command $c.Exe -ErrorAction SilentlyContinue\n"
+        << "        if (-not $cmd) { continue }\n"
+        << "        try {\n"
+        << "            $checkArgs = @($c.Prefix) + @(\"-c\", \"import sys; print(sys.version_info[0])\")\n"
+        << "            $ver = & $cmd.Source @checkArgs 2>$null\n"
+        << "            if ($LASTEXITCODE -eq 0 -and ($ver | Out-String).Trim() -eq \"3\") {\n"
+        << "                return @{ Exe = $cmd.Source; Prefix = $c.Prefix }\n"
+        << "            }\n"
+        << "        } catch { }\n"
+        << "    }\n"
+        << "    throw \"未找到可用的 Python 3（已检查 python / py -3 / python3）。静态库符号隔离依赖 Python 3 与 Rust llvm-tools，请安装 Python 3（https://www.python.org/downloads/）并确保加入 PATH。\"\n"
+        << "}\n\n"
         << "if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {\n"
         << "    $cargoHomeDir = if ($RustRoot) { Join-Path $RustRoot 'cargo' } elseif ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }\n"
         << "    $candidateBin = Join-Path $cargoHomeDir 'bin'\n"
@@ -896,33 +921,76 @@ void WriteBuildPs1(const fs::path& root, std::string_view binary_name, std::stri
         << "        $env:Path = \"$candidateBin;$env:Path\"\n"
         << "    }\n"
         << "}\n\n"
+        << "$pythonInfo = Resolve-Python\n"
+        << "$isolateScript = Join-Path $PSScriptRoot \"sdk\\rust\\tools\\isolate_staticlib.py\"\n"
+        << "if (-not (Test-Path -LiteralPath $isolateScript)) {\n"
+        << "    throw \"缺少静态库符号隔离脚本: $isolateScript\"\n"
+        << "}\n\n"
         << "if ([string]::IsNullOrWhiteSpace($OutDir)) {\n"
         << "    $OutDir = Join-Path $PSScriptRoot \"out\"\n"
         << "}\n"
         << "if ([string]::IsNullOrWhiteSpace($TargetDir)) {\n"
         << "    $TargetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot \"target\" }\n"
         << "}\n"
+        << "New-Item -ItemType Directory -Force -Path $OutDir, $TargetDir | Out-Null\n"
+        << "$OutDir = (Resolve-Path -LiteralPath $OutDir).Path\n"
+        << "$TargetDir = (Resolve-Path -LiteralPath $TargetDir).Path\n"
         << "$env:CARGO_TARGET_DIR = $TargetDir\n\n"
         << "# 仅为目标三元组开启静态 CRT（+crt-static），避免影响宿主 proc-macro（edk-macros）。\n"
         << "$env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS = \"-C target-feature=+crt-static\"\n"
         << "$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = \"-C target-feature=+crt-static\"\n\n"
-        << "New-Item -ItemType Directory -Force -Path $OutDir | Out-Null\n\n"
-        << "Push-Location $PSScriptRoot\n"
+        << "$isLinux = $Target -like \"*-linux-*\"\n";
+    if (component_export_symbols.empty()) {
+        out << "$extraPublicSymbols = @()\n\n";
+    } else {
+        out << "$extraPublicSymbols = @(\n";
+        for (std::size_t i = 0; i < component_export_symbols.size(); ++i) {
+            out << "    '" << component_export_symbols[i] << "'"
+                << (i + 1 < component_export_symbols.size() ? "," : "") << "\n";
+        }
+        out << ")\n\n";
+    }
+    out << "Push-Location $PSScriptRoot\n"
         << "try {\n"
-        << "    Write-Host \"=== Building dynamic " << binary_name << ".fne ($Target) ===\"\n"
-        << "    & cargo rustc --release --target $Target --lib --crate-type cdylib\n"
-        << "    if ($LASTEXITCODE -ne 0) { throw \"cdylib 构建失败 ($Target)\" }\n"
-        << "    $dllPath = Join-Path $TargetDir \"$Target\\release\\" << crate_name << ".dll\"\n"
-        << "    $fnePath = Join-Path $OutDir \"" << binary_name << ".fne\"\n"
-        << "    Copy-Item -Force $dllPath $fnePath\n\n"
-        << "    Write-Host \"=== Building static " << binary_name << "_static.lib ($Target) ===\"\n"
+        << "    $fnePath = \"\"\n"
+        << "    if (-not $isLinux) {\n"
+        << "        Write-Host \"=== Building dynamic " << binary_name << ".fne ($Target) ===\"\n"
+        << "        & cargo rustc --release --target $Target --lib --crate-type cdylib\n"
+        << "        if ($LASTEXITCODE -ne 0) { throw \"cdylib 构建失败 ($Target)\" }\n"
+        << "        $dllPath = Join-Path $TargetDir \"$Target\\release\\" << crate_name << ".dll\"\n"
+        << "        $fnePath = Join-Path $OutDir \"" << binary_name << ".fne\"\n"
+        << "        Copy-Item -Force $dllPath $fnePath\n"
+        << "    }\n\n"
+        << "    $rawStatic = if ($isLinux) { \"lib" << crate_name << ".a\" } else { \"" << crate_name << ".lib\" }\n"
+        << "    $staticName = if ($isLinux) { \"lib" << binary_name << "_static.a\" } else { \"" << binary_name << "_static.lib\" }\n"
+        << "    Write-Host \"=== Building static $staticName ($Target) ===\"\n"
         << "    & cargo rustc --release --target $Target --features static-lib --lib --crate-type staticlib\n"
         << "    if ($LASTEXITCODE -ne 0) { throw \"staticlib 构建失败 ($Target)\" }\n"
-        << "    $libPath = Join-Path $TargetDir \"$Target\\release\\" << crate_name << ".lib\"\n"
-        << "    $staticOut = Join-Path $OutDir \"" << binary_name << "_static.lib\"\n"
-        << "    Copy-Item -Force $libPath $staticOut\n\n"
+        << "    $libPath = Join-Path $TargetDir \"$Target\\release\\$rawStatic\"\n"
+        << "    $staticOut = Join-Path $OutDir $staticName\n\n"
+        << "    Write-Host \"=== Isolating staticlib symbols ($staticName) ===\"\n"
+        << "    $isoArgs = @(\n"
+        << "        \"-B\",\n"
+        << "        $isolateScript,\n"
+        << "        $libPath,\n"
+        << "        $staticOut,\n"
+        << "        \"--target\", $Target,\n"
+        << "        \"--prefix\", \"__edk_" << iso_prefix << "_\",\n"
+        << "        \"--commands-tsv\", (Join-Path $PSScriptRoot \"commands.tsv\"),\n"
+        << "        \"--public-symbol\", '" << notify_symbol << "'\n"
+        << "    )\n"
+        << "    foreach ($sym in $extraPublicSymbols) {\n"
+        << "        $isoArgs += @(\"--public-symbol\", $sym)\n"
+        << "    }\n"
+        << "    $pyArgs = @($pythonInfo.Prefix) + $isoArgs\n"
+        << "    & $pythonInfo.Exe @pyArgs\n"
+        << "    if ($LASTEXITCODE -ne 0) {\n"
+        << "        throw \"静态库符号隔离失败 ($Target)；如提示缺少 rust-objcopy，请先运行: rustup component add llvm-tools\"\n"
+        << "    }\n\n"
         << "    Write-Host \"构建完成:\"\n"
-        << "    Write-Host \"  FNE : $fnePath\"\n"
+        << "    if (-not $isLinux) {\n"
+        << "        Write-Host \"  FNE : $fnePath\"\n"
+        << "    }\n"
         << "    Write-Host \"  LIB : $staticOut\"\n"
         << "} finally {\n"
         << "    Pop-Location\n"
@@ -944,7 +1012,7 @@ void WriteRustReadme(const fs::path& root, std::string_view binary_name, std::st
         << "## 目录结构\n\n"
         << "- `Cargo.toml`：独立 Cargo 工作区与包清单（`crate` 名 `" << crate_name
         << "`，`crate-type = [\"cdylib\", \"staticlib\", \"rlib\"]`，含 `static-lib` feature）。\n"
-        << "- `sdk/rust/`：随工程打包的离线 `edk-abi` / `edk-macros` / `edk` 源码，无需联网下载依赖。\n"
+        << "- `sdk/rust/`：随工程打包的离线 `edk-abi` / `edk-macros` / `edk` 源码与 `tools/isolate_staticlib.py` 静态库符号隔离脚本，无需联网下载依赖。\n"
         << "- `src/lib.rs`：通过 `edk::edk_scaffold_library!` 声明库身份（UTF-8）、分类、依赖库与宿主通知。\n"
         << "- `src/commands/`：每条命令一个 `.rs` 文件（共 " << library.m_nCmdCount
         << " 条）；标准签名命令使用强类型 `#[edk::edk_cmd]`，特殊 ABI 协议命令使用 `edk::edk_raw_cmd!`。\n"
@@ -952,13 +1020,14 @@ void WriteRustReadme(const fs::path& root, std::string_view binary_name, std::st
         << " 个），使用 `edk_host_public_props!` / `edk_unit_prop!` / `edk_event2!` / `edk_unit_stubs!` 精简声明。\n"
         << "- `src/constants.rs`：支持库常量表（共 " << library.m_nLibConstCount << " 个），一行一条 `edk_const_*!`。\n"
         << "- `commands.tsv`：命令编号、名称、原符号、生成符号与源码路径对照表。\n"
-        << "- `build.rs` / `build.ps1`：一键构建脚本（目标平台 `" << arch << "` / `" << triple << "`）。\n\n"
+        << "- `build.rs` / `build.ps1`：一键构建脚本（目标平台 `" << arch << "` / `" << triple << "`，自动对静态库做 Rust 内部符号隔离）。\n\n"
         << "## 构建方式\n\n"
-        << "直接运行自带的 PowerShell 脚本：\n\n"
+        << "直接运行自带的 PowerShell 脚本（需已安装 Python 3 与 `rustup component add llvm-tools`）：\n\n"
         << "~~~powershell\n"
         << ".\\build.ps1\n"
         << "~~~\n\n"
-        << "或手动执行 Cargo 命令（为目标三元组开启静态 CRT `+crt-static`）：\n\n"
+        << "`build.ps1` 会先构建动态 `" << binary_name << ".fne` 与原始静态库，再调用 `sdk\\rust\\tools\\isolate_staticlib.py` 将 Rust `std`/`core`/`alloc` 等内部符号隔离为库专属前缀，仅保留命令、宿主通知与组件 `GetInterface` 公开符号，避免与 `ert_static.lib` 或其它 Rust 静态支持库链接冲突。\n\n"
+        << "如需手动编译原始产物（为目标三元组开启静态 CRT `+crt-static`）：\n\n"
         << "~~~powershell\n"
         << "$env:CARGO_TARGET_" << (sizeof(void*) == 4 ? "I686" : "X86_64")
         << "_PC_WINDOWS_MSVC_RUSTFLAGS = \"-C target-feature=+crt-static\"\n"
@@ -1026,6 +1095,7 @@ void WriteConstantsRs(const fs::path& root, const abi::lib_info& library) {
 struct GeneratedType {
     std::string mod_name;
     bool has_text_defaults = false;
+    std::string component_export_symbol;
 };
 
 struct TextDefaultPatch {
@@ -1291,6 +1361,7 @@ GeneratedType WriteOneTypeRs(const fs::path& types_dir, const abi::lib_info& lib
 
     // Window component interface stub (1 line via edk_unit_stubs!)
     const bool has_component = HasComponentInterface(type);
+    std::string component_export_symbol;
     if (has_component) {
         const std::string fallback_eg = "Type" + std::to_string(type_index);
         std::string eg_ident = MakeRustIdent(raw_eg, fallback_eg);
@@ -1299,6 +1370,7 @@ GeneratedType WriteOneTypeRs(const fs::path& types_dir, const abi::lib_info& lib
             eg_ident = fallback_eg + (suffix ? "_" + std::to_string(suffix) : "");
             export_sym = std::string(rust_stem) + "_GetInterface_" + eg_ident;
         }
+        component_export_symbol = std::move(export_sym);
 
         out << "// 组件接口骨架：实现时替换为 edk::edk_unit_interface! + wrap_hwnd_or_fallback_with_id / attach_child_reflection。\n"
             << "edk::edk_unit_stubs!(" << rust_stem << ", " << eg_ident << ");\n\n";
@@ -1326,12 +1398,13 @@ GeneratedType WriteOneTypeRs(const fs::path& types_dir, const abi::lib_info& lib
         << "};\n";
     out.close();
 
-    return {mod_name, !text_defaults.empty()};
+    return {mod_name, !text_defaults.empty(), std::move(component_export_symbol)};
 }
 
 struct TypesSummary {
     std::vector<GeneratedType> items;
     bool any_text_defaults = false;
+    std::vector<std::string> component_export_symbols;
 };
 
 TypesSummary WriteTypesDir(const fs::path& root, const abi::lib_info& library,
@@ -1346,6 +1419,9 @@ TypesSummary WriteTypesDir(const fs::path& root, const abi::lib_info& library,
     for (std::int32_t i = 0; i < library.m_nDataTypeCount; ++i) {
         auto item = WriteOneTypeRs(types_dir, library, i, rust_stem, used_mods, used_export_symbols);
         if (item.has_text_defaults) summary.any_text_defaults = true;
+        if (!item.component_export_symbol.empty()) {
+            summary.component_export_symbols.push_back(item.component_export_symbol);
+        }
         summary.items.push_back(std::move(item));
     }
 
@@ -1805,7 +1881,8 @@ void WriteRustProject(const fs::path& source,
     WriteLibRs(root, library, symbols, dependencies, types, commands);
     WriteCargoToml(root, crate_name, library);
     WriteBuildRs(root);
-    WriteBuildPs1(root, binary_name, crate_name);
+    WriteBuildPs1(root, binary_name, crate_name, LowerAscii(rust_stem), symbols.notify,
+                  types.component_export_symbols);
     WriteRustReadme(root, binary_name, crate_name, library);
 
     project.Publish();

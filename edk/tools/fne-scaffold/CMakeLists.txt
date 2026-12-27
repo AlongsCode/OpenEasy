@@ -56,5 +56,8 @@ add_custom_command(TARGET fne-scaffold POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/crates/edk"
         "$<TARGET_FILE_DIR:fne-scaffold>/rust-sdk/crates/edk"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../rust/tools"
+        "$<TARGET_FILE_DIR:fne-scaffold>/rust-sdk/tools"
     VERBATIM
 )

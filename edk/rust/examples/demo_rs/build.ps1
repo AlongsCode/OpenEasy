@@ -7,6 +7,26 @@
 
 $ErrorActionPreference = "Stop"
 
+function Resolve-Python {
+    $candidates = @(
+        @{ Exe = "python";  Prefix = @() },
+        @{ Exe = "py";      Prefix = @("-3") },
+        @{ Exe = "python3"; Prefix = @() }
+    )
+    foreach ($c in $candidates) {
+        $cmd = Get-Command $c.Exe -ErrorAction SilentlyContinue
+        if (-not $cmd) { continue }
+        try {
+            $checkArgs = @($c.Prefix) + @("-c", "import sys; print(sys.version_info[0])")
+            $ver = & $cmd.Source @checkArgs 2>$null
+            if ($LASTEXITCODE -eq 0 -and ($ver | Out-String).Trim() -eq "3") {
+                return @{ Exe = $cmd.Source; Prefix = $c.Prefix }
+            }
+        } catch { }
+    }
+    throw "未找到可用的 Python 3（已检查 python / py -3 / python3）。静态库符号隔离依赖 Python 3 与 Rust llvm-tools，请安装 Python 3 并确保加入 PATH。"
+}
+
 if ($RustRoot) {
     $env:RUSTUP_HOME = Join-Path $RustRoot 'rustup'
     $env:CARGO_HOME = Join-Path $RustRoot 'cargo'
@@ -16,12 +36,34 @@ $OutRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPa
 $TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
 $env:CARGO_TARGET_DIR = $TargetDir
 
+$pythonInfo = Resolve-Python
+$workspaceRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+$isolateScript = Join-Path $workspaceRoot "tools\isolate_staticlib.py"
+if (-not (Test-Path -LiteralPath $isolateScript)) {
+    throw "缺少静态库符号隔离脚本: $isolateScript"
+}
+
+$demoPublicSymbols = @(
+    "demo_rs_ProcessNotifyLib",
+    "demo_rs_fnAdd",
+    "demo_rs_fnGreet",
+    "demo_rs_fnSwapI32",
+    "demo_rs_fnXorBytes",
+    "demo_rs_fnSumVariadic",
+    "demo_rs_fnDoubleArray",
+    "demo_rs_fnCheckedDiv",
+    "demo_rs_fnTriggerPanic",
+    "demo_rs_fnEditAppend",
+    "demo_rs_fnEditClear",
+    "demo_rs_GetInterface_RustBadge",
+    "demo_rs_GetInterface_RustEditBox"
+)
+
 # Static CRT (+crt-static) for target builds only (leaves host proc-macro edk-macros dynamic)
 $targetFlags = "-C target-feature=+crt-static -D warnings"
 $env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS = $targetFlags
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $targetFlags
 
-$workspaceRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Push-Location $workspaceRoot
 try {
     Write-Host "=== Rust Toolchain ==="
@@ -38,6 +80,10 @@ try {
             Write-Host "`n=== cargo test --workspace --target $($t.Triple) ($($t.Arch)) ==="
             & cargo test --workspace --target $t.Triple
             if ($LASTEXITCODE -ne 0) { throw "cargo test failed for $($t.Triple)" }
+
+            Write-Host "=== cargo test --workspace --target $($t.Triple) --features static-lib ($($t.Arch)) ==="
+            & cargo test --workspace --target $t.Triple --features static-lib
+            if ($LASTEXITCODE -ne 0) { throw "cargo test --features static-lib failed for $($t.Triple)" }
         }
     }
 
@@ -61,7 +107,22 @@ try {
 
         $libPath = Join-Path $TargetDir "$triple\release\demo_rs.lib"
         $staticOut = Join-Path $archOut "demo_rs_static.lib"
-        Copy-Item -Force $libPath $staticOut
+        $isoArgs = @(
+            "-B",
+            $isolateScript,
+            $libPath,
+            $staticOut,
+            "--target", $triple,
+            "--prefix", "__edk_demo_rs_"
+        )
+        foreach ($sym in $demoPublicSymbols) {
+            $isoArgs += @("--public-symbol", $sym)
+        }
+        $pyArgs = @($pythonInfo.Prefix) + $isoArgs
+        & $pythonInfo.Exe @pyArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "demo_rs staticlib symbol isolation failed for $triple (ensure rustup component add llvm-tools)"
+        }
 
         Write-Host "[$arch] Built:"
         Write-Host "  FNE : $fnePath ($((Get-Item $fnePath).Length) B)"

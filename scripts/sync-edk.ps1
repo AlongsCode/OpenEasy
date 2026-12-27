@@ -8,9 +8,9 @@
 
     唯一仍需拷贝的是本地生成器分发目录（dist/ 不入库），它需要随附一份 EDK 供生成的
     独立工程使用：
-      dist/EDK支持库工程生成器/{x86,x64}/include 与 rust-sdk/crates
+      dist/EDK支持库工程生成器/{x86,x64}/include 与 rust-sdk/{crates,tools}
 
-    同步范围仅覆盖源码文件（crates/{edk,edk-abi,edk-macros} 与 include/edk*），不会删除 Cargo.lock 或 target/。
+    同步范围仅覆盖源码与工具文件（crates/{edk,edk-abi,edk-macros}、tools/ 与 include/edk*），不会删除 Cargo.lock 或 target/。
 
 .PARAMETER CheckOnly
     仅做哈希比对并输出漂移报告，不写入任何文件。存在漂移时退出码为 1。
@@ -29,10 +29,12 @@ $RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..')).Path
 $EdkRoot = Join-Path $RepoRoot 'edk'
 $SrcInclude = Join-Path $EdkRoot 'include'
 $SrcRustCrates = Join-Path $EdkRoot 'rust\crates'
+$SrcRustTools = Join-Path $EdkRoot 'rust\tools'
 $SrcRustWorkspace = Join-Path $EdkRoot 'tools\fne-scaffold\rust-sdk-workspace.toml'
 
 if (-not (Test-Path $SrcInclude)) { throw "缺少主 EDK 头文件目录: $SrcInclude" }
 if (-not (Test-Path $SrcRustCrates)) { throw "缺少主 EDK Rust crates 目录: $SrcRustCrates" }
+if (-not (Test-Path $SrcRustTools)) { throw "缺少主 EDK Rust tools 目录: $SrcRustTools" }
 
 $script:TotalDrifts = 0
 $script:TotalUpdated = 0
@@ -70,7 +72,7 @@ function Sync-TreeExact {
         [string]$DstDir
     )
     $srcFiles = Get-ChildItem -Path $SrcDir -Recurse -File | Where-Object {
-        $_.FullName -notmatch '\\target\\'
+        $_.FullName -notmatch '\\(target|__pycache__)\\' -and $_.Extension -ne '.pyc'
     }
     $srcRelSet = @{}
     $driftsBefore = $script:TotalDrifts
@@ -85,7 +87,7 @@ function Sync-TreeExact {
 
     if (Test-Path $DstDir) {
         $dstFiles = Get-ChildItem -Path $DstDir -Recurse -File | Where-Object {
-            $_.FullName -notmatch '\\target\\'
+            $_.FullName -notmatch '\\(target|__pycache__)\\' -and $_.Extension -ne '.pyc'
         }
         foreach ($df in $dstFiles) {
             $rel = $df.FullName.Substring($DstDir.Length).TrimStart('\', '/')
@@ -122,6 +124,7 @@ foreach ($arch in @('x86', 'x64')) {
     if (Test-Path $archDir) {
         Sync-TreeExact -Label "dist/fne-scaffold/$arch/include" -SrcDir $SrcInclude -DstDir (Join-Path $archDir 'include')
         Sync-TreeExact -Label "dist/fne-scaffold/$arch/rust-sdk/crates" -SrcDir $SrcRustCrates -DstDir (Join-Path $archDir 'rust-sdk\crates')
+        Sync-TreeExact -Label "dist/fne-scaffold/$arch/rust-sdk/tools" -SrcDir $SrcRustTools -DstDir (Join-Path $archDir 'rust-sdk\tools')
         Sync-FileExact -Label "dist/fne-scaffold/$arch/rust-sdk/Cargo.toml" -SrcFile $SrcRustWorkspace -DstFile (Join-Path $archDir 'rust-sdk\Cargo.toml')
     }
 }

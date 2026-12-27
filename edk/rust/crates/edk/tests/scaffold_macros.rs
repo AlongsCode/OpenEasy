@@ -380,9 +380,17 @@ fn scaffold_library_metadata_and_once_text_defaults() {
     let dep1 = unsafe { CStr::from_ptr(deps.add(dep0.len() + 1)).to_str().unwrap() };
     assert_eq!((dep0, dep1), ("user32.lib", "gdi32.lib"));
 
-    let syms = unsafe { notify(NotifyLib::GET_CMD_FUNC_NAMES, 0, 0) } as *const *const c_char;
-    assert_eq!(unsafe { cstr_opt(*syms.add(0)) }, Some("test_fnTypedStub"));
-    assert_eq!(unsafe { cstr_opt(*syms.add(3)) }, Some("test_fnRawTextDefault"));
+    #[cfg(not(feature = "static-lib"))]
+    {
+        let syms = unsafe { notify(NotifyLib::GET_CMD_FUNC_NAMES, 0, 0) } as *const *const c_char;
+        assert_eq!(unsafe { cstr_opt(*syms.add(0)) }, Some("test_fnTypedStub"));
+        assert_eq!(unsafe { cstr_opt(*syms.add(3)) }, Some("test_fnRawTextDefault"));
+    }
+    #[cfg(feature = "static-lib")]
+    assert_eq!(
+        unsafe { notify(NotifyLib::GET_CMD_FUNC_NAMES, 0, 0) },
+        notify_result::ERR
+    );
     assert_eq!(unsafe { notify(NotifyLib::IDE_READY, 0, 0) }, notify_result::ERR);
 
     // 命令元数据：空串转 NULL、OS 位保留规则、Once 回填文本默认值

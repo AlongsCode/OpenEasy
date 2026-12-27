@@ -123,6 +123,21 @@ mod win_menu {
         fn SetMenu(h_wnd: *mut c_void, h_menu: *mut c_void) -> i32;
         fn GetMenu(h_wnd: *mut c_void) -> *mut c_void;
         fn DrawMenuBar(h_wnd: *mut c_void) -> i32;
+        fn RegisterWindowMessageW(lp_string: *const u16) -> u32;
+        fn SendMessageW(h_wnd: *mut c_void, msg: u32, w_param: usize, l_param: isize) -> isize;
+    }
+
+    fn detached_menu_swap_msg() -> u32 {
+        static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *MSG.get_or_init(|| {
+            const NAME: &[u16] = &[
+                b'E' as u16, b'R' as u16, b'T' as u16, b'_' as u16,
+                b'D' as u16, b'E' as u16, b'T' as u16, b'A' as u16, b'C' as u16, b'H' as u16, b'E' as u16, b'D' as u16, b'_' as u16,
+                b'H' as u16, b'M' as u16, b'E' as u16, b'N' as u16, b'U' as u16, b'_' as u16,
+                b'S' as u16, b'W' as u16, b'A' as u16, b'P' as u16, 0,
+            ];
+            unsafe { RegisterWindowMessageW(NAME.as_ptr()) }
+        })
     }
 
     pub fn destroy_accel(haccel: usize) {
@@ -432,6 +447,20 @@ mod win_menu {
             return;
         }
         unsafe {
+            // If a docked menu strip (e.g. winworkspace) detached the native menu bar,
+            // hand over the rebuilt HMENU directly without calling SetMenu/DrawMenuBar,
+            // avoiding synchronous WM_NCCALCSIZE/WM_SIZE client-area shrink/grow flicker.
+            if pending.old_menu.is_null() {
+                if pending.new_menu.is_null() {
+                    return;
+                }
+                let swap_msg = detached_menu_swap_msg();
+                if swap_msg != 0
+                    && SendMessageW(pending.hwnd, swap_msg, pending.new_menu as usize, 0) != 0
+                {
+                    return;
+                }
+            }
             let _ = SetMenu(pending.hwnd, pending.new_menu);
             let _ = DrawMenuBar(pending.hwnd);
             if !pending.old_menu.is_null() && pending.old_menu != pending.new_menu {

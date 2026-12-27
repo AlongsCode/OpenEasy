@@ -575,11 +575,15 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
             gs.auto_load_modules = {fs_path_to_utf8(ec_v11)};
             gs.favorite_modules = {fs_path_to_utf8(ec_v11)};
             gs.saved_module_passwords[normalize_ide_module_pref_key(fs_path_to_utf8(ec_v11))] = "secret123";
+            gs.hide_ecom_modules = true;
+            gs.sort_modules_by_name = true;
             req(save_ide_general_settings(gs, nullptr, settings_path), "保存模块偏好至 settings.json");
             const IdeGeneralSettings loaded_gs = load_ide_general_settings(settings_path);
             const bool prefs_ok =
                 loaded_gs.auto_load_modules.size() == 1u &&
                 loaded_gs.favorite_modules.size() == 1u &&
+                loaded_gs.hide_ecom_modules &&
+                loaded_gs.sort_modules_by_name &&
                 lookup_saved_module_password(loaded_gs.saved_module_passwords, fs_path_to_utf8(ec_v11)) == "secret123";
 
             invalidate_local_ec_module_cache();

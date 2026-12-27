@@ -488,6 +488,8 @@
             throw Incomplete{};
         if (isStandardTypeSize(a.library, a.command) && a.receiver.empty())
             return standardTypeSize(a.args);
+        if (keyword(a, ReservedCode::ReadMem) && a.receiver.empty())
+            return readMemIntrinsic(a.args);
         if (keyword(a, ReservedCode::CallSubprogram) && a.receiver.empty())
             return callSubprogram(a.args);
         if (isSubprogramAddress(a.library, a.command) && a.receiver.empty())
@@ -505,6 +507,8 @@
                 const u16 res = coreReserved(a.command);
                 if (res == 33770u || res == 33771u)
                     return emitDivMod(a.command, a.args, res == 33771u);
+                if (a.command == 581u && tryEmitWriteMemRecord(a.args))
+                    return {0u, {}};
             }
             return sdk(a.library, a.command, a.args);
         }

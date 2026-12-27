@@ -87,6 +87,7 @@ class MenuStrip {
     ~MenuStrip();
 
     bool attach(HWND frame, HWND host, bool design);
+    void adopt_menu(HMENU next);
     void update();
     void refresh();
     void rebuild_metrics();

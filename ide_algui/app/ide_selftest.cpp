@@ -393,10 +393,14 @@ int run_self_test(IdeApp& app) {
             const std::string fmt_c2 = fmt_c2_raw ? fmt_c2_raw : "";
             const bool sugar_fmt_ok = fmt_c1 == "计数 += 0x1A" && fmt_c2 == "计数++";
 
-            // 顶栏「模块」快捷下拉面板开关与搜索过滤
+            // 顶栏「模块」快捷下拉面板开关、右键菜单（含分组/占位/空白区）与搜索过滤
             toggle_module_quick_dropdown(app);
             const bool mod_pop_open = module_quick_dropdown_is_open(app);
             const int32_t mod_nodes = module_quick_dropdown_node_count_for_test(app);
+            const int32_t fav_ph_id = module_quick_dropdown_find_node_by_key_for_test(app, "placeholder:fav");
+            const bool mod_ctx_group_ok = module_quick_dropdown_open_context_for_test(
+                app, fav_ph_id >= 0 ? fav_ph_id : 0);
+            const bool mod_ctx_blank_ok = module_quick_dropdown_open_context_for_test(app, -1);
             set_module_quick_dropdown_query_for_test(app, "不存在的模块关键字_xyz");
             close_module_quick_dropdown(app);
             const bool mod_pop_closed = !module_quick_dropdown_is_open(app);
@@ -405,7 +409,8 @@ int run_self_test(IdeApp& app) {
             req(quote_right_ok, "xxk 空格后键入引号与右方向键跨过引号再按回车不拆行");
             req(wrap_ok, "代码编辑器选区键入引号与括号自动包裹");
             req(sugar_fmt_ok, "复合赋值 +=、自增 ++ 与十六进制 0x1A 语句格式化不拆分");
-            req(mod_pop_open && mod_nodes >= 3 && mod_pop_closed, "顶栏模块快捷下拉开关与分组渲染");
+            req(mod_pop_open && mod_nodes >= 3 && mod_ctx_group_ok && mod_ctx_blank_ok && mod_pop_closed,
+                "顶栏模块快捷下拉开关、分组/空白右键菜单与过滤渲染");
         }
         if (ctx.has_windows_designer) {
             bool cd = false, tm = false, pr = false;

@@ -57,7 +57,7 @@ constexpr abi::cmd_info command{
     .m_szEgName = "CallFunction",
     .m_szExplain = "以stdcall方式(即WINAPI或Pascal)调用指定的子程序（子程序指针，或子程序地址）并取回被调用子程序的返回值，支持任意多个参数，参数支持除字节集之外的其它所有基本数据类型。调用子程序之前，您需要明确地知道它的参数类型和参数个数，以及返回值类型。本命令返回“真”仅表示调用过程中没有出异常情况，并不表示被调用的子程序执行成功。",
     .m_shtCategory = 4,
-    .m_wState = abi::CommandState::AllowAppendNewArg | static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux)),
+    .m_wState = abi::CommandState::Hidden | abi::CommandState::AllowAppendNewArg | static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux)),
     .m_dtRetValType = abi::sdt_bool,
     .m_wReserved = 0,
     .m_shtUserLevel = abi::level::high,

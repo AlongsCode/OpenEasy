@@ -1904,6 +1904,245 @@ void TestBatchRealWorldCompatibilityFixes() {
     }
 }
 
+// @对齐长度 C ABI 结构体布局、取数据类型标准尺寸、读自内存 (807)、自定义结构写到内存 (581) 与取变量(数据)地址 (809/810)
+void TestStructPackLayoutReadWriteMemAndVarAddr() {
+    SyntheticEnv env;
+
+    // 1. @对齐长度 精确尺寸与 LLVM 结构体布局（x86 默认 vs 自然、x64 默认 vs pack(1)/pack(2)、嵌套结构 + 固定数组 + 尾填充）
+    {
+        auto m = env.makeBaseModel();
+        const u32 mainId = m.handlers[0].id;
+        constexpr u32 kByteInt = 0x410B0001u;     // { byte, int }
+        constexpr u32 kIntI64  = 0x410B0002u;     // { int, int64 }
+        constexpr u32 kByteI64 = 0x410B0003u;     // { byte, int64 }
+        constexpr u32 kBmpHdr  = 0x410B0004u;     // BITMAPFILEHEADER: short, int, short, short, int
+        constexpr u32 kTailPad = 0x410B0005u;     // { int, byte }
+        constexpr u32 kInPack1 = 0x410B0006u;     // @pack=1 { byte, int } -> 5B, align 1
+        constexpr u32 kOutNat  = 0x410B0007u;     // @对齐长度=自然 { byte, InPack1[2], int } -> 1 + 10 + 1(pad) + 4 = 16B
+        constexpr u32 kInNat   = 0x410B0008u;     // @对齐长度=自然 { byte, int } -> 8B, align 4
+        constexpr u32 kOutP2   = 0x410B0009u;     // @对齐长度=2 { byte, InNat } -> 1 + 1(pad) + 8 = 10B
+        constexpr u32 kDllNat  = 0x0A0B0001u;
+
+        AddDataType(m, kByteInt, "ByteInt", {MakeVar(0x350B0001u, "a", abi::sdt_byte), MakeVar(0x350B0002u, "b", abi::sdt_int)});
+        AddDataType(m, kIntI64, "IntI64", {MakeVar(0x350B0003u, "a", abi::sdt_int), MakeVar(0x350B0004u, "b", abi::sdt_int64)});
+        AddDataType(m, kByteI64, "ByteI64", {MakeVar(0x350B0005u, "a", abi::sdt_byte), MakeVar(0x350B0006u, "b", abi::sdt_int64)});
+        AddDataType(m, kBmpHdr, "BmpHdr", {
+            MakeVar(0x350B0007u, "bfType", abi::sdt_short),
+            MakeVar(0x350B0008u, "bfSize", abi::sdt_int),
+            MakeVar(0x350B0009u, "bfRes1", abi::sdt_short),
+            MakeVar(0x350B000Au, "bfRes2", abi::sdt_short),
+            MakeVar(0x350B000Bu, "bfOff", abi::sdt_int),
+        });
+        AddDataType(m, kTailPad, "TailPad", {MakeVar(0x350B000Cu, "a", abi::sdt_int), MakeVar(0x350B000Du, "b", abi::sdt_byte)});
+        AddDataType(m, kInPack1, "InPack1", {MakeVar(0x350B000Eu, "a", abi::sdt_byte), MakeVar(0x350B000Fu, "b", abi::sdt_int)});
+        AddDataType(m, kOutNat, "OutNat", {
+            MakeVar(0x350B0010u, "tag", abi::sdt_byte),
+            MakeVar(0x350B0011u, "items", kInPack1, 0, 2),
+            MakeVar(0x350B0012u, "tail", abi::sdt_int),
+        });
+        AddDataType(m, kInNat, "InNat", {MakeVar(0x350B0013u, "a", abi::sdt_byte), MakeVar(0x350B0014u, "b", abi::sdt_int)});
+        AddDataType(m, kOutP2, "OutP2", {MakeVar(0x350B0015u, "a", abi::sdt_byte), MakeVar(0x350B0016u, "in", kInNat)});
+        AddDll(m, kDllNat, "TakeIntI64", abi::sdt_int, {{0x0A0B0101u, kIntI64, 2}});
+
+        m.handlers[0].localVariables = {
+            MakeVar(0x250B0001u, "s0", abi::sdt_int), MakeVar(0x250B0002u, "s1", abi::sdt_int),
+            MakeVar(0x250B0003u, "s2", abi::sdt_int), MakeVar(0x250B0004u, "s3", abi::sdt_int),
+            MakeVar(0x250B0005u, "s4", abi::sdt_int), MakeVar(0x250B0006u, "s5", abi::sdt_int),
+            MakeVar(0x250B0007u, "s6", abi::sdt_int), MakeVar(0x250B0008u, "r_ii64", kIntI64),
+        };
+        SetStatements(m.handlers[0], {
+            CallStmt(0u, 0u, {VarRef(0x250B0001u), CallExpr(688u, 0u, {TextArg("ByteInt")})}),
+            CallStmt(0u, 0u, {VarRef(0x250B0002u), CallExpr(688u, 0u, {TextArg("IntI64")})}),
+            CallStmt(0u, 0u, {VarRef(0x250B0003u), CallExpr(688u, 0u, {TextArg("ByteI64")})}),
+            CallStmt(0u, 0u, {VarRef(0x250B0004u), CallExpr(688u, 0u, {TextArg("BmpHdr")})}),
+            CallStmt(0u, 0u, {VarRef(0x250B0005u), CallExpr(688u, 0u, {TextArg("TailPad")})}),
+            CallStmt(0u, 0u, {VarRef(0x250B0006u), CallExpr(688u, 0u, {TextArg("OutNat")})}),
+            CallStmt(0u, 0u, {VarRef(0x250B0007u), CallExpr(688u, 0u, {TextArg("OutP2")})}),
+            CallStmt(kDllNat, 0xFFFDu, {VarRef(0x250B0008u)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+
+        // 无 @对齐长度：Win32 x86 保持 pack(1) 兼容，Win64 保持自然对齐
+        const auto irDef86 = Emit(m, env.libs(), {mainId}, /*x64=*/false).llvmModule;
+        const auto def86 = FnBody(irDef86, "@easy_method_04010001(");
+        CHECK(Has(def86, "store i32 5, ptr %v0") &&
+              Has(def86, "store i32 12, ptr %v1") &&
+              Has(def86, "store i32 9, ptr %v2") &&
+              Has(def86, "store i32 14, ptr %v3") &&
+              Has(def86, "store i32 5, ptr %v4") &&
+              !Has(def86, "%dll_record"));
+
+        const auto irDef64 = Emit(m, env.libs(), {mainId}, /*x64=*/true).llvmModule;
+        const auto def64 = FnBody(irDef64, "@easy_method_04010001(");
+        CHECK(Has(def64, "store i32 8, ptr %v0") &&
+              Has(def64, "store i32 16, ptr %v1") &&
+              Has(def64, "store i32 16, ptr %v2") &&
+              Has(def64, "store i32 16, ptr %v3") &&
+              Has(def64, "store i32 8, ptr %v4") &&
+              Has(def64, "alloca <{i32, [4 x i8], i64}>, align 8"));
+
+        // 带 @对齐长度：Win32 x86 显式自然对齐 + Win64 pack(1)/pack(2) + 嵌套结构与固定数组
+        eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+        attrs.Add({.targetId = kByteInt, .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "自然"});
+        attrs.Add({.targetId = kIntI64,  .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "自然"});
+        attrs.Add({.targetId = kByteI64, .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "1"});
+        attrs.Add({.targetId = kBmpHdr,  .targetKind = AttrKind::DataType, .name = "pack",     .value = "2"});
+        attrs.Add({.targetId = kTailPad, .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "自然"});
+        attrs.Add({.targetId = kInPack1, .targetKind = AttrKind::DataType, .name = "pack",     .value = "1"});
+        attrs.Add({.targetId = kOutNat,  .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "自然"});
+        attrs.Add({.targetId = kInNat,   .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "自然"});
+        attrs.Add({.targetId = kOutP2,   .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "2"});
+
+        for (bool x64 : {false, true}) {
+            const auto irPack = Emit(m, env.libs(), {mainId}, x64, &attrs).llvmModule;
+            const auto fn = FnBody(irPack, "@easy_method_04010001(");
+            CHECK(Has(fn, "store i32 8, ptr %v0") &&
+                  Has(fn, "store i32 16, ptr %v1") &&
+                  Has(fn, "store i32 9, ptr %v2") &&
+                  Has(fn, "store i32 14, ptr %v3") &&
+                  Has(fn, "store i32 8, ptr %v4") &&
+                  Has(fn, "store i32 16, ptr %v5") &&
+                  Has(fn, "store i32 10, ptr %v6") &&
+                  Has(fn, "alloca <{i32, [4 x i8], i64}>, align 8") &&
+                  Has(fn, "getelementptr <{i32, [4 x i8], i64}>, ptr %dll_record") &&
+                  Has(fn, ", i32 0, i32 2") &&
+                  Has(fn, "call void @llvm.memset.p0.i32(ptr %dll_record"));
+        }
+    }
+
+    // 2. 读自内存 (807) 与 写到内存 (581) LLVM IR 生成（单结构/结构数组/嵌套结构/POD标量/字节数组/字节集/cap截断/非法目标报错）
+    {
+        auto m = env.makeBaseModel();
+        const u32 mainId = m.handlers[0].id;
+        constexpr u32 kInner = 0x410B0101u, kOuter = 0x410B0102u;
+        AddDataType(m, kInner, "MemInner", {MakeVar(0x350B0101u, "b", abi::sdt_byte), MakeVar(0x350B0102u, "n", abi::sdt_int)});
+        AddDataType(m, kOuter, "MemOuter", {MakeVar(0x350B0103u, "tag", abi::sdt_byte), MakeVar(0x350B0104u, "in", kInner)});
+
+        constexpr u32 kPtrVar = 0x250B0101u, kRecVar = 0x250B0102u, kArrVar = 0x250B0103u;
+        constexpr u32 kIntVar = 0x250B0104u, kDblVar = 0x250B0105u, kBArrVar = 0x250B0106u;
+        constexpr u32 kBinVar = 0x250B0107u, kOkVar = 0x250B0108u, kCapVar = 0x250B0109u;
+        m.handlers[0].localVariables = {
+            MakeVar(kPtrVar, "p", abi::sdt_ptr),
+            MakeVar(kRecVar, "rec", kOuter),
+            MakeVar(kArrVar, "arr", kOuter, 0, 3),
+            MakeVar(kIntVar, "iv", abi::sdt_int),
+            MakeVar(kDblVar, "dv", abi::sdt_double),
+            MakeVar(kBArrVar, "ba", abi::sdt_byte, 0, 8),
+            MakeVar(kBinVar, "bin", abi::sdt_bin),
+            MakeVar(kOkVar, "ok", abi::sdt_bool),
+            MakeVar(kCapVar, "cap", abi::sdt_int),
+        };
+        SetStatements(m.handlers[0], {
+            CallStmt(0u, 0u, {VarRef(kOkVar), CallExpr(807u, 0u, {VarRef(kPtrVar), VarRef(kRecVar)})}),
+            CallStmt(807u, 0u, {VarRef(kPtrVar), VarRef(kRecVar), VarRef(kCapVar)}),
+            CallStmt(807u, 0u, {VarRef(kPtrVar), VarRef(kArrVar)}),
+            CallStmt(807u, 0u, {VarRef(kPtrVar), VarRef(kArrVar), VarRef(kCapVar)}),
+            CallStmt(807u, 0u, {VarRef(kPtrVar), VarRef(kIntVar)}),
+            CallStmt(807u, 0u, {VarRef(kPtrVar), VarRef(kDblVar), VarRef(kCapVar)}),
+            CallStmt(807u, 0u, {VarRef(kPtrVar), VarRef(kBArrVar), VarRef(kCapVar)}),
+            CallStmt(807u, 0u, {VarRef(kPtrVar), VarRef(kBinVar), VarRef(kCapVar)}),
+            CallStmt(581u, 0u, {VarRef(kRecVar), VarRef(kPtrVar)}),
+            CallStmt(581u, 0u, {VarRef(kRecVar), VarRef(kPtrVar), VarRef(kCapVar)}),
+            CallStmt(581u, 0u, {VarRef(kArrVar), VarRef(kPtrVar)}),
+            CallStmt(581u, 0u, {VarRef(kArrVar), VarRef(kPtrVar), VarRef(kCapVar)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+
+        eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+        attrs.Add({.targetId = kInner, .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "自然"});
+        attrs.Add({.targetId = kOuter, .targetKind = AttrKind::DataType, .name = "对齐长度", .value = "自然"});
+
+        for (bool x64 : {false, true}) {
+            const auto ir = Emit(m, env.libs(), {mainId}, x64, &attrs).llvmModule;
+            const auto fn = FnBody(ir, "@easy_method_04010001(");
+            // Outer layout: <{i8, [3 x i8], <{i8, [3 x i8], i32}>}> (12B, align 4)
+            CHECK(Has(fn, "<{i8, [3 x i8], <{i8, [3 x i8], i32}>}>"));
+            CHECK(Has(fn, "%rm_rec_tmp") && Has(fn, "%wm_rec_tmp"));
+            CHECK(Has(fn, "call void @easy_new_410B0102(ptr %v1)"));
+            CHECK(Has(fn, "mul i32 ") && Has(fn, ", 12"));
+            CHECK(Has(fn, "call ptr @krnl_MMalloc(i32 ") && Has(fn, "call void @krnl_MFree(ptr "));
+            CHECK(Has(fn, "call void @llvm.memset.p0.i32(") && Has(fn, "call void @llvm.memcpy.p0.p0.i32("));
+            CHECK(Has(fn, "rm_pod_part") && Has(fn, "rm_bin_alloc") && Has(fn, "rm_parr_live"));
+            CHECK(!Has(fn, "easy_dyn_call_lib_cmd(i32 0, i32 581,"));
+            CHECK(!Has(fn, "easy_dyn_call_lib_cmd(i32 0, i32 807,"));
+        }
+
+        // 非变量目标传给 读自内存 在代码生成阶段抛出 CompilationError(10051)
+        auto mBad = env.makeBaseModel();
+        mBad.handlers[0].localVariables = {MakeVar(kPtrVar, "p", abi::sdt_ptr)};
+        SetStatements(mBad.handlers[0], {
+            CallStmt(807u, 0u, {VarRef(kPtrVar), NumArg(99)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        bool got10051 = false;
+        try {
+            (void)Emit(mBad, env.libs(), {mainId});
+        } catch (const std::exception& e) {
+            got10051 = Has(e.what(), "10051");
+        }
+        CHECK(got10051);
+    }
+
+    // 3. 非自定义数据类型调用 写到内存 (581) 保持原运行时 krnln_fnWriteMem 路径不变
+    {
+        std::vector<abi::cmd_info> bigCmds(582);
+        for (int i = 0; i < 3; ++i) bigCmds[i] = env.coreCmds[i];
+        abi::arg_info wmArgs[3]{};
+        wmArgs[0].m_dtType = abi::sdt_all; wmArgs[0].m_dwState = abi::ArgState::ReceiveAllType;
+        wmArgs[1].m_dtType = abi::sdt_int_ptr; wmArgs[1].m_dwState = abi::ArgState::None;
+        wmArgs[2].m_dtType = abi::sdt_int; wmArgs[2].m_dwState = abi::ArgState::DefaultValueEmpty;
+        bigCmds[581].m_szName = "写到内存"; bigCmds[581].m_szEgName = "WriteMem";
+        bigCmds[581].m_shtCategory = 18; bigCmds[581].m_nArgCount = 3; bigCmds[581].m_pBeginArgInfo = wmArgs;
+        abi::lib_info ert582 = env.ertLib;
+        ert582.m_nCmdCount = 582;
+        ert582.m_pBeginCmdInfo = bigCmds.data();
+
+        auto m = env.makeBaseModel();
+        const u32 mainId = m.handlers[0].id;
+        m.handlers[0].localVariables = {MakeVar(0x250B0201u, "x", abi::sdt_int), MakeVar(0x250B0202u, "p", abi::sdt_ptr)};
+        SetStatements(m.handlers[0], {
+            CallStmt(581u, 0u, {VarRef(0x250B0201u), VarRef(0x250B0202u)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        const auto irWm = Emit(m, {&ert582, &env.thirdLib, &env.win32Lib}, {mainId}).llvmModule;
+        const auto fn = FnBody(irWm, "@easy_method_04010001(");
+        CHECK(Has(fn, "call void @easy_dyn_call_lib_cmd(i32 0, i32 581,"));
+    }
+
+    // 4. 取变量地址 (809) 与 取变量数据地址 (810) 与 取地址 (689) / 取数据地址 (690) IR 一致（x86 & x64）
+    {
+        auto m = env.makeBaseModel();
+        const u32 mainId = m.handlers[0].id;
+        constexpr u32 kInt = 0x250B0301u, kTxt = 0x250B0302u, kBin = 0x250B0303u, kArr = 0x250B0304u;
+        constexpr u32 kP1 = 0x250B0311u, kP2 = 0x250B0312u, kP3 = 0x250B0313u, kP4 = 0x250B0314u;
+        m.handlers[0].localVariables = {
+            MakeVar(kInt, "i", abi::sdt_int),
+            MakeVar(kTxt, "s", abi::sdt_text),
+            MakeVar(kBin, "b", abi::sdt_bin),
+            MakeVar(kArr, "a", abi::sdt_int, 0, 4),
+            MakeVar(kP1, "p1", abi::sdt_ptr),
+            MakeVar(kP2, "p2", abi::sdt_ptr),
+            MakeVar(kP3, "p3", abi::sdt_ptr),
+            MakeVar(kP4, "p4", abi::sdt_ptr),
+        };
+        SetStatements(m.handlers[0], {
+            CallStmt(0u, 0u, {VarRef(kP1), CallExpr(809u, 0u, {VarRef(kInt)})}),
+            CallStmt(0u, 0u, {VarRef(kP2), CallExpr(810u, 0u, {VarRef(kTxt)})}),
+            CallStmt(0u, 0u, {VarRef(kP3), CallExpr(810u, 0u, {VarRef(kBin)})}),
+            CallStmt(0u, 0u, {VarRef(kP4), CallExpr(810u, 0u, {VarRef(kArr)})}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        for (bool x64 : {false, true}) {
+            const auto irAddr = Emit(m, env.libs(), {mainId}, x64).llvmModule;
+            const auto fn = FnBody(irAddr, "@easy_method_04010001(");
+            const char* pTy = x64 ? "to i64" : "to i32";
+            CHECK(Has(fn, std::string("ptrtoint ptr %v0 ") + pTy));
+            CHECK(Has(fn, "@easy_empty_text") && Has(fn, "@easy_binary_or_empty") && Has(fn, "@easy_array_length"));
+            CHECK(!Has(fn, "easy_dyn_call_lib_cmd(i32 0, i32 809,") && !Has(fn, "easy_dyn_call_lib_cmd(i32 0, i32 810,"));
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1921,6 +2160,7 @@ int main() {
         TestHandlerBoundaryEncodingCodegen();
         TestFlagsWarningsTargetSpecsAndDebugInfo();
         TestBatchRealWorldCompatibilityFixes();
+        TestStructPackLayoutReadWriteMemAndVarAddr();
     } catch (const std::exception& e) {
         std::cerr << "UNCAUGHT EXCEPTION: " << e.what() << '\n';
         return 1;

@@ -106,7 +106,7 @@ struct attr_schema_table {
 
 // 系统内置扩展属性表（JSON 映射属性作为一等系统内置属性内置于此）。
 [[nodiscard]] inline std::span<const attr_schema_item> builtin_attr_schemas() noexcept {
-    static constexpr std::array<attr_schema_item, 14> kBuiltins{{
+    static constexpr std::array<attr_schema_item, 15> kBuiltins{{
         {
             "启用条件", "cfg", "条件编译",
             "仅当条件成立时编译该声明。可以重复添加，各行须同时成立。例如 PRO=真、TEST=假，或 Windows 且 x64。",
@@ -188,6 +188,15 @@ struct attr_schema_table {
             "指定外部 DLL 命令/参数或纯「置入代码」叶子子程序（仅含置入代码、不调用其他函数且不读写外部文本变量）的文本边界编码（UTF-8 / GBK / UTF-16 / ANSI，默认 UTF-8）。非 UTF-8 编码仅在满足该条件时允许并生效，在入口/出口及内部文本字面量边界自动转码，保持外部纯 UTF-8；GBK 使用代码页 936，ANSI 使用操作系统默认系统 ANSI 代码页，UTF-16 按宽字符 wchar_t* 传递。",
             "UTF-8", "UTF-8|GBK|UTF-16|ANSI",
             Raw(TargetMask::DllCommand | TargetMask::DllParam | TargetMask::Handler),
+            static_cast<std::uint8_t>(ValueKind::Enum),
+            static_cast<std::uint8_t>(Origin::SystemBuiltin),
+            Raw(SchemaFlags::None),
+        },
+        {
+            "对齐长度", "pack", "语言特性",
+            "指定自定义数据类型在 DLL/SO 封送、取数据类型标准尺寸、读自内存与写到内存时的 C 结构体对齐方式（自然 / 1 / 2 / 4 / 8 / 16，对应 C ABI 自然对齐或 #pragma pack(N)；省略时沿用默认规则）。",
+            "自然", "自然|1|2|4|8|16",
+            Raw(TargetMask::DataType),
             static_cast<std::uint8_t>(ValueKind::Enum),
             static_cast<std::uint8_t>(Origin::SystemBuiltin),
             Raw(SchemaFlags::None),
@@ -488,6 +497,46 @@ enum class BoundaryEncoding : std::uint8_t {
         return BoundaryEncoding::Utf16;
     if (ascii_iequals(v, "ANSI"))
         return BoundaryEncoding::Ansi;
+    return std::nullopt;
+}
+
+// 自定义数据类型 C 结构体封送/内存读写对齐模式（对应 @对齐长度 / @pack）。
+enum class StructPackMode : std::uint8_t {
+    Default = 0, // 未声明属性：保持传统默认规则（Win32 x86 pack(1)，x64/ELF 自然对齐）
+    Natural = 1, // 显式"自然"：全平台按目标 C ABI 自然对齐
+    Pack1   = 2, // #pragma pack(1)
+    Pack2   = 3, // #pragma pack(2)
+    Pack4   = 4, // #pragma pack(4)
+    Pack8   = 5, // #pragma pack(8)
+    Pack16  = 6, // #pragma pack(16)
+};
+
+[[nodiscard]] inline std::uint32_t struct_pack_limit(StructPackMode mode, bool default_natural) noexcept {
+    switch (mode) {
+        case StructPackMode::Default: return default_natural ? 0u : 1u;
+        case StructPackMode::Natural: return 0u;
+        case StructPackMode::Pack1:   return 1u;
+        case StructPackMode::Pack2:   return 2u;
+        case StructPackMode::Pack4:   return 4u;
+        case StructPackMode::Pack8:   return 8u;
+        case StructPackMode::Pack16:  return 16u;
+    }
+    return default_natural ? 0u : 1u;
+}
+
+[[nodiscard]] inline std::optional<StructPackMode> try_parse_struct_pack(
+    std::string_view raw,
+    StructPackMode default_when_empty = StructPackMode::Natural) noexcept {
+    const std::string_view v = trim_attr_ws(strip_attr_quotes(raw));
+    if (v.empty())
+        return default_when_empty;
+    if (v == "自然" || ascii_iequals(v, "natural") || v == "0")
+        return StructPackMode::Natural;
+    if (v == "1")  return StructPackMode::Pack1;
+    if (v == "2")  return StructPackMode::Pack2;
+    if (v == "4")  return StructPackMode::Pack4;
+    if (v == "8")  return StructPackMode::Pack8;
+    if (v == "16") return StructPackMode::Pack16;
     return std::nullopt;
 }
 

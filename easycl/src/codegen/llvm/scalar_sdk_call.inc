@@ -541,27 +541,114 @@
         guardHostCall();
         return {type, value};
     }
-    string nativeDllType(u32 type, std::set<u32> &parents) {
-        if (!recordType(type)) return scalarType(type);
+    struct NativeDllLayout {
+        string llvmType;                // always explicit packed `<{...}>` with exact `[pad x i8]` slots
+        u32 byteSize = 0;               // exact C sizeof(T)
+        u32 align = 1;                  // exact C alignof(T) (capped by packLimit if packLimit > 0)
+        std::vector<u32> fieldSlots;    // fieldSlots[i] = LLVM struct member index for fields[i]
+        bool hasCustomPack = false;     // true if this struct or any nested struct has @对齐长度 set
+        bool hasPadding = false;        // true if this struct or any nested struct has explicit padding
+    };
+    NativeDllLayout nativeDllLayout(u32 type, std::set<u32> &parents) {
+        if (!recordType(type)) {
+            const string ir = scalarType(type);
+            const u32 sz = irBytes(ir);
+            u32 natAlign = 4u;
+            if (ir == "i8") natAlign = 1u;
+            else if (ir == "i16") natAlign = 2u;
+            else if (ir == "i32" || ir == "float") natAlign = 4u;
+            else if (ir == "i64" || ir == "double") natAlign = 8u;
+            else if (ir == "ptr") natAlign = target.pointerBytes();
+            return NativeDllLayout{ir, sz, natAlign, {}, false, false};
+        }
         records.require(type);
         if (!records.isNativeDllRecord(type) || !parents.insert(type).second) throw Incomplete{};
-        const bool natural = target.is64Bit() || target.isElf();
-        string packed = natural ? "{" : "<{";
+        const bool defaultNatural = target.is64Bit() || target.isElf();
+        const auto packMode = records.dataTypePackMode(type);
+        const u32 packLimit = edk::attrs::struct_pack_limit(packMode, defaultNatural);
+        NativeDllLayout result;
+        result.hasCustomPack = (packMode != edk::attrs::StructPackMode::Default);
         const auto &fields = records.layout(type).fields;
+        if (fields.empty()) {
+            parents.erase(type);
+            result.llvmType = "<{i32}>";
+            result.byteSize = 4u;
+            result.align = (packLimit == 0u) ? 4u : (std::min)(4u, packLimit);
+            return result;
+        }
+        result.fieldSlots.resize(fields.size(), 0u);
+        std::vector<string> members;
+        members.reserve(fields.size() * 2u + 1u);
+        u32 offset = 0u;
+        u32 maxAlign = 1u;
+        const u32 ptrBytes = target.pointerBytes();
         for (size_t i = 0; i < fields.size(); ++i) {
             const auto &f = fields[i];
-            if (i) packed += ", ";
-            string field = (f.flags & 2) ? "ptr" : nativeDllType(f.type, parents);
-            if (f.dimensions && !(f.flags & 2))
-                field = std::format("[{} x {}]", fixedArray(f.type, f.arrayBounds, f.dimensions).count, field);
-            packed += field;
+            string elemType;
+            u32 elemSize = 0u;
+            u32 elemNatAlign = 1u;
+            if (f.flags & 2) {
+                elemType = "ptr";
+                elemSize = ptrBytes;
+                elemNatAlign = ptrBytes;
+            } else if (recordType(f.type)) {
+                auto sub = nativeDllLayout(f.type, parents);
+                elemType = std::move(sub.llvmType);
+                elemSize = sub.byteSize;
+                elemNatAlign = sub.align;
+                result.hasCustomPack = result.hasCustomPack || sub.hasCustomPack;
+                result.hasPadding = result.hasPadding || sub.hasPadding;
+            } else {
+                auto scalarLay = nativeDllLayout(f.type, parents);
+                elemType = std::move(scalarLay.llvmType);
+                elemSize = scalarLay.byteSize;
+                elemNatAlign = scalarLay.align;
+            }
+            string fieldType = elemType;
+            u32 fieldSize = elemSize;
+            const u32 fieldNatAlign = elemNatAlign;
+            if (f.dimensions && !(f.flags & 2)) {
+                const u32 count = fixedArray(f.type, f.arrayBounds, f.dimensions).count;
+                if (elemSize > 0u && count > (std::numeric_limits<u32>::max)() / elemSize)
+                    throw Incomplete{};
+                fieldType = std::format("[{} x {}]", count, elemType);
+                fieldSize = count * elemSize;
+            }
+            const u32 effAlign = (packLimit == 0u) ? fieldNatAlign : (std::min)(fieldNatAlign, packLimit);
+            const u32 pad = (effAlign - (offset % effAlign)) % effAlign;
+            if (pad > 0u) {
+                members.push_back(std::format("[{} x i8]", pad));
+                offset += pad;
+                result.hasPadding = true;
+            }
+            result.fieldSlots[i] = static_cast<u32>(members.size());
+            members.push_back(std::move(fieldType));
+            offset += fieldSize;
+            maxAlign = (std::max)(maxAlign, effAlign);
         }
+        const u32 tailPad = (maxAlign - (offset % maxAlign)) % maxAlign;
+        if (tailPad > 0u) {
+            members.push_back(std::format("[{} x i8]", tailPad));
+            offset += tailPad;
+            result.hasPadding = true;
+        }
+        string llvm = "<{";
+        for (size_t i = 0; i < members.size(); ++i) {
+            if (i) llvm += ", ";
+            llvm += members[i];
+        }
+        llvm += "}>";
         parents.erase(type);
-        return packed + (natural ? "}" : "}>");
+        result.llvmType = std::move(llvm);
+        result.byteSize = offset;
+        result.align = maxAlign;
+        return result;
+    }
+    string nativeDllType(u32 type, std::set<u32> &parents) {
+        return nativeDllLayout(type, parents).llvmType;
     }
     bool isStandardTypeSize(u16 library, u32 command) const {
-        const auto *info = command::FindBuiltinCommand(library, command);
-        return info && info->reserved == ReservedValue(ReservedCode::StandardTypeSize);
+        return library == 0u && coreReserved(command) == ReservedValue(ReservedCode::StandardTypeSize);
     }
     ScalarValue standardTypeSize(const std::vector<Argument> &args) {
         u32 type = 0;
@@ -582,8 +669,8 @@
         if (!type || type == abi::sdt_all || (recordType(type) && !records.isNativeDllRecord(type)))
             throw std::runtime_error("取数据类型标准尺寸需要一个已声明的自定义数据类型名称或有固定类型的非数组变量。");
         std::set<u32> parents;
-        const auto layout = nativeDllType(type, parents);
-        return {u32(abi::sdt_int), "ptrtoint (ptr getelementptr (" + layout + ", ptr null, i32 1) to i32)"};
+        const auto lay = nativeDllLayout(type, parents);
+        return {u32(abi::sdt_int), to_string(lay.byteSize)};
     }
     bool isSpecLibrary(u16 library) const {
         if (library == 0u || library >= model.libraries.size()) return false;
@@ -592,9 +679,15 @@
                edk::attrs::ascii_iequals(desc.file, "spec");
     }
     std::optional<bool> pointerCommand(u16 library, u32 command) const {
-        const auto *info = command::FindBuiltinCommand(library, command);
-        if (info && info->reserved == ReservedValue(ReservedCode::GetAddress)) return false;
-        if (info && info->reserved == ReservedValue(ReservedCode::GetDataAddress)) return true;
+        if (library == 0u) {
+            const u16 res = coreReserved(command);
+            if (res == ReservedValue(ReservedCode::GetAddress) ||
+                res == ReservedValue(ReservedCode::GetVarAddress))
+                return false;
+            if (res == ReservedValue(ReservedCode::GetDataAddress) ||
+                res == ReservedValue(ReservedCode::GetVarDataAddress))
+                return true;
+        }
         if (handlerEnc != edk::attrs::BoundaryEncoding::Utf8 && isSpecLibrary(library)) {
             if (command == 1u) return false;  // spec.取变量地址
             if (command == 3u) return true;   // spec.取变量数据地址 (UTF-16 i16 NUL safe)

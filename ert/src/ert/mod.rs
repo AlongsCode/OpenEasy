@@ -64,7 +64,7 @@ mod tests {
                 "ERT command slot {slot} ({name}) is missing OS_LINUX"
             );
         }
-        assert_eq!(named, 418, "ERT named command count");
+        assert_eq!(named, 427, "ERT named command count");
 
         // ERT must not declare Windows UI/shell import libraries.
         // (advapi32.lib is retained strictly for Rust std RtlGenRandom & mimalloc-sys.)
@@ -158,6 +158,15 @@ mod tests {
             (697, "解析"),
             (747, "异步延时"),
             (763, "启动"),
+            (802, "申请内存"),
+            (803, "释放内存"),
+            (804, "调试输出"),
+            (805, "验证"),
+            (806, "延迟"),
+            (807, "读自内存"),
+            (808, "文本拷贝到指针"),
+            (809, "取变量地址"),
+            (810, "取变量数据地址"),
         ];
         for &(slot, expected_name) in &android_supported {
             let cmd = &cmds[slot];

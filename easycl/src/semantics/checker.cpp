@@ -774,6 +774,33 @@ void CheckCallOperands(const ProgramModel& model, u16 library, u32 id, std::opti
         result.diagnostics.push_back(Error("10166", where, "只能在类方法中调用\"类自身\"命令."));
         return;
     }
+    if (code == command::ReservedCode::ReadMem) {
+        if (args.size() < 2) {
+            result.diagnostics.push_back(Error("10046", where,
+                "调用库命令“读自内存”时所传递的参数太少。"));
+            return;
+        }
+        if (args.size() > 3) {
+            result.diagnostics.push_back(Error("10045", where,
+                "调用库命令“读自内存”时传递了过多的参数。"));
+            return;
+        }
+        if (eobjparse::program::IsAbsentArgument(args[0]) || eobjparse::program::IsAbsentArgument(args[1])) {
+            result.diagnostics.push_back(Error("10048", where,
+                "“读自内存”库命令的参数不能接受空数据。"));
+            return;
+        }
+        const auto& targetArg = args[1];
+        const u32 targetKindByte = targetArg.kind == Argument::Kind::Variable
+            ? edk::ids::KindByte(targetArg.id) : 0u;
+        const bool isUnitRef = targetKindByte == 0x06u || targetKindByte == 0x16u ||
+                               targetKindByte == 0x26u || targetKindByte == 0x52u;
+        if (targetArg.kind != Argument::Kind::Variable || isUnitRef) {
+            result.diagnostics.push_back(Error("10051", where,
+                "“读自内存”库命令的参数“目标变量”需要直接提供数组或非数组变量。"));
+            return;
+        }
+    }
     if (code == command::ReservedCode::Macro) {
         for (std::size_t i = 0; i < args.size(); ++i) {
             if (args[i].kind == Argument::Kind::Variable) {
@@ -4148,9 +4175,12 @@ std::vector<Diagnostic> CheckExtendedAttributes(
                                     } else if (rc >= RC::Equal && rc <= RC::Not) {
                                         cur = {edk::abi::sdt_bool, false, 0u};
                                     } else if (rc == RC::GetAddress || rc == RC::GetDataAddress ||
+                                               rc == RC::GetVarAddress || rc == RC::GetVarDataAddress ||
                                                rc == RC::GetSubprogramAddress || rc == RC::StandardTypeSize ||
                                                rc == RC::ArrayCount || rc == RC::ArrayBound || rc == RC::ClassSelf) {
                                         cur = {edk::abi::sdt_int, false, 0u};
+                                    } else if (rc == RC::ReadMem) {
+                                        cur = {edk::abi::sdt_bool, false, 0u};
                                     }
                                 }
                             }
@@ -4206,7 +4236,10 @@ std::vector<Diagnostic> CheckExtendedAttributes(
                             case RC::Hexadecimal: case RC::Binary:
                             case RC::ClassSelf:
                             case RC::StandardTypeSize:
-                            case RC::GetAddress: case RC::GetDataAddress: case RC::GetSubprogramAddress:
+                            case RC::ReadMem:
+                            case RC::GetAddress: case RC::GetDataAddress:
+                            case RC::GetVarAddress: case RC::GetVarDataAddress:
+                            case RC::GetSubprogramAddress:
                                 return true;
                             default:
                                 return false;

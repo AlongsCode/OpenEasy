@@ -716,6 +716,7 @@
             return std::nullopt;
         }
         if (isStandardTypeSize(row.library, row.command)) return standardTypeSize(args);
+        if (keyword(row, ReservedCode::ReadMem) && row.receiver.kind == Argument::Kind::None) return readMemIntrinsic(args);
         if (keyword(row, ReservedCode::CallSubprogram)) return callSubprogram(args);
         if (isSubprogramAddress(row.library, row.command)) return subprogramAddress(args);
         if (const auto data = pointerCommand(row.library, row.command)) return pointerIntrinsic(args, *data);
@@ -764,6 +765,10 @@
                 concurrentFrame->tasks.push_back(ConcurrentTask{
                     slotPtr, false, Local{}, 0, childFallible});
                 return std::nullopt;
+            }
+            if (row.library == 0u && row.command == 581u && row.receiver.kind == Argument::Kind::None) {
+                if (tryEmitWriteMemRecord(args))
+                    return std::nullopt;
             }
             return sdk(row.library, row.command, args, {}, row.receiver.kind == Argument::Kind::None ? nullptr : &row.receiver);
         }

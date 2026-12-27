@@ -531,7 +531,10 @@ edk::edk_raw_cmd! {
     const_name: FNPSTR, entry_name: fnpstr, name: "指针到文本", eg: "pstr",
     explain: "返回指定内存指针所指向地址处的文本，注意调用本命令前一定要确保所提供的内存指针真实有效，且指向一个以零字符结束的文本串。本命令的最佳使用场合就是在易语言回调子程序和易语言DLL公开子程序用作获取外部数据",
     category: 9, state: OS_WL, ret: SDT_TEXT, level: CommandLevel::HIGH, symbol: "krnln_fnpstr",
-    args: [edk::edk_arg!("内存文本指针", SDT_INT_PTR, ArgState::NONE, "本参数提供指向一个以零字符结束的文本串内存指针值")],
+    args: [
+        edk::edk_arg!("内存文本指针", SDT_INT_PTR, ArgState::NONE, "本参数提供指向一个以零字符结束的文本串内存指针值"),
+        edk::edk_arg!("文本编码", SDT_INT, ArgState::OPTIONAL, "0=UTF-8(默认)，1=UTF-16LE(宽字符)，2=GBK(CP936)，3=系统ANSI"),
+    ],
     fn: fnpstr_impl,
 }
 
@@ -558,8 +561,88 @@ fn fnpstr_impl(ret: *mut MDataInf, args: &[MDataInf]) {
         value::write_text(ret, "");
         return;
     }
-    let text = unsafe { CStr::from_ptr(addr as *const c_char).to_string_lossy() };
-    value::write_text(ret, &text);
+    let encoding = value::arg_i32(args, 1, 0);
+    match encoding {
+        1 => {
+            let mut units = Vec::new();
+            let mut p = addr as *const u16;
+            unsafe {
+                loop {
+                    let u = u16::from_le(ptr::read_unaligned(p));
+                    if u == 0 {
+                        break;
+                    }
+                    units.push(u);
+                    p = p.add(1);
+                }
+            }
+            let text = String::from_utf16_lossy(&units);
+            value::write_text(ret, &text);
+        }
+        2 => {
+            let raw = unsafe { CStr::from_ptr(addr as *const c_char).to_bytes() };
+            let text = crate::runtime::legacy_text::decode_gbk_lossy(raw);
+            value::write_text(ret, &text);
+        }
+        3 => {
+            let raw = unsafe { CStr::from_ptr(addr as *const c_char).to_bytes() };
+            let text = crate::runtime::legacy_text::decode_ansi_lossy(raw);
+            value::write_text(ret, &text);
+        }
+        _ => {
+            let text = unsafe { CStr::from_ptr(addr as *const c_char).to_string_lossy() };
+            value::write_text(ret, &text);
+        }
+    }
+}
+
+edk::edk_raw_cmd! {
+    const_name: FN_COPY_TEXT_TO_PTR, entry_name: fn_copy_text_to_ptr, name: "文本拷贝到指针", eg: "CopyTextToPtr",
+    explain: "将文本按指定编码拷贝到由“申请内存”分配的以空字符结尾的内存区域，并返回其首地址指针。使用完毕请调用“释放内存”释放。",
+    category: 18, state: OS_WL, ret: SDT_INT_PTR, level: CommandLevel::HIGH, symbol: "krnln_fnCopyTextToPtr",
+    args: [
+        edk::edk_arg!("欲拷贝的文本", SDT_TEXT, ArgState::NONE, "提供欲拷贝到内存中的文本"),
+        edk::edk_arg!("文本编码", SDT_INT, ArgState::OPTIONAL, "0=UTF-8(默认)，1=UTF-16LE(宽字符)，2=GBK(CP936)，3=系统ANSI。返回由「申请内存」分配的以空字符结尾的内存指针，使用完毕请调用「释放内存」释放。"),
+    ],
+    fn: fn_copy_text_to_ptr_impl,
+}
+
+fn fn_copy_text_to_ptr_impl(ret: *mut MDataInf, args: &[MDataInf]) {
+    let text = value::arg_text(args, 0);
+    let encoding = value::arg_i32(args, 1, 0);
+    let encoded: Vec<u8> = match encoding {
+        1 => {
+            let mut out = Vec::with_capacity((text.len() + 1) * 2);
+            for u in text.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+            out.extend_from_slice(&[0u8, 0u8]);
+            out
+        }
+        2 => {
+            let mut out = crate::runtime::legacy_text::encode_gbk_lossy(text);
+            out.push(0);
+            out
+        }
+        3 => {
+            let mut out = crate::runtime::legacy_text::encode_ansi_lossy(text);
+            out.push(0);
+            out
+        }
+        _ => {
+            let mut out = Vec::with_capacity(text.len() + 1);
+            out.extend_from_slice(text.as_bytes());
+            out.push(0);
+            out
+        }
+    };
+    let addr = crate::commands::ert_sys_io::alloc_runtime_mem(encoded.len(), false);
+    if addr != 0 {
+        unsafe {
+            ptr::copy_nonoverlapping(encoded.as_ptr(), addr as *mut u8, encoded.len());
+        }
+    }
+    value::write_intptr(ret, addr as isize);
 }
 
 edk::edk_raw_cmd! {

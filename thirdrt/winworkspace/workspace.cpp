@@ -297,8 +297,24 @@ RECT area(HWND w) {
     return r;
 }
 void place(HWND w, RECT r) {
-    SetWindowPos(w, nullptr, r.left, r.top, std::max(0L, r.right - r.left), std::max(0L, r.bottom - r.top),
-                 SWP_NOACTIVATE | SWP_NOZORDER);
+    const int nw = std::max(0L, r.right - r.left);
+    const int nh = std::max(0L, r.bottom - r.top);
+    if (HWND parent = GetParent(w)) {
+        RECT cur{};
+        if (GetWindowRect(w, &cur)) {
+            MapWindowPoints(nullptr, parent, reinterpret_cast<LPPOINT>(&cur), 2);
+            if (cur.left == r.left && cur.top == r.top && (cur.right - cur.left) == nw &&
+                (cur.bottom - cur.top) == nh) {
+                return;
+            }
+        }
+    }
+    SetWindowPos(w, nullptr, r.left, r.top, nw, nh, SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
+UINT detached_menu_swap_msg() {
+    static const UINT msg = RegisterWindowMessageW(L"ERT_DETACHED_HMENU_SWAP");
+    return msg;
 }
 
 void prune_menubars() {
@@ -1012,6 +1028,19 @@ LRESULT CALLBACK frame_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR key
     if (!bar || !bar->menu) {
         RemoveWindowSubclass(w, frame_proc, key);
         return DefSubclassProc(w, msg, wp, lp);
+    }
+    if (msg != 0 && msg == detached_menu_swap_msg()) {
+        if (!bar->id.design && bar->menu) {
+            const int old_thick = bar->menu->thickness();
+            bar->menu->adopt_menu(reinterpret_cast<HMENU>(wp));
+            if (bar->menu->thickness() != old_thick) {
+                fill_single(*bar);
+                if (is_dock_parent(*bar)) arrange(state(bar->owner));
+                else if (!bar->floating) place_standalone_menubar(*bar);
+            }
+            return 1;
+        }
+        return 0;
     }
     if (msg == WM_MENUSELECT) {
         bar->menu->on_menu_select(wp, lp);
@@ -2984,10 +3013,18 @@ void execute(Op op, abi::mdata_inf *ret, int count, abi::mdata_inf *args) {
             dock_bar_to_side(*bar, read_opt_int(args, count, 1, 0));
         }
         break;
-    case RefreshMenu:
+    case RefreshMenu: {
+        HWND old_bar = s->menu_bar;
+        auto before = state(old_bar);
+        const int old_thick = (before && before->menu) ? before->menu->thickness() : -1;
         sync_menu(s);
-        arrange(s);
+        auto after = state(s->menu_bar);
+        const int new_thick = (after && after->menu) ? after->menu->thickness() : -1;
+        if (s->menu_bar != old_bar || new_thick != old_thick) {
+            arrange(s);
+        }
         break;
+    }
     case DockBeside: {
         if (count < 2) break;
         auto target = lookup(args[1].m_unit);

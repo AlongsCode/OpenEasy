@@ -267,10 +267,12 @@ struct IdeGeneralSettings {
     bool        auto_backup_on_build = true;        // 编译/运行前自动写入历史备份快照
     bool        auto_fill_param_placeholders = true;// 命令/子程序补全后自动填充参数占位并启用 Tab 槽位跳转
     bool        mouse_gestures_enabled = true;      // 启用代码区右键拖拽鼠标手势（阈值 >=36px，不影响普通右键菜单）
-    // modules（顶栏快捷模块面板：新建自动加载、常用收藏、持久化加密密码）
+    // modules（顶栏快捷模块面板：新建自动加载、常用收藏、持久化加密密码、面板显示选项）
     std::vector<std::string>                     auto_load_modules;
     std::vector<std::string>                     favorite_modules;
     std::unordered_map<std::string, std::string> saved_module_passwords;
+    bool                                         hide_ecom_modules = false;
+    bool                                         sort_modules_by_name = false;
     bool                                         modules_settings_explicit = false;
 
     uint32_t effective_entry_preference() const noexcept {

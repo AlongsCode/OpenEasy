@@ -1121,6 +1121,12 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         };
         read_str_list(mods, "autoLoad", out.auto_load_modules);
         read_str_list(mods, "favorites", out.favorite_modules);
+        if (yyjson_val* v = yyjson_obj_get(mods, "hideEcom"); yyjson_is_bool(v)) {
+            out.hide_ecom_modules = yyjson_get_bool(v);
+        }
+        if (yyjson_val* v = yyjson_obj_get(mods, "sortByName"); yyjson_is_bool(v)) {
+            out.sort_modules_by_name = yyjson_get_bool(v);
+        }
         if (yyjson_val* pws = yyjson_obj_get(mods, "passwords"); yyjson_is_obj(pws)) {
             size_t idx = 0, max_n = 0;
             yyjson_val* k = nullptr;
@@ -1331,6 +1337,8 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
         !settings.auto_load_modules.empty() ||
         !settings.favorite_modules.empty() ||
         !settings.saved_module_passwords.empty() ||
+        settings.hide_ecom_modules ||
+        settings.sort_modules_by_name ||
         yyjson_mut_obj_get(root, "modules") != nullptr) {
         yyjson_mut_val* mods = ensure_obj("modules");
         auto write_str_list = [&](const char* key, const std::vector<std::string>& src) {
@@ -1349,6 +1357,8 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
         };
         write_str_list("autoLoad", settings.auto_load_modules);
         write_str_list("favorites", settings.favorite_modules);
+        put_or_replace_bool(mdoc.get(), mods, "hideEcom", settings.hide_ecom_modules);
+        put_or_replace_bool(mdoc.get(), mods, "sortByName", settings.sort_modules_by_name);
         yyjson_mut_obj_remove_key(mods, "passwords");
         yyjson_mut_val* pws = yyjson_mut_obj_add_obj(mdoc.get(), mods, "passwords");
         std::vector<std::pair<std::string, std::string>> sorted_pws(

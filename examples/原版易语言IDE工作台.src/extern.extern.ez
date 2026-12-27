@@ -35,6 +35,14 @@
 .DLL参数 参数一, 平台正整数型, , 
 .DLL参数 缓冲区, 字节集, , 
 
+.DLL命令 发消息结构, 平台正整数型, , 发送带自定义结构体传址 lParam 的 Win32 消息（按 @对齐长度 自动封送/回写）
+.DLL库 user32.dll
+.DLL入口 SendMessageW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息号, 整数型, , 
+.DLL参数 参数一, 平台正整数型, , 
+.DLL参数 结构, 通用型, 传址, 
+
 .DLL命令 发工具条按钮消息, 平台正整数型, , 发送 TB_ADDBUTTONSW 添加按钮
 .DLL库 user32.dll
 .DLL入口 SendMessageW
@@ -960,5 +968,40 @@
 .DLL入口 SystemTimeToVariantTime
 .DLL参数 系统时间缓冲, 字节集, , 
 .DLL参数 序列时间, 双精度小数型, 传址, 
+
+.DLL命令 弹出选色框结构W, 逻辑型, , ChooseColorW（标准 C 结构体传址）
+.DLL库 comdlg32.dll
+.DLL入口 ChooseColorW
+.DLL参数 选色结构, Win32选色结构, 传址, 
+
+.DLL命令 弹出选字框结构W, 逻辑型, , ChooseFontW（标准 C 结构体传址）
+.DLL库 comdlg32.dll
+.DLL入口 ChooseFontW
+.DLL参数 选字结构, Win32选字结构, 传址, 
+
+.DLL命令 取位图结构W, 整数型, , GetObjectW（读取 HBITMAP 到 Win32位图信息）
+.DLL库 gdi32.dll
+.DLL入口 GetObjectW
+.DLL参数 对象句柄, 平台正整数型, , 
+.DLL参数 缓冲字节数, 整数型, , 
+.DLL参数 位图结构, Win32位图信息, 传址, 
+
+.DLL命令 客户区转屏幕点, 逻辑型, , ClientToScreen（Win32点坐标传址）
+.DLL库 user32.dll
+.DLL入口 ClientToScreen
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 点坐标, Win32点坐标, 传址, 
+
+.DLL命令 屏幕转客户区点, 逻辑型, , ScreenToClient（Win32点坐标传址）
+.DLL库 user32.dll
+.DLL入口 ScreenToClient
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 点坐标, Win32点坐标, 传址, 
+
+.DLL命令 取鼠标屏幕点, 逻辑型, , GetCursorPos（Win32点坐标传址）
+.DLL库 user32.dll
+.DLL入口 GetCursorPos
+.DLL参数 点坐标, Win32点坐标, 传址, 
+
 
 

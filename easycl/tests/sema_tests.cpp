@@ -214,8 +214,8 @@ void TestBuiltinReservedTable() {
     CHECK(FindBuiltinCommand(1, 0) == nullptr);
     CHECK(FindBuiltinCommand(0xFFFFu, 0) == nullptr);
     CHECK(FindByReserved(0x8000u) == nullptr);
-    // 0x0001..0x0047 全覆盖校验，防枚举与命令表脱节
-    for (u16 r = ReservedValue(ReservedCode::If); r <= ReservedValue(ReservedCode::ConcurrentEnd); ++r)
+    // 0x0001..0x004A 全覆盖校验，防枚举与命令表脱节
+    for (u16 r = ReservedValue(ReservedCode::If); r <= ReservedValue(ReservedCode::GetVarDataAddress); ++r)
         CHECK(FindByReserved(r) != nullptr);
 }
 
@@ -1181,6 +1181,79 @@ void TestExtendedAttributeSchemaValidation() {
             nullptr, nullptr, nullptr, nullptr, nullptr, {}, {}, nullptr, {}, &input);
         CHECK(r.ok() && HasDiag(r.diagnostics, easyc::semantics::kExtendedAttrWarning, easyc::Severity::Warning));
     }
+
+    // @对齐长度 / @pack 扩展属性 Schema 与解析校验
+    {
+        const auto* pk = find_builtin_attr_schema("对齐长度");
+        CHECK(pk && find_builtin_attr_schema("pack") == pk && find_builtin_attr_schema("PACK") == pk);
+        CHECK(pk && pk->target_mask == Raw(TargetMask::DataType));
+        CHECK(try_parse_struct_pack("自然") == StructPackMode::Natural);
+        CHECK(try_parse_struct_pack("1") == StructPackMode::Pack1);
+        CHECK(try_parse_struct_pack("2") == StructPackMode::Pack2);
+        CHECK(try_parse_struct_pack("4") == StructPackMode::Pack4);
+        CHECK(try_parse_struct_pack("8") == StructPackMode::Pack8);
+        CHECK(try_parse_struct_pack("16") == StructPackMode::Pack16);
+        CHECK(!try_parse_struct_pack("3").has_value() && !try_parse_struct_pack("abc").has_value());
+        CHECK(struct_pack_limit(StructPackMode::Default, false) == 1u);
+        CHECK(struct_pack_limit(StructPackMode::Default, true) == 0u);
+        CHECK(struct_pack_limit(StructPackMode::Natural, false) == 0u);
+        CHECK(struct_pack_limit(StructPackMode::Pack2, true) == 2u);
+
+        // 合法值：自然 / 1 / 2 / 4 / 8 / 16 / 空值 + 英文别名 pack
+        for (const char* val : {"自然", "1", "2", "4", "8", "16", ""}) {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(dt.id, 0, AttrKind::DataType, "对齐长度", val));
+            CHECK(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8).empty());
+        }
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(dt.id, 0, AttrKind::DataType, "pack", "2"));
+            CHECK(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8).empty());
+        }
+        // 非法值 3 / abc -> 10243
+        for (const char* bad : {"3", "abc"}) {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(dt.id, 0, AttrKind::DataType, "对齐长度", bad));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10243"));
+        }
+        // 目标错配（标注在子程序上）-> 10241
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "对齐长度", "4"));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10241"));
+        }
+        // 重复标注在同一自定义数据类型 -> 10242
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(dt.id, 0, AttrKind::DataType, "对齐长度", "1"));
+            attrs.Add(MakeAttr(dt.id, 0, AttrKind::DataType, "pack", "4"));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10242"));
+        }
+    }
+
+    // 读自内存 (807) 语义校验（合法变量目标通过；非变量目标报 10051；缺参/空参/多参报错）
+    {
+        auto okF = MakeFixture({
+            CallStmt(807, {Number(4096), Var(kParamId)}),
+            CallStmt(52, {Var(kParamId), CallExpr(807, {Number(4096), Var(kParamId), Number(4)})}),
+        });
+        CHECK(easyc::semantics::CheckProgram(okF.model, easyc::text::Charset::Utf8).ok());
+
+        auto badTarget = MakeFixture({CallStmt(807, {Number(4096), Number(123)})});
+        CHECK(HasDiag(easyc::semantics::CheckProgram(badTarget.model, easyc::text::Charset::Utf8).diagnostics, "10051"));
+
+        auto badExprTarget = MakeFixture({CallStmt(52, {Var(kParamId), CallExpr(807, {Number(4096), Number(123)})})});
+        CHECK(HasDiag(easyc::semantics::CheckProgram(badExprTarget.model, easyc::text::Charset::Utf8).diagnostics, "10051"));
+
+        auto badUnitTarget = MakeFixture({CallStmt(807, {Number(4096), Var(0x16010001u)})});
+        CHECK(HasDiag(easyc::semantics::CheckProgram(badUnitTarget.model, easyc::text::Charset::Utf8).diagnostics, "10051"));
+
+        auto tooFew = MakeFixture({CallStmt(807, {Number(4096)})});
+        CHECK(HasDiag(easyc::semantics::CheckProgram(tooFew.model, easyc::text::Charset::Utf8).diagnostics, "10046"));
+
+        auto tooMany = MakeFixture({CallStmt(807, {Number(4096), Var(kParamId), Number(4), Number(8)})});
+        CHECK(HasDiag(easyc::semantics::CheckProgram(tooMany.model, easyc::text::Charset::Utf8).diagnostics, "10045"));
+    }
 }
 
 // 子程序 @边界编码 门控（10244~10249 与 UTF-16 操作限制）
@@ -1298,6 +1371,9 @@ void TestHandlerBoundaryEncodingGate() {
             CallStmt(52, {Var(kLocalInt), CallExpr(689, {Var(kParamText)})}),
             CallStmt(52, {Var(kLocalInt), CallExpr(690, {Var(kLocalText)})}),
             CallStmt(52, {Var(kLocalInt), CallExpr(691, {Var(kLocalInt)})}),
+            CallStmt(52, {Var(kLocalInt), CallExpr(809, {Var(kParamText)})}),
+            CallStmt(52, {Var(kLocalInt), CallExpr(810, {Var(kLocalText)})}),
+            CallStmt(807, {Var(kLocalInt), Var(kLocalInt)}),
             CallStmt(52, {Var(kLocalInt), CallExpr(205, {Number(1)})}),
             CallStmt(52, {Var(kLocalInt), CallExpr(688, {Number(1)})}),
             CallStmt(52, {Var(kLocalInt), CallExpr(1, {Var(kParamText)}, 1)}),

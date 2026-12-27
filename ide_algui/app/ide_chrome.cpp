@@ -1413,7 +1413,7 @@ void setup_title_menu(IdeApp& app) {
         if (app.module_quick_btn) {
             alg_widget_set_focusable(app.module_quick_btn, 0);
             style_title_module_quick_button(app);
-            algui_tooltip_attach(app.module_quick_btn, "快捷模块面板 (Alt+M)：自动加载 / 常用收藏 / ecom 命令搜索");
+            algui_tooltip_attach(app.module_quick_btn, "快捷模块面板 (Alt+M)：双击快速引用/添加常用模块，右键管理与打开目录");
             alg_widget_on_click(app.module_quick_btn, [](alg_widget, void* u) {
                 toggle_module_quick_dropdown(*static_cast<IdeApp*>(u));
             }, &app);

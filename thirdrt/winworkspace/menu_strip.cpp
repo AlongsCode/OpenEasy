@@ -167,6 +167,16 @@ bool MenuStrip::attach(HWND owner_frame, HWND host_hwnd, bool design) {
     return true;
 }
 
+void MenuStrip::adopt_menu(HMENU next) {
+    if (design_mode) {
+        if (next && IsMenu(next)) DestroyMenu(next);
+        return;
+    }
+    if (menu && menu != next && IsMenu(menu)) DestroyMenu(menu);
+    menu = next;
+    refresh();
+}
+
 void MenuStrip::update() {
     if (design_mode) {
         populate_design_preview();
@@ -190,7 +200,7 @@ void MenuStrip::refresh() {
         invalidate();
         return;
     }
-    items.clear();
+    std::vector<Item> next_items;
     if (menu && IsMenu(menu)) {
         const int count = GetMenuItemCount(menu);
         for (int i = 0; i < count; ++i) {
@@ -206,12 +216,25 @@ void MenuStrip::refresh() {
             it.has_popup = (mii.hSubMenu != nullptr);
             it.cmd_id = it.has_popup ? 0 : mii.wID;
             it.disabled = (mii.fState & (MFS_DISABLED | MFS_GRAYED)) != 0;
-            items.push_back(std::move(it));
+            next_items.push_back(std::move(it));
         }
     }
+    bool visual_changed = (next_items.size() != items.size());
+    if (!visual_changed) {
+        for (size_t i = 0; i < next_items.size(); ++i) {
+            if (next_items[i].text != items[i].text || next_items[i].disabled != items[i].disabled ||
+                next_items[i].has_popup != items[i].has_popup || next_items[i].cmd_id != items[i].cmd_id) {
+                visual_changed = true;
+                break;
+            }
+        }
+    }
+    items = std::move(next_items);
     measure_items();
-    hover_slot = kNoSlot;
-    invalidate();
+    if (visual_changed) {
+        hover_slot = kNoSlot;
+        invalidate();
+    }
 }
 
 int MenuStrip::thickness() const {

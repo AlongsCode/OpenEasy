@@ -62,9 +62,12 @@ def collect_packages(bin_dir: pathlib.Path) -> dict[str, tuple[str, list[str]]]:
         if not p.is_file():
             continue
         rel = p.relative_to(bin_dir).as_posix()
-        if rel in ("ert-manifest.json", "Uninstall.exe", "tools/android-ndk.path") or rel.startswith("ToBeDel/"):
+        if rel in ("Uninstall.exe", "tools/android-ndk.path") or rel.startswith("ToBeDel/"):
             continue
         parts = rel.split("/")
+        if parts[0] == "examples":
+            if (len(parts) >= 2 and parts[1] in (".easy", ".openeasy_backup", "debug_out", ".gitignore")) or rel.endswith(".bak"):
+                continue
         if len(parts) >= 3 and parts[0] == "libs":
             lib_name = parts[1]
             key = f"lib-{lib_name}"
@@ -79,7 +82,7 @@ def collect_packages(bin_dir: pathlib.Path) -> dict[str, tuple[str, list[str]]]:
             groups.setdefault("icu", ("ICU 国际字符数据", []))[1].append(rel)
         elif rel in ("EasyLens", "libalgui.so"):
             groups.setdefault("linux-ide", ("Linux 宿主 IDE 二进制", []))[1].append(rel)
-        elif rel in ("EasyLens.exe", "CHANGELOG.md") or parts[0] == "ai":
+        elif rel in ("EasyLens.exe", "CHANGELOG.md", "ert-manifest.json") or parts[0] == "ai":
             ide_files.append(rel)
         else:
             core_files.append(rel)

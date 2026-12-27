@@ -814,6 +814,15 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                         core::BuildDiagnostic d;
                         std::string clean;
                         if (!core::parse_easycl_diagnostic_line(line, tdoc, d, clean)) return;
+                        if (d.handler_id != 0) {
+                            const int32_t row = resolve_diagnostic_editor_row(app, tab, d);
+                            if (row >= 0 && row < algui_code_editor_row_count(tab.editor)) {
+                                d.line = row + 1;
+                                d.file = title;
+                                push_diag(std::move(d));
+                                return;
+                            }
+                        }
                         // check 的错误行没有结构化标签：从「程序集 "X" › 子程序 "Y" path:line:col」恢复定位
                         if (d.handler_id == 0 && d.line <= 0) {
                             auto quoted_after = [](const std::string& text, const char* key, std::string& out) -> bool {
@@ -861,7 +870,22 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                     for (char ch : col_s) if (ch < '0' || ch > '9') digits_ok = false;
                                     if (digits_ok) {
                                         const int32_t src_line = std::atoi(line_s.c_str());
-                                        const std::string rel = where.substr(0, c1);
+                                        std::string rel = where.substr(0, c1);
+                                        {
+                                            const size_t sp = rel.rfind(sub_n);
+                                            if (sp != std::string::npos) {
+                                                size_t q = sp + sub_n.size();
+                                                if (q < rel.size() && rel[q] == '"') {
+                                                    ++q;
+                                                } else if (q + 3 <= rel.size() &&
+                                                           (rel.compare(q, 3, "\xE2\x80\x9D") == 0 ||
+                                                            rel.compare(q, 3, "\xE2\x80\x9C") == 0)) {
+                                                    q += 3;
+                                                }
+                                                while (q < rel.size() && (rel[q] == ' ' || rel[q] == '\t')) ++q;
+                                                rel = rel.substr(q);
+                                            }
+                                        }
                                         std::error_code fec;
                                         const auto proj_dir = std::filesystem::path(
                                             core::utf8_to_fs_path(app.project_doc.path_utf8)).parent_path();
@@ -887,12 +911,17 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                             }
                                             if (!want.empty()) break;
                                         }
-                                        auto trim_view = [](std::string_view v) {
-                                            while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
-                                            while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r')) v.remove_suffix(1);
-                                            return v;
+                                        auto norm_view = [](std::string_view v) {
+                                            std::string o;
+                                            o.reserve(v.size());
+                                            for (char ch : v) {
+                                                if (ch == ' ' || ch == '\t' || ch == '\r') continue;
+                                                o.push_back(ch);
+                                            }
+                                            return o;
                                         };
-                                        const std::string_view want_sv = trim_view(want);
+                                        const std::string want_norm = norm_view(want);
+                                        const std::string_view want_sv = want_norm;
                                         if (!want_sv.empty()) {
                                             const int32_t rc_ed = algui_code_editor_row_count(tab.editor);
                                             int32_t sub_row = -1;
@@ -906,7 +935,7 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                                 if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) return false;
                                                 const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
                                                 if (!t) return false;
-                                                if (trim_view(t) == want_sv) { mapped_row = r; return true; }
+                                                if (norm_view(t) == want_sv) { mapped_row = r; return true; }
                                                 return false;
                                             };
                                             if (sub_row >= 0) {

@@ -913,9 +913,8 @@ int CommandCheckEz(CommandLine line) {
     const auto& checkedNames = mergedEz ? mergedEz->project.savedNames : project.names;
     const auto& checkedExtAttrs = mergedEz ? mergedEz->project.extendedAttributes : extAttrs;
 
-    if (!PreparePending(checkedModel, checkedResource, charset, line, mergedEz, &systemInfo,
-                        &sourceIndex, &loadedEz.sourceMap))
-        return 1;
+    const bool pending_ok = PreparePending(checkedModel, checkedResource, charset, line, mergedEz, &systemInfo,
+                        &sourceIndex, &loadedEz.sourceMap);
 
     CommandInfoCache commandCache;
     const auto findLibraryCommand = [&](u16 library, u32 command) {
@@ -1025,7 +1024,7 @@ int CommandCheckEz(CommandLine line) {
         PrintOmitted(errorCount, limit, "--max-errors");
         return 1;
     }
-    return missingModule ? 1 : 0;
+    return (missingModule || !pending_ok) ? 1 : 0;
 }
 
 int CommandCheck(CommandLine line) {
@@ -1137,9 +1136,8 @@ int CommandCheck(CommandLine line) {
             return 1;
         easyc::project::RemapHostPackageNames(*packages, loaded->model, model);
     }
-    if (!PreparePending(model, checkedResource ? *checkedResource : emptyResource, charset, line, merged,
-                        systemInfo ? &*systemInfo : nullptr))
-        return 1;
+    const bool pending_ok = PreparePending(model, checkedResource ? *checkedResource : emptyResource, charset, line, merged,
+                        systemInfo ? &*systemInfo : nullptr);
     CommandInfoCache commandCache;
     const auto findLibraryCommand = [&](u16 library, u32 command) {
         return FindCommandInfo(libraries, library, command, commandCache);
@@ -1242,7 +1240,7 @@ int CommandCheck(CommandLine line) {
         PrintOmitted(errorCount, limit, "--max-errors");
         return 1;
     }
-    return missingModule ? 1 : 0;
+    return (missingModule || !pending_ok) ? 1 : 0;
 }
 
 int CommandInfo(const CommandLine& line) {

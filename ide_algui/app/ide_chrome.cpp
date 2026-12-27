@@ -7,14 +7,61 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#include <chrono>
+#include <thread>
 #endif
 
 namespace easycore_ide {
+
+#ifdef _WIN32
+// 把刚打开的资源管理器窗口拉到最前面（IDE 在前台时新窗口常被压在后面）。
+static void bring_explorer_to_front(std::wstring title_leaf) {
+    std::thread([title_leaf = std::move(title_leaf)]() {
+        for (int attempt = 0; attempt < 30; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            struct Ctx {
+                const std::wstring* leaf;
+                HWND found;
+            } ctx{&title_leaf, nullptr};
+            ::EnumWindows(
+                [](HWND h, LPARAM lp) -> BOOL {
+                    auto* c = reinterpret_cast<Ctx*>(lp);
+                    if (!::IsWindowVisible(h)) return TRUE;
+                    wchar_t cls[64] = {0};
+                    if (!::GetClassNameW(h, cls, 64)) return TRUE;
+                    if (::lstrcmpW(cls, L"CabinetWClass") != 0) return TRUE;
+                    wchar_t text[512] = {0};
+                    const int n = ::GetWindowTextW(h, text, 512);
+                    if (n <= 0) return TRUE;
+                    const std::wstring wt(text, static_cast<size_t>(n));
+                    if (!c->leaf->empty() && wt == *c->leaf) {
+                        c->found = h;
+                        return FALSE;
+                    }
+                    return TRUE;
+                },
+                reinterpret_cast<LPARAM>(&ctx));
+            if (ctx.found != nullptr) {
+                const HWND fg = ::GetForegroundWindow();
+                const DWORD fg_tid = fg != nullptr ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+                const DWORD cur_tid = ::GetCurrentThreadId();
+                if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, TRUE);
+                if (::IsIconic(ctx.found)) ::ShowWindow(ctx.found, SW_RESTORE);
+                ::BringWindowToTop(ctx.found);
+                ::SetForegroundWindow(ctx.found);
+                if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, FALSE);
+                return;
+            }
+        }
+    }).detach();
+}
+#endif
 
 // 输出页链接 Ctrl+左键：URL 用默认浏览器打开；路径在资源管理器中打开目录/定位文件，不启动文件本身。
 static void open_console_link_target(int32_t kind, const std::string& target) {
     if (target.empty()) return;
 #ifdef _WIN32
+    ::AllowSetForegroundWindow(ASFW_ANY);
     if (kind == ALGUI_CONSOLE_LINK_URL) {
         const std::wstring w = core::utf8_to_fs_path(target).wstring();
         ::ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -23,9 +70,15 @@ static void open_console_link_target(int32_t kind, const std::string& target) {
     std::error_code ec;
     const std::filesystem::path p = core::utf8_to_fs_path(target);
     if (!std::filesystem::exists(p, ec)) return;
+    const bool is_dir = std::filesystem::is_directory(p, ec);
     std::wstring args = L"/select,\"" + p.wstring() + L"\"";
-    if (std::filesystem::is_directory(p, ec)) args = L"\"" + p.wstring() + L"\"";
+    std::wstring leaf = p.filename().wstring();
+    if (is_dir) {
+        args = L"\"" + p.wstring() + L"\"";
+        if (leaf.empty()) leaf = p.parent_path().filename().wstring();
+    }
     ::ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+    if (!leaf.empty()) bring_explorer_to_front(leaf);
 #endif
 }
 

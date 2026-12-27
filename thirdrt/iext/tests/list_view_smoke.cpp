@@ -387,6 +387,134 @@ void exercise_units(abi::lib_info* lib, HWND parent, abi::lib_info* original) {
     }
 }
 
+void exercise_reparent(abi::lib_info* lib, HWND parent) {
+    const auto call = [&](int id, std::initializer_list<abi::mdata_inf> args = {}) {
+        return invoke(lib->m_pCmdsFunc[id], args);
+    };
+    const auto reset_events = [] { std::memset(events, 0, sizeof(events)); };
+    HWND dock1 = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 400, 300, parent, nullptr, nullptr, nullptr);
+    HWND dock2 = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 0, 400, 300, parent, nullptr, nullptr, nullptr);
+    CHECK(dock1 && dock2);
+
+    // 1. ToolBar: create on parent, reparent -> dock1 (+ 0x806F), verify real click & dock1 WM_COMMAND fire ONCE each,
+    //    stale parent WM_COMMAND does NOT fire, then reparent -> dock2, destroy dock1, verify still fires ONCE.
+    {
+        auto create = abi::GetInterface<abi::pfn_create_unit_t>(&lib->m_pDataType[2], abi::InterfaceId::CreateUnit);
+        unit = create(nullptr, 0, WS_CLIPSIBLINGS, parent, 201, nullptr, 0, 0, 240, 32, 11, 22, nullptr, 0);
+        CHECK(unit);
+        auto tb = reinterpret_cast<HWND>(core(abi::NotifyLib::NasGetHwndOfCwndObject, unit, 0));
+        CHECK(tb);
+        CHECK(call(37, {{}, integer(0), {}, text("New"), text("tip")}).m_int == 0);
+        SetParent(tb, dock1);
+        SendMessageW(tb, 0x806F, 0, 0);
+        ShowWindow(tb, SW_SHOWNA);
+        reset_events();
+        SendMessageW(tb, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 5));
+        SendMessageW(tb, WM_LBUTTONUP, 0, MAKELPARAM(5, 5));
+        CHECK(events[0] == 1);
+        SendMessageW(dock1, WM_COMMAND, 1, reinterpret_cast<LPARAM>(tb));
+        CHECK(events[0] == 2);
+        SendMessageW(parent, WM_COMMAND, 1, reinterpret_cast<LPARAM>(tb));
+        CHECK(events[0] == 2);
+
+        SetParent(tb, dock2);
+        SendMessageW(tb, 0x806F, 0, 0);
+        SendMessageW(dock1, WM_COMMAND, 1, reinterpret_cast<LPARAM>(tb));
+        CHECK(events[0] == 2);
+        SendMessageW(tb, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(5, 5));
+        SendMessageW(tb, WM_LBUTTONUP, 0, MAKELPARAM(5, 5));
+        CHECK(events[0] == 3);
+        SendMessageW(dock2, WM_COMMAND, 1, reinterpret_cast<LPARAM>(tb));
+        CHECK(events[0] == 4);
+        CHECK(core(abi::NotifyLib::NasDeleteCwndObject, unit, 0));
+    }
+
+    // 2. TreeBox: create on parent, reparent -> dock1 (+ 0x806F), verify BOTH real ComCtl32 WM_NOTIFY
+    //    (sent to creation parent) AND direct container WM_NOTIFY (sent to dock1) fire ONCE each.
+    {
+        auto create = abi::GetInterface<abi::pfn_create_unit_t>(&lib->m_pDataType[0], abi::InterfaceId::CreateUnit);
+        unit = create(nullptr, 0, WS_CLIPSIBLINGS, parent, 202, nullptr, 0, 0, 200, 120, 11, 22, nullptr, 0);
+        CHECK(unit);
+        auto tv = reinterpret_cast<HWND>(core(abi::NotifyLib::NasGetHwndOfCwndObject, unit, 0));
+        CHECK(tv);
+        CHECK(call(16, {{}, text("node1")}).m_int == 0);
+        CHECK(call(16, {{}, text("node2")}).m_int == 1);
+        SetParent(tv, dock1);
+        SendMessageW(tv, 0x806F, 0, 0);
+        ShowWindow(tv, SW_SHOWNA);
+        reset_events();
+        HTREEITEM root = TreeView_GetRoot(tv);
+        HTREEITEM next = TreeView_GetNextSibling(tv, root);
+        CHECK(root && next);
+        TreeView_SelectItem(tv, next);
+        CHECK(events[0] == 1);
+        SendMessageW(tv, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(5, 5));
+        CHECK(events[1] == 1);
+        NMHDR nm{tv, 202, NM_DBLCLK};
+        SendMessageW(dock1, WM_NOTIFY, 202, reinterpret_cast<LPARAM>(&nm));
+        CHECK(events[1] == 2);
+
+        SetParent(tv, dock2);
+        SendMessageW(tv, 0x806F, 0, 0);
+        SendMessageW(dock1, WM_NOTIFY, 202, reinterpret_cast<LPARAM>(&nm));
+        CHECK(events[1] == 2);
+        SendMessageW(dock2, WM_NOTIFY, 202, reinterpret_cast<LPARAM>(&nm));
+        CHECK(events[1] == 3);
+        TreeView_SelectItem(tv, root);
+        CHECK(events[0] == 2);
+        CHECK(core(abi::NotifyLib::NasDeleteCwndObject, unit, 0));
+    }
+
+    // 3. ListView: create on parent, reparent -> dock1 (+ 0x806F), verify BOTH real ComCtl32 WM_NOTIFY
+    //    AND direct container WM_NOTIFY fire ONCE each, plus repeated reparent -> dock2.
+    {
+        auto create = abi::GetInterface<abi::pfn_create_unit_t>(&lib->m_pDataType[3], abi::InterfaceId::CreateUnit);
+        unit = create(nullptr, 0, WS_CLIPSIBLINGS, parent, 203, nullptr, 0, 0, 200, 120, 11, 22, nullptr, 0);
+        CHECK(unit);
+        auto lv = reinterpret_cast<HWND>(core(abi::NotifyLib::NasGetHwndOfCwndObject, unit, 0));
+        CHECK(lv);
+        CHECK(call(64, {{}, text("row0")}).m_int == 0);
+        SetParent(lv, dock1);
+        SendMessageW(lv, 0x806F, 0, 0);
+        ShowWindow(lv, SW_SHOWNA);
+        reset_events();
+        LVITEMW focus{};
+        focus.stateMask = LVIS_FOCUSED;
+        focus.state = LVIS_FOCUSED;
+        SendMessageW(lv, LVM_SETITEMSTATE, 0, reinterpret_cast<LPARAM>(&focus));
+        CHECK(events[0] == 1);
+        NMHDR click{lv, 203, NM_CLICK};
+        SendMessageW(dock1, WM_NOTIFY, 203, reinterpret_cast<LPARAM>(&click));
+        CHECK(events[4] == 1);
+
+        SetParent(lv, dock2);
+        SendMessageW(lv, 0x806F, 0, 0);
+        SendMessageW(dock1, WM_NOTIFY, 203, reinterpret_cast<LPARAM>(&click));
+        CHECK(events[4] == 1);
+        SendMessageW(dock2, WM_NOTIFY, 203, reinterpret_cast<LPARAM>(&click));
+        CHECK(events[4] == 2);
+        CHECK(core(abi::NotifyLib::NasDeleteCwndObject, unit, 0));
+    }
+
+    // 4. StatusBar: reparent -> dock2, destroy dock1 first, verify WM_SIZE on dock2 works cleanly.
+    {
+        auto create = abi::GetInterface<abi::pfn_create_unit_t>(&lib->m_pDataType[1], abi::InterfaceId::CreateUnit);
+        unit = create(nullptr, 0, WS_CLIPSIBLINGS, parent, 204, nullptr, 0, 0, 200, 24, 11, 22, nullptr, 0);
+        CHECK(unit);
+        auto sb = reinterpret_cast<HWND>(core(abi::NotifyLib::NasGetHwndOfCwndObject, unit, 0));
+        CHECK(sb);
+        SetParent(sb, dock1);
+        SendMessageW(sb, 0x806F, 0, 0);
+        SetParent(sb, dock2);
+        SendMessageW(sb, 0x806F, 0, 0);
+        DestroyWindow(dock1);
+        SendMessageW(dock2, WM_SIZE, SIZE_RESTORED, MAKELPARAM(360, 240));
+        CHECK(core(abi::NotifyLib::NasDeleteCwndObject, unit, 0));
+    }
+
+    DestroyWindow(dock2);
+}
+
 void exercise_bulk(abi::lib_info* lib, HWND parent, bool static_entry) {
     using iext::list_view::Property;
     using Clock = std::chrono::steady_clock;
@@ -525,6 +653,7 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(original != lib);
     exercise(lib, parent, original);
     exercise_units(lib, parent, original);
+    exercise_reparent(lib, parent);
     iext_ProcessNotifyLib(abi::NotifyLib::SysNotifyFunction, host_ptr, 0);
     auto create = reinterpret_cast<abi::pfn_create_unit_t>(iext_GetInterface_ListView(abi::InterfaceId::CreateUnit));
     CHECK(create);

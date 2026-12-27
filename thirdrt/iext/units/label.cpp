@@ -172,6 +172,7 @@ struct Label : Unit {
                    buffer.get(), dirty.left, dirty.top, SRCCOPY);
     }
 
+    bool reparent(HWND) override { return true; }
     Reply message(UINT msg, WPARAM wp, LPARAM) override {
         if (msg == WM_ERASEBKGND) return TRUE;
         if (msg == WM_PRINTCLIENT) {

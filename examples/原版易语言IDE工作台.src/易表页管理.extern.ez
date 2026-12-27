@@ -67,3 +67,18 @@
 .DLL参数 键名宽串, 字节集, , 
 .DLL参数 空指针值, 平台正整数型, , 
 .DLL参数 路径宽串, 字节集, , 
+
+.DLL命令 表页_初始化通用控件, 逻辑型, , InitCommonControlsEx（确保 SysTabControl32 等通用控件类在弹窗前已注册）
+.DLL库 comctl32.dll
+.DLL入口 InitCommonControlsEx
+.DLL参数 信息缓冲, 字节集, , 
+
+.DLL命令 表页_创建DIB位图, 平台正整数型, , CreateDIBitmap（从内存 BMP 字节集直接创建 Win32 HBITMAP）
+.DLL库 gdi32.dll
+.DLL入口 CreateDIBitmap
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 信息头指针, 平台正整数型, , 
+.DLL参数 初始化标志, 整数型, , 
+.DLL参数 像素数据指针, 平台正整数型, , 
+.DLL参数 位图信息指针, 平台正整数型, , 
+.DLL参数 颜色用法, 整数型, , 

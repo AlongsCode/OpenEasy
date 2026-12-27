@@ -6,17 +6,63 @@ using State = std::shared_ptr<Unit>;
 constexpr UINT_PTR subclass_id = 1;
 thread_local bool g_raw_lang_cnv = false;
 LRESULT CALLBACK child_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+LRESULT CALLBACK parent_proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+
+void rebind_parent(HWND hwnd, Unit& state) {
+    HWND cur = GetParent(hwnd);
+    if (!cur || cur == state.owner || cur == GetDesktopWindow() || !IsWindow(cur)) return;
+    const auto key = reinterpret_cast<UINT_PTR>(hwnd);
+    if (!SetWindowSubclass(cur, parent_proc, key, 0)) return;
+    const HWND old_owner = state.owner;
+    const HWND old_notify = state.notify_owner;
+    state.owner = cur;
+    if (state.reparent(cur)) {
+        state.notify_owner = cur;
+        if (old_owner && old_owner != cur && IsWindow(old_owner))
+            RemoveWindowSubclass(old_owner, parent_proc, key);
+        if (old_notify && old_notify != cur && old_notify != old_owner && IsWindow(old_notify))
+            RemoveWindowSubclass(old_notify, parent_proc, key);
+    } else if (old_owner && old_owner != cur && old_owner != old_notify && IsWindow(old_owner)) {
+        RemoveWindowSubclass(old_owner, parent_proc, key);
+    }
+}
 
 LRESULT CALLBACK parent_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR key, DWORD_PTR) {
     auto child = reinterpret_cast<HWND>(key);
-    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, parent_proc, key);
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, parent_proc, key);
+        if (IsWindow(child)) {
+            if (auto state = find(child)) {
+                if (state->owner == hwnd) state->owner = nullptr;
+                if (state->notify_owner == hwnd) state->notify_owner = nullptr;
+            }
+        }
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    if (msg == WM_SIZE) {
+        if (IsWindow(child)) {
+            if (auto state = find(child)) {
+                rebind_parent(child, *state);
+                if (state->owner == hwnd) {
+                    try {
+                        if (auto result = state->parent(msg, wp, lp)) return *result;
+                    } catch (const std::exception& e) {
+                        edk::host::report_error(e.what());
+                    }
+                }
+            }
+        }
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
     if ((msg == WM_NOTIFY && lp && reinterpret_cast<NMHDR*>(lp)->hwndFrom == child) ||
-        (msg == WM_COMMAND && reinterpret_cast<HWND>(lp) == child) || msg == WM_SIZE) {
-        if (auto state = find(child)) {
-            try {
-                if (auto result = state->parent(msg, wp, lp)) return *result;
-            } catch (const std::exception& e) {
-                edk::host::report_error(e.what());
+        (msg == WM_COMMAND && reinterpret_cast<HWND>(lp) == child)) {
+        if (IsWindow(child)) {
+            if (auto state = find(child)) {
+                try {
+                    if (auto result = state->parent(msg, wp, lp)) return *result;
+                } catch (const std::exception& e) {
+                    edk::host::report_error(e.what());
+                }
             }
         }
     }
@@ -26,10 +72,16 @@ LRESULT CALLBACK child_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR 
     auto slot = reinterpret_cast<State*>(data);
     auto state = *slot;
     if (msg == WM_NCDESTROY) {
-        RemoveWindowSubclass(state->owner, parent_proc, reinterpret_cast<UINT_PTR>(hwnd));
+        const auto parent_key = reinterpret_cast<UINT_PTR>(hwnd);
+        const HWND owner = std::exchange(state->owner, nullptr);
+        const HWND notify_owner = std::exchange(state->notify_owner, nullptr);
+        if (owner && IsWindow(owner)) RemoveWindowSubclass(owner, parent_proc, parent_key);
+        if (notify_owner && notify_owner != owner && IsWindow(notify_owner))
+            RemoveWindowSubclass(notify_owner, parent_proc, parent_key);
         RemoveWindowSubclass(hwnd, child_proc, key);
         delete slot;
     } else {
+        if (msg != WM_DESTROY) rebind_parent(hwnd, *state);
         try {
             if (auto result = state->message(msg, wp, lp)) return *result;
         } catch (const std::exception& e) {
@@ -114,7 +166,7 @@ abi::bool_t EDK_WINAPI change(abi::hunit_t unit, int index, abi::unit_property_v
 
 std::shared_ptr<Unit> find(HWND hwnd) {
     DWORD_PTR data{};
-    if (GetWindowSubclass(hwnd, child_proc, subclass_id, &data)) return *reinterpret_cast<State*>(data);
+    if (hwnd && GetWindowSubclass(hwnd, child_proc, subclass_id, &data)) return *reinterpret_cast<State*>(data);
     return {};
 }
 Unit::~Unit() {
@@ -266,6 +318,7 @@ abi::hunit_t create(Factory factory, abi::byte_t* data, int size, DWORD style, H
         auto s = factory();
         load(*s, data, size);
         s->owner = parent;
+        s->notify_owner = parent;
         s->id = {form, unit, TRUE};
         INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_BAR_CLASSES | ICC_TREEVIEW_CLASSES};
         if (!InitCommonControlsEx(&icc)) return 0;

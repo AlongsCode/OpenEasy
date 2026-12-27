@@ -69,6 +69,7 @@ abi::hunit_t EDK_WINAPI support_components::ListView::iext_ListView_CreateUnit(
         auto state = std::make_shared<Window>();
         state->props = Properties::load(data, size);
         state->owner = static_cast<HWND>(parent);
+        state->notify_owner = state->owner;
         state->id = {formId, unitId, TRUE}; // 载入初始表项时暂缓事件。
         INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES};
         if (!InitCommonControlsEx(&controls)) return 0;

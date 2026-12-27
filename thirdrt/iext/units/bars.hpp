@@ -25,6 +25,7 @@ struct Status : Unit {
     void archive(edk::archive_reader*, edk::archive_writer*) override;
     void convert(abi::pfn_cnv_t, intptr_t) override;
     Reply parent(UINT, WPARAM, LPARAM) override;
+    bool reparent(HWND) override { return true; }
     void render();
     bool valid(int i) const { return static_cast<size_t>(i) < parts.size(); }
     RECT rect(int i) const;
@@ -44,6 +45,7 @@ struct Toolbar : Unit {
     void convert(abi::pfn_cnv_t, intptr_t) override;
     Reply parent(UINT, WPARAM, LPARAM) override;
     Reply message(UINT, WPARAM, LPARAM) override;
+    bool reparent(HWND) override;
     void render();
     void sync();
     bool valid(int i) const { return static_cast<size_t>(i) < buttons.size(); }

@@ -8,7 +8,7 @@ using Reply = std::optional<LRESULT>;
 using list_view::UnitId;
 
 struct Unit {
-    HWND window{}, owner{};
+    HWND window{}, owner{}, notify_owner{};
     UnitId id{};
     HFONT font{};
     std::vector<Field> props;
@@ -24,6 +24,7 @@ struct Unit {
     virtual void snapshot(int) {}
     virtual Reply message(UINT, WPARAM, LPARAM) { return {}; }
     virtual Reply parent(UINT, WPARAM, LPARAM) { return {}; }
+    virtual bool reparent(HWND) { return false; }
     virtual void archive(edk::archive_reader*, edk::archive_writer*) = 0;
     virtual void convert(abi::pfn_cnv_t, intptr_t) = 0;
     virtual bool enabled(int) { return true; }

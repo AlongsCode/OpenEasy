@@ -14,6 +14,7 @@ struct Window : Control {
     UnitId id{};
     Properties props;
     HWND owner{};
+    HWND notify_owner{};
     HFONT font{};
     HIMAGELIST headerImages{};
     HIMAGELIST savedCheckImages{}; // 自定义状态图片组替换下来的系统复选框

@@ -9,12 +9,22 @@ enum Event { CurrentChanged, Activated, ColumnClicked, HotTrack, LeftClick, Righ
 using State = std::shared_ptr<Window>;
 constexpr UINT_PTR list_subclass = 1;
 
-LRESULT CALLBACK parent_proc(HWND parent, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR child, DWORD_PTR data) {
+LRESULT CALLBACK parent_proc(HWND parent, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR child, DWORD_PTR) {
+    auto child_hwnd = reinterpret_cast<HWND>(child);
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(parent, parent_proc, child);
+        if (IsWindow(child_hwnd)) {
+            if (auto state = window_state(child_hwnd)) {
+                if (state->owner == parent) state->owner = nullptr;
+                if (state->notify_owner == parent) state->notify_owner = nullptr;
+            }
+        }
+        return DefSubclassProc(parent, msg, wp, lp);
+    }
     if (msg == WM_NOTIFY && lp) {
         const auto& header = *reinterpret_cast<const NMHDR*>(lp);
-        if (header.hwndFrom == reinterpret_cast<HWND>(child)) {
-            const auto& state = *reinterpret_cast<const State*>(data);
-            if (!state->id.design) {
+        if (header.hwndFrom == child_hwnd && IsWindow(child_hwnd)) {
+            if (auto state = window_state(child_hwnd); state && !state->id.design) {
                 try {
                     if (auto result = Window::on_notify(state, header)) return *result;
                 } catch (const std::exception& ex) {
@@ -23,8 +33,18 @@ LRESULT CALLBACK parent_proc(HWND parent, UINT msg, WPARAM wp, LPARAM lp, UINT_P
             }
         }
     }
-    if (msg == WM_NCDESTROY) RemoveWindowSubclass(parent, parent_proc, child);
     return DefSubclassProc(parent, msg, wp, lp);
+}
+
+void rebind_parent(HWND hwnd, Window& state) {
+    HWND cur = GetParent(hwnd);
+    if (!cur || cur == state.owner || cur == GetDesktopWindow() || !IsWindow(cur)) return;
+    const auto key = reinterpret_cast<UINT_PTR>(hwnd);
+    if (!SetWindowSubclass(cur, parent_proc, key, 0)) return;
+    const HWND old_owner = state.owner;
+    state.owner = cur;
+    if (old_owner && old_owner != cur && old_owner != state.notify_owner && IsWindow(old_owner))
+        RemoveWindowSubclass(old_owner, parent_proc, key);
 }
 
 int checkbox_input_row(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -45,11 +65,17 @@ LRESULT CALLBACK list_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR k
     auto slot = reinterpret_cast<State*>(data);
     auto state = *slot; // 事件子程序可能同步销毁窗口。
     if (msg == WM_NCDESTROY) {
-        RemoveWindowSubclass(state->owner, parent_proc, reinterpret_cast<UINT_PTR>(hwnd));
+        const auto parent_key = reinterpret_cast<UINT_PTR>(hwnd);
+        const HWND owner = std::exchange(state->owner, nullptr);
+        const HWND notify_owner = std::exchange(state->notify_owner, nullptr);
+        if (owner && IsWindow(owner)) RemoveWindowSubclass(owner, parent_proc, parent_key);
+        if (notify_owner && notify_owner != owner && IsWindow(notify_owner))
+            RemoveWindowSubclass(notify_owner, parent_proc, parent_key);
         RemoveWindowSubclass(hwnd, list_proc, key);
         delete slot;
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
+    if (msg != WM_DESTROY) rebind_parent(hwnd, *state);
     const int row = state->props.checkBoxes && !state->id.design ? checkbox_input_row(hwnd, msg, wp, lp) : -1;
     const auto before = row < 0 ? 0 : ListView_GetItemState(hwnd, row, LVIS_STATEIMAGEMASK);
     const auto result = DefSubclassProc(hwnd, msg, wp, lp);
@@ -83,10 +109,8 @@ bool watch_window(const State& state) {
     auto slot = std::make_unique<State>(state);
     if (!SetWindowSubclass(state->window, list_proc, list_subclass, reinterpret_cast<DWORD_PTR>(slot.get())))
         return false;
-    // 子窗口在释放 slot 前拆除父窗口的通知转发。
-    auto* route = slot.release();
-    return SetWindowSubclass(state->owner, parent_proc, reinterpret_cast<UINT_PTR>(state->window),
-                             reinterpret_cast<DWORD_PTR>(route)) != FALSE;
+    slot.release();
+    return SetWindowSubclass(state->owner, parent_proc, reinterpret_cast<UINT_PTR>(state->window), 0) != FALSE;
 }
 
 bool Window::fire(int event, std::initializer_list<int> args) const {

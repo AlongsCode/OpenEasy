@@ -111,6 +111,10 @@ Reply Toolbar::message(UINT msg, WPARAM wp, LPARAM lp) {
     }
     return {};
 }
+bool Toolbar::reparent(HWND parent) {
+    SendMessageW(window, TB_SETPARENT, reinterpret_cast<WPARAM>(parent), 0);
+    return true;
+}
 Reply Toolbar::parent(UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_SIZE && num(Position) != 2) SendMessageW(window, TB_AUTOSIZE, 0, 0);
     if (msg == WM_COMMAND && valid(LOWORD(wp) - 1)) {

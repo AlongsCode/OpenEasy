@@ -754,7 +754,8 @@ bool PreparePending(easyc::program::ProgramModel& model, const eobjparse::sectio
                     Charset charset, const CommandLine& line, const std::optional<MergedProgram>& merged,
                     const eobjparse::sections::SystemInfo* system,
                     easyc::program::SourceIndex* sources = nullptr,
-                    const easyc::program::SourceMap* sourceMap = nullptr) {
+                    const easyc::program::SourceMap* sourceMap = nullptr,
+                    bool kReportErrors = true) {
     try {
         easyc::codegen::PreparePendingForAnalysis(model, resource, charset, line,
                                                   merged ? &merged->project : nullptr, system,
@@ -762,9 +763,9 @@ bool PreparePending(easyc::program::ProgramModel& model, const eobjparse::sectio
         return true;
     } catch (const easyc::codegen::CompilationError& error) {
         for (size_t i = 0; i < std::min(error.diagnostics.size(), line.ErrorLimit()); ++i)
-            std::cerr << error.diagnostics[i] << '\n';
+            if (kReportErrors) std::cerr << error.diagnostics[i] << std::endl;
     } catch (const std::exception& error) {
-        std::cerr << "easycl: " << error.what() << '\n';
+        std::cerr << "easycl: " << error.what() << std::endl;
     }
     return false;
 }
@@ -914,7 +915,7 @@ int CommandCheckEz(CommandLine line) {
     const auto& checkedExtAttrs = mergedEz ? mergedEz->project.extendedAttributes : extAttrs;
 
     const bool pending_ok = PreparePending(checkedModel, checkedResource, charset, line, mergedEz, &systemInfo,
-                        &sourceIndex, &loadedEz.sourceMap);
+                        &sourceIndex, &loadedEz.sourceMap, /*kReportErrors=*/false);
 
     CommandInfoCache commandCache;
     const auto findLibraryCommand = [&](u16 library, u32 command) {

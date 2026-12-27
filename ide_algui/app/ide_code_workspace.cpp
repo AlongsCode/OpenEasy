@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <unordered_set>
 #include <fstream>
 #include <filesystem>
 #include <atomic>
@@ -743,69 +744,99 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                        commit_res, core::StatementPolicy::PreservePending);
     if (!commit_res.ok) return false;
 
-    const std::string easycl = core::resolve_easycl_path();
-    if (easycl.empty()) return false;
-
-    std::error_code ec;
-    const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path(ec) / "easylens_live_check";
-    if (ec) return false;
-    std::filesystem::create_directories(tmp_dir, ec);
-    if (ec) return false;
-    static std::atomic<uint64_t> s_live_seq{0};
-    const std::filesystem::path snap_path = tmp_dir / ("live_" + std::to_string(++s_live_seq) + ".e");
-    const std::string snap_utf8 = core::fs_path_to_utf8(snap_path);
-    {
-        const auto bytes = eobjparse::WriteProjectBytes(temp);
-        std::ofstream ofs(snap_path, std::ios::binary | std::ios::trunc);
-        if (!ofs) return false;
-        ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        if (!ofs) { ofs.close(); std::filesystem::remove(snap_path, ec); return false; }
-    }
-
-    core::IdeProjectDoc tdoc = app.project_doc;
-    tdoc.raw = std::move(temp);
-    std::vector<core::BuildDiagnostic> diags;
-    std::vector<std::string> args = {"check", snap_utf8};
-    if (!app.project_doc.path_utf8.empty()) {
-        args.push_back("--source-origin");
-        args.push_back(app.project_doc.path_utf8);
-    }
-    const std::string toolchain = core::resolve_toolchain_root(easycl);
-    if (!toolchain.empty()) {
-        args.push_back("--toolchain");
-        args.push_back(toolchain);
-    }
-    int32_t exit_code = -1;
-    const bool launched = ec::platform::run_process_capture(
-        easycl, args, "",
-        [&](const std::string& line) {
-            core::BuildDiagnostic d;
-            std::string clean;
-            if (core::parse_easycl_diagnostic_line(line, tdoc, d, clean)) {
-                diags.push_back(std::move(d));
-            }
-        },
-        exit_code);
-    std::filesystem::remove(snap_path, ec);
-    if (!launched) return false;
-
-    const uint32_t asm_id = tdoc.raw.program.assemblies[static_cast<size_t>(tab.asm_index)].id;
+    const std::string proj_name = app.project_doc.raw.userInfo.programName.empty()
+        ? "当前工程" : app.project_doc.raw.userInfo.programName;
     const std::string title = tab.title;
+    std::vector<core::BuildDiagnostic> merged;
+    std::unordered_set<std::string> seen;
+    auto push_diag = [&](core::BuildDiagnostic bd) {
+        if (bd.kind == 1 && bd.code == "D1011") return;
+        const std::string key = std::to_string(bd.kind) + "|" + bd.code + "|" + bd.message + "|" +
+                                std::to_string(bd.line);
+        if (!seen.insert(key).second) return;
+        merged.push_back(std::move(bd));
+    };
+
+    // 1) 内置提交诊断（含 W2001 等警告），按编辑器行映射
+    {
+        const auto visible_lines = statement_editor_lines(tab.editor, src);
+        for (const auto& d : commit_res.diagnostics) {
+            core::BuildDiagnostic bd;
+            bd.kind = d.kind;
+            bd.code = d.code.empty() ? (d.kind == 1 ? "W2001" : "E2001") : d.code;
+            bd.message = d.sub_name.empty() ? d.message : ("[" + d.sub_name + "] " + d.message);
+            bd.project = proj_name;
+            bd.file = title;
+            const size_t line = static_cast<size_t>(d.line);
+            bd.line = line < visible_lines.size() && visible_lines[line] ? visible_lines[line] : d.line;
+            push_diag(std::move(bd));
+        }
+    }
+
+    // 2) easycl 语义检查（类型不匹配等）
+    const std::string easycl = core::resolve_easycl_path();
+    if (!easycl.empty()) {
+        std::error_code ec;
+        const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path(ec) / "easylens_live_check";
+        if (!ec) {
+            std::filesystem::create_directories(tmp_dir, ec);
+        }
+        if (!ec) {
+            static std::atomic<uint64_t> s_live_seq{0};
+            const std::filesystem::path snap_path = tmp_dir / ("live_" + std::to_string(++s_live_seq) + ".e");
+            const std::string snap_utf8 = core::fs_path_to_utf8(snap_path);
+            bool written = false;
+            {
+                const auto bytes = eobjparse::WriteProjectBytes(temp);
+                std::ofstream ofs(snap_path, std::ios::binary | std::ios::trunc);
+                if (ofs) {
+                    ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                    written = static_cast<bool>(ofs);
+                }
+            }
+            if (written) {
+                core::IdeProjectDoc tdoc = app.project_doc;
+                tdoc.raw = std::move(temp);
+                std::vector<std::string> args = {"check", snap_utf8};
+                if (!app.project_doc.path_utf8.empty()) {
+                    args.push_back("--source-origin");
+                    args.push_back(app.project_doc.path_utf8);
+                }
+                const std::string toolchain = core::resolve_toolchain_root(easycl);
+                if (!toolchain.empty()) {
+                    args.push_back("--toolchain");
+                    args.push_back(toolchain);
+                }
+                int32_t exit_code = -1;
+                (void)ec::platform::run_process_capture(
+                    easycl, args, "",
+                    [&](const std::string& line) {
+                        core::BuildDiagnostic d;
+                        std::string clean;
+                        if (core::parse_easycl_diagnostic_line(line, tdoc, d, clean)) {
+                            push_diag(std::move(d));
+                        }
+                    },
+                    exit_code);
+            }
+            std::filesystem::remove(snap_path, ec);
+        }
+    }
+
+    // 用合并结果替换本页旧诊断（仅限本页程序集）
+    const uint32_t asm_id = app.project_doc.raw.program.assemblies[static_cast<size_t>(tab.asm_index)].id;
     std::erase_if(app.build_diagnostics, [&](const core::BuildDiagnostic& bd) {
         if (bd.file == title || bd.file.rfind(title + " › ", 0) == 0 || bd.file.rfind(title + " [", 0) == 0) {
             return true;
         }
         if (bd.handler_id != 0) {
-            if (const auto* h = tdoc.raw.program.FindHandler(bd.handler_id)) {
+            if (const auto* h = app.project_doc.raw.program.FindHandler(bd.handler_id)) {
                 if (h->assembly == asm_id) return true;
             }
         }
         return false;
     });
-    for (auto& d : diags) {
-        if (d.kind == 1 && d.code == "D1011") continue; // 仅保留编译/类型相关诊断，避免刷屏提示
-        app.build_diagnostics.push_back(std::move(d));
-    }
+    for (auto& d : merged) app.build_diagnostics.push_back(std::move(d));
     rebuild_error_list(app);
     apply_build_diagnostics_to_editor(app, tab);
     return true;

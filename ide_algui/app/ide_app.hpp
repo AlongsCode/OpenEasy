@@ -1325,6 +1325,7 @@ std::string find_enclosing_sub_name(alg_widget ce, int32_t stmt_row);
 bool is_smart_var_busy() noexcept;
 void sync_global_word_list(IdeApp& app, alg_widget target = 0);
 std::string validate_editor_statement_row(IdeApp& app, alg_widget ed, int32_t row, bool allow_rebuild_list = true);
+std::vector<int32_t> statement_editor_lines(alg_widget editor, std::string_view source);
 bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab);
 std::string revalidate_code_tab(IdeApp& app, const DocTabInfo& tab);
 void revalidate_all_code_tabs(IdeApp& app);

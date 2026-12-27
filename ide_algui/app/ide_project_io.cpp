@@ -129,7 +129,7 @@ void clear_code_editor_error_marks(alg_widget ce) {
 
 // 导出的源码含声明分隔空行、.否则和块尾等不可见行。按顺序配对可见语句与声明/.属性行，
 // 让同一子程序内重复的错误语句及扩展属性行都能各自定位到正确的编辑器行。
-static std::vector<int32_t> statement_editor_lines(alg_widget editor, std::string_view source) {
+std::vector<int32_t> statement_editor_lines(alg_widget editor, std::string_view source) {
     const auto trim = [](std::string_view s) {
         const auto pos = s.find_first_not_of(" \t\r");
         if (pos == s.npos) return std::string_view{};

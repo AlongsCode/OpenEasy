@@ -1416,6 +1416,26 @@ bool jump_to_error_diag(IdeApp& app, size_t visible_row, bool focus_editor) {
     }
 
     if (jumped) {
+        // 仅错误列表跳转到的这一行显示错误/警告背景高亮，其余行只保留波浪线
+        alg_widget active_ce = app.active_code_editor();
+        int32_t focus_r = -1;
+        if (active_ce) {
+            for (const auto& tab : app.doc_list) {
+                if (tab.kind != DocTabInfo::Kind::Code || tab.editor != active_ce) continue;
+                focus_r = resolve_diagnostic_editor_row(app, tab, diag);
+                const int32_t rc = algui_code_editor_row_count(active_ce);
+                if (focus_r < 0 && diag.line > 0 && rc > 0) {
+                    focus_r = std::clamp<int32_t>(diag.line - 1, 0, rc - 1);
+                }
+                if (focus_r >= rc) focus_r = rc > 0 ? rc - 1 : -1;
+                break;
+            }
+        }
+        for (const auto& tab : app.doc_list) {
+            if (tab.kind == DocTabInfo::Kind::Code && tab.editor) {
+                algui_code_editor_set_diag_focus(tab.editor, tab.editor == active_ce ? focus_r : -1);
+            }
+        }
         const std::string tag = diag.code.empty() ? "诊断" : diag.code;
         sync_status_and_title(app, ("已定位 [" + tag + "]: " + diag.message).c_str());
     }

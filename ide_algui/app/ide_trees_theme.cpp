@@ -645,6 +645,20 @@ void rebuild_error_list(IdeApp& app) {
         const float w_msg = algui_list_view_column_width(app.err_list, 1);
         const float w_proj = algui_list_view_column_width(app.err_list, 2);
         const float w_line = algui_list_view_column_width(app.err_list, 4);
+        const alg_rect err_bounds = alg_widget_get_bounds(app.err_list);
+        float avail_w = err_bounds.w > 40.0f ? err_bounds.w - 22.0f : 0.0f;
+        if (avail_w > 0.0f) {
+            const float min_msg = 150.0f;
+            const float min_file = 120.0f;
+            float rest = avail_w - (w_code > 0.0f ? w_code : 96.0f) - (w_proj > 0.0f ? w_proj : 132.0f) - (w_line > 0.0f ? w_line : 64.0f);
+            if (rest < min_msg + min_file) rest = min_msg + min_file;
+            if (file_w + msg_w > rest) {
+                float excess = file_w + msg_w - rest;
+                if (msg_w > min_msg) { const float cut = std::min(excess, msg_w - min_msg); msg_w -= cut; excess -= cut; }
+                if (excess > 0.0f && file_w > min_file) { const float cut = std::min(excess, file_w - min_file); file_w -= cut; excess -= cut; }
+                if (excess > 0.0f && msg_w > 80.0f) { msg_w = std::max(80.0f, msg_w - excess); }
+            }
+        }
         const alg_list_column cols[5] = {
             {"代码", w_code > 0.0f ? w_code : 96.0f, 64, ALG_ALIGN_LEFT, ALG_LIST_COL_SORTABLE | ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
             {"说明", msg_w > 0.0f ? msg_w : (w_msg > 0.0f ? w_msg : 0.0f), 140, ALG_ALIGN_LEFT, ALG_LIST_COL_SORTABLE | ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},

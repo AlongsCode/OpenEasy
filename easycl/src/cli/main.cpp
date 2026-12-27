@@ -915,7 +915,7 @@ int CommandCheckEz(CommandLine line) {
     const auto& checkedExtAttrs = mergedEz ? mergedEz->project.extendedAttributes : extAttrs;
 
     const bool pending_ok = PreparePending(checkedModel, checkedResource, charset, line, mergedEz, &systemInfo,
-                        &sourceIndex, &loadedEz.sourceMap, /*kReportErrors=*/false);
+                        &sourceIndex, &loadedEz.sourceMap, /*kReportErrors=*/true);
 
     CommandInfoCache commandCache;
     const auto findLibraryCommand = [&](u16 library, u32 command) {
@@ -1138,7 +1138,7 @@ int CommandCheck(CommandLine line) {
         easyc::project::RemapHostPackageNames(*packages, loaded->model, model);
     }
     const bool pending_ok = PreparePending(model, checkedResource ? *checkedResource : emptyResource, charset, line, merged,
-                        systemInfo ? &*systemInfo : nullptr, nullptr, nullptr, /*kReportErrors=*/false);
+                        systemInfo ? &*systemInfo : nullptr, nullptr, nullptr, /*kReportErrors=*/true);
     CommandInfoCache commandCache;
     const auto findLibraryCommand = [&](u16 library, u32 command) {
         return FindCommandInfo(libraries, library, command, commandCache);

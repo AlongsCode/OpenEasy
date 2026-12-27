@@ -3603,6 +3603,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         auto& a = *static_cast<IdeApp*>(u);
         layout_title_theme_switch(a);
         layout_ide_find_bar(a);
+        rebuild_error_list(a);
     }, &app);
     apply_ide_theme(app);
     algui_layout_apply(alg_window_root(app.window));

@@ -488,6 +488,17 @@ bool parse_easycl_diagnostic_line(const std::string& line,
         recognized = true;
     }
 
+    if (!recognized && trimmed.find("的待编译语句") != std::string::npos && trimmed.find("出错") != std::string::npos) {
+        explicit_err = true;
+        const size_t ep = trimmed.find("(error ");
+        if (ep != std::string::npos) {
+            size_t q = ep + 7; std::string num;
+            while (q < trimmed.size() && trimmed[q] >= '0' && trimmed[q] <= '9') num.push_back(trimmed[q++]);
+            if (!num.empty()) out_diag.code = num;
+        }
+        if (out_diag.code.empty()) out_diag.code = "ECL";
+        recognized = true;
+    }
     if (!recognized) {
         // 跳过 easycl check 的纯汇总行（例如 "语义: 程序集 1 / ... / 错误 0 / 警告 0" 或 "共 12 条警告/错误..."）
         if (trimmed.rfind("语义:", 0) == 0 || trimmed.rfind("语义：", 0) == 0) return false;

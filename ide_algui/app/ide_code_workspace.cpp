@@ -743,7 +743,6 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
     core::CodeCommitResult commit_res;
     (void)core::commit_assembly_source(temp, static_cast<size_t>(tab.asm_index), src, app.sdk_meta,
                                        commit_res, core::StatementPolicy::PreservePending);
-    if (!commit_res.ok) return false;
 
     const std::string proj_name = app.project_doc.raw.userInfo.programName.empty()
         ? "当前工程" : app.project_doc.raw.userInfo.programName;
@@ -861,6 +860,75 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                 d.target_kind = core::BuildDiagTargetKind::None;
                                 d.handler_id = 0;
                                 d.stmt_offset = 0;
+                                d.line = row + 1;
+                                d.file = title;
+                                push_diag(std::move(d));
+                                return;
+                            }
+                        }
+                        if (d.message.find("的待编译语句（") != std::string::npos) {
+                            auto map_stmt = [&](int32_t sl) -> int32_t {
+                                if (sl > 0) {
+                                    const std::string es0 = export_code_editor_source_utf8(tab.editor);
+                                    const auto em0 = statement_editor_lines(tab.editor, es0);
+                                    if (static_cast<size_t>(sl) < em0.size() && em0[static_cast<size_t>(sl)] > 0) return em0[static_cast<size_t>(sl)] - 1;
+                                }
+                                return -1;
+                            };
+                            int32_t row = -1;
+                            const size_t lp0 = d.message.find("（");
+                            const size_t rp0 = lp0 == std::string::npos ? std::string::npos : d.message.find("）", lp0);
+                            if (lp0 != std::string::npos && rp0 != std::string::npos && rp0 > lp0) {
+                                const std::string where = d.message.substr(lp0 + 3, rp0 - lp0 - 3);
+                                const size_t c2 = where.rfind(':');
+                                const size_t c1 = c2 == std::string::npos ? std::string::npos : where.rfind(':', c2 - 1);
+                                if (c2 != std::string::npos && c1 != std::string::npos) {
+                                    const std::string line_s = where.substr(c1 + 1, c2 - c1 - 1);
+                                    bool ok = !line_s.empty();
+                                    for (char ch : line_s) if (ch < '0' || ch > '9') ok = false;
+                                    if (ok) row = map_stmt(std::atoi(line_s.c_str()));
+                                }
+                            }
+                            if (row < 0) {
+                                std::string sub_n, stmt_n;
+                                const size_t sp = d.message.find("子程序“");
+                                const size_t sq = sp == std::string::npos ? std::string::npos : d.message.find("”", sp + 12);
+                                if (sq != std::string::npos) sub_n = d.message.substr(sp + 12, sq - sp - 12);
+                                const size_t tp = d.message.find("（语句：");
+                                const size_t tq = tp == std::string::npos ? std::string::npos : d.message.rfind("）");
+                                if (tq != std::string::npos && tq > tp + 12) stmt_n = d.message.substr(tp + 12, tq - tp - 12);
+                                auto trimv = [](std::string_view v) {
+                                    while (!v.empty() && (v.front()==' '||v.front()=='	'||v.front()=='')) v.remove_prefix(1);
+                                    while (!v.empty() && (v.back()==' '||v.back()=='	'||v.back()=='')) v.remove_suffix(1);
+                                    return v;
+                                };
+                                if (!sub_n.empty()) {
+                                    const int32_t rc_ed = algui_code_editor_row_count(tab.editor);
+                                    int32_t sub_row = -1, sub_end = rc_ed;
+                                    for (int32_t r = 0; r < rc_ed; ++r) {
+                                        if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_SUB) continue;
+                                        if (sub_row >= 0) { sub_end = r; break; }
+                                        const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
+                                        if (!t) continue;
+                                        std::string_view sv = trimv(t);
+                                        if (sv.substr(0, sub_n.size()) == sub_n) {
+                                            if (sv.size() == sub_n.size() || sv[sub_n.size()] == ',' || sv[sub_n.size()] == ' ' || (sv.size() > sub_n.size() + 2 && sv.compare(sub_n.size(), 3, "，") == 0)) sub_row = r;
+                                        }
+                                    }
+                                    const std::string_view want = trimv(stmt_n);
+                                    if (sub_row >= 0 && !want.empty()) {
+                                        for (int32_t r = sub_row + 1; r < sub_end; ++r) {
+                                            if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) continue;
+                                            const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
+                                            if (!t) continue;
+                                            std::string_view tv2 = trimv(t); if (tv2 == want || (want.size() >= 12 && tv2.size() >= 12 && tv2.substr(0, 12) == want.substr(0, 12))) { row = r; break; }
+                                        }
+                                    }
+                                }
+                            }
+                            if (row >= 0) {
+                                d.target_kind = core::BuildDiagTargetKind::None;
+                                d.handler_id = 0; d.stmt_offset = 0;
                                 d.line = row + 1;
                                 d.file = title;
                                 push_diag(std::move(d));
@@ -1204,6 +1272,19 @@ lf << "FAIL hid=" << d.handler_id << " tk=" << static_cast<int>(d.target_kind)
         }
         return false;
     });
+    { std::error_code lec; const auto lp = std::filesystem::temp_directory_path(lec) / "easylens_live_debug.log";
+        std::vector<core::BuildDiagnostic> kept;
+        for (auto& d : merged) {
+            if (d.message.find("的待编译语句") != std::string::npos) {
+                bool has_real = false;
+                for (const auto& o : merged)
+                    if (&o != &d && o.kind == 0 && o.line == d.line && o.message.find("的待编译语句") == std::string::npos) has_real = true;
+                if (has_real) continue;
+            }
+            kept.push_back(std::move(d));
+        }
+        merged = std::move(kept);
+    }
     for (auto& d : merged) app.build_diagnostics.push_back(std::move(d));
     rebuild_error_list(app);
     apply_build_diagnostics_to_editor(app, tab);

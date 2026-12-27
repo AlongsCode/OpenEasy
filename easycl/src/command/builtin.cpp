@@ -78,6 +78,9 @@ constexpr CommandInfo kCommands[] = {
     {755, ReservedValue(ReservedCode::TryEnd), 0x00000000u, CommandNeed::None, false, 0, {{{0u, 0u}, {0u, 0u}, {0u, 0u}, {0u, 0u}}}, "_尝试结束", "TryEnd"},
     {756, ReservedValue(ReservedCode::ConcurrentBegin), 0x00000000u, CommandNeed::None, false, 1, {{{0x80000301u, 0x0002u}, {0u, 0u}, {0u, 0u}, {0u, 0u}}}, "并发", "ConcurrentBegin"},
     {757, ReservedValue(ReservedCode::ConcurrentEnd), 0x00000000u, CommandNeed::None, false, 0, {{{0u, 0u}, {0u, 0u}, {0u, 0u}, {0u, 0u}}}, "_并发结束", "ConcurrentEnd"},
+    {807, ReservedValue(ReservedCode::ReadMem), 0x80000002u, CommandNeed::None, false, 3, {{{0x80000A01u, 0x0000u}, {0x80000000u, 0x0010u}, {0x80000301u, 0x0002u}, {0u, 0u}}}, "读自内存", "ReadMem"},
+    {809, ReservedValue(ReservedCode::GetVarAddress), 0x80000B01u, CommandNeed::None, false, 1, {{{0x80000000u, 0u}, {0u, 0u}, {0u, 0u}, {0u, 0u}}}, "取变量地址", "GetVarAddress"},
+    {810, ReservedValue(ReservedCode::GetVarDataAddress), 0x80000B01u, CommandNeed::None, false, 1, {{{0x80000000u, 0u}, {0u, 0u}, {0u, 0u}, {0u, 0u}}}, "取变量数据地址", "GetVarDataAddr"},
 };
 
 }  // namespace

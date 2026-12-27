@@ -559,3 +559,21 @@ edk::edk_raw_cmd! {
     ],
     noop,
 }
+
+edk::edk_raw_cmd! {
+    const_name: GET_VAR_ADDRESS, entry_name: get_var_address, name: "取变量地址", eg: "GetVarAddress",
+    explain: "返回指定变量的内存存储地址，语义与“取地址”一致",
+    category: 11, state: OS_WL, ret: SDT_PTR, reserved: 73, level: CommandLevel::HIGH,
+    symbol: "krnln_GetVarAddress",
+    args: [edk::edk_arg!("变量", SDT_ALL, ArgState::RECEIVE_VAR_OR_ARRAY, "欲获取其地址的变量或数组变量")],
+    noop,
+}
+
+edk::edk_raw_cmd! {
+    const_name: GET_VAR_DATA_ADDR, entry_name: get_var_data_addr, name: "取变量数据地址", eg: "GetVarDataAddr",
+    explain: "返回指定变量中实际数据的内存地址（空文本、空字节集和空数组返回零），语义与“取数据地址”一致",
+    category: 11, state: OS_WL, ret: SDT_PTR, reserved: 74, level: CommandLevel::HIGH,
+    symbol: "krnln_GetVarDataAddr",
+    args: [edk::edk_arg!("变量", SDT_ALL, ArgState::RECEIVE_VAR_OR_ARRAY, "欲获取其数据地址的变量或数组变量")],
+    noop,
+}

@@ -801,3 +801,12 @@
 799	勾选列表_是否被选中	CheckListIsChecked	krnln_fnDlgTplChkIsChecked	src/commands/win32_controls.rs::CLASS_DLG_TPL_CHK_IS_CHECKED	54
 800	勾选列表_置选中	CheckListSetChecked	krnln_fnDlgTplChkSetChecked	src/commands/win32_controls.rs::CLASS_DLG_TPL_CHK_SET_CHECKED	54
 801	勾选列表_置允许	CheckListSetEnabled	krnln_fnDlgTplChkSetEnabled	src/commands/win32_controls.rs::CLASS_DLG_TPL_CHK_SET_ENABLED	54
+802	申请内存	AllocMem	krnln_fnAllocMem	src/commands/ert_sys_io.rs::FN_ALLOC_MEM	-
+803	释放内存	FreeMem	krnln_fnFreeMem	src/commands/ert_sys_io.rs::FN_FREE_MEM	-
+804	调试输出	Trace	krnln_fnTrace	src/commands/ert_sys_io.rs::FN_TRACE	-
+805	验证	Verify	krnln_fnVerify	src/commands/ert_sys_io.rs::FN_VERIFY	-
+806	延迟	Delay	krnln_fnDelay	src/commands/ert_sys_io.rs::FN_DELAY	-
+807	读自内存	ReadMem	krnln_fnReadMem	src/commands/ert_sys_io.rs::FN_READ_MEM	-
+808	文本拷贝到指针	CopyTextToPtr	krnln_fnCopyTextToPtr	src/commands/ert_bin.rs::FN_COPY_TEXT_TO_PTR	-
+809	取变量地址	GetVarAddress	krnln_GetVarAddress	src/commands/ert_intrinsics.rs::GET_VAR_ADDRESS	-
+810	取变量数据地址	GetVarDataAddr	krnln_GetVarDataAddr	src/commands/ert_intrinsics.rs::GET_VAR_DATA_ADDR	-

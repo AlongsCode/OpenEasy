@@ -42,7 +42,7 @@ constexpr abi::cmd_info command{
     .m_szEgName = "Trace",
     .m_szExplain = "类似于易语言核心库中的“输出调试文本()”命令，向输出面板输出一行调试文本。本命令可接受任意多个通用型(任意基本类型)参数及数组。与“输出调试文本()”不同，本命令的所有参数数据仅输出为一行文本（各参数之间以“ | ”间隔）——既保持了数据相关性，又有效利用了输出面板的横向宽度。另外，本命令对各种数据的输出格式都颇为友好：如字节集被输出为形如“字节集:n{101,121,117,121,97,110,...}”，其中n为字节集长度，{}之间为字节集数据；如数组被输出为形如“数组:m,n{...}”，其中“m,n”表示该数组为m行n列，{}之间为数组数据。",
     .m_shtCategory = 2,
-    .m_wState = abi::CommandState::DisabledInRelease | abi::CommandState::AllowAppendNewArg | static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux | abi::os_android)),
+    .m_wState = abi::CommandState::Hidden | abi::CommandState::DisabledInRelease | abi::CommandState::AllowAppendNewArg | static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux | abi::os_android)),
     .m_dtRetValType = abi::sdt_null,
     .m_wReserved = 0,
     .m_shtUserLevel = abi::level::simple,

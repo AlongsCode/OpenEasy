@@ -54,6 +54,20 @@ struct RecordEmitter : IrTypes {
                !hasSdkLifetime(type, abi::CommandState::ObjectConstruct) &&
                !hasSdkLifetime(type, abi::CommandState::ObjectFree);
     }
+    edk::attrs::StructPackMode dataTypePackMode(u32 type) const {
+        if (!input.extendedAttributes || edk::ids::KindByte(type) != 0x41u)
+            return edk::attrs::StructPackMode::Default;
+        for (const auto *ea : input.extendedAttributes->FindForTarget(type, 0u)) {
+            if (ea->targetKind != eobjparse::sections::AttrTargetKind::DataType)
+                continue;
+            if (edk::attrs::matches_attr_name("对齐长度", "pack", ea->name)) {
+                if (const auto mode = edk::attrs::try_parse_struct_pack(
+                        ea->value, edk::attrs::StructPackMode::Natural))
+                    return *mode;
+            }
+        }
+        return edk::attrs::StructPackMode::Default;
+    }
     bool recordContainsText(u32 type, std::set<u32> &visited) {
         if (!isTranscodableRecord(type)) return false;
         if (!visited.insert(type).second) return false;

@@ -31,7 +31,7 @@ constexpr abi::cmd_info command{
     .m_szEgName = "FreeMem",
     .m_szExplain = "释放由“申请内存”所获取的内存区域。内存区域被释放后，不允许再进行读写操作。",
     .m_shtCategory = 3,
-    .m_wState = static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux | abi::os_android)),
+    .m_wState = abi::CommandState::Hidden | static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux | abi::os_android)),
     .m_dtRetValType = abi::sdt_null,
     .m_wReserved = 0,
     .m_shtUserLevel = abi::level::high,

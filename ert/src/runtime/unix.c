@@ -112,6 +112,40 @@ size_t oe_runtime_gbk_to_utf8(const uint8_t *input, size_t length, uint8_t *outp
     return result == 0 && length == 0 ? capacity - remaining : (size_t)-1;
 }
 
+size_t oe_runtime_utf8_to_gbk(const uint8_t *input, size_t length, uint8_t *output, size_t capacity) {
+    iconv_t converter = iconv_open("GBK", "UTF-8");
+    if (converter == (iconv_t)-1) converter = iconv_open("CP936", "UTF-8");
+    if (converter == (iconv_t)-1) return (size_t)-1;
+    char *src = (char *)input;
+    char *dst = (char *)output;
+    size_t remaining = capacity;
+    while (length > 0) {
+        size_t result = iconv(converter, &src, &length, &dst, &remaining);
+        if (result != (size_t)-1) continue;
+        if (errno == EILSEQ || errno == EINVAL) {
+            if (remaining == 0) {
+                iconv_close(converter);
+                return (size_t)-1;
+            }
+            *dst++ = '?';
+            --remaining;
+            uint8_t lead = (uint8_t)*src;
+            size_t step = (lead < 0x80u) ? 1u
+                : ((lead & 0xE0u) == 0xC0u) ? 2u
+                : ((lead & 0xF0u) == 0xE0u) ? 3u
+                : ((lead & 0xF8u) == 0xF0u) ? 4u : 1u;
+            if (step > length) step = length;
+            src += step;
+            length -= step;
+            continue;
+        }
+        iconv_close(converter);
+        return (size_t)-1;
+    }
+    iconv_close(converter);
+    return capacity - remaining;
+}
+
 #if defined(__linux__)
 #include <linux/fs.h>
 #include <sys/ioctl.h>

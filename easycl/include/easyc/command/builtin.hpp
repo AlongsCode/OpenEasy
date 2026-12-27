@@ -133,6 +133,9 @@ enum class ReservedCode : u16 {
     TryEnd = 0x0045,        // _尝试结束
     ConcurrentBegin = 0x0046, // _并发
     ConcurrentEnd = 0x0047,   // _并发结束
+    ReadMem = 0x0048,          // 读自内存
+    GetVarAddress = 0x0049,    // 取变量地址
+    GetVarDataAddress = 0x004A,// 取变量数据地址
 };
 
 [[nodiscard]] constexpr u16 ReservedValue(ReservedCode code) {

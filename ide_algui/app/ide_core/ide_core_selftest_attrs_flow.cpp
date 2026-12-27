@@ -238,6 +238,25 @@ void run_core_tests_attrs_flow(CoreTestContext& ctx) {
             !commit_datatypes_source(doc.raw, ".版本 2\n.数据类型 U\n.属性 易包, A\n.属性 易包, B\n.成员 x, 整数型\n", sdk, dt_dup) &&
             has_code(dt_dup, 0, "E4007"),
             "扩展属性严格校验（E1020/E1019/10246/W1019/E3005/E4007）");
+
+        // @对齐长度（pack）仅在自定义数据类型上补全并校验（自然|1|2|4|8|16）
+        CompletionRequest qn_dt; qn_dt.project = &doc.raw; qn_dt.sdk = &sdk; qn_dt.manual_trigger = true;
+        qn_dt.role = CompletionCellRole::AttrName; qn_dt.attr_target = edk::attrs::TargetMask::DataType;
+        CompletionRequest qn_fn = qn_dt; qn_fn.attr_target = edk::attrs::TargetMask::Handler;
+        CompletionRequest qv_pk = qn_dt; qv_pk.role = CompletionCellRole::AttrValue; qv_pk.attr_name = "对齐长度";
+        const auto cn_dt = collect_ide_completions(qn_dt);
+        const auto cn_fn = collect_ide_completions(qn_fn);
+        const auto cv_pk = collect_ide_completions(qv_pk);
+        CodeCommitResult dt_ok, dt_bad;
+        req(has_completion_label(cn_dt, "对齐长度") && !has_completion_label(cn_fn, "对齐长度") &&
+            has_completion_label(cv_pk, "自然") && has_completion_label(cv_pk, "1") &&
+            has_completion_label(cv_pk, "2") && has_completion_label(cv_pk, "8") &&
+            commit_datatypes_source(doc.raw, ".版本 2\n.数据类型 BmpHdr\n    .属性 对齐长度, 2\n    .成员 bfType, 无符号短整数型\n", sdk, dt_ok) &&
+            dt_ok.ok &&
+            !commit_datatypes_source(doc.raw, ".版本 2\n.数据类型 BadPack\n    .属性 对齐长度, 3\n    .成员 x, 整数型\n", sdk, dt_bad) &&
+            has_code(dt_bad, 0, "E1020") &&
+            check_asm(".属性 对齐长度, 4", 0, "E1019", false),
+            "@对齐长度 数据类型补全、枚举选项与非法值/目标拦截");
     }
 
     // 旧版 krnln .ec 与现代 ERT .ec 识别 + 引用升级 + FormatContext::resolve_cmd 回退

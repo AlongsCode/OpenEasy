@@ -31,7 +31,7 @@ constexpr abi::cmd_info command{
     .m_szEgName = "GetVarAddress",
     .m_szExplain = "返回指定变量的内存地址（在内联汇编代码中可以在执行本命令后立即检查EAX寄存器获得），如欲修改该地址处内容（尤其是文本型、字节集型或复合数据类型变量），请谨慎操作，否则很可能造成内存垃圾或程序崩溃",
     .m_shtCategory = 3,
-    .m_wState = static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux | abi::os_android)),
+    .m_wState = abi::CommandState::Hidden | static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux | abi::os_android)),
     .m_dtRetValType = edk_lib::spec::kPtrSdt,
     .m_wReserved = 0,
     .m_shtUserLevel = abi::level::high,

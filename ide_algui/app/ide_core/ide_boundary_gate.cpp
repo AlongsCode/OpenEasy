@@ -79,6 +79,9 @@ bool is_allowed_boundary_leaf_core_cmd(uint32_t cmd) noexcept {
         case 690u: // 取数据地址
         case 691u: // 取子程序地址
         case 738u: // 仅执行分支
+        case 807u: // 读自内存
+        case 809u: // 取变量地址
+        case 810u: // 取变量数据地址
             return true;
         default:
             return false;
@@ -419,10 +422,11 @@ void validate_handler_boundary_encoding_gate(
                             break;
                         }
                     }
-                } else if ((a.command >= 38u && a.command <= 43u) || (a.command >= 45u && a.command <= 47u)) {
+                } else if ((a.command >= 38u && a.command <= 43u) || (a.command >= 45u && a.command <= 47u) ||
+                           a.command == 807u) {
                     cur = {edk::abi::sdt_bool, false, 0u};
                 } else if (a.command == 56u || a.command == 57u || a.command == 205u || a.command == 673u ||
-                           (a.command >= 688u && a.command <= 691u)) {
+                           (a.command >= 688u && a.command <= 691u) || a.command == 809u || a.command == 810u) {
                     cur = {edk::abi::sdt_int, false, 0u};
                 }
             }

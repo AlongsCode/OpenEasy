@@ -2,7 +2,7 @@ pub mod async_rt;
 pub mod core_app;
 pub mod command_buffer;
 pub mod datetime;
-mod legacy_text;
+pub(crate) mod legacy_text;
 pub mod edb;
 pub mod file_io;
 #[cfg(not(feature = "ert"))]

@@ -43,7 +43,7 @@ constexpr abi::cmd_info command{
     .m_szEgName = "AllocMem",
     .m_szExplain = "向易语言运行时系统申请指定大小的内存区域。执行成功返回申请到的内存首地址，失败返回0。由本命令申请的内存必须通过“释放内存”命令释放。",
     .m_shtCategory = 3,
-    .m_wState = static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux | abi::os_android)),
+    .m_wState = abi::CommandState::Hidden | static_cast<abi::CommandState>(abi::cmd_os(abi::os_win | abi::os_linux | abi::os_android)),
     .m_dtRetValType = edk_lib::spec::kPtrSdt,
     .m_wReserved = 0,
     .m_shtUserLevel = abi::level::high,

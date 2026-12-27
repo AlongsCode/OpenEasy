@@ -413,19 +413,23 @@ bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode) {
             }
         }
     }
-    bool restored_live = false;
-    for (const auto& [title, line] : live_rows) {
-        for (const auto& d : app.doc_list) {
-            if (d.kind != DocTabInfo::Kind::Code || !d.editor || d.title != title) continue;
-            const int32_t row = line - 1;
-            if (row >= 0 && row < algui_code_editor_row_count(d.editor)) {
-                (void)validate_editor_statement_row(app, d.editor, row, /*allow_rebuild_list=*/false);
-                restored_live = true;
+    if (mode == CodeSync::Save || mode == CodeSync::Build) {
+        revalidate_all_code_tabs(app);
+    } else {
+        bool restored_live = false;
+        for (const auto& [title, line] : live_rows) {
+            for (const auto& d : app.doc_list) {
+                if (d.kind != DocTabInfo::Kind::Code || !d.editor || d.title != title) continue;
+                const int32_t row = line - 1;
+                if (row >= 0 && row < algui_code_editor_row_count(d.editor)) {
+                    (void)validate_editor_statement_row(app, d.editor, row, /*allow_rebuild_list=*/false);
+                    restored_live = true;
+                }
+                break;
             }
-            break;
         }
+        if (restored_live) rebuild_error_list(app);
     }
-    if (restored_live) rebuild_error_list(app);
     if (all_ok) {
         rebuild_error_list(app);
         populate_program_tree(app);
@@ -1846,6 +1850,8 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
         }
     }
     rebuild_error_list(app);
+    // 工程打开后先做一遍轻量校验，让已加载的源码页立即在错误列表/行首显示错误与警告
+    revalidate_all_code_tabs(app);
     app.global_search_hits.clear();
     if (app.sym_list) algui::ListView(app.sym_list).clear_rows();
     update_search_results_summary(app);

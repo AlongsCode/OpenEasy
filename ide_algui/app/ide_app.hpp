@@ -1325,6 +1325,8 @@ std::string find_enclosing_sub_name(alg_widget ce, int32_t stmt_row);
 bool is_smart_var_busy() noexcept;
 void sync_global_word_list(IdeApp& app, alg_widget target = 0);
 std::string validate_editor_statement_row(IdeApp& app, alg_widget ed, int32_t row, bool allow_rebuild_list = true);
+std::string revalidate_code_tab(IdeApp& app, const DocTabInfo& tab);
+void revalidate_all_code_tabs(IdeApp& app);
 void configure_code_editor(IdeApp& app, alg_widget ce);
 alg_widget open_or_focus_code_tab(IdeApp& app, const std::string& key, const std::string& title, CompIcon icon, const std::string& source_utf8, int32_t asm_index = -1);
 void open_or_focus_form_tab(IdeApp& app, size_t form_idx);

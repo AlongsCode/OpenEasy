@@ -693,6 +693,47 @@ std::string validate_editor_statement_row(IdeApp& app, alg_widget ed, int32_t ro
     return {};
 }
 
+std::string revalidate_code_tab(IdeApp& app, const DocTabInfo& tab) {
+    if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) return {};
+    if (!is_assembly_code_tab(app, tab.editor)) return {};
+    const int32_t rows = algui_code_editor_row_count(tab.editor);
+    std::string last;
+    for (int32_t r = 0; r < rows; ++r) {
+        const int32_t dk = algui_code_editor_row_decl_kind(tab.editor, r);
+        if (dk == ALGUI_CODE_DECL_NONE) {
+            const std::string d = validate_editor_statement_row(app, tab.editor, r, /*allow_rebuild_list=*/false);
+            if (!d.empty()) last = d;
+            continue;
+        }
+        int32_t host_dk = dk;
+        if (dk == ALGUI_CODE_DECL_ATTRIBUTE) {
+            for (int32_t k = r - 1; k >= 0; --k) {
+                const int32_t pdk = algui_code_editor_row_decl_kind(tab.editor, k);
+                if (pdk == ALGUI_CODE_DECL_ATTRIBUTE) continue;
+                if (pdk != ALGUI_CODE_DECL_NONE) host_dk = pdk;
+                break;
+            }
+        }
+        const int32_t attr_nc = decl_kind_attr_name_col(host_dk);
+        if (attr_nc >= 0) {
+            const std::string d = validate_editor_attr_row(app, tab.editor, r, attr_nc);
+            if (!d.empty()) last = d;
+        }
+    }
+    return last;
+}
+
+void revalidate_all_code_tabs(IdeApp& app) {
+    bool any = false;
+    for (const auto& tab : app.doc_list) {
+        if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) continue;
+        if (!is_assembly_code_tab(app, tab.editor)) continue;
+        (void)revalidate_code_tab(app, tab);
+        any = true;
+    }
+    if (any) rebuild_error_list(app);
+}
+
 void configure_code_editor(IdeApp& app, alg_widget ce) {
     if (!ce) return;
     algui_code_editor_set_readonly(ce, app.debug_readonly || app.safe_view_only);
@@ -1223,6 +1264,10 @@ alg_widget open_or_focus_code_tab(IdeApp& app, const std::string& key, const std
     apply_build_diagnostics_to_editor(app, app.doc_list.back());
     sync_docs_empty_view(app);
     select_doc_tab(app, static_cast<int32_t>(app.doc_list.size() - 1));
+    if (is_assembly_code_tab(app, ce.handle())) {
+        (void)revalidate_code_tab(app, app.doc_list.back());
+        rebuild_error_list(app);
+    }
     return ce.handle();
 }
 

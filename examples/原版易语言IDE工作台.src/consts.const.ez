@@ -1,0 +1,4 @@
+.版本 2
+
+.常量 DCX_CACHE, 2
+.常量 DCX_PARENTCLIP, 32

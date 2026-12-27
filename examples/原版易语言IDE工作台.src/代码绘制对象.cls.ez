@@ -515,7 +515,31 @@
 .默认
 .判断结束
 
-.子程序 画行图标, , 公开, 绘制原版 e.exe 资源 230 的 16x14 经典行标（0红铅笔 1下箭 2分支 3次支 4循环 5返回 7跳出 8到尾 9断点红圆 11结束 12调试黄箭 13折叠夹 14青色书签）
+.子程序 画波浪线, , 公开, 绘制经典红色诊断错误波浪下划线（2px 周期锯齿）
+.参数 左, 整数型
+.参数 顶, 整数型
+.参数 宽, 整数型
+.参数 颜色, 整数型
+.局部变量 i, 整数型
+.局部变量 偏移, 整数型
+
+.如果真 (内存场景 ＝ 0 或 宽 ≤ 0)
+    返回 ()
+.如果真结束
+.计次循环首 (宽, i)
+    偏移 ＝ (i － 1) ％ 4
+    .如果 (偏移 ＝ 1)
+        置像素点 (内存场景, 左 ＋ i － 1, 顶 ＋ 1, 颜色)
+    .否则
+        .如果 (偏移 ＝ 3)
+            置像素点 (内存场景, 左 ＋ i － 1, 顶 － 1, 颜色)
+        .否则
+            置像素点 (内存场景, 左 ＋ i － 1, 顶, 颜色)
+        .如果结束
+    .如果结束
+.计次循环尾 ()
+
+.子程序 画行图标, , 公开, 绘制原版 e.exe 资源 230 的 16x14 经典行标（0红铅笔 1下箭 2分支 3次支 4循环 5返回 7跳出 8到尾 9断点红圆 11结束 12调试黄箭 13折叠夹 14青色书签 15诊断红叉）
 .参数 x, 整数型
 .参数 y, 整数型
 .参数 图标号, 整数型
@@ -549,6 +573,8 @@
     点阵 ＝ ".KKKKK..........KWYWYWK.........KYWYWYKKKKKKKK..KWYWYWYWYWYWYWK.KYWYWYWYWYWYWYK.KWYWYWYWYWYWYWK.KYWYWYWYWYWYWYK.KWYWYWYWYWYWYWK.KYWYWYWYWYWYWYK.KWYWYWYWYWYWYWK.KYWYWYWYWYWYWYK.KWYWYWYWYWYWYWK.KYWYWYWYWYWYWYK..KKKKKKKKKKKKK.."
 .判断 (图标号 ＝ 14)
     点阵 ＝ "..................................TTTTTTTTTTTT...TLLLLLLLLLLLLT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TCCCCCCCCCCCCT...TTTTTTTTTTTT..................................."
+.判断 (图标号 ＝ 15)
+    点阵 ＝ "....DDDDDDDD......DDRRRRRRRRDD...DRRRRRRRRRRRRD..DRRWWRRRRWWRRD.DRRRRWWRRWWRRRRDDRRRRRWWWWRRRRRDDRRRRRRWWRRRRRRDDRRRRRRWWRRRRRRDDRRRRRWWWWRRRRRDDRRRRWWRRWWRRRRD.DRRWWRRRRWWRRD..DRRRRRRRRRRRRD...DDRRRRRRRRDD......DDDDDDDD...."
 .默认
     返回 ()
 .判断结束

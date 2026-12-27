@@ -82,3 +82,194 @@
 .DLL参数 像素数据指针, 平台正整数型, , 
 .DLL参数 位图信息指针, 平台正整数型, , 
 .DLL参数 颜色用法, 整数型, , 
+
+.DLL命令 表页_选择字体W, 逻辑型, , ChooseFontW（弹出系统原生字体选择对话框）
+.DLL库 comdlg32.dll
+.DLL入口 ChooseFontW
+.DLL参数 选字缓冲, 字节集, , 
+
+.DLL命令 表页_播放声音W, 逻辑型, , PlaySoundW（播放内存 WAV 声音或停止当前播放）
+.DLL库 winmm.dll
+.DLL入口 PlaySoundW
+.DLL参数 声音指针, 平台正整数型, , 
+.DLL参数 模块句柄, 平台正整数型, , 
+.DLL参数 标志, 整数型, , 
+
+.DLL命令 表页_接受拖放文件, , , DragAcceptFiles（启用窗口拖放打开 .e 文件）
+.DLL库 shell32.dll
+.DLL入口 DragAcceptFiles
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 接受, 整数型, , 
+
+.DLL命令 表页_取拖放文件W, 整数型, , DragQueryFileW（查询拖放文件数及路径）
+.DLL库 shell32.dll
+.DLL入口 DragQueryFileW
+.DLL参数 拖放句柄, 平台正整数型, , 
+.DLL参数 文件索引, 整数型, , 
+.DLL参数 路径缓冲, 字节集, , 
+.DLL参数 缓冲字符数, 整数型, , 
+
+.DLL命令 表页_结束拖放, , , DragFinish（释放拖放句柄）
+.DLL库 shell32.dll
+.DLL入口 DragFinish
+.DLL参数 拖放句柄, 平台正整数型, , 
+
+.DLL命令 表页_展开环境变量W, 整数型, , ExpandEnvironmentStringsW（展开路径中的环境变量）
+.DLL库 kernel32.dll
+.DLL入口 ExpandEnvironmentStringsW
+.DLL参数 源宽串, 字节集, , 
+.DLL参数 目标缓冲, 字节集, , 
+.DLL参数 缓冲字符数, 整数型, , 
+
+.DLL命令 表页_创建图像列表, 平台正整数型, , ImageList_Create（创建页签或图片组 Win32 HIMAGELIST）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_Create
+.DLL参数 宽度, 整数型, , 
+.DLL参数 高度, 整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 初始数, 整数型, , 
+.DLL参数 增长数, 整数型, , 
+
+.DLL命令 表页_加入图像列表掩码, 整数型, , ImageList_AddMasked（按透明掩码色将位图条加入图像列表）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_AddMasked
+.DLL参数 图像列表句柄, 平台正整数型, , 
+.DLL参数 位图句柄, 平台正整数型, , 
+.DLL参数 掩码颜色, 整数型, , 
+
+.DLL命令 表页_提取图像列表图标, 平台正整数型, , ImageList_GetIcon（从图像列表提取单帧 HICON）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_GetIcon
+.DLL参数 图像列表句柄, 平台正整数型, , 
+.DLL参数 索引, 整数型, , 
+.DLL参数 标志, 整数型, , 
+
+.DLL命令 表页_移除图像列表项, 逻辑型, , ImageList_Remove（删除图像列表指定索引或全部项）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_Remove
+.DLL参数 图像列表句柄, 平台正整数型, , 
+.DLL参数 索引, 整数型, , 
+
+.DLL命令 表页_取图像列表尺寸, 逻辑型, , ImageList_GetIconSize（获取图像列表单帧像素宽高）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_GetIconSize
+.DLL参数 图像列表句柄, 平台正整数型, , 
+.DLL参数 宽度, 整数型, 传址, 
+.DLL参数 高度, 整数型, 传址, 
+
+.DLL命令 表页_读图像列表流, 平台正整数型, , ImageList_Read（从 IStream 反序列化原生 HIMAGELIST）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_Read
+.DLL参数 流指针, 平台正整数型, , 
+
+.DLL命令 表页_写图像列表流, 逻辑型, , ImageList_Write（将 HIMAGELIST 序列化写入 IStream）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_Write
+.DLL参数 图像列表句柄, 平台正整数型, , 
+.DLL参数 流指针, 平台正整数型, , 
+
+.DLL命令 表页_绘制图像列表项, 逻辑型, , ImageList_Draw（将图片组单帧绘制到预览位图场景）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_Draw
+.DLL参数 图像列表句柄, 平台正整数型, , 
+.DLL参数 索引, 整数型, , 
+.DLL参数 目标场景, 平台正整数型, , 
+.DLL参数 X, 整数型, , 
+.DLL参数 Y, 整数型, , 
+.DLL参数 标志, 整数型, , 
+
+.DLL命令 表页_销毁图标, 逻辑型, , DestroyIcon
+.DLL库 user32.dll
+.DLL入口 DestroyIcon
+.DLL参数 图标句柄, 平台正整数型, , 
+
+.DLL命令 表页_分配全局内存, 平台正整数型, , GlobalAlloc（创建供 CreateStreamOnHGlobal 使用的内存块）
+.DLL库 kernel32.dll
+.DLL入口 GlobalAlloc
+.DLL参数 标志, 整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 表页_创建内存流, 整数型, , CreateStreamOnHGlobal
+.DLL库 ole32.dll
+.DLL入口 CreateStreamOnHGlobal
+.DLL参数 全局句柄, 平台正整数型, , 
+.DLL参数 释放时删除, 整数型, , 
+.DLL参数 输出流指针, 平台正整数型, 传址, 
+
+.DLL命令 表页_取流全局句柄, 整数型, , GetHGlobalFromStream
+.DLL库 ole32.dll
+.DLL入口 GetHGlobalFromStream
+.DLL参数 流指针, 平台正整数型, , 
+.DLL参数 输出全局句柄, 平台正整数型, 传址, 
+
+.DLL命令 表页_置拉伸模式, 整数型, , SetStretchBltMode（HALFTONE = 4 高质量缩放预览）
+.DLL库 gdi32.dll
+.DLL入口 SetStretchBltMode
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 模式, 整数型, , 
+
+.DLL命令 表页_拉伸位块传输, 逻辑型, , StretchBlt（将预览图片按比例缩放绘制到对话框预览区）
+.DLL库 gdi32.dll
+.DLL入口 StretchBlt
+.DLL参数 目标场景, 平台正整数型, , 
+.DLL参数 目标X, 整数型, , 
+.DLL参数 目标Y, 整数型, , 
+.DLL参数 目标宽, 整数型, , 
+.DLL参数 目标高, 整数型, , 
+.DLL参数 源场景, 平台正整数型, , 
+.DLL参数 源X, 整数型, , 
+.DLL参数 源Y, 整数型, , 
+.DLL参数 源宽, 整数型, , 
+.DLL参数 源高, 整数型, , 
+.DLL参数 光栅操作, 整数型, , 
+
+.DLL命令 表页_取设备能力, 整数型, , GetDeviceCaps（LOGPIXELSY = 90 计算字体点号与像素高）
+.DLL库 gdi32.dll
+.DLL入口 GetDeviceCaps
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 索引, 整数型, , 
+
+.DLL命令 表页_取位图信息, 整数型, , GetObjectW（读取 HBITMAP 宽高）
+.DLL库 gdi32.dll
+.DLL入口 GetObjectW
+.DLL参数 对象句柄, 平台正整数型, , 
+.DLL参数 缓冲大小, 整数型, , 
+.DLL参数 信息缓冲, 字节集, , 
+
+.DLL命令 表页_GDIPlus启动, 整数型, , GdiplusStartup（解码 PNG/JPG/GIF/ICO/BMP 内存图像预览）
+.DLL库 gdiplus.dll
+.DLL入口 GdiplusStartup
+.DLL参数 令牌, 平台正整数型, 传址, 
+.DLL参数 启动输入, 字节集, , 
+.DLL参数 启动输出, 平台正整数型, , 
+
+.DLL命令 表页_GDIPlus从流建位图, 整数型, , GdipCreateBitmapFromStream
+.DLL库 gdiplus.dll
+.DLL入口 GdipCreateBitmapFromStream
+.DLL参数 流指针, 平台正整数型, , 
+.DLL参数 输出位图, 平台正整数型, 传址, 
+
+.DLL命令 表页_GDIPlus取图宽, 整数型, , GdipGetImageWidth
+.DLL库 gdiplus.dll
+.DLL入口 GdipGetImageWidth
+.DLL参数 图像句柄, 平台正整数型, , 
+.DLL参数 宽度, 整数型, 传址, 
+
+.DLL命令 表页_GDIPlus取图高, 整数型, , GdipGetImageHeight
+.DLL库 gdiplus.dll
+.DLL入口 GdipGetImageHeight
+.DLL参数 图像句柄, 平台正整数型, , 
+.DLL参数 高度, 整数型, 传址, 
+
+.DLL命令 表页_GDIPlus转HBITMAP, 整数型, , GdipCreateHBITMAPFromBitmap
+.DLL库 gdiplus.dll
+.DLL入口 GdipCreateHBITMAPFromBitmap
+.DLL参数 图像句柄, 平台正整数型, , 
+.DLL参数 输出位图句柄, 平台正整数型, 传址, 
+.DLL参数 背景ARGB, 整数型, , 
+
+.DLL命令 表页_GDIPlus销毁图像, 整数型, , GdipDisposeImage
+.DLL库 gdiplus.dll
+.DLL入口 GdipDisposeImage
+.DLL参数 图像句柄, 平台正整数型, , 
+

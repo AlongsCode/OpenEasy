@@ -1138,7 +1138,7 @@ int CommandCheck(CommandLine line) {
         easyc::project::RemapHostPackageNames(*packages, loaded->model, model);
     }
     const bool pending_ok = PreparePending(model, checkedResource ? *checkedResource : emptyResource, charset, line, merged,
-                        systemInfo ? &*systemInfo : nullptr);
+                        systemInfo ? &*systemInfo : nullptr, nullptr, nullptr, /*kReportErrors=*/false);
     CommandInfoCache commandCache;
     const auto findLibraryCommand = [&](u16 library, u32 command) {
         return FindCommandInfo(libraries, library, command, commandCache);

@@ -914,6 +914,12 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                     for (char ch : col_s) if (ch < '0' || ch > '9') digits_ok = false;
                                     if (digits_ok) {
                                         const int32_t src_line = std::atoi(line_s.c_str());
+                                        if (mapped_row < 0) {
+                                            const std::string exp_src0 = export_code_editor_source_utf8(tab.editor);
+                                            const auto emap0 = statement_editor_lines(tab.editor, exp_src0);
+                                            if (src_line > 0 && static_cast<size_t>(src_line) < emap0.size() && emap0[static_cast<size_t>(src_line)] > 0)
+                                                mapped_row = emap0[static_cast<size_t>(src_line)] - 1;
+                                        }
                                         std::string rel = where.substr(0, c1);
                                         {
                                             const size_t sp = rel.rfind(sub_n);
@@ -985,7 +991,7 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                         };
                                         const std::string want_norm = norm_view(want);
                                         const std::string_view want_sv = want_norm;
-                                        if (!want_sv.empty()) {
+                                        if (mapped_row < 0 && !want_sv.empty()) {
                                             // 1) 用导出源码的行映射（与提交诊断同一套 statement_editor_lines）
                                             {
                                                 const std::string exp_src = export_code_editor_source_utf8(tab.editor);

@@ -97,6 +97,7 @@ void TestInvalidCombinationsAndErrorCodes() {
     CHECK(errCode({"nope", "a.e"}) == "C0002");
     CHECK(errCode({"dump"}) == "C0003");
     CHECK(errCode({"dump", "a.e", "--merge-modules"}) == "C0005");
+    CHECK(ParseCommandLine({"check", "s.e", "--source-origin", "p.e"}).has_value());
 
     constexpr auto kTicket = "0123456789abcdef0123456789abcdef";
     const std::vector<std::vector<std::string>> badCases = {

@@ -50,7 +50,6 @@
     "iext5",
     "iext6",
     "winworkspace",
-    "eproject",
     "iconv",
     "internet",
     "jedi",
@@ -153,7 +152,6 @@
     "examples/数据库记录集.xml": "数据库记录集.xml",
     "examples/edroptarget_demo.e": "文件拖放.e",
     "examples/winworkspace_demo.e": "多文档与停靠面板.e",
-    "examples/winworkspace_ide.e": "原版易语言IDE工作台.e",
     "examples/elogopanel_demo.e": "画板绘图与取色.e",
     "examples/emmedia_demo.e": "音频播放.e",
     "examples/音频播放.wav": "音频播放.wav",
@@ -193,5 +191,8 @@
     "thirdrt/WNet/tests/WNet_demo.e": "网络连接与资源查询.e",
     "thirdrt/EInterProcess/tests/EInterProcess_demo.e": "进程间通信.e",
     "thirdrt/tests/linux_support_demo.e": "跨平台支持库联合示例.e"
+  },
+  "example_projects": {
+    "examples/原版易语言IDE工作台.eproj": "原版易语言IDE工作台.eproj"
   }
 }

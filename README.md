@@ -124,7 +124,7 @@
 - **基础与界面**：`win32`、`algui`、`algui_gauge`、`iext` / `iext2` / `iext3` / `iext5` / `iext6`、`eGrid`、`EChartBar`、`ExtMenu`、`CodeStyleEdit`、`HtmlView`、`Figures`、`ELogoPanel`、`EVectorAFrame`、`winworkspace`、`xplib`、`jedi`、`vclbase`、`edroptarget`、`ewizard`
 - **网络与通信**：`internet`、`sock`、`ERawSock`、`ESSLayer`、`Exmlrpc`、`btdownload`、`downlib`、`pop3`、`WNet`、`EInterProcess`
 - **数据、编码与文本**：`sqlite3`、`mysql`、`eDB`、`EDataStructure`、`EXMLParser`、`RegEx`、`DeelxRegEx`、`iconv`、`cncnv`、`CnCalendar`、`eCalc`、`dp1`、`eCompress`、`commobj`、`console`、`spec`
-- **办公、多媒体与设备**：`eExcel2000`、`eWord2000`、`ePPT2000`（支持 WPS 回退）、`BmpOperate`、`eImgConverter`、`EdirectX`、`OPenGL`、`eMMedia`、`ESpeechEngine`、`twain`、`eAPI`、`EThread`、`shell`、`shellEx`、`script`、`eproject`
+- **办公、多媒体与设备**：`eExcel2000`、`eWord2000`、`ePPT2000`（支持 WPS 回退）、`BmpOperate`、`eImgConverter`、`EdirectX`、`OPenGL`、`eMMedia`、`ESpeechEngine`、`twain`、`eAPI`、`EThread`、`shell`、`shellEx`、`script`
 - **机器视觉与自动化**：`mvision`（Win32/Win64 机器识图、找图找色、点阵 OCR、键鼠与窗口管理）
 - **Android 原生扩展**：`android_system`、`android_storage`、`android_service`、`android_media`（拍照/选图/扫码）、`android_qr`、`android_proto` 等，另有 26 个支持库同步支持 Linux x64 静态链接、20+ 个支持 Android 双架构静态链接
 

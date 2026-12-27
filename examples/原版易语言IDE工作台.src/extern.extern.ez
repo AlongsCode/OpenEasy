@@ -1,0 +1,964 @@
+.版本 2
+
+.DLL命令 拷贝矩形, , , 从内存地址拷贝 16 字节 Win32 RECT
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标矩形, 矩形区域, 传址, 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 字节数, 整数型, , 
+
+.DLL命令 拷贝自绘项, , , 从 lParam 拷贝 DRAWITEMSTRUCT
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标结构, 自绘项结构, 传址, 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 字节数, 整数型, , 
+
+.DLL命令 置错误模式, 整数型, , 临时屏蔽动态载入第三方 FNE 缺失依赖时的系统错误弹窗
+.DLL库 kernel32.dll
+.DLL入口 SetErrorMode
+.DLL参数 模式, 整数型, , 
+
+.DLL命令 发消息, 平台正整数型, , 发送 Win32 消息 (SendMessageW)
+.DLL库 user32.dll
+.DLL入口 SendMessageW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息号, 整数型, , 
+.DLL参数 参数一, 平台正整数型, , 
+.DLL参数 参数二, 平台正整数型, , 
+
+.DLL命令 发消息字节集, 平台正整数型, , 发送带字节集缓冲区指针的 Win32 消息（如 TB_ADDSTRINGW）
+.DLL库 user32.dll
+.DLL入口 SendMessageW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息号, 整数型, , 
+.DLL参数 参数一, 平台正整数型, , 
+.DLL参数 缓冲区, 字节集, , 
+
+.DLL命令 发工具条按钮消息, 平台正整数型, , 发送 TB_ADDBUTTONSW 添加按钮
+.DLL库 user32.dll
+.DLL入口 SendMessageW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息号, 整数型, , 
+.DLL参数 数量, 平台正整数型, , 
+.DLL参数 按钮结构, 工具条按钮结构, 传址, 
+
+.DLL命令 创建原生窗口, 平台正整数型, , 创建原生 Win32 控件（ToolbarWindow32 / OwnerDraw Button）
+.DLL库 user32.dll
+.DLL入口 CreateWindowExW
+.DLL参数 扩展风格, 整数型, , 
+.DLL参数 类名宽串, 字节集, , 
+.DLL参数 标题宽串, 字节集, , 
+.DLL参数 风格, 整数型, , 
+.DLL参数 左边, 整数型, , 
+.DLL参数 顶边, 整数型, , 
+.DLL参数 宽度, 整数型, , 
+.DLL参数 高度, 整数型, , 
+.DLL参数 父窗口句柄, 平台正整数型, , 
+.DLL参数 控件ID或菜单, 平台正整数型, , 
+.DLL参数 实例句柄, 平台正整数型, , 
+.DLL参数 附加参数, 平台正整数型, , 
+
+.DLL命令 销毁原生窗口, 逻辑型, , 销毁 Win32 窗口句柄
+.DLL库 user32.dll
+.DLL入口 DestroyWindow
+.DLL参数 窗口句柄, 平台正整数型, , 
+
+.DLL命令 移动原生窗口, 逻辑型, , 移动并调整原生 Win32 窗口大小
+.DLL库 user32.dll
+.DLL入口 MoveWindow
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 左边, 整数型, , 
+.DLL参数 顶边, 整数型, , 
+.DLL参数 宽度, 整数型, , 
+.DLL参数 高度, 整数型, , 
+.DLL参数 立即重画, 整数型, , 
+
+.DLL命令 置窗口层级, 逻辑型, , SetWindowPos（置顶/不抢焦点）
+.DLL库 user32.dll
+.DLL入口 SetWindowPos
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 插入位置, 平台正整数型, , 
+.DLL参数 左边, 整数型, , 
+.DLL参数 顶边, 整数型, , 
+.DLL参数 宽度, 整数型, , 
+.DLL参数 高度, 整数型, , 
+.DLL参数 标志, 整数型, , 
+
+.DLL命令 显示原生窗口, 逻辑型, , ShowWindow
+.DLL库 user32.dll
+.DLL入口 ShowWindow
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 显示方式, 整数型, , 
+
+.DLL命令 取窗口客户区, 逻辑型, , GetClientRect
+.DLL库 user32.dll
+.DLL入口 GetClientRect
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 矩形, 矩形区域, 传址, 
+
+.DLL命令 重画窗口区域, 逻辑型, , InvalidateRect
+.DLL库 user32.dll
+.DLL入口 InvalidateRect
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 矩形指针, 平台正整数型, , 
+.DLL参数 擦除背景, 整数型, , 
+
+.DLL命令 立即更新窗口, 逻辑型, , UpdateWindow
+.DLL库 user32.dll
+.DLL入口 UpdateWindow
+.DLL参数 窗口句柄, 平台正整数型, , 
+
+.DLL命令 是否有效窗口, 整数型, , IsWindow
+.DLL库 user32.dll
+.DLL入口 IsWindow
+.DLL参数 窗口句柄, 平台正整数型, , 
+
+.DLL命令 取窗口风格, 整数型, , GetWindowLongW
+.DLL库 user32.dll
+.DLL入口 GetWindowLongW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 索引, 整数型, , 
+
+.DLL命令 置窗口风格, 整数型, , SetWindowLongW
+.DLL库 user32.dll
+.DLL入口 SetWindowLongW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 索引, 整数型, , 
+.DLL参数 新值, 整数型, , 
+
+.DLL命令 载入系统光标, 平台正整数型, , 载入系统标准光标（32512=IDC_ARROW，32515=IDC_CROSS）
+.DLL库 user32.dll
+.DLL入口 LoadCursorW
+.DLL参数 实例句柄, 平台正整数型, , 
+.DLL参数 光标ID, 平台正整数型, , 
+
+.DLL命令 置鼠标光标, 平台正整数型, , SetCursor
+.DLL库 user32.dll
+.DLL入口 SetCursor
+.DLL参数 光标句柄, 平台正整数型, , 
+
+.DLL命令 取设备场景, 平台正整数型, , GetDC
+.DLL库 user32.dll
+.DLL入口 GetDC
+.DLL参数 窗口句柄, 平台正整数型, , 
+
+.DLL命令 释放设备场景, 整数型, , ReleaseDC
+.DLL库 user32.dll
+.DLL入口 ReleaseDC
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 设备场景, 平台正整数型, , 
+
+.DLL命令 填充矩形区域, 整数型, , FillRect
+.DLL库 user32.dll
+.DLL入口 FillRect
+.DLL参数 设备场景, 平台正整数型, , 
+.DLL参数 矩形, 矩形区域, 传址, 
+.DLL参数 画刷句柄, 平台正整数型, , 
+
+.DLL命令 绘制宽文本, 整数型, , DrawTextW
+.DLL库 user32.dll
+.DLL入口 DrawTextW
+.DLL参数 设备场景, 平台正整数型, , 
+.DLL参数 文本宽串, 字节集, , 
+.DLL参数 字符数, 整数型, , 
+.DLL参数 矩形, 矩形区域, 传址, 
+.DLL参数 格式标志, 整数型, , 
+
+.DLL命令 创建图片组, 平台正整数型, , ImageList_Create（用于组件箱 24x24 图标表）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_Create
+.DLL参数 宽度, 整数型, , 
+.DLL参数 高度, 整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 初始数, 整数型, , 
+.DLL参数 增长数, 整数型, , 
+
+.DLL命令 销毁图片组, 逻辑型, , ImageList_Destroy
+.DLL库 comctl32.dll
+.DLL入口 ImageList_Destroy
+.DLL参数 图片组句柄, 平台正整数型, , 
+
+.DLL命令 取图片组数量, 整数型, , ImageList_GetImageCount
+.DLL库 comctl32.dll
+.DLL入口 ImageList_GetImageCount
+.DLL参数 图片组句柄, 平台正整数型, , 
+
+.DLL命令 置图片组数量, 逻辑型, , ImageList_SetImageCount
+.DLL库 comctl32.dll
+.DLL入口 ImageList_SetImageCount
+.DLL参数 图片组句柄, 平台正整数型, , 
+.DLL参数 数量, 整数型, , 
+
+.DLL命令 加入图片组掩码, 整数型, , ImageList_AddMasked（按指定颜色透明掩码加入位图）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_AddMasked
+.DLL参数 图片组句柄, 平台正整数型, , 
+.DLL参数 位图句柄, 平台正整数型, , 
+.DLL参数 掩码颜色, 整数型, , 
+
+.DLL命令 加入图片组图标, 整数型, , ImageList_ReplaceIcon（用于将系统箭头光标加入组件箱槽 0）
+.DLL库 comctl32.dll
+.DLL入口 ImageList_ReplaceIcon
+.DLL参数 图片组句柄, 平台正整数型, , 
+.DLL参数 索引, 整数型, , 
+.DLL参数 图标句柄, 平台正整数型, , 
+
+.DLL命令 安装窗口子类, 整数型, , SetWindowSubclass（x86/x64 通用，安全链式子类化）
+.DLL库 comctl32.dll
+.DLL入口 SetWindowSubclass
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 子类过程, 平台正整数型, , 
+.DLL参数 子类ID, 平台正整数型, , 
+.DLL参数 附加数据, 平台正整数型, , 
+
+.DLL命令 默认子类过程, 平台正整数型, , DefSubclassProc
+.DLL库 comctl32.dll
+.DLL入口 DefSubclassProc
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息, 整数型, , 
+.DLL参数 参数一, 平台正整数型, , 
+.DLL参数 参数二, 平台正整数型, , 
+
+.DLL命令 移除窗口子类, 整数型, , RemoveWindowSubclass
+.DLL库 comctl32.dll
+.DLL入口 RemoveWindowSubclass
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 子类过程, 平台正整数型, , 
+.DLL参数 子类ID, 平台正整数型, , 
+
+.DLL命令 置经典主题, 整数型, , SetWindowTheme（传空宽串恢复经典 3D 扁平工具条外观）
+.DLL库 uxtheme.dll
+.DLL入口 SetWindowTheme
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 应用名, 字节集, , 
+.DLL参数 标识列表, 字节集, , 
+
+.DLL命令 创建兼容场景, 平台正整数型, , CreateCompatibleDC（读取位图左上角像素透明色键）
+.DLL库 gdi32.dll
+.DLL入口 CreateCompatibleDC
+.DLL参数 参考场景, 平台正整数型, , 
+
+.DLL命令 销毁场景, 逻辑型, , DeleteDC
+.DLL库 gdi32.dll
+.DLL入口 DeleteDC
+.DLL参数 场景句柄, 平台正整数型, , 
+
+.DLL命令 选入GDI对象, 平台正整数型, , SelectObject
+.DLL库 gdi32.dll
+.DLL入口 SelectObject
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 对象句柄, 平台正整数型, , 
+
+.DLL命令 取像素颜色, 整数型, , GetPixel
+.DLL库 gdi32.dll
+.DLL入口 GetPixel
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 横坐标, 整数型, , 
+.DLL参数 纵坐标, 整数型, , 
+
+.DLL命令 置像素点, 逻辑型, , SetPixelV（绘制 0x83E8 设计态 8x8 黑色点阵）
+.DLL库 gdi32.dll
+.DLL入口 SetPixelV
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 横坐标, 整数型, , 
+.DLL参数 纵坐标, 整数型, , 
+.DLL参数 颜色值, 整数型, , 
+
+.DLL命令 创建实心画刷, 平台正整数型, , CreateSolidBrush
+.DLL库 gdi32.dll
+.DLL入口 CreateSolidBrush
+.DLL参数 颜色值, 整数型, , 
+
+.DLL命令 创建宽字体, 平台正整数型, , CreateFontW（经典 宋体 9pt 组头字体）
+.DLL库 gdi32.dll
+.DLL入口 CreateFontW
+.DLL参数 高度, 整数型, , 
+.DLL参数 宽度, 整数型, , 
+.DLL参数 倾角, 整数型, , 
+.DLL参数 方向, 整数型, , 
+.DLL参数 粗细, 整数型, , 
+.DLL参数 斜体, 整数型, , 
+.DLL参数 下划线, 整数型, , 
+.DLL参数 删除线, 整数型, , 
+.DLL参数 字符集, 整数型, , 
+.DLL参数 输出精度, 整数型, , 
+.DLL参数 裁剪精度, 整数型, , 
+.DLL参数 质量, 整数型, , 
+.DLL参数 间距族, 整数型, , 
+.DLL参数 字体名宽串, 字节集, , 
+
+.DLL命令 置背景模式, 整数型, , SetBkMode
+.DLL库 gdi32.dll
+.DLL入口 SetBkMode
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 模式, 整数型, , 
+
+.DLL命令 置文本颜色, 整数型, , SetTextColor
+.DLL库 gdi32.dll
+.DLL入口 SetTextColor
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 颜色值, 整数型, , 
+
+.DLL命令 销毁GDI对象, 逻辑型, , DeleteObject
+.DLL库 gdi32.dll
+.DLL入口 DeleteObject
+.DLL参数 对象句柄, 平台正整数型, , 
+
+.DLL命令 测量代码宽文本, 整数型, 
+.DLL库 gdi32.dll
+.DLL入口 GetTextExtentPoint32W
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 宽文本, 字节集, , 
+.DLL参数 字符数, 整数型, , 
+.DLL参数 尺寸, 代码文字尺寸, , 
+
+.DLL命令 置滚动范围, 整数型, 
+.DLL库 user32.dll
+.DLL入口 SetScrollRange
+.DLL参数 句柄, 平台正整数型, , 
+.DLL参数 方向, 整数型, , 
+.DLL参数 最小, 整数型, , 
+.DLL参数 最大, 整数型, , 
+.DLL参数 重画, 整数型, , 
+
+.DLL命令 置滚动位置, 整数型, 
+.DLL库 user32.dll
+.DLL入口 SetScrollPos
+.DLL参数 句柄, 平台正整数型, , 
+.DLL参数 方向, 整数型, , 
+.DLL参数 位置, 整数型, , 
+.DLL参数 重画, 整数型, , 
+
+.DLL命令 取代码键状态, 短整数型, 
+.DLL库 user32.dll
+.DLL入口 GetKeyState
+.DLL参数 键码, 整数型, , 
+
+.DLL命令 创建兼容位图, 平台正整数型, , CreateCompatibleBitmap（创建离屏双缓冲位图）
+.DLL库 gdi32.dll
+.DLL入口 CreateCompatibleBitmap
+.DLL参数 参考场景, 平台正整数型, , 
+.DLL参数 宽度, 整数型, , 
+.DLL参数 高度, 整数型, , 
+
+.DLL命令 位块传输, 逻辑型, , BitBlt（将离屏画布一次性提交到目标窗口场景）
+.DLL库 gdi32.dll
+.DLL入口 BitBlt
+.DLL参数 目标场景, 平台正整数型, , 
+.DLL参数 目标X, 整数型, , 
+.DLL参数 目标Y, 整数型, , 
+.DLL参数 宽度, 整数型, , 
+.DLL参数 高度, 整数型, , 
+.DLL参数 源场景, 平台正整数型, , 
+.DLL参数 源X, 整数型, , 
+.DLL参数 源Y, 整数型, , 
+.DLL参数 光栅操作, 整数型, , 
+
+.DLL命令 取库存GDI对象, 平台正整数型, , GetStockObject（18=DC_BRUSH，19=DC_PEN）
+.DLL库 gdi32.dll
+.DLL入口 GetStockObject
+.DLL参数 对象编号, 整数型, , 
+
+.DLL命令 创建画笔, 平台正整数型, , CreatePen（缓存经典 GDI PS_DOT 流程引导虚线画笔）
+.DLL库 gdi32.dll
+.DLL入口 CreatePen
+.DLL参数 样式, 整数型, , 
+.DLL参数 宽度, 整数型, , 
+.DLL参数 颜色, 整数型, , 
+
+.DLL命令 置DC画刷色, 整数型, , SetDCBrushColor（零分配修改库存画刷颜色）
+.DLL库 gdi32.dll
+.DLL入口 SetDCBrushColor
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 颜色值, 整数型, , 
+
+.DLL命令 置DC画笔色, 整数型, , SetDCPenColor（零分配修改库存画笔颜色）
+.DLL库 gdi32.dll
+.DLL入口 SetDCPenColor
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 颜色值, 整数型, , 
+
+.DLL命令 移动画笔, 逻辑型, , MoveToEx
+.DLL库 gdi32.dll
+.DLL入口 MoveToEx
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 横坐标, 整数型, , 
+.DLL参数 纵坐标, 整数型, , 
+.DLL参数 旧坐标指针, 平台正整数型, , 
+
+.DLL命令 画线到, 逻辑型, , LineTo
+.DLL库 gdi32.dll
+.DLL入口 LineTo
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 横坐标, 整数型, , 
+.DLL参数 纵坐标, 整数型, , 
+
+.DLL命令 保存场景状态, 整数型, , SaveDC（保存剪裁区及绘制状态）
+.DLL库 gdi32.dll
+.DLL入口 SaveDC
+.DLL参数 场景句柄, 平台正整数型, , 
+
+.DLL命令 恢复场景状态, 逻辑型, , RestoreDC（还原剪裁区）
+.DLL库 gdi32.dll
+.DLL入口 RestoreDC
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 状态号, 整数型, , 
+
+.DLL命令 设置交集剪裁, 整数型, , IntersectClipRect（限制代码正文不越过左边栏）
+.DLL库 gdi32.dll
+.DLL入口 IntersectClipRect
+.DLL参数 场景句柄, 平台正整数型, , 
+.DLL参数 左边, 整数型, , 
+.DLL参数 顶边, 整数型, , 
+.DLL参数 右边, 整数型, , 
+.DLL参数 底边, 整数型, , 
+
+.DLL命令 开始绘制窗口, 平台正整数型, , BeginPaint（标准 WM_PAINT 绘制入口）
+.DLL库 user32.dll
+.DLL入口 BeginPaint
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 绘制信息, 绘制信息结构, 传址, 
+
+.DLL命令 结束绘制窗口, 逻辑型, , EndPaint
+.DLL库 user32.dll
+.DLL入口 EndPaint
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 绘制信息, 绘制信息结构, 传址, 
+
+.DLL命令 置窗口焦点, 平台正整数型, , SetFocus
+.DLL库 user32.dll
+.DLL入口 SetFocus
+.DLL参数 窗口句柄, 平台正整数型, , 
+
+.DLL命令 加载动态库W, 平台正整数型, , LoadLibraryExW
+.DLL库 kernel32.dll
+.DLL入口 LoadLibraryExW
+.DLL参数 路径宽串, 字节集, , 
+.DLL参数 保留, 平台正整数型, , 
+.DLL参数 标志, 整数型, , 
+
+.DLL命令 取模块句柄W, 平台正整数型, , GetModuleHandleW
+.DLL库 kernel32.dll
+.DLL入口 GetModuleHandleW
+.DLL参数 路径宽串, 字节集, , 
+
+.DLL命令 释放动态库, 逻辑型, , FreeLibrary
+.DLL库 kernel32.dll
+.DLL入口 FreeLibrary
+.DLL参数 模块句柄, 平台正整数型, , 
+
+.DLL命令 取函数地址A, 平台正整数型, , GetProcAddress
+.DLL库 kernel32.dll
+.DLL入口 GetProcAddress
+.DLL参数 模块句柄, 平台正整数型, , 
+.DLL参数 函数名, 文本型, , 
+
+.DLL命令 取完整路径W, 整数型, , GetFullPathNameW
+.DLL库 kernel32.dll
+.DLL入口 GetFullPathNameW
+.DLL参数 路径宽串, 字节集, , 
+.DLL参数 缓冲字符数, 整数型, , 
+.DLL参数 输出缓冲, 字节集, , 
+.DLL参数 文件部指针, 平台正整数型, , 
+
+.DLL命令 取当前代码页, 整数型, , GetACP
+.DLL库 kernel32.dll
+.DLL入口 GetACP
+
+.DLL命令 多字节转宽字符, 整数型, , MultiByteToWideChar
+.DLL库 kernel32.dll
+.DLL入口 MultiByteToWideChar
+.DLL参数 代码页, 整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 源长度, 整数型, , 
+.DLL参数 目标缓冲, 字节集, , 
+.DLL参数 目标字符数, 整数型, , 
+
+.DLL命令 宽字符转多字节, 整数型, , WideCharToMultiByte
+.DLL库 kernel32.dll
+.DLL入口 WideCharToMultiByte
+.DLL参数 代码页, 整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 源字符数, 整数型, , 
+.DLL参数 目标缓冲, 字节集, , 
+.DLL参数 目标字节数, 整数型, , 
+.DLL参数 默认字符, 平台正整数型, , 
+.DLL参数 有损标志, 平台正整数型, , 
+
+.DLL命令 修改内存保护, 逻辑型, , VirtualProtect
+.DLL库 kernel32.dll
+.DLL入口 VirtualProtect
+.DLL参数 地址, 平台正整数型, , 
+.DLL参数 大小, 平台正整数型, , 
+.DLL参数 新保护, 整数型, , 
+.DLL参数 旧保护, 整数型, 传址, 
+
+.DLL命令 取进程堆, 平台正整数型, , GetProcessHeap
+.DLL库 kernel32.dll
+.DLL入口 GetProcessHeap
+
+.DLL命令 堆分配内存, 平台正整数型, , HeapAlloc
+.DLL库 kernel32.dll
+.DLL入口 HeapAlloc
+.DLL参数 堆句柄, 平台正整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 大小, 平台正整数型, , 
+
+.DLL命令 堆释放内存, 逻辑型, , HeapFree
+.DLL库 kernel32.dll
+.DLL入口 HeapFree
+.DLL参数 堆句柄, 平台正整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 地址, 平台正整数型, , 
+
+.DLL命令 堆重分配内存, 平台正整数型, , HeapReAlloc
+.DLL库 kernel32.dll
+.DLL入口 HeapReAlloc
+.DLL参数 堆句柄, 平台正整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 地址, 平台正整数型, , 
+.DLL参数 大小, 平台正整数型, , 
+
+.DLL命令 锁全局内存, 平台正整数型, , GlobalLock
+.DLL库 kernel32.dll
+.DLL入口 GlobalLock
+.DLL参数 内存句柄, 平台正整数型, , 
+
+.DLL命令 解全局内存, 逻辑型, , GlobalUnlock
+.DLL库 kernel32.dll
+.DLL入口 GlobalUnlock
+.DLL参数 内存句柄, 平台正整数型, , 
+
+.DLL命令 取全局内存尺寸, 平台正整数型, , GlobalSize
+.DLL库 kernel32.dll
+.DLL入口 GlobalSize
+.DLL参数 内存句柄, 平台正整数型, , 
+
+.DLL命令 释全局内存, 平台正整数型, , GlobalFree
+.DLL库 kernel32.dll
+.DLL入口 GlobalFree
+.DLL参数 内存句柄, 平台正整数型, , 
+
+.DLL命令 写内存字节, , , RtlMoveMemory
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标地址, 平台正整数型, , 
+.DLL参数 源数据, 字节集, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 读内存整数, , , RtlMoveMemory
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标, 整数型, 传址, 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 写内存整数, , , RtlMoveMemory
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标地址, 平台正整数型, , 
+.DLL参数 源, 整数型, 传址, 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 读内存指针, , , RtlMoveMemory
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标, 平台正整数型, 传址, 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 读内存双精度, , , RtlMoveMemory
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标, 双精度小数型, 传址, 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 写内存双精度, , , RtlMoveMemory
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标地址, 平台正整数型, , 
+.DLL参数 源, 双精度小数型, 传址, 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 取字符串长A, 整数型, , lstrlenA
+.DLL库 kernel32.dll
+.DLL入口 lstrlenA
+.DLL参数 地址, 平台正整数型, , 
+
+.DLL命令 取当前线程ID, 整数型, , GetCurrentThreadId
+.DLL库 kernel32.dll
+.DLL入口 GetCurrentThreadId
+
+.DLL命令 载入位图资源W, 平台正整数型, , LoadImageW
+.DLL库 user32.dll
+.DLL入口 LoadImageW
+.DLL参数 模块句柄, 平台正整数型, , 
+.DLL参数 资源名或ID, 平台正整数型, , 
+.DLL参数 类型, 整数型, , 
+.DLL参数 宽度, 整数型, , 
+.DLL参数 高度, 整数型, , 
+.DLL参数 标志, 整数型, , 
+
+.DLL命令 取父窗口句柄, 平台正整数型, , GetParent
+.DLL库 user32.dll
+.DLL入口 GetParent
+.DLL参数 窗口句柄, 平台正整数型, , 
+
+.DLL命令 取顶层祖先窗, 平台正整数型, , GetAncestor
+.DLL库 user32.dll
+.DLL入口 GetAncestor
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 标志, 整数型, , 
+
+.DLL命令 取窗口线程ID, 整数型, , GetWindowThreadProcessId
+.DLL库 user32.dll
+.DLL入口 GetWindowThreadProcessId
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 进程ID指针, 平台正整数型, , 
+
+.DLL命令 取窗口矩形, 逻辑型, , GetWindowRect
+.DLL库 user32.dll
+.DLL入口 GetWindowRect
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 矩形, 矩形区域, 传址, 
+
+.DLL命令 映射窗口坐标, 整数型, , MapWindowPoints
+.DLL库 user32.dll
+.DLL入口 MapWindowPoints
+.DLL参数 源窗, 平台正整数型, , 
+.DLL参数 目标窗, 平台正整数型, , 
+.DLL参数 矩形, 矩形区域, 传址, 
+.DLL参数 点数, 整数型, , 
+
+.DLL命令 取窗口类名W, 整数型, , GetClassNameW
+.DLL库 user32.dll
+.DLL入口 GetClassNameW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 缓冲, 字节集, , 
+.DLL参数 最大字符数, 整数型, , 
+
+.DLL命令 默认窗口过程W, 平台正整数型, , DefWindowProcW
+.DLL库 user32.dll
+.DLL入口 DefWindowProcW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息, 整数型, , 
+.DLL参数 参数一, 平台正整数型, , 
+.DLL参数 参数二, 平台正整数型, , 
+
+.DLL命令 置窗口宽标题, 逻辑型, , SetWindowTextW
+.DLL库 user32.dll
+.DLL入口 SetWindowTextW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 宽文本, 字节集, , 
+
+.DLL命令 取窗口宽标题长, 整数型, , GetWindowTextLengthW
+.DLL库 user32.dll
+.DLL入口 GetWindowTextLengthW
+.DLL参数 窗口句柄, 平台正整数型, , 
+
+.DLL命令 取窗口宽标题, 整数型, , GetWindowTextW
+.DLL库 user32.dll
+.DLL入口 GetWindowTextW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 缓冲, 字节集, , 
+.DLL参数 最大字符数, 整数型, , 
+
+.DLL命令 发消息A, 平台正整数型, , SendMessageA
+.DLL库 user32.dll
+.DLL入口 SendMessageA
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息, 整数型, , 
+.DLL参数 参数一, 平台正整数型, , 
+.DLL参数 参数二, 平台正整数型, , 
+
+.DLL命令 创建窗口W指针, 平台正整数型, , CreateWindowExW
+.DLL库 user32.dll
+.DLL入口 CreateWindowExW
+.DLL参数 扩展风格, 整数型, , 
+.DLL参数 类名指针, 平台正整数型, , 
+.DLL参数 标题指针, 平台正整数型, , 
+.DLL参数 风格, 整数型, , 
+.DLL参数 左, 整数型, , 
+.DLL参数 顶, 整数型, , 
+.DLL参数 宽, 整数型, , 
+.DLL参数 高, 整数型, , 
+.DLL参数 父窗, 平台正整数型, , 
+.DLL参数 菜单, 平台正整数型, , 
+.DLL参数 实例, 平台正整数型, , 
+.DLL参数 附加, 平台正整数型, , 
+
+.DLL命令 绘制宽文本指针, 整数型, , DrawTextW
+.DLL库 user32.dll
+.DLL入口 DrawTextW
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 文本指针, 平台正整数型, , 
+.DLL参数 字符数, 整数型, , 
+.DLL参数 矩形指针, 平台正整数型, , 
+.DLL参数 格式, 整数型, , 
+
+.DLL命令 绘制扩展宽文本, 整数型, , DrawTextExW
+.DLL库 user32.dll
+.DLL入口 DrawTextExW
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 文本指针, 平台正整数型, , 
+.DLL参数 字符数, 整数型, , 
+.DLL参数 矩形指针, 平台正整数型, , 
+.DLL参数 格式, 整数型, , 
+.DLL参数 扩展参数, 平台正整数型, , 
+
+.DLL命令 制表宽文本输出, 整数型, , TabbedTextOutW
+.DLL库 user32.dll
+.DLL入口 TabbedTextOutW
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 X, 整数型, , 
+.DLL参数 Y, 整数型, , 
+.DLL参数 文本指针, 平台正整数型, , 
+.DLL参数 字符数, 整数型, , 
+.DLL参数 制表数, 整数型, , 
+.DLL参数 制表指针, 平台正整数型, , 
+.DLL参数 原点, 整数型, , 
+
+.DLL命令 绘制框架控件, 逻辑型, , DrawFrameControl
+.DLL库 user32.dll
+.DLL入口 DrawFrameControl
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 矩形, 矩形区域, 传址, 
+.DLL参数 类型, 整数型, , 
+.DLL参数 状态, 整数型, , 
+
+.DLL命令 绘制矩形边框, 整数型, , FrameRect
+.DLL库 user32.dll
+.DLL入口 FrameRect
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 矩形, 矩形区域, 传址, 
+.DLL参数 画刷, 平台正整数型, , 
+
+.DLL命令 取系统颜色, 整数型, , GetSysColor
+.DLL库 user32.dll
+.DLL入口 GetSysColor
+.DLL参数 编号, 整数型, , 
+
+.DLL命令 取系统画刷, 平台正整数型, , GetSysColorBrush
+.DLL库 user32.dll
+.DLL入口 GetSysColorBrush
+.DLL参数 编号, 整数型, , 
+
+.DLL命令 创建弹出菜单, 平台正整数型, , CreatePopupMenu
+.DLL库 user32.dll
+.DLL入口 CreatePopupMenu
+
+.DLL命令 追加宽菜单项, 逻辑型, , AppendMenuW
+.DLL库 user32.dll
+.DLL入口 AppendMenuW
+.DLL参数 菜单, 平台正整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 标识, 平台正整数型, , 
+.DLL参数 宽文本, 字节集, , 
+
+.DLL命令 弹出追踪菜单, 整数型, , TrackPopupMenu
+.DLL库 user32.dll
+.DLL入口 TrackPopupMenu
+.DLL参数 菜单, 平台正整数型, , 
+.DLL参数 标志, 整数型, , 
+.DLL参数 X, 整数型, , 
+.DLL参数 Y, 整数型, , 
+.DLL参数 保留, 整数型, , 
+.DLL参数 宿主窗, 平台正整数型, , 
+.DLL参数 矩形指针, 平台正整数型, , 
+
+.DLL命令 销毁菜单句柄, 逻辑型, , DestroyMenu
+.DLL库 user32.dll
+.DLL入口 DestroyMenu
+.DLL参数 菜单, 平台正整数型, , 
+
+.DLL命令 客户区转屏幕, 逻辑型, , ClientToScreen
+.DLL库 user32.dll
+.DLL入口 ClientToScreen
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 点缓冲, 字节集, , 
+
+.DLL命令 系统提示音, 逻辑型, , MessageBeep
+.DLL库 user32.dll
+.DLL入口 MessageBeep
+.DLL参数 类型, 整数型, , 
+
+.DLL命令 宽文本输出, 逻辑型, , TextOutW
+.DLL库 gdi32.dll
+.DLL入口 TextOutW
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 X, 整数型, , 
+.DLL参数 Y, 整数型, , 
+.DLL参数 文本指针, 平台正整数型, , 
+.DLL参数 字符数, 整数型, , 
+
+.DLL命令 扩展宽文本输出, 逻辑型, , ExtTextOutW
+.DLL库 gdi32.dll
+.DLL入口 ExtTextOutW
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 X, 整数型, , 
+.DLL参数 Y, 整数型, , 
+.DLL参数 选项, 整数型, , 
+.DLL参数 矩形指针, 平台正整数型, , 
+.DLL参数 文本指针, 平台正整数型, , 
+.DLL参数 字符数, 整数型, , 
+.DLL参数 间距指针, 平台正整数型, , 
+
+.DLL命令 扩展窄文本输出, 逻辑型, , ExtTextOutA
+.DLL库 gdi32.dll
+.DLL入口 ExtTextOutA
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 X, 整数型, , 
+.DLL参数 Y, 整数型, , 
+.DLL参数 选项, 整数型, , 
+.DLL参数 矩形指针, 平台正整数型, , 
+.DLL参数 文本指针, 平台正整数型, , 
+.DLL参数 字符数, 整数型, , 
+.DLL参数 间距指针, 平台正整数型, , 
+
+.DLL命令 测量宽文本指针, 逻辑型, , GetTextExtentPoint32W
+.DLL库 gdi32.dll
+.DLL入口 GetTextExtentPoint32W
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 文本指针, 平台正整数型, , 
+.DLL参数 字符数, 整数型, , 
+.DLL参数 尺寸指针, 平台正整数型, , 
+
+.DLL命令 创建逻辑宽字体, 平台正整数型, , CreateFontIndirectW
+.DLL库 gdi32.dll
+.DLL入口 CreateFontIndirectW
+.DLL参数 字体缓冲, 字节集, , 
+
+.DLL命令 创建宽字体指针, 平台正整数型, , CreateFontW
+.DLL库 gdi32.dll
+.DLL入口 CreateFontW
+.DLL参数 高, 整数型, , 
+.DLL参数 宽, 整数型, , 
+.DLL参数 倾角, 整数型, , 
+.DLL参数 方向, 整数型, , 
+.DLL参数 粗细, 整数型, , 
+.DLL参数 斜体, 整数型, , 
+.DLL参数 下划线, 整数型, , 
+.DLL参数 删除线, 整数型, , 
+.DLL参数 字符集, 整数型, , 
+.DLL参数 输出精度, 整数型, , 
+.DLL参数 剪裁精度, 整数型, , 
+.DLL参数 质量, 整数型, , 
+.DLL参数 间距族, 整数型, , 
+.DLL参数 字体名指针, 平台正整数型, , 
+
+.DLL命令 弹出选色框W, 逻辑型, , ChooseColorW
+.DLL库 comdlg32.dll
+.DLL入口 ChooseColorW
+.DLL参数 选色缓冲, 字节集, , 
+
+.DLL命令 取焦点窗口, 平台正整数型, 
+.DLL库 user32.dll
+.DLL入口 GetFocus
+
+.DLL命令 创建插入符, 整数型, 
+.DLL库 user32.dll
+.DLL入口 CreateCaret
+.DLL参数 窗口, 平台正整数型, , 
+.DLL参数 位图, 平台正整数型, , 
+.DLL参数 宽, 整数型, , 
+.DLL参数 高, 整数型, , 
+
+.DLL命令 销毁插入符, 整数型, 
+.DLL库 user32.dll
+.DLL入口 DestroyCaret
+
+.DLL命令 显示插入符, 整数型, 
+.DLL库 user32.dll
+.DLL入口 ShowCaret
+.DLL参数 窗口, 平台正整数型, , 
+
+.DLL命令 置插入符位置, 整数型, 
+.DLL库 user32.dll
+.DLL入口 SetCaretPos
+.DLL参数 横坐标, 整数型, , 
+.DLL参数 纵坐标, 整数型, , 
+
+.DLL命令 反色选区, 整数型, 
+.DLL库 user32.dll
+.DLL入口 InvertRect
+.DLL参数 场景, 平台正整数型, , 
+.DLL参数 区域, 矩形区域, , 
+
+.DLL命令 捕获鼠标, 平台正整数型, 
+.DLL库 user32.dll
+.DLL入口 SetCapture
+.DLL参数 窗口, 平台正整数型, , 
+
+.DLL命令 取捕获窗口, 平台正整数型, 
+.DLL库 user32.dll
+.DLL入口 GetCapture
+
+.DLL命令 释放鼠标, 整数型, 
+.DLL库 user32.dll
+.DLL入口 ReleaseCapture
+
+.DLL命令 取输入法环境, 平台正整数型, 
+.DLL库 imm32.dll
+.DLL入口 ImmGetContext
+.DLL参数 窗口, 平台正整数型, , 
+
+.DLL命令 定位组字窗口, 整数型, 
+.DLL库 imm32.dll
+.DLL入口 ImmSetCompositionWindow
+.DLL参数 环境, 平台正整数型, , 
+.DLL参数 位置, 组字窗口位置, , 
+
+.DLL命令 释放输入法环境, 整数型, 
+.DLL库 imm32.dll
+.DLL入口 ImmReleaseContext
+.DLL参数 窗口, 平台正整数型, , 
+.DLL参数 环境, 平台正整数型, , 
+
+.DLL命令 刷新代码行, 整数型, 
+.DLL库 user32.dll
+.DLL入口 InvalidateRect
+.DLL参数 窗口, 平台正整数型, , 
+.DLL参数 区域, 矩形区域, , 
+.DLL参数 擦除, 整数型, , 
+
+.DLL命令 生成唯一标识, 整数型, , CoCreateGuid
+.DLL库 ole32.dll
+.DLL入口 CoCreateGuid
+.DLL参数 缓冲, 字节集, , 
+
+.DLL命令 移动替换文件W, 逻辑型, , MoveFileExW
+.DLL库 kernel32.dll
+.DLL入口 MoveFileExW
+.DLL参数 源路径, 字节集, , 
+.DLL参数 目标路径, 字节集, , 
+.DLL参数 标志, 整数型, , 
+
+.DLL命令 删除文件W, 逻辑型, , DeleteFileW
+.DLL库 kernel32.dll
+.DLL入口 DeleteFileW
+.DLL参数 路径, 字节集, , 
+
+.DLL命令 拷内存区域, , , RtlMoveMemory（指针到指针）
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标地址, 平台正整数型, , 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 格式化日期时间, 整数型, , VariantTimeToSystemTime
+.DLL库 oleaut32.dll
+.DLL入口 VariantTimeToSystemTime
+.DLL参数 序列时间, 双精度小数型, , 
+.DLL参数 系统时间缓冲, 字节集, , 
+
+.DLL命令 编码日期时间, 整数型, , SystemTimeToVariantTime
+.DLL库 oleaut32.dll
+.DLL入口 SystemTimeToVariantTime
+.DLL参数 系统时间缓冲, 字节集, , 
+.DLL参数 序列时间, 双精度小数型, 传址, 
+
+

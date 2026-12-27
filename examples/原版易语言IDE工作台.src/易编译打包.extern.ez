@@ -1,0 +1,158 @@
+.版本 2
+
+' 打包与模块合并专用 Win32 DLL 命令（统一加 E打包_ 前缀，避免与 extern.extern.ez 及其他模块重名）
+
+.DLL命令 E打包_查找首文件W, 平台正整数型, , FindFirstFileW
+.DLL库 kernel32.dll
+.DLL入口 FindFirstFileW
+.DLL参数 路径宽串, 字节集, , 
+.DLL参数 查找数据, 字节集, , 
+
+.DLL命令 E打包_查找下一文件W, 逻辑型, , FindNextFileW
+.DLL库 kernel32.dll
+.DLL入口 FindNextFileW
+.DLL参数 查找句柄, 平台正整数型, , 
+.DLL参数 查找数据, 字节集, , 
+
+.DLL命令 E打包_关闭查找, 逻辑型, , FindClose
+.DLL库 kernel32.dll
+.DLL入口 FindClose
+.DLL参数 查找句柄, 平台正整数型, , 
+
+.DLL命令 E打包_取文件属性W, 整数型, , GetFileAttributesW
+.DLL库 kernel32.dll
+.DLL入口 GetFileAttributesW
+.DLL参数 路径宽串, 字节集, , 
+
+.DLL命令 E打包_创建目录W, 逻辑型, , CreateDirectoryW
+.DLL库 kernel32.dll
+.DLL入口 CreateDirectoryW
+.DLL参数 路径宽串, 字节集, , 
+.DLL参数 安全属性, 平台正整数型, , 
+
+.DLL命令 E打包_删除目录W, 逻辑型, , RemoveDirectoryW
+.DLL库 kernel32.dll
+.DLL入口 RemoveDirectoryW
+.DLL参数 路径宽串, 字节集, , 
+
+.DLL命令 E打包_复制文件W, 逻辑型, , CopyFileW
+.DLL库 kernel32.dll
+.DLL入口 CopyFileW
+.DLL参数 源路径宽串, 字节集, , 
+.DLL参数 目标路径宽串, 字节集, , 
+.DLL参数 若存在则失败, 整数型, , 
+
+.DLL命令 E打包_创建文件W, 平台正整数型, , CreateFileW
+.DLL库 kernel32.dll
+.DLL入口 CreateFileW
+.DLL参数 路径宽串, 字节集, , 
+.DLL参数 访问权限, 整数型, , 
+.DLL参数 共享模式, 整数型, , 
+.DLL参数 安全属性, 平台正整数型, , 
+.DLL参数 创建方式, 整数型, , 
+.DLL参数 文件属性, 整数型, , 
+.DLL参数 模板句柄, 平台正整数型, , 
+
+.DLL命令 E打包_写文件, 逻辑型, , WriteFile
+.DLL库 kernel32.dll
+.DLL入口 WriteFile
+.DLL参数 文件句柄, 平台正整数型, , 
+.DLL参数 数据地址, 平台正整数型, , 
+.DLL参数 待写字节数, 整数型, , 
+.DLL参数 实际写出, 整数型, 传址, 
+.DLL参数 重叠指针, 平台正整数型, , 
+
+.DLL命令 E打包_刷新文件缓冲, 逻辑型, , FlushFileBuffers
+.DLL库 kernel32.dll
+.DLL入口 FlushFileBuffers
+.DLL参数 文件句柄, 平台正整数型, , 
+
+.DLL命令 E打包_关闭句柄, 逻辑型, , CloseHandle
+.DLL库 kernel32.dll
+.DLL入口 CloseHandle
+.DLL参数 对象句柄, 平台正整数型, , 
+
+.DLL命令 E打包_设备控制, 逻辑型, , DeviceIoControl（用于静态链接目录 NTFS Junction 重解析点读写）
+.DLL库 kernel32.dll
+.DLL入口 DeviceIoControl
+.DLL参数 设备句柄, 平台正整数型, , 
+.DLL参数 控制码, 整数型, , 
+.DLL参数 输入缓冲, 平台正整数型, , 
+.DLL参数 输入长度, 整数型, , 
+.DLL参数 输出缓冲, 平台正整数型, , 
+.DLL参数 输出长度, 整数型, , 
+.DLL参数 返回长度, 整数型, 传址, 
+.DLL参数 重叠指针, 平台正整数型, , 
+
+.DLL命令 E打包_取模块文件名W, 整数型, , GetModuleFileNameW
+.DLL库 kernel32.dll
+.DLL入口 GetModuleFileNameW
+.DLL参数 模块句柄, 平台正整数型, , 
+.DLL参数 输出缓冲, 字节集, , 
+.DLL参数 最大字符数, 整数型, , 
+
+.DLL命令 E打包_取环境变量W, 整数型, , GetEnvironmentVariableW
+.DLL库 kernel32.dll
+.DLL入口 GetEnvironmentVariableW
+.DLL参数 变量名宽串, 字节集, , 
+.DLL参数 输出缓冲, 字节集, , 
+.DLL参数 缓冲字符数, 整数型, , 
+
+.DLL命令 E打包_置环境变量W, 逻辑型, , SetEnvironmentVariableW
+.DLL库 kernel32.dll
+.DLL入口 SetEnvironmentVariableW
+.DLL参数 变量名宽串, 字节集, , 
+.DLL参数 变量值宽串, 字节集, , 
+
+.DLL命令 E打包_展开环境变量W, 整数型, , ExpandEnvironmentStringsW
+.DLL库 kernel32.dll
+.DLL入口 ExpandEnvironmentStringsW
+.DLL参数 源宽串, 字节集, , 
+.DLL参数 目标缓冲, 字节集, , 
+.DLL参数 目标字符数, 整数型, , 
+
+.DLL命令 E打包_开始更新资源W, 平台正整数型, , BeginUpdateResourceW
+.DLL库 kernel32.dll
+.DLL入口 BeginUpdateResourceW
+.DLL参数 文件路径宽串, 字节集, , 
+.DLL参数 删除旧资源, 整数型, , 
+
+.DLL命令 E打包_更新资源W, 逻辑型, , UpdateResourceW（资源类型/资源名可传 MAKEINTRESOURCE 整数值）
+.DLL库 kernel32.dll
+.DLL入口 UpdateResourceW
+.DLL参数 更新句柄, 平台正整数型, , 
+.DLL参数 资源类型, 平台正整数型, , 
+.DLL参数 资源名称, 平台正整数型, , 
+.DLL参数 语言标识, 短整数型, , 
+.DLL参数 数据地址, 平台正整数型, , 
+.DLL参数 数据长度, 整数型, , 
+
+.DLL命令 E打包_结束更新资源W, 逻辑型, , EndUpdateResourceW
+.DLL库 kernel32.dll
+.DLL入口 EndUpdateResourceW
+.DLL参数 更新句柄, 平台正整数型, , 
+.DLL参数 放弃更改, 整数型, , 
+
+.DLL命令 E打包_打开注册表键W, 整数型, , RegOpenKeyExW
+.DLL库 advapi32.dll
+.DLL入口 RegOpenKeyExW
+.DLL参数 根键, 平台正整数型, , 
+.DLL参数 子键宽串, 字节集, , 
+.DLL参数 保留, 整数型, , 
+.DLL参数 访问权限, 整数型, , 
+.DLL参数 输出键句柄, 平台正整数型, 传址, 
+
+.DLL命令 E打包_查询注册表值W, 整数型, , RegQueryValueExW
+.DLL库 advapi32.dll
+.DLL入口 RegQueryValueExW
+.DLL参数 键句柄, 平台正整数型, , 
+.DLL参数 值名宽串, 字节集, , 
+.DLL参数 保留, 平台正整数型, , 
+.DLL参数 类型输出, 整数型, 传址, 
+.DLL参数 数据缓冲, 字节集, , 
+.DLL参数 长度输入输出, 整数型, 传址, 
+
+.DLL命令 E打包_关闭注册表键, 整数型, , RegCloseKey
+.DLL库 advapi32.dll
+.DLL入口 RegCloseKey
+.DLL参数 键句柄, 平台正整数型, , 

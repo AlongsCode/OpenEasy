@@ -1,0 +1,12 @@
+.版本 2
+
+.全局变量 原生表已初始化, 逻辑型, 公开, , 原生 x86 指令查表与运行库辅助体是否已完成初始化
+.全局变量 原生一元指令表, 整数型, 公开, 0, 对照 NativeUnary65DEAC (16 DWORD)
+.全局变量 原生二元指令表, 整数型, 公开, 0, 对照 NativeBinary65DEEC (100 DWORD)
+.全局变量 原生浮点指令表, 整数型, 公开, 0, 对照 NativeFloat65E07C (128 DWORD)
+.全局变量 原生栈探测体, 字节集, 公开, , 对照 CompilerPrologueStackProbe (47 字节 __chkstk 辅助体, helperId=1)
+.全局变量 原生取整辅助体, 字节集, 公开, , 对照 NativeIntegerConversionHelper2 (39 字节 x87 截断取整辅助体, helperId=2)
+.全局变量 原生串长辅助体, 字节集, 公开, , 对照 CompilerHelperStrlenBlob (107 字节 strlen 辅助体, helperId=3)
+.全局变量 原生串拼辅助体, 字节集, 公开, , 对照 CompilerHelperConcatBlob (92 字节字符串拼接辅助体, helperId=4)
+.全局变量 原生串比辅助体, 字节集, 公开, , 对照 NativeStringCompareTemplate6 (157 字节 strcmp 辅助体, helperId=6)
+.全局变量 原生最近编译错误, 文本型, 公开, , 最近一次原生编译过程记录的诊断错误信息

@@ -114,7 +114,6 @@ def archive(data, machine):
 
 ERT = b"87258059a3ac402492c639ed2c6c1fa3"
 LEGACY = b"d09f2340818511d396f6aaf844c7e325"
-EPROJECT = b"de964e0574534879977a0e3ce2da0f9c"
 PROVIDERS = {"ert.fne": ERT, "win32.fne": b"207b557719734aceb6554da832b44d7e",
              "algui.fne": b"3b5158792b1848d5ac8e6c358753ddd6"}
 
@@ -151,19 +150,7 @@ def check_artifact(name, data):
     if name.endswith(".e"):
         require(data.find(ERT) != -1 and data.find(LEGACY) == -1, "example requires conversion to ERT")
     if name.startswith("libs/") and name.endswith((".fne", "_static.lib", "_static.a")):
-        # The 5.9 file writer emits the old core's ID into the document's first
-        # library descriptor. It must still have its own identity and commands,
-        # and is subject to the same dependency and legacy symbol checks below.
-        if name in ("libs/eproject/native/win32/eproject.fne", "libs/eproject/native/win64/eproject.fne"):
-            require(data.find(EPROJECT) != -1 and data.find("打开易工程".encode()) != -1,
-                    "wrong project codec identity")
-        elif name in ("libs/eproject/native/win32/eproject_static.lib",
-                      "libs/eproject/native/win64/eproject_static.lib"):
-            require(all(data.find(cmd) != -1 for cmd in
-                        (b"eproject_openProject", b"eproject_saveProject", b"eproject_updateSource")),
-                    "missing project codec commands")
-        else:
-            require(data.find(LEGACY) == -1, "legacy runtime GUID outside ToBeDel")
+        require(data.find(LEGACY) == -1, "legacy runtime GUID outside ToBeDel")
         guid = PROVIDERS.get(Path(name).name)
         if guid:
             require(data.find(guid) != -1, "wrong provider identity")
@@ -337,6 +324,19 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
         check(root / f"licenses/LICENSE-{dep}.txt")
     for name in manifest["examples"].values():
         check(root / "examples" / name)
+    for proj_name in manifest.get("example_projects", {}).values():
+        proj_path = root / "examples" / proj_name
+        check(proj_path)
+        if proj_path.is_file():
+            proj_meta = json.loads(proj_path.read_text(encoding="utf-8"))
+            src_dir = proj_meta.get("sourceDir")
+            if src_dir:
+                src_root = root / "examples" / src_dir
+                require(src_root.is_dir(), f"missing example project sourceDir: {src_dir}")
+                src_files = sorted(p for p in src_root.rglob("*") if p.is_file())
+                require(bool(src_files), f"empty example project sourceDir: {src_dir}")
+                for sf in src_files:
+                    check(sf)
     android = ["ert", "algui", *manifest["android"]]
     require(len(set(android)) == len(android) and set(android) <= set(windows),
             "invalid Android library list or missing host FNE")

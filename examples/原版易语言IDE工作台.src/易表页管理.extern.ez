@@ -1,0 +1,69 @@
+.版本 2
+
+.DLL命令 表页_启用窗口, 逻辑型, , EnableWindow（控制模态对话框按钮可用状态）
+.DLL库 user32.dll
+.DLL入口 EnableWindow
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 启用, 整数型, , 
+
+.DLL命令 表页_取复选状态, 整数型, , IsDlgButtonChecked（读取对话框复选框状态）
+.DLL库 user32.dll
+.DLL入口 IsDlgButtonChecked
+.DLL参数 对话框句柄, 平台正整数型, , 
+.DLL参数 控件ID, 整数型, , 
+
+.DLL命令 表页_置复选状态, 逻辑型, , CheckDlgButton（设置对话框复选框状态）
+.DLL库 user32.dll
+.DLL入口 CheckDlgButton
+.DLL参数 对话框句柄, 平台正整数型, , 
+.DLL参数 控件ID, 整数型, , 
+.DLL参数 勾选值, 整数型, , 
+
+.DLL命令 表页_打开文件框W, 逻辑型, , GetOpenFileNameW（选择图标/资源/易模块文件）
+.DLL库 comdlg32.dll
+.DLL入口 GetOpenFileNameW
+.DLL参数 结构体缓冲, 字节集, , 
+
+.DLL命令 表页_保存文件框W, 逻辑型, , GetSaveFileNameW（导出二进制图片/声音资源文件）
+.DLL库 comdlg32.dll
+.DLL入口 GetSaveFileNameW
+.DLL参数 结构体缓冲, 字节集, , 
+
+.DLL命令 表页_写配置串W, 逻辑型, , WritePrivateProfileStringW（持久化最近打开文件 MRU 到 INI）
+.DLL库 kernel32.dll
+.DLL入口 WritePrivateProfileStringW
+.DLL参数 节名宽串, 字节集, , 
+.DLL参数 键名宽串, 字节集, , 
+.DLL参数 值宽串, 字节集, , 
+.DLL参数 路径宽串, 字节集, , 
+
+.DLL命令 表页_读配置串W, 整数型, , GetPrivateProfileStringW（从 INI 读取最近打开文件 MRU）
+.DLL库 kernel32.dll
+.DLL入口 GetPrivateProfileStringW
+.DLL参数 节名宽串, 字节集, , 
+.DLL参数 键名宽串, 字节集, , 
+.DLL参数 默认宽串, 字节集, , 
+.DLL参数 输出缓冲, 字节集, , 
+.DLL参数 缓冲字符数, 整数型, , 
+.DLL参数 路径宽串, 字节集, , 
+
+.DLL命令 表页_取文件属性扩展W, 逻辑型, , GetFileAttributesExW（获取 .ec 模块大小与 FILETIME 时间戳）
+.DLL库 kernel32.dll
+.DLL入口 GetFileAttributesExW
+.DLL参数 路径宽串, 字节集, , 
+.DLL参数 信息级别, 整数型, , 
+.DLL参数 输出缓冲, 字节集, , 
+
+.DLL命令 表页_取当前目录W, 整数型, , GetCurrentDirectoryW（缩短最近文件显示路径）
+.DLL库 kernel32.dll
+.DLL入口 GetCurrentDirectoryW
+.DLL参数 缓冲字符数, 整数型, , 
+.DLL参数 输出缓冲, 字节集, , 
+
+.DLL命令 表页_删除配置键W, 逻辑型, , WritePrivateProfileStringW（传入空指针删除多余 MRU 键）
+.DLL库 kernel32.dll
+.DLL入口 WritePrivateProfileStringW
+.DLL参数 节名宽串, 字节集, , 
+.DLL参数 键名宽串, 字节集, , 
+.DLL参数 空指针值, 平台正整数型, , 
+.DLL参数 路径宽串, 字节集, , 

@@ -406,6 +406,29 @@ foreach ($sample in $thirdrt.examples.PSObject.Properties) {
     $exampleNames[$name] = $true
     Copy-Artifact "$repoRoot\$($sample.Name)" "examples\$name"
 }
+if ($thirdrt.example_projects) {
+    foreach ($sample in $thirdrt.example_projects.PSObject.Properties) {
+        $name = $sample.Value
+        if (!$name -or [IO.Path]::GetFileName($name) -ne $name -or $exampleNames.ContainsKey($name)) {
+            throw "Invalid or duplicate example project filename: $name"
+        }
+        $exampleNames[$name] = $true
+        $projPath = "$repoRoot\$($sample.Name)"
+        Copy-Artifact $projPath "examples\$name"
+        $projJson = Get-Content -LiteralPath $projPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($projJson.sourceDir) {
+            $srcRoot = Join-Path ([IO.Path]::GetDirectoryName($projPath)) $projJson.sourceDir
+            if (!(Test-Path -LiteralPath $srcRoot -PathType Container)) {
+                throw "Missing example project sourceDir: $srcRoot"
+            }
+            $srcBase = (Resolve-Path -LiteralPath $srcRoot).Path
+            Get-ChildItem -LiteralPath $srcBase -Recurse -File | ForEach-Object {
+                $rel = $_.FullName.Substring($srcBase.Length).TrimStart('\','/')
+                Copy-Artifact $_.FullName "examples\$($projJson.sourceDir)\$rel"
+            }
+        }
+    }
+}
 
 $gui = Join-Path $repoRoot 'ide_algui\algui'
 Copy-Artifact "$repoRoot\docs\ERT.md" 'ERT.md'

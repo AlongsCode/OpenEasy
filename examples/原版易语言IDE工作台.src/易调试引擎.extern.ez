@@ -1,0 +1,316 @@
+.版本 2
+
+.DLL命令 调试API_创建进程W, 逻辑型, , CreateProcessW（启动模式 2 调试载体或被调试进程）
+.DLL库 kernel32.dll
+.DLL入口 CreateProcessW
+.DLL参数 应用名指针, 平台正整数型, , 
+.DLL参数 命令行指针, 平台正整数型, , 
+.DLL参数 进程安全属性, 平台正整数型, , 
+.DLL参数 线程安全属性, 平台正整数型, , 
+.DLL参数 继承句柄, 整数型, , 
+.DLL参数 创建标志, 整数型, , 
+.DLL参数 环境变量, 平台正整数型, , 
+.DLL参数 工作目录指针, 平台正整数型, , 
+.DLL参数 启动信息缓冲, 字节集, , 
+.DLL参数 进程信息缓冲, 字节集, , 
+
+.DLL命令 调试API_终止进程, 逻辑型, , TerminateProcess
+.DLL库 kernel32.dll
+.DLL入口 TerminateProcess
+.DLL参数 进程句柄, 平台正整数型, , 
+.DLL参数 退出码, 整数型, , 
+
+.DLL命令 调试API_取当前进程句柄, 平台正整数型, , GetCurrentProcess
+.DLL库 kernel32.dll
+.DLL入口 GetCurrentProcess
+
+.DLL命令 调试API_取当前进程ID, 整数型, , GetCurrentProcessId
+.DLL库 kernel32.dll
+.DLL入口 GetCurrentProcessId
+
+.DLL命令 调试API_读进程内存, 逻辑型, , ReadProcessMemory
+.DLL库 kernel32.dll
+.DLL入口 ReadProcessMemory
+.DLL参数 进程句柄, 平台正整数型, , 
+.DLL参数 基址, 平台正整数型, , 
+.DLL参数 缓冲指针, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+.DLL参数 已读字节数, 平台正整数型, 传址, 
+
+.DLL命令 调试API_写进程内存, 逻辑型, , WriteProcessMemory
+.DLL库 kernel32.dll
+.DLL入口 WriteProcessMemory
+.DLL参数 进程句柄, 平台正整数型, , 
+.DLL参数 基址, 平台正整数型, , 
+.DLL参数 数据指针, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+.DLL参数 已写字节数, 平台正整数型, 传址, 
+
+.DLL命令 调试API_刷新指令缓存, 逻辑型, , FlushInstructionCache
+.DLL库 kernel32.dll
+.DLL入口 FlushInstructionCache
+.DLL参数 进程句柄, 平台正整数型, , 
+.DLL参数 基址, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 调试API_等待调试事件, 逻辑型, , WaitForDebugEvent
+.DLL库 kernel32.dll
+.DLL入口 WaitForDebugEvent
+.DLL参数 事件缓冲, 字节集, , 
+.DLL参数 超时毫秒, 整数型, , 
+
+.DLL命令 调试API_继续调试事件, 逻辑型, , ContinueDebugEvent
+.DLL库 kernel32.dll
+.DLL入口 ContinueDebugEvent
+.DLL参数 进程ID, 整数型, , 
+.DLL参数 线程ID, 整数型, , 
+.DLL参数 继续状态, 整数型, , 
+
+.DLL命令 调试API_附加调试进程, 逻辑型, , DebugActiveProcess
+.DLL库 kernel32.dll
+.DLL入口 DebugActiveProcess
+.DLL参数 进程ID, 整数型, , 
+
+.DLL命令 调试API_中断调试进程, 逻辑型, , DebugBreakProcess
+.DLL库 kernel32.dll
+.DLL入口 DebugBreakProcess
+.DLL参数 进程句柄, 平台正整数型, , 
+
+.DLL命令 调试API_打开线程, 平台正整数型, , OpenThread
+.DLL库 kernel32.dll
+.DLL入口 OpenThread
+.DLL参数 访问权限, 整数型, , 
+.DLL参数 继承句柄, 整数型, , 
+.DLL参数 线程ID, 整数型, , 
+
+.DLL命令 调试API_挂起线程, 整数型, , SuspendThread
+.DLL库 kernel32.dll
+.DLL入口 SuspendThread
+.DLL参数 线程句柄, 平台正整数型, , 
+
+.DLL命令 调试API_恢复线程, 整数型, , ResumeThread
+.DLL库 kernel32.dll
+.DLL入口 ResumeThread
+.DLL参数 线程句柄, 平台正整数型, , 
+
+.DLL命令 调试API_取线程上下文, 逻辑型, , GetThreadContext
+.DLL库 kernel32.dll
+.DLL入口 GetThreadContext
+.DLL参数 线程句柄, 平台正整数型, , 
+.DLL参数 上下文缓冲, 字节集, , 
+
+.DLL命令 调试API_置线程上下文, 逻辑型, , SetThreadContext
+.DLL库 kernel32.dll
+.DLL入口 SetThreadContext
+.DLL参数 线程句柄, 平台正整数型, , 
+.DLL参数 上下文缓冲, 字节集, , 
+
+.DLL命令 调试API_创建工具快照, 平台正整数型, , CreateToolhelp32Snapshot
+.DLL库 kernel32.dll
+.DLL入口 CreateToolhelp32Snapshot
+.DLL参数 标志, 整数型, , 
+.DLL参数 进程ID, 整数型, , 
+
+.DLL命令 调试API_枚举首线程, 逻辑型, , Thread32First
+.DLL库 kernel32.dll
+.DLL入口 Thread32First
+.DLL参数 快照句柄, 平台正整数型, , 
+.DLL参数 线程项缓冲, 字节集, , 
+
+.DLL命令 调试API_枚举下线程, 逻辑型, , Thread32Next
+.DLL库 kernel32.dll
+.DLL入口 Thread32Next
+.DLL参数 快照句柄, 平台正整数型, , 
+.DLL参数 线程项缓冲, 字节集, , 
+
+.DLL命令 调试API_创建线程, 平台正整数型, , CreateThread
+.DLL库 kernel32.dll
+.DLL入口 CreateThread
+.DLL参数 安全属性, 平台正整数型, , 
+.DLL参数 栈大小, 平台正整数型, , 
+.DLL参数 入口地址, 平台正整数型, , 
+.DLL参数 参数指针, 平台正整数型, , 
+.DLL参数 创建标志, 整数型, , 
+.DLL参数 线程ID指针, 平台正整数型, , 
+
+.DLL命令 调试API_创建事件W, 平台正整数型, , CreateEventW
+.DLL库 kernel32.dll
+.DLL入口 CreateEventW
+.DLL参数 安全属性, 平台正整数型, , 
+.DLL参数 手动复位, 整数型, , 
+.DLL参数 初始信号, 整数型, , 
+.DLL参数 名称指针, 平台正整数型, , 
+
+.DLL命令 调试API_打开事件W, 平台正整数型, , OpenEventW
+.DLL库 kernel32.dll
+.DLL入口 OpenEventW
+.DLL参数 访问权限, 整数型, , 
+.DLL参数 继承句柄, 整数型, , 
+.DLL参数 名称指针, 平台正整数型, , 
+
+.DLL命令 调试API_置事件信号, 逻辑型, , SetEvent
+.DLL库 kernel32.dll
+.DLL入口 SetEvent
+.DLL参数 事件句柄, 平台正整数型, , 
+
+.DLL命令 调试API_复位事件信号, 逻辑型, , ResetEvent
+.DLL库 kernel32.dll
+.DLL入口 ResetEvent
+.DLL参数 事件句柄, 平台正整数型, , 
+
+.DLL命令 调试API_等待单对象, 整数型, , WaitForSingleObject
+.DLL库 kernel32.dll
+.DLL入口 WaitForSingleObject
+.DLL参数 句柄, 平台正整数型, , 
+.DLL参数 超时毫秒, 整数型, , 
+
+.DLL命令 调试API_等待多对象, 整数型, , WaitForMultipleObjects
+.DLL库 kernel32.dll
+.DLL入口 WaitForMultipleObjects
+.DLL参数 数量, 整数型, , 
+.DLL参数 句柄数组指针, 平台正整数型, , 
+.DLL参数 等待全部, 整数型, , 
+.DLL参数 超时毫秒, 整数型, , 
+
+.DLL命令 调试API_创建文件映射W, 平台正整数型, , CreateFileMappingW
+.DLL库 kernel32.dll
+.DLL入口 CreateFileMappingW
+.DLL参数 文件句柄, 平台正整数型, , 
+.DLL参数 安全属性, 平台正整数型, , 
+.DLL参数 保护标志, 整数型, , 
+.DLL参数 高位大小, 整数型, , 
+.DLL参数 低位大小, 整数型, , 
+.DLL参数 名称指针, 平台正整数型, , 
+
+.DLL命令 调试API_打开文件映射W, 平台正整数型, , OpenFileMappingW
+.DLL库 kernel32.dll
+.DLL入口 OpenFileMappingW
+.DLL参数 访问权限, 整数型, , 
+.DLL参数 继承句柄, 整数型, , 
+.DLL参数 名称指针, 平台正整数型, , 
+
+.DLL命令 调试API_映射文件视图, 平台正整数型, , MapViewOfFile
+.DLL库 kernel32.dll
+.DLL入口 MapViewOfFile
+.DLL参数 映射句柄, 平台正整数型, , 
+.DLL参数 访问权限, 整数型, , 
+.DLL参数 高位偏移, 整数型, , 
+.DLL参数 低位偏移, 整数型, , 
+.DLL参数 映射字节数, 平台正整数型, , 
+
+.DLL命令 调试API_解除文件视图, 逻辑型, , UnmapViewOfFile
+.DLL库 kernel32.dll
+.DLL入口 UnmapViewOfFile
+.DLL参数 视图地址, 平台正整数型, , 
+
+.DLL命令 调试API_关闭句柄, 逻辑型, , CloseHandle
+.DLL库 kernel32.dll
+.DLL入口 CloseHandle
+.DLL参数 对象句柄, 平台正整数型, , 
+
+.DLL命令 调试API_取最后错误, 整数型, , GetLastError
+.DLL库 kernel32.dll
+.DLL入口 GetLastError
+
+.DLL命令 调试API_取系统启动毫秒, 整数型, , GetTickCount
+.DLL库 kernel32.dll
+.DLL入口 GetTickCount
+
+.DLL命令 调试API_睡眠, , , Sleep
+.DLL库 kernel32.dll
+.DLL入口 Sleep
+.DLL参数 毫秒, 整数型, , 
+
+.DLL命令 调试API_初始化临界区, , , InitializeCriticalSection
+.DLL库 kernel32.dll
+.DLL入口 InitializeCriticalSection
+.DLL参数 临界区缓冲, 字节集, , 
+
+.DLL命令 调试API_进入临界区, , , EnterCriticalSection
+.DLL库 kernel32.dll
+.DLL入口 EnterCriticalSection
+.DLL参数 临界区缓冲, 字节集, , 
+
+.DLL命令 调试API_离开临界区, , , LeaveCriticalSection
+.DLL库 kernel32.dll
+.DLL入口 LeaveCriticalSection
+.DLL参数 临界区缓冲, 字节集, , 
+
+.DLL命令 调试API_删除临界区, , , DeleteCriticalSection
+.DLL库 kernel32.dll
+.DLL入口 DeleteCriticalSection
+.DLL参数 临界区缓冲, 字节集, , 
+
+.DLL命令 调试API_投递消息W, 逻辑型, , PostMessageW
+.DLL库 user32.dll
+.DLL入口 PostMessageW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息号, 整数型, , 
+.DLL参数 参数一, 平台正整数型, , 
+.DLL参数 参数二, 平台正整数型, , 
+
+.DLL命令 调试API_发送消息W, 平台正整数型, , SendMessageW（用于 WM_COPYDATA 与控件交互）
+.DLL库 user32.dll
+.DLL入口 SendMessageW
+.DLL参数 窗口句柄, 平台正整数型, , 
+.DLL参数 消息号, 整数型, , 
+.DLL参数 参数一, 平台正整数型, , 
+.DLL参数 参数二, 平台正整数型, , 
+
+.DLL命令 调试API_弹出内存对话框W, 平台正整数型, , DialogBoxIndirectParamW（用于经典 584 监视窗口与 588 条件断点窗口）
+.DLL库 user32.dll
+.DLL入口 DialogBoxIndirectParamW
+.DLL参数 模块句柄, 平台正整数型, , 
+.DLL参数 模板缓冲, 字节集, , 
+.DLL参数 父窗口句柄, 平台正整数型, , 
+.DLL参数 对话框过程, 平台正整数型, , 
+.DLL参数 初始化参数, 平台正整数型, , 
+
+.DLL命令 调试API_结束对话框, 逻辑型, , EndDialog
+.DLL库 user32.dll
+.DLL入口 EndDialog
+.DLL参数 对话框句柄, 平台正整数型, , 
+.DLL参数 返回值, 平台正整数型, , 
+
+.DLL命令 调试API_置控件宽文本, 逻辑型, , SetDlgItemTextW
+.DLL库 user32.dll
+.DLL入口 SetDlgItemTextW
+.DLL参数 对话框句柄, 平台正整数型, , 
+.DLL参数 控件ID, 整数型, , 
+.DLL参数 宽文本, 字节集, , 
+
+.DLL命令 调试API_取控件宽文本, 整数型, , GetDlgItemTextW
+.DLL库 user32.dll
+.DLL入口 GetDlgItemTextW
+.DLL参数 对话框句柄, 平台正整数型, , 
+.DLL参数 控件ID, 整数型, , 
+.DLL参数 缓冲, 字节集, , 
+.DLL参数 最大字符数, 整数型, , 
+
+.DLL命令 调试API_读内存单精度, , , RtlMoveMemory（4 字节 IEEE-754 小数型解码）
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标, 小数型, 传址, 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 调试API_写内存单精度, , , RtlMoveMemory（4 字节 IEEE-754 小数型编码）
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标地址, 平台正整数型, , 
+.DLL参数 源, 小数型, 传址, 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 调试API_读内存长整数, , , RtlMoveMemory（8 字节长整数型解码）
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标, 长整数型, 传址, 
+.DLL参数 源地址, 平台正整数型, , 
+.DLL参数 字节数, 平台正整数型, , 
+
+.DLL命令 调试API_写内存长整数, , , RtlMoveMemory（8 字节长整数型编码）
+.DLL库 kernel32.dll
+.DLL入口 RtlMoveMemory
+.DLL参数 目标地址, 平台正整数型, , 
+.DLL参数 源, 长整数型, 传址, 
+.DLL参数 字节数, 平台正整数型, , 

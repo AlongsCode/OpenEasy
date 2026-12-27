@@ -3,6 +3,7 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
 #include "ide_universal_designer.hpp"
+#include <cstring>
 #include <filesystem>
 #ifdef _WIN32
 #include <windows.h>
@@ -118,7 +119,22 @@ static void open_console_link_target(int32_t kind, const std::string& target) {
     std::wstring params;
     std::wstring fallback;
     if (kind == ALGUI_CONSOLE_LINK_URL) {
-        file = core::utf8_to_fs_path(target).wstring();
+        std::string url = target;
+        auto prefix_ci = [&url](const char* p) {
+            const size_t n = std::strlen(p);
+            if (url.size() < n) return false;
+            for (size_t k = 0; k < n; ++k) {
+                char a = url[k], b = p[k];
+                if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+                if (a != b) return false;
+            }
+            return true;
+        };
+        if (url.find("://") == std::string::npos && !prefix_ci("mailto:")) {
+            url = "http://" + url;
+        }
+        file = core::utf8_to_fs_path(url).wstring();
     } else {
         std::error_code ec;
         const std::filesystem::path p = core::utf8_to_fs_path(target);

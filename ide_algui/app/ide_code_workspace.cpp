@@ -813,9 +813,51 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                     [&](const std::string& line) {
                         core::BuildDiagnostic d;
                         std::string clean;
-                        if (core::parse_easycl_diagnostic_line(line, tdoc, d, clean)) {
-                            push_diag(std::move(d));
+                        if (!core::parse_easycl_diagnostic_line(line, tdoc, d, clean)) return;
+                        // check 的错误行没有结构化标签，从「程序集 "X" › 子程序 "Y" 第 N 条语句」恢复定位
+                        if (d.handler_id == 0 && d.line <= 0) {
+                            auto quoted_after = [](const std::string& text, const char* key, std::string& out) -> bool {
+                                const size_t k = text.find(key);
+                                if (k == std::string::npos) return false;
+                                size_t p = k + std::char_traits<char>::length(key);
+                                while (p < text.size() && (text[p] == ' ' || text[p] == '	')) ++p;
+                                auto is_q = [](unsigned char ch) {
+                                    return ch == '"' || ch == 'â'; // ASCII 引号或 UTF-8 全角引号首字节
+                                };
+                                if (p < text.size() && is_q(static_cast<unsigned char>(text[p]))) {
+                                    if (static_cast<unsigned char>(text[p]) == 0xE2) {
+                                        if (p + 2 >= text.size()) return false;
+                                        p += 3;
+                                    } else {
+                                        ++p;
+                                    }
+                                }
+                                const size_t e = text.find_first_of("\"â：: ", p);
+                                if (e == std::string::npos || e <= p) return false;
+                                out = text.substr(p, e - p);
+                                return !out.empty();
+                            };
+                            std::string asm_n, sub_n;
+                            if (quoted_after(d.message, "程序集", asm_n) &&
+                                quoted_after(d.message, "子程序", sub_n)) {
+                                for (const auto& h : app.project_doc.raw.program.handlers) {
+                                    if (h.name != sub_n) continue;
+                                    if (const auto* a = app.project_doc.raw.program.FindAssembly(h.assembly)) {
+                                        if (!asm_n.empty() && a->name != asm_n) continue;
+                                    }
+                                    d.handler_id = h.id;
+                                    d.target_kind = core::BuildDiagTargetKind::Statement;
+                                    d.file = title + " › " + sub_n;
+                                    const size_t sp = d.message.find("第 ");
+                                    if (sp != std::string::npos) {
+                                        const int n = std::atoi(d.message.c_str() + sp + std::strlen("第 "));
+                                        if (n > 0) d.line = n;
+                                    }
+                                    break;
+                                }
+                            }
                         }
+                        push_diag(std::move(d));
                     },
                     exit_code);
             }

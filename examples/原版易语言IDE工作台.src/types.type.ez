@@ -65,12 +65,14 @@
     .成员 修订号, 整数型, , 
 
 .数据类型 矩形区域, 公开, Win32 RECT（16 字节）
+    .属性 对齐长度, 自然
     .成员 左边, 整数型, , 
     .成员 顶边, 整数型, , 
     .成员 右边, 整数型, , 
     .成员 底边, 整数型, , 
 
 .数据类型 工具条按钮结构, 公开, Win32 TBBUTTON（x86=20字节，x64=32字节自然对齐）
+    .属性 对齐长度, 自然
     .成员 图标索引, 整数型, , 
     .成员 命令标识, 整数型, , 
     .成员 状态, 字节型, , 
@@ -81,6 +83,7 @@
     .成员 提示指针, 平台正整数型, , 
 
 .数据类型 自绘项结构, 公开, Win32 DRAWITEMSTRUCT（x86=48字节，x64=64字节自然对齐）
+    .属性 对齐长度, 自然
     .成员 控件类型, 整数型, , 
     .成员 控件ID, 整数型, , 
     .成员 项目ID, 整数型, , 
@@ -196,10 +199,12 @@
     .成员 块类, 整数型, , 
 
 .数据类型 代码文字尺寸, 
+    .属性 对齐长度, 自然
     .成员 宽度, 整数型, , 
     .成员 高度, 整数型, , 
 
 .数据类型 绘制信息结构, 公开, Win32 PAINTSTRUCT（x86=64字节，x64=72字节自然对齐）
+    .属性 对齐长度, 自然
     .成员 设备场景, 平台正整数型, , 
     .成员 擦除标志, 整数型, , 
     .成员 左边, 整数型, , 
@@ -265,6 +270,7 @@
     .成员 选项值文本, 文本型, , 
 
 .数据类型 组字窗口位置, 
+    .属性 对齐长度, 自然
     .成员 方式, 整数型, , 
     .成员 横坐标, 整数型, , 
     .成员 纵坐标, 整数型, , 
@@ -604,5 +610,344 @@
     .成员 种类, 整数型, , 
     .成员 文本, 文本型, , 
     .成员 数值, 双精度小数型, , 
+
+' ==================== FNE 支持库标准 C ABI 结构体（对齐 edk/include/edk/abi.hpp） ====================
+
+.数据类型 FNE库信息, 公开, EDK LIB_INFO（x86=144字节，x64=264字节）
+    .属性 对齐长度, 自然
+    .成员 格式版本, 整数型, , m_dwLibFormatVer
+    .成员 标识指针, 平台正整数型, , m_szGuid
+    .成员 主版本, 整数型, , m_nMajorVersion
+    .成员 次版本, 整数型, , m_nMinorVersion
+    .成员 构建号, 整数型, , m_nBuildNumber
+    .成员 需系统主版本, 整数型, , m_nRqSysMajorVer
+    .成员 需系统次版本, 整数型, , m_nRqSysMinorVer
+    .成员 需核心主版本, 整数型, , m_nRqSysKrnlLibMajorVer
+    .成员 需核心次版本, 整数型, , m_nRqSysKrnlLibMinorVer
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 语言, 整数型, , m_nLanguage
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 状态标志, 整数型, , m_dwState
+    .成员 作者指针, 平台正整数型, , m_szAuthor
+    .成员 邮编指针, 平台正整数型, , m_szZipCode
+    .成员 地址指针, 平台正整数型, , m_szAddress
+    .成员 电话指针, 平台正整数型, , m_szPhoto
+    .成员 传真指针, 平台正整数型, , m_szFax
+    .成员 邮箱指针, 平台正整数型, , m_szEmail
+    .成员 主页指针, 平台正整数型, , m_szHomePage
+    .成员 其他指针, 平台正整数型, , m_szOther
+    .成员 类型数, 整数型, , m_nDataTypeCount
+    .成员 类型指针, 平台正整数型, , m_pDataType
+    .成员 类别数, 整数型, , m_nCategoryCount
+    .成员 类别指针, 平台正整数型, , m_szzCategory
+    .成员 命令数, 整数型, , m_nCmdCount
+    .成员 命令指针, 平台正整数型, , m_pBeginCmdInfo
+    .成员 函数表指针, 平台正整数型, , m_pCmdsFunc
+    .成员 插件入口, 平台正整数型, , m_pfnRunAddInFn
+    .成员 插件信息指针, 平台正整数型, , m_szzAddInFnInfo
+    .成员 通知入口, 平台正整数型, , m_pfnNotify
+    .成员 模板入口, 平台正整数型, , m_pfnSuperTemplate
+    .成员 模板信息指针, 平台正整数型, , m_szzSuperTemplateInfo
+    .成员 常量数, 整数型, , m_nLibConstCount
+    .成员 常量指针, 平台正整数型, , m_pLibConst
+    .成员 依赖文件指针, 平台正整数型, , m_szzDependFiles
+
+.数据类型 FNE数据类型信息, 公开, EDK LIB_DATA_TYPE_INFO（x86=56字节，x64=104字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 英文名指针, 平台正整数型, , m_szEgName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 命令数, 整数型, , m_nCmdCount
+    .成员 命令索引指针, 平台正整数型, , m_pnCmdsIndex
+    .成员 状态标志, 整数型, , m_dwState
+    .成员 图标资源ID, 整数型, , m_dwUnitBmpID
+    .成员 事件数, 整数型, , m_nEventCount
+    .成员 事件指针, 平台正整数型, , m_pEventBegin
+    .成员 属性数, 整数型, , m_nPropertyCount
+    .成员 属性指针, 平台正整数型, , m_pPropertyBegin
+    .成员 取接口入口, 平台正整数型, , m_pfnGetInterface
+    .成员 成员数, 整数型, , m_nElementCount
+    .成员 成员指针, 平台正整数型, , m_pElementBegin
+
+.数据类型 FNE数据类型成员, 公开, EDK LIB_DATA_TYPE_ELEMENT（x86=28字节，x64=56字节）
+    .属性 对齐长度, 自然
+    .成员 类型, 整数型, , m_dtType
+    .成员 数组规格指针, 平台正整数型, , m_pArySpec
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 英文名指针, 平台正整数型, , m_szEgName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 状态标志, 整数型, , m_dwState
+    .成员 默认值, 平台整数型, , m_nDefault
+
+.数据类型 FNE命令信息, 公开, EDK CMD_INFO（x86=36字节，x64=56字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 英文名指针, 平台正整数型, , m_szEgName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 类别, 短整数型, , m_shtCategory
+    .成员 状态标志, 无符号短整数型, , m_wState
+    .成员 返回类型, 整数型, , m_dtRetValType
+    .成员 保留字, 无符号短整数型, , m_wReserved
+    .成员 用户等级, 短整数型, , m_shtUserLevel
+    .成员 图标索引, 短整数型, , m_shtBitmapIndex
+    .成员 图标数量, 短整数型, , m_shtBitmapCount
+    .成员 参数数, 整数型, , m_nArgCount
+    .成员 参数指针, 平台正整数型, , m_pBeginArgInfo
+
+.数据类型 FNE参数信息, 公开, EDK ARG_INFO（x86=24字节，x64=40字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 图标索引, 短整数型, , m_shtBitmapIndex
+    .成员 图标数量, 短整数型, , m_shtBitmapCount
+    .成员 类型, 整数型, , m_dtType
+    .成员 默认值, 平台整数型, , m_nDefault
+    .成员 状态标志, 整数型, , m_dwState
+
+.数据类型 FNE组件属性, 公开, EDK UNIT_PROPERTY（x86=20字节，x64=40字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 英文名指针, 平台正整数型, , m_szEgName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 类型, 短整数型, , m_shtType
+    .成员 状态标志, 无符号短整数型, , m_wState
+    .成员 备选串指针, 平台正整数型, , m_szzPickStr
+
+.数据类型 FNE事件信息, 公开, EDK EVENT_INFO（3.2 以前，x86=20字节，x64=32字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 状态标志, 整数型, , m_dwState
+    .成员 参数数, 整数型, , m_nArgCount
+    .成员 参数指针, 平台正整数型, , m_pEventArgInfo
+
+.数据类型 FNE事件信息2, 公开, EDK EVENT_INFO2（x86=24字节，x64=40字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 状态标志, 整数型, , m_dwState
+    .成员 参数数, 整数型, , m_nArgCount
+    .成员 参数指针, 平台正整数型, , m_pEventArgInfo
+    .成员 返回类型, 整数型, , m_dtRetDataType
+
+.数据类型 FNE事件参数信息2, 公开, EDK EVENT_ARG_INFO2（x86=16字节，x64=24字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 状态标志, 整数型, , m_dwState
+    .成员 类型, 整数型, , m_dtDataType
+
+.数据类型 FNE常量信息, 公开, EDK LIB_CONST_INFO（x86=32字节，x64=48字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , m_szName
+    .成员 英文名指针, 平台正整数型, , m_szEgName
+    .成员 说明指针, 平台正整数型, , m_szExplain
+    .成员 保留布局, 短整数型, , m_shtLayout
+    .成员 类型, 短整数型, , m_shtType
+    .成员 文本指针, 平台正整数型, , m_szText
+    .成员 数值, 双精度小数型, , m_dbValue
+
+' ==================== Win32 通用控件标准 C ABI 结构体（对齐 commctrl.h） ====================
+
+.数据类型 Win32点坐标, 公开, Win32 POINT（8 字节）
+    .属性 对齐长度, 自然
+    .成员 X, 整数型, , x
+    .成员 Y, 整数型, , y
+
+.数据类型 Win32通知头, 公开, Win32 NMHDR（x86=12字节，x64=24字节）
+    .属性 对齐长度, 自然
+    .成员 来源句柄, 平台正整数型, , hwndFrom
+    .成员 控件ID, 平台正整数型, , idFrom
+    .成员 通知码, 整数型, , code
+
+.数据类型 Win32树项结构, 公开, Win32 TVITEMW（x86=40字节，x64=56字节）
+    .属性 对齐长度, 自然
+    .成员 掩码, 整数型, , mask
+    .成员 项句柄, 平台正整数型, , hItem
+    .成员 状态, 整数型, , state
+    .成员 状态掩码, 整数型, , stateMask
+    .成员 文本指针, 平台正整数型, , pszText
+    .成员 文本上限, 整数型, , cchTextMax
+    .成员 图标索引, 整数型, , iImage
+    .成员 选中图标, 整数型, , iSelectedImage
+    .成员 子项数, 整数型, , cChildren
+    .成员 附加参数, 平台整数型, , lParam
+
+.数据类型 Win32树插入结构, 公开, Win32 TVINSERTSTRUCTW（TVITEMW 成员，x86=48字节，x64=72字节）
+    .属性 对齐长度, 自然
+    .成员 父项句柄, 平台正整数型, , hParent
+    .成员 插入位置, 平台正整数型, , hInsertAfter
+    .成员 项, Win32树项结构, , item
+
+.数据类型 Win32树通知结构, 公开, Win32 NMTREEVIEWW（x86=104字节，x64=152字节）
+    .属性 对齐长度, 自然
+    .成员 通知头, Win32通知头, , hdr
+    .成员 动作, 整数型, , action
+    .成员 旧项, Win32树项结构, , itemOld
+    .成员 新项, Win32树项结构, , itemNew
+    .成员 拖动点, Win32点坐标, , ptDrag
+
+.数据类型 Win32树命中结构, 公开, Win32 TVHITTESTINFO（x86=16字节，x64=24字节）
+    .属性 对齐长度, 自然
+    .成员 坐标, Win32点坐标, , pt
+    .成员 标志, 整数型, , flags
+    .成员 项句柄, 平台正整数型, , hItem
+
+.数据类型 Win32通用自绘头, 公开, Win32 NMCUSTOMDRAW（x86=48字节，x64=80字节）
+    .属性 对齐长度, 自然
+    .成员 通知头, Win32通知头, , hdr
+    .成员 绘制阶段, 整数型, , dwDrawStage
+    .成员 设备场景, 平台正整数型, , hdc
+    .成员 矩形, 矩形区域, , rc
+    .成员 项标识, 平台正整数型, , dwItemSpec
+    .成员 项状态, 整数型, , uItemState
+    .成员 项参数, 平台整数型, , lItemlParam
+
+.数据类型 Win32树自绘结构, 公开, Win32 NMTVCUSTOMDRAW（x86=60字节，x64=96字节）
+    .属性 对齐长度, 自然
+    .成员 自绘头, Win32通用自绘头, , nmcd
+    .成员 文本色, 整数型, , clrText
+    .成员 背景色, 整数型, , clrTextBk
+    .成员 层级, 整数型, , iLevel
+
+.数据类型 Win32列表自绘结构, 公开, Win32 NMLVCUSTOMDRAW（x86=104字节，x64=136字节）
+    .属性 对齐长度, 自然
+    .成员 自绘头, Win32通用自绘头, , nmcd
+    .成员 文本色, 整数型, , clrText
+    .成员 背景色, 整数型, , clrTextBk
+    .成员 子项列, 整数型, , iSubItem
+    .成员 项类型, 整数型, , dwItemType
+    .成员 面板色, 整数型, , clrFace
+    .成员 图标特效, 整数型, , iIconEffect
+    .成员 图标相位, 整数型, , iIconPhase
+    .成员 部件ID, 整数型, , iPartId
+    .成员 状态ID, 整数型, , iStateId
+    .成员 文本矩形, 矩形区域, , rcText
+    .成员 对齐方式, 整数型, , uAlign
+
+.数据类型 Win32列表项结构, 公开, Win32 LVITEMW（x86=60字节，x64=88字节）
+    .属性 对齐长度, 自然
+    .成员 掩码, 整数型, , mask
+    .成员 行序, 整数型, , iItem
+    .成员 列序, 整数型, , iSubItem
+    .成员 状态, 整数型, , state
+    .成员 状态掩码, 整数型, , stateMask
+    .成员 文本指针, 平台正整数型, , pszText
+    .成员 文本上限, 整数型, , cchTextMax
+    .成员 图标索引, 整数型, , iImage
+    .成员 附加参数, 平台整数型, , lParam
+    .成员 缩进, 整数型, , iIndent
+    .成员 分组ID, 整数型, , iGroupId
+    .成员 附加列数, 整数型, , cColumns
+    .成员 附加列指针, 平台正整数型, , puColumns
+    .成员 列格式指针, 平台正整数型, , piColFmt
+    .成员 组序号, 整数型, , iGroup
+
+.数据类型 Win32列表列结构, 公开, Win32 LVCOLUMNW（x86=44字节，x64=56字节）
+    .属性 对齐长度, 自然
+    .成员 掩码, 整数型, , mask
+    .成员 格式, 整数型, , fmt
+    .成员 宽度, 整数型, , cx
+    .成员 文本指针, 平台正整数型, , pszText
+    .成员 文本上限, 整数型, , cchTextMax
+    .成员 子项索引, 整数型, , iSubItem
+    .成员 图标索引, 整数型, , iImage
+    .成员 列序, 整数型, , iOrder
+    .成员 最小宽度, 整数型, , cxMin
+    .成员 默认宽度, 整数型, , cxDefault
+    .成员 理想宽度, 整数型, , cxIdeal
+
+.数据类型 Win32列表按键通知, 公开, Win32 NMLVKEYDOWN（pshpack1，x86=18字节，x64=30字节）
+    .属性 对齐长度, 1
+    .成员 通知头, Win32通知头, , hdr
+    .成员 虚拟键, 无符号短整数型, , wVKey
+    .成员 标志, 无符号整数型, , flags
+
+.数据类型 Win32页签项结构, 公开, Win32 TCITEMW（x86=28字节，x64=40字节）
+    .属性 对齐长度, 自然
+    .成员 掩码, 整数型, , mask
+    .成员 状态, 整数型, , dwState
+    .成员 状态掩码, 整数型, , dwStateMask
+    .成员 文本指针, 平台正整数型, , pszText
+    .成员 文本上限, 整数型, , cchTextMax
+    .成员 图标索引, 整数型, , iImage
+    .成员 附加参数, 平台整数型, , lParam
+
+.数据类型 Win32页签命中结构, 公开, Win32 TCHITTESTINFO（12 字节）
+    .属性 对齐长度, 自然
+    .成员 坐标, Win32点坐标, , pt
+    .成员 标志, 整数型, , flags
+
+.数据类型 Win32列表通知结构, 公开, Win32 NMLISTVIEW（x86=44字节，x64=64字节）
+    .属性 对齐长度, 自然
+    .成员 通知头, Win32通知头, , hdr
+    .成员 行序, 整数型, , iItem
+    .成员 列序, 整数型, , iSubItem
+    .成员 新状态, 整数型, , uNewState
+    .成员 旧状态, 整数型, , uOldState
+    .成员 变化掩码, 整数型, , uChanged
+    .成员 动作点, Win32点坐标, , ptAction
+    .成员 附加参数, 平台整数型, , lParam
+
+.数据类型 Win32列表激活通知, 公开, Win32 NMITEMACTIVATE（x86=48字节，x64=72字节）
+    .属性 对齐长度, 自然
+    .成员 通知头, Win32通知头, , hdr
+    .成员 行序, 整数型, , iItem
+    .成员 列序, 整数型, , iSubItem
+    .成员 新状态, 整数型, , uNewState
+    .成员 旧状态, 整数型, , uOldState
+    .成员 变化掩码, 整数型, , uChanged
+    .成员 动作点, Win32点坐标, , ptAction
+    .成员 附加参数, 平台整数型, , lParam
+    .成员 按键标志, 整数型, , uKeyFlags
+
+.数据类型 Win32选色结构, 公开, Win32 CHOOSECOLORW（x86=36字节，x64=72字节）
+    .属性 对齐长度, 自然
+    .成员 结构尺寸, 整数型, , lStructSize
+    .成员 父窗句柄, 平台正整数型, , hwndOwner
+    .成员 实例句柄, 平台正整数型, , hInstance
+    .成员 颜色结果, 整数型, , rgbResult
+    .成员 调色板指针, 平台正整数型, , lpCustColors
+    .成员 标志, 整数型, , Flags
+    .成员 附加数据, 平台整数型, , lCustData
+    .成员 钩子入口, 平台正整数型, , lpfnHook
+    .成员 模板指针, 平台正整数型, , lpTemplateName
+
+.数据类型 Win32选字结构, 公开, Win32 CHOOSEFONTW（x86=60字节，x64=104字节）
+    .属性 对齐长度, 自然
+    .成员 结构尺寸, 整数型, , lStructSize
+    .成员 父窗句柄, 平台正整数型, , hwndOwner
+    .成员 设备场景, 平台正整数型, , hDC
+    .成员 逻辑字体指针, 平台正整数型, , lpLogFont
+    .成员 字号点数, 整数型, , iPointSize
+    .成员 标志, 整数型, , Flags
+    .成员 文本颜色, 整数型, , rgbColors
+    .成员 附加数据, 平台整数型, , lCustData
+    .成员 钩子入口, 平台正整数型, , lpfnHook
+    .成员 模板指针, 平台正整数型, , lpTemplateName
+    .成员 实例句柄, 平台正整数型, , hInstance
+    .成员 样式指针, 平台正整数型, , lpszStyle
+    .成员 字体类型, 无符号短整数型, , nFontType
+    .成员 对齐填充, 无符号短整数型, , ___MISSING_ALIGNMENT__
+    .成员 最小字号, 整数型, , nSizeMin
+    .成员 最大字号, 整数型, , nSizeMax
+
+.数据类型 Win32位图信息, 公开, Win32 BITMAP（x86=24字节，x64=32字节）
+    .属性 对齐长度, 自然
+    .成员 类型, 整数型, , bmType
+    .成员 宽度, 整数型, , bmWidth
+    .成员 高度, 整数型, , bmHeight
+    .成员 行字节数, 整数型, , bmWidthBytes
+    .成员 位面数, 无符号短整数型, , bmPlanes
+    .成员 色深位数, 无符号短整数型, , bmBitsPixel
+    .成员 像素指针, 平台正整数型, , bmBits
+
+.数据类型 Win32拷贝数据结构, 公开, Win32 COPYDATASTRUCT（x86=12字节，x64=24字节）
+    .属性 对齐长度, 自然
+    .成员 标识数据, 平台正整数型, , dwData
+    .成员 字节数, 整数型, , cbData
+    .成员 数据指针, 平台正整数型, , lpData
+
+
 
 

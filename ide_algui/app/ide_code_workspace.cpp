@@ -1,5 +1,6 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_project_store.hpp"
+#include "ide_core/ide_debug_session.hpp"
 #include "ide_core/ide_build_service.hpp"
 #include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_text_utils.hpp"
@@ -914,21 +915,66 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                         auto norm_view = [](std::string_view v) {
                                             std::string o;
                                             o.reserve(v.size());
-                                            for (char ch : v) {
-                                                if (ch == ' ' || ch == '\t' || ch == '\r') continue;
-                                                o.push_back(ch);
+                                            for (size_t i = 0; i < v.size(); ++i) {
+                                                const unsigned char c = static_cast<unsigned char>(v[i]);
+                                                if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+                                                if (c == 0xE3 && i + 2 < v.size() &&
+                                                    static_cast<unsigned char>(v[i + 1]) == 0x80 &&
+                                                    static_cast<unsigned char>(v[i + 2]) == 0x80) {
+                                                    i += 2; // 全角空格
+                                                    continue;
+                                                }
+                                                if (c == 0xEF && i + 2 < v.size()) {
+                                                    const unsigned char c1 = static_cast<unsigned char>(v[i + 1]);
+                                                    const unsigned char c2 = static_cast<unsigned char>(v[i + 2]);
+                                                    if ((c1 == 0xBC || c1 == 0xBD) && c2 >= 0x80 && c2 <= 0xBF) {
+                                                        const unsigned cp = ((c & 0x0F) << 12) | ((c1 & 0x3F) << 6) | (c2 & 0x3F);
+                                                        if (cp >= 0xFF01 && cp <= 0xFF5E) {
+                                                            o.push_back(static_cast<char>(cp - 0xFEE0));
+                                                            i += 2;
+                                                            continue;
+                                                        }
+                                                    }
+                                                }
+                                                o.push_back(static_cast<char>(c));
                                             }
                                             return o;
                                         };
                                         const std::string want_norm = norm_view(want);
                                         const std::string_view want_sv = want_norm;
                                         if (!want_sv.empty()) {
+                                            // 1) 用导出源码的行映射（与提交诊断同一套 statement_editor_lines）
+                                            {
+                                                const std::string exp_src = export_code_editor_source_utf8(tab.editor);
+                                                const auto emap = statement_editor_lines(tab.editor, exp_src);
+                                                std::string_view es = exp_src;
+                                                int32_t li = 0;
+                                                while (!es.empty()) {
+                                                    const size_t e = es.find('\n');
+                                                    std::string_view lv = es.substr(0, e);
+                                                    es.remove_prefix(e == std::string_view::npos ? es.size() : e + 1);
+                                                    if (!lv.empty() && lv.back() == '\r') lv.remove_suffix(1);
+                                                    ++li;
+                                                    if (norm_view(lv) == want_sv &&
+                                                        static_cast<size_t>(li) < emap.size() && emap[static_cast<size_t>(li)] > 0) {
+                                                        mapped_row = emap[static_cast<size_t>(li)] - 1;
+                                                        break;
+                                                    }
+                                                }
+                                            }
                                             const int32_t rc_ed = algui_code_editor_row_count(tab.editor);
                                             int32_t sub_row = -1;
                                             for (int32_t r = 0; r < rc_ed; ++r) {
                                                 if (algui_code_editor_row_decl_kind(tab.editor, r) == ALGUI_CODE_DECL_SUB) {
                                                     const char* nm = algui_code_editor_cell_text(tab.editor, r, 0);
-                                                    if (nm && sub_n == nm) { sub_row = r; break; }
+                                                    if (nm) {
+                                                        std::string_view nv(nm);
+                                                        if (nv == sub_n || (nv.size() > sub_n.size() && nv.rfind(sub_n, 0) == 0 &&
+                                                            (nv[sub_n.size()] == ',' || nv.compare(sub_n.size(), 3, "，") == 0))) {
+                                                            sub_row = r;
+                                                            break;
+                                                        }
+                                                    }
                                                 }
                                             }
                                             auto scan_row = [&](int32_t r) -> bool {
@@ -947,6 +993,72 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                             if (mapped_row < 0) {
                                                 for (int32_t r = 0; r < rc_ed; ++r) if (scan_row(r)) break;
                                             }
+                                            if (mapped_row < 0 && sub_row >= 0) {
+                                                // 3) 文本不一致时按「源文件子程序内第 N 条语句」对编辑器第 N 条语句行
+                                                int32_t ord = 0;
+                                                int32_t target_ord = -1;
+                                                for (const auto& fp : cands) {
+                                                    if (!std::filesystem::is_regular_file(fp, fec)) continue;
+                                                    std::ifstream in(fp, std::ios::binary);
+                                                    if (!in) continue;
+                                                    std::string ln;
+                                                    bool in_sub = false;
+                                                    int32_t k = 0;
+                                                    int32_t cnt = 0;
+                                                    while (std::getline(in, ln)) {
+                                                        ++k;
+                                                        if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+                                                        std::string_view sv(ln);
+                                                        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+                                                        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+                                                        if (sv.rfind(".子程序", 0) == 0) {
+                                                            in_sub = sv.find(sub_n) != std::string_view::npos;
+                                                            continue;
+                                                        }
+                                                        if (in_sub) {
+                                                            if (!sv.empty() && sv.front() != '.' && sv.front() != '\'' && sv.front() != '/') ++cnt;
+                                                            if (k == src_line) { target_ord = cnt; break; }
+                                                        }
+                                                    }
+                                                    if (target_ord > 0) break;
+                                                }
+                                                if (target_ord > 0) {
+                                                    int32_t cnt = 0;
+                                                    for (int32_t r = sub_row + 1; r < rc_ed; ++r) {
+                                                        if (algui_code_editor_row_decl_kind(tab.editor, r) == ALGUI_CODE_DECL_SUB) break;
+                                                        if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) continue;
+                                                        const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
+                                                        if (!t) continue;
+                                                        std::string_view tv(t);
+                                                        while (!tv.empty() && (tv.front() == ' ' || tv.front() == '\t')) tv.remove_prefix(1);
+                                                        if (tv.empty()) continue;
+                                                        if (++cnt == target_ord) { mapped_row = r; break; }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (mapped_row < 0) {
+                                    std::error_code lec;
+                                    const auto lp = std::filesystem::temp_directory_path(lec) / "easylens_loc_debug.log";
+                                    std::ofstream lf(lp, std::ios::binary | std::ios::app);
+                                    if (lf) {
+                                        int hcnt = 0;
+                                        for (const auto& hh : tdoc.raw.program.handlers) if (hh.name == sub_n) ++hcnt;
+                                        const auto* dh = tdoc.raw.program.FindHandler(d.handler_id);
+lf << "FAIL hid=" << d.handler_id << " tk=" << static_cast<int>(d.target_kind)
+   << " so=" << d.stmt_offset << " th=" << (dh ? dh->name : "(none)")
+   << " ta=" << (dh ? dh->assembly : 0u) << " sub=" << sub_n << " title=" << title
+                                           << " proj=" << app.project_doc.path_utf8 << " hcnt=" << hcnt
+                                           << " asm_index=" << tab.asm_index
+                                           << " rc=" << algui_code_editor_row_count(tab.editor)
+                                           << " msg=" << d.message << " | ";
+                                        const int rcd = algui_code_editor_row_count(tab.editor);
+                                        for (int32_t rr = 0; rr < rcd && rr < 80; ++rr) {
+                                            const char* ct = algui_code_editor_cell_text(tab.editor, rr, 0);
+                                            lf << "[r" << rr << " dk=" << algui_code_editor_row_decl_kind(tab.editor, rr)
+                                               << " t=" << (ct ? ct : "(null)") << "] ";
                                         }
                                     }
                                 }
@@ -956,19 +1068,59 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                                     d.file = title;
                                     d.line = mapped_row + 1;
                                 } else {
-                                    // 2) 兜底：按子程序名 + 「第 N 条语句」定位
-                                    for (const auto& h : app.project_doc.raw.program.handlers) {
+                                    // 2) 兜底：按子程序名 + 「第 N 条语句」→ 解码语句取 offset → 对应编辑器语句行
+                                    int n_stmt = 0;
+                                    const size_t sp = d.message.find("第 ");
+                                    if (sp != std::string::npos) {
+                                        n_stmt = std::atoi(d.message.c_str() + sp + std::strlen("第 "));
+                                    }
+                                    if (n_stmt <= 0) n_stmt = 1;
+                                    for (const auto& h : tdoc.raw.program.handlers) {
                                         if (h.name != sub_n) continue;
-                                        if (const auto* a = app.project_doc.raw.program.FindAssembly(h.assembly)) {
+                                        if (const auto* a = tdoc.raw.program.FindAssembly(h.assembly)) {
                                             if (!asm_n.empty() && a->name != asm_n) continue;
                                         }
-                                        d.handler_id = h.id;
-                                        d.target_kind = core::BuildDiagTargetKind::Statement;
-                                        d.file = title + " › " + sub_n;
-                                        const size_t sp = d.message.find("第 ");
-                                        if (sp != std::string::npos) {
-                                            const int n = std::atoi(d.message.c_str() + sp + std::strlen("第 "));
-                                            if (n > 0) d.line = n;
+                                        auto disp = eobjparse::program::DecodeHandlerCode(h.code, tdoc.raw.Charset());
+                                        const auto stmts = std::move(disp.statements);
+                                        uint32_t off = 0;
+                                        if (!stmts.empty()) {
+                                            const size_t idx = static_cast<size_t>(
+                                                std::min<int32_t>(n_stmt - 1, static_cast<int32_t>(stmts.size()) - 1));
+                                            off = stmts[idx].offset;
+                                        }
+                                        const auto srows = core::collect_handler_statement_rows(h, tdoc.raw.Charset());
+                                        int32_t sidx = -1;
+                                        for (size_t i = 0; i < srows.size(); ++i) {
+                                            if (srows[i].offset == off) { sidx = static_cast<int32_t>(i); break; }
+                                            if (srows[i].offset <= off) sidx = static_cast<int32_t>(i);
+                                        }
+                                        if (sidx < 0) sidx = 0;
+                                        const int32_t rc_ed2 = algui_code_editor_row_count(tab.editor);
+                                        int32_t sub_row2 = -1;
+                                        for (int32_t r = 0; r < rc_ed2; ++r) {
+                                            if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_SUB) continue;
+                                            const char* nm = algui_code_editor_cell_text(tab.editor, r, 0);
+                                            if (!nm) continue;
+                                            std::string_view nv(nm);
+                                            if (nv == sub_n || (nv.size() > sub_n.size() && nv.rfind(sub_n, 0) == 0 &&
+                                                (nv[sub_n.size()] == ',' || nv.compare(sub_n.size(), 3, "，") == 0))) {
+                                                sub_row2 = r;
+                                                break;
+                                            }
+                                        }
+                                        if (sub_row2 >= 0) {
+                                            int32_t cnt = 0;
+                                            for (int32_t r = sub_row2 + 1; r < rc_ed2; ++r) {
+                                                if (algui_code_editor_row_decl_kind(tab.editor, r) == ALGUI_CODE_DECL_SUB) break;
+                                                if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) continue;
+                                                const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
+                                                if (!t) continue;
+                                                std::string_view tv(t);
+                                                while (!tv.empty() && (tv.front() == ' ' || tv.front() == '\t')) tv.remove_prefix(1);
+                                                if (tv.empty()) continue;
+                                                if (cnt == sidx) { mapped_row = r; break; }
+                                                ++cnt;
+                                            }
                                         }
                                         break;
                                     }

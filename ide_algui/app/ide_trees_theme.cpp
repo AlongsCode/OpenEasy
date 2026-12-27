@@ -594,6 +594,45 @@ void rebuild_error_list(IdeApp& app) {
             algui_list_view_set_cell_color(app.err_list, row_idx, 0, inf_code_c);
         }
     }
+    // 文件列按内容宽度动态调整（过长时自动加宽，其余列保持当前宽度）
+    {
+        auto text_units = [](const std::string& s) -> float {
+            float units = 0.0f;
+            for (size_t i = 0; i < s.size();) {
+                const unsigned char c = static_cast<unsigned char>(s[i]);
+                uint32_t cp = c;
+                size_t n = 1;
+                if ((c & 0xE0u) == 0xC0u && i + 1 < s.size()) { cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu); n = 2; }
+                else if ((c & 0xF0u) == 0xE0u && i + 2 < s.size()) { cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(s[i + 2]) & 0x3Fu); n = 3; }
+                else if ((c & 0xF8u) == 0xF0u && i + 3 < s.size()) { cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 12) | ((static_cast<unsigned char>(s[i + 2]) & 0x3Fu) << 6) | (static_cast<unsigned char>(s[i + 3]) & 0x3Fu); n = 4; }
+                i += n;
+                units += (cp >= 0x2E80u) ? 2.0f : 1.0f;
+            }
+            return units;
+        };
+        float max_units = text_units("文件");
+        for (size_t i = 0; i < app.build_diagnostics.size(); ++i) {
+            const auto& r = app.build_diagnostics[i];
+            if (app.err_scope_mode == 1 && !active_doc_title.empty() && !r.file.empty() &&
+                !diag_file_matches_doc_title(r.file, active_doc_title)) continue;
+            if ((r.kind == 0 && !app.filter_err) || (r.kind == 1 && !app.filter_warn) ||
+                (r.kind == 2 && !app.filter_msg)) continue;
+            max_units = std::max(max_units, text_units(r.file));
+        }
+        float file_w = std::max(168.0f, 34.0f + max_units * 7.0f);
+        const float w_code = algui_list_view_column_width(app.err_list, 0);
+        const float w_msg = algui_list_view_column_width(app.err_list, 1);
+        const float w_proj = algui_list_view_column_width(app.err_list, 2);
+        const float w_line = algui_list_view_column_width(app.err_list, 4);
+        const alg_list_column cols[5] = {
+            {"代码", w_code > 0.0f ? w_code : 96.0f, 64, ALG_ALIGN_LEFT, ALG_LIST_COL_SORTABLE | ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+            {"说明", w_msg > 0.0f ? w_msg : 0.0f, 140, ALG_ALIGN_LEFT, ALG_LIST_COL_SORTABLE | ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+            {"项目", w_proj > 0.0f ? w_proj : 132.0f, 80, ALG_ALIGN_LEFT, ALG_LIST_COL_SORTABLE | ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+            {"文件", file_w, 90, ALG_ALIGN_LEFT, ALG_LIST_COL_SORTABLE | ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+            {"行",   w_line > 0.0f ? w_line : 64.0f, 44, ALG_ALIGN_RIGHT, ALG_LIST_COL_SORTABLE | ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+        };
+        algui_list_view_set_column_defs(app.err_list, cols, 5);
+    }
     if (app.err_btn_e) {
         const std::string t = "● 错误 " + std::to_string(cnt_e);
         alg_widget_set_text(app.err_btn_e, t.c_str());

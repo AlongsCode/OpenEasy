@@ -1238,7 +1238,7 @@ int CommandCheck(CommandLine line) {
     if (!semantics.ok()) {
         const std::size_t limit = std::min(errorCount, line.ErrorLimit());
         for (const auto& error : errors | std::views::take(limit))
-            std::cerr << "  " << error.ToString() << '\n';
+            std::cerr << "  " << error.ToString() << " " << easyc::program::FormatDiagnosticLocation(error) << '\n';
         PrintOmitted(errorCount, limit, "--max-errors");
         return 1;
     }

@@ -3,8 +3,31 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
 #include "ide_universal_designer.hpp"
+#include <filesystem>
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace easycore_ide {
+
+// 输出页链接 Ctrl+左键：URL 用默认浏览器打开；路径在资源管理器中打开目录/定位文件，不启动文件本身。
+static void open_console_link_target(int32_t kind, const std::string& target) {
+    if (target.empty()) return;
+#ifdef _WIN32
+    if (kind == ALGUI_CONSOLE_LINK_URL) {
+        const std::wstring w = core::utf8_to_fs_path(target).wstring();
+        ::ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    std::error_code ec;
+    const std::filesystem::path p = core::utf8_to_fs_path(target);
+    if (!std::filesystem::exists(p, ec)) return;
+    std::wstring args = L"/select,\"" + p.wstring() + L"\"";
+    if (std::filesystem::is_directory(p, ec)) args = L"\"" + p.wstring() + L"\"";
+    ::ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+#endif
+}
 
 void show_ide_toast(IdeApp& app, const std::string& msg, int32_t kind) {
     if (!app.window || msg.empty()) return;
@@ -3205,6 +3228,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         algui_console_on_context_menu(app.out_console, [](alg_widget, float wx, float wy, void* u) -> int32_t {
             return show_output_console_context_menu(*static_cast<IdeApp*>(u), wx, wy);
         }, &app);
+        algui_console_on_link(app.out_console, [](alg_widget, int32_t kind, const char* target, void*) {
+            open_console_link_target(kind, target != nullptr ? std::string(target) : std::string());
+        }, nullptr);
     }
     app.out_auto_clear = d_out.find("out_auto_clear");
     if (app.out_auto_clear) {

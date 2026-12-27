@@ -14,42 +14,87 @@
 namespace easycore_ide {
 
 #ifdef _WIN32
-// 把刚打开的资源管理器窗口拉到最前面（IDE 在前台时新窗口常被压在后面）。
-static void bring_explorer_to_front(std::wstring title_leaf) {
-    std::thread([title_leaf = std::move(title_leaf)]() {
-        for (int attempt = 0; attempt < 30; ++attempt) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+static std::vector<HWND> snapshot_top_windows() {
+    std::vector<HWND> out;
+    ::EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto* v = reinterpret_cast<std::vector<HWND>*>(lp);
+            if (!::IsWindowVisible(h)) return TRUE;
+            wchar_t text[256] = {0};
+            if (::GetWindowTextW(h, text, 256) <= 0) return TRUE;
+            if (v->size() < 512u) v->push_back(h);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&out));
+    return out;
+}
+
+static void force_foreground_window(HWND h) {
+    if (h == nullptr) return;
+    const HWND fg = ::GetForegroundWindow();
+    const DWORD fg_tid = fg != nullptr ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD cur_tid = ::GetCurrentThreadId();
+    if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, TRUE);
+    if (::IsIconic(h)) ::ShowWindow(h, SW_RESTORE);
+    ::BringWindowToTop(h);
+    ::SetForegroundWindow(h);
+    if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, FALSE);
+}
+
+// 通用前台处理：不依赖窗口标题/目标类型。启动前快照现有顶层窗口，启动后轮询：
+// 1) 若前台已切到别的进程窗口即完成；2) 找新出现的可见带标题窗口或属于新进程的窗口并拉到最前。
+static void bring_new_window_to_front(DWORD launched_pid, std::vector<HWND> before, HWND ide_hwnd,
+                                      std::wstring fallback_title) {
+    const DWORD self_pid = ::GetCurrentProcessId();
+    std::thread([launched_pid, before = std::move(before), ide_hwnd, fallback_title = std::move(fallback_title),
+                 self_pid]() {
+        for (int attempt = 0; attempt < 50; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            const HWND fg = ::GetForegroundWindow();
+            if (fg != nullptr && fg != ide_hwnd && ::IsWindowVisible(fg)) {
+                DWORD fpid = 0;
+                ::GetWindowThreadProcessId(fg, &fpid);
+                if (fpid != 0 && fpid != self_pid) return;
+            }
             struct Ctx {
-                const std::wstring* leaf;
+                const std::vector<HWND>* before;
+                DWORD launched_pid;
+                DWORD self_pid;
+                HWND ide_hwnd;
+                const std::wstring* fallback;
                 HWND found;
-            } ctx{&title_leaf, nullptr};
+            } ctx{&before, launched_pid, self_pid, ide_hwnd, &fallback_title, nullptr};
             ::EnumWindows(
                 [](HWND h, LPARAM lp) -> BOOL {
                     auto* c = reinterpret_cast<Ctx*>(lp);
-                    if (!::IsWindowVisible(h)) return TRUE;
-                    wchar_t cls[64] = {0};
-                    if (!::GetClassNameW(h, cls, 64)) return TRUE;
-                    if (::lstrcmpW(cls, L"CabinetWClass") != 0) return TRUE;
+                    if (h == c->ide_hwnd || !::IsWindowVisible(h)) return TRUE;
+                    DWORD pid = 0;
+                    ::GetWindowThreadProcessId(h, &pid);
+                    if (pid == 0 || pid == c->self_pid) return TRUE;
+                    if (c->launched_pid != 0 && pid == c->launched_pid) {
+                        c->found = h;
+                        return FALSE;
+                    }
                     wchar_t text[512] = {0};
                     const int n = ::GetWindowTextW(h, text, 512);
                     if (n <= 0) return TRUE;
-                    const std::wstring wt(text, static_cast<size_t>(n));
-                    if (!c->leaf->empty() && wt == *c->leaf) {
+                    if (std::find(c->before->begin(), c->before->end(), h) == c->before->end()) {
                         c->found = h;
                         return FALSE;
+                    }
+                    if (!c->fallback->empty()) {
+                        wchar_t cls[64] = {0};
+                        if (::GetClassNameW(h, cls, 64) && ::lstrcmpW(cls, L"CabinetWClass") == 0 &&
+                            std::wstring(text, static_cast<size_t>(n)) == *c->fallback) {
+                            c->found = h;
+                            return FALSE;
+                        }
                     }
                     return TRUE;
                 },
                 reinterpret_cast<LPARAM>(&ctx));
             if (ctx.found != nullptr) {
-                const HWND fg = ::GetForegroundWindow();
-                const DWORD fg_tid = fg != nullptr ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
-                const DWORD cur_tid = ::GetCurrentThreadId();
-                if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, TRUE);
-                if (::IsIconic(ctx.found)) ::ShowWindow(ctx.found, SW_RESTORE);
-                ::BringWindowToTop(ctx.found);
-                ::SetForegroundWindow(ctx.found);
-                if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, FALSE);
+                force_foreground_window(ctx.found);
                 return;
             }
         }
@@ -61,24 +106,47 @@ static void bring_explorer_to_front(std::wstring title_leaf) {
 static void open_console_link_target(int32_t kind, const std::string& target) {
     if (target.empty()) return;
 #ifdef _WIN32
+    const HWND ide_hwnd = ::GetForegroundWindow();
+    std::vector<HWND> before = snapshot_top_windows();
     ::AllowSetForegroundWindow(ASFW_ANY);
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.nShow = SW_SHOWNORMAL;
+    std::wstring file;
+    std::wstring params;
+    std::wstring fallback;
     if (kind == ALGUI_CONSOLE_LINK_URL) {
-        const std::wstring w = core::utf8_to_fs_path(target).wstring();
-        ::ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        return;
+        file = core::utf8_to_fs_path(target).wstring();
+    } else {
+        std::error_code ec;
+        const std::filesystem::path p = core::utf8_to_fs_path(target);
+        if (!std::filesystem::exists(p, ec)) return;
+        const bool is_dir = std::filesystem::is_directory(p, ec);
+        file = L"explorer.exe";
+        if (is_dir) {
+            params = L"\"" + p.wstring() + L"\"";
+            fallback = p.filename().wstring();
+            if (fallback.empty()) fallback = p.parent_path().filename().wstring();
+        } else {
+            params = L"/select,\"" + p.wstring() + L"\"";
+            fallback = p.parent_path().filename().wstring();
+        }
     }
-    std::error_code ec;
-    const std::filesystem::path p = core::utf8_to_fs_path(target);
-    if (!std::filesystem::exists(p, ec)) return;
-    const bool is_dir = std::filesystem::is_directory(p, ec);
-    std::wstring args = L"/select,\"" + p.wstring() + L"\"";
-    std::wstring leaf = p.filename().wstring();
-    if (is_dir) {
-        args = L"\"" + p.wstring() + L"\"";
-        if (leaf.empty()) leaf = p.parent_path().filename().wstring();
+    sei.lpFile = file.c_str();
+    if (!params.empty()) sei.lpParameters = params.c_str();
+    DWORD pid = 0;
+    if (::ShellExecuteExW(&sei)) {
+        if (sei.hProcess != nullptr) {
+            pid = ::GetProcessId(sei.hProcess);
+            ::CloseHandle(sei.hProcess);
+        }
+    } else {
+        ::ShellExecuteW(nullptr, L"open", file.c_str(), params.empty() ? nullptr : params.c_str(), nullptr,
+                        SW_SHOWNORMAL);
     }
-    ::ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
-    if (!leaf.empty()) bring_explorer_to_front(leaf);
+    bring_new_window_to_front(pid, std::move(before), ide_hwnd, std::move(fallback));
 #endif
 }
 

@@ -611,15 +611,25 @@ void rebuild_error_list(IdeApp& app) {
             return units;
         };
         float max_units = text_units("文件");
+        float max_px = 0.0f;
+        auto consider_file = [&](const std::string& f) {
+            max_units = std::max(max_units, text_units(f));
+            if (app.window) {
+                const float w = alg_window_measure_text(app.window, app.err_list, f.c_str(), 0.0f).w;
+                max_px = std::max(max_px, w);
+            }
+        };
+        consider_file("文件");
         for (size_t i = 0; i < app.build_diagnostics.size(); ++i) {
             const auto& r = app.build_diagnostics[i];
             if (app.err_scope_mode == 1 && !active_doc_title.empty() && !r.file.empty() &&
                 !diag_file_matches_doc_title(r.file, active_doc_title)) continue;
             if ((r.kind == 0 && !app.filter_err) || (r.kind == 1 && !app.filter_warn) ||
                 (r.kind == 2 && !app.filter_msg)) continue;
-            max_units = std::max(max_units, text_units(r.file));
+            consider_file(r.file);
         }
-        float file_w = std::max(168.0f, 34.0f + max_units * 7.0f);
+        float file_w = max_px > 0.0f ? (max_px + 44.0f) : (34.0f + max_units * 8.0f);
+        file_w = std::max(168.0f, file_w);
         const float w_code = algui_list_view_column_width(app.err_list, 0);
         const float w_msg = algui_list_view_column_width(app.err_list, 1);
         const float w_proj = algui_list_view_column_width(app.err_list, 2);

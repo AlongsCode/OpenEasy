@@ -816,7 +816,47 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
                         std::string clean;
                         if (!core::parse_easycl_diagnostic_line(line, tdoc, d, clean)) return;
                         if (d.handler_id != 0) {
-                            const int32_t row = resolve_diagnostic_editor_row(app, tab, d);
+                            int32_t row = -1;
+                            if (d.target_kind == core::BuildDiagTargetKind::Statement) {
+                                if (const auto* h = tdoc.raw.program.FindHandler(d.handler_id)) {
+                                    const auto srows = core::collect_handler_statement_rows(*h, tdoc.raw.Charset());
+                                    int32_t sidx = -1;
+                                    for (size_t i = 0; i < srows.size(); ++i) {
+                                        if (srows[i].offset == d.stmt_offset) { sidx = static_cast<int32_t>(i); break; }
+                                        if (srows[i].offset <= d.stmt_offset) sidx = static_cast<int32_t>(i);
+                                    }
+                                    if (sidx >= 0) {
+                                        const int32_t rc_ed = algui_code_editor_row_count(tab.editor);
+                                        int32_t sub_row = -1;
+                                        for (int32_t r = 0; r < rc_ed; ++r) {
+                                            if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_SUB) continue;
+                                            const char* nm = algui_code_editor_cell_text(tab.editor, r, 0);
+                                            if (!nm) continue;
+                                            std::string_view nv(nm);
+                                            if (nv == h->name || (nv.size() > h->name.size() && nv.rfind(h->name, 0) == 0 &&
+                                                (nv[h->name.size()] == ',' || nv.compare(h->name.size(), 3, "，") == 0))) {
+                                                sub_row = r;
+                                                break;
+                                            }
+                                        }
+                                        if (sub_row >= 0) {
+                                            int32_t cnt = 0;
+                                            for (int32_t r = sub_row + 1; r < rc_ed; ++r) {
+                                                if (algui_code_editor_row_decl_kind(tab.editor, r) == ALGUI_CODE_DECL_SUB) break;
+                                                if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) continue;
+                                                const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
+                                                if (!t) continue;
+                                                std::string_view tv(t);
+                                                while (!tv.empty() && (tv.front() == ' ' || tv.front() == '	')) tv.remove_prefix(1);
+                                                if (tv.empty()) continue;
+                                                if (cnt == sidx) { row = r; break; }
+                                                ++cnt;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (row < 0) row = resolve_diagnostic_editor_row(app, tab, d);
                             if (row >= 0 && row < algui_code_editor_row_count(tab.editor)) {
                                 d.line = row + 1;
                                 d.file = title;

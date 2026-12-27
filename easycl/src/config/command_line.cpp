@@ -271,8 +271,9 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
         return std::unexpected(MakeError("C0001", "--linux-x64 用于 compile/check/reach，不能与其他目标开关同时使用"));
     if ((line.checkX64 || line.emitX64Ir) && line.command != Command::Compile)
         return std::unexpected(MakeError("C0001", "--check-x64 and --emit-x64-ir require compile"));
-    if (parsed.count("source-origin") && (line.command != Command::Compile || line.sourceOrigin.empty()))
-        return std::unexpected(MakeError("C0005", "--source-origin 需要 compile 和非空工程路径"));
+    if (parsed.count("source-origin") &&
+        ((line.command != Command::Compile && line.command != Command::Check) || line.sourceOrigin.empty()))
+        return std::unexpected(MakeError("C0005", "--source-origin 用于 compile/check 和非空工程路径"));
     if (line.staticLink && !targetAware)
         return std::unexpected(MakeError("C0005", "--static 用于 compile/check/reach"));
     if (!line.toolchain.empty() && !targetAware && line.command != Command::ExportEz)

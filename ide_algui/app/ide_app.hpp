@@ -535,6 +535,9 @@ struct IdeApp {
     alg_widget telemetry_view =  0;
     alg_widget telemetry_status_lbl =  0;
     alg_widget grid_cell_tip =  0;
+    float      err_file_natural_w = 168.0f;
+    float      err_msg_natural_w = 200.0f;
+    bool       err_col_metrics_dirty = true;
 
     std::vector<algui::DeclDoc> decl_docs;
     std::vector<alg_widget>    popup_menus;
@@ -1269,6 +1272,7 @@ int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab, 
 void apply_build_diagnostics_to_editor(const IdeApp& app, const DocTabInfo& tab);
 void apply_build_diagnostics_to_all_editors(const IdeApp& app);
 void rebuild_error_list(IdeApp& app);
+void update_error_list_column_widths(IdeApp& app);
 void sync_toolbar_state(IdeApp& app);
 bool toolbar_command_enabled(alg_widget bar, int command);
 void execute_standard_toolbar_command(IdeApp& app, int cmd);

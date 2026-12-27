@@ -4,6 +4,8 @@
 #include "ide_core/ide_lib_hint_table.hpp"
 #include "ide_universal_designer.hpp"
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #ifdef _WIN32
 #include <windows.h>
@@ -3603,7 +3605,14 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         auto& a = *static_cast<IdeApp*>(u);
         layout_title_theme_switch(a);
         layout_ide_find_bar(a);
-        rebuild_error_list(a);
+        if (a.grid_cell_tip) algui_cell_tip_hide(a.grid_cell_tip);
+        // 拖动窗口过程中只更新列宽，不重建行。
+        update_error_list_column_widths(a);
+    }, &app);
+    // 停靠面板拖动分割条时同步重算错误列表列宽（无延迟）。
+    algui_dock_set_arrange_listener(app.dock, [](void* u) {
+        auto& a = *static_cast<IdeApp*>(u);
+        if (a.err_list) update_error_list_column_widths(a);
     }, &app);
     apply_ide_theme(app);
     algui_layout_apply(alg_window_root(app.window));

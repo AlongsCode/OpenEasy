@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include <shlwapi.h>
+#include <cmath>
 #include <cwchar>
 
 namespace iext::list_view {
@@ -37,15 +38,18 @@ bool as_number(const std::wstring& text, double& value) {
     if (text.empty()) return false;
     wchar_t* end = nullptr;
     const double parsed = std::wcstod(text.c_str(), &end);
-    if (end != text.c_str() + text.size()) return false;
+    if (end != text.c_str() + text.size() || !std::isfinite(parsed)) return false;
     value = parsed;
     return true;
 }
 
-// 纯数字按数值比较（“2” < “10”），其余交给系统自然排序规则。
+// 纯数字按数值比较（“2” < “10”），并与非数字分区比较以保证严格弱序无传递环。
 int compare(const std::wstring& left, const std::wstring& right) {
     double a{}, b{};
-    if (as_number(left, a) && as_number(right, b)) return a < b ? -1 : a > b ? 1 : 0;
+    const bool na = as_number(left, a);
+    const bool nb = as_number(right, b);
+    if (na && nb) return a < b ? -1 : a > b ? 1 : 0;
+    if (na != nb) return na ? -1 : 1;
     return StrCmpLogicalW(left.c_str(), right.c_str());
 }
 
@@ -53,6 +57,7 @@ int compare(const std::wstring& left, const std::wstring& right) {
 
 void Window::sort_rows(int column, bool descending) {
     if (!IsWindow(window) || props.view != 3) return;
+    end_edit(true);
     const int columns = std::max(1, Control::columns());
     const int count = ListView_GetItemCount(window);
     column = std::clamp(column, 0, columns - 1);
@@ -121,7 +126,7 @@ void Window::sort_rows(int column, bool descending) {
         }
         if (snapshot.selected) ListView_SetItemState(window, row, LVIS_SELECTED, LVIS_SELECTED);
         if (snapshot.focused) {
-            ListView_SetItemState(window, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_SetItemState(window, row, LVIS_FOCUSED, LVIS_FOCUSED);
             ListView_EnsureVisible(window, row, FALSE);
         }
         ++row;

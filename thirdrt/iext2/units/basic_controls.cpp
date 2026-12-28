@@ -152,10 +152,15 @@ COLORREF parent_around(HWND wnd, int radius) {
 // 这样圆角外侧（四个角）与父窗口完全一致，任何色差造成的方角都不会出现；
 // 父窗口不响应时返回 false，调用方退回纯色填充。
 bool paint_parent_backdrop(HDC dc, HWND window, int w, int h) {
-    static bool busy = false;
+    thread_local bool busy = false;
     HWND parent = GetParent(window);
     if (parent == nullptr || busy)
         return false;
+    struct BusyGuard {
+        bool &flag;
+        explicit BusyGuard(bool &f) : flag(f) { flag = true; }
+        ~BusyGuard() { flag = false; }
+    } guard{busy};
     const COLORREF sentinel = RGB(0xFF, 0x00, 0xFF);
     HBRUSH brush = CreateSolidBrush(sentinel);
     RECT rc{0, 0, w, h};
@@ -164,14 +169,12 @@ bool paint_parent_backdrop(HDC dc, HWND window, int w, int h) {
     POINT org{0, 0};
     ClientToScreen(window, &org);
     ScreenToClient(parent, &org);
-    busy = true;
     const int saved = SaveDC(dc);
     SetViewportOrgEx(dc, -org.x, -org.y, nullptr);
     DWORD_PTR result = 0;
     SendMessageTimeoutW(parent, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc),
                         PRF_CLIENT | PRF_ERASEBKGND, SMTO_ABORTIFHUNG | SMTO_NORMAL, 200, &result);
     RestoreDC(dc, saved);
-    busy = false;
     // 四个角一定落在圆角外面：只要有一角不再是哨兵色，就说明父窗口确实画了背景
     for (int i = 0; i < 4; ++i) {
         const int x = (i & 1) ? w - 1 : 0;
@@ -182,11 +185,14 @@ bool paint_parent_backdrop(HDC dc, HWND window, int w, int h) {
     return false;
 }
 
-// 圆角按钮的离屏缓存：只在尺寸/配色/状态变化时重画一次，WM_PAINT 只做一次 BitBlt
+// 圆角按钮的离屏缓存：只在尺寸/位置/配色/状态变化时重画一次，WM_PAINT 只做一次 BitBlt
 struct RoundCache {
     HDC dc{};
     HBITMAP bmp{};
     HBITMAP old{};
+    HWND parent{};
+    int org_x{};
+    int org_y{};
     int w{};
     int h{};
     int radius{};
@@ -216,7 +222,15 @@ bool paint_round_button(RoundCache *&cache, HWND window, HDC target, int w, int 
     COLORREF fill = face;
     if (dimmed)
         fill = RGB(GetRValue(face) * 86 / 100, GetGValue(face) * 86 / 100, GetBValue(face) * 86 / 100);
-    const bool reuse = cache->dc != nullptr && cache->w == w && cache->h == h &&
+    HWND parent = GetParent(window);
+    POINT org{0, 0};
+    if (parent) {
+        ClientToScreen(window, &org);
+        ScreenToClient(parent, &org);
+    }
+    const bool reuse = cache->dc != nullptr && cache->parent == parent &&
+                       cache->org_x == org.x && cache->org_y == org.y &&
+                       cache->w == w && cache->h == h &&
                        cache->radius == radius && cache->face == fill && cache->border == border &&
                        cache->has_border == has_border;
     if (!reuse) {
@@ -289,6 +303,9 @@ bool paint_round_button(RoundCache *&cache, HWND window, HDC target, int w, int 
                         Gdiplus::UnitPixel);
             g.Flush();
         }
+        cache->parent = parent;
+        cache->org_x = org.x;
+        cache->org_y = org.y;
         cache->w = w;
         cache->h = h;
         cache->radius = radius;
@@ -363,6 +380,10 @@ Reply SuperBtn::message(UINT msg, WPARAM, LPARAM) {
     }
     if (msg == WM_SIZE) {
         update_region();
+        return {};
+    }
+    if (msg == WM_MOVE && num(CornerRadius) > 0) {
+        InvalidateRect(window, nullptr, FALSE);
         return {};
     }
     if (msg == WM_MOUSEMOVE) {

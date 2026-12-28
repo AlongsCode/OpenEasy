@@ -74,7 +74,11 @@ LRESULT CALLBACK list_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR k
         delete slot;
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
-    if (msg != WM_DESTROY) rebind_parent(hwnd, *state);
+    if (msg == WM_DESTROY) {
+        state->end_edit(false);
+    } else {
+        rebind_parent(hwnd, *state);
+    }
     const bool editing = (state->props.editable || state->props.dblClickEdit) &&
         !state->props.hotTrack && state->props.view == 3;
     if (editing) {

@@ -33,6 +33,7 @@ bool cell_bounds(HWND list, int row, int column, RECT& out) {
     RECT column_rect{};
     const HWND header = ListView_GetHeader(list);
     if (header && Header_GetItemRect(header, 0, &column_rect)) {
+        MapWindowPoints(header, list, reinterpret_cast<POINT*>(&column_rect), 2);
         out = {column_rect.left, row_rect.top, column_rect.right, row_rect.bottom};
         return out.right > out.left;
     }
@@ -81,7 +82,8 @@ void finish_edit(EditSlot* slot, bool commit) {
     const bool accept = list->fire(EndEdit, {row});
     list->editingText = std::move(previous);
     list->props.editColumn = -1;
-    if (accept && IsWindow(list->window)) ListView_SetItemText(list->window, row, column, const_cast<wchar_t*>(text.c_str()));
+    if (accept && IsWindow(list->window) && row >= 0 && row < ListView_GetItemCount(list->window))
+        ListView_SetItemText(list->window, row, column, const_cast<wchar_t*>(text.c_str()));
 }
 
 } // namespace
@@ -91,6 +93,7 @@ bool Window::begin_edit(int row, int column) {
     if (row < 0 || row >= ListView_GetItemCount(window)) return false;
     if (column < 0 || column >= std::max(1, Control::columns())) return false;
     end_edit(true);
+    ListView_EnsureVisible(window, row, FALSE);
     RECT cell{};
     if (!cell_bounds(window, row, column, cell)) return false;
     props.editColumn = column;

@@ -6,19 +6,22 @@ namespace {
 using P = Properties;
 using Number = std::int32_t P::*;
 using Blob = edk::bytes P::*;
-using Field = std::variant<Number, Blob>;
+using Field = std::variant<std::monostate, Number, Blob>;
 
-// 属性面板的次序和文件中字段的次序不同。
+// 属性面板的次序和文件中字段的次序不同；新增属性严格追加在 EditingText 之后以保持旧 .e/.ec 索引兼容。
 constexpr Field panel[] = {
     &P::border, &P::textColor, &P::textBackColor, &P::backColor, &P::font,
     &P::view, &P::align, &P::autoArrange, &P::wrapText, &P::columns, &P::noHeader,
     &P::headerImages, &P::clickableHeader, &P::fullRow, &P::grid, &P::dragColumns,
     &P::images, &P::stateImages, &P::hotTrack, &P::handCursor, &P::underlineCold,
-    &P::underlineHot, &P::editable, &P::dblClickEdit, &P::sort, &P::checkBoxes, &P::flatScroll,
-    &P::singleSelect, &P::current, &P::showSelection, &P::items, &P::sortOnClick,
-    &P::alternate, &P::alternateColor, &P::alternateColor2, &P::editColumn
+    &P::underlineHot, &P::editable, &P::sort, &P::checkBoxes, &P::flatScroll,
+    &P::singleSelect, &P::current, &P::showSelection, &P::items,
+    std::monostate{}, // Property::EditingText (index 30, 由 window.cpp::get_property 直接处理)
+    &P::dblClickEdit, &P::sortOnClick, &P::alternate, &P::alternateColor,
+    &P::alternateColor2, &P::editColumn
 };
-static_assert(std::size(panel) == static_cast<int>(Property::EditingText));
+static_assert(static_cast<int>(Property::EditingText) == 30);
+static_assert(std::size(panel) == static_cast<int>(Property::EditColumn) + 1);
 
 constexpr Number archived_numbers[] = {
     &P::border, &P::textColor, &P::textBackColor, &P::backColor, &P::view, &P::align,
@@ -207,7 +210,7 @@ void Properties::convert(abi::pfn_cnv_t convert, std::intptr_t param) {
 
 bool Properties::get(Property index, abi::unit_property_value& value) {
     const auto slot = static_cast<std::size_t>(index);
-    if (slot >= std::size(panel)) return false;
+    if (slot >= std::size(panel) || std::holds_alternative<std::monostate>(panel[slot])) return false;
     if (auto field = std::get_if<Number>(&panel[slot])) {
         value.m_int = this->*(*field);
     } else {
@@ -219,7 +222,8 @@ bool Properties::get(Property index, abi::unit_property_value& value) {
 
 bool Properties::set(Property index, const abi::unit_property_value& value) {
     const auto slot = static_cast<std::size_t>(index);
-    if (slot >= std::size(panel)) return false;
+    if (slot >= std::size(panel) || std::holds_alternative<std::monostate>(panel[slot])) return false;
+    if (index == Property::EditColumn) return false;
     if (auto field = std::get_if<Number>(&panel[slot])) {
         int n = value.m_int;
         switch (index) {

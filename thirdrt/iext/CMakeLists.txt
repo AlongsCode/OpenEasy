@@ -16,7 +16,8 @@ file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
 file(GLOB native_units CONFIGURE_DEPENDS "units/*.cpp")
 set(list_view ${native_units} list_view/window.cpp list_view/appearance.cpp list_view/properties.cpp
-              list_view/events.cpp list_view/control.cpp)
+              list_view/events.cpp list_view/control.cpp list_view/sorting.cpp list_view/editing.cpp
+              list_view/data_io.cpp)
 
 add_library(edk_dynamic SHARED library.cpp ${list_view} ${commands} ${records})
 set_target_properties(edk_dynamic PROPERTIES PREFIX "" OUTPUT_NAME "${library_name}"

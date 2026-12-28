@@ -10,7 +10,8 @@ enum class Property {
     WrapText, Columns, NoHeader, HeaderImages, ClickableHeader, FullRow, Grid,
     DragColumns, Images, StateImages, HotTrack, HandCursor, UnderlineCold,
     UnderlineHot, Editable, Sort, CheckBoxes, FlatScroll, SingleSelect,
-    Current, ShowSelection, Items, EditingText
+    Current, ShowSelection, Items, SortOnClick, Alternate, AlternateColor,
+    EditColumn, EditingText
 };
 
 struct Properties {
@@ -20,6 +21,7 @@ struct Properties {
     std::int32_t hotTrack = 0, handCursor = 1, underlineHot = 1, underlineCold = 1;
     std::int32_t editable = 0, sort = 0, checkBoxes = 0, flatScroll = 0;
     std::int32_t singleSelect = 1, current = -1, showSelection = 0;
+    std::int32_t sortOnClick = 0, alternate = 0, alternateColor = 0xFCFAF7, editColumn = -1;
     edk::bytes font, headerImages, images, columns, stateImages, items;
 
     static Properties load(abi::byte_t* data, int size);

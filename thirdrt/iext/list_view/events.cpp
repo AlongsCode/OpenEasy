@@ -3,9 +3,6 @@
 
 namespace iext::list_view {
 namespace {
-enum Event { CurrentChanged, Activated, ColumnClicked, HotTrack, LeftClick, RightClick,
-             BeginEdit, EndEdit, CheckChanged };
-
 using State = std::shared_ptr<Window>;
 constexpr UINT_PTR list_subclass = 1;
 
@@ -24,7 +21,9 @@ LRESULT CALLBACK parent_proc(HWND parent, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     if (msg == WM_NOTIFY && lp) {
         const auto& header = *reinterpret_cast<const NMHDR*>(lp);
         if (header.hwndFrom == child_hwnd && IsWindow(child_hwnd)) {
-            if (auto state = window_state(child_hwnd); state && !state->id.design) {
+            // 设计期只放行自绘通知，使“隔行变色”在设计器中也能看到效果。
+            if (auto state = window_state(child_hwnd);
+                state && (!state->id.design || header.code == NM_CUSTOMDRAW)) {
                 try {
                     if (auto result = Window::on_notify(state, header)) return *result;
                 } catch (const std::exception& ex) {
@@ -76,6 +75,17 @@ LRESULT CALLBACK list_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR k
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
     if (msg != WM_DESTROY) rebind_parent(hwnd, *state);
+    if (state->props.editable && !state->props.hotTrack && state->props.view == 3) {
+        if (msg == WM_LBUTTONDBLCLK) {
+            LVHITTESTINFO hit{};
+            hit.pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            if (ListView_SubItemHitTest(hwnd, &hit) >= 0 && hit.iItem >= 0 && hit.iSubItem > 0 &&
+                state->begin_edit(hit.iItem, hit.iSubItem))
+                return 0;
+        } else if (msg == WM_VSCROLL || msg == WM_HSCROLL || msg == WM_MOUSEWHEEL) {
+            state->end_edit(true); // 滚动时先结束编辑，避免编辑框停在错误的行上。
+        }
+    }
     const int row = state->props.checkBoxes && !state->id.design ? checkbox_input_row(hwnd, msg, wp, lp) : -1;
     const auto before = row < 0 ? 0 : ListView_GetItemState(hwnd, row, LVIS_STATEIMAGEMASK);
     const auto result = DefSubclassProc(hwnd, msg, wp, lp);
@@ -113,6 +123,30 @@ bool watch_window(const State& state) {
     return SetWindowSubclass(state->owner, parent_proc, reinterpret_cast<UINT_PTR>(state->window), 0) != FALSE;
 }
 
+namespace {
+COLORREF alternate_color(const Properties& p) {
+    if (p.alternateColor != CLR_DEFAULT) return p.alternateColor;
+    const auto base = p.backColor == CLR_DEFAULT ? GetSysColor(COLOR_BTNFACE) : p.backColor;
+    return RGB(GetRValue(base) * 96 / 100, GetGValue(base) * 96 / 100, GetBValue(base) * 96 / 100);
+}
+} // namespace
+
+std::optional<LRESULT> custom_draw(const std::shared_ptr<Window>& state, const NMLVCUSTOMDRAW& draw) {
+    if (!state->props.alternate) return std::nullopt;
+    switch (draw.nmcd.dwDrawStage) {
+    case CDDS_PREPAINT:
+        return CDRF_NOTIFYITEMDRAW;
+    case CDDS_ITEMPREPAINT: {
+        if ((static_cast<int>(draw.nmcd.dwItemSpec) & 1) == 0) return CDRF_DODEFAULT;
+        if (draw.nmcd.uItemState & (CDIS_SELECTED | CDIS_HOT | CDIS_FOCUS)) return CDRF_DODEFAULT;
+        const_cast<NMLVCUSTOMDRAW&>(draw).clrTextBk = alternate_color(state->props);
+        return CDRF_NEWFONT;
+    }
+    default:
+        return std::nullopt;
+    }
+}
+
 bool Window::fire(int event, std::initializer_list<int> args) const {
     abi::event_notify message{};
     message.m_dwFormId = id.form;
@@ -143,12 +177,25 @@ std::optional<LRESULT> Window::on_notify(const std::shared_ptr<Window>& route, c
 
     const auto state = route; // 事件和同步查询可能重入并销毁窗口。
     switch (header.code) {
+    case NM_CUSTOMDRAW:
+        if (const auto painted = custom_draw(state, reinterpret_cast<const NMLVCUSTOMDRAW&>(header)))
+            return *painted;
+        break;
     case LVN_ITEMACTIVATE: state->fire(Activated); break;
-    case LVN_COLUMNCLICK: state->fire(ColumnClicked, {reinterpret_cast<const NMLISTVIEW&>(header).iSubItem}); break;
+    case LVN_COLUMNCLICK: {
+        const int column = reinterpret_cast<const NMLISTVIEW&>(header).iSubItem;
+        if (state->props.sortOnClick && state->props.view == 3 && column >= 0) {
+            const bool descending = state->sortColumn == column && !state->sortDescending;
+            state->sort_rows(column, descending);
+        }
+        state->fire(ColumnClicked, {column});
+        break;
+    }
     case LVN_HOTTRACK: state->fire(HotTrack, {reinterpret_cast<const NMLISTVIEW&>(header).iItem}); break;
     case NM_CLICK: state->fire(LeftClick); break;
     case NM_RCLICK: state->fire(RightClick); break;
     case LVN_BEGINLABELEDITW:
+        state->props.editColumn = 0;
         return !state->fire(BeginEdit, {reinterpret_cast<const NMLVDISPINFOW&>(header).item.iItem});
     case LVN_ENDLABELEDITW: {
         const auto& item = reinterpret_cast<const NMLVDISPINFOW&>(header).item;
@@ -156,6 +203,7 @@ std::optional<LRESULT> Window::on_notify(const std::shared_ptr<Window>& route, c
         state->editingText = edk::os::from_wide(item.pszText ? item.pszText : state->caption(item.iItem, 0));
         const bool accept = state->fire(EndEdit, {item.iItem});
         state->editingText = std::move(previous);
+        state->props.editColumn = -1;
         return item.pszText && accept;
     }
     case LVN_GETINFOTIPW: {

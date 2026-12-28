@@ -4,7 +4,7 @@
 namespace {
 
 // 原库成员命令的编号顺序。
-constexpr std::int32_t methods[] = {48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82};
+constexpr std::int32_t methods[] = {48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 90, 91, 92};
 
 constexpr abi::unit_property properties[] = {
     { .m_szName = "左边", .m_szEgName = "left",
@@ -121,6 +121,18 @@ constexpr abi::unit_property properties[] = {
     { .m_szName = "表项", .m_szEgName = nullptr,
       .m_szExplain = "本属性指定列表框中的各表项", .m_shtType = abi::PropertyKind::Customize,
       .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
+    { .m_szName = "点击表头排序", .m_szEgName = "SortOnColClick",
+      .m_szExplain = "本属性指定在报表列表框中单击表头列时是否自动按该列排序。首次单击按升序排列，再次单击同一列则在升序和降序之间切换，并在表头显示排序箭头", .m_shtType = abi::PropertyKind::Bool,
+      .m_wState = abi::PropertyState::HasIndent, .m_szzPickStr = nullptr },
+    { .m_szName = "隔行变色", .m_szEgName = "AlternateColor",
+      .m_szExplain = "本属性指定是否将奇数行的背景显示为“隔行背景色”，以便于横向阅读", .m_shtType = abi::PropertyKind::Bool,
+      .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
+    { .m_szName = "隔行背景色", .m_szEgName = "AlternateBackColor",
+      .m_szExplain = "本属性指定“隔行变色”属性为真时奇数行所使用的背景色", .m_shtType = abi::PropertyKind::ColorBack,
+      .m_wState = abi::PropertyState::HasIndent, .m_szzPickStr = nullptr },
+    { .m_szName = "正在编辑列", .m_szEgName = nullptr,
+      .m_szExplain = "本属性仅在运行时有效，用于在“开始编辑”、“结束编辑”事件中得知正在编辑的单元格列索引，从 0 开始", .m_shtType = abi::PropertyKind::Int,
+      .m_wState = abi::PropertyState::ReadOnly, .m_szzPickStr = nullptr },
     { .m_szName = "结束编辑文本", .m_szEgName = nullptr,
       .m_szExplain = "本属性仅在运行时有效，用作为“结束编辑”事件的处理子程序提供标题被编辑后的内容", .m_shtType = abi::PropertyKind::Text,
       .m_wState = abi::PropertyState::ReadOnly, .m_szzPickStr = nullptr },
@@ -187,13 +199,13 @@ const abi::lib_data_type_info dataType{
     .m_szName = "超级列表框",
     .m_szEgName = "ListView",
     .m_szExplain = nullptr,
-    .m_nCmdCount = 35,
+    .m_nCmdCount = 38,
     .m_pnCmdsIndex = methods,
     .m_dwState = abi::DataTypeState::WindowUnit,
     .m_dwUnitBmpID = 2019u,
     .m_nEventCount = 9,
     .m_pEventBegin = reinterpret_cast<const abi::event_info2*>(events),
-    .m_nPropertyCount = 39,
+    .m_nPropertyCount = 43,
     .m_pPropertyBegin = properties,
     .m_pfnGetInterface = &iext_GetInterface_ListView,
     .m_nElementCount = 0,

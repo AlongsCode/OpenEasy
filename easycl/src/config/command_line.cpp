@@ -25,7 +25,7 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
     parser.custom_help("[command] [source.e|file.eproj|ez_dir] [options]");
     parser.positional_help("");
     parser.add_options()
-        ("command", "命令：compile / check / export-ez / dump / info / version",
+        ("command", "命令：compile / check / doctor / export-ez / dump / info / version",
          cxxopts::value<std::string>()->default_value(""))
         ("source", "源文件（.e）、e26 工程清单（.eproj）或 e26 工程目录", cxxopts::value<std::string>()->default_value(""))
         ("dest", "导出目标路径（export-ez：.eproj 文件或目录）", cxxopts::value<std::string>()->default_value(""))
@@ -121,6 +121,8 @@ Command ToCommand(const std::string& text) {
         return Command::Search;
     if (text == "export-ez")
         return Command::ExportEz;
+    if (text == "doctor")
+        return Command::Doctor;
     if (text == "version")
         return Command::Version;
     return Command::None;
@@ -209,10 +211,10 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     line.command = ToCommand(line.commandText);
     if (line.command == Command::None)
         return std::unexpected(MakeError("C0002", "未知命令：" + line.commandText +
-                                                       "（可用：compile / export-ez / outline / source / search / "
+                                                       "（可用：compile / doctor / export-ez / outline / source / search / "
                                                        "dump / check / info / ast / refs / "
                                                        "scan / reach / merge / version）"));
-    if (line.command != Command::Version && line.source.empty())
+    if (line.command != Command::Version && line.command != Command::Doctor && line.source.empty())
         return std::unexpected(MakeError("C0003", "命令 " + line.commandText + " 需要源文件（.e）、.eproj 清单或 e26 工程目录"));
     if (line.command == Command::ExportEz) {
         if (!destPositional.empty() && !line.output.empty())
@@ -285,8 +287,8 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
         return std::unexpected(MakeError("C0005", "--source-origin 用于 compile/check 和非空工程路径"));
     if (line.staticLink && !targetAware)
         return std::unexpected(MakeError("C0005", "--static 用于 compile/check/reach"));
-    if (!line.toolchain.empty() && !targetAware && line.command != Command::ExportEz)
-        return std::unexpected(MakeError("C0005", "--toolchain 用于 compile/check/reach/export-ez"));
+    if (!line.toolchain.empty() && !targetAware && line.command != Command::ExportEz && line.command != Command::Doctor)
+        return std::unexpected(MakeError("C0005", "--toolchain 用于 compile/check/reach/export-ez/doctor"));
     if (line.command == Command::Compile && line.output.empty())
         return std::unexpected(MakeError("C0003", "compile 需要 -o 指定输出文件"));
     if (line.command != Command::Compile && line.command != Command::ExportEz && !line.output.empty())

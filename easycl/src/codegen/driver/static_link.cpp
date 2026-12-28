@@ -1,5 +1,6 @@
 #include "driver/static_link.hpp"
 #include "../../../../tools/toolchain/android_paths.hpp"
+#include "../../../../tools/toolchain/desktop_paths.hpp"
 #include "driver/android_aar.hpp"
 #include "driver/llvm_debug_map.hpp"
 #include "driver/pe_link_utils.hpp"
@@ -214,73 +215,22 @@ void runProcess(const fs::path &executable,
         throw std::runtime_error(text::WideToUtf8(executable.wstring()) + ": exit " + std::to_string(code));
 }
 
-fs::path resolveClangExecutable(const fs::path &installRoot) {
-    const std::wstring exeName = L"clang.exe";
-    auto tryCandidate = [&](const fs::path &candidate) -> fs::path {
-        if (candidate.empty()) return {};
-        if (fs::is_regular_file(candidate)) return candidate;
-        if (fs::is_directory(candidate) && fs::is_regular_file(candidate / exeName))
-            return candidate / exeName;
-        return {};
-    };
-
-    if (!installRoot.empty() && fs::is_regular_file(installRoot / L"portable")) {
-        if (const auto bundled = tryCandidate(installRoot / L"tools/llvm/bin" / exeName); !bundled.empty())
-            return bundled;
-    }
-
-    // 1. 环境变量显式覆盖（EASYCORE_CLANG）
-    if (const std::wstring envClang = getEnvWide(L"EASYCORE_CLANG"); !envClang.empty()) {
-        if (auto found = tryCandidate(fs::path(envClang)); !found.empty()) return found;
-    }
-
-    // 2. 工具链安装根目录下的 llvm/bin（支持 --toolchain 指向自定义精简目录）
-    if (!installRoot.empty()) {
-        for (const fs::path &dir : {installRoot / L"tools\\llvm\\bin", installRoot / L"llvm\\bin"}) {
-            if (auto found = tryCandidate(dir / exeName); !found.empty()) return found;
-        }
-    }
-
-    // 3. 随附目录（easycl.exe 同目录及邻近 llvm/bin）
+fs::path currentExecutableDir() {
     wchar_t selfPath[32768] = {};
     const DWORD selfLen = GetModuleFileNameW(nullptr, selfPath, static_cast<DWORD>(std::size(selfPath)));
-    if (selfLen > 0 && selfLen < std::size(selfPath)) {
-        const fs::path selfDir = fs::path(selfPath).parent_path();
-        for (const fs::path &dir : {selfDir, selfDir / L"llvm\\bin", selfDir.parent_path() / L"llvm\\bin",
-                                    selfDir.parent_path() / L"tools\\llvm\\bin"}) {
-            if (auto found = tryCandidate(dir / exeName); !found.empty()) return found;
-        }
-    }
+    if (selfLen > 0 && selfLen < std::size(selfPath))
+        return fs::path(selfPath).parent_path();
+    return {};
+}
 
-    // 4. 系统 PATH
-    wchar_t foundPath[32768] = {};
-    if (SearchPathW(nullptr, exeName.c_str(), nullptr, static_cast<DWORD>(std::size(foundPath)), foundPath, nullptr) > 0) {
-        if (auto found = tryCandidate(foundPath); !found.empty()) return found;
-    }
-
-    // 5. 常见系统安装目录动态探测（不硬编码本机路径；x86 进程需同时查 ProgramW6432 与 ProgramFiles）
-    for (const wchar_t *envName : {L"ProgramW6432", L"ProgramFiles"}) {
-        const std::wstring pf = getEnvWide(envName);
-        if (pf.empty()) continue;
-        if (auto found = tryCandidate(fs::path(pf) / L"LLVM\\bin" / exeName); !found.empty()) return found;
-        const fs::path vsRoot = fs::path(pf) / L"Microsoft Visual Studio";
-        std::error_code ec;
-        if (fs::is_directory(vsRoot, ec) && !ec) {
-            for (const auto &year : fs::directory_iterator(vsRoot, ec)) {
-                if (!year.is_directory(ec)) continue;
-                for (const auto &ed : fs::directory_iterator(year.path(), ec)) {
-                    if (!ed.is_directory(ec)) continue;
-                    for (const wchar_t *sub : {L"VC\\Tools\\Llvm\\x64\\bin", L"VC\\Tools\\Llvm\\bin"}) {
-                        if (auto found = tryCandidate(ed.path() / sub / exeName); !found.empty())
-                            return found;
-                    }
-                }
-            }
-        }
-    }
-
-    throw std::runtime_error("找不到 " + text::WideToUtf8(exeName) +
-                             "：请随附到 tools/llvm/bin、加入 PATH，或设置环境变量 EASYCORE_CLANG。");
+fs::path resolveClangExecutable(const fs::path &installRoot) {
+    const auto probe = openeasy::desktop_paths::find_clang(installRoot, currentExecutableDir());
+    if (!probe.exe.empty())
+        return probe.exe;
+    std::string msg = "找不到兼容的 clang.exe（需要 LLVM 15+）：请随附到 tools/llvm/bin、加入 PATH，或设置 OPENEASY_CLANG。";
+    if (!probe.skipped.empty())
+        msg += " 已跳过旧版：" + text::WideToUtf8(probe.skipped.front());
+    throw std::runtime_error(msg);
 }
 
 void compileProgramIr(const fs::path &stagePath, const std::string &llvmModule,
@@ -443,111 +393,13 @@ struct LldInvocation {
     std::vector<std::wstring> prefixArgs;
 };
 
-bool isMultiCallLld(const fs::path &exe) {
-    return !exe.empty() && _wcsicmp(exe.filename().c_str(), L"lld.exe") == 0;
-}
-
-LldInvocation makeLldInvocation(const fs::path &exe, const wchar_t *flavor) {
-    LldInvocation inv;
-    inv.exe = exe;
-    if (isMultiCallLld(exe))
-        inv.prefixArgs = {L"-flavor", flavor};
-    return inv;
-}
-
 bool isLegacyVc6Path(const fs::path &p) {
     std::wstring lower = p.wstring();
     for (wchar_t &ch : lower)
         ch = static_cast<wchar_t>(std::towlower(ch));
     return lower.find(L"\\vc98\\") != std::wstring::npos ||
            lower.find(L"/vc98/") != std::wstring::npos ||
-           lower.ends_with(L"\\vc98") || lower.ends_with(L"/vc98") ||
-           lower.find(L"\\vc98\\lib") != std::wstring::npos;
-}
-
-fs::path findMsvcToolRootFromLinker(const fs::path &linkerPath, bool x64) {
-    // ...\VC\Tools\MSVC\<ver>\bin\Hostx86\x86\link.exe -> ...\VC\Tools\MSVC\<ver>
-    // 必须校验目标架构的 libcmt.lib，避免标准 LLVM 安装目录（同样含 lib/ 与 include/）被误判为 MSVC。
-    const wchar_t *crtRel = x64 ? L"lib/x64/libcmt.lib" : L"lib/x86/libcmt.lib";
-    fs::path cur = linkerPath.parent_path();
-    for (int depth = 0; depth < 6 && !cur.empty(); ++depth) {
-        if (fs::is_regular_file(cur / crtRel))
-            return cur;
-        cur = cur.parent_path();
-    }
-    return {};
-}
-
-fs::path programFilesX86() {
-    fs::path path(getEnvWide(L"ProgramFiles(x86)"));
-    return path.empty() ? fs::path(getEnvWide(L"ProgramFiles")) : path;
-}
-
-fs::path findInstalledMsvc(const fs::path &stagePath, bool x64) {
-    const wchar_t *crtRel = x64 ? L"lib/x64/libcmt.lib" : L"lib/x86/libcmt.lib";
-    const fs::path envRoot(getEnvWide(L"VCToolsInstallDir"));
-    if (!envRoot.empty() && fs::is_regular_file(envRoot / crtRel)) return envRoot;
-
-    const auto programFiles = programFilesX86();
-    if (programFiles.empty()) return {};
-    const auto vswhere = programFiles / L"Microsoft Visual Studio/Installer/vswhere.exe";
-    if (!fs::is_regular_file(vswhere)) return {};
-    const auto log = stagePath / L"vswhere.log";
-    try {
-        runProcess(vswhere, quoteArg(vswhere.wstring()) +
-            L" -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
-            L" -property installationPath -utf8", stagePath, nullptr, log, false, false);
-    } catch (const std::runtime_error &) {
-        return {};
-    }
-    std::ifstream installations(log);
-    std::string installation, version;
-    if (!std::getline(installations, installation) || installation.empty()) return {};
-    const fs::path vc = fs::path(decodeNarrowToWide(installation)) / L"VC";
-    std::ifstream versionFile(vc / L"Auxiliary/Build/Microsoft.VCToolsVersion.default.txt");
-    if (!(versionFile >> version)) return {};
-    const auto root = vc / L"Tools/MSVC" / version;
-    return fs::is_regular_file(root / crtRel) ? root : fs::path{};
-}
-
-fs::path findWindowsSdkLibRoot(bool x64) {
-    const wchar_t *umKernel = x64 ? L"um/x64/kernel32.lib" : L"um/x86/kernel32.lib";
-    const wchar_t *ucrtLib = x64 ? L"ucrt/x64/libucrt.lib" : L"ucrt/x86/libucrt.lib";
-    const auto usable = [&](const fs::path &root) {
-        return fs::is_regular_file(root / umKernel) &&
-               fs::is_regular_file(root / ucrtLib);
-    };
-
-    const fs::path envSdk(getEnvWide(L"WindowsSdkDir"));
-    const auto envVersion = getEnvWide(L"WindowsSDKLibVersion");
-    if (!envSdk.empty() && !envVersion.empty()) {
-        const auto selected = envSdk / L"Lib" / envVersion;
-        if (usable(selected)) return selected;
-    }
-
-    const auto findVersion = [&](const fs::path &sdkRoot) {
-        fs::path best;
-        std::error_code error;
-        for (fs::directory_iterator it(sdkRoot / L"Lib", error), end; !error && it != end; it.increment(error)) {
-            if (it->path().filename() > best.filename() && usable(it->path())) best = it->path();
-        }
-        return best;
-    };
-    if (!envSdk.empty()) {
-        if (const auto path = findVersion(envSdk); !path.empty()) return path;
-    }
-
-    constexpr auto key = L"SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots";
-    for (const DWORD view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY}) {
-        wchar_t value[MAX_PATH] = {};
-        DWORD size = sizeof(value);
-        if (::RegGetValueW(HKEY_LOCAL_MACHINE, key, L"KitsRoot10", RRF_RT_REG_SZ | view,
-                          nullptr, value, &size) == ERROR_SUCCESS && *value) {
-            if (const auto path = findVersion(value); !path.empty()) return path;
-        }
-    }
-    const auto programFiles = programFilesX86();
-    return programFiles.empty() ? fs::path{} : findVersion(programFiles / L"Windows Kits/10");
+           lower.ends_with(L"\\vc98") || lower.ends_with(L"/vc98");
 }
 
 std::vector<std::wstring> collectLibraryDependencies(const Libraries &libs, const std::set<u32> &usedLibraries,
@@ -588,9 +440,10 @@ std::vector<std::wstring> collectLibraryDependencies(const Libraries &libs, cons
 std::vector<wchar_t> buildWindowsLinkerEnv(const fs::path &installRoot,
                                            const fs::path &linkerPath,
                                            const std::vector<fs::path> &staticLibDirs,
-                                           const fs::path &stagePath,
+                                           [[maybe_unused]] const fs::path &stagePath,
                                            bool x64,
                                            bool *hasCrtOut = nullptr) {
+    namespace dp = openeasy::desktop_paths;
     std::vector<fs::path> libraryDirs;
     auto appendLib = [&](const fs::path &dir) {
         if (dir.empty() || !fs::is_directory(dir)) return;
@@ -615,21 +468,14 @@ std::vector<wchar_t> buildWindowsLinkerEnv(const fs::path &installRoot,
         });
     };
 
-    const wchar_t *const bundledRels[2] = {
-        x64 ? L"tools\\sdk\\lib\\x64" : L"tools\\sdk\\lib\\x86",
-        x64 ? L"tools\\lib\\x64" : L"tools\\lib\\x86",
-    };
-    for (const wchar_t *rel : bundledRels) {
-        const fs::path bundledLib = (installRoot / rel).lexically_normal();
-        if (fs::is_directory(bundledLib))
-            appendLib(bundledLib);
-    }
-    if (const auto msvcRoot = findMsvcToolRootFromLinker(linkerPath, x64); !msvcRoot.empty())
-        appendLib(msvcRoot / (x64 ? L"lib/x64" : L"lib/x86"));
+    // 1) 优先随包下载的 tools/sdk/lib/<arch>
+    const fs::path bundledLib = (installRoot / (x64 ? L"tools\\sdk\\lib\\x64" : L"tools\\sdk\\lib\\x86")).lexically_normal();
+    if (fs::is_directory(bundledLib))
+        appendLib(bundledLib);
 
-    // 仅当显式处于匹配目标架构的 VS 开发者命令行时才优先沿用环境 LIB；
-    // 否则先探测现代 MSVC 与 Windows SDK，再把过滤掉旧 VC98 的环境 LIB 放最后作为兜底，
-    // 彻底避免旧易语言/VC6 全局 LIB=...\VC98\LIB 抢先解析或污染 64 位链接。
+    // 2) 仅当显式处于匹配目标架构的 VS 开发者命令行时才优先沿用环境 LIB；
+    // 否则先探测现代 MSVC 与 Windows SDK（与 easy_toolchain 共用 desktop_paths.hpp），
+    // 再把过滤掉旧 VC98 的环境 LIB 放最后作为兜底。
     const auto targetArch = getEnvWide(L"VSCMD_ARG_TGT_ARCH");
     const bool explicitMatchingVsCmd = !targetArch.empty() &&
         (x64 ? (_wcsicmp(targetArch.c_str(), L"x64") == 0 || _wcsicmp(targetArch.c_str(), L"amd64") == 0)
@@ -637,15 +483,14 @@ std::vector<wchar_t> buildWindowsLinkerEnv(const fs::path &installRoot,
     if (explicitMatchingVsCmd)
         appendAmbientLibFiltered();
 
-    if (!hasLibrary(L"libcmt.lib") || !hasLibrary(L"libvcruntime.lib") ||
-        !hasLibrary(L"libcpmt.lib")) {
-        if (const auto msvcRoot = findInstalledMsvc(stagePath, x64); !msvcRoot.empty())
-            appendLib(msvcRoot / (x64 ? L"lib/x64" : L"lib/x86"));
+    if (!hasLibrary(L"libcmt.lib") || !hasLibrary(L"libvcruntime.lib") || !hasLibrary(L"libcpmt.lib")) {
+        if (const auto msvc = dp::find_msvc(installRoot, x64, linkerPath); !msvc.libDir.empty())
+            appendLib(msvc.libDir);
     }
-    if (!hasLibrary(L"kernel32.lib") || !hasLibrary(L"libucrt.lib")) {
-        if (const auto sdk = findWindowsSdkLibRoot(x64); !sdk.empty()) {
-            appendLib(sdk / (x64 ? L"um/x64" : L"um/x86"));
-            appendLib(sdk / (x64 ? L"ucrt/x64" : L"ucrt/x86"));
+    if (!hasLibrary(L"kernel32.lib") || !hasLibrary(L"user32.lib") || !hasLibrary(L"libucrt.lib")) {
+        if (const auto sdk = dp::find_windows_sdk(installRoot, x64); !sdk.umLibDir.empty()) {
+            appendLib(sdk.umLibDir);
+            appendLib(sdk.ucrtLibDir);
         }
     }
     if (targetArch.empty())
@@ -691,90 +536,19 @@ edk::bytes finalizeLinkedImage(const fs::path &stageOutputPath,
 }
 
 LldInvocation resolveLldElfInvocation(const fs::path &clangExe, const fs::path &installRoot) {
-    auto tryFile = [](const fs::path &p) -> fs::path {
-        std::error_code ec;
-        return (!p.empty() && fs::is_regular_file(p, ec) && !ec) ? p : fs::path{};
-    };
-    auto tryDir = [&](const fs::path &dir) -> fs::path {
-        if (dir.empty()) return {};
-        if (auto f = tryFile(dir / L"ld.lld.exe"); !f.empty()) return f;
-        if (auto f = tryFile(dir / L"lld.exe"); !f.empty()) return f;
-        return {};
-    };
-    if (!installRoot.empty() && fs::is_regular_file(installRoot / L"portable")) {
-        if (auto f = tryDir(installRoot / L"tools\\llvm\\bin"); !f.empty())
-            return makeLldInvocation(f, L"gnu");
-    }
-    if (const std::wstring envLld = getEnvWide(L"EASYCORE_LLD"); !envLld.empty()) {
-        const fs::path p(envLld);
-        if (auto f = tryFile(p); !f.empty()) return makeLldInvocation(f, L"gnu");
-        std::error_code ec;
-        if (fs::is_directory(p, ec) && !ec) {
-            if (auto f = tryDir(p); !f.empty()) return makeLldInvocation(f, L"gnu");
-        }
-    }
-    if (clangExe.has_parent_path()) {
-        if (auto f = tryDir(clangExe.parent_path()); !f.empty())
-            return makeLldInvocation(f, L"gnu");
-    }
-    if (!installRoot.empty()) {
-        for (const fs::path &dir : {installRoot / L"tools\\llvm\\bin", installRoot / L"llvm\\bin"}) {
-            if (auto f = tryDir(dir); !f.empty()) return makeLldInvocation(f, L"gnu");
-        }
-    }
-    for (const wchar_t *exeName : {L"ld.lld.exe", L"lld.exe"}) {
-        wchar_t foundPath[32768] = {};
-        if (SearchPathW(nullptr, exeName, nullptr, static_cast<DWORD>(std::size(foundPath)), foundPath, nullptr) > 0) {
-            if (auto f = tryFile(fs::path(foundPath)); !f.empty()) return makeLldInvocation(f, L"gnu");
-        }
-    }
-    throw std::runtime_error("找不到 ld.lld.exe 或 lld.exe（Linux ELF 交叉链接器）：请随附到 tools/llvm/bin、加入 PATH 或设 EASYCORE_LLD。");
+    const auto found = openeasy::desktop_paths::find_lld_elf(installRoot, clangExe, currentExecutableDir());
+    if (!found.exe.empty())
+        return {found.exe, found.prefixArgs};
+    throw std::runtime_error("找不到 ld.lld.exe 或 lld.exe（Linux ELF 交叉链接器）：请随附到 tools/llvm/bin、加入 PATH 或设 OPENEASY_LLD。");
 }
 
 LldInvocation resolveLldLinkInvocation(const fs::path &installRoot) {
-    auto tryFile = [](const fs::path &p) -> fs::path {
-        std::error_code ec;
-        return (!p.empty() && fs::is_regular_file(p, ec) && !ec) ? p : fs::path{};
-    };
-    auto tryDir = [&](const fs::path &dir) -> fs::path {
-        if (dir.empty()) return {};
-        if (auto f = tryFile(dir / L"lld-link.exe"); !f.empty()) return f;
-        if (auto f = tryFile(dir / L"lld.exe"); !f.empty()) return f;
-        return {};
-    };
-    if (!installRoot.empty() && fs::is_regular_file(installRoot / L"portable")) {
-        if (auto f = tryDir(installRoot / L"tools\\llvm\\bin"); !f.empty())
-            return makeLldInvocation(f, L"link");
-    }
-    if (const std::wstring envLld = getEnvWide(L"EASYCORE_LLD_LINK"); !envLld.empty()) {
-        const fs::path p(envLld);
-        if (auto f = tryFile(p); !f.empty()) return makeLldInvocation(f, L"link");
-        std::error_code ec;
-        if (fs::is_directory(p, ec) && !ec) {
-            if (auto f = tryDir(p); !f.empty()) return makeLldInvocation(f, L"link");
-        }
-    }
-    try {
-        const fs::path clangExe = resolveClangExecutable(installRoot);
-        if (clangExe.has_parent_path()) {
-            if (auto f = tryDir(clangExe.parent_path()); !f.empty())
-                return makeLldInvocation(f, L"link");
-        }
-    } catch (const std::runtime_error &) {
-    }
-    if (!installRoot.empty()) {
-        for (const fs::path &dir : {installRoot / L"tools\\llvm\\bin", installRoot / L"llvm\\bin",
-                                    installRoot / L"tools\\linker"}) {
-            if (auto f = tryDir(dir); !f.empty()) return makeLldInvocation(f, L"link");
-        }
-    }
-    for (const wchar_t *exeName : {L"lld-link.exe", L"lld.exe"}) {
-        wchar_t foundPath[32768] = {};
-        if (SearchPathW(nullptr, exeName, nullptr, static_cast<DWORD>(std::size(foundPath)), foundPath, nullptr) > 0) {
-            if (auto f = tryFile(fs::path(foundPath)); !f.empty()) return makeLldInvocation(f, L"link");
-        }
-    }
-    throw std::runtime_error("找不到 lld-link.exe 或 lld.exe（Windows 链接器）：请随附到 tools/llvm/bin、加入 PATH 或设 EASYCORE_LLD_LINK。");
+    const fs::path selfDir = currentExecutableDir();
+    const auto clang = openeasy::desktop_paths::find_clang(installRoot, selfDir);
+    const auto found = openeasy::desktop_paths::find_lld_link(installRoot, clang.exe, selfDir);
+    if (!found.exe.empty())
+        return {found.exe, found.prefixArgs};
+    throw std::runtime_error("找不到 lld-link.exe 或 lld.exe（Windows 链接器）：请随附到 tools/llvm/bin、加入 PATH 或设 OPENEASY_LLD_LINK。");
 }
 
 fs::path resolveLinuxSysrootDir(const fs::path &installRoot, const config::TargetSpec &spec) {

@@ -145,6 +145,13 @@ void TestInvalidCombinationsAndErrorCodes() {
         CHECK(!ParseCommandLine(args).has_value());
 }
 
+void TestDoctorCommand() {
+    auto d1 = ParseCommandLine({"doctor"});
+    CHECK(d1.has_value() && d1->command == Command::Doctor && d1->source.empty());
+    auto d2 = ParseCommandLine({"doctor", "--toolchain", "D:/OpenEasy"});
+    CHECK(d2.has_value() && d2->command == Command::Doctor && d2->toolchain == "D:/OpenEasy");
+}
+
 void TestGlobalOptionsOnlyOnce() {
     easyc::CompileOptions first;
     first.boundsCheck = false;
@@ -158,6 +165,7 @@ void TestGlobalOptionsOnlyOnce() {
 int main() {
     TestValidCommandsAndOptions();
     TestInvalidCombinationsAndErrorCodes();
+    TestDoctorCommand();
     TestGlobalOptionsOnlyOnce();
     std::cout << (g_failures == 0 ? "PASS" : "FAIL") << ": " << (g_checks - g_failures) << '/'
               << g_checks << " checks\n";

@@ -37,6 +37,7 @@ enum class Command {
     Source,   // AI/CLI 可读易语言源码导出（支持 --assembly / --handler / --forms / --json）
     Search,   // AI/CLI 源码与符号全文搜索（--query，支持 --json）
     ExportEz, // 将 .e 工程导出为 e26 .ez 目录工程
+    Doctor,   // 诊断安装目录、支持库与各平台工具链就绪状态
     Version,  // 版本
     Help,     // --help
 };

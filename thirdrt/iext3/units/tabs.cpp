@@ -3,7 +3,7 @@
 namespace iext3 {
 DWORD Tabs::style() {
     int d = num(TabDirection);
-    return WS_TABSTOP | TCS_OWNERDRAWFIXED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | TCS_HOTTRACK |
+    return WS_TABSTOP | TCS_OWNERDRAWFIXED | WS_CLIPCHILDREN | WS_CLIPSIBLINGS |
            (num(AllowMultiLines) ? TCS_MULTILINE : 0) | ((d == 1 || d == 3) ? TCS_BOTTOM : 0) |
            ((d >= 2) ? TCS_VERTICAL | TCS_MULTILINE : 0);
 }
@@ -39,7 +39,7 @@ void Tabs::refresh() {
     if (!num(HideTabs) && !num(HideMe))
         for (size_t i = 0; i < pages.size(); i++) {
             auto &p = pages[i];
-            if (!p.visible && !num(ShowHiddenPage))
+            if (!p.visible && !num(ShowHiddenPage) && !id.design)
                 continue;
             auto label = edk::os::u8_to_os_string(p.text);
             TCITEMW item{};
@@ -51,11 +51,12 @@ void Tabs::refresh() {
         }
     auto it = std::find(visible.begin(), visible.end(), num(PageIndex));
     TabCtrl_SetCurSel(window, it == visible.end() ? -1 : int(it - visible.begin()));
-    InvalidateRect(window, nullptr, TRUE);
+    InvalidateRect(window, nullptr, FALSE);
 }
 bool Tabs::select(int i, bool notify) {
     auto p = at(pages, i);
-    if (!p || (!p->visible && !num(ShowHiddenPage)) || (!p->enabled && !num(EnableDisabledPage)))
+    if (!p || (!p->visible && !num(ShowHiddenPage) && !id.design) ||
+        (!p->enabled && !num(EnableDisabledPage) && !id.design))
         return false;
     if (num(PageIndex) == i)
         return true;
@@ -103,21 +104,32 @@ void Tabs::snapshot(int p) {
     }
 }
 Reply Tabs::message(UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_ERASEBKGND)
+        return 1;
     if (msg == WM_PAINT) {
-        auto result = DefSubclassProc(window, msg, w, l);
-        auto dc = GetDC(window);
-        paint_page(dc);
-        ReleaseDC(window, dc);
-        return result;
+        PAINTSTRUCT ps{};
+        if (HDC dc = BeginPaint(window, &ps)) {
+            if (!IsRectEmpty(&ps.rcPaint))
+                paint_buffered(dc, ps.rcPaint);
+        }
+        EndPaint(window, &ps);
+        return 0;
     }
     if (msg == WM_PRINTCLIENT) {
-        HDC dc = reinterpret_cast<HDC>(w);
-        int saved = dc ? SaveDC(dc) : 0;
+        if (HDC dc = reinterpret_cast<HDC>(w)) {
+            RECT client{};
+            GetClientRect(window, &client);
+            int saved = SaveDC(dc);
+            paint_control(dc, client);
+            if (saved)
+                RestoreDC(dc, saved);
+        }
+        return 0;
+    }
+    if (msg == WM_SIZE || msg == WM_HSCROLL || msg == WM_SYSCOLORCHANGE || msg == WM_THEMECHANGED ||
+        msg == WM_ENABLE) {
         auto result = DefSubclassProc(window, msg, w, l);
-        if (saved) RestoreDC(dc, saved);
-        int saved_page = dc ? SaveDC(dc) : 0;
-        paint_page(dc);
-        if (saved_page) RestoreDC(dc, saved_page);
+        InvalidateRect(window, nullptr, FALSE);
         return result;
     }
     POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -137,18 +149,28 @@ Reply Tabs::message(UINT msg, WPARAM w, LPARAM l) {
     }
     if (msg == WM_MOUSEMOVE) {
         int i = hit(pt);
-        if (i != hover)
+        if (!tracking_mouse) {
+            TRACKMOUSEEVENT e{sizeof(e), TME_LEAVE, window, 0};
+            tracking_mouse = TrackMouseEvent(&e) != FALSE;
+        }
+        if (i != hover) {
+            hover = i;
             tooltip.show(window, i >= 0 ? pages[i].tip : std::string_view{});
-        if (i != hover && i >= 0)
-            fire(3, {i});
-        if (i != hover)
+            if (i >= 0)
+                fire(3, {i});
             InvalidateRect(window, nullptr, FALSE);
-        hover = i;
-        TRACKMOUSEEVENT e{sizeof(e), TME_LEAVE, window};
-        TrackMouseEvent(&e);
+        }
+        return 0;
     }
-    if (msg == WM_MOUSELEAVE)
-        hover = -1;
+    if (msg == WM_MOUSELEAVE) {
+        tracking_mouse = false;
+        if (hover != -1) {
+            hover = -1;
+            tooltip.show(window, {});
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    }
     if (msg == WM_KEYDOWN && (w == VK_LEFT || w == VK_RIGHT || w == VK_HOME || w == VK_END) && !visible.empty()) {
         int pos = TabCtrl_GetCurSel(window), step = w == VK_LEFT || w == VK_END ? -1 : 1;
         pos = w == VK_HOME ? 0 : w == VK_END ? int(visible.size()) - 1 : pos + step;
@@ -160,10 +182,8 @@ Reply Tabs::message(UINT msg, WPARAM w, LPARAM l) {
     return {};
 }
 Reply Tabs::parent(UINT msg, WPARAM, LPARAM l) {
-    if (msg == WM_DRAWITEM) {
-        draw_tab(*reinterpret_cast<DRAWITEMSTRUCT *>(l));
+    if (msg == WM_DRAWITEM)
         return TRUE;
-    }
     if (msg == WM_NOTIFY && reinterpret_cast<NMHDR *>(l)->code == TCN_SELCHANGE) {
         int i = TabCtrl_GetCurSel(window);
         if (at(visible, i) && !select(visible[i]))

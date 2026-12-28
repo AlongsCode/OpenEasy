@@ -85,11 +85,11 @@ Tabs::Tabs() : Unit({}) {
     num(AllowMultiLines) = 1;
     num(TabHeight) = 20;
     num(UIStyle) = 1;
-    for (int i : {NormalTabBackColor, HoverTabBackColor, SelTabBackColor, BorderLineColor, BackColor})
+    for (int i : {NormalTabBackColor, HoverTabBackColor, SelTabBackColor, PageBackColor, BackColor})
         num(i) = -16777216;
     num(HoverCaptionColor) = 255;
     num(SelCaptionColor) = 16711680;
-    num(PageBackColor) = 11839377;
+    num(BorderLineColor) = 11839377;
     num(NormalGradientColor) = num(HoverGradientColor) = num(SelGradientColor) = 15527148;
 }
 void Tabs::archive(edk::archive_reader *in, edk::archive_writer *out) {

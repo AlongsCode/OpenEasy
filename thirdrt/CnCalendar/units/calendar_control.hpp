@@ -31,8 +31,8 @@ private:
     void update_header();
     void update_display();
     void choose_period();
-    void paint_calendar(HWND);
-    void paint_date_box();
+    void paint_calendar(HWND, HDC target = nullptr);
+    void paint_date_box(HDC target = nullptr);
     void send_event(int number, std::optional<LunarDate> = {}) const;
     bool set_live_date(Date);
     bool solar_view() const { return saved_.main_view == 1; }

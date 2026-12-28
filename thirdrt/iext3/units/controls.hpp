@@ -22,7 +22,7 @@ struct Folder : Item {
 struct Page {
     std::string text, tip;
     std::array<int, 4> icons{-1, -1, -1, -1}, data{0, 0, 0, -1}, images{-1, -1, -1, -1},
-        colors{-16777216, -16777216, -16777216, 0};
+        colors{-1, -1, -1, 0};
     int visible{1}, enabled{1}, reserved[2]{}, page_id{};
     std::vector<std::array<int, 4>> old_children;
 };
@@ -161,11 +161,13 @@ struct Tabs final : Unit {
     Icons icons, tab_backgrounds;
     std::shared_ptr<PagePicture> picture;
     void load_picture();
+    void paint_control(HDC dc, const RECT &client);
+    void paint_buffered(HDC target, const RECT &paint_rect);
     void paint_page(HDC);
     void draw_tab(DRAWITEMSTRUCT &);
     std::vector<Page> pages;
     std::vector<int> visible;
-    bool dirty{};
+    bool dirty{}, tracking_mouse{};
     int page_format{3}, use_default_font{}, hover{-1};
     bool enabled(int) override;
     Tabs();

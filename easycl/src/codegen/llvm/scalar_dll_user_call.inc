@@ -1135,7 +1135,7 @@
                 const bool windowUnitByRef = !coercedReference && isDirectUnitRef && (param.flags & 2) &&
                     !(param.flags & 8) &&
                     (param.type == directUnit->type ||
-                     (param.type == 0x10003 && windowUnitType(directUnit->type)) ||
+                     ((param.type == 0x10003 || isCoreMenu(param.type)) && windowUnitType(directUnit->type)) ||
                      param.type == abi::sdt_all);
                 // 原版 e.exe 允许把字面量/右值传给非数组“通用型, 参考”形参（如 STDCALL_1_STR(fn, "ucrtbase.dll")、
                 // 白银::取文本长度s("abc")），按实参类型物化临时槽并传槽地址；显式强类型“参考”形参仍执行 10165 检查。

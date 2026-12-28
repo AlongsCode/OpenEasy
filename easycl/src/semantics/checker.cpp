@@ -845,8 +845,9 @@ void CheckCallOperands(const ProgramModel& model, u16 library, u32 id, std::opti
                     "\"交换变量\"命令的两个变量参数的数据类型必须完全一致。"));
                 return;
             }
-            const auto leftWidth = left->array ? 1u : program::BuiltinSlotDwords(left->type);
-            const auto rightWidth = right->array ? 1u : program::BuiltinSlotDwords(right->type);
+            const u32 ptrDwords = result.targetPointer64 ? 2u : 1u;
+            const auto leftWidth = left->array ? ptrDwords : program::BuiltinSlotDwords(left->type, result.targetPointer64);
+            const auto rightWidth = right->array ? ptrDwords : program::BuiltinSlotDwords(right->type, result.targetPointer64);
             if (leftWidth && rightWidth && leftWidth != rightWidth) {
                 result.diagnostics.push_back(Error("10159", where,
                     "\"交换变量\"命令的两个变量参数的数据尺寸不一致。"));

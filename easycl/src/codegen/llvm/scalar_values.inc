@@ -220,7 +220,7 @@
     }
     ScalarValue cast(ScalarValue v, u32 type) {
         if (type == v.type) return v;
-        if (type == 0x10003 && windowUnitType(v.type)) return {type,v.ir};
+        if ((type == 0x10003 || isCoreMenu(type)) && windowUnitType(v.type)) return {type,v.ir};
         if (type != abi::sdt_all && v.type != abi::sdt_all && (windowUnitType(type) || windowUnitType(v.type)))
             throw Incomplete{};
         if (type == abi::sdt_all) return box(v);
@@ -264,7 +264,7 @@
             v = {static_cast<u32>(abi::sdt_int64), n};
         }
         if (type == v.type) return v;
-        if (type == 0x10003 && windowUnitType(v.type)) return {type,v.ir};
+        if ((type == 0x10003 || isCoreMenu(type)) && windowUnitType(v.type)) return {type,v.ir};
         if (type != abi::sdt_all && v.type != abi::sdt_all && (windowUnitType(type) || windowUnitType(v.type)))
             throw Incomplete{};
         const string integer = scalarType(v.type);

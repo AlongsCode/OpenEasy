@@ -93,13 +93,15 @@
             w.line("store " + rt + " " + fromI32(rt, x) + ", ptr " + right.ptr + ", align 1");
             return;
         }
-        auto width = [](const string &t) { return t == "i8" ? 1 : t == "i16" ? 2 : t == "double" || t == "i64" ? 8 : 4; };
+        const auto width = [&](const string &t) -> u32 {
+            if (t == "ptr") return target.pointerBytes();
+            return t == "i8" ? 1u : t == "i16" ? 2u : (t == "double" || t == "i64") ? 8u : 4u;
+        };
         if (width(lt) != width(rt))
             throw std::runtime_error("错误(10159): \"交换变量\"命令的两个变量参数的数据尺寸不一致。");
-        if ((lt == "ptr") != (rt == "ptr"))
-            raiseIf(w.value("icmp ne i64 ptrtoint (ptr getelementptr (ptr, ptr null, i32 1) to i64), 4"),0xc000000du);
-        auto x = w.value("load " + lt + ", ptr " + left.ptr + ", align 1");
-        auto y = w.value("load " + lt + ", ptr " + right.ptr + ", align 1");
+        const string swapTy = (lt == "ptr" || rt == "ptr") ? "ptr" : lt;
+        auto x = w.value("load " + swapTy + ", ptr " + left.ptr + ", align 1");
+        auto y = w.value("load " + swapTy + ", ptr " + right.ptr + ", align 1");
         string leftTrk, leftTrkPtr, rightTrk, rightTrkPtr;
         if (left.boundaryTextParam && lt == "ptr") {
             leftTrkPtr = w.value("getelementptr ptr, ptr " + left.ptr + ", i32 1");
@@ -109,8 +111,8 @@
             rightTrkPtr = w.value("getelementptr ptr, ptr " + right.ptr + ", i32 1");
             rightTrk = w.value("load ptr, ptr " + rightTrkPtr + ", align 1");
         }
-        w.line("store " + lt + " " + y + ", ptr " + left.ptr + ", align 1");
-        w.line("store " + lt + " " + x + ", ptr " + right.ptr + ", align 1");
+        w.line("store " + swapTy + " " + y + ", ptr " + left.ptr + ", align 1");
+        w.line("store " + swapTy + " " + x + ", ptr " + right.ptr + ", align 1");
         if (!leftTrkPtr.empty()) {
             w.line("store ptr " + y + ", ptr " + leftTrkPtr + ", align 1");
             records.usedBoundaryEncoding = true;

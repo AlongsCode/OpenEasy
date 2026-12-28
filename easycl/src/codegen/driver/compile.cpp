@@ -1250,9 +1250,9 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     if (!spec.isEpk() && system.target == eobjparse::sections::CompileTarget::WindowsModule && line.debug) {
         if (system.fileType != eobjparse::sections::FileType::Source)
             throw std::runtime_error("module debug compilation requires a source (.e) project");
-        if (line.staticLink || line.targetX64 || line.emitX64Ir || line.checkX64)
-            throw std::runtime_error("Windows module debug run does not support --static or --x64");
-        // 原版 e.exe 对易模块按 F5 时按 Windows 窗口程序子系统调试运行（保留 _临时子程序）。
+        if (line.staticLink || line.emitX64Ir || line.checkX64)
+            throw std::runtime_error("Windows module debug run does not support --static");
+        // 原版 e.exe 对易模块按 F5 时按 Windows 窗口程序子系统调试运行（保留 _临时子程序，支持 x86 与 x64）。
         system.target = eobjparse::sections::CompileTarget::WindowsForm;
     }
     if (!spec.isEpk() && !spec.isStaticLib() && (system.target == eobjparse::sections::CompileTarget::WindowsModule ||

@@ -83,12 +83,18 @@ void TestTextTypesAndNameIndex() {
     CHECK(easyc::text::EncodeFromUtf8("テスト", easyc::text::Charset::Sjis) == "\x83\x65\x83\x58\x83\x67");
 #endif
 
-    // 扩展无符号与平台整数类型尺寸和槽位
+    // 扩展无符号与平台整数类型尺寸和槽位（含 64 位指针宽度校验）
     CHECK(easyc::program::BuiltinTypeSize(0x80000901u) == 2 &&
           easyc::program::BuiltinTypeSize(0x80000701u) == 4 &&
           easyc::program::BuiltinTypeSize(0x80000801u) == 8 &&
           easyc::program::BuiltinSlotDwords(0x80000A01u) == 1 &&
           easyc::program::BuiltinSlotDwords(0x80000B01u) == 1 &&
+          easyc::program::BuiltinSlotDwords(0x80000A01u, true) == 2 &&
+          easyc::program::BuiltinSlotDwords(0x80000B01u, true) == 2 &&
+          easyc::program::BuiltinSlotDwords(easyc::program::TypeId(easyc::program::BuiltinType::Text), true) == 2 &&
+          easyc::program::BuiltinSlotDwords(easyc::program::TypeId(easyc::program::BuiltinType::Bin), true) == 2 &&
+          easyc::program::BuiltinSlotDwords(easyc::program::TypeId(easyc::program::BuiltinType::SubPtr), true) == 2 &&
+          easyc::program::BuiltinSlotDwords(easyc::program::TypeId(easyc::program::BuiltinType::Int), true) == 1 &&
           !easyc::program::IsBuiltinType(0x12345678u));
 
     easyc::program::NameIndex index;

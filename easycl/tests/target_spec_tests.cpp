@@ -92,7 +92,11 @@ void TestCliTargetDerivation() {
         checkCase(l, CompileTarget::WindowsModule, "", TargetOs::Windows, TargetArch::X86,
                   LinkMode::Dynamic, SourceDebug::CodeView, OutputKind::Executable,
                   "", "win32", edk::runtime::UiKind::Win32);
-        l.debug = false; l.output = "m.ec";
+        l.targetX64 = true;
+        checkCase(l, CompileTarget::WindowsModule, "", TargetOs::Windows, TargetArch::X64,
+                  LinkMode::Dynamic, SourceDebug::CodeView, OutputKind::Executable,
+                  "x86_64-pc-windows-msvc", "win64", edk::runtime::UiKind::Win32);
+        l.targetX64 = false; l.debug = false; l.output = "m.ec";
         checkCase(l, CompileTarget::WindowsModule, "", TargetOs::Windows, TargetArch::X86,
                   LinkMode::Dynamic, SourceDebug::Disabled, OutputKind::Module,
                   "", "win32", edk::runtime::UiKind::Win32);

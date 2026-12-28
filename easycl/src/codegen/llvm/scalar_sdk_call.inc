@@ -253,7 +253,7 @@
             if (unit && next == args[i].accessors.size()) {
                 const auto &ref = *unit;
                 if (abi::HasFlag(arg.m_dwState, abi::ArgState::ReceiveVar | abi::ArgState::ReceiveVarOrArray) ||
-                    (argType != abi::sdt_all && argType != ref.type && !(argType == 0x10003 && windowUnitType(ref.type))))
+                    (argType != abi::sdt_all && argType != ref.type && !((argType == 0x10003 || isCoreMenu(argType)) && windowUnitType(ref.type))))
                     throw Incomplete{};
                 type = ref.type;
                 w.line("store i64 " + to_string((static_cast<u64>(ref.unit) << 32) | ref.form) +

@@ -485,6 +485,38 @@
     选入GDI对象 (内存场景, 常规字体)
 .如果真结束
 
+.子程序 画反白选区, , 公开, 对齐 VC6 PaintRun：在选区矩形内绘制深蓝底 RGB(0,0,128) 与纯白文字 RGB(255,255,255)
+.参数 选左, 整数型
+.参数 选顶, 整数型
+.参数 选宽, 整数型
+.参数 选高, 整数型
+.参数 文左, 整数型
+.参数 文顶, 整数型
+.参数 文高, 整数型
+.参数 文本内容, 文本型
+.局部变量 保存态, 整数型
+.局部变量 文宽, 整数型
+.局部变量 最小宽, 整数型
+
+.如果真 (内存场景 ＝ 0 或 选宽 ≤ 0 或 选高 ≤ 0)
+    返回 ()
+.如果真结束
+保存态 ＝ 保存场景状态 (内存场景)
+设置交集剪裁 (内存场景, 选左, 选顶, 选左 ＋ 选宽, 选顶 ＋ 选高)
+画色块 (选左, 选顶, 选宽, 选高, 8388608)
+.如果真 (文本内容 ≠ "")
+    文宽 ＝ 测文字宽 (文本内容) ＋ 8
+    最小宽 ＝ 选左 ＋ 选宽 － 文左 ＋ 8
+    .如果真 (文宽 ＜ 最小宽)
+        文宽 ＝ 最小宽
+    .如果真结束
+    画文字 (文左, 文顶, 文宽, 文高, 文本内容, 16777215, 0)
+.如果真结束
+恢复场景状态 (内存场景, 保存态)
+上次刷色 ＝ -1
+上次笔色 ＝ -1
+当前虚笔 ＝ 假
+
 .子程序 画勾选标, , 公开, 在单元格中心绘制原版 5.9 经典 11x11 红褐色勾选符号（kGlyphChevron11）
 .参数 左, 整数型
 .参数 顶, 整数型
@@ -539,7 +571,7 @@
     .如果结束
 .计次循环尾 ()
 
-.子程序 画行图标, , 公开, 绘制原版 e.exe 资源 230 的 16x14 经典行标（0红铅笔 1下箭 2分支 3次支 4循环 5返回 7跳出 8到尾 9断点红圆 11结束 12调试黄箭 13折叠夹 14青色书签 15诊断红叉）
+.子程序 画行图标, , 公开, 绘制原版 e.exe 资源 230 的 16x14 经典行标（0红铅笔 1下箭 2分支 3次支 4循环 5返回 6循环分支 7跳出 8到尾 9断点红圆 11结束 12调试黄箭 13折叠夹 14青色书签 15诊断红叉 16条件断点红圆加号）
 .参数 x, 整数型
 .参数 y, 整数型
 .参数 图标号, 整数型
@@ -575,6 +607,8 @@
     点阵 ＝ "..................................TTTTTTTTTTTT...TLLLLLLLLLLLLT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TLCCCCCCCCCCCT..TCCCCCCCCCCCCT...TTTTTTTTTTTT..................................."
 .判断 (图标号 ＝ 15)
     点阵 ＝ "....DDDDDDDD......DDRRRRRRRRDD...DRRRRRRRRRRRRD..DRRWWRRRRWWRRD.DRRRRWWRRWWRRRRDDRRRRRWWWWRRRRRDDRRRRRRWWRRRRRRDDRRRRRRWWRRRRRRDDRRRRRWWWWRRRRRDDRRRRWWRRWWRRRRD.DRRWWRRRRWWRRD..DRRRRRRRRRRRRD...DDRRRRRRRRDD......DDDDDDDD...."
+.判断 (图标号 ＝ 16)
+    点阵 ＝ ".....................RRRRR..........RRRRRRR........RRRRWRRRR......RRRRRWRRRRR....RRRRRRWRRRRRR...RRRRRRWRRRRRR...RRRWWWWWWWRRR...RRRRRRWRRRRRR...RRRRRRWRRRRRR....RRRRRWRRRRR......RRRRWRRRR........RRRRRRR..........RRRRR......"
 .默认
     返回 ()
 .判断结束

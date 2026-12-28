@@ -9,7 +9,7 @@ std::int32_t fnAddPicToImageList(edk::byref<edk::bytes> 图片组数据变量, e
     iext2::Images images(图片组数据变量.get());
     int index = images.add(欲加入图片, 图片透明色.value_or(-16777216));
     if (index >= 0)
-        图片组数据变量.set(images.save());
+        图片组数据变量.set(images.save_and_cache());
     return index;
 }
 } // namespace

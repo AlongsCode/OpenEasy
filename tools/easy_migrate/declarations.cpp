@@ -7,18 +7,41 @@
 namespace migrate {
 std::expected<const core::SdkTypeMeta*, std::string> resolve_type(const core::SdkTypeMeta& source,
                                                                   const Environment& target) {
-    const core::SdkTypeMeta* selected = nullptr;
+    std::vector<const core::SdkTypeMeta*> candidates;
     for (const auto& t : target.sdk.types()) {
         if (t.name != source.name || t.is_window_unit != source.is_window_unit ||
             t.is_enum != source.is_enum || edk::abi::HasFlag(t.state, edk::abi::DataTypeState::Error)) continue;
         if (t.library_slot != source.library_slot &&
-            !(source.library_slot == 0 &&
+            !(source.library_slot == 0 && t.library_slot < target.libraries.size() &&
               ids::matches(target.libraries[t.library_slot].guid, edk::abi::kWin32LibraryGuid))) continue;
-        if (selected) return std::unexpected("同名类型来源不唯一：" + t.name);
-        selected = &t;
+        candidates.push_back(&t);
     }
-    if (!selected) return std::unexpected("缺少目标类型：" + source.name);
-    return selected;
+    if (candidates.empty()) return std::unexpected("缺少目标类型：" + source.name);
+
+    auto narrow = [&](auto&& pred) {
+        std::vector<const core::SdkTypeMeta*> matched;
+        for (const auto* t : candidates) {
+            if (pred(*t)) matched.push_back(t);
+        }
+        if (!matched.empty()) candidates = std::move(matched);
+    };
+
+    // 兼容原版 krnln/win32 同名新旧双类型（如 index 34 隐藏数据报 UDP2 与 index 35 可见数据报 UDP）：
+    // 先按英文标识，再按 Hidden 状态收敛；若仍存在多个候选则 fail-closed 报错。
+    if (candidates.size() > 1 && !source.english.empty()) {
+        narrow([&](const core::SdkTypeMeta& t) {
+            return !t.english.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(t.english, source.english);
+        });
+    }
+    if (candidates.size() > 1) {
+        auto is_hidden = [](const core::SdkTypeMeta& t) noexcept {
+            return t.hidden || edk::abi::HasFlag(t.state, edk::abi::DataTypeState::Hidden);
+        };
+        const bool source_hidden = is_hidden(source);
+        narrow([&](const core::SdkTypeMeta& t) { return is_hidden(t) == source_hidden; });
+    }
+    if (candidates.size() > 1) return std::unexpected("同名类型来源不唯一：" + source.name);
+    return candidates.front();
 }
 
 Result rebind_declarations(Project& p, const Environment& old, const Environment& target, Report& report) {

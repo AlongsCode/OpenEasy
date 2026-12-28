@@ -95,7 +95,8 @@ void print_image(Chart& chart, abi::munit printer, RECT rect, int x, int y, int 
     } selected{dc.get(), SelectObject(dc.get(), bitmap.get())};
     if (!selected.old)
         return;
-    chart.render(dc.get(), rect, false);
+    std::memset(pixels, 0xFF, static_cast<size_t>(image.biSizeImage));
+    chart.render(dc.get(), rect, false, true);
     GdiFlush();
 
     BITMAPFILEHEADER file{};
@@ -188,7 +189,7 @@ void Chart::print(abi::munit printer, int x, int y, int width, int height) {
     render(context.dc,
            {std::min(origin.x, limit.x), std::min(origin.y, limit.y), std::max(origin.x, limit.x),
             std::max(origin.y, limit.y)},
-           false);
+           false, true);
 #endif
 }
 

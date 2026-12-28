@@ -964,10 +964,15 @@ struct Resolver {
     }
 
     bool same_owner(const Command& a, const Command& b) const {
-        for (const auto& old : ctx.sdk->types())
-            if (belongs(old, a))
-                for (const auto& t : target->sdk.types())
-                    if (belongs(t, b) && old.name == t.name) return true;
+        for (const auto& old : ctx.sdk->types()) {
+            if (!belongs(old, a)) continue;
+            if (const auto resolved = resolve_type(old, *target)) {
+                if (belongs(**resolved, b)) return true;
+                continue;
+            }
+            for (const auto& t : target->sdk.types())
+                if (belongs(t, b) && old.name == t.name) return true;
+        }
         return false;
     }
 

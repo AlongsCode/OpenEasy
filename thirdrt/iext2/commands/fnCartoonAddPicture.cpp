@@ -14,7 +14,8 @@ void implement(abi::mdata_inf *r, int argc, abi::mdata_inf *args) {
     auto p = s.find(a.integer(1));
     if (!p)
         return;
-    p->picture(a.bytes(2), a.integer(3, -1), a.integer(4), true);
+    int key = a.integer(3, -1);
+    p->picture(a.bytes(2), key == -2 ? default_color : key, a.integer(4), true);
     s.changed();
 }
 } // namespace

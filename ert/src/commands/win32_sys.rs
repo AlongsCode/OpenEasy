@@ -1183,7 +1183,26 @@ edk::edk_raw_cmd! {
     explain: "返回指定窗口组件的名称，如果所提供对象不是窗口组件，将返回空文本",
     category: 18, ret: SDT_TEXT, symbol: "krnln_fnGetUnitName",
     args: [edk::edk_arg!("窗口组件", SDT_ALL)],
-    body: |ret, _args| { crate::runtime::value::write_text(ret, ""); },
+    body: |ret, args| {
+        #[cfg(windows)]
+        {
+            if let Some(s0) = value::arg_at(args, 0) {
+                let dt = s0.dt_data_type;
+                if dt != 0 && (dt & 0xC000_0000) == 0 {
+                    let uref = unsafe { s0.value.unit };
+                    if uref.form_id != 0 {
+                        if let Some(name) = crate::runtime::core_app::unit_name(uref.form_id, uref.unit_id) {
+                            crate::runtime::value::write_text(ret, &name);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = args;
+        crate::runtime::value::write_text(ret, "");
+    },
 }
 
 edk::edk_raw_cmd! {
@@ -1192,23 +1211,74 @@ edk::edk_raw_cmd! {
     category: 18, state: OS_WL, ret: SDT_TEXT, symbol: "krnln_fnGetObjectType",
     args: [edk::edk_arg!("欲取类型的对象", SDT_ALL)],
     body: |ret, args| {
-    use core::ffi::CStr;
             use crate::runtime::value;
             if let Some(first) = args.first() {
                 let dt = value::arg_type(first);
-                let p = edk::host::notify(NotifySys::NAS_GET_LIB_DATA_TYPE_INFO, dt as usize, 0)
-                    as *const LibDataTypeInfo;
-                if !p.is_null() && p as usize != usize::MAX {
-                    let name_ptr = unsafe { (*p).name };
-                    if !name_ptr.is_null() {
-                        let s = unsafe { CStr::from_ptr(name_ptr).to_string_lossy() };
-                        value::write_text(ret, &s);
-                        return;
+                if dt != 0 && (dt & 0xC000_0000) == 0 {
+                    #[cfg(windows)]
+                    {
+                        let (cn, _) = resolve_type_names(dt);
+                        if !cn.is_empty() {
+                            value::write_text(ret, &cn);
+                            return;
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let p = edk::host::notify(NotifySys::NAS_GET_LIB_DATA_TYPE_INFO, dt as usize, 0)
+                            as *const LibDataTypeInfo;
+                        if !p.is_null() && p as usize != usize::MAX {
+                            let name_ptr = unsafe { (*p).name };
+                            if !name_ptr.is_null() {
+                                let s = unsafe { CStr::from_ptr(name_ptr).to_string_lossy() };
+                                value::write_text(ret, &s);
+                                return;
+                            }
+                        }
                     }
                 }
             }
             value::write_text(ret, "");
     },
+}
+
+#[cfg(windows)]
+fn parse_tag_atoi(bytes: &[u8]) -> i32 {
+    let s = crate::runtime::ui_common::decode_utf8_or_gbk(bytes);
+    let trimmed = s.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let mut chars = trimmed.chars().peekable();
+    let neg = match chars.peek().copied() {
+        Some('-') => {
+            chars.next();
+            true
+        }
+        Some('+') => {
+            chars.next();
+            false
+        }
+        _ => false,
+    };
+    let mut acc: i64 = 0;
+    let mut any = false;
+    for ch in chars {
+        if let Some(d) = ch.to_digit(10) {
+            any = true;
+            acc = acc.saturating_mul(10).saturating_add(d as i64);
+            if acc > (i32::MAX as i64) + 1 {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    if !any {
+        return 0;
+    }
+    if neg {
+        (-acc).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    } else {
+        acc.clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    }
 }
 
 edk::edk_raw_cmd! {
@@ -1230,7 +1300,8 @@ edk::edk_raw_cmd! {
                 return;
             };
             let parent_dt = s0.dt_data_type;
-            if !ui_common::is_numeric_handle_type(parent_dt) {
+            let is_numeric_parent = ui_common::is_numeric_handle_type(parent_dt);
+            if !is_numeric_parent {
                 let raw = edk::host::notify(NotifySys::NAS_GET_LIB_DATA_TYPE_INFO, parent_dt as usize, 0);
                 if raw != 0 && raw != notify_result::ERR {
                     let info = unsafe { &*(raw as *const LibDataTypeInfo) };
@@ -1238,10 +1309,6 @@ edk::edk_raw_cmd! {
                         return;
                     }
                 }
-            }
-            let h_root = ui_host::resolve_arg_hwnd(args, 0, true);
-            if h_root.is_null() {
-                return;
             }
             let raw_name = value::arg_at(args, 1)
                 .filter(|s| s.dt_data_type != SDT_NULL)
@@ -1264,92 +1331,128 @@ edk::edk_raw_cmd! {
                 .filter(|s| s.dt_data_type != SDT_NULL)
                 .map(|s| value::read_i32(&s))
                 .unwrap_or(i32::MAX);
-            let root_form_id = if ui_common::is_numeric_handle_type(parent_dt) {
-                0
-            } else {
-                unsafe { s0.value.unit.form_id }
-            };
-            let mut children: Vec<Handle> = Vec::new();
-            unsafe {
-                w32::EnumChildWindows(
-                    h_root,
-                    collect_child_hwnds,
-                    (&mut children as *mut Vec<Handle>) as isize,
-                );
-            }
-            static PROP_FORM: OnceLock<Vec<u16>> = OnceLock::new();
-            static PROP_UNIT: OnceLock<Vec<u16>> = OnceLock::new();
-            static PROP_TAG: OnceLock<Vec<u16>> = OnceLock::new();
-            let pf = PROP_FORM.get_or_init(|| edk::ui::to_wide_nul("EDK_FORM_ID"));
-            let pu = PROP_UNIT.get_or_init(|| edk::ui::to_wide_nul("EDK_UNIT_ID"));
-            let pt = PROP_TAG.get_or_init(|| edk::ui::to_wide_nul("EDK_UNIT_TAG"));
+
             let mut matched: Vec<FoundUnitEntry> = Vec::new();
-            for h_child in children {
-                let hunit = ui_host::find_hunit_by_hwnd(h_child);
-                let prop_fid = unsafe { w32::GetPropW(h_child, pf.as_ptr()) as usize as u32 };
-                let prop_uid = unsafe { w32::GetPropW(h_child, pu.as_ptr()) as usize as u32 };
-                let ctl_id = unsafe { w32::get_window_long_ptr(h_child, w32::GWLP_ID) as u32 };
-                let form_id = if prop_fid != 0 { prop_fid } else { root_form_id };
-                let unit_id = if prop_uid != 0 { prop_uid } else { ctl_id };
-                if hunit == 0 && unit_id == 0 {
-                    continue;
+            if !is_numeric_parent {
+                let uref = unsafe { s0.value.unit };
+                if uref.form_id != 0 {
+                    let descendants = crate::runtime::core_app::descendant_units(uref.form_id, uref.unit_id);
+                    for (uid, data_type, unit_name, tag_bytes) in descendants {
+                        let tag_val = parse_tag_atoi(&tag_bytes);
+                        if tag_val < min_tag || tag_val > max_tag {
+                            continue;
+                        }
+                        if !type_filter.is_empty() {
+                            let (cn, eg) = resolve_type_names(data_type);
+                            let ok_type = cn == type_filter || eg.eq_ignore_ascii_case(&type_filter);
+                            if !ok_type {
+                                continue;
+                            }
+                        }
+                        if !name_filter.is_empty() {
+                            let ok_name = if exact_name {
+                                unit_name == name_filter
+                            } else {
+                                unit_name.starts_with(name_filter)
+                            };
+                            if !ok_name {
+                                continue;
+                            }
+                        }
+                        matched.push(FoundUnitEntry {
+                            data_type,
+                            form_id: uref.form_id,
+                            unit_id: uid,
+                        });
+                    }
                 }
-                let tag_val = unsafe { w32::GetPropW(h_child, pt.as_ptr()) as isize as i32 };
-                if tag_val < min_tag || tag_val > max_tag {
-                    continue;
+            } else {
+                let h_root = ui_host::resolve_arg_hwnd(args, 0, true);
+                if h_root.is_null() {
+                    return;
                 }
-                let host_dt = if form_id != 0 && unit_id != 0 {
-                    let r = edk::host::notify(
-                        NotifySys::NRS_GET_UNIT_DATA_TYPE,
-                        form_id as usize,
-                        unit_id as usize,
+                let mut children: Vec<Handle> = Vec::new();
+                unsafe {
+                    w32::EnumChildWindows(
+                        h_root,
+                        collect_child_hwnds,
+                        (&mut children as *mut Vec<Handle>) as isize,
                     );
-                    if r != 0 && r != notify_result::ERR {
-                        r as DataType
+                }
+                static PROP_FORM: OnceLock<Vec<u16>> = OnceLock::new();
+                static PROP_UNIT: OnceLock<Vec<u16>> = OnceLock::new();
+                let pf = PROP_FORM.get_or_init(|| edk::ui::to_wide_nul("EDK_FORM_ID"));
+                let pu = PROP_UNIT.get_or_init(|| edk::ui::to_wide_nul("EDK_UNIT_ID"));
+                for h_child in children {
+                    let hunit = ui_host::find_hunit_by_hwnd(h_child);
+                    let prop_fid = unsafe { w32::GetPropW(h_child, pf.as_ptr()) as usize as u32 };
+                    let prop_uid = unsafe { w32::GetPropW(h_child, pu.as_ptr()) as usize as u32 };
+                    let ctl_id = unsafe { w32::get_window_long_ptr(h_child, w32::GWLP_ID) as u32 };
+                    let form_id = prop_fid;
+                    let unit_id = if prop_uid != 0 { prop_uid } else { ctl_id };
+                    if hunit == 0 && unit_id == 0 {
+                        continue;
+                    }
+                    if 0 < min_tag || 0 > max_tag {
+                        continue;
+                    }
+                    let host_dt = if form_id != 0 && unit_id != 0 {
+                        let r = edk::host::notify(
+                            NotifySys::NRS_GET_UNIT_DATA_TYPE,
+                            form_id as usize,
+                            unit_id as usize,
+                        );
+                        if r != 0 && r != notify_result::ERR {
+                            r as DataType
+                        } else {
+                            0
+                        }
                     } else {
                         0
-                    }
-                } else {
-                    0
-                };
-                let data_type = if host_dt != 0 {
-                    host_dt
-                } else if hunit != 0 {
-                    data_type_from_kind_tag(ui_host::find_kind_tag(hunit))
-                } else {
-                    crate::runtime::form_archive::window_data_type(0x0001_0001)
-                };
-                if !type_filter.is_empty() {
-                    let (cn, eg) = resolve_type_names(data_type);
-                    let cls = unsafe { get_class_name_utf8(h_child) };
-                    let ok_type = cn == type_filter
-                        || eg.eq_ignore_ascii_case(&type_filter)
-                        || cls.eq_ignore_ascii_case(&type_filter);
-                    if !ok_type {
-                        continue;
-                    }
-                }
-                if !name_filter.is_empty() {
-                    let wtxt = unsafe { get_window_text_utf8(h_child) };
-                    let ok_name = if exact_name {
-                        wtxt == name_filter
-                    } else {
-                        wtxt.starts_with(name_filter)
                     };
-                    if !ok_name {
-                        continue;
+                    let data_type = if host_dt != 0 {
+                        host_dt
+                    } else if hunit != 0 {
+                        data_type_from_kind_tag(ui_host::find_kind_tag(hunit))
+                    } else {
+                        crate::runtime::form_archive::window_data_type(0x0001_0001)
+                    };
+                    if !type_filter.is_empty() {
+                        let (cn, eg) = resolve_type_names(data_type);
+                        let cls = unsafe { get_class_name_utf8(h_child) };
+                        let ok_type = cn == type_filter
+                            || eg.eq_ignore_ascii_case(&type_filter)
+                            || cls.eq_ignore_ascii_case(&type_filter);
+                        if !ok_type {
+                            continue;
+                        }
                     }
-                }
-                let entry = FoundUnitEntry {
-                    data_type,
-                    form_id,
-                    unit_id,
-                };
-                if !matched
-                    .iter()
-                    .any(|e| e.form_id == entry.form_id && e.unit_id == entry.unit_id && entry.unit_id != 0)
-                {
-                    matched.push(entry);
+                    if !name_filter.is_empty() {
+                        let uname = if form_id != 0 && unit_id != 0 {
+                            crate::runtime::core_app::unit_name(form_id, unit_id).unwrap_or_default()
+                        } else {
+                            unsafe { get_window_text_utf8(h_child) }
+                        };
+                        let ok_name = if exact_name {
+                            uname == name_filter
+                        } else {
+                            uname.starts_with(name_filter)
+                        };
+                        if !ok_name {
+                            continue;
+                        }
+                    }
+                    let entry = FoundUnitEntry {
+                        data_type,
+                        form_id,
+                        unit_id,
+                    };
+                    if !matched
+                        .iter()
+                        .any(|e| e.form_id == entry.form_id && e.unit_id == entry.unit_id && entry.unit_id != 0)
+                    {
+                        matched.push(entry);
+                    }
                 }
             }
             if matched.is_empty() {
@@ -1448,10 +1551,11 @@ fn resolve_type_names(dt: DataType) -> (String, String) {
         };
         return (cn, eg);
     }
-    // Fallback to local `krnln` type table for library-1 data types
+    // Fallback to local `krnln` / `win32` type table (handles dynamic win32 library slot!)
     let lib_id = dt >> 16;
+    let win32_lib = crate::runtime::form_archive::window_data_type(0x0001_0001) >> 16;
     let local_1based = (dt & 0xFFFF) as usize;
-    if (lib_id == 0 || lib_id == 1) && local_1based >= 1 {
+    if (lib_id == 0 || lib_id == 1 || lib_id == win32_lib) && local_1based >= 1 {
         let idx = local_1based - 1;
         let arr = unsafe { &*crate::types::TYPES.get() };
         if let Some(info) = arr.get(idx) {

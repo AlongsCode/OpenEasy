@@ -130,7 +130,8 @@ void Scene::tick() {
             }
         }
         p->next_frame = now + std::max(10, p->frames[p->frame].delay + p->delay + (wrapped ? p->repeat_delay : 0));
-        changed();
+        if (p->frames.size() > 1)
+            changed();
     }
 }
 Draw::Draw(Scene &s) : scene(s), dc(s.canvas.dc), saved(SaveDC(dc)) {

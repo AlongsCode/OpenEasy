@@ -36,8 +36,12 @@ impl<T> Registry<T> {
         lock(&self.0).get(&id).cloned()
     }
 
+    pub fn take(&self, id: i32) -> Option<Arc<T>> {
+        lock(&self.0).remove(&id)
+    }
+
     pub fn close(&self, id: i32) {
-        let old = lock(&self.0).remove(&id);
+        let old = self.take(id);
         drop(old);
     }
 }

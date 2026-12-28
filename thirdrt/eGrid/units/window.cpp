@@ -70,8 +70,11 @@ int scroll_position(HWND window, int bar, WPARAM wp, int current, int page) {
     case SB_RIGHT: return INT_MAX;
     case SB_THUMBPOSITION:
     case SB_THUMBTRACK: {
-        SCROLLINFO info{sizeof(info), SIF_TRACKPOS};
+        SCROLLINFO info{sizeof(info), SIF_TRACKPOS | SIF_POS | SIF_RANGE};
         GetScrollInfo(window, bar, &info);
+        const int hi = static_cast<int>(HIWORD(wp));
+        if (info.nMax <= 0xffff && info.nTrackPos == info.nPos && hi != (info.nPos & 0xffff))
+            return hi;
         return info.nTrackPos;
     }
     default: return current;
@@ -253,23 +256,57 @@ void Grid::scrollbar() {
     const int tolerance = std::clamp(num(LineWidth), 0, 10);
     const int f_cols = fixed_cols();
     const int f_rows = fixed_rows();
-    const long long total_width = std::accumulate(widths.begin(), widths.end(), 0LL);
     const long long total_height = std::accumulate(heights.begin(), heights.end(), 0LL);
-    const long long fixed_width = std::accumulate(widths.begin(), widths.begin() + f_cols, 0LL);
     const long long fixed_height = std::accumulate(heights.begin(), heights.begin() + f_rows, 0LL);
-    const long long scroll_width = total_width - fixed_width;
     const long long scroll_height = total_height - fixed_height;
-    const bool can_scroll_h = scroll_width > 0 && cols() > f_cols + 1;
     const bool can_scroll_v = scroll_height > 0 && rows() > f_rows + 1;
+
+    auto apply_auto_widths = [&](long long avail_w) {
+        int auto_count = 0;
+        long long fixed_sum = 0;
+        for (int c = 0; c < cols(); ++c) {
+            if (c < static_cast<int>(auto_widths.size()) && auto_widths[c])
+                ++auto_count;
+            else
+                fixed_sum += widths[c];
+        }
+        if (auto_count == 0)
+            return;
+        const long long remaining = avail_w - fixed_sum;
+        const int fallback = std::max(0, num(ColWidth));
+        if (remaining > 0) {
+            const long long base = remaining / auto_count;
+            long long extra = remaining % auto_count;
+            for (int c = 0; c < cols(); ++c) {
+                if (c < static_cast<int>(auto_widths.size()) && auto_widths[c]) {
+                    const long long w = base + (extra > 0 ? 1 : 0);
+                    if (extra > 0)
+                        --extra;
+                    widths[c] = static_cast<int>(std::clamp(w, 1LL, 0xffffLL));
+                }
+            }
+        } else {
+            for (int c = 0; c < cols(); ++c) {
+                if (c < static_cast<int>(auto_widths.size()) && auto_widths[c])
+                    widths[c] = fallback;
+            }
+        }
+    };
+
     bool need_vertical = false, need_horizontal = false;
     if (client.right > 0 && client.bottom > 0) {
         for (int pass = 0; pass < 3; ++pass) {
             const bool next_vertical =
                 can_scroll_v && total_height > static_cast<long long>(client.bottom) -
                                                    (need_horizontal ? cy_hscroll : 0) + tolerance;
-            const bool next_horizontal =
-                can_scroll_h && total_width > static_cast<long long>(client.right) -
-                                                  (next_vertical ? cx_vscroll : 0) + tolerance;
+            const long long avail_w =
+                std::max<long long>(0, static_cast<long long>(client.right) - (next_vertical ? cx_vscroll : 0));
+            apply_auto_widths(avail_w);
+            const long long total_width = std::accumulate(widths.begin(), widths.end(), 0LL);
+            const long long fixed_width = std::accumulate(widths.begin(), widths.begin() + f_cols, 0LL);
+            const long long scroll_width = total_width - fixed_width;
+            const bool can_scroll_h = scroll_width > 0 && cols() > f_cols + 1;
+            const bool next_horizontal = can_scroll_h && total_width > avail_w + tolerance;
             if (next_vertical == need_vertical && next_horizontal == need_horizontal)
                 break;
             need_vertical = next_vertical;
@@ -279,11 +316,13 @@ void Grid::scrollbar() {
     const RECT viewport{0, 0, std::max<LONG>(0, client.right - (need_vertical ? cx_vscroll : 0)),
                          std::max<LONG>(0, client.bottom - (need_horizontal ? cy_hscroll : 0))};
     auto setup = [this, &viewport, old_style](const std::vector<int> &axis, int bar, DWORD bit, int fixed, bool need,
-                                              int &position) {
+                                              int &position, bool &visible_out, int &max_origin_out) {
         const int total = static_cast<int>(axis.size());
         const int last = std::max(fixed, total - 1);
         if (!need || total <= fixed + 1) {
             position = fixed;
+            visible_out = false;
+            max_origin_out = fixed;
             if (old_style & bit) {
                 SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, fixed, fixed, 1, fixed};
                 SetScrollInfo(window, bar, &info, TRUE);
@@ -301,11 +340,13 @@ void Grid::scrollbar() {
         }
         const int page = std::max(1, last - max_origin + 1);
         position = std::clamp(position, fixed, max_origin);
+        visible_out = true;
+        max_origin_out = max_origin;
         SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, fixed, last, static_cast<UINT>(page), position};
         SetScrollInfo(window, bar, &info, TRUE);
     };
-    setup(widths, SB_HORZ, WS_HSCROLL, f_cols, need_horizontal, first_visible.col);
-    setup(heights, SB_VERT, WS_VSCROLL, f_rows, need_vertical, first_visible.row);
+    setup(widths, SB_HORZ, WS_HSCROLL, f_cols, need_horizontal, first_visible.col, hscroll_visible, hscroll_max_origin);
+    setup(heights, SB_VERT, WS_VSCROLL, f_rows, need_vertical, first_visible.row, vscroll_visible, vscroll_max_origin);
     // Apply final visibility in case Win32 retained a stale style bit; the
     // FRAMECHANGED size notification re-enters WM_SIZE, so our per-Grid guard
     // suppresses that nested call while committing the final geometry.
@@ -414,10 +455,16 @@ void Grid::paint(HDC dc, RECT viewport, bool printing) {
 
             const COLORREF grid_line = native_color(num(LineColor), COLOR_3DSHADOW);
             const int line_width = std::clamp(num(LineWidth), 1, 10);
-            if (num(LineType) & 1)
+            if (num(LineType) & 1) {
                 draw_color(dc, {rect.left, rect.bottom - line_width, rect.right, rect.bottom}, grid_line);
-            if (num(LineType) & 2)
+                if (current_row == 0 && num(Border) == 0)
+                    draw_color(dc, {rect.left, rect.top, rect.right, rect.top + line_width}, grid_line);
+            }
+            if (num(LineType) & 2) {
                 draw_color(dc, {rect.right - line_width, rect.top, rect.right, rect.bottom}, grid_line);
+                if (here.col == 0 && num(Border) == 0)
+                    draw_color(dc, {rect.left, rect.top, rect.left + line_width, rect.bottom}, grid_line);
+            }
             if (value.line) {
                 auto pen = CreatePen(PS_SOLID, line_width, grid_line);
                 auto old = SelectObject(dc, pen);
@@ -440,7 +487,7 @@ void Grid::paint(HDC dc, RECT viewport, bool printing) {
                     focus.bottom = std::max(focus.top + 1, focus.bottom - line_width);
                 if (focus.right - focus.left > 2)
                     ++focus.left;
-                SetDCBrushColor(dc, native_color(num(LightColor), COLOR_WINDOWTEXT));
+                SetDCBrushColor(dc, native_color(num(LightBorderColor), COLOR_WINDOWTEXT));
                 FrameRect(dc, &focus, reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             }
         }
@@ -698,14 +745,56 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HSCROLL:
     case WM_VSCROLL: {
         const bool horizontal = msg == WM_HSCROLL;
+        const WORD code = msg == WM_MOUSEWHEEL ? 0 : LOWORD(wp);
+        if (msg != WM_MOUSEWHEEL && code == SB_ENDSCROLL)
+            return 0;
+        const int bar = horizontal ? SB_HORZ : SB_VERT;
         int &axis = horizontal ? first_visible.col : first_visible.row;
-        int index = msg == WM_MOUSEWHEEL ? axis - GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA * 3 :
-            scroll_position(window, horizontal ? SB_HORZ : SB_VERT, wp, axis, 5);
-        if (axis != index)
+        const int old_pos = axis;
+        const int old_max = horizontal ? hscroll_max_origin : vscroll_max_origin;
+
+        int index = old_pos;
+        bool downward_intent = false;
+        if (msg == WM_MOUSEWHEEL) {
+            const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            int step = (delta / WHEEL_DELTA) * 3;
+            if (step == 0 && delta != 0)
+                step = delta > 0 ? 1 : -1;
+            index = old_pos - step;
+            downward_intent = delta < 0;
+        } else {
+            SCROLLINFO page_info{sizeof(page_info), SIF_PAGE};
+            const int page = (GetScrollInfo(window, bar, &page_info) && page_info.nPage > 0)
+                                 ? static_cast<int>(page_info.nPage)
+                                 : 5;
+            index = scroll_position(window, bar, wp, old_pos, page);
+            downward_intent = (code == SB_LINEDOWN || code == SB_PAGEDOWN || code == SB_BOTTOM);
+        }
+
+        if (old_pos != index)
             end_edit(true);
         axis = index;
         scrollbar();
         redraw();
+
+        const int new_pos = axis;
+        const bool has_scroll = horizontal ? hscroll_visible : vscroll_visible;
+        const int max_origin = horizontal ? hscroll_max_origin : vscroll_max_origin;
+        const bool moved = (new_pos != old_pos);
+
+        if (moved) {
+            fire(horizontal ? HScrollChanged : VScrollChanged, {new_pos});
+            if (!IsWindow(window))
+                return 0;
+        }
+        if (!horizontal && has_scroll && new_pos >= max_origin) {
+            const bool reached_bottom =
+                (old_pos < old_max && moved) ||
+                downward_intent ||
+                ((code == SB_THUMBPOSITION || code == SB_THUMBTRACK) && old_pos < max_origin);
+            if (reached_bottom)
+                fire(ScrolledToBottom);
+        }
         return 0;
     }
     case WM_LBUTTONDOWN:

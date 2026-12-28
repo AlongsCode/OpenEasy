@@ -2991,14 +2991,20 @@ bool upsert_binary_resource(eobjparse::Project& raw,
     rc.hidden = (rc.type & eobjparse::sections::kConstantHiddenFlag) != 0u;
     rc.name = name;
     rc.remark = item.remark;
-    rc.decodedValue = eobjparse::sections::ConstantValue{};
-    rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
-    if (!item.data.empty()) {
-        rc.decodedValue.binary.assign(item.data.data(), item.data.size());
-    } else {
-        rc.decodedValue.binary.clear();
+    try {
+        rc.decodedValue = eobjparse::sections::ConstantValue{};
+        rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
+        if (!item.data.empty()) {
+            rc.decodedValue.binary.assign(item.data.data(), item.data.size());
+        } else {
+            rc.decodedValue.binary.clear();
+        }
+        rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw.Charset());
+    } catch (const std::bad_alloc&) {
+        out_error = "内存不足，无法保存该资源（" + std::to_string(item.data.size() / (1024u * 1024u)) +
+                    " MB），建议减小体积或改用外部文件加载";
+        return false;
     }
-    rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw.Charset());
     rc.rawBody.clear();
     rc.complete = true;
 

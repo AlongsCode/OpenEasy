@@ -34,7 +34,7 @@ double numeric_value(std::wstring_view value) {
 Grid::Grid() : Unit({
     0xc0c0c0, 0xffffff, 0, 0, 3, 1, 1, 24, 60, 5, 5, 1, 1, 1, 1,
     0, 1, static_cast<int>(0xff000000u), 0, 0, 0, 1, 0, static_cast<int>(GetSysColor(COLOR_HIGHLIGHT)),
-    1, 0, 0, 1, 0xffffff, 1,
+    1, 0, 0, 1, 0xffffff, 1, 0, edk::bytes{},
 }) {
     version = latest_archive;
     GetObjectW(GetStockObject(DEFAULT_GUI_FONT), sizeof(default_font), &default_font);
@@ -46,6 +46,61 @@ Grid::~Grid() {
         DeleteObject(edit_brush);
 }
 
+void Grid::parse_header() {
+    header_columns.clear();
+    const auto &raw = blob(HeaderData);
+    if (raw.size() < 8)
+        return;
+    edk::archive_reader in(raw);
+    int header_version{};
+    int count{};
+    in >> header_version >> count;
+    if (header_version != 1 || count < 0 || count > 0xffff)
+        return;
+    std::vector<HeaderColumn> parsed;
+    parsed.reserve(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        if (in.remaining() < 5 * sizeof(int))
+            return;
+        int f0{}, f1{}, width{}, f3{}, text_bytes{};
+        in >> f0 >> f1 >> width >> f3 >> text_bytes;
+        if (text_bytes < 0 || static_cast<std::size_t>(text_bytes) > in.remaining())
+            return;
+        std::wstring title;
+        if (text_bytes > 0) {
+            const auto bytes = in.read_raw(static_cast<std::size_t>(text_bytes));
+            if (text_bytes >= 2 && (text_bytes % 2) == 0) {
+                title.resize(static_cast<std::size_t>(text_bytes) / 2);
+                std::memcpy(title.data(), bytes.data(), static_cast<std::size_t>(text_bytes));
+                while (!title.empty() && title.back() == L'\0')
+                    title.pop_back();
+            } else {
+                title = edk::os::to_wide(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+                while (!title.empty() && title.back() == L'\0')
+                    title.pop_back();
+            }
+        }
+        parsed.push_back({width, std::move(title)});
+    }
+    header_columns = std::move(parsed);
+}
+
+void Grid::apply_header() {
+    if (header_columns.empty())
+        return;
+    auto_widths.assign(cols(), false);
+    const int limit = std::min(cols(), static_cast<int>(header_columns.size()));
+    for (int col = 0; col < limit; ++col) {
+        const auto &hc = header_columns[col];
+        if (rows() > 0 && !hc.title.empty())
+            cell({0, col}).text = hc.title;
+        if (hc.width < 0)
+            auto_widths[col] = true;
+        else
+            widths[col] = std::min(hc.width, 0xffff);
+    }
+}
+
 void Grid::archive(edk::archive_reader *reader, edk::archive_writer *writer) {
     if (reader) {
         *reader >> version;
@@ -53,19 +108,34 @@ void Grid::archive(edk::archive_reader *reader, edk::archive_writer *writer) {
             throw edk::archive_error("高级表格的属性版本无效");
         for (const auto property : std::span(saved_order).first(saved_counts[version]))
             *reader >> num(property);
+        num(LightBorderColor) = num(LightColor);
+        blob(HeaderData).clear();
+        header_columns.clear();
         if (version == latest_archive && num(SelectBkColor) < 0) {
             num(SelectBkColor) &= 0xffffff;
             if (reader->remaining() >= sizeof(int)) {
                 int revision{};
                 *reader >> revision;
-                if (revision >= 0 && revision <= 1)
+                if (revision >= 0 && reader->remaining() >= 2 * sizeof(int)) {
                     *reader >> num(ClientBackColor) >> num(Border);
+                    if (revision >= 2 && reader->remaining() >= sizeof(int))
+                        *reader >> num(LightBorderColor);
+                    if (revision >= 3 && reader->remaining() >= sizeof(int)) {
+                        int header_size{};
+                        *reader >> header_size;
+                        if (header_size > 0 && static_cast<std::size_t>(header_size) <= reader->remaining()) {
+                            const auto raw = reader->read_raw(static_cast<std::size_t>(header_size));
+                            blob(HeaderData).assign(raw.data(), raw.size());
+                            parse_header();
+                        }
+                    }
+                }
             }
         }
         return;
     }
 
-    // 与原版保存行为一致，写最新 12 版及客户区颜色、边框扩展。
+    // 与原版保存行为一致，写最新 12 版及客户区颜色、边框、点燃边框色、表头扩展。
     *writer << latest_archive;
     for (const auto property : std::span(saved_order).first(saved_counts[latest_archive])) {
         int value = num(property);
@@ -73,7 +143,16 @@ void Grid::archive(edk::archive_reader *reader, edk::archive_writer *writer) {
             value = static_cast<int>(static_cast<unsigned>(value) | extension_flag);
         *writer << value;
     }
-    *writer << 1 << num(ClientBackColor) << num(Border);
+    const auto &header_blob = blob(HeaderData);
+    if (!header_blob.empty()) {
+        *writer << 3 << num(ClientBackColor) << num(Border) << num(LightBorderColor)
+                << static_cast<int>(header_blob.size());
+        writer->write_raw(header_blob);
+    } else if (num(LightBorderColor) != num(LightColor)) {
+        *writer << 2 << num(ClientBackColor) << num(Border) << num(LightBorderColor);
+    } else {
+        *writer << 1 << num(ClientBackColor) << num(Border);
+    }
 }
 
 LPCWSTR Grid::window_class() const { return L"STATIC"; }
@@ -83,10 +162,18 @@ void Grid::apply(int property) {
         set_border(window, num(Border));
     if (property == -1 || property == RowCount || property == ColCount)
         resize(num(RowCount), num(ColCount));
-    if (property == RowCount || property == RowHeight)
+    if (property == -1)
+        apply_header();
+    if (property == HeaderData) {
+        parse_header();
+        apply_header();
+    }
+    if (property == RowHeight)
         std::ranges::fill(heights, std::max(0, num(RowHeight)));
-    if (property == ColCount || property == ColWidth)
+    if (property == ColWidth) {
         std::ranges::fill(widths, std::max(0, num(ColWidth)));
+        std::ranges::fill(auto_widths, false);
+    }
     if (property == SelectRow && num(SelectRow))
         num(CanSelection) = 1;
     if (property >= 0)
@@ -159,6 +246,8 @@ bool Grid::set_extent(int index, int value, bool horizontal) {
     auto &axis = horizontal ? widths : heights;
     if (index < 0 || index >= static_cast<int>(axis.size()) || value < 0)
         return false;
+    if (horizontal && index < static_cast<int>(auto_widths.size()))
+        auto_widths[index] = false;
     axis[index] = std::min(value, 0xffff);
     scrollbar();
     redraw();
@@ -167,6 +256,7 @@ bool Grid::set_extent(int index, int value, bool horizontal) {
 void Grid::resize(int new_rows, int new_cols) {
     heights.resize(std::clamp(new_rows, 0, 0xffff), std::max(0, num(RowHeight)));
     widths.resize(std::clamp(new_cols, 0, 0xffff), std::max(0, num(ColWidth)));
+    auto_widths.resize(cols(), false);
     columns.resize(cols());
     num(RowCount) = rows();
     num(ColCount) = cols();
@@ -222,15 +312,22 @@ bool Grid::change_band(bool horizontal, bool insert, int index, std::wstring lab
     });
     if (insert) {
         axis.insert(axis.begin() + index, std::max(0, num(horizontal ? ColWidth : RowHeight)));
-        if (horizontal)
+        if (horizontal) {
+            if (static_cast<int>(auto_widths.size()) < count)
+                auto_widths.resize(count, false);
+            auto_widths.insert(auto_widths.begin() + index, false);
             columns.insert(columns.begin() + index, Column{});
+        }
         const Position p = horizontal ? Position{0, index} : Position{index, 0};
         if (valid(p) && !label.empty())
             cell(p).text = std::move(label);
     } else {
         axis.erase(axis.begin() + index);
-        if (horizontal)
+        if (horizontal) {
+            if (index < static_cast<int>(auto_widths.size()))
+                auto_widths.erase(auto_widths.begin() + index);
             columns.erase(columns.begin() + index);
+        }
     }
     num(RowCount) = rows();
     num(ColCount) = cols();
@@ -282,6 +379,8 @@ void Grid::set_caret(Position p) {
 bool Grid::set_type(int col, CellType value) {
     if (col < 0 || col >= cols())
         return false;
+    if (editor && editing.col == col)
+        end_edit(false);
     auto &column = columns[col];
     if (column.type != value) {
         column = Column{};
@@ -347,15 +446,22 @@ bool Grid::set_data(Position p, CellType destination, const abi::mdata_inf &sour
         redraw();
         return true;
     }
-    if (destination != CellType::Text || target == CellType::Picture || target == CellType::Check)
+    const bool text_like =
+        destination == CellType::Text || destination == CellType::Number ||
+        destination == CellType::Date || destination == CellType::List ||
+        destination == CellType::Money || destination == CellType::EditList;
+    if (!text_like || target == CellType::Picture || target == CellType::Check)
         return false;
     std::wstring text;
     switch (source.m_dtDataType) {
     case abi::sdt_text: {
         text = edk::os::to_wide(source.m_pText ? source.m_pText : "");
-        if (target == CellType::Number && text.find_first_not_of(L" \t") != text.npos) {
+        if ((target == CellType::Number || destination == CellType::Number) &&
+            text.find_first_not_of(L" \t") != text.npos) {
             const wchar_t *begin = text.c_str() + text.find_first_not_of(L" \t");
-            if (wcstod(begin, nullptr) == 0 && std::wstring_view(begin) != L"0")
+            wchar_t *end = nullptr;
+            wcstod(begin, &end);
+            if (end == begin)
                 return false;
         }
         break;

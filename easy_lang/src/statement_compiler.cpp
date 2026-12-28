@@ -427,6 +427,58 @@ uint32_t encode_number_literal(std::string_view s, std::vector<uint8_t>& out_byt
     return is_float ? edk::abi::sdt_double : edk::abi::sdt_int;
 }
 
+void check_integer_literal_overflow_warning(uint32_t dst_type, bool dst_is_array,
+                                            const std::vector<uint8_t>& rhs_bytes,
+                                            std::vector<StatementWarning>& warnings) {
+    if (dst_is_array) return;
+    unsigned bits = 0u;
+    bool is_unsigned = false;
+    const char* type_name = nullptr;
+    switch (dst_type) {
+        case edk::abi::sdt_byte:     bits = 8u;  is_unsigned = true;  type_name = "字节型"; break;
+        case edk::abi::sdt_short:    bits = 16u; is_unsigned = false; type_name = "短整数型"; break;
+        case edk::abi::sdt_uint16:   bits = 16u; is_unsigned = true;  type_name = "无符号短整数型"; break;
+        case edk::abi::sdt_int:      bits = 32u; is_unsigned = false; type_name = "整数型"; break;
+        case edk::abi::sdt_uint32:   bits = 32u; is_unsigned = true;  type_name = "无符号整数型"; break;
+        case edk::abi::sdt_int64:    bits = 64u; is_unsigned = false; type_name = "长整数型"; break;
+        case edk::abi::sdt_uint64:   bits = 64u; is_unsigned = true;  type_name = "无符号长整数型"; break;
+        case edk::abi::sdt_int_ptr:  bits = 64u; is_unsigned = false; type_name = "平台整数型"; break;
+        case edk::abi::sdt_ptr:      bits = 64u; is_unsigned = true;  type_name = "平台正整数型"; break;
+        default: return;
+    }
+    bool overflow = false;
+    if (rhs_bytes.size() == 9u && rhs_bytes[0] == TokenByte(Token::NumberLiteral)) {
+        double d = 0.0;
+        std::memcpy(&d, rhs_bytes.data() + 1u, sizeof(d));
+        if (!std::isfinite(d)) {
+            overflow = true;
+        } else {
+            const double tv = std::trunc(d);
+            if (is_unsigned) {
+                overflow = !(tv >= 0.0 && tv < std::ldexp(1.0, static_cast<int>(bits)));
+            } else {
+                const double limit = std::ldexp(1.0, static_cast<int>(bits) - 1);
+                overflow = !(tv >= -limit && tv < limit);
+            }
+        }
+    } else if (rhs_bytes.size() == 9u && rhs_bytes[0] == TokenByte(Token::UInt64Literal)) {
+        uint64_t u = 0u;
+        std::memcpy(&u, rhs_bytes.data() + 1u, sizeof(u));
+        if (is_unsigned) {
+            overflow = bits < 64u && u >= (uint64_t{1} << bits);
+        } else {
+            overflow = u >= (uint64_t{1} << (bits - 1u));
+        }
+    } else {
+        return;
+    }
+    if (!overflow) return;
+    warnings.push_back({
+        "W1012",
+        std::string("数值字面量超出“") + type_name + "”表示范围，赋值时将发生溢出或截断"
+    });
+}
+
 bool is_allowed_json_value_type(uint32_t dt) noexcept {
     if (dt == 0u || dt == edk::abi::sdt_all || dt == edk::abi::kJsonDataType) return true;
     switch (dt) {
@@ -3078,6 +3130,7 @@ ExecutableOutcome compile_executable_tokens(StatementCompileEnv& env,
         out.call_bytes.push_back(TokenByte(Token::ArgumentsEnd));
         merge_warnings(out.warnings, ec_lhs.warnings);
         merge_warnings(out.warnings, ec_rhs.warnings);
+        check_integer_literal_overflow_warning(lhs_val.type, lhs_val.is_array, rhs_val.bytes, out.warnings);
         out.ok = true;
         out.command_id = assign_rc->command_id;
         out.library_slot = assign_rc->library_slot;
@@ -3316,6 +3369,9 @@ ExecutableOutcome compile_executable_tokens(StatementCompileEnv& env,
                 }
                 if (!check_engine_flow_rules(ec_rhs, opts, block_stack, can_handle_err, out)) return out;
                 merge_warnings(out.warnings, ec_rhs.warnings);
+                for (const auto& tv : committed_targets) {
+                    check_integer_literal_overflow_warning(tv.type, tv.is_array, rhs_val.bytes, out.warnings);
+                }
 
                 if (opts.enforce_flow_rules && conc_frame) {
                     for (const auto& sname : scalar_targets) {
@@ -3448,6 +3504,7 @@ ExecutableOutcome compile_executable_tokens(StatementCompileEnv& env,
         out.call_bytes.push_back(TokenByte(Token::ArgumentsEnd));
         merge_warnings(out.warnings, ec_lhs.warnings);
         merge_warnings(out.warnings, ec_rhs.warnings);
+        check_integer_literal_overflow_warning(lhs_val.type, lhs_val.is_array, rhs_val.bytes, out.warnings);
         out.ok = true;
         out.command_id = assign_rc->command_id;
         out.library_slot = assign_rc->library_slot;

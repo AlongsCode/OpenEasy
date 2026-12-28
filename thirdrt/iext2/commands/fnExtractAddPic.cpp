@@ -18,7 +18,7 @@ std::int32_t fnExtractAddPic(edk::byref<edk::bytes> 图片组数据变量, std::
     int index = ImageList_AddIcon(images.get(), icon);
     DestroyIcon(icon);
     if (index >= 0)
-        图片组数据变量.set(images.save());
+        图片组数据变量.set(images.save_and_cache());
     return index;
 }
 } // namespace

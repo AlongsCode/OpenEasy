@@ -8,6 +8,9 @@
 #include <cfloat>
 #include <cwctype>
 #include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <vector>
 
 namespace support_components {
 namespace {
@@ -15,6 +18,66 @@ namespace native = EdbNative;
 using Microsoft::WRL::ComPtr;
 using Arg = native::Arguments;
 using Result = abi::mdata_inf;
+
+constexpr HRESULT kAdoErrProviderNotFound = static_cast<HRESULT>(0x800A0E7AL);
+constexpr HRESULT kAdoErrFeatureNotAvailable = static_cast<HRESULT>(0x800A0CB3L);
+
+bool is_provider_not_found(HRESULT hr) {
+    return hr == kAdoErrProviderNotFound || hr == REGDB_E_CLASSNOTREG;
+}
+
+std::wstring to_lower_copy(std::wstring_view text) {
+    std::wstring out(text);
+    std::ranges::transform(out, out.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+    return out;
+}
+
+bool contains_icase(std::wstring_view haystack, std::wstring_view needle) {
+    return to_lower_copy(haystack).find(to_lower_copy(needle)) != std::wstring::npos;
+}
+
+bool replace_icase(std::wstring_view text, std::wstring_view from, std::wstring_view to, std::wstring& out) {
+    const auto lower = to_lower_copy(text);
+    const auto target = to_lower_copy(from);
+    const auto pos = lower.find(target);
+    if (pos == std::wstring::npos) return false;
+    out.assign(text.substr(0, pos));
+    out.append(to);
+    out.append(text.substr(pos + from.size()));
+    return true;
+}
+
+std::wstring quote_identifier(std::wstring_view name) {
+    if (name.empty() || name.front() == L'[' || name.find_first_of(L"[]().") != std::wstring_view::npos)
+        return std::wstring(name);
+    std::wstring out;
+    out.reserve(name.size() + 2);
+    out.push_back(L'[');
+    out.append(name);
+    out.push_back(L']');
+    return out;
+}
+
+std::wstring resolve_access_path(std::wstring_view filename) {
+    std::error_code ec;
+    const std::filesystem::path p(filename);
+    if (p.is_relative() && !std::filesystem::exists(p, ec)) {
+        std::wstring module_path(MAX_PATH, L'\0');
+        DWORD len = 0;
+        for (;;) {
+            len = GetModuleFileNameW(nullptr, module_path.data(), static_cast<DWORD>(module_path.size()));
+            if (len == 0 || len < module_path.size()) break;
+            if (module_path.size() >= 32768) break;
+            module_path.resize(module_path.size() * 2);
+        }
+        if (len > 0) {
+            module_path.resize(len);
+            const auto candidate = std::filesystem::path(module_path).parent_path() / p;
+            if (std::filesystem::exists(candidate, ec)) return candidate.wstring();
+        }
+    }
+    return std::wstring(filename);
+}
 
 struct Apartment {
     HRESULT status = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -113,6 +176,7 @@ struct DatabaseUnit : native::Unit {
     void archive(edk::archive_reader*, edk::archive_writer*) override {}
     void convert(abi::pfn_cnv_t, intptr_t) override {}
     void apply(int) override { SetWindowTextW(window, title); }
+    virtual void on_connection_closing() {}
     virtual void run(int command, Result& result, const Arg& args) = 0;
     virtual abi::bool_t property(int index, abi::unit_property_value& value) = 0;
     PCWSTR title;
@@ -123,7 +187,25 @@ struct Connection final : DatabaseUnit {
     Connection() : DatabaseUnit(L"数据库连接") {}
     ComPtr<_Connection> ado;
     std::string error, provider, version;
+    bool access_mode = false;
+    std::vector<std::weak_ptr<DatabaseUnit>> children;
 
+    void attach(const std::shared_ptr<DatabaseUnit>& child) {
+        if (!child) return;
+        std::erase_if(children, [&](const std::weak_ptr<DatabaseUnit>& w) {
+            const auto locked = w.lock();
+            return !locked || locked.get() == child.get();
+        });
+        children.push_back(child);
+    }
+    void prepare_close() {
+        std::erase_if(children, [](const std::weak_ptr<DatabaseUnit>& w) {
+            const auto locked = w.lock();
+            if (!locked) return true;
+            locked->on_connection_closing();
+            return false;
+        });
+    }
     bool succeeded(HRESULT status) {
         if (SUCCEEDED(status)) return true;
         ComPtr<IErrorInfo> info;
@@ -140,26 +222,109 @@ struct Connection final : DatabaseUnit {
     bool init() {
         return ado || (apartment.usable() && succeeded(create_ado(L"ADODB.Connection", ado)));
     }
-    bool open(std::wstring_view connection) {
-        if (!init()) return false;
-        if (is_open(ado) && !succeeded(ado->Close())) return false;
+    bool is_access_provider() const {
+        if (access_mode) return true;
+        Bstr s;
+        if (!ado || FAILED(ado->get_Provider(&s.value))) return false;
+        const auto p = s.view();
+        return contains_icase(p, L"jet.oledb") || contains_icase(p, L"ace.oledb");
+    }
+    bool is_persist_provider() const {
+        Bstr s;
+        if (!ado || FAILED(ado->get_Provider(&s.value))) return false;
+        return contains_icase(s.view(), L"mspersist");
+    }
+    HRESULT try_open(std::wstring_view connection) {
+        if (!init()) return E_FAIL;
+        if (is_open(ado)) {
+            prepare_close();
+            if (!succeeded(ado->Close())) return E_FAIL;
+        }
         Bstr text(connection);
-        if (!succeeded(ado->Open(text.value, nullptr, nullptr, adOptionUnspecified))) return false;
-        error.clear();
-        return true;
+        const HRESULT hr = ado->Open(text.value, nullptr, nullptr, adOptionUnspecified);
+        if (succeeded(hr)) {
+            error.clear();
+            return S_OK;
+        }
+        return hr;
+    }
+    bool open(std::wstring_view connection) {
+        access_mode = false;
+        const HRESULT hr = try_open(connection);
+        if (SUCCEEDED(hr)) return true;
+#ifdef _WIN64
+        if (is_provider_not_found(hr)) {
+            const std::string original_error = error;
+            std::wstring alt;
+            if (replace_icase(connection, L"Microsoft.Jet.OLEDB.4.0", L"Microsoft.ACE.OLEDB.16.0", alt) &&
+                SUCCEEDED(try_open(alt))) {
+                access_mode = true;
+                return true;
+            }
+            if (replace_icase(connection, L"Microsoft.Jet.OLEDB.4.0", L"Microsoft.ACE.OLEDB.12.0", alt) &&
+                SUCCEEDED(try_open(alt))) {
+                access_mode = true;
+                return true;
+            }
+            error = original_error;
+        }
+#endif
+        return false;
     }
     bool access(std::wstring_view filename, std::wstring_view password) {
         if (filename.empty()) return false;
-        const auto path = std::filesystem::path(filename);
-        auto ext = path.extension().wstring();
-        std::ranges::transform(ext, ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
-        const auto suffix = L";Data Source=" + quote(filename) + L";Jet OLEDB:Database Password=" + quote(password);
+        access_mode = false;
+        const auto resolved = resolve_access_path(filename);
+        const auto path = std::filesystem::path(resolved);
+        const auto ext = to_lower_copy(path.extension().wstring());
+        std::wstring suffix = L";Data Source=" + quote(resolved);
+        if (!password.empty()) suffix += L";Jet OLEDB:Database Password=" + quote(password);
 #ifndef _WIN64
-        if (ext != L".accdb")
-            return open(L"Provider=Microsoft.Jet.OLEDB.4.0" + suffix);
+        if (ext != L".accdb") {
+            const HRESULT hr = try_open(L"Provider=Microsoft.Jet.OLEDB.4.0" + suffix);
+            if (SUCCEEDED(hr)) {
+                access_mode = true;
+                return true;
+            }
+            const std::string jet_error = error;
+            std::error_code ec;
+            const bool file_exists = std::filesystem::exists(path, ec);
+            if (is_provider_not_found(hr) || (hr == E_FAIL && file_exists)) {
+                if (SUCCEEDED(try_open(L"Provider=Microsoft.ACE.OLEDB.16.0" + suffix)) ||
+                    SUCCEEDED(try_open(L"Provider=Microsoft.ACE.OLEDB.12.0" + suffix))) {
+                    access_mode = true;
+                    return true;
+                }
+            }
+            error = jet_error;
+            return false;
+        }
 #endif
-        if (open(L"Provider=Microsoft.ACE.OLEDB.16.0" + suffix)) return true;
-        return open(L"Provider=Microsoft.ACE.OLEDB.12.0" + suffix);
+        const HRESULT hr16 = try_open(L"Provider=Microsoft.ACE.OLEDB.16.0" + suffix);
+        if (SUCCEEDED(hr16)) {
+            access_mode = true;
+            return true;
+        }
+        const std::string err16 = error;
+        const HRESULT hr12 = try_open(L"Provider=Microsoft.ACE.OLEDB.12.0" + suffix);
+        if (SUCCEEDED(hr12)) {
+            access_mode = true;
+            return true;
+        }
+#ifdef _WIN64
+        if (is_provider_not_found(hr16) && is_provider_not_found(hr12)) {
+            std::wstring odbc = L"Provider=MSDASQL;Driver={Microsoft Access Driver (*.mdb, *.accdb)};DBQ=" + resolved + L";";
+            if (!password.empty()) odbc += L"PWD=" + std::wstring(password) + L";";
+            if (SUCCEEDED(try_open(odbc))) {
+                access_mode = true;
+                return true;
+            }
+            error = "未找到 64 位 Access 数据提供程序（Microsoft.ACE.OLEDB.16.0/12.0），请安装 64 位 Microsoft Access Database Engine 或改用 Win32(x86) 编译以使用系统自带 Jet 4.0。";
+            return false;
+        }
+#endif
+        if (is_provider_not_found(hr12) && !is_provider_not_found(hr16)) error = err16;
+        return false;
     }
     bool sql_server(const Arg& a) {
         return open(L"Provider=SQLOLEDB;Data Source=" + quote(edk::os::to_wide(a.text(1))) +
@@ -180,7 +345,11 @@ struct Connection final : DatabaseUnit {
         return ok;
     }
     bool close() {
-        if (is_open(ado) && !succeeded(ado->Close())) return false;
+        if (is_open(ado)) {
+            prepare_close();
+            if (!succeeded(ado->Close())) return false;
+        }
+        access_mode = false;
         ado.Reset();
         return true;
     }
@@ -236,42 +405,150 @@ struct Recordset final : DatabaseUnit {
     std::wstring source, table, criteria;
     SearchDirectionEnum direction = adSearchForward;
     Var bookmark;
+    bool deleted_current = false;
 
     bool init() { return ado || (apartment.usable() && SUCCEEDED(create_ado(L"ADODB.Recordset", ado))); }
 
+    EditModeEnum edit_mode() const {
+        EditModeEnum mode = adEditNone;
+        if (!is_open(ado) || FAILED(ado->get_EditMode(&mode))) return adEditNone;
+        return mode;
+    }
+    void cancel_pending_edit() {
+        if (is_open(ado) && edit_mode() != adEditNone) ado->CancelUpdate();
+    }
+    void clear_filter() {
+        if (!ado) return;
+        Var none;
+        none.integer(adFilterNone);
+        ado->put_Filter(none.value);
+    }
+    void on_connection_closing() override {
+        cancel_pending_edit();
+        deleted_current = false;
+        VariantClear(&bookmark.value);
+    }
+    bool touch_empty_new_row() {
+        const auto all = fields();
+        if (!all) return false;
+        long count = 0;
+        if (FAILED(all->get_Count(&count))) return false;
+        VARIANT null_val{};
+        null_val.vt = VT_NULL;
+        for (long i = 0; i < count; ++i) {
+            Var key;
+            key.integer(i);
+            ComPtr<Field> f;
+            if (FAILED(all->get_Item(key.value, &f)) || !f) continue;
+            long attrs = 0;
+            if (FAILED(f->get_Attributes(&attrs))) continue;
+            if ((attrs & (adFldUpdatable | adFldUnknownUpdatable)) && !(attrs & adFldRowID) &&
+                (attrs & adFldIsNullable)) {
+                if (SUCCEEDED(f->put_Value(null_val))) return true;
+            }
+        }
+        return false;
+    }
     bool close() {
-        if (is_open(ado) && FAILED(ado->Close())) return false;
+        if (is_open(ado)) {
+            cancel_pending_edit();
+            if (FAILED(ado->Close())) return false;
+            clear_filter();
+        }
         table.clear();
         criteria.clear();
+        deleted_current = false;
         VariantClear(&bookmark.value);
         return true;
     }
-    bool open(std::wstring input, int command, int cursor, std::wstring table_name = {}) {
+    bool open(std::wstring input, int command, int cursor, bool explicit_cursor, std::wstring table_name = {}) {
         if (cursor < adUseNone || cursor > adUseClient) return false;
         const auto db = connection.lock();
         if (!db || !db->init() || !is_open(db->ado) || !init()) return false;
         if (!input.empty()) source = std::move(input);
         if (source.empty() || !close()) return false;
-        if (command != adCmdTable && FAILED(ado->put_CursorLocation(static_cast<CursorLocationEnum>(cursor))))
-            return false;
+        CursorLocationEnum location = static_cast<CursorLocationEnum>(cursor);
+        if (!explicit_cursor) {
+            if (command == adCmdFile || db->is_persist_provider())
+                location = adUseClient;
+            else if (command == adCmdTable || db->is_access_provider())
+                location = adUseServer;
+            else
+                location = adUseClient;
+        }
+        if (FAILED(ado->put_CursorLocation(location))) return false;
         Var str, ref;
         str.text(source);
         ref.dispatch(db->ado.Get());
-        if (FAILED(ado->Open(str.value, ref.value, adOpenStatic, adLockOptimistic, command))) return false;
+        HRESULT hr = ado->Open(str.value, ref.value, adOpenStatic, adLockOptimistic, command);
+        if (FAILED(hr) && hr == kAdoErrFeatureNotAvailable) {
+            hr = ado->Open(str.value, ref.value, adOpenStatic, adLockReadOnly, command);
+        }
+        if (FAILED(hr)) return false;
+        deleted_current = false;
         table = command == adCmdTable ? source : std::move(table_name);
         return true;
     }
+    bool add_new() {
+        if (!is_open(ado)) return false;
+        Var missing;
+        missing.missing();
+        HRESULT hr = ado->AddNew(missing.value, missing.value);
+        if (FAILED(hr) && edit_mode() == adEditAdd && touch_empty_new_row()) {
+            hr = ado->AddNew(missing.value, missing.value);
+        }
+        if (FAILED(hr)) return false;
+        deleted_current = false;
+        return true;
+    }
+    bool update() {
+        if (!is_open(ado)) return false;
+        const auto mode = edit_mode();
+        if (mode == adEditNone) return true;
+        Var missing;
+        missing.missing();
+        if (SUCCEEDED(ado->Update(missing.value, missing.value))) {
+            deleted_current = false;
+            return true;
+        }
+        if (mode == adEditAdd && touch_empty_new_row() &&
+            SUCCEEDED(ado->Update(missing.value, missing.value))) {
+            deleted_current = false;
+            return true;
+        }
+        return false;
+    }
+    bool run_nav(auto&& fn) {
+        if (!is_open(ado)) return false;
+        HRESULT hr = fn();
+        if (FAILED(hr) && edit_mode() == adEditAdd) {
+            ado->CancelUpdate();
+            hr = fn();
+        }
+        if (FAILED(hr)) return false;
+        deleted_current = false;
+        return true;
+    }
     bool remove(int how) {
+        if (!is_open(ado)) return false;
         if (how == adAffectCurrent) {
+            if (deleted_current) {
+                if (FAILED(ado->MoveNext())) return false;
+                deleted_current = false;
+            }
+            if (at_end(true) || at_end(false)) return false;
             if (FAILED(ado->Delete(adAffectCurrent))) return false;
-            Var missing;
-            missing.missing();
-            ado->Update(missing.value, missing.value);
+            deleted_current = true;
+            VariantClear(&bookmark.value);
             return true;
         }
         if (how != adAffectAll || table.empty()) return false;
         const auto db = connection.lock();
-        if (!db || !db->sql(L"delete from " + table) || FAILED(ado->Requery(adOptionUnspecified))) return false;
+        cancel_pending_edit();
+        if (!db || !db->sql(L"delete from " + quote_identifier(table)) ||
+            FAILED(ado->Requery(adOptionUnspecified))) return false;
+        deleted_current = false;
+        VariantClear(&bookmark.value);
         long count = -1;
         return SUCCEEDED(ado->get_RecordCount(&count)) && count == 0;
     }
@@ -317,30 +594,67 @@ struct Recordset final : DatabaseUnit {
         return FAILED(hr) || value != VARIANT_FALSE;
     }
     bool find(std::wstring text, int search) {
+        if (!is_open(ado)) return false;
         if (search != adSearchForward && search != adSearchBackward) return false;
         if (!text.empty()) criteria = std::move(text);
         if (criteria.empty()) return false;
         const auto selected = static_cast<SearchDirectionEnum>(search);
+        if (deleted_current) {
+            const HRESULT step = selected == adSearchBackward ? ado->MovePrevious() : ado->MoveNext();
+            if (FAILED(step)) return false;
+            deleted_current = false;
+        }
         Var current;
         current.missing();
         Bstr pattern(criteria);
-        if (FAILED(ado->Find(pattern.value, 0, selected, current.value)) ||
-            at_end(true) || at_end(false)) return false;
+        HRESULT hr = ado->Find(pattern.value, 0, selected, current.value);
+        if (FAILED(hr) && edit_mode() == adEditAdd) {
+            ado->CancelUpdate();
+            hr = ado->Find(pattern.value, 0, selected, current.value);
+        }
+        if (FAILED(hr) || at_end(true) || at_end(false)) {
+            VariantClear(&bookmark.value);
+            return false;
+        }
         direction = selected;
+        deleted_current = false;
         VariantClear(&bookmark.value);
         ado->get_Bookmark(&bookmark.value);
         return true;
     }
     bool find_next() {
-        if (criteria.empty()) return false;
+        if (!is_open(ado) || criteria.empty()) return false;
         Bstr pattern(criteria);
         Var missing;
         missing.missing();
-        const auto start = bookmark.value.vt == VT_EMPTY ? missing.value : bookmark.value;
-        if (FAILED(ado->Find(pattern.value, 1, direction, start)) || at_end(true) || at_end(false)) return false;
+        HRESULT hr = E_FAIL;
+        if (deleted_current) {
+            const HRESULT step = direction == adSearchBackward ? ado->MovePrevious() : ado->MoveNext();
+            deleted_current = false;
+            if (FAILED(step) || at_end(true) || at_end(false)) {
+                VariantClear(&bookmark.value);
+                return false;
+            }
+            hr = ado->Find(pattern.value, 0, direction, missing.value);
+        } else if (bookmark.value.vt != VT_EMPTY) {
+            hr = ado->Find(pattern.value, 1, direction, bookmark.value);
+            if (FAILED(hr)) {
+                VariantClear(&bookmark.value);
+                if (!at_end(true) && !at_end(false))
+                    hr = ado->Find(pattern.value, 1, direction, missing.value);
+            }
+        } else {
+            hr = ado->Find(pattern.value, 1, direction, missing.value);
+        }
+        if (FAILED(hr) || at_end(true) || at_end(false)) return false;
         VariantClear(&bookmark.value);
         ado->get_Bookmark(&bookmark.value);
         return true;
+    }
+    static bool is_integer_field(DataTypeEnum kind) {
+        return kind == adTinyInt || kind == adSmallInt || kind == adInteger ||
+               kind == adUnsignedTinyInt || kind == adUnsignedSmallInt ||
+               kind == adUnsignedInt || kind == adBigInt;
     }
     bool write(int cmd, Field& field, const Arg& a) {
         if (!a.has(2)) return false;
@@ -376,8 +690,7 @@ struct Recordset final : DatabaseUnit {
             if (FAILED(field.get_Type(&kind))) return false;
             if (cmd == 21 && kind != adSingle && kind != adDouble && kind != adCurrency &&
                 kind != adNumeric && kind != adDecimal) return false;
-            if (cmd == 23 && kind != adSmallInt && kind != adInteger && kind != adUnsignedTinyInt &&
-                kind != adBigInt) return false;
+            if (cmd == 23 && !is_integer_field(kind)) return false;
         }
         return SUCCEEDED(field.put_Value(value));
     }
@@ -443,8 +756,7 @@ struct Recordset final : DatabaseUnit {
             }
             break;
         case 29:
-            if ((kind == adSmallInt || kind == adInteger || kind == adUnsignedTinyInt || kind == adBigInt) &&
-                as(VT_I4)) {
+            if (is_integer_field(kind) && as(VT_I4)) {
                 *out.m_pInt = converted.value.lVal;
                 return true;
             }
@@ -473,14 +785,13 @@ struct Recordset final : DatabaseUnit {
 
     void run(int cmd, Result& r, const Arg& a) override {
         if (!init()) return;
-        Var missing;
-        missing.missing();
         const auto text = [&] (int arg) { return edk::os::to_wide(a.text(arg)); };
         switch (cmd) {
         case 12: {
             const auto db = a.unit<Connection>(1);
             if (db) {
                 connection = db;
+                db->attach(a.unit<DatabaseUnit>(0));
                 r.m_bool = TRUE;
             }
             return;
@@ -488,33 +799,54 @@ struct Recordset final : DatabaseUnit {
         case 13:
             if (const auto db = connection.lock()) r.m_unit = {db->id.form, db->id.unit};
             return;
-        case 14: r.m_bool = open(text(1), a.integer(2), a.integer(3, adUseClient)); return;
-        case 15: r.m_bool = open(L"select * from " + text(1) + L" order by " + text(2), adCmdText, adUseClient, text(1)); return;
+        case 14: r.m_bool = open(text(1), a.integer(2), a.integer(3, adUseClient), a.has(3)); return;
+        case 15: {
+            const auto t = text(1);
+            r.m_bool = open(L"select * from " + quote_identifier(t) + L" order by " + text(2),
+                            adCmdText, adUseClient, false, t);
+            return;
+        }
         case 16: close(); return;
-        case 17: r.m_bool = SUCCEEDED(ado->AddNew(missing.value, missing.value)); return;
-        case 18: r.m_bool = SUCCEEDED(ado->Update(missing.value, missing.value)); return;
+        case 17: r.m_bool = add_new(); return;
+        case 18: r.m_bool = update(); return;
         case 19: r.m_bool = remove(a.integer(1)); return;
         case 32: r.m_bool = save(text(1), adPersistXML); return;
         case 33: r.m_bool = save(text(1), adPersistADTG); return;
-        case 34: r.m_bool = SUCCEEDED(ado->MoveFirst()); return;
-        case 35: r.m_bool = SUCCEEDED(ado->MoveLast()); return;
-        case 36: r.m_bool = SUCCEEDED(ado->MoveNext()); return;
-        case 37: r.m_bool = SUCCEEDED(ado->MovePrevious()); return;
+        case 34: r.m_bool = run_nav([&] { return ado->MoveFirst(); }); return;
+        case 35: r.m_bool = run_nav([&] { return ado->MoveLast(); }); return;
+        case 36: r.m_bool = run_nav([&] { return ado->MoveNext(); }); return;
+        case 37: r.m_bool = run_nav([&] { return ado->MovePrevious(); }); return;
         case 38: {
             Var start;
             start.integer(adBookmarkFirst);
-            r.m_bool = SUCCEEDED(ado->Move(a.integer(1), start.value));
+            r.m_bool = run_nav([&] { return ado->Move(a.integer(1), start.value); });
             return;
         }
         case 45: r.m_bool = find(text(1), a.integer(2)); return;
         case 46: r.m_bool = find_next(); return;
         case 47: {
             Var filter;
-            filter.text(text(1));
-            r.m_bool = SUCCEEDED(ado->put_Filter(filter.value));
+            const auto expr = text(1);
+            if (expr.empty()) filter.integer(adFilterNone);
+            else filter.text(expr);
+            HRESULT hr = ado->put_Filter(filter.value);
+            if (FAILED(hr) && is_open(ado) && edit_mode() == adEditAdd) {
+                ado->CancelUpdate();
+                hr = ado->put_Filter(filter.value);
+            }
+            if (SUCCEEDED(hr)) {
+                deleted_current = false;
+                VariantClear(&bookmark.value);
+                r.m_bool = TRUE;
+            }
             return;
         }
-        case 48: r.m_bool = open(L"select * from " + text(1) + L" where " + text(2), adCmdText, adUseClient, text(1)); return;
+        case 48: {
+            const auto t = text(1);
+            r.m_bool = open(L"select * from " + quote_identifier(t) + L" where " + text(2),
+                            adCmdText, adUseClient, false, t);
+            return;
+        }
         }
         if (cmd == 39 && (!a.has(1) || a.data[1].m_dtDataType != abi::sdt_int)) return;
         const auto column = field(a);
@@ -566,10 +898,10 @@ struct Recordset final : DatabaseUnit {
         case 1: {
             constexpr std::array<long, 17> statuses{1, 2, 4, 8, 16, 64, 128, 256, 1024,
                 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144};
-            if (FAILED(ado->get_Status(&integer))) return false;
+            if (!is_open(ado) || FAILED(ado->get_Status(&integer))) return false;
             const auto at = std::ranges::find(statuses, integer);
-            // The legacy status getter returns the code directly through the callback.
-            return at == statuses.end() ? 0 : static_cast<int>(at - statuses.begin()) + 1;
+            value.m_int = at == statuses.end() ? 0 : static_cast<int>(at - statuses.begin()) + 1;
+            return true;
         }
         case 2: value.m_int = SUCCEEDED(ado->get_RecordCount(&integer)) ? integer : -1; return true;
         case 3: {

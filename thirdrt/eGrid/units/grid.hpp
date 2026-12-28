@@ -13,11 +13,18 @@ enum Property {
     RowHeight, ColWidth, RowCount, ColCount, HeadRowCount, HeadColCount, IsEdit,
     IsShowDialog, CanSelection, ShowPrintButton, FixedBkColor, PrintPageNo, PrintDate,
     EnterFunction, ProcessClickFixed, SelectRow, SelectBkColor, SizeToWidth, LineWidth,
-    SelectColor, ShowZeroInNumCell, ClientBackColor, Border, PropertyCount
+    SelectColor, ShowZeroInNumCell, ClientBackColor, Border, LightBorderColor, HeaderData,
+    PropertyCount
 };
 enum Event {
     CursorMoved, BeforeEdit, AfterEdit, HeightChanged, WidthChanged, Clicked,
     ComboSelection, AllowEdit, HeaderClick, HeaderDoubleClick,
+    ButtonClicked, HScrollChanged, VScrollChanged, ScrolledToBottom,
+};
+
+struct HeaderColumn {
+    int width{};
+    std::wstring title;
 };
 
 enum class CellType : std::int32_t {
@@ -122,6 +129,8 @@ struct Grid : Unit {
     bool change_band(bool horizontal, bool insert, int index, std::wstring label = {});
     void redraw();
     void resize(int rows, int cols);
+    void parse_header();
+    void apply_header();
     void clear();
     void set_caret(Position p);
     void select(Range area);
@@ -145,6 +154,8 @@ struct Grid : Unit {
 
     std::vector<int> heights;
     std::vector<int> widths;
+    std::vector<bool> auto_widths;
+    std::vector<HeaderColumn> header_columns;
     std::vector<Column> columns;
     std::map<Position, Cell> cells;
     std::vector<Merge> merges;
@@ -157,6 +168,10 @@ struct Grid : Unit {
     Position editing;
     HWND editor{};
     bool updating_scrollbar{};
+    bool vscroll_visible{};
+    int vscroll_max_origin{};
+    bool hscroll_visible{};
+    int hscroll_max_origin{};
     bool resizing{};
     bool resize_horizontal{};
     int resize_index{};

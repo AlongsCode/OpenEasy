@@ -20,6 +20,8 @@ use crate::runtime::ui_common::w32;
 #[cfg(windows)]
 const SS_NOTIFY: u32 = 0x0100;
 #[cfg(windows)]
+const WM_ENABLE: u32 = 0x000A;
+#[cfg(windows)]
 const WM_SETTEXT: u32 = 0x000C;
 #[cfg(windows)]
 pub(crate) const K_MSG_LABEL_FEEDBACK: u32 = 0x8075; // 32885
@@ -208,11 +210,36 @@ impl LabelState {
         self.back_pic_has_alpha = img.has_alpha;
     }
 
+    fn is_transparent(&self) -> bool {
+        !self.in_design_mode && self.props.values[1] == 4
+    }
+
     fn redraw(&self) {
-        if !self.hwnd.is_null() && unsafe { w32::IsWindow(self.hwnd) } != 0 {
-            unsafe {
-                w32::InvalidateRect(self.hwnd, ptr::null(), 0);
+        if self.hwnd.is_null() || unsafe { w32::IsWindow(self.hwnd) } == 0 {
+            return;
+        }
+        unsafe {
+            if self.is_transparent() {
+                let parent = w32::GetParent(self.hwnd);
+                if !parent.is_null() && w32::IsWindow(parent) != 0 {
+                    let mut rc = w32::RECT::default();
+                    if w32::GetWindowRect(self.hwnd, &mut rc) != 0 {
+                        w32::MapWindowPoints(
+                            ptr::null_mut(),
+                            parent,
+                            (&mut rc as *mut w32::RECT).cast::<w32::POINT>(),
+                            2,
+                        );
+                        w32::RedrawWindow(
+                            parent,
+                            &rc,
+                            ptr::null_mut(),
+                            w32::RDW_INVALIDATE | w32::RDW_ERASE | w32::RDW_ALLCHILDREN,
+                        );
+                    }
+                }
             }
+            w32::InvalidateRect(self.hwnd, ptr::null(), 0);
         }
     }
 
@@ -229,18 +256,60 @@ impl LabelState {
 
         IntersectClipRect(hdc, bounds.left, bounds.top, bounds.right, bounds.bottom);
 
-        // Optional simple frame inset for border mode 6 (渐变镜框式)
+        // Concentric 3-stop gradient mirror frame for border mode 6 (渐变镜框式)
         if self.props.values[2] == 6 && (self.props.values[3] as i32) > 0 {
             let bw = self.props.values[3] as i32;
-            let frame_clr = if self.props.values[4] != CLR_DEFAULT {
-                self.props.values[4] & 0x00FF_FFFF
-            } else {
-                0x0080_8080
-            };
-            let fbr = w32::CreateSolidBrush(frame_clr);
-            if !fbr.is_null() {
-                w32::FillRect(hdc, &bounds, fbr);
-                w32::DeleteObject(fbr);
+            let mut fstops = [0u32; 3];
+            let mut fcount = 0usize;
+            for &raw in &self.props.values[4..=6] {
+                if raw != CLR_DEFAULT && raw != ui_common::CLR_INVALID {
+                    fstops[fcount] = raw & 0x00FF_FFFF;
+                    fcount += 1;
+                }
+            }
+            if fcount == 0 {
+                fstops[0] = 0x0080_8080;
+                fcount = 1;
+            }
+            let max_ring = bw.min((bounds.right - bounds.left + 1) / 2)
+                .min((bounds.bottom - bounds.top + 1) / 2);
+            for step in 0..max_ring {
+                let clr = if fcount == 1 || bw <= 1 {
+                    fstops[0]
+                } else {
+                    let segs = (fcount - 1) as f64;
+                    let scaled = (step as f64) * segs / ((bw - 1) as f64);
+                    let seg = (scaled as usize).min(fcount - 2);
+                    let frac = (scaled - (seg as f64)).clamp(0.0, 1.0);
+                    let c0 = fstops[seg];
+                    let c1 = fstops[seg + 1];
+                    let lerp = |a: u32, b: u32| -> u32 {
+                        ((a as i32) + (((b as i32) - (a as i32)) as f64 * frac) as i32)
+                            .clamp(0, 255) as u32
+                    };
+                    lerp(c0 & 0xFF, c1 & 0xFF)
+                        | (lerp((c0 >> 8) & 0xFF, (c1 >> 8) & 0xFF) << 8)
+                        | (lerp((c0 >> 16) & 0xFF, (c1 >> 16) & 0xFF) << 16)
+                };
+                let fbr = w32::CreateSolidBrush(clr);
+                if !fbr.is_null() {
+                    let l = bounds.left + step;
+                    let t = bounds.top + step;
+                    let r = bounds.right - step;
+                    let b = bounds.bottom - step;
+                    let strips = [
+                        w32::RECT { left: l, top: t, right: r, bottom: (t + 1).min(b) },
+                        w32::RECT { left: l, top: (b - 1).max(t), right: r, bottom: b },
+                        w32::RECT { left: l, top: t, right: (l + 1).min(r), bottom: b },
+                        w32::RECT { left: (r - 1).max(l), top: t, right: r, bottom: b },
+                    ];
+                    for strip in &strips {
+                        if strip.right > strip.left && strip.bottom > strip.top {
+                            w32::FillRect(hdc, strip, fbr);
+                        }
+                    }
+                    w32::DeleteObject(fbr);
+                }
             }
             if bw * 2 < (bounds.right - bounds.left) && bw * 2 < (bounds.bottom - bounds.top) {
                 bounds.left += bw;
@@ -254,20 +323,50 @@ impl LabelState {
         }
 
         let is_non_empty = bounds.right > bounds.left && bounds.bottom > bounds.top;
+        let has_back_pic = self.back_pic_bmp.is_valid()
+            && self.back_pic_w > 0
+            && self.back_pic_h > 0;
         let opaque = self.in_design_mode || self.props.values[1] != 4;
         if opaque && is_non_empty {
-            let bg = w32::CreateSolidBrush(ui_common::resolve_back_color(self.props.values[9]));
-            if !bg.is_null() {
-                w32::FillRect(hdc, &bounds, bg);
-                w32::DeleteObject(bg);
+            let mut painted_gradient = false;
+            let grad_mode = self.props.values[12] as i32;
+            if !has_back_pic && (1..=8).contains(&grad_mode) {
+                let mut stops = [0u32; 3];
+                let mut stop_count = 0usize;
+                for &raw in &self.props.values[13..=15] {
+                    if raw != CLR_DEFAULT && raw != ui_common::CLR_INVALID {
+                        stops[stop_count] = raw & 0x00FF_FFFF;
+                        stop_count += 1;
+                    }
+                }
+                if stop_count >= 2 {
+                    painted_gradient = crate::types::draw_panel::draw_common::fill_gradient_rect(
+                        hdc,
+                        bounds,
+                        Some(bounds),
+                        grad_mode,
+                        &stops[..stop_count],
+                        w32::SRCCOPY,
+                    );
+                } else if stop_count == 1 {
+                    let bg = w32::CreateSolidBrush(stops[0]);
+                    if !bg.is_null() {
+                        w32::FillRect(hdc, &bounds, bg);
+                        w32::DeleteObject(bg);
+                        painted_gradient = true;
+                    }
+                }
+            }
+            if !painted_gradient {
+                let bg = w32::CreateSolidBrush(ui_common::resolve_back_color(self.props.values[9]));
+                if !bg.is_null() {
+                    w32::FillRect(hdc, &bounds, bg);
+                    w32::DeleteObject(bg);
+                }
             }
         }
 
-        if self.back_pic_bmp.is_valid()
-            && self.back_pic_w > 0
-            && self.back_pic_h > 0
-            && is_non_empty
-        {
+        if has_back_pic && is_non_empty {
             ui_common::draw_image_mode(
                 hdc,
                 self.back_pic_bmp.get(),
@@ -356,7 +455,7 @@ unsafe fn label_msg_handler(
         if let Some(text) = (*state).binding.text(&(*state).props.column) {
             (*state).props.caption.clone_from(&text);
             edk::ui::win32::set_window_text_utf8(hwnd, &text);
-            w32::InvalidateRect(hwnd, ptr::null(), 0);
+            (*state).redraw();
         }
         return Some(0);
     }
@@ -378,8 +477,11 @@ unsafe fn label_msg_handler(
             }
             Some(0)
         }
-        WM_SETTEXT => {
-            let lr = w32::DefSubclassProc(hwnd, msg, wparam, lparam);
+        WM_SETTEXT | WM_ENABLE => {
+            // StaticWndProc 收到 WM_SETTEXT / WM_ENABLE 时会直接 GetDC 用默认 SYSTEM_FONT 绘制，
+            // 绕过 WM_PAINT 并在透明标签上留下粗体叠影；改走 DefWindowProcW 仅更新窗口文本/启用态，
+            // 再通过 redraw() 统一重绘（透明态同步标脏父窗口背景）。
+            let lr = w32::DefWindowProcW(hwnd, msg, wparam, lparam);
             (*state_raw).redraw();
             Some(lr)
         }

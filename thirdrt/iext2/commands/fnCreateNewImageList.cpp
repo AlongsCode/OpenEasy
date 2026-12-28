@@ -5,7 +5,7 @@
 
 namespace {
 edk::bytes fnCreateNewImageList(std::int32_t 单一图片宽度, std::int32_t 单一图片高度) {
-    return iext2::Images(单一图片宽度, 单一图片高度).save();
+    return iext2::Images(单一图片宽度, 单一图片高度).save_and_cache();
 }
 } // namespace
 

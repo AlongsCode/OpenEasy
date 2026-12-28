@@ -13,7 +13,7 @@ bool fnRemoveFromImageList(edk::byref<edk::bytes> 图片组数据变量, std::in
     for (int i = 0; i < count; ++i)
         if (!ImageList_Remove(images.get(), 欲删除图片位置))
             return false;
-    图片组数据变量.set(images.save());
+    图片组数据变量.set(images.save_and_cache());
     return true;
 }
 } // namespace

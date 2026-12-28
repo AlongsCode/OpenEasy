@@ -84,7 +84,7 @@ COLORREF parent_around(HWND wnd, int radius) {
                             ++hits;
                     if (hits > best_hits) {
                         best_hits = hits;
-                        result = RGB(c & 0xFFu, (c >> 8) & 0xFFu, (c >> 16) & 0xFFu);
+                        result = RGB((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu);
                     }
                 }
                 ok = best_hits > 0;
@@ -241,8 +241,10 @@ bool paint_round_button(RoundCache *&cache, HWND window, HDC target, int w, int 
 } // namespace
 
 void SuperBtn::after_change(int p) {
-    if (p == PicDisabled || p == TransColorDisabled)
+    if ((p == PicDisabled || p == TransColorDisabled) && version < 2)
         version = 2;
+    if (p == CornerRadius && version < 3)
+        version = 3;
 }
 void SuperBtn::apply(int p) {
     if (p == -1 || p == Caption)

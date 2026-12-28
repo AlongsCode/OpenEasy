@@ -269,27 +269,36 @@ unsafe extern "system" fn notify_property_changed_nprovider(
         return 0;
     }
     let val = &*value;
-    let _ = ui_host::with_unit_state::<NProviderState, ()>(h_unit, KIND_N_PROVIDER, |st| {
-        match index {
-            0 => {
-                st.props.rows = val.int_val.max(0);
-                let _ = st
-                    .backend
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .init_size(st.props.rows, st.props.cols);
+    let reg_id = ui_host::with_unit_state::<NProviderState, Option<usize>>(
+        h_unit,
+        KIND_N_PROVIDER,
+        |st| {
+            match index {
+                0 => {
+                    st.props.rows = val.int_val.max(0);
+                    let _ = st
+                        .backend
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .init_size(st.props.rows, st.props.cols);
+                }
+                1 => {
+                    st.props.cols = val.int_val.max(0);
+                    let _ = st
+                        .backend
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .init_size(st.props.rows, st.props.cols);
+                }
+                _ => return None,
             }
-            1 => {
-                st.props.cols = val.int_val.max(0);
-                let _ = st
-                    .backend
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .init_size(st.props.rows, st.props.cols);
-            }
-            _ => {}
-        }
-    });
+            Some(st.reg_id)
+        },
+    )
+    .flatten();
+    if let Some(id) = reg_id {
+        data_src::reg_notify_provider_changed(id);
+    }
     0
 }
 

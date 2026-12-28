@@ -10,11 +10,18 @@ void implement(abi::mdata_inf* result, int argc, abi::mdata_inf* args) {
     const auto grid = a.unit<Grid>();
     if (!grid || !result)
         return;
-    const int index = a.integer(1);
-    if (index >= 0 && static_cast<std::size_t>(index) <= grid->choices.size()) {
-        grid->choices.insert(grid->choices.begin() + index, wide(a, 2));
-        result->m_bool = TRUE;
+    const int col = a.integer(1);
+    if (col < 0 || col >= grid->cols())
+        return;
+    auto& column = grid->column(col);
+    if (column.type != CellType::List && column.type != CellType::EditList)
+        return;
+    const auto item = wide(a, 2);
+    column.choices.push_back(item);
+    if (grid->editor && grid->editing.col == col && IsWindow(grid->editor)) {
+        SendMessageW(grid->editor, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.c_str()));
     }
+    result->m_bool = TRUE;
 }
 } // namespace
 

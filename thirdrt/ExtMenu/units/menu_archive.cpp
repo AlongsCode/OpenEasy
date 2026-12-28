@@ -37,16 +37,17 @@ Menu::Menu() : Unit({}) {
     props.resize(16, 0);
     for (int i : {ImageList, ImageIndices, Font, BarPicture})
         props[i] = edk::bytes{};
-    num(MenuBack) = RGB(247, 248, 249);
-    num(TextColor) = RGB(0, 0, 0);
-    num(DisabledText) = RGB(141, 141, 141);
-    num(FocusColor) = RGB(194, 238, 255);
-    num(Gradient1) = RGB(255, 239, 227);
-    num(Gradient2) = RGB(228, 174, 136);
-    num(BarFocus1) = RGB(204, 244, 255);
-    num(BarFocus2) = RGB(157, 215, 255);
-    num(FocusBorder) = RGB(203, 140, 106);
-    num(Separator) = RGB(128, 128, 128);
+    num(ColorScheme) = 1;
+    num(MenuBack) = 0x00F7F8F9;
+    num(TextColor) = 0x00000000;
+    num(DisabledText) = 0x008D8D8D;
+    num(FocusColor) = 0x00C2EEFF;
+    num(Gradient1) = 0x00FFEFE3;
+    num(Gradient2) = 0x00E4AE88;
+    num(BarFocus1) = 0x00CCF4FF;
+    num(BarFocus2) = 0x009DD7FF;
+    num(FocusBorder) = 0x00800000;
+    num(Separator) = 0x00CB8C6A;
     num(BarBack) = -16777216;
 }
 void Menu::archive(edk::archive_reader *in, edk::archive_writer *out) {

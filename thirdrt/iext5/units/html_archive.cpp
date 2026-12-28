@@ -57,6 +57,8 @@ Tip::Tip() : Unit({}) {
     num(Granularity) = 5;
     num(Direction) = 9;
     num(Transparency) = 10;
+    // 原版 CPPToolTip 隐藏风格属性默认开启带手柄、圆角、阴影。
+    num(Anchor) = num(Shadow) = num(Round) = 1;
     num(AllowMultiple) = num(HideWhenHover) = 1;
     num(RoundX) = num(RoundY) = num(AnchorY) = num(AnchorMargin) = 16;
     num(MarginX) = num(MarginY) = num(AnchorX) = 12;

@@ -321,6 +321,7 @@ bool Grid::load_file(std::wstring_view path) {
     end_edit(false);
     heights = std::move(row_sizes);
     widths = std::move(col_sizes);
+    auto_widths.assign(widths.size(), false);
     columns = std::move(disk_columns);
     merges = std::move(disk_merges);
     cells = std::move(disk_cells);

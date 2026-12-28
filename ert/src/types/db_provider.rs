@@ -124,9 +124,8 @@ impl DbProviderBackend {
         if db_file.is_empty() {
             return false;
         }
-        if self.db.open(db_file, password, false, 0, "", &[]) != 0
-            && self.db.open(db_file, password, true, 0, "", &[]) != 0
-        {
+        let st = self.db.open(db_file, password, false, 0, "", &[]);
+        if st != 0 && (st == -78 || self.db.open(db_file, password, true, 0, "", &[]) != 0) {
             return false;
         }
         self.rebuild_maps();
@@ -707,26 +706,35 @@ unsafe extern "system" fn notify_property_changed_dbprovider(
         return 0;
     }
     let val = &*value;
-    let _ = ui_host::with_unit_state::<DBProviderState, ()>(h_unit, KIND_DB_PROVIDER, |st| {
-        match index {
-            0 => {
-                st.props.db_file = cstr_to_string(val.file_name);
-                st.reopen();
+    let reg_id = ui_host::with_unit_state::<DBProviderState, Option<usize>>(
+        h_unit,
+        KIND_DB_PROVIDER,
+        |st| {
+            match index {
+                0 => {
+                    st.props.db_file = cstr_to_string(val.file_name);
+                    st.reopen();
+                }
+                1 => {
+                    st.props.bin_mode = val.int_val.clamp(0, 2);
+                    st.backend
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_bin_mode(st.props.bin_mode);
+                }
+                2 => {
+                    st.props.password = cstr_to_string(val.text);
+                    st.reopen();
+                }
+                _ => return None,
             }
-            1 => {
-                st.props.bin_mode = val.int_val.clamp(0, 2);
-                st.backend
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .set_bin_mode(st.props.bin_mode);
-            }
-            2 => {
-                st.props.password = cstr_to_string(val.text);
-                st.reopen();
-            }
-            _ => {}
-        }
-    });
+            Some(st.reg_id)
+        },
+    )
+    .flatten();
+    if let Some(id) = reg_id {
+        data_src::reg_notify_provider_changed(id);
+    }
     0
 }
 

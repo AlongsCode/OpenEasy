@@ -52,11 +52,13 @@ void Sprite::picture(edk::bytes_view data, int key, int interval, bool append) {
     }
     if (data.empty())
         return;
+    if (key == -2)
+        key = default_color;
     auto img = std::make_shared<Image>(data);
     if (!img->valid())
         return;
     for (unsigned i = 0; i < img->count(); ++i)
-        frames.push_back({img, static_cast<int>(i), key, interval});
+        frames.push_back({img, static_cast<int>(i), key, interval > 0 ? interval : img->frame_delay(static_cast<int>(i))});
 }
 void Sprite::init(CartoonObject &o) {
     using O = CartoonObject;
@@ -82,10 +84,10 @@ void Sprite::init(CartoonObject &o) {
                                 : o.num(O::TransparentColor) == default_color ? -1
                                                                               : o.num(O::TransparentColor));
     delay = o.num(O::GIFDelay);
-    if (o.num(O::PlayGIF)) {
+    if (o.num(O::PlayGIF) && (frames.size() > 1 || (!frames.empty() && o.num(O::GIFAutoDestroy) > 0))) {
         loops = o.num(O::GIFAutoDestroy);
         destroy_after = loops > 0;
-        next_frame = GetTickCount64() + std::max(10, delay);
+        next_frame = GetTickCount64() + std::max(10, frames[0].delay + delay);
     }
 }
 Frame Sprite::appearance() const {
@@ -265,6 +267,28 @@ void Scene::paint(HDC dc, int bg) {
     for (auto &s : ordered(*this))
         s->paint(dc);
 }
+void Scene::present(HDC dc, const RECT &rc) {
+    int w = canvas.width, h = canvas.height;
+    if (w <= 0 || h <= 0) {
+        RECT r{};
+        GetClientRect(box.window, &r);
+        w = r.right;
+        h = r.bottom;
+    }
+    if (w <= 0 || h <= 0)
+        return;
+    backbuffer.resize(box.window, w, h);
+    if (!backbuffer.dc) {
+        paint(dc);
+        return;
+    }
+    paint(backbuffer.dc);
+    RECT full{0, 0, w, h}, clip{};
+    if (!IntersectRect(&clip, &rc, &full))
+        clip = full;
+    BitBlt(dc, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top, backbuffer.dc, clip.left, clip.top,
+           SRCCOPY);
+}
 edk::bytes Scene::capture(int x, int y, int w, int h, int bg) {
     Canvas temp;
     if (!temp.resize(box.window, w, h))
@@ -378,6 +402,7 @@ void CartoonBox::apply(int p) {
     if (scene->canvas.resize(window, r.right, r.bottom) || p == -1 || p == BackColor || p == Pic ||
         p == PicDrawMode)
         scene->background(r);
+    scene->backbuffer.resize(window, r.right, r.bottom);
     if (p == -1)
         SetTimer(window, 1, 10, nullptr);
     scene->changed();
@@ -412,8 +437,14 @@ Reply CartoonBox::message(UINT m, WPARAM w, LPARAM l) {
     if (m == WM_PAINT) {
         PAINTSTRUCT ps{};
         auto dc = BeginPaint(window, &ps);
-        s.paint(dc);
+        s.present(dc, ps.rcPaint);
         EndPaint(window, &ps);
+        return 0;
+    }
+    if (m == WM_PRINTCLIENT) {
+        RECT r{};
+        GetClientRect(window, &r);
+        s.present(reinterpret_cast<HDC>(w), r);
         return 0;
     }
     if (m == WM_ERASEBKGND)

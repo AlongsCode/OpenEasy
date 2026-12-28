@@ -11,8 +11,12 @@ class Image {
     IStream *stream_{};
     std::unique_ptr<Gdiplus::Bitmap> image_;
     GUID frames_{};
+    mutable unsigned active_frame_{0};
+    mutable std::map<unsigned, Gdiplus::Color> top_left_;
     mutable std::map<int, edk::bytes> masks_;
+    std::vector<int> delays_;
     unsigned count_{1};
+    unsigned select_frame(int frame) const;
 
   public:
     explicit Image(edk::bytes_view);
@@ -29,6 +33,7 @@ class Image {
     unsigned count() const {
         return count_;
     }
+    int frame_delay(int frame) const;
     bool opaque(int frame, int x, int y, int key) const;
     edk::bytes pixels(int frame, int width, int height) const;
     void draw(HDC, RECT, int frame = 0, int key = -1, int alpha = 0, int flip = 0, int angle = 0,

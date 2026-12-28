@@ -121,6 +121,12 @@ constexpr abi::unit_property properties[] = {
     { .m_szName = "边框", .m_szEgName = "BorderStyle",
       .m_szExplain = "", .m_shtType = abi::PropertyKind::PickInt,
       .m_wState = abi::PropertyState::None, .m_szzPickStr = "无边框\0凹入式\0凸出式\0浅凹入式\0镜框式\0单线边框式\0" },
+    { .m_szName = "点燃边框色", .m_szEgName = "LightBorderColor",
+      .m_szExplain = "指定焦点所在单元格的边框颜色。", .m_shtType = abi::PropertyKind::Color,
+      .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
+    { .m_szName = "表头", .m_szEgName = "Header",
+      .m_szExplain = "可视化设计表格表头与列宽。", .m_shtType = abi::PropertyKind::Customize,
+      .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
 };
 
 constexpr abi::event_arg_info2 event3Arguments[] = {
@@ -163,6 +169,23 @@ constexpr abi::event_arg_info2 event9Arguments[] = {
       .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
 };
 
+constexpr abi::event_arg_info2 event10Arguments[] = {
+    { .m_szName = "行号", .m_szExplain = "",
+      .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
+    { .m_szName = "列号", .m_szExplain = "",
+      .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
+};
+
+constexpr abi::event_arg_info2 event11Arguments[] = {
+    { .m_szName = "位置", .m_szExplain = "当前横向滚动条位置。",
+      .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
+};
+
+constexpr abi::event_arg_info2 event12Arguments[] = {
+    { .m_szName = "位置", .m_szExplain = "当前纵向滚动条位置。",
+      .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
+};
+
 constexpr abi::event_info2 events[] = {
     { .m_szName = "光标位置改变", .m_szExplain = "当操作者更改了当前被选择区域的行列数时会产生本事件。",
       .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 0,
@@ -194,6 +217,18 @@ constexpr abi::event_info2 events[] = {
     { .m_szName = "表头被双击", .m_szExplain = "",
       .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 2,
       .m_pEventArgInfo = event9Arguments, .m_dtRetDataType = abi::sdt_bool },
+    { .m_szName = "按钮被点击", .m_szExplain = "当单元格内的按钮被点击时产生本事件。",
+      .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 2,
+      .m_pEventArgInfo = event10Arguments, .m_dtRetDataType = abi::sdt_null },
+    { .m_szName = "横向滚动条被改变", .m_szExplain = "当横向滚动条位置发生改变时产生本事件。",
+      .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 1,
+      .m_pEventArgInfo = event11Arguments, .m_dtRetDataType = abi::sdt_null },
+    { .m_szName = "纵向滚动条被改变", .m_szExplain = "当纵向滚动条位置发生改变时产生本事件。",
+      .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 1,
+      .m_pEventArgInfo = event12Arguments, .m_dtRetDataType = abi::sdt_null },
+    { .m_szName = "滚动到底部", .m_szExplain = "当滚动条或鼠标滚轮滚动到表格底部时产生本事件。",
+      .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 0,
+      .m_pEventArgInfo = nullptr, .m_dtRetDataType = abi::sdt_null },
 };
 
 constexpr abi::lib_data_type_info dataType{
@@ -204,9 +239,9 @@ constexpr abi::lib_data_type_info dataType{
     .m_pnCmdsIndex = methods,
     .m_dwState = abi::DataTypeState::WindowUnit,
     .m_dwUnitBmpID = 3000u,
-    .m_nEventCount = 10,
+    .m_nEventCount = static_cast<std::int32_t>(std::size(events)),
     .m_pEventBegin = events,
-    .m_nPropertyCount = 38,
+    .m_nPropertyCount = static_cast<std::int32_t>(std::size(properties)),
     .m_pPropertyBegin = properties,
     .m_pfnGetInterface = &support_components::EGridControl::GetInterface,
     .m_nElementCount = 0,

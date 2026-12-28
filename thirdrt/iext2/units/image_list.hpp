@@ -20,7 +20,11 @@ class Images {
         return list_ ? ImageList_GetImageCount(list_) : 0;
     }
     edk::bytes save() const;
+    // Save and hand ownership of list_ to the MRU cache so consecutive loop
+    // calls (e.g. 加入图片 / 提取加入图片) skip ImageList_Read entirely.
+    edk::bytes save_and_cache();
     edk::bytes bitmap(int index, int background) const;
     int add(edk::bytes_view, int key);
+    static int fast_count(edk::bytes_view);
 };
 } // namespace iext2

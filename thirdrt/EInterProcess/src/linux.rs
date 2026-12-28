@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub type View = memmap2::MmapRaw;
@@ -113,6 +113,9 @@ pub struct Pipe {
 impl Pipe {
     pub fn native_id(&self) -> Option<i32> {
         None
+    }
+    pub fn is_server(&self) -> bool {
+        self.listener.is_some()
     }
     pub fn create(name: &str) -> Option<Self> {
         let listener = Name::bind("pipe", name, |p| UnixListener::bind(p))?;
@@ -224,20 +227,71 @@ impl Pipe {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
     }
+    pub fn close(&self) {
+        self.disconnect();
+        if let Some((listener, _)) = &self.listener {
+            unsafe {
+                libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
+            }
+        }
+    }
 }
 
-pub struct MailServer(UnixDatagram, #[allow(dead_code)] Name);
+pub struct MailServer {
+    socket: UnixDatagram,
+    _name: Name,
+    closed: Mutex<bool>,
+    wake: Condvar,
+    last_empty: Mutex<Option<Instant>>,
+}
 impl MailServer {
     pub fn create(name: &str) -> Option<Self> {
-        let (s, key) = Name::bind("mail", name, |p| UnixDatagram::bind(p))?;
-        s.set_nonblocking(true).ok()?;
-        Some(Self(s, key))
+        let (socket, key) = Name::bind("mail", name, |p| UnixDatagram::bind(p))?;
+        socket.set_nonblocking(true).ok()?;
+        Some(Self {
+            socket,
+            _name: key,
+            closed: Mutex::new(false),
+            wake: Condvar::new(),
+            last_empty: Mutex::new(None),
+        })
     }
-    pub fn read(&self) -> Option<Vec<u8>> {
+    fn try_recv(&self) -> Option<Vec<u8>> {
         let mut bytes = vec![0; crate::bridge::MAX_MAIL];
-        let n = self.0.recv(&mut bytes).ok()?;
+        let n = self.socket.recv(&mut bytes).ok()?;
         bytes.truncate(n);
         Some(bytes)
+    }
+    pub fn read(&self) -> Option<Vec<u8>> {
+        if *lock(&self.closed) {
+            return None;
+        }
+        if let Some(bytes) = self.try_recv() {
+            *lock(&self.last_empty) = None;
+            return Some(bytes);
+        }
+        let tight = lock(&self.last_empty).is_some_and(|t| t.elapsed() < Duration::from_millis(50));
+        if tight {
+            let closed = lock(&self.closed);
+            let (closed, _) = self
+                .wake
+                .wait_timeout_while(closed, Duration::from_millis(15), |c| !*c)
+                .unwrap_or_else(|e| e.into_inner());
+            if *closed {
+                return None;
+            }
+            drop(closed);
+            if let Some(bytes) = self.try_recv() {
+                *lock(&self.last_empty) = None;
+                return Some(bytes);
+            }
+        }
+        *lock(&self.last_empty) = Some(Instant::now());
+        None
+    }
+    pub fn close(&self) {
+        *lock(&self.closed) = true;
+        self.wake.notify_all();
     }
 }
 pub struct MailClient(UnixDatagram);
@@ -254,6 +308,7 @@ impl MailClient {
     pub fn write(&self, bytes: &[u8]) -> bool {
         self.0.send(bytes).ok() == Some(bytes.len())
     }
+    pub fn close(&self) {}
 }
 
 // Keep the actual data in the caller's ordinary file. The private registration

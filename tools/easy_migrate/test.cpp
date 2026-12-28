@@ -931,6 +931,98 @@ Result run_unit_tests() {
         Report pkg_rep;
         REQ(load_ert_target_metadata(pkg_p, libs_root, pkg_sdk, pkg_rep) && pkg_sdk.find_command("扩展问候"), "离线 libs/<name>/lib.meta.json 未加载");
     }
+
+    // 11. 同名新旧双类型（如 数据报 UDP2 隐藏 / UDP 可见）消歧 + 真歧义 fail-closed
+    {
+        auto [old_env, target_env] = build_envs(0x10004u, true, false);
+        const u32 win_flag = edk::abi::Raw(edk::abi::DataTypeState::WindowUnit);
+        const u32 hid_flag = edk::abi::Raw(edk::abi::DataTypeState::Hidden);
+        auto make_udp_type = [&](u32 type_id, u16 slot, bool hidden, std::string eng) {
+            core::SdkTypeMeta tm{type_id, slot, win_flag | (hidden ? hid_flag : 0u), false, true, hidden, "数据报", std::move(eng)};
+            tm.properties.push_back({type_id, 9u, edk::abi::sdt_int, 0,
+                                     static_cast<int16_t>(edk::abi::PropertyKind::Int), false, 0, 0, "", "", {}, "端口", "port"});
+            tm.events.push_back({.name = "数据到达"});
+            return tm;
+        };
+
+        auto old_types = old_env.sdk.types();
+        old_types.push_back(make_udp_type(0x10023u, 0, true, "UDP2"));
+        old_types.push_back(make_udp_type(0x10024u, 0, false, "UDP"));
+        old_types.push_back({0x10030u, 0, 0u, false, false, false, "冲突型", "Dup"});
+        old_env.sdk.replace_library_metadata(0, old_env.sdk.commands(), std::move(old_types), {},
+                                             {.slot = 0, .guid = edk::abi::kCoreLibraryGuid});
+
+        auto ert_types = std::vector<core::SdkTypeMeta>{};
+        for (const auto& t : target_env.sdk.types())
+            if (t.library_slot == 0) ert_types.push_back(t);
+        ert_types.push_back({0x10030u, 0, 0u, false, false, false, "冲突型", "Dup"});
+        auto ert_cmds = std::vector<core::SdkCommandMeta>{};
+        for (const auto& c : target_env.sdk.commands())
+            if (c.library_slot == 0) ert_cmds.push_back(c);
+        target_env.sdk.replace_library_metadata(0, std::move(ert_cmds), std::move(ert_types), {},
+                                                {.slot = 0, .guid = edk::abi::kErtLibraryGuid});
+
+        auto win_types = std::vector<core::SdkTypeMeta>{};
+        for (const auto& t : target_env.sdk.types())
+            if (t.library_slot == 1) win_types.push_back(t);
+        win_types.push_back(make_udp_type(0x20023u, 1, true, "UDP2"));
+        win_types.push_back(make_udp_type(0x20024u, 1, false, "UDP"));
+        win_types.push_back({0x20030u, 1, 0u, false, false, false, "冲突型", "Dup"});
+        auto win_cmds = std::vector<core::SdkCommandMeta>{};
+        for (const auto& c : target_env.sdk.commands())
+            if (c.library_slot == 1) win_cmds.push_back(c);
+        target_env.sdk.replace_library_metadata(1, std::move(win_cmds), std::move(win_types), {},
+                                                {.slot = 1, .guid = edk::abi::kWin32LibraryGuid});
+
+        const auto* old_udp2 = old_env.sdk.find_type_by_id(0x10023u);
+        const auto* old_udp = old_env.sdk.find_type_by_id(0x10024u);
+        const auto* old_dup = old_env.sdk.find_type_by_id(0x10030u);
+        REQ(old_udp2 && old_udp && old_dup, "测试 UDP/冲突型元数据缺失");
+
+        const auto r_udp = resolve_type(*old_udp, target_env);
+        REQ(r_udp && (*r_udp)->type_id == 0x20024u, "可见数据报 UDP 应唯一映射到 0x20024");
+        const auto r_udp2 = resolve_type(*old_udp2, target_env);
+        REQ(r_udp2 && (*r_udp2)->type_id == 0x20023u, "隐藏数据报 UDP2 应唯一映射到 0x20023");
+
+        auto no_eng_vis = *old_udp;
+        no_eng_vis.english.clear();
+        const auto r_vis_hidden = resolve_type(no_eng_vis, target_env);
+        REQ(r_vis_hidden && (*r_vis_hidden)->type_id == 0x20024u, "无英文名可见数据报应按 Hidden 映射到 0x20024");
+        auto no_eng_hid = *old_udp2;
+        no_eng_hid.english.clear();
+        const auto r_hid_hidden = resolve_type(no_eng_hid, target_env);
+        REQ(r_hid_hidden && (*r_hid_hidden)->type_id == 0x20023u, "无英文名隐藏数据报应按 Hidden 映射到 0x20023");
+
+        const auto r_dup = resolve_type(*old_dup, target_env);
+        REQ(!r_dup && r_dup.error().contains("同名类型来源不唯一"), "跨库真实同名冲突必须 fail-closed");
+
+        // 完整语句 + 窗体组件重绑：数据报1.端口（0x10024 -> 0x20024）与旧版 UDP2（0x10023 -> 0x20023）
+        std::vector<u32> offs;
+        const auto stmt = join_stmts({
+            make_call_stmt(0, 0, {make_var_ref(0x16000010u, {{9u, 0x10024u}}), make_number_arg(19730.0)}),
+            make_call_stmt(0, 0, {make_var_ref(0x16000011u, {{9u, 0x10023u}}), make_number_arg(19731.0)}),
+        }, &offs);
+        auto proj = build_project(stmt, false, offs);
+        for (auto& u : proj.resource.forms.front().units) u.complete = true;
+        for (auto& m : proj.resource.forms.front().menus) m.complete = true;
+        proj.resource.forms.front().units.push_back({.id = 0x16000010u, .dataType = 0x10024u, .name = "数据报1",
+                                                     .events = {{0, 0x04000001u}}, .complete = true});
+        proj.resource.forms.front().units.push_back({.id = 0x16000011u, .dataType = 0x10023u, .name = "旧数据报",
+                                                     .events = {{0, 0x04000001u}}, .complete = true});
+        Report rep;
+        REQ(restore_statements(proj, old_env, &target_env, rep) && !rep.needs_repair && rep.pending == 0u,
+            "数据报属性语句重绑失败");
+        REQ(rebind_declarations(proj, old_env, target_env, rep), "数据报窗体组件声明重绑失败");
+        const auto dec = prog::DecodeStatements(proj.program.handlers.front().code.statements, proj.Charset());
+        REQ(dec && dec->size() == 2 &&
+            dec->at(0).arguments[0].accessors[0].owner == 0x20024u &&
+            dec->at(0).arguments[0].accessors[0].id == 9u &&
+            dec->at(1).arguments[0].accessors[0].owner == 0x20023u &&
+            dec->at(1).arguments[0].accessors[0].id == 9u, "数据报属性 owner/id 重绑结果错");
+        const auto& units = proj.resource.forms.front().units;
+        REQ(units[units.size() - 2].dataType == 0x20024u && units[units.size() - 1].dataType == 0x20023u,
+            "数据报窗体组件 dataType 重绑结果错");
+    }
     return {};
 }
 

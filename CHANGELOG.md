@@ -4,6 +4,16 @@
 
 ---
 
+## Beta 0.2.4 (2026-12-29)
+
+1. 彻底根治双屏/混合 DPI 下窗体设计器组件新建或拖动变透明/黑块（`easy_fne_host` 32/64 位离屏宿主 & `iext2`）：
+   - **窗体客户区与全部子控件改为纯 CPU `WM_PRINT` 渲染**：先采集激活态蓝色标题栏与设计菜单栏，再用纯 CPU `WM_PRINTCLIENT` 重刷干净客户区与 8×8 网格点，随后严格按底到顶 Z 序递归对全部可见子组件（含分组框/选择夹/组合框/列表表头等嵌套子控件）执行纯 CPU `WM_PRINT`，彻底摆脱 DWM 离屏重定向位图在双屏下导致的新增组件（`AddUnit`）或拖动组件（`MoveUnit`）变透明与变黑问题；
+   - **保留第三方 `WM_PAINT`-only 控件兼容与 `SuperBtn` 支持**：按子控件客户区像素哈希自动识别忽略 `WM_PRINTCLIENT` 的极少数第三方控件（如 `CnCalendar` 农历日期框）并自动回退补绘；为 `iext2` 超级按钮与分隔条补齐 `WM_PRINTCLIENT` 直接渲染；`MoveUnit` / `MoveUnitsBatch` 启用重绘标记。
+2. 修复旧版 `精易模块.ec` 等模块自动升级后编译报错 `error 30 / error 34`（`easy_migrate` & 易镜 IDE）：
+   - **兼容尾部新增可选参数签名（`easy_migrate`）**：允许非变参旧命令（如 `指针到文本` 从 1 参扩展为带可选 `文本编码` 第 2 参）无损直接绑定，消除 `精易模块.ec` 内全部 41 处 `指针到文本` 被误降级为待预编译文本（`pending: 41 → 0`）；
+   - **修复剥名 `.ec` 降级待编译语句合成符号未落盘**：当确实发生待预编译文本降级时，将 `_loc_XXXXXXXX` / `_mem_XXXXXXXX` 等合成符号名同步写回 `.ert.ec` 空名声明，避免 `easycl` 报 `cannot compile saved statement (error 30/34)`；
+   - **IDE 自动自愈过时 `.ert.ec` 缓存**：打开工程或升级旧模块时，若已缓存的 `.ert.ec` 含有旧版迁移器生成的待预编译语句且新版 `easy_migrate.exe` 已更新，自动重新转换覆盖，无需手动删除旧 `.ert.ec`。
+
 ## Beta 0.2.3 (2026-12-29)
 
 1. 窗体设计器双屏/混合 DPI 子组件黑块彻底修复（`easy_fne_host` 32/64 位离屏宿主）：

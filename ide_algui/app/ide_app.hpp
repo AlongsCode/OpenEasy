@@ -682,6 +682,10 @@ struct IdeApp {
     bool                                           fne_probe_cache_dirty = false;
     std::function<void()>                          lib_config_refresh_cb;
 
+    // 后台异步 easycl 语义实时检查（防抖 + 令牌取消，不阻塞 UI 线程）
+    struct LiveCheckWorker;
+    std::shared_ptr<LiveCheckWorker>               live_check_worker;
+
     // 鼠标手势跟踪状态（右键拖拽 >=36px 执行导航/标签/切换动作，不影响普通右键菜单）
     alg_timer                                      gesture_timer = 0;
     core::MouseGestureRecognizer                   gesture_recognizer;
@@ -1331,6 +1335,7 @@ void sync_global_word_list(IdeApp& app, alg_widget target = 0);
 std::string validate_editor_statement_row(IdeApp& app, alg_widget ed, int32_t row, bool allow_rebuild_list = true);
 std::vector<int32_t> statement_editor_lines(alg_widget editor, std::string_view source);
 bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab);
+void stop_async_live_check(IdeApp& app);
 std::string revalidate_code_tab(IdeApp& app, const DocTabInfo& tab);
 void revalidate_all_code_tabs(IdeApp& app);
 void configure_code_editor(IdeApp& app, alg_widget ce);

@@ -1968,6 +1968,7 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     if (app.sym_list) algui::ListView(app.sym_list).clear_rows();
     update_search_results_summary(app);
 
+    stop_async_live_check(app);
     stop_async_probe_libraries(app);
     app.fne_host.destroy_all_forms();
     const bool had_project_lib_dir = !app.fne_host.project_lib_dir_utf8().empty();

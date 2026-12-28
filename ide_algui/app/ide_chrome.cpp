@@ -32,33 +32,30 @@ static std::vector<HWND> snapshot_top_windows() {
     return out;
 }
 
-static void force_foreground_window(HWND h) {
-    if (h == nullptr) return;
+static void force_foreground_window(HWND h, HWND expected_fg) {
+    if (h == nullptr || !::IsWindow(h)) return;
     const HWND fg = ::GetForegroundWindow();
+    if (expected_fg != nullptr && fg != expected_fg) return;
+    if (::IsIconic(h)) ::ShowWindow(h, SW_RESTORE);
+    if (::SetForegroundWindow(h)) return;
     const DWORD fg_tid = fg != nullptr ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
     const DWORD cur_tid = ::GetCurrentThreadId();
     if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, TRUE);
-    if (::IsIconic(h)) ::ShowWindow(h, SW_RESTORE);
     ::BringWindowToTop(h);
     ::SetForegroundWindow(h);
     if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, FALSE);
 }
 
-// 通用前台处理：不依赖窗口标题/目标类型。启动前快照现有顶层窗口，启动后轮询：
-// 1) 若前台已切到别的进程窗口即完成；2) 找新出现的可见带标题窗口或属于新进程的窗口并拉到最前。
+// 将外部打开的目标窗口置前（仅在 IDE 仍为前台且匹配目标进程/新开的资源管理器或主窗口时触发，避免误抢无关后台窗口）。
 static void bring_new_window_to_front(DWORD launched_pid, std::vector<HWND> before, HWND ide_hwnd,
                                       std::wstring fallback_title) {
     const DWORD self_pid = ::GetCurrentProcessId();
     std::thread([launched_pid, before = std::move(before), ide_hwnd, fallback_title = std::move(fallback_title),
                  self_pid]() {
-        for (int attempt = 0; attempt < 50; ++attempt) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        for (int attempt = 0; attempt < 25; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
             const HWND fg = ::GetForegroundWindow();
-            if (fg != nullptr && fg != ide_hwnd && ::IsWindowVisible(fg)) {
-                DWORD fpid = 0;
-                ::GetWindowThreadProcessId(fg, &fpid);
-                if (fpid != 0 && fpid != self_pid) return;
-            }
+            if (fg != ide_hwnd) return;
             struct Ctx {
                 const std::vector<HWND>* before;
                 DWORD launched_pid;
@@ -75,29 +72,36 @@ static void bring_new_window_to_front(DWORD launched_pid, std::vector<HWND> befo
                     ::GetWindowThreadProcessId(h, &pid);
                     if (pid == 0 || pid == c->self_pid) return TRUE;
                     if (c->launched_pid != 0 && pid == c->launched_pid) {
-                        c->found = h;
-                        return FALSE;
+                        if (::GetWindow(h, GW_OWNER) == nullptr) {
+                            c->found = h;
+                            return FALSE;
+                        }
+                        return TRUE;
                     }
                     wchar_t text[512] = {0};
                     const int n = ::GetWindowTextW(h, text, 512);
                     if (n <= 0) return TRUE;
-                    if (std::find(c->before->begin(), c->before->end(), h) == c->before->end()) {
-                        c->found = h;
-                        return FALSE;
-                    }
+                    const bool is_new = std::find(c->before->begin(), c->before->end(), h) == c->before->end();
                     if (!c->fallback->empty()) {
                         wchar_t cls[64] = {0};
                         if (::GetClassNameW(h, cls, 64) && ::lstrcmpW(cls, L"CabinetWClass") == 0 &&
-                            std::wstring(text, static_cast<size_t>(n)) == *c->fallback) {
+                            (is_new || std::wstring(text, static_cast<size_t>(n)) == *c->fallback)) {
                             c->found = h;
                             return FALSE;
                         }
+                        return TRUE;
+                    }
+                    if (c->launched_pid == 0 && is_new &&
+                        ::GetWindow(h, GW_OWNER) == nullptr &&
+                        (::GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) == 0) {
+                        c->found = h;
+                        return FALSE;
                     }
                     return TRUE;
                 },
                 reinterpret_cast<LPARAM>(&ctx));
             if (ctx.found != nullptr) {
-                force_foreground_window(ctx.found);
+                force_foreground_window(ctx.found, ide_hwnd);
                 return;
             }
         }
@@ -3610,10 +3614,14 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         update_error_list_column_widths(a);
     }, &app);
     // 停靠面板拖动分割条时同步重算错误列表列宽（无延迟）。
-    algui_dock_set_arrange_listener(app.dock, [](void* u) {
-        auto& a = *static_cast<IdeApp*>(u);
-        if (a.err_list) update_error_list_column_widths(a);
-    }, &app);
+    struct DockArrangeCb {
+        static void ALG_CALL run(void* u) {
+            if (auto* a = static_cast<IdeApp*>(u); a && a->err_list) {
+                update_error_list_column_widths(*a);
+            }
+        }
+    };
+    algui_dock_set_arrange_listener(app.dock, &DockArrangeCb::run, &app);
     apply_ide_theme(app);
     algui_layout_apply(alg_window_root(app.window));
 #ifdef _WIN32

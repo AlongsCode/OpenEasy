@@ -3558,9 +3558,6 @@ bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit
         sync_status_and_title(app, ("已保存: " + app.project_doc.path_utf8).c_str());
         show_ide_toast(app, "已保存 e26 工程", 1);
         revalidate_all_code_tabs(app);
-        rebuild_error_list(app);
-        revalidate_all_code_tabs(app);
-        rebuild_error_list(app);
         if (on_finished) on_finished(true);
         return true;
     }

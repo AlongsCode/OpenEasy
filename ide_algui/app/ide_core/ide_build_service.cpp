@@ -1868,7 +1868,7 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
 
                 // 2) 缺少编译工具链（MSVC/Windows SDK / Clang / LLD / Linux sysroot / Android JDK/NDK/SDK）
                 // 注意：仅当报错行确实指明“打不开/找不到”对应 CRT/SDK 库时才判为缺少工具链，
-                // 避免第三方 link.exe（或 link.ini 回显命令行）里的 libcmt.lib / kernel32.lib 字样误报。
+                // 避免链接器命令行回显里的 libcmt.lib / kernel32.lib 字样误报。
                 const bool mentions_crt_lib =
                     low.find("libcmt.lib") != std::string::npos ||
                     low.find("libvcruntime.lib") != std::string::npos ||

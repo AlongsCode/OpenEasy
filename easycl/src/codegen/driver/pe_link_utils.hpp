@@ -17,25 +17,4 @@ edk::bytes BuildAppResourceFile(const edk::bytes &icon,
 void FixDllExportNames(edk::bytes &peImage,
                        const std::map<std::string, std::string> &aliases);
 
-// 解析易语言 tools\link.ini 链接器配置。
-struct LinkIni {
-    std::string linkerType;
-    std::string linker;
-    std::string outputFile;
-    std::string extraArgs;
-    bool showWarning = false;
-    bool showCommandLine = false;
-    bool retainIntermediates = false;
-    bool stopIfTooManyErrors = true;
-    std::map<int, std::string> postActions;
-};
-
-bool LoadLinkIni(const std::filesystem::path &path, LinkIni &out);
-
-std::string ExpandLinkMacros(const std::string &commandTemplate,
-                             const std::filesystem::path &targetPath,
-                             const std::filesystem::path &installRoot);
-
-bool RunPostLinkAction(const std::string &commandLine);
-
 } // namespace easyc::codegen

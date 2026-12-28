@@ -455,195 +455,14 @@ LldInvocation makeLldInvocation(const fs::path &exe, const wchar_t *flavor) {
     return inv;
 }
 
-struct LinkerSelection {
-    fs::path vc6Root;
-    fs::path linkerPath;
-    std::vector<std::wstring> prefixArgs;
-};
-
-std::wstring expandAndResolveExtraArgs(const std::string &rawExtraArgs, const fs::path &installRoot) {
-    if (rawExtraArgs.empty()) return {};
-    const std::string expandedUtf8 = ExpandLinkMacros(rawExtraArgs, {}, installRoot);
-    const std::wstring expanded = decodeNarrowToWide(expandedUtf8);
-
-    std::vector<std::wstring> tokens;
-    std::wstring current;
-    bool inQuote = false;
-    for (size_t i = 0; i < expanded.size(); ++i) {
-        const wchar_t ch = expanded[i];
-        if (ch == L'"') {
-            inQuote = !inQuote;
-            current.push_back(ch);
-        } else if (!inQuote && (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n')) {
-            if (!current.empty()) {
-                tokens.push_back(std::move(current));
-                current.clear();
-            }
-        } else {
-            current.push_back(ch);
-        }
-    }
-    if (!current.empty()) tokens.push_back(std::move(current));
-
-    auto startsWithLibPath = [](const std::wstring &tok, size_t &prefixLen) -> bool {
-        std::wstring unquoted = tok;
-        if (unquoted.size() >= 2 && unquoted.front() == L'"' && unquoted.back() == L'"')
-            unquoted = unquoted.substr(1, unquoted.size() - 2);
-        constexpr std::wstring_view kSlash = L"/libpath:";
-        constexpr std::wstring_view kDash = L"-libpath:";
-        if (unquoted.size() < kSlash.size()) return false;
-        std::wstring head = unquoted.substr(0, kSlash.size());
-        for (wchar_t &c : head) c = static_cast<wchar_t>(std::towlower(c));
-        if (head == kSlash || head == kDash) {
-            prefixLen = kSlash.size();
-            return true;
-        }
-        return false;
-    };
-
-    std::wstring out;
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        if (i) out += L' ';
-        const std::wstring &tok = tokens[i];
-        size_t prefixLen = 0;
-        if (startsWithLibPath(tok, prefixLen)) {
-            std::wstring raw = tok;
-            if (raw.size() >= 2 && raw.front() == L'"' && raw.back() == L'"')
-                raw = raw.substr(1, raw.size() - 2);
-            std::wstring value = raw.substr(prefixLen);
-            if (value.size() >= 2 && value.front() == L'"' && value.back() == L'"')
-                value = value.substr(1, value.size() - 2);
-            fs::path p(value);
-            if (!p.empty() && !p.is_absolute())
-                p = (installRoot / p).lexically_normal();
-            out += L"/LIBPATH:" + quoteArg(p.wstring());
-        } else {
-            out += tok;
-        }
-    }
-    return out;
-}
-
-LldInvocation resolveLldLinkInvocation(const fs::path &installRoot);
-
-LinkerSelection resolveX86Linker(const fs::path &installRoot, const LinkIni &ini) {
-    LinkerSelection sel;
-    std::wstring msdev = getEnvWide(L"MSDevDir");
-    if (!msdev.empty()) {
-        const std::wstring suffix = L"\\Common\\MSDev98";
-        if (msdev.size() >= suffix.size() &&
-            _wcsicmp(msdev.c_str() + msdev.size() - suffix.size(), suffix.size() ? suffix.c_str() : L"") == 0)
-            msdev.resize(msdev.size() - suffix.size());
-        sel.vc6Root = msdev;
-    } else {
-        std::wstring pf = getEnvWide(L"ProgramFiles(x86)");
-        if (pf.empty()) pf = getEnvWide(L"ProgramFiles");
-        if (!pf.empty()) sel.vc6Root = fs::path(pf) / L"Microsoft Visual Studio";
-    }
-    sel.linkerPath = sel.vc6Root / L"VC98\\bin\\link.exe";
-
-    auto setCandidate = [&](const fs::path &candidate) {
-        sel.linkerPath = candidate;
-        sel.prefixArgs.clear();
-        if (isMultiCallLld(candidate))
-            sel.prefixArgs = {L"-flavor", L"link"};
-    };
-
-    if (!ini.linker.empty()) {
-        const std::string expanded = ExpandLinkMacros(ini.linker, {}, installRoot);
-        fs::path candidate(decodeNarrowToWide(expanded));
-        if (!candidate.is_absolute()) {
-            const fs::path direct = (installRoot / candidate).lexically_normal();
-            const fs::path inTools = (installRoot / L"tools" / candidate).lexically_normal();
-            if (fs::is_regular_file(direct))
-                candidate = direct;
-            else if (fs::is_regular_file(inTools))
-                candidate = inTools;
-            else
-                candidate = direct;
-        }
-        if (fs::is_regular_file(candidate)) {
-            setCandidate(candidate);
-            return sel;
-        }
-    }
-
-    if (!installRoot.empty() && fs::is_regular_file(installRoot / L"portable")) {
-        for (const wchar_t *rel : {L"tools\\llvm\\bin\\lld-link.exe", L"tools\\llvm\\bin\\lld.exe"}) {
-            const fs::path candidate = (installRoot / rel).lexically_normal();
-            if (fs::is_regular_file(candidate)) {
-                setCandidate(candidate);
-                return sel;
-            }
-        }
-    }
-
-    if (const std::wstring envLld = getEnvWide(L"EASYCORE_LLD_LINK"); !envLld.empty()) {
-        std::error_code ec;
-        const fs::path p(envLld);
-        if (fs::is_regular_file(p, ec) && !ec) {
-            setCandidate(p);
-            return sel;
-        }
-        if (fs::is_directory(p, ec) && !ec) {
-            for (const wchar_t *exeName : {L"lld-link.exe", L"lld.exe"}) {
-                if (fs::is_regular_file(p / exeName, ec) && !ec) {
-                    setCandidate(p / exeName);
-                    return sel;
-                }
-            }
-        }
-    }
-
-    // 未指定 EASYCORE_CLANG 时保留传统 x86 随附 tools\linker\link.exe 兼容；
-    // 若已设 EASYCORE_CLANG，则直接走 resolveLldLinkInvocation 确保与指定 Clang 配对同一份 LLD。
-    if (getEnvWide(L"EASYCORE_CLANG").empty()) {
-        if (!installRoot.empty()) {
-            const fs::path candidate = (installRoot / L"tools\\linker\\link.exe").lexically_normal();
-            if (fs::is_regular_file(candidate)) {
-                setCandidate(candidate);
-                return sel;
-            }
-        }
-        wchar_t selfPath[32768] = {};
-        const DWORD selfLen = GetModuleFileNameW(nullptr, selfPath, static_cast<DWORD>(std::size(selfPath)));
-        if (selfLen > 0 && selfLen < std::size(selfPath)) {
-            const fs::path candidate = (fs::path(selfPath).parent_path().parent_path() / L"tools\\linker\\link.exe").lexically_normal();
-            if (fs::is_regular_file(candidate)) {
-                setCandidate(candidate);
-                return sel;
-            }
-        }
-    }
-    try {
-        if (const LldInvocation lld = resolveLldLinkInvocation(installRoot); !lld.exe.empty()) {
-            sel.linkerPath = lld.exe;
-            sel.prefixArgs = lld.prefixArgs;
-            return sel;
-        }
-    } catch (const std::runtime_error &) {
-    }
-    wchar_t selfPath[32768] = {};
-    const DWORD selfLen = GetModuleFileNameW(nullptr, selfPath, static_cast<DWORD>(std::size(selfPath)));
-    if (selfLen > 0 && selfLen < std::size(selfPath)) {
-        const fs::path root = fs::path(selfPath).parent_path().parent_path();
-        for (const wchar_t *rel : {L"tools\\llvm\\bin\\lld-link.exe", L"tools\\llvm\\bin\\lld.exe"}) {
-            const fs::path candidate = (root / rel).lexically_normal();
-            if (fs::is_regular_file(candidate)) {
-                setCandidate(candidate);
-                return sel;
-            }
-        }
-    }
-    return sel;
-}
-
-bool isVc6LinkerPath(const fs::path &linkerPath) {
-    std::wstring lower = linkerPath.wstring();
+bool isLegacyVc6Path(const fs::path &p) {
+    std::wstring lower = p.wstring();
     for (wchar_t &ch : lower)
         ch = static_cast<wchar_t>(std::towlower(ch));
     return lower.find(L"\\vc98\\") != std::wstring::npos ||
-           lower.find(L"/vc98/") != std::wstring::npos;
+           lower.find(L"/vc98/") != std::wstring::npos ||
+           lower.ends_with(L"\\vc98") || lower.ends_with(L"/vc98") ||
+           lower.find(L"\\vc98\\lib") != std::wstring::npos;
 }
 
 fs::path findMsvcToolRootFromLinker(const fs::path &linkerPath, bool x64) {
@@ -767,13 +586,11 @@ std::vector<std::wstring> collectLibraryDependencies(const Libraries &libs, cons
 }
 
 std::vector<wchar_t> buildWindowsLinkerEnv(const fs::path &installRoot,
-                                           const fs::path &vc6Root,
                                            const fs::path &linkerPath,
                                            const std::vector<fs::path> &staticLibDirs,
                                            const fs::path &stagePath,
                                            bool x64,
                                            bool *hasCrtOut = nullptr) {
-    const bool vc6 = !x64 && isVc6LinkerPath(linkerPath);
     std::vector<fs::path> libraryDirs;
     auto appendLib = [&](const fs::path &dir) {
         if (dir.empty() || !fs::is_directory(dir)) return;
@@ -783,56 +600,63 @@ std::vector<wchar_t> buildWindowsLinkerEnv(const fs::path &installRoot,
             }))
             libraryDirs.push_back(absolute);
     };
+    auto appendAmbientLibFiltered = [&]() {
+        std::wistringstream inherited(getEnvWide(L"LIB"));
+        for (std::wstring dir; std::getline(inherited, dir, L';');) {
+            if (dir.empty()) continue;
+            const fs::path candidate(dir);
+            if (isLegacyVc6Path(candidate)) continue;
+            appendLib(candidate);
+        }
+    };
     const auto hasLibrary = [&](const wchar_t *name) {
         return std::ranges::any_of(libraryDirs, [&](const fs::path &dir) {
             return fs::is_regular_file(dir / name);
         });
     };
-    if (vc6) {
-        if (!vc6Root.empty()) {
-            appendLib(vc6Root / L"VC98\\LIB");
-        }
-    } else {
-        const wchar_t *const bundledRels[2] = {
-            x64 ? L"tools\\sdk\\lib\\x64" : L"tools\\sdk\\lib\\x86",
-            x64 ? L"tools\\lib\\x64" : L"tools\\lib\\x86",
-        };
-        for (const wchar_t *rel : bundledRels) {
-            const fs::path bundledLib = (installRoot / rel).lexically_normal();
-            if (fs::is_directory(bundledLib))
-                appendLib(bundledLib);
-        }
-        if (const auto msvcRoot = findMsvcToolRootFromLinker(linkerPath, x64); !msvcRoot.empty())
+
+    const wchar_t *const bundledRels[2] = {
+        x64 ? L"tools\\sdk\\lib\\x64" : L"tools\\sdk\\lib\\x86",
+        x64 ? L"tools\\lib\\x64" : L"tools\\lib\\x86",
+    };
+    for (const wchar_t *rel : bundledRels) {
+        const fs::path bundledLib = (installRoot / rel).lexically_normal();
+        if (fs::is_directory(bundledLib))
+            appendLib(bundledLib);
+    }
+    if (const auto msvcRoot = findMsvcToolRootFromLinker(linkerPath, x64); !msvcRoot.empty())
+        appendLib(msvcRoot / (x64 ? L"lib/x64" : L"lib/x86"));
+
+    // 仅当显式处于匹配目标架构的 VS 开发者命令行时才优先沿用环境 LIB；
+    // 否则先探测现代 MSVC 与 Windows SDK，再把过滤掉旧 VC98 的环境 LIB 放最后作为兜底，
+    // 彻底避免旧易语言/VC6 全局 LIB=...\VC98\LIB 抢先解析或污染 64 位链接。
+    const auto targetArch = getEnvWide(L"VSCMD_ARG_TGT_ARCH");
+    const bool explicitMatchingVsCmd = !targetArch.empty() &&
+        (x64 ? (_wcsicmp(targetArch.c_str(), L"x64") == 0 || _wcsicmp(targetArch.c_str(), L"amd64") == 0)
+             : _wcsicmp(targetArch.c_str(), L"x86") == 0);
+    if (explicitMatchingVsCmd)
+        appendAmbientLibFiltered();
+
+    if (!hasLibrary(L"libcmt.lib") || !hasLibrary(L"libvcruntime.lib") ||
+        !hasLibrary(L"libcpmt.lib")) {
+        if (const auto msvcRoot = findInstalledMsvc(stagePath, x64); !msvcRoot.empty())
             appendLib(msvcRoot / (x64 ? L"lib/x64" : L"lib/x86"));
-        const auto targetArch = getEnvWide(L"VSCMD_ARG_TGT_ARCH");
-        const bool inheritLib = targetArch.empty() ||
-            (x64 ? (_wcsicmp(targetArch.c_str(), L"x64") == 0 || _wcsicmp(targetArch.c_str(), L"amd64") == 0)
-                 : _wcsicmp(targetArch.c_str(), L"x86") == 0);
-        if (inheritLib) {
-            std::wistringstream inherited(getEnvWide(L"LIB"));
-            for (std::wstring dir; std::getline(inherited, dir, L';');)
-                appendLib(dir);
-        }
-        if (!hasLibrary(L"libcmt.lib") || !hasLibrary(L"libvcruntime.lib") ||
-            !hasLibrary(L"libcpmt.lib")) {
-            if (const auto msvcRoot = findInstalledMsvc(stagePath, x64); !msvcRoot.empty())
-                appendLib(msvcRoot / (x64 ? L"lib/x64" : L"lib/x86"));
-        }
-        if (!hasLibrary(L"kernel32.lib") || !hasLibrary(L"libucrt.lib")) {
-            if (const auto sdk = findWindowsSdkLibRoot(x64); !sdk.empty()) {
-                appendLib(sdk / (x64 ? L"um/x64" : L"um/x86"));
-                appendLib(sdk / (x64 ? L"ucrt/x64" : L"ucrt/x86"));
-            }
+    }
+    if (!hasLibrary(L"kernel32.lib") || !hasLibrary(L"libucrt.lib")) {
+        if (const auto sdk = findWindowsSdkLibRoot(x64); !sdk.empty()) {
+            appendLib(sdk / (x64 ? L"um/x64" : L"um/x86"));
+            appendLib(sdk / (x64 ? L"ucrt/x64" : L"ucrt/x86"));
         }
     }
+    if (targetArch.empty())
+        appendAmbientLibFiltered();
+
     for (const auto &dir : staticLibDirs)
         appendLib(dir);
     if (hasCrtOut) {
-        *hasCrtOut = vc6
-            ? (hasLibrary(L"libcmt.lib") && hasLibrary(L"kernel32.lib"))
-            : (hasLibrary(L"libcmt.lib") && hasLibrary(L"libvcruntime.lib") &&
-               hasLibrary(L"libucrt.lib") && hasLibrary(L"kernel32.lib") &&
-               hasLibrary(L"user32.lib"));
+        *hasCrtOut = hasLibrary(L"libcmt.lib") && hasLibrary(L"libvcruntime.lib") &&
+                     hasLibrary(L"libucrt.lib") && hasLibrary(L"kernel32.lib") &&
+                     hasLibrary(L"user32.lib");
     }
 
     std::wstring libEnv;
@@ -841,53 +665,29 @@ std::vector<wchar_t> buildWindowsLinkerEnv(const fs::path &installRoot,
         libEnv += dir.wstring();
     }
     std::wstring pathEnv;
-    if (vc6 && !vc6Root.empty()) {
-        pathEnv += (vc6Root / L"Common\\MSDev98\\Bin").wstring() + L";" +
-                   (vc6Root / L"VC98\\Bin").wstring() + L";";
-    } else if (!linkerPath.empty() && linkerPath.has_parent_path()) {
-        // 确保便携版 tools\linker\ 下的 link.exe 能找到同目录的 cvtres.exe 与依赖 DLL。
+    if (!linkerPath.empty() && linkerPath.has_parent_path())
         pathEnv += linkerPath.parent_path().wstring() + L";";
-    }
     pathEnv += getEnvWide(L"PATH");
 
+    // 显式清空 LINK / _LINK_ / LIBPATH，防止宿主机残留的旧 VC6/易语言环境变量向 lld-link 注入额外参数。
     std::map<std::wstring, std::wstring> overrides{
         {L"LIB", libEnv},
+        {L"LIBPATH", L""},
+        {L"LINK", L""},
+        {L"_LINK_", L""},
         {L"PATH", pathEnv},
     };
-    if (vc6 && !vc6Root.empty())
-        overrides[L"MSDevDir"] = (vc6Root / L"Common\\MSDev98").wstring();
     return buildChildEnvironment(overrides);
 }
 
 edk::bytes finalizeLinkedImage(const fs::path &stageOutputPath,
-                                 const std::map<std::string, std::string> &publicExports,
-                                 const LinkIni &ini,
-                                 const fs::path &installRoot) {
+                                 const std::map<std::string, std::string> &publicExports) {
     if (!fs::is_regular_file(stageOutputPath))
         throw std::runtime_error("linker succeeded without producing output image");
     edk::bytes image = readFile(stageOutputPath);
     if (!publicExports.empty())
         FixDllExportNames(image, publicExports);
-
-    if (!ini.postActions.empty()) {
-        if (!publicExports.empty())
-            saveBytes(stageOutputPath, {image.data(), image.size()});
-        for (const auto &[_, action] : ini.postActions) {
-            const std::string expanded = ExpandLinkMacros(action, stageOutputPath, installRoot);
-            RunPostLinkAction(expanded);
-        }
-        image = readFile(stageOutputPath);
-    }
     return image;
-}
-
-fs::path resolveLinkerLogPath(const fs::path &stagePath, const LinkIni &ini) {
-    if (!ini.outputFile.empty()) {
-        fs::path configured(decodeNarrowToWide(ini.outputFile));
-        if (configured.is_absolute()) return configured;
-        return stagePath / configured;
-    }
-    return stagePath / L"link-output.log";
 }
 
 LldInvocation resolveLldElfInvocation(const fs::path &clangExe, const fs::path &installRoot) {
@@ -1528,7 +1328,6 @@ edk::bytes LinkStatic(const EncodedProgram &g, const Libraries &libs,
     const std::string_view targetSubdir = spec.staticLibSubdir();
     const fs::path legacyStaticLibDir = installRoot / L"static_lib" / Utf8ToWide(targetSubdir);
 
-    LinkIni ini;
     // OpenEasy 统一使用自带或工具链管理器定位的 LLVM LLD，不再读取旧版易语言 tools\link.ini，
     // 避免被第三方链接器包装器（如易核 EasyMaxCore / VC6 link.exe）劫持。
 
@@ -1626,7 +1425,7 @@ int EasyStaticDllEntry(void *module, unsigned long reason, void *reserved) {
 
         const LldInvocation lld = resolveLldLinkInvocation(installRoot);
         linkerExe = lld.exe;
-        childEnv = buildWindowsLinkerEnv(installRoot, {}, lld.exe, staticLibDirs, stage.path, true);
+        childEnv = buildWindowsLinkerEnv(installRoot, lld.exe, staticLibDirs, stage.path, true);
         envPtr = &childEnv;
         args = {linkerExe.wstring()};
         args.insert(args.end(), lld.prefixArgs.begin(), lld.prefixArgs.end());
@@ -1680,7 +1479,7 @@ int main(void) {
             (stage.path / L"easycl_startup.obj").wstring(),
             (stage.path / L"program.obj").wstring(),
         });
-        childEnv = buildWindowsLinkerEnv(installRoot, {}, linkerExe, staticLibDirs, stage.path, false);
+        childEnv = buildWindowsLinkerEnv(installRoot, linkerExe, staticLibDirs, stage.path, false);
         envPtr = &childEnv;
 
         for (const auto &libFile : libStaticFiles) args.push_back(libFile.wstring());
@@ -1751,19 +1550,11 @@ int main(void) {
         if (i) cmd += L' ';
         cmd += quoteArg(args[i]);
     }
-    if (!x64 && !ini.extraArgs.empty()) {
-        cmd += L' ' + expandAndResolveExtraArgs(ini.extraArgs, installRoot);
-        // link.ini 可能默认指定 /SUBSYSTEM:WINDOWS，控制台工程在末尾强制切回 CONSOLE。
-        if (isConsole && !isDll)
-            cmd += L" /SUBSYSTEM:CONSOLE";
-    }
 
-    const fs::path logPath = resolveLinkerLogPath(stage.path, ini);
-    runProcess(linkerExe, cmd, stage.path, envPtr, logPath,
-               line.verbose || ini.showCommandLine,
-               line.verbose || ini.showWarning);
+    const fs::path logPath = stage.path / L"link-output.log";
+    runProcess(linkerExe, cmd, stage.path, envPtr, logPath, line.verbose, line.verbose);
 
-    return finalizeLinkedImage(stage.path / relOutput, publicExports, ini, installRoot);
+    return finalizeLinkedImage(stage.path / relOutput, publicExports);
 }
 
 edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
@@ -1779,7 +1570,6 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
     const bool isConsole = g.kind == eobjparse::sections::CompileTarget::WindowsConsole;
 
     const fs::path installRoot = resolveInstallRoot(line);
-    const bool portable = !installRoot.empty() && fs::is_regular_file(installRoot / L"portable");
     compileProgramIr(stage.path, g.llvmModule, installRoot, spec, debug, line.verbose);
 
     const std::span<const unsigned char> bootstrap = x64
@@ -1799,7 +1589,6 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
 
     const auto projectInputs = collectProjectInputs(g, line, spec);
 
-    LinkIni ini;
     fs::path linkerExe;
     std::vector<std::wstring> args;
     std::vector<wchar_t> childEnv;
@@ -1808,10 +1597,10 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
     if (x64) {
         const LldInvocation lld = resolveLldLinkInvocation(installRoot);
         linkerExe = lld.exe;
-        bool freestanding = portable || projectInputs.empty();
+        bool freestanding = projectInputs.empty();
         if (!freestanding) {
             bool hasCrt = false;
-            childEnv = buildWindowsLinkerEnv(installRoot, {}, lld.exe, {}, stage.path, true, &hasCrt);
+            childEnv = buildWindowsLinkerEnv(installRoot, lld.exe, {}, stage.path, true, &hasCrt);
             if (!hasCrt)
                 freestanding = true;
         }
@@ -1861,10 +1650,10 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
         // Windows x86 动态/调试编译与 x64 一致，统一直接使用 LLD，不读取旧易语言 tools\link.ini。
         const LldInvocation lld = resolveLldLinkInvocation(installRoot);
         linkerExe = lld.exe;
-        bool freestanding = portable || projectInputs.empty();
+        bool freestanding = projectInputs.empty();
         if (!freestanding) {
             bool hasCrt = false;
-            childEnv = buildWindowsLinkerEnv(installRoot, {}, linkerExe, {}, stage.path, false, &hasCrt);
+            childEnv = buildWindowsLinkerEnv(installRoot, linkerExe, {}, stage.path, false, &hasCrt);
             if (!hasCrt)
                 freestanding = true;
         }
@@ -1928,18 +1717,11 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
         if (i) cmd += L' ';
         cmd += quoteArg(args[i]);
     }
-    if (!x64 && !ini.extraArgs.empty()) {
-        cmd += L' ' + expandAndResolveExtraArgs(ini.extraArgs, installRoot);
-        if (isConsole && !isDll)
-            cmd += L" /SUBSYSTEM:CONSOLE";
-    }
 
-    const fs::path logPath = resolveLinkerLogPath(stage.path, ini);
-    runProcess(linkerExe, cmd, stage.path, envPtr, logPath,
-               line.verbose || ini.showCommandLine,
-               line.verbose || ini.showWarning);
+    const fs::path logPath = stage.path / L"link-output.log";
+    runProcess(linkerExe, cmd, stage.path, envPtr, logPath, line.verbose, line.verbose);
 
-    edk::bytes image = finalizeLinkedImage(stage.path / relOutput, publicExports, ini, installRoot);
+    edk::bytes image = finalizeLinkedImage(stage.path / relOutput, publicExports);
     if (debugPayloadOut) {
         const auto obj = readFile(stage.path / L"program.obj");
         *debugPayloadOut = BuildLlvmDebugPayload(obj, image, g);

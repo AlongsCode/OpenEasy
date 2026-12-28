@@ -143,6 +143,45 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
                 gs_hint.hint_table_colors[3] == "#C586FF",
             "提示面板显示方式与表格样式设置往返");
 
+        // 界面明暗主题持久化往返 + 旧版 classic_light 兼容推导 + 浅色自定义覆盖重开不回退
+        {
+            const fs::path theme_cfg = tmp / "theme_settings.json";
+            const std::string tcfg_u8 = fs_path_to_utf8(theme_cfg);
+            IdeEditorSettings ed_light;
+            ed_light.color_scheme = "classic_light";
+            ed_light.custom_colors_light.background = "#FAF8F0";
+            ed_light.custom_colors_light.keyword = "#1234AB";
+            req(save_ide_editor_settings(ed_light, &serr, tcfg_u8), "写入浅色配色方案配置");
+            const auto ed_reloaded = load_ide_editor_settings(tcfg_u8);
+            const auto gs_legacy = load_ide_general_settings(tcfg_u8);
+            const bool legacy_infer_light =
+                !gs_legacy.light_theme_explicit &&
+                resolve_startup_light_theme(gs_legacy, ed_reloaded, false);
+            const auto eff_light = resolve_effective_code_colors(ed_reloaded, legacy_infer_light);
+
+            IdeGeneralSettings gs_light = gs_legacy;
+            gs_light.light_theme = true;
+            gs_light.light_theme_explicit = true;
+            req(save_ide_general_settings(gs_light, &serr, tcfg_u8), "持久化亮色主题标记");
+            const auto gs_light_r = load_ide_general_settings(tcfg_u8);
+
+            IdeGeneralSettings gs_dark = gs_light_r;
+            gs_dark.light_theme = false;
+            gs_dark.light_theme_explicit = true;
+            req(save_ide_general_settings(gs_dark, &serr, tcfg_u8), "显式切回暗色主题并持久化");
+            const auto gs_dark_r = load_ide_general_settings(tcfg_u8);
+
+            req(legacy_infer_light &&
+                    eff_light.background == "#FAF8F0" &&
+                    eff_light.keyword == "#1234AB" &&
+                    gs_light_r.light_theme && gs_light_r.light_theme_explicit &&
+                    resolve_startup_light_theme(gs_light_r, ed_reloaded, false) &&
+                    !gs_dark_r.light_theme && gs_dark_r.light_theme_explicit &&
+                    !resolve_startup_light_theme(gs_dark_r, ed_reloaded, false) &&
+                    resolve_startup_light_theme(gs_dark_r, ed_reloaded, true),
+                "界面明暗主题 ui.lightTheme 持久化往返、旧版 classic_light 推导与浅色覆盖保真");
+        }
+
         const auto active = resolve_effective_code_colors({}, false);
         const fs::path share = tmp / "theme.json";
         const std::string path = fs_path_to_utf8(share);

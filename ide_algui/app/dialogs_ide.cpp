@@ -2370,6 +2370,8 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         }
 
         auto& g = app.general_settings;
+        g.light_theme = app.light_theme;
+        g.light_theme_explicit = true;
         if (auto w = sess.find("sc_boot_sub"))  g.entry_preference = (algui_radio_checked(w) != 0) ? 2u : 1u;
         if (auto w = sess.find("sc_autosave"))  g.auto_save_minutes = std::clamp(dialog_number_value(w), 0, 120);
         if (auto w = sess.find("sc_undo_kb"))   g.undo_memory_kb = std::clamp(dialog_number_value(w), 0, 65536);
@@ -2896,6 +2898,8 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 SysCfgState::copy_colors(app.editor_settings, defaults);
                 app.editor_settings = std::move(defaults);
                 app.general_settings = core::IdeGeneralSettings{};
+                app.general_settings.light_theme = app.light_theme;
+                app.general_settings.light_theme_explicit = true;
                 app.general_settings.noise_level = 0;
                 app.general_settings.module_dirs_explicit = true;
                 app.general_settings.build_actions_explicit = true;

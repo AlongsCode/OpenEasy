@@ -2471,8 +2471,6 @@ static void welcome_try_create(IdeApp& app) {
 }
 
 void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_light) {
-    app.light_theme = start_light;
-    active_light_theme() = start_light;
     alg_spring_init(&app.err_search_w, 176.0f, 0.22f, 0.92f);
     alg_spring_init(&app.err_badge_pulse, 0.0f, 0.28f, 0.72f);
     app.err_search_focused = false;
@@ -2480,6 +2478,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.editor_settings = core::load_ide_editor_settings();
     app.general_settings = core::load_ide_general_settings();
     app.recent_files = core::load_ide_recent_files();
+    const bool resolved_light = app.suppress_mru_persist
+        ? start_light
+        : core::resolve_startup_light_theme(app.general_settings, app.editor_settings, start_light);
+    app.light_theme = resolved_light;
+    app.general_settings.light_theme = resolved_light;
+    active_light_theme() = resolved_light;
     app.show_grid = app.general_settings.show_design_grid;
     if (!app.suppress_mru_persist) {
         app.win32_dsl_default_collapsed = app.general_settings.dsl_source_collapsed;

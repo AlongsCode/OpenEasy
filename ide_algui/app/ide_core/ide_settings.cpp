@@ -923,6 +923,20 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
     };
 
     if (yyjson_val* ui = yyjson_obj_get(root, "ui"); yyjson_is_obj(ui)) {
+        if (yyjson_val* v = yyjson_obj_get(ui, "lightTheme"); yyjson_is_bool(v)) {
+            out.light_theme = yyjson_get_bool(v);
+            out.light_theme_explicit = true;
+        } else if (yyjson_val* tv = yyjson_obj_get(ui, "theme"); yyjson_is_str(tv)) {
+            std::string t = trim_copy(std::string_view(yyjson_get_str(tv), yyjson_get_len(tv)));
+            for (char& ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (t == "light") {
+                out.light_theme = true;
+                out.light_theme_explicit = true;
+            } else if (t == "dark") {
+                out.light_theme = false;
+                out.light_theme_explicit = true;
+            }
+        }
         read_bool_v(ui, "dslCollapsed", out.dsl_source_collapsed);
         read_str_v(ui, "toolboxViewMode", out.toolbox_view_mode);
         std::string low = out.toolbox_view_mode;
@@ -1199,6 +1213,10 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     };
 
     yyjson_mut_val* ui = ensure_obj("ui");
+    if (settings.light_theme_explicit || settings.light_theme ||
+        yyjson_mut_obj_get(ui, "lightTheme") != nullptr) {
+        put_or_replace_bool(mdoc.get(), ui, "lightTheme", settings.light_theme);
+    }
     put_or_replace_bool(mdoc.get(), ui, "dslCollapsed", settings.dsl_source_collapsed);
     put_or_replace_str(mdoc.get(), ui, "toolboxViewMode", settings.toolbox_view_mode == "icon" ? "icon"
                                                        : settings.toolbox_view_mode == "tile" ? "tile" : "list");
@@ -1383,6 +1401,16 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     std::free(raw);
     if (payload.empty() || payload.back() != '\n') payload.push_back('\n');
     return write_json_atomic(target, payload, out_error);
+}
+
+bool resolve_startup_light_theme(const IdeGeneralSettings& general,
+                                 const IdeEditorSettings& editor,
+                                 bool cli_start_light) noexcept {
+    if (cli_start_light) return true;
+    if (general.light_theme_explicit) return general.light_theme;
+    if (editor.color_scheme == "classic_light") return true;
+    if (const auto* prof = editor.active_profile(); prof && prof->base == "classic_light") return true;
+    return general.light_theme;
 }
 
 namespace {

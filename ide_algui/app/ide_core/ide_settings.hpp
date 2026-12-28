@@ -203,6 +203,8 @@ std::vector<IdeBuildAction> default_ide_post_build_actions();
 // 通用界面、保存、设计器与编译偏好（与 MFC IDE / easycl 共用 settings.json 中的 ui / compiler / designer / paths / editor 节）
 struct IdeGeneralSettings {
     // ui
+    bool        light_theme = false;                      // 界面明暗主题（false = VS 2026 暗色，true = VS 2026 亮色）
+    bool        light_theme_explicit = false;             // settings.json 中是否显式保存过 ui.lightTheme
     bool        dsl_source_collapsed = false;             // .ui.ez 源码侧栏是否收起（跨启动记住）
     std::string toolbox_view_mode = "list";               // 窗口组件箱视图："list" / "icon" / "tile"
     double      right_dock_share = 0.235;                 // 右侧停靠组（窗口组件箱 / AI 助手）宽度占比
@@ -294,6 +296,11 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
 bool save_ide_general_settings(const IdeGeneralSettings& settings,
                                std::string* out_error = nullptr,
                                const std::string& path_override_utf8 = {});
+
+// 综合命令行 --light、ui.lightTheme 与旧版 editor.colorScheme 推导启动时的明暗主题
+bool resolve_startup_light_theme(const IdeGeneralSettings& general,
+                                 const IdeEditorSettings& editor,
+                                 bool cli_start_light = false) noexcept;
 
 // 最近打开的工程文件列表（存于 settings.json 中 ui.recentFiles，最新项在前，按平台去重）
 std::vector<std::string> load_ide_recent_files(const std::string& path_override_utf8 = {});

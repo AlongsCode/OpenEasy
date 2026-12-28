@@ -11,7 +11,7 @@ namespace {
         .m_szGuid = "27bb20fdd3e145e4bee3db39ddd6e64c",
         .m_nMajorVersion = 2,
         .m_nMinorVersion = 0,
-        .m_nBuildNumber = 3,
+        .m_nBuildNumber = 4,
         .m_nRqSysMajorVer = 6,
         .m_nRqSysMinorVer = 0,
 #ifdef EASY_SUPPORT_ERT
@@ -35,7 +35,7 @@ namespace {
         .m_nDataTypeCount = 5,
         .m_nCategoryCount = 0,
         .m_szzCategory = nullptr,
-        .m_nCmdCount = 90,
+        .m_nCmdCount = 93,
         .m_pfnNotify = &iext_ProcessNotifyLib,
         .m_nLibConstCount = 16,
         .m_szzDependFiles = nullptr,

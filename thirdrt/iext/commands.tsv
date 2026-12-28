@@ -89,3 +89,6 @@
 87	是否已加粗	iext_fnIsBold	iext_fnIsBold	commands/fnIsBold.cpp
 88	取检查框状态	iext_fnTVGetStateImageIndex	iext_fnTVGetStateImageIndex	commands/fnTVGetStateImageIndex.cpp
 89	置检查框状态	iext_fnTVSetStateImageIndex	iext_fnTVSetStateImageIndex	commands/fnTVSetStateImageIndex.cpp
+90	排序	iext_fnLVSort	iext_fnLVSort	commands/fnLVSort.cpp
+91	导出数据	iext_fnLVExportData	iext_fnLVExportData	commands/fnLVExportData.cpp
+92	导入数据	iext_fnLVImportData	iext_fnLVImportData	commands/fnLVImportData.cpp

@@ -217,6 +217,8 @@ bool Window::update(Property p) {
     case Property::Align: case Property::AutoArrange: return props.view <= 1;
     case Property::Columns: case Property::ClickableHeader: return props.view == 3;
     case Property::HandCursor: case Property::UnderlineHot: case Property::UnderlineCold: return props.hotTrack != 0;
+    case Property::SortOnClick: case Property::EditColumn: case Property::DoubleClickEdit: return false;
+    case Property::Alternate: case Property::AlternateColor: case Property::AlternateColor2: break;
     default: return true; // 宿主按新属性重建窗口。
     }
     InvalidateRect(window, nullptr, TRUE);

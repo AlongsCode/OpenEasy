@@ -28,6 +28,17 @@ void gdip_round_rect(Gdiplus::GraphicsPath &path, float x, float y, float w, flo
     path.CloseFigure();
 }
 
+// 父窗口类背景画刷的颜色。比屏幕采样可靠：不受遮挡、未绘制、邻近控件干扰。
+COLORREF class_bg(HWND parent) {
+    HBRUSH brush = reinterpret_cast<HBRUSH>(GetClassLongPtrW(parent, GCLP_HBRBACKGROUND));
+    if (brush == nullptr)
+        return CLR_INVALID;
+    LOGBRUSH lb{};
+    if (GetObjectW(brush, sizeof lb, &lb) != sizeof lb || lb.lbStyle != BS_SOLID)
+        return CLR_INVALID;
+    return lb.lbColor;
+}
+
 // 取按钮外侧若干采样点，出现最多的颜色即父窗口背景色（设计器里也能取到窗体底色）。
 // 注意：GetPixel 在屏幕 DC 上每次都要锁显示表面，开销极大（单次可达数十毫秒），
 // 所以改成「一次 BitBlt 抓一小块 → 在本地 DIB 上读像素」，并按父窗口缓存结果。
@@ -43,6 +54,13 @@ COLORREF parent_around(HWND wnd, int radius) {
         for (const auto &entry : s_cache)
             if (entry.parent == parent && entry.color != CLR_INVALID)
                 return entry.color;
+        // 类背景是纯色画刷时直接用它，避免采样偏差（差几个色阶就会显出方角）
+        if (const COLORREF exact = class_bg(parent); exact != CLR_INVALID) {
+            s_cache[s_next].parent = parent;
+            s_cache[s_next].color = exact;
+            s_next = (s_next + 1) % 8;
+            return exact;
+        }
     }
     RECT r{};
     GetWindowRect(wnd, &r);
@@ -130,6 +148,40 @@ COLORREF parent_around(HWND wnd, int radius) {
     return result;
 }
 
+// 把父窗口真正把自己画一遍（WM_PRINTCLIENT），直接拿到按钮底下的真实背景像素。
+// 这样圆角外侧（四个角）与父窗口完全一致，任何色差造成的方角都不会出现；
+// 父窗口不响应时返回 false，调用方退回纯色填充。
+bool paint_parent_backdrop(HDC dc, HWND window, int w, int h) {
+    static bool busy = false;
+    HWND parent = GetParent(window);
+    if (parent == nullptr || busy)
+        return false;
+    const COLORREF sentinel = RGB(0xFF, 0x00, 0xFF);
+    HBRUSH brush = CreateSolidBrush(sentinel);
+    RECT rc{0, 0, w, h};
+    FillRect(dc, &rc, brush);
+    DeleteObject(brush);
+    POINT org{0, 0};
+    ClientToScreen(window, &org);
+    ScreenToClient(parent, &org);
+    busy = true;
+    const int saved = SaveDC(dc);
+    SetViewportOrgEx(dc, -org.x, -org.y, nullptr);
+    DWORD_PTR result = 0;
+    SendMessageTimeoutW(parent, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc),
+                        PRF_CLIENT | PRF_ERASEBKGND, SMTO_ABORTIFHUNG | SMTO_NORMAL, 200, &result);
+    RestoreDC(dc, saved);
+    busy = false;
+    // 四个角一定落在圆角外面：只要有一角不再是哨兵色，就说明父窗口确实画了背景
+    for (int i = 0; i < 4; ++i) {
+        const int x = (i & 1) ? w - 1 : 0;
+        const int y = (i & 2) ? h - 1 : 0;
+        if (GetPixel(dc, x, y) != sentinel)
+            return true;
+    }
+    return false;
+}
+
 // 圆角按钮的离屏缓存：只在尺寸/配色/状态变化时重画一次，WM_PAINT 只做一次 BitBlt
 struct RoundCache {
     HDC dc{};
@@ -190,10 +242,19 @@ bool paint_round_button(RoundCache *&cache, HWND window, HDC target, int w, int 
             return false;
         cache->old = static_cast<HBITMAP>(SelectObject(cache->dc, cache->bmp));
         const COLORREF around = parent_around(window, radius);
+        // 先铺底：优先让父窗口把自己画一遍（四角与父窗口像素完全一致，彻底没有方角），
+        // 父窗口不响应 WM_PRINTCLIENT 时才退回纯色填充。
+        if (!paint_parent_backdrop(cache->dc, window, w, h)) {
+            HBRUSH brush = CreateSolidBrush(around);
+            RECT rc{0, 0, w, h};
+            FillRect(cache->dc, &rc, brush);
+            DeleteObject(brush);
+        }
         // 4 倍超采样再降采样：单层 GDI+ 抗锯齿在「饱和色 → 白底」的边缘只有约 1px 过渡，
         // 看起来像硬切的直线；超采样能得到多级过渡，深色填充的圆角也显得圆润。
         // 源位图四周各留 1 目标像素的余量，降采样只取中间区域，避免双三次采样越界
-        // 产生「方形底边」的浅色描边。
+        // 产生「方形底边」的浅色描边。圆角外侧保持全透明，靠合成叠到底图上，
+        // 因此四角颜色就是父窗口的真实像素，不存在任何色差方框。
         constexpr int kScale = 4;
         const int margin = kScale;
         Gdiplus::Bitmap big(w * kScale + margin * 2, h * kScale + margin * 2, PixelFormat32bppPARGB);
@@ -201,7 +262,7 @@ bool paint_round_button(RoundCache *&cache, HWND window, HDC target, int w, int 
             Gdiplus::Graphics g(&big);
             g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-            g.Clear(Gdiplus::Color(255, GetRValue(around), GetGValue(around), GetBValue(around)));
+            g.Clear(Gdiplus::Color(0, 0, 0, 0));
             g.ScaleTransform(static_cast<float>(kScale), static_cast<float>(kScale));
             g.TranslateTransform(1.0f, 1.0f);
             const float pad = has_border ? 0.5f : 0.0f;
@@ -219,11 +280,11 @@ bool paint_round_button(RoundCache *&cache, HWND window, HDC target, int w, int 
             }
             g.Flush();
         }
+        // SourceOver（默认）：把带 alpha 的圆角形状叠在底图上，边缘与底图自然融合
         {
             Gdiplus::Graphics g(cache->dc);
             g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
             g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-            g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
             g.DrawImage(&big, Gdiplus::Rect(0, 0, w, h), margin, margin, w * kScale, h * kScale,
                         Gdiplus::UnitPixel);
             g.Flush();

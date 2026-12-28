@@ -34,6 +34,7 @@ abi::pfn_get_property_data_t get_property;
 int events[9]{};
 int destroyed = 0;
 std::string edited;
+bool allow_edit = false;
 
 abi::notify_ret_t EDK_WINAPI host(abi::NotifySys msg, abi::notify_param_t p1, abi::notify_param_t p2) {
     switch (msg) {
@@ -55,11 +56,11 @@ abi::notify_ret_t EDK_WINAPI host(abi::NotifySys msg, abi::notify_param_t p1, ab
         if (e.m_nEventIndex == 6 || e.m_nEventIndex == 7) {
             if (e.m_nEventIndex == 7) {
                 abi::unit_property_value value{};
-                CHECK(get_property(unit, 30, &value));
+                CHECK(get_property(unit, 36, &value));
                 edited = value.m_szText;
             }
             e.m_blHasRetVal = 1;
-            e.m_nRetVal = 0;
+            e.m_nRetVal = allow_edit ? 1 : 0;
         }
         return 1;
     }
@@ -136,11 +137,12 @@ void EDK_WINAPI upper(char* s, abi::dword_t, std::intptr_t) {
 }
 
 void exercise(abi::lib_info* lib, HWND parent, abi::lib_info* original) {
-    CHECK(lib->m_nDataTypeCount == 5 && lib->m_nCmdCount == 90);
+    CHECK(lib->m_nDataTypeCount == 5 && lib->m_nCmdCount == 93);
     auto& type = lib->m_pDataType[3];
     CHECK(std::string_view(type.m_szEgName) == "ListView");
-    CHECK(type.m_nPropertyCount == 39 && type.m_nCmdCount == 35 && type.m_nEventCount == 9);
+    CHECK(type.m_nPropertyCount == 45 && type.m_nCmdCount == 38 && type.m_nEventCount == 9);
     for (int i = 0; i < 35; ++i) CHECK(type.m_pnCmdsIndex[i] == i + 48);
+    for (int i = 0; i < 3; ++i) CHECK(type.m_pnCmdsIndex[35 + i] == 90 + i);
     auto create = abi::GetInterface<abi::pfn_create_unit_t>(&type, abi::InterfaceId::CreateUnit);
     auto save = abi::GetInterface<abi::pfn_get_all_property_data_t>(&type, abi::InterfaceId::GetAllPropertyData);
     auto change = abi::GetInterface<abi::pfn_notify_property_changed_t>(&type, abi::InterfaceId::NotifyPropertyChanged);
@@ -158,15 +160,19 @@ void exercise(abi::lib_info* lib, HWND parent, abi::lib_info* original) {
     auto window = reinterpret_cast<HWND>(core(abi::NotifyLib::NasGetHwndOfCwndObject, unit, 0));
     CHECK(IsWindowUnicode(window));
     auto saved = snapshot(save(unit));
-    CHECK(saved.size() >= old.size() && std::equal(old.begin(), old.end(), saved.begin()));
+    // 版本 2/3 保持原有布局，只在末尾追加字段（3+2 个整型）。
+    CHECK(saved.size() == old.size() + 20);
+    CHECK(*reinterpret_cast<const std::uint32_t*>(saved.data()) == 3);
+    CHECK(std::equal(old.begin() + 4, old.end(), saved.begin() + 4));
     if (original) {
         auto legacy_convert = abi::GetInterface<abi::pfn_lang_cnv_t>(&original->m_pDataType[3], abi::InterfaceId::LangCnv);
         CHECK(legacy_convert);
         int length = static_cast<int>(old.size());
-        auto rewritten = snapshot(legacy_convert(saved.data(), &length, upper, 0));
+        auto rewritten = snapshot(legacy_convert(old.data(), &length, upper, 0));
         CHECK(length == static_cast<int>(old.size()));
-        auto modern = snapshot(convert(old.data(), &length, upper, 0));
-        CHECK(std::equal(rewritten.begin(), rewritten.begin() + length, modern.begin()));
+        int modern_length = static_cast<int>(old.size());
+        auto modern = snapshot(convert(old.data(), &modern_length, upper, 0));
+        CHECK(std::equal(rewritten.begin() + 4, rewritten.end(), modern.begin() + 4));
         old.assign(rewritten.begin(), rewritten.begin() + length);
     }
     auto call = [&](int id, std::initializer_list<abi::mdata_inf> args = {}) { return invoke(lib->m_pCmdsFunc[id], args); };
@@ -236,8 +242,8 @@ void exercise(abi::lib_info* lib, HWND parent, abi::lib_info* original) {
     value.m_clr = RGB(1, 2, 3);
     CHECK(!change(unit, 1, &value, nullptr));
     CHECK(get_property(unit, 1, &value) && value.m_clr == RGB(1, 2, 3));
-    for (int i = 0; i <= 30; ++i) CHECK(get_property(unit, i, &value));
-    CHECK(!get_property(unit, 31, &value));
+    for (int i = 0; i <= 36; ++i) CHECK(get_property(unit, i, &value));
+    CHECK(!get_property(unit, 37, &value));
 
     LOGFONTA font{};
     font.lfHeight = -19;
@@ -285,11 +291,162 @@ void exercise(abi::lib_info* lib, HWND parent, abi::lib_info* original) {
 
     int size = static_cast<int>(old.size());
     auto converted = snapshot(convert(old.data(), &size, upper, 0));
-    CHECK(size == static_cast<int>(old.size()));
+    CHECK(size == static_cast<int>(old.size()) + 20); // 版本 2/3 追加五个整型字段
     unit = make(converted.data(), size);
     CHECK(unit && take_text(call(48, {integer(0)})) == "SEED");
     CHECK(core(abi::NotifyLib::NasDeleteCwndObject, unit, 0));
 }
+// 排序、双击编辑、导入导出、隔行变色四项新增能力的回归。
+void exercise_features(abi::lib_info* lib, HWND parent) {
+    using iext::list_view::Property;
+    ShowWindow(parent, SW_SHOWNOACTIVATE);
+    UpdateWindow(parent);
+    auto& type = lib->m_pDataType[3];
+    auto create = abi::GetInterface<abi::pfn_create_unit_t>(&type, abi::InterfaceId::CreateUnit);
+    auto change = abi::GetInterface<abi::pfn_notify_property_changed_t>(&type, abi::InterfaceId::NotifyPropertyChanged);
+    auto get = abi::GetInterface<abi::pfn_get_property_data_t>(&type, abi::InterfaceId::GetPropertyData);
+    CHECK(create && change && get);
+    const auto call = [&](int id, std::initializer_list<abi::mdata_inf> args = {}) {
+        return invoke(lib->m_pCmdsFunc[id], args);
+    };
+    auto data = fixture();
+    unit = create(data.data(), static_cast<int>(data.size()), WS_VISIBLE, parent, 123, nullptr, 0, 0, 320, 240,
+        11, 22, nullptr, FALSE);
+    CHECK(unit);
+    const auto window = reinterpret_cast<HWND>(core(abi::NotifyLib::NasGetHwndOfCwndObject, unit, 0));
+    CHECK(IsWindow(window));
+    const auto captions = [&](std::initializer_list<const char*> expected) {
+        CHECK(ListView_GetItemCount(window) == static_cast<int>(expected.size()));
+        int row = 0;
+        for (const char* title : expected) {
+            wchar_t text[64]{};
+            ListView_GetItemText(window, row, 0, text, static_cast<int>(std::size(text)));
+            CHECK(edk::os::from_wide(text) == title);
+            ++row;
+        }
+    };
+    call(66);
+    for (const char* title : {"10", "2", "1"}) call(64, {{}, text(title)});
+    captions({"10", "2", "1"});
+
+    // 排序方法：纯数字按数值比较，并在表头显示箭头。
+    CHECK(call(90, {integer(0), integer(0)}).m_bool);
+    captions({"1", "2", "10"});
+    HDITEMW header{};
+    header.mask = HDI_FORMAT;
+    CHECK(Header_GetItem(ListView_GetHeader(window), 0, &header) && (header.fmt & HDF_SORTUP));
+    CHECK(call(90, {integer(0), integer(1)}).m_bool);
+    captions({"10", "2", "1"});
+    CHECK(Header_GetItem(ListView_GetHeader(window), 0, &header) && (header.fmt & HDF_SORTDOWN));
+
+    // 点击表头排序：首次升序，再次同一列降序。
+    abi::unit_property_value value{};
+    value.m_bool = TRUE;
+    CHECK(!change(unit, static_cast<int>(Property::SortOnClick), &value, nullptr));
+    call(66);
+    for (const char* title : {"3", "20", "1"}) call(64, {{}, text(title)});
+    NMLISTVIEW click{};
+    click.hdr = {window, 123, LVN_COLUMNCLICK};
+    click.iSubItem = 0;
+    SendMessageW(parent, WM_NOTIFY, 123, reinterpret_cast<LPARAM>(&click));
+    captions({"1", "3", "20"});
+    SendMessageW(parent, WM_NOTIFY, 123, reinterpret_cast<LPARAM>(&click));
+    captions({"20", "3", "1"});
+
+    // 隔行变色：第 1、3、5… 行用“隔行背景色”，第 2、4、6… 行用“隔行背景色二”。
+    CHECK(!change(unit, static_cast<int>(Property::Alternate), &value, nullptr));
+    value = {};
+    value.m_clr = RGB(240, 244, 250);
+    CHECK(!change(unit, static_cast<int>(Property::AlternateColor), &value, nullptr));
+    value = {};
+    value.m_clr = RGB(252, 248, 240);
+    CHECK(!change(unit, static_cast<int>(Property::AlternateColor2), &value, nullptr));
+    value = {};
+    CHECK(get(unit, static_cast<int>(Property::AlternateColor), &value) && value.m_clr == RGB(240, 244, 250));
+    CHECK(get(unit, static_cast<int>(Property::AlternateColor2), &value) && value.m_clr == RGB(252, 248, 240));
+    NMLVCUSTOMDRAW draw{};
+    draw.nmcd.hdr = {window, 123, NM_CUSTOMDRAW};
+    draw.nmcd.dwDrawStage = CDDS_PREPAINT;
+    CHECK(SendMessageW(parent, WM_NOTIFY, 123, reinterpret_cast<LPARAM>(&draw)) == CDRF_NOTIFYITEMDRAW);
+    draw.nmcd.dwDrawStage = CDDS_ITEMPREPAINT;
+    draw.nmcd.dwItemSpec = 0;
+    draw.clrTextBk = 0;
+    CHECK(SendMessageW(parent, WM_NOTIFY, 123, reinterpret_cast<LPARAM>(&draw)) == CDRF_NEWFONT);
+    CHECK(draw.clrTextBk == RGB(240, 244, 250));
+    draw.nmcd.dwItemSpec = 1;
+    draw.clrTextBk = 0;
+    CHECK(SendMessageW(parent, WM_NOTIFY, 123, reinterpret_cast<LPARAM>(&draw)) == CDRF_NEWFONT);
+    CHECK(draw.clrTextBk == RGB(252, 248, 240));
+    draw.nmcd.dwItemSpec = 2;
+    draw.nmcd.uItemState = CDIS_SELECTED; // 选中行保持系统高亮
+    draw.clrTextBk = 0;
+    CHECK(SendMessageW(parent, WM_NOTIFY, 123, reinterpret_cast<LPARAM>(&draw)) == CDRF_DODEFAULT);
+    CHECK(draw.clrTextBk == 0);
+    draw.nmcd.uItemState = 0;
+
+    // 双击可编辑：关掉“允许编辑”后仍可编辑任意列，包括第 1 列。
+    value = {};
+    CHECK(!change(unit, static_cast<int>(Property::Editable), &value, nullptr));
+    value.m_bool = TRUE;
+    CHECK(!change(unit, static_cast<int>(Property::DoubleClickEdit), &value, nullptr));
+    RECT row_rect{};
+    CHECK(ListView_GetItemRect(window, 0, &row_rect, LVIR_BOUNDS));
+    RECT cell{};
+    cell.left = 1;
+    CHECK(ListView_GetSubItemRect(window, 0, 1, LVIR_BOUNDS, &cell));
+    allow_edit = true;
+    SendMessageW(window, WM_LBUTTONDBLCLK, MK_LBUTTON,
+        MAKELPARAM((cell.left + cell.right) / 2, (cell.top + cell.bottom) / 2));
+    HWND editor = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+    CHECK(editor && IsWindowVisible(editor));
+    SetWindowTextW(editor, L"改后");
+    SendMessageW(editor, WM_KEYDOWN, VK_RETURN, 0);
+    wchar_t caption[64]{};
+    ListView_GetItemText(window, 0, 1, caption, static_cast<int>(std::size(caption)));
+    CHECK(std::wstring_view(caption) == L"改后");
+    CHECK(edited == edk::os::from_wide(L"改后"));
+
+    RECT column_rect{};
+    CHECK(Header_GetItemRect(ListView_GetHeader(window), 0, &column_rect));
+    SendMessageW(window, WM_LBUTTONDBLCLK, MK_LBUTTON,
+        MAKELPARAM((column_rect.left + column_rect.right) / 2, (row_rect.top + row_rect.bottom) / 2));
+    editor = FindWindowExW(window, nullptr, L"EDIT", nullptr);
+    CHECK(editor && IsWindowVisible(editor));
+    SetWindowTextW(editor, L"首列");
+    SendMessageW(editor, WM_KEYDOWN, VK_RETURN, 0);
+    allow_edit = false;
+    CHECK(!FindWindowExW(window, nullptr, L"EDIT", nullptr));
+    ListView_GetItemText(window, 0, 0, caption, static_cast<int>(std::size(caption)));
+    CHECK(std::wstring_view(caption) == L"首列");
+    CHECK(edited == edk::os::from_wide(L"首列"));
+
+    // 导出 / 导入：CSV 带表头，逗号自动加引号，导回后内容一致。
+    call(53, {integer(0), integer(0), text("20")});
+    call(53, {integer(0), integer(1), text("含,逗号")});
+    wchar_t temp[MAX_PATH]{};
+    CHECK(GetTempPathW(MAX_PATH, temp) > 0);
+    const std::wstring csv = std::wstring(temp) + L"iext_lv_smoke.csv";
+    const auto path = edk::os::from_wide(csv);
+    CHECK(call(91, {text(path.c_str()), integer(0), integer(1)}).m_bool);
+    std::string bytes;
+    if (std::FILE* file = _wfopen(csv.c_str(), L"rb")) {
+        char buffer[512];
+        size_t read{};
+        while ((read = std::fread(buffer, 1, sizeof(buffer), file)) > 0) bytes.append(buffer, read);
+        std::fclose(file);
+    }
+    CHECK(bytes.starts_with("First,Second\r\n20,\""));
+    call(66);
+    CHECK(call(92, {text(path.c_str()), integer(1)}).m_int == 3);
+    captions({"20", "3", "1"});
+    ListView_GetItemText(window, 0, 1, caption, static_cast<int>(std::size(caption)));
+    CHECK(std::wstring_view(caption) == L"含,逗号");
+    DeleteFileW(csv.c_str());
+
+    CHECK(core(abi::NotifyLib::NasDeleteCwndObject, unit, 0) && !IsWindow(window));
+    ShowWindow(parent, SW_HIDE);
+}
+
 void exercise_units(abi::lib_info* lib, HWND parent, abi::lib_info* original) {
     const auto call = [&](int id, std::initializer_list<abi::mdata_inf> args = {}) {
         return invoke(lib->m_pCmdsFunc[id], args);
@@ -652,6 +809,7 @@ int wmain(int argc, wchar_t** argv) {
     auto original = argc == 4 ? open_library(argv[3]) : nullptr;
     CHECK(original != lib);
     exercise(lib, parent, original);
+    exercise_features(lib, parent);
     exercise_units(lib, parent, original);
     exercise_reparent(lib, parent);
     iext_ProcessNotifyLib(abi::NotifyLib::SysNotifyFunction, host_ptr, 0);

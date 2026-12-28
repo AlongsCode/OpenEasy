@@ -4,7 +4,7 @@
 namespace {
 
 // 原库成员命令的编号顺序。
-constexpr std::int32_t methods[] = {48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82};
+constexpr std::int32_t methods[] = {48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 90, 91, 92};
 
 constexpr abi::unit_property properties[] = {
     { .m_szName = "左边", .m_szEgName = "left",
@@ -100,6 +100,9 @@ constexpr abi::unit_property properties[] = {
     { .m_szName = "允许编辑", .m_szEgName = "Editable",
       .m_szExplain = "本属性指定是否允许编辑表项标题，仅在“热点跟踪”属性为假时才有效", .m_shtType = abi::PropertyKind::Bool,
       .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
+    { .m_szName = "双击可编辑", .m_szEgName = "DblClickEdit",
+      .m_szExplain = "本属性指定是否允许在运行时双击报表列表框中任意单元格直接编辑内容。编辑时按回车键或单击其他位置确认，按 Esc 键取消，编辑前后产生“开始编辑”、“结束编辑”事件，可在事件中通过“正在编辑列”属性取得列索引", .m_shtType = abi::PropertyKind::Bool,
+      .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
     { .m_szName = "排序方式", .m_szEgName = "SortType",
       .m_szExplain = "本属性指定列表框表项的标题排序方式", .m_shtType = abi::PropertyKind::PickInt,
       .m_wState = abi::PropertyState::None, .m_szzPickStr = "不排序\0正向排序\0逆向排序\0" },
@@ -121,6 +124,21 @@ constexpr abi::unit_property properties[] = {
     { .m_szName = "表项", .m_szEgName = nullptr,
       .m_szExplain = "本属性指定列表框中的各表项", .m_shtType = abi::PropertyKind::Customize,
       .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
+    { .m_szName = "点击表头排序", .m_szEgName = "SortOnColClick",
+      .m_szExplain = "本属性指定在报表列表框中单击表头列时是否自动按该列排序。首次单击按升序排列，再次单击同一列则在升序和降序之间切换，并在表头显示排序箭头", .m_shtType = abi::PropertyKind::Bool,
+      .m_wState = abi::PropertyState::HasIndent, .m_szzPickStr = nullptr },
+    { .m_szName = "隔行变色", .m_szEgName = "AlternateColor",
+      .m_szExplain = "本属性指定是否将奇数行的背景显示为“隔行背景色”，以便于横向阅读", .m_shtType = abi::PropertyKind::Bool,
+      .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
+    { .m_szName = "隔行背景色", .m_szEgName = "AlternateBackColor",
+      .m_szExplain = "本属性指定“隔行变色”属性为真时第 1、3、5… 行所使用的背景色", .m_shtType = abi::PropertyKind::ColorBack,
+      .m_wState = abi::PropertyState::HasIndent, .m_szzPickStr = nullptr },
+    { .m_szName = "隔行背景色二", .m_szEgName = "AlternateBackColor2",
+      .m_szExplain = "本属性指定“隔行变色”属性为真时第 2、4、6… 行所使用的背景色。设为“自动”时这些行保持控件的默认背景色", .m_shtType = abi::PropertyKind::ColorBack,
+      .m_wState = abi::PropertyState::HasIndent, .m_szzPickStr = nullptr },
+    { .m_szName = "正在编辑列", .m_szEgName = nullptr,
+      .m_szExplain = "本属性仅在运行时有效，用于在“开始编辑”、“结束编辑”事件中得知正在编辑的单元格列索引，从 0 开始", .m_shtType = abi::PropertyKind::Int,
+      .m_wState = abi::PropertyState::ReadOnly, .m_szzPickStr = nullptr },
     { .m_szName = "结束编辑文本", .m_szEgName = nullptr,
       .m_szExplain = "本属性仅在运行时有效，用作为“结束编辑”事件的处理子程序提供标题被编辑后的内容", .m_shtType = abi::PropertyKind::Text,
       .m_wState = abi::PropertyState::ReadOnly, .m_szzPickStr = nullptr },
@@ -187,13 +205,13 @@ const abi::lib_data_type_info dataType{
     .m_szName = "超级列表框",
     .m_szEgName = "ListView",
     .m_szExplain = nullptr,
-    .m_nCmdCount = 35,
+    .m_nCmdCount = 38,
     .m_pnCmdsIndex = methods,
     .m_dwState = abi::DataTypeState::WindowUnit,
     .m_dwUnitBmpID = 2019u,
     .m_nEventCount = 9,
     .m_pEventBegin = reinterpret_cast<const abi::event_info2*>(events),
-    .m_nPropertyCount = 39,
+    .m_nPropertyCount = 45,
     .m_pPropertyBegin = properties,
     .m_pfnGetInterface = &iext_GetInterface_ListView,
     .m_nElementCount = 0,

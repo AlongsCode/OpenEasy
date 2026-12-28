@@ -2834,6 +2834,19 @@ struct IdeDebugSession::Impl {
         bool initial_bp_32 = true;
         bool stopping = false;
 
+        // Windows 10+ 必须调用 WaitForDebugEventEx 才能原样接收 OutputDebugStringW 的 UTF-16LE（fUnicode=1）；
+        // 旧版 WaitForDebugEvent 会由系统内核强行按 CP_ACP（中文系统即 GBK）降级转换，导致韩文/日文/Emoji 变成 "??"。
+        using WaitForDebugEventExFn = BOOL (WINAPI*)(LPDEBUG_EVENT, DWORD);
+        static const WaitForDebugEventExFn kWaitForDebugEventEx = []() -> WaitForDebugEventExFn {
+            HMODULE k32 = ::GetModuleHandleW(L"kernel32.dll");
+            return k32 ? reinterpret_cast<WaitForDebugEventExFn>(::GetProcAddress(k32, "WaitForDebugEventEx"))
+                       : nullptr;
+        }();
+        auto wait_debug_event = [&](DEBUG_EVENT* out_ev, DWORD timeout_ms) -> BOOL {
+            return kWaitForDebugEventEx ? kWaitForDebugEventEx(out_ev, timeout_ms)
+                                        : ::WaitForDebugEvent(out_ev, timeout_ms);
+        };
+
         for (;;) {
             if (r->engine.stage == 4u) {
                 self->apply_pending_binds(*r, pi.hProcess);
@@ -2844,7 +2857,7 @@ struct IdeDebugSession::Impl {
             }
 
             DEBUG_EVENT ev{};
-            if (!::WaitForDebugEvent(&ev, 80)) {
+            if (!wait_debug_event(&ev, 80)) {
                 if (stopping && ::WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
                     break;
                 }
@@ -2873,7 +2886,7 @@ struct IdeDebugSession::Impl {
                     break;
                 case OUTPUT_DEBUG_STRING_EVENT: {
                     DWORD chars = ev.u.DebugString.nDebugStringLength;
-                    if (chars > 4096u) chars = 4096u;
+                    if (chars > 16384u) chars = 16384u;
                     SIZE_T got = 0;
                     std::string utf8_text;
                     if (ev.u.DebugString.fUnicode) {

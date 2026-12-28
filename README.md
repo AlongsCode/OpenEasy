@@ -20,6 +20,8 @@
 
 <p align="center">
   <a href="#项目概览">项目概览</a> ·
+  <a href="#新特性演示beta-021">新特性演示</a> ·
+  <a href="#易语言-26e26标准与新语法文档">e26 标准</a> ·
   <a href="#平台与编译目标">平台与目标</a> ·
   <a href="#仓库结构">仓库结构</a> ·
   <a href="#支持库生态">支持库生态</a> ·
@@ -62,7 +64,44 @@
 - **ERT 核心运行时（`ert`）**：基于 Rust 实现的纯 UTF-8 跨平台核心运行时，保留 418 条跨平台核心命令及基础数据类型，将传统 Win32 窗口控件与 Windows 专属服务拆分至可选的 `win32` 支持库。
 - **文本工程与离线元数据（`easy_lang` / `easy_libmeta`）**：原生 UTF-8 文本工程格式（`*.eproj` + `.ez` 源码 + `.ui.ez` 界面描述），支持 Git 版本控制与多文件 SourceMap；配合离线 `lib.meta.json` 可在不加载原生 `.fne` 的情况下完成补全与语义检查。
 - **EDK 支持库开发套件（`edk`）**：提供 C++、Rust、Java / Kotlin 三套支持库 SDK，同一份源码可构建动态 `.fne` 与静态 `_static.lib` / `lib*_static.a`，并支持普通 JAR 导入与 Android AAR 导出。
-- **配套工具**：支持库/模块/PE/ELF 查看器（`EasyLibView`）、旧版 `krnln` 工程迁移器（`easy_migrate`）、Android 打包与调试工具（`easy_android`）以及工具链安装器（`setup`）。
+- **配套工具**：支持库/模块/PE/ELF 查看器（`EasyLibView`）、旧版 `krnln` 工程迁移器（`easy_migrate`）、Android 打包与调试工具（`easy_android`）、支持一键安装便携版 MinGit 的环境配置器（`easy_toolchain`）以及支持自动识别已有安装目录与覆盖升级提示的安装器（`OpenEasySetup`）。
+
+---
+
+## 新特性演示（Beta 0.2.1）
+
+#### 1. 易语言 26（e26）现代语法 · 拼音智能补全 · 同作用域符号同步重命名
+
+无栈协程（`@异步` / `异步`）、结构化并发（`.并发 ... .并发结束`）、零开销错误处理（`@可错误` / `.尝试 / .出错`）、一等 `JSON` 字面量、通用属性系统（`.属性`）、拼音首字母实时补全、修改子程序/变量名自动同步全部引用，以及深浅主题无缝切换：
+
+![e26 现代语法、拼音补全与符号同步重命名演示](docs/images/feature-e26-modern.gif)
+
+#### 2. 内置 Git 版本控制 · 原生并排 / 行内 Diff 对比器 · GitHub / Gitee 一键双推
+
+内置左侧「版本控制」面板与 Myers 字符级高亮 Diff 对比器（支持并排 / 行内切换、单块精准撤回、AI 一键生成提交说明、GitHub OAuth Device Flow + Gitee 令牌登录，以及通过「环境配置」免污染一键安装便携版 MinGit）：
+
+![内置 Git 版本控制与原生并排/行内 Diff 对比器演示](docs/images/feature-git-diff.gif)
+
+#### 3. 设计器右键「A.查看数据类型定义」精准定位支持库树 · `.ui.ez` 实时双向同步
+
+在窗口设计器中右键窗口或任意组件点击 `A.查看数据类型定义`（或按 `F1`），即可自动切换并展开左侧「支持库」树对应数据类型节点（对齐原版易语言手感），同时右侧 `.ui.ez` 纯文本界面源码保持实时双向同步：
+
+![窗体设计器右键定位支持库数据类型与 .ui.ez 实时同步演示](docs/images/feature-designer-locate.gif)
+
+---
+
+## 易语言 26（e26）标准与新语法文档
+
+OpenEasy 正式发布 **易语言 26（e26）** 文本工程与现代语言标准规范，并配套 6 套内置 AI 助手技能（位于 `tools/ai/skills/`，发行包自动同步至 `bin/ai/skills/`）：
+
+| 文档 / 技能 | 核心内容 |
+| --- | --- |
+| [**易语言 26（e26）语法与工程结构标准**](docs/e26语法结构标准.md) | `*.eproj` 清单、9 类源码后缀、词法与类型体系、严格 4 列 `.子程序` / 5 列 `.程序集变量` / 6 列 `.DLL命令` 声明表、纯文本 `.ui.ez` 界面 DSL 与完整 EBNF 附录 |
+| [**易语言 26（e26）现代新语法指南**](docs/e26现代新语法指南.md) | `@异步` 无栈协程、`.并发 (超时)` 结构化并发、`@可错误` / `.尝试 / .出错`、`@定时执行`、一等 `JSON` 与结构体双向映射、`@对齐长度` C ABI 布局、`@边界编码`、19 项条件编译宏与现代运算符糖 |
+| [**易语言 26（e26）通用属性系统规范**](docs/e26通用属性系统规范.md) | `.属性` / `@属性` 语法、`0x12 EATR` 二进制节、11 种目标掩码、全部 15 项内置属性 + `internet` 14 项 HTTP 路由属性 + `Exmlrpc` 4 项 RPC 属性清单与 EDK 自定义属性开发指南 |
+| [**易镜内置 AI 助手规范与技能库**](tools/ai/AGENTS.md) | 覆盖 `e26-modern-syntax`（现代新语法）、`e26-attributes`（通用属性）、`e-code-editing`、`algui-ui-design`、`win32-form-design`、`e-build-debug` 共 6 套实操技能 |
+
+> **智能安装与覆盖升级**：`OpenEasySetup` 安装器会自动检测环境变量（`OPENEASY_HOME` → `EASYCORE_HOME` → `EASY_TOOLCHAIN_ROOT`）、注册表安装记录与 `PATH` 中的 `EasyLens.exe` / `easycl.exe`，自动定位已有易镜根目录并弹窗提示覆盖升级（保留个人工程、`ecom` 与自定义配置）。
 
 ---
 
@@ -109,10 +148,10 @@
 | `edk/` | C++ / Rust / Java-Kotlin 支持库 SDK 与 `fne-scaffold` 脚手架 |
 | `ide_algui/` | 易镜 IDE（`app/` 与 `fne_bridge/`）；`ide_algui/algui/` 通过 git submodule 引用上游 [AlGUI](https://github.com/AlongsCode/AlGUI) |
 | `thirdrt/` | 55+ 个原生与跨平台扩展支持库源码（按统一目录与清单构建） |
-| `tools/` | `libview`（EasyLibView）、`easy_pkg`（支持库包管理 CLI）、`easy_migrate`、`easy_android`、`setup`、`toolchain` |
+| `tools/` | `libview`（EasyLibView）、`easy_pkg`（支持库包管理 CLI）、`easy_migrate`、`easy_android`、`setup`、`toolchain`、`ai/`（内置 AI 助手规范与 6 套 e26 技能） |
 | `examples/` | 覆盖桌面、跨平台界面、异步、Android 与支持库的示例工程 |
 | `scripts/` | 统一构建、支持库同步、发行包校验与回归测试脚本 |
-| `docs/` | [ERT 运行时说明](docs/ERT.md)、[全平台界面设计器](docs/全平台界面设计器.md)、[性能基准对比](docs/性能基准截图对比.md)等文档 |
+| `docs/` | [e26 语法结构标准](docs/e26语法结构标准.md)、[e26 现代新语法指南](docs/e26现代新语法指南.md)、[e26 通用属性系统规范](docs/e26通用属性系统规范.md)、[ERT 运行时说明](docs/ERT.md)、[全平台界面设计器](docs/全平台界面设计器.md)等文档 |
 | `branding/` | OpenEasy / 易镜矢量标志（SVG）与图标渲染脚本 |
 
 ---
@@ -229,6 +268,10 @@ python -X utf8 scripts/test_semantics.py --bin bin --desktop-only  # 运行跨�
 
 ## 延伸阅读
 
+- [docs/e26语法结构标准.md](docs/e26语法结构标准.md) —— 易语言 26（e26）工程结构、声明表、`.ui.ez` DSL 与完整 EBNF 语法标准
+- [docs/e26现代新语法指南.md](docs/e26现代新语法指南.md) —— 异步协程、结构化并发、错误处理、定时任务、一等 JSON、`@对齐长度` 与条件编译指南
+- [docs/e26通用属性系统规范.md](docs/e26通用属性系统规范.md) —— `.属性` / `@属性` 规范、全部内置与官方支持库属性表及 EDK 自定义扩展指南
+- [tools/ai/AGENTS.md](tools/ai/AGENTS.md) —— 易镜内置 AI 助手规范与 6 套实操技能（`e26-modern-syntax` / `e26-attributes` 等）
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 分支策略、局部构建、目录边界与 PR 提交流程
 - [CHANGELOG.md](CHANGELOG.md) —— Beta 0.0.1 至最新版本的详细更新日志
 - [docs/ERT.md](docs/ERT.md) —— ERT 核心运行时、平台宏与旧工程迁移指南

@@ -1,9 +1,13 @@
 #include "ide_selftest_common.hpp"
 #include "ide_hint_table.hpp"
+#include "ide_core/ide_git_service.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
 #include "ide_core/ide_user_hint_table.hpp"
 #include "ide_ai_panel.hpp"
 #include "ide_universal_designer.hpp"
+#include <chrono>
+#include <fstream>
+#include <thread>
 #ifdef _WIN32
 #include <windows.h>
 #include <commctrl.h>
@@ -1188,6 +1192,258 @@ int verify_e_directory(alg_widget editor, const char* dir_utf8) {
     return (total > 0 && parsed_ok == total && editor_fail == 0) ? 0 : 1;
 }
 
+int capture_feature_showcase_frames(IdeApp& app, const char* out_dir_utf8) {
+    namespace fs = std::filesystem;
+    if (!out_dir_utf8 || !out_dir_utf8[0] || !app.window) return 1;
+    std::error_code ec;
+    const fs::path out_dir = core::utf8_to_fs_path(out_dir_utf8);
+    fs::create_directories(out_dir, ec);
+
+    auto shot = [&](const char* name) {
+        for (int i = 0; i < 3; ++i) alg_window_inject_tick(app.window, 16.0f);
+        const std::string p = core::fs_path_to_utf8(out_dir / name);
+        (void)alg_window_render_to_png(app.window, p.c_str(), 0, 0);
+    };
+
+#ifdef _WIN32
+    if (app.fne_host.core_loaded() &&
+        app.fne_host.find_scanned_index("win32") != static_cast<size_t>(-1)) {
+        (void)apply_support_library_selection(
+            app, {app.fne_host.core_stem(), "win32"}, false, false, nullptr, false);
+        attach_native_form(app);
+    }
+#endif
+    create_new_project_in_workspace(app, core::ProjectTemplateKind::WinForm, "OpenEasy26_Demo");
+    app.light_theme = false;
+    apply_ide_theme(app);
+    apply_hint_view_mode(app, true, false);
+
+    // ---- 1) e26 现代语法代码页 + 拼音智能提示 + 符号自动重命名同步 + 日夜主题 ----
+    const char* e26_src =
+        ".版本 2\n"
+        ".程序集 订单服务\n"
+        "    .属性 路由前缀, /api/v1\n\n"
+        ".子程序 查询订单, JSON, 公开, 异步拉取订单明细\n"
+        "    .属性 异步, 真\n"
+        "    .属性 可错误, 真\n"
+        ".参数 uid, 整数型\n"
+        "    .属性 路径参数, id\n"
+        "如果真 (uid ≤ 0)\n"
+        "    返回错误 (“无效的用户编号”, 400)\n"
+        "如果真结束\n"
+        "异步延时 (30)\n"
+        "返回 ({ \"uid\": uid, \"status\": \"ok\" })\n\n"
+        ".子程序 后台写审计\n"
+        "    .属性 异步, 真\n"
+        ".参数 uid, 整数型\n"
+        "异步延时 (10)\n\n"
+        ".子程序 获取用户看板, JSON, 公开, 结构化并发聚合看板\n"
+        "    .属性 异步, 真\n"
+        "    .属性 可错误, 真\n"
+        ".参数 uid, 整数型\n"
+        ".局部变量 订单, JSON\n"
+        ".局部变量 日志, 文本型\n"
+        ".尝试\n"
+        "    .并发 (3000)\n"
+        "        订单 ＝ 查询订单 (uid)\n"
+        "    .并发结束\n"
+        "    异步 后台写审计 (uid)\n"
+        "    日志 += “订单看板已就绪”\n"
+        ".出错 (错误)\n"
+        "    标准错误行 (错误.到文本 ())\n"
+        ".尝试结束\n"
+        "返回 (订单)\n";
+    if (alg_widget ce = open_or_focus_code_tab(app, "code:e26_demo", "订单服务", CompIcon::CodeFile, e26_src, -1)) {
+        if (app.dock && app.slot_prog) algui::DockPane(app.dock).set_pane_visible(app.slot_prog, true).select(app.slot_prog);
+        if (app.dock && app.slot_hint) algui::DockPane(app.dock).set_pane_visible(app.slot_hint, true).select(app.slot_hint);
+        show_ide_hint(app, "e26 现代语法：@异步 无栈协程 · .并发 (3000) 结构化并发 · @可错误 / .尝试 .出错 · 一等 JSON 字面量 · 通用属性系统 (.属性)", false, true);
+        shot("e26_01_code.png");
+
+        // 在“日志 +=”下方演示拼音智能提示（yb -> 异步 / 异步延时）
+        int32_t log_row = -1;
+        int32_t sub_row = -1;
+        const int32_t rc = algui_code_editor_row_count(ce);
+        for (int32_t r = 0; r < rc; ++r) {
+            const int32_t dk = algui_code_editor_row_decl_kind(ce, r);
+            const char* ct = algui_code_editor_cell_text(ce, r, 0);
+            if (dk == ALGUI_CODE_DECL_SUB && ct && std::strcmp(ct, "查询订单") == 0) sub_row = r;
+            if (ct && std::strstr(ct, "日志 +=") != nullptr) log_row = r;
+        }
+        if (log_row >= 0) {
+            algui_code_editor_focus_cell(ce, log_row, 0, 1);
+            alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+            alg_window_inject_text(app.window, "yb");
+            shot("e26_02_intellisense.png");
+            alg_window_inject_key_ex(app.window, ALG_KEY_DOWN, 0, 0, 0);
+            shot("e26_03_intellisense_sel.png");
+            alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
+            alg_window_inject_key_ex(app.window, ALG_KEY_BACKSPACE, 0, 0, 0);
+            alg_window_inject_key_ex(app.window, ALG_KEY_BACKSPACE, 0, 0, 0);
+            alg_window_inject_key_ex(app.window, ALG_KEY_BACKSPACE, 0, 0, 0);
+        }
+        // 自动同作用域符号重命名同步：查询订单 -> 拉取订单明细
+        if (sub_row >= 0) {
+            algui_code_editor_focus_cell(ce, sub_row, 0, 1);
+            algui_code_editor_set_active_text(ce, "拉取订单明细");
+            shot("e26_04_rename_edit.png");
+            alg_window_inject_key_ex(app.window, ALG_KEY_TAB, 0, 0, 0);
+            shot("e26_05_rename_synced.png");
+        }
+        // 亮色主题一镜对照
+        app.light_theme = true;
+        apply_ide_theme(app);
+        shot("e26_06_light.png");
+        app.light_theme = false;
+        apply_ide_theme(app);
+    }
+
+    // ---- 2) 内置 Git 面板（真实本地仓库状态）+ 原生并排 / 行内 Diff 对比器 ----
+    const fs::path demo_repo = out_dir / "_demo_git_repo";
+    {
+        fs::remove_all(demo_repo, ec);
+        fs::create_directories(demo_repo / "src", ec);
+        const std::string left_code =
+            ".版本 2\n"
+            ".程序集 订单服务\n\n"
+            ".子程序 查询订单, 文本型, 公开\n"
+            ".参数 uid, 整数型\n"
+            "延时 (500)\n"
+            "返回 (“旧同步实现”)\n\n"
+            ".子程序 获取用户看板, 文本型, 公开\n"
+            ".参数 uid, 整数型\n"
+            ".局部变量 订单, 文本型\n"
+            "订单 ＝ 查询订单 (uid)\n"
+            "返回 (订单)\n";
+        const std::string right_code =
+            ".版本 2\n"
+            ".程序集 订单服务\n"
+            "    .属性 路由前缀, /api/v1\n\n"
+            ".子程序 拉取订单明细, JSON, 公开\n"
+            "    .属性 异步, 真\n"
+            "    .属性 可错误, 真\n"
+            ".参数 uid, 整数型\n"
+            "    .属性 路径参数, id\n"
+            "如果真 (uid ≤ 0)\n"
+            "    返回错误 (“无效的用户编号”, 400)\n"
+            "如果真结束\n"
+            "异步延时 (30)\n"
+            "返回 ({ \"uid\": uid, \"status\": \"ok\" })\n\n"
+            ".子程序 获取用户看板, JSON, 公开\n"
+            "    .属性 异步, 真\n"
+            "    .属性 可错误, 真\n"
+            ".参数 uid, 整数型\n"
+            ".局部变量 订单, JSON\n"
+            ".尝试\n"
+            "    .并发 (3000)\n"
+            "        订单 ＝ 拉取订单明细 (uid)\n"
+            "    .并发结束\n"
+            "    异步 后台写审计 (uid)\n"
+            ".出错 (错误)\n"
+            "    标准错误行 (错误.到文本 ())\n"
+            ".尝试结束\n"
+            "返回 (订单)\n";
+        auto write_text = [](const fs::path& p, const std::string& s) {
+            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+            ofs.write(s.data(), static_cast<std::streamsize>(s.size()));
+        };
+        write_text(demo_repo / "OpenEasy26_Demo.eproj", "{\"schema\":1,\"name\":\"OpenEasy26_Demo\",\"target\":\"WinForm\"}\n");
+        write_text(demo_repo / "src" / core::utf8_to_fs_path("订单服务.ez"), left_code);
+        write_text(demo_repo / "src" / core::utf8_to_fs_path("主窗口.ui.ez"), "@后端: win32\n窗口 _启动窗口 {\n    标题: \"OpenEasy26_Demo\"\n}\n");
+        const std::string repo_utf8 = core::fs_path_to_utf8(demo_repo);
+        (void)core::git_init_repo(repo_utf8, true, "main");
+        (void)core::git_set_identity(repo_utf8, false, "OpenEasy", "dev@openeasy.local");
+        (void)core::git_stage_all(repo_utf8);
+        (void)core::git_commit(repo_utf8, "初始化 e26 订单服务工程");
+        (void)core::git_set_remote(repo_utf8, "origin", "https://gitee.com/AlongsCode/OpenEasy26-Demo.git");
+        (void)core::git_set_remote(repo_utf8, "github", "https://github.com/AlongsCode/OpenEasy26-Demo.git");
+        // 制造工作区未暂存修改，供 Git 面板实时展示更改文件与双推按钮
+        write_text(demo_repo / "src" / core::utf8_to_fs_path("订单服务.ez"), right_code);
+        write_text(demo_repo / "src" / core::utf8_to_fs_path("用户类型.type.ez"),
+                   ".版本 2\n.数据类型 用户, 公开\n    .成员 姓名, 文本型\n        .属性 JSON名, user_name\n");
+
+        const std::string saved_proj_path = app.project_doc.path_utf8;
+        const auto saved_proj_fmt = app.project_doc.project_format;
+        app.project_doc.path_utf8 = core::fs_path_to_utf8(demo_repo / "OpenEasy26_Demo.eproj");
+        app.project_doc.project_format = core::ProjectFormat::EzDir;
+
+        if (app.dock && app.slot_git) {
+            show_git_panel(app);
+            refresh_git_panel_status(app, true);
+            for (int i = 0; i < 40; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                alg_engine_pump(app.engine, nullptr);
+                alg_window_inject_tick(app.window, 16.0f);
+            }
+            shot("git_01_panel.png");
+        }
+        if (app.doc_tabs) {
+            DiffTabRequest dreq;
+            dreq.key = "diff:showcase:order";
+            dreq.tab_title = "差异对比 · 订单服务.ez";
+            dreq.left_label = "HEAD (main) · src/订单服务.ez";
+            dreq.right_label = "工作区 (未暂存) · src/订单服务.ez";
+            dreq.left_text = left_code;
+            dreq.right_text = right_code;
+            dreq.side_by_side = true;
+            dreq.on_apply_right_text = [](const std::string&) { return true; };
+            dreq.on_revert_whole_file = []() {};
+            open_or_update_diff_tab(app, dreq);
+            shot("git_02_diff_sbs.png");
+
+            // 切至行内统一对比模式
+            dreq.side_by_side = false;
+            open_or_update_diff_tab(app, dreq);
+            shot("git_03_diff_inline.png");
+
+            // 亮色主题并排对比
+            dreq.side_by_side = true;
+            open_or_update_diff_tab(app, dreq);
+            app.light_theme = true;
+            apply_ide_theme(app);
+            shot("git_04_diff_light.png");
+
+            const int32_t diff_idx = algui_tab_selected(app.doc_tabs);
+            (void)close_doc_tab_at(app, diff_idx);
+            app.light_theme = false;
+            apply_ide_theme(app);
+        }
+        app.project_doc.path_utf8 = saved_proj_path;
+        app.project_doc.project_format = saved_proj_fmt;
+        fs::remove_all(demo_repo, ec);
+    }
+
+    // ---- 3) 窗体设计器右键「A.查看数据类型定义」→ 支持库树精准定位展开 + 底部表格提示 + .ui.ez 实时同步 ----
+#ifdef _WIN32
+    if (app.dock && app.slot_lib && app.slot_prog && app.designer_canvas) {
+        select_doc_tab(app, 0);
+        sync_win32_dsl_panel(app, true);
+        algui::DockPane(app.dock).set_pane_visible(app.slot_prog, true).select(app.slot_prog);
+        algui_tree_collapse_all(app.lib_tree);
+        shot("loc_01_designer.png");
+
+        // 在设计器画布中心弹出真实右键菜单（展示「A.查看数据类型定义  F1」）
+        const alg_rect db = alg_widget_get_bounds(app.designer_canvas);
+        alg_window_inject_right_click(app.window, db.x + db.w * 0.42f, db.y + db.h * 0.38f);
+        shot("loc_02_rclick_menu.png");
+        if (algui_popup_top() != 0) algui_popup_close(algui_popup_top());
+
+        // 定位“窗口”数据类型并展开
+        (void)locate_data_type_in_lib_tree(app, 0u, "窗口");
+        shot("loc_03_located_form.png");
+
+        // 定位“按钮”数据类型并展开
+        (void)locate_data_type_in_lib_tree(app, 0u, "按钮");
+        shot("loc_04_located_button.png");
+    }
+#endif
+
+    app.project_doc.dirty = false;
+    clear_all_doc_tabs_unsaved(app);
+    close_current_project_cmd(app);
+    std::printf("[capture-feature-frames] DONE -> %s\n", out_dir_utf8);
+    return 0;
+}
+
 } // namespace easycore_ide
 
 #ifdef _WIN32
@@ -1228,6 +1484,7 @@ int main(int argc, char** argv) {
     bool run_ui = false, run_e2e = false, run_nonwin = false, test_clipboard = true;
     const char* nonwin_shots = nullptr;
     const char* verify_e_dir = nullptr;
+    const char* capture_frames_dir = nullptr;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--self-test") == 0) run_ui = true;
         else if (std::strcmp(argv[i], "--verify-ide-e2e") == 0) run_e2e = true;
@@ -1237,11 +1494,13 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') nonwin_shots = argv[++i];
         } else if (std::strcmp(argv[i], "--verify-e-dir") == 0 && i + 1 < argc) {
             verify_e_dir = argv[++i];
+        } else if (std::strcmp(argv[i], "--capture-feature-frames") == 0 && i + 1 < argc) {
+            capture_frames_dir = argv[++i];
         } else if (std::strcmp(argv[i], "--all") == 0) {
             run_ui = run_e2e = run_nonwin = true;
         }
     }
-    if (!run_ui && !run_e2e && !run_nonwin && !verify_e_dir) run_ui = true;
+    if (!run_ui && !run_e2e && !run_nonwin && !verify_e_dir && !capture_frames_dir) run_ui = true;
 
     alg_engine_desc ed{};
     ed.struct_size = sizeof(ed);
@@ -1291,6 +1550,7 @@ int main(int argc, char** argv) {
         rc = 3;
     } else {
         if (verify_e_dir) rc = easycore_ide::verify_e_directory(app.code_editor, verify_e_dir);
+        if (rc == 0 && capture_frames_dir) rc = easycore_ide::capture_feature_showcase_frames(app, capture_frames_dir);
         if (rc == 0 && run_ui) rc = easycore_ide::run_self_test(app);
         if (rc == 0 && run_e2e) rc = easycore_ide::run_ide_e2e_verify(app, test_clipboard);
         if (rc == 0 && run_nonwin) rc = easycore_ide::run_nonwin_projects_verify(app, nonwin_shots);

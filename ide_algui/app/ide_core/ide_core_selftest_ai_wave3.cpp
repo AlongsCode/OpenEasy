@@ -426,7 +426,12 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
 
         if (fs::is_regular_file(fs::current_path() / "tools" / "ai" / "AGENTS.md", ec)) {
             const auto rkb = load_ai_workspace_knowledge(fs_path_to_utf8(fs::current_path()), "", "");
-            req(!rkb.merged_agents_md.empty() && rkb.skills.size() >= 4, "加载仓库内置 tools/ai 知识规范与技能");
+            const bool has_e26 = std::any_of(rkb.skills.begin(), rkb.skills.end(),
+                                             [](const AiSkillEntry& s) { return s.name == "e26-modern-syntax"; }) &&
+                                 std::any_of(rkb.skills.begin(), rkb.skills.end(),
+                                             [](const AiSkillEntry& s) { return s.name == "e26-attributes"; });
+            req(!rkb.merged_agents_md.empty() && rkb.skills.size() >= 6 && has_e26,
+                "加载仓库内置 tools/ai 知识规范与全部 6 套技能（含 e26 新语法与通用属性）");
         }
 
         // 标准 6 列 .DLL命令 + .参数 解析、裸 [10054] 诊断识别与 write_project_file 直接改文本源码

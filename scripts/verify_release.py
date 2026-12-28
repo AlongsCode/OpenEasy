@@ -227,6 +227,8 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
         "ai/skills/win32-classic-ui/SKILL.md",
         "ai/skills/ert-core-api/SKILL.md",
         "ai/skills/compile-self-fix/SKILL.md",
+        "ai/skills/e26-modern-syntax/SKILL.md",
+        "ai/skills/e26-attributes/SKILL.md",
     ):
         check(root / name, check_ai_markdown)
     check(root / "tools/easy_toolchain.exe", pe, 0x8664, False, True)

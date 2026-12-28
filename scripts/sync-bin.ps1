@@ -432,9 +432,9 @@ if ($thirdrt.example_projects) {
 
 $gui = Join-Path $repoRoot 'ide_algui\algui'
 Copy-Artifact "$repoRoot\docs\ERT.md" 'ERT.md'
-# 易镜内置 AI Agent 知识规范层（AGENTS.md 与 4 套权威 SKILL.md，随易镜 IDE 内置分发）
+# 易镜内置 AI Agent 知识规范层（AGENTS.md 与 6 套权威 SKILL.md，随易镜 IDE 内置分发）
 Copy-Artifact "$repoRoot\tools\ai\AGENTS.md" 'ai\AGENTS.md'
-foreach ($skill in 'algui-ui-design','win32-classic-ui','ert-core-api','compile-self-fix') {
+foreach ($skill in 'algui-ui-design','win32-classic-ui','ert-core-api','compile-self-fix','e26-modern-syntax','e26-attributes') {
     Copy-Artifact "$repoRoot\tools\ai\skills\$skill\SKILL.md" "ai\skills\$skill\SKILL.md"
 }
 # 清理早期随包分发的 Python 脚本，统一替换为原生 Windows EXE 与 Linux x64 ELF（无 Python 依赖）。

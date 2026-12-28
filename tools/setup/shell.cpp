@@ -34,12 +34,80 @@ static fs::path folder(REFKNOWNFOLDERID id) {
     CoTaskMemFree(name);
     return path;
 }
-fs::path default_path() {
-    return folder(FOLDERID_LocalAppData) / L"Programs" / OE_INSTALL_DIR_W;
-}
 static bool file(const fs::path &p) {
     std::error_code ec;
     return fs::is_regular_file(p, ec);
+}
+static bool dir_exists(const fs::path &p) {
+    std::error_code ec;
+    return fs::is_directory(p, ec);
+}
+static std::wstring trim_ws(std::wstring s) {
+    while (!s.empty() && (s.front() == L' ' || s.front() == L'\t' || s.front() == L'\r' || s.front() == L'\n' || s.front() == L'"'))
+        s.erase(s.begin());
+    while (!s.empty() && (s.back() == L' ' || s.back() == L'\t' || s.back() == L'\r' || s.back() == L'\n' || s.back() == L'"'))
+        s.pop_back();
+    return s;
+}
+static fs::path clean_dir_path(const std::wstring &raw) {
+    const std::wstring s = trim_ws(raw);
+    if (s.empty()) return {};
+    fs::path p = fs::path(s).lexically_normal();
+    if (p.has_relative_path() && p.filename().empty()) p = p.parent_path();
+    if (!p.is_absolute() || p == p.root_path()) return {};
+    return p;
+}
+static std::wstring read_env_var(const wchar_t *name) {
+    wchar_t buf[32768]{};
+    const DWORD n = GetEnvironmentVariableW(name, buf, DWORD(std::size(buf)));
+    if (n > 0 && n < std::size(buf)) return trim_ws(std::wstring(buf, n));
+    // 也兜底读取 HKCU\Environment（防止旧进程未刷新环境块）
+    DWORD bytes = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Environment", name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                     nullptr, buf, &bytes) == ERROR_SUCCESS) {
+        return trim_ws(buf);
+    }
+    return {};
+}
+static fs::path normalize_easylens_root_candidate(fs::path p) {
+    if (p.empty()) return {};
+    if (file(p / OE_IDE_EXE_W) || file(p / L"ert-manifest.json") || file(p / L"Uninstall.exe")) return p;
+    // 若环境变量指向 <root>\easycl 或 <root>\tools，自动向上规整到根目录
+    if (p.has_parent_path()) {
+        const fs::path parent = p.parent_path();
+        if (file(parent / OE_IDE_EXE_W) || file(parent / L"ert-manifest.json")) return parent;
+    }
+    return p;
+}
+static std::wstring read_changelog_version(const fs::path &dir) {
+    const fs::path cl = dir / L"CHANGELOG.md";
+    if (!file(cl)) return {};
+    HANDLE h = CreateFileW(cl.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return {};
+    char buf[1024]{};
+    DWORD got = 0;
+    const BOOL ok = ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got == 0) return {};
+    std::string head(buf, got);
+    // 解析首节 "## Beta 0.2.1" / "## 0.2.1"
+    const size_t pos = head.find("## ");
+    if (pos == std::string::npos) return {};
+    const size_t eol = head.find_first_of("\r\n", pos);
+    const std::string line = head.substr(pos + 3, eol == std::string::npos ? std::string::npos : eol - (pos + 3));
+    for (size_t i = 0; i < line.size(); ++i) {
+        if (line[i] >= '0' && line[i] <= '9') {
+            size_t j = i;
+            int dots = 0;
+            while (j < line.size() && ((line[j] >= '0' && line[j] <= '9') || line[j] == '.')) {
+                if (line[j] == '.') ++dots;
+                ++j;
+            }
+            if (dots >= 2) return wide(line.substr(i, j - i));
+        }
+    }
+    return {};
 }
 static constexpr auto uninstall_key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EasyMaxCore";
 static constexpr auto kProgIdEproj  = L"EasyMaxCore.EprojFile";
@@ -47,6 +115,7 @@ static constexpr auto kProgIdE      = L"EasyMaxCore.EProject";
 static constexpr auto kProgIdEz     = L"EasyMaxCore.EzSource";
 static constexpr auto kProgIdFne    = L"EasyMaxCore.FneFile";
 static constexpr auto kProgIdEc     = L"EasyMaxCore.EcModule";
+static constexpr auto kEnvHomeName  = L"OPENEASY_HOME";
 
 static bool reg_put_sz(const std::wstring &subkey, const wchar_t *name, const std::wstring &value) {
     HKEY key{};
@@ -60,12 +129,126 @@ static bool reg_put_sz(const std::wstring &subkey, const wchar_t *name, const st
 }
 
 static bool reg_read_sz(const std::wstring &subkey, const wchar_t *name, std::wstring &out) {
-    wchar_t buf[1024]{};
+    wchar_t buf[2048]{};
     DWORD bytes = sizeof(buf);
     if (RegGetValueW(HKEY_CURRENT_USER, subkey.c_str(), name, RRF_RT_REG_SZ, nullptr, buf, &bytes) != ERROR_SUCCESS)
         return false;
     out = buf;
     return true;
+}
+
+static void broadcast_env_changed() {
+    DWORD_PTR unused = 0;
+    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"Environment"),
+                        SMTO_ABORTIFHUNG, 1000, &unused);
+}
+
+static void set_user_env_home(const fs::path &root) {
+    if (reg_put_sz(L"Environment", kEnvHomeName, root.native())) {
+        SetEnvironmentVariableW(kEnvHomeName, root.c_str());
+        broadcast_env_changed();
+    }
+}
+
+static void clear_user_env_home_if_matches(const fs::path &root) {
+    std::wstring cur;
+    if (!reg_read_sz(L"Environment", kEnvHomeName, cur)) return;
+    const fs::path p = clean_dir_path(cur);
+    if (p.empty() || _wcsicmp(p.c_str(), root.c_str()) != 0) return;
+    HKEY key{};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Environment", 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+        RegDeleteValueW(key, kEnvHomeName);
+        RegCloseKey(key);
+        broadcast_env_changed();
+    }
+}
+
+bool is_existing_easylens_dir(const fs::path &dir, std::wstring *out_version) {
+    if (out_version) out_version->clear();
+    if (dir.empty() || !dir_exists(dir)) return false;
+    const bool found = file(dir / L"ert-manifest.json") || file(dir / OE_IDE_EXE_W);
+    if (!found) return false;
+    if (out_version) {
+        std::wstring ver = read_changelog_version(dir);
+        if (ver.empty()) {
+            std::wstring reg_loc, reg_ver;
+            if (reg_read_sz(uninstall_key, L"InstallLocation", reg_loc) &&
+                _wcsicmp(clean_dir_path(reg_loc).c_str(), dir.c_str()) == 0 &&
+                reg_read_sz(uninstall_key, L"DisplayVersion", reg_ver)) {
+                ver = trim_ws(reg_ver);
+            }
+        }
+        *out_version = std::move(ver);
+    }
+    return true;
+}
+
+ResolvedInstallTarget detect_default_install_target() {
+    ResolvedInstallTarget out;
+    // 1) 优先读取环境变量：OPENEASY_HOME -> EASYCORE_HOME -> EASY_TOOLCHAIN_ROOT
+    struct EnvCand { const wchar_t *var; const wchar_t *label; };
+    static constexpr EnvCand kEnvs[] = {
+        {L"OPENEASY_HOME",       L"环境变量 OPENEASY_HOME"},
+        {L"EASYCORE_HOME",       L"环境变量 EASYCORE_HOME"},
+        {L"EASY_TOOLCHAIN_ROOT", L"环境变量 EASY_TOOLCHAIN_ROOT"},
+    };
+    for (const auto &e : kEnvs) {
+        const fs::path raw = clean_dir_path(read_env_var(e.var));
+        if (raw.empty()) continue;
+        const fs::path cand = normalize_easylens_root_candidate(raw);
+        if (cand.empty()) continue;
+        out.path = cand;
+        out.source_hint = e.label;
+        out.existing_install = is_existing_easylens_dir(cand, &out.existing_version);
+        return out;
+    }
+
+    // 2) 其次读取已安装注册表记录（HKCU\...\Uninstall\EasyMaxCore\InstallLocation）
+    std::wstring reg_loc;
+    if (reg_read_sz(uninstall_key, L"InstallLocation", reg_loc)) {
+        const fs::path cand = clean_dir_path(reg_loc);
+        if (!cand.empty() && (is_existing_easylens_dir(cand, &out.existing_version) ||
+                              (dir_exists(cand) && file(cand / L"Uninstall.exe")))) {
+            out.path = cand;
+            out.source_hint = L"已安装记录";
+            out.existing_install = true;
+            if (out.existing_version.empty()) {
+                std::wstring rv;
+                if (reg_read_sz(uninstall_key, L"DisplayVersion", rv)) out.existing_version = trim_ws(rv);
+            }
+            return out;
+        }
+    }
+
+    // 3) 再次扫描 PATH 中已有的 EasyLens.exe / easycl.exe
+    const std::wstring path_env = read_env_var(L"PATH");
+    size_t pos = 0;
+    while (pos < path_env.size()) {
+        const size_t sep = path_env.find(L';', pos);
+        const std::wstring part = (sep == std::wstring::npos) ? path_env.substr(pos) : path_env.substr(pos, sep - pos);
+        const fs::path entry = clean_dir_path(part);
+        if (!entry.empty()) {
+            const fs::path cand = normalize_easylens_root_candidate(entry);
+            if (!cand.empty() && is_existing_easylens_dir(cand, &out.existing_version)) {
+                out.path = cand;
+                out.source_hint = L"PATH 环境变量";
+                out.existing_install = true;
+                return out;
+            }
+        }
+        if (sep == std::wstring::npos) break;
+        pos = sep + 1;
+    }
+
+    // 4) 兜底默认路径（%LOCALAPPDATA%\Programs\EasyMaxCore）
+    out.path = folder(FOLDERID_LocalAppData) / L"Programs" / OE_INSTALL_DIR_W;
+    out.existing_install = is_existing_easylens_dir(out.path, &out.existing_version);
+    if (out.existing_install) out.source_hint = L"默认目录已有安装";
+    return out;
+}
+
+fs::path default_path() {
+    return detect_default_install_target().path;
 }
 
 static void register_file_assoc(const wchar_t *prog_id, const wchar_t *friendly, const fs::path &exe,
@@ -152,7 +335,7 @@ static fs::path registered() {
 }
 bool register_install(const fs::path &root) {
     auto old = registered();
-    if (!old.empty() && old != root && file(old / L"Uninstall.exe")) return false;
+    if (!old.empty() && _wcsicmp(old.c_str(), root.c_str()) != 0 && file(old / L"Uninstall.exe")) return false;
     HKEY key{};
     if (RegCreateKeyExW(HKEY_CURRENT_USER, uninstall_key, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) !=
         ERROR_SUCCESS)
@@ -171,6 +354,7 @@ bool register_install(const fs::path &root) {
     const DWORD kib = DWORD(installed_size / 1024);
     RegSetValueExW(key, L"EstimatedSize", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&kib), sizeof(kib));
     RegCloseKey(key);
+    set_user_env_home(root);
     register_suite_file_associations(root);
     return ok;
 }
@@ -184,6 +368,7 @@ bool create_shortcuts(const fs::path &root, bool desktop, bool start) {
     return ok;
 }
 void unregister_install(const fs::path &root) {
+    clear_user_env_home_if_matches(root);
     if (_wcsicmp(root.c_str(), registered().c_str()) != 0) return;
     shortcut(root, FOLDERID_Desktop, true);
     shortcut(root, FOLDERID_Programs, true);

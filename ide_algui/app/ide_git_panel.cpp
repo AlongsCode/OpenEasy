@@ -840,9 +840,11 @@ void mount_git_panel(IdeApp& app) {
     st->accounts = core::load_git_accounts();
     app.git_panel = st;
 
-    alg_widget root = alg_container_create(app.slot_git, &kZeroRect);
-    algui::Column(root).gap(6.0f).padding(6.0f, 6.0f, 6.0f, 6.0f);
-    algui::layout_item(root).flex_grow(1.0f);
+    alg_widget root = algui::column(algui::Ui(app.slot_git))
+        .fill_parent(true)
+        .gap(6.0f)
+        .padding(6.0f, 6.0f, 6.0f, 6.0f)
+        .handle();
     st->root = root;
 
     auto make_btn = [](alg_widget parent, const char* txt, float w, float h = 24.0f) -> alg_widget {
@@ -853,26 +855,31 @@ void mount_git_panel(IdeApp& app) {
         else algui::layout_item(b).flex_grow(1.0f).height(h);
         return b;
     };
+    auto make_vbtn = [](alg_widget parent, const char* txt, float h = 26.0f) -> alg_widget {
+        alg_widget b = alg_button_create(parent, &kZeroRect, txt);
+        alg_widget_set_font_size(b, 11.5f);
+        alg_widget_set_focusable(b, 0);
+        algui::layout_item(b).height(h).flex_shrink(0.0f);
+        return b;
+    };
 
     // 1) 未检测到 Git 提示卡
-    st->banner_nogit = alg_container_create(root, &kZeroRect);
-    algui::Column(st->banner_nogit).gap(6.0f).padding(8.0f, 8.0f, 8.0f, 8.0f);
+    st->banner_nogit = algui::column(algui::Ui(root)).gap(6.0f).padding(8.0f, 8.0f, 8.0f, 8.0f).handle();
+    algui::layout_item(st->banner_nogit).height(132.0f).flex_shrink(0.0f);
     alg_widget_set_style_number(st->banner_nogit, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(st->banner_nogit, ALG_STYLE_BORDER_RADIUS, 6.0f, ALG_STYLE_ANY_STATE);
     st->lbl_nogit = alg_label_create(st->banner_nogit, &kZeroRect,
-        "未检测到 Git 环境。可通过「环境配置」一键安装便携版 MinGit（不污染系统 PATH）。");
+        "未检测到 Git 环境。\n可通过「环境配置」一键安装便携版 MinGit\n（不污染系统 PATH）。");
     alg_widget_set_font_size(st->lbl_nogit, 11.5f);
-    algui::layout_item(st->lbl_nogit).height(38.0f);
-    st->btn_install_git = make_btn(st->banner_nogit, "打开环境配置安装 Git (MinGit)", 0.0f, 26.0f);
-    alg_widget ng_row = alg_container_create(st->banner_nogit, &kZeroRect);
-    algui::Row(ng_row).gap(6.0f);
-    algui::layout_item(ng_row).height(24.0f);
+    algui::layout_item(st->lbl_nogit).height(50.0f).flex_shrink(0.0f);
+    st->btn_install_git = make_vbtn(st->banner_nogit, "打开环境配置安装 Git (MinGit)", 26.0f);
+    alg_widget ng_row = algui::row(algui::Ui(st->banner_nogit)).gap(6.0f).handle();
+    algui::layout_item(ng_row).height(24.0f).flex_shrink(0.0f);
     st->btn_dl_git = make_btn(ng_row, "Git 官网", 0.0f);
     st->btn_retry_git = make_btn(ng_row, "重新检测", 0.0f);
 
     // 2) 旧版二进制 .e 工程提示条
-    st->banner_legacy_e = alg_container_create(root, &kZeroRect);
-    algui::Row(st->banner_legacy_e).gap(6.0f).padding(6.0f, 5.0f, 6.0f, 5.0f).align_items(ALGUI_ALIGN_CENTER);
+    st->banner_legacy_e = algui::row(algui::Ui(root)).gap(6.0f).padding(6.0f, 5.0f, 6.0f, 5.0f).align_items(ALGUI_ALIGN_CENTER).handle();
     algui::layout_item(st->banner_legacy_e).height(34.0f).flex_shrink(0.0f);
     alg_widget_set_style_number(st->banner_legacy_e, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(st->banner_legacy_e, ALG_STYLE_BORDER_RADIUS, 5.0f, ALG_STYLE_ANY_STATE);
@@ -882,27 +889,25 @@ void mount_git_panel(IdeApp& app) {
     st->btn_convert_e26 = make_btn(st->banner_legacy_e, "转 e26", 54.0f, 22.0f);
 
     // 3) 非 Git 仓库引导卡
-    st->card_norepo = alg_container_create(root, &kZeroRect);
-    algui::Column(st->card_norepo).gap(8.0f).padding(10.0f, 10.0f, 10.0f, 10.0f);
+    st->card_norepo = algui::column(algui::Ui(root)).gap(8.0f).padding(10.0f, 10.0f, 10.0f, 10.0f).handle();
+    algui::layout_item(st->card_norepo).height(216.0f).flex_shrink(0.0f);
     alg_widget_set_style_number(st->card_norepo, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(st->card_norepo, ALG_STYLE_BORDER_RADIUS, 6.0f, ALG_STYLE_ANY_STATE);
     st->lbl_norepo = alg_label_create(st->card_norepo, &kZeroRect,
-        "当前工程目录尚未启用 Git 版本控制。启用后支持行级 Diff、随时回滚与 GitHub / Gitee 云端同步。");
+        "当前工程尚未启用 Git 版本控制。\n启用后支持行级 Diff、随时回滚\n与 GitHub / Gitee 云端同步。");
     alg_widget_set_font_size(st->lbl_norepo, 11.5f);
-    algui::layout_item(st->lbl_norepo).height(46.0f);
-    st->btn_init_repo = make_btn(st->card_norepo, "初始化本地 Git 仓库", 0.0f, 28.0f);
-    st->btn_norepo_publish = make_btn(st->card_norepo, "一键发布到 GitHub / Gitee…", 0.0f, 26.0f);
-    st->btn_norepo_clone = make_btn(st->card_norepo, "从 GitHub / Gitee 克隆工程…", 0.0f, 26.0f);
-    st->btn_norepo_accounts = make_btn(st->card_norepo, "GitHub / Gitee 账号与身份…", 0.0f, 24.0f);
+    algui::layout_item(st->lbl_norepo).height(52.0f).flex_shrink(0.0f);
+    st->btn_init_repo = make_vbtn(st->card_norepo, "初始化本地 Git 仓库", 28.0f);
+    st->btn_norepo_publish = make_vbtn(st->card_norepo, "一键发布到 GitHub / Gitee…", 26.0f);
+    st->btn_norepo_clone = make_vbtn(st->card_norepo, "从 GitHub / Gitee 克隆工程…", 26.0f);
+    st->btn_norepo_accounts = make_vbtn(st->card_norepo, "GitHub / Gitee 账号与身份…", 24.0f);
 
     // 4) 活跃仓库主区域
-    st->repo_area = alg_container_create(root, &kZeroRect);
-    algui::Column(st->repo_area).gap(6.0f);
+    st->repo_area = algui::column(algui::Ui(root)).gap(6.0f).handle();
     algui::layout_item(st->repo_area).flex_grow(1.0f);
 
     // 分支行
-    st->row_branch = alg_container_create(st->repo_area, &kZeroRect);
-    algui::Row(st->row_branch).gap(4.0f).align_items(ALGUI_ALIGN_CENTER);
+    st->row_branch = algui::row(algui::Ui(st->repo_area)).gap(4.0f).align_items(ALGUI_ALIGN_CENTER).handle();
     algui::layout_item(st->row_branch).height(26.0f).flex_shrink(0.0f);
     st->cb_branch = alg_widget_create_ex(st->row_branch, ALGUI_CLASS_COMBO_BOX, &kZeroRect);
     alg_widget_set_font_size(st->cb_branch, 11.5f);
@@ -912,8 +917,7 @@ void mount_git_panel(IdeApp& app) {
     st->btn_accounts = make_btn(st->row_branch, "账号", 40.0f);
 
     // 云端同步行
-    st->row_sync = alg_container_create(st->repo_area, &kZeroRect);
-    algui::Row(st->row_sync).gap(4.0f).align_items(ALGUI_ALIGN_CENTER);
+    st->row_sync = algui::row(algui::Ui(st->repo_area)).gap(4.0f).align_items(ALGUI_ALIGN_CENTER).handle();
     algui::layout_item(st->row_sync).height(24.0f).flex_shrink(0.0f);
     st->btn_pull = make_btn(st->row_sync, "拉取", 0.0f);
     st->btn_push = make_btn(st->row_sync, "推送", 0.0f);
@@ -921,16 +925,14 @@ void mount_git_panel(IdeApp& app) {
     st->btn_publish = make_btn(st->row_sync, "发布…", 48.0f);
 
     // 子页切换行
-    st->row_tabs = alg_container_create(st->repo_area, &kZeroRect);
-    algui::Row(st->row_tabs).gap(4.0f);
+    st->row_tabs = algui::row(algui::Ui(st->repo_area)).gap(4.0f).handle();
     algui::layout_item(st->row_tabs).height(24.0f).flex_shrink(0.0f);
     st->btn_tab_changes = make_btn(st->row_tabs, "更改 (0)", 0.0f);
     st->btn_tab_history = make_btn(st->row_tabs, "历史", 0.0f);
     st->btn_tab_remotes = make_btn(st->row_tabs, "远程", 0.0f);
 
     // ---- 子页 0：更改 ----
-    st->view_changes = alg_container_create(st->repo_area, &kZeroRect);
-    algui::Column(st->view_changes).gap(5.0f);
+    st->view_changes = algui::column(algui::Ui(st->repo_area)).gap(5.0f).handle();
     algui::layout_item(st->view_changes).flex_grow(1.0f);
 
     st->ed_commit_msg = alg_widget_create_ex(st->view_changes, ALGUI_CLASS_EDIT_BOX, &kZeroRect);
@@ -939,14 +941,12 @@ void mount_git_panel(IdeApp& app) {
     algui_edit_box_set_placeholder(st->ed_commit_msg, "输入提交说明（Ctrl+Enter 快速提交）...");
     algui::layout_item(st->ed_commit_msg).height(52.0f).flex_shrink(0.0f);
 
-    alg_widget cm_row = alg_container_create(st->view_changes, &kZeroRect);
-    algui::Row(cm_row).gap(4.0f);
+    alg_widget cm_row = algui::row(algui::Ui(st->view_changes)).gap(4.0f).handle();
     algui::layout_item(cm_row).height(26.0f).flex_shrink(0.0f);
     st->btn_commit = make_btn(cm_row, "提交 (Commit)", 0.0f, 26.0f);
     st->btn_ai_msg = make_btn(cm_row, "AI 写说明", 70.0f, 26.0f);
 
-    alg_widget act_row = alg_container_create(st->view_changes, &kZeroRect);
-    algui::Row(act_row).gap(4.0f);
+    alg_widget act_row = algui::row(algui::Ui(st->view_changes)).gap(4.0f).handle();
     algui::layout_item(act_row).height(22.0f).flex_shrink(0.0f);
     st->btn_stage_all = make_btn(act_row, "+全暂", 0.0f, 22.0f);
     st->btn_unstage_all = make_btn(act_row, "-取消", 0.0f, 22.0f);
@@ -963,8 +963,7 @@ void mount_git_panel(IdeApp& app) {
     }
 
     // ---- 子页 1：历史 ----
-    st->view_history = alg_container_create(st->repo_area, &kZeroRect);
-    algui::Column(st->view_history).gap(5.0f);
+    st->view_history = algui::column(algui::Ui(st->repo_area)).gap(5.0f).handle();
     algui::layout_item(st->view_history).flex_grow(1.0f);
 
     st->lv_commits = alg_widget_create_ex(st->view_history, ALGUI_CLASS_LIST_VIEW, &kZeroRect);
@@ -976,8 +975,7 @@ void mount_git_panel(IdeApp& app) {
         algui_list_view_set_view_mode(st->lv_commits, ALG_LIST_VIEW_REPORT);
     }
 
-    alg_widget hist_act = alg_container_create(st->view_history, &kZeroRect);
-    algui::Row(hist_act).gap(4.0f);
+    alg_widget hist_act = algui::row(algui::Ui(st->view_history)).gap(4.0f).handle();
     algui::layout_item(hist_act).height(22.0f).flex_shrink(0.0f);
     st->btn_hist_diff = make_btn(hist_act, "查看文件 Diff", 0.0f, 22.0f);
     st->btn_hist_restore = make_btn(hist_act, "还原到此版本", 0.0f, 22.0f);
@@ -992,8 +990,7 @@ void mount_git_panel(IdeApp& app) {
     }
 
     // ---- 子页 2：远程 ----
-    st->view_remotes = alg_container_create(st->repo_area, &kZeroRect);
-    algui::Column(st->view_remotes).gap(5.0f);
+    st->view_remotes = algui::column(algui::Ui(st->repo_area)).gap(5.0f).handle();
     algui::layout_item(st->view_remotes).flex_grow(1.0f);
 
     st->lv_remotes = alg_widget_create_ex(st->view_remotes, ALGUI_CLASS_LIST_VIEW, &kZeroRect);
@@ -1005,14 +1002,12 @@ void mount_git_panel(IdeApp& app) {
         algui_list_view_set_view_mode(st->lv_remotes, ALG_LIST_VIEW_REPORT);
     }
 
-    alg_widget rem_row1 = alg_container_create(st->view_remotes, &kZeroRect);
-    algui::Row(rem_row1).gap(4.0f);
+    alg_widget rem_row1 = algui::row(algui::Ui(st->view_remotes)).gap(4.0f).handle();
     algui::layout_item(rem_row1).height(24.0f).flex_shrink(0.0f);
     st->btn_rem_publish = make_btn(rem_row1, "发布到 GitHub/Gitee…", 0.0f);
     st->btn_rem_add = make_btn(rem_row1, "+添加远程", 74.0f);
 
-    alg_widget rem_row2 = alg_container_create(st->view_remotes, &kZeroRect);
-    algui::Row(rem_row2).gap(4.0f);
+    alg_widget rem_row2 = algui::row(algui::Ui(st->view_remotes)).gap(4.0f).handle();
     algui::layout_item(rem_row2).height(24.0f).flex_shrink(0.0f);
     st->btn_rem_push = make_btn(rem_row2, "推送选中", 0.0f);
     st->btn_rem_dual = make_btn(rem_row2, "一键双推", 0.0f);

@@ -359,6 +359,9 @@ struct App {
     Page page = Page::Choose;
     fs::path dest;
     std::string cachedPathText;
+    std::string detectedSourceUtf8;
+    std::string existingVersionUtf8;
+    bool targetHasExistingInstall{};
     std::thread worker;
     std::atomic_bool ended{};
     bool ok{}, expanded{}, registered{}, preview{}, notesOpen{};
@@ -660,9 +663,13 @@ struct App {
             if (id == kHitBrowse) {
                 auto dir = browse(hwnd, L"选择安装位置");
                 if (!dir.empty()) {
-                    if (_wcsicmp(dir.filename().c_str(), OE_INSTALL_DIR_W)) dir /= OE_INSTALL_DIR_W;
+                    // 若用户选择的目录本身已是现有易镜根目录，不再额外追加一层 EasyMaxCore 子目录
+                    if (!is_existing_easylens_dir(dir) && _wcsicmp(dir.filename().c_str(), OE_INSTALL_DIR_W)) {
+                        dir /= OE_INSTALL_DIR_W;
+                    }
                     cachedPathText = utf8(dir.native());
                     alg_widget_set_text(pathEdit, cachedPathText.c_str());
+                    refreshTargetProbe(false);
                     alg_widget_invalidate(pathEdit);
                     alg_window_invalidate(win);
                 }
@@ -702,6 +709,20 @@ struct App {
         }
     }
 
+    void refreshTargetProbe(bool keepSourceHint) {
+        if (!keepSourceHint) detectedSourceUtf8.clear();
+        existingVersionUtf8.clear();
+        targetHasExistingInstall = false;
+        fs::path p = fs::path(wide(cachedPathText)).lexically_normal();
+        if (p.has_relative_path() && p.filename().empty()) p = p.parent_path();
+        if (p.empty() || !p.is_absolute() || p == p.root_path()) return;
+        std::wstring ver;
+        if (is_existing_easylens_dir(p, &ver)) {
+            targetHasExistingInstall = true;
+            existingVersionUtf8 = utf8(ver);
+        }
+    }
+
     void begin() {
         const char *txt = alg_widget_get_text(pathEdit);
         if (txt) cachedPathText = txt;
@@ -731,11 +752,23 @@ struct App {
             }
             const bool hasEntries = fs::directory_iterator(dest, ec) != fs::directory_iterator();
             if (!ec && hasEntries) {
-                const bool isExistingInstall =
-                    fs::is_regular_file(dest / L"ert-manifest.json", ec) ||
-                    fs::is_regular_file(dest / OE_IDE_EXE_W, ec);
+                std::wstring existingVer;
+                const bool isExistingInstall = is_existing_easylens_dir(dest, &existingVer);
                 if (isExistingInstall) {
-                    // 已有易镜目录（含在线自动更新后或绿色解压目录）：直接覆盖更新程序文件，保留用户数据。
+                    // 检测到目标目录已安装易镜：弹出覆盖升级确认，清晰告知保留个人文件、ecom 模块与配置
+                    std::wstring prompt = L"检测到以下目录已安装" OE_IDE_W L"：\n" + dest.native();
+                    if (!existingVer.empty()) {
+                        prompt += L"\n当前版本：v" + existingVer + L"  →  目标版本：" OE_WIDE_LITERAL(OE_VERSION_LABEL);
+                    }
+                    prompt +=
+                        L"\n\n覆盖安装将自动更新程序文件，并保留您的个人文件、ecom 模块与配置。\n"
+                        L"是否立即覆盖安装到此目录？（选择“否”可重新选择其他安装路径）";
+                    if (MessageBoxW(hwnd, prompt.c_str(), L"检测到已安装易镜 — 覆盖升级确认",
+                                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1) != IDYES) {
+                        if (!expanded) toggleLocation();
+                        alg_spring_impulse(&spPathShake, 260.0f);
+                        return;
+                    }
                     overwriteInstall = true;
                 } else {
                     const std::wstring prompt =
@@ -1104,8 +1137,17 @@ struct App {
         alg_canvas_fill_round_rect(cv, &fbadge, 7.0f, with_alpha(rgba(236, 243, 240), fade));
         draw_icon_folder(cv, fbadge.x + 7.5f, fbadge.y + 7.5f, 15.0f, with_alpha(kAccent, fade));
 
-        draw_text_w(cv, owner, "安装位置", {kStageX + 52.0f, 249.0f, 120.0f, 16.0f}, with_alpha(kInkMuted, fade),
-                    10.8f, 500);
+        std::string locTitle = "安装位置";
+        if (targetHasExistingInstall) {
+            locTitle = detectedSourceUtf8.empty()
+                           ? "安装位置 · 已检测到现有安装"
+                           : ("安装位置 · 来自" + detectedSourceUtf8);
+        } else if (!detectedSourceUtf8.empty()) {
+            locTitle = "安装位置 · 来自" + detectedSourceUtf8;
+        }
+        draw_text_w(cv, owner, locTitle.c_str(), {kStageX + 52.0f, 249.0f, 276.0f, 16.0f},
+                    with_alpha(targetHasExistingInstall ? kAccent : kInkMuted, fade), 10.8f,
+                    targetHasExistingInstall ? 600 : 500);
         const std::string previewPath = middle_ellipsis_utf8(wide(cachedPathText), 40);
         draw_text_w(cv, owner, previewPath.c_str(), {kStageX + 52.0f, 266.0f, 276.0f, 19.0f},
                     with_alpha(kInkPrimary, fade), 11.8f, 500);
@@ -1165,14 +1207,22 @@ struct App {
             alg_canvas_fill_round_rect(cv, &trust, 8.0f, with_alpha(kSideBg, trustA));
             alg_canvas_stroke_round_rect(cv, &trust, 8.0f, with_alpha(rgba(234, 239, 237), trustA), 1.0f);
             draw_icon_shield(cv, trust.x + 12.0f, trust.y + 10.5f, 15.0f, with_alpha(kAccent, trustA));
-            draw_text_w(cv, owner, "安装到当前用户目录，不修改系统环境变量，可随时卸载",
+            std::string trustMsg;
+            if (targetHasExistingInstall) {
+                trustMsg = existingVersionUtf8.empty()
+                               ? "已检测到现有易镜安装，将覆盖更新并保留个人文件、ecom 与配置"
+                               : ("检测到已安装 v" + existingVersionUtf8 + "，将覆盖升级并保留个人文件、ecom 与配置");
+            } else {
+                trustMsg = "自动写入当前用户 OPENEASY_HOME 以便后续升级定位，可随时卸载";
+            }
+            draw_text_w(cv, owner, trustMsg.c_str(),
                         {trust.x + 34.0f, trust.y, trust.w - 44.0f, trust.h}, with_alpha(kInkBody, trustA), 11.3f,
                         400);
         }
 
         // Bottom bar
         paintLinkWithUnderline(cv, owner, rectNotes(), "安装说明", spNotesHover.value, false);
-        paintPrimaryCta(cv, owner, "开始安装", true);
+        paintPrimaryCta(cv, owner, targetHasExistingInstall ? "覆盖升级" : "开始安装", true);
 
         alg_canvas_pop_translation(cv);
     }
@@ -1446,8 +1496,8 @@ struct App {
         const alg_rect sep{card.x + 26.0f, card.y + 54.0f, card.w - 52.0f, 1.0f};
         alg_canvas_fill_rect(cv, &sep, with_alpha(kDivider, mt));
 
-        char b0[180];
-        std::snprintf(b0, sizeof(b0), "默认安装到当前用户目录（约 %.2f GB），可在「安装位置」修改。",
+        char b0[220];
+        std::snprintf(b0, sizeof(b0), "自动定位已有安装或 OPENEASY_HOME（约 %.2f GB），也可手动修改。",
                       static_cast<double>(installed_size) / 1e9);
         const char *titles[3] = {"安装位置", "目标平台工具链", "后续管理"};
         const char *bodies[3] = {
@@ -1606,7 +1656,11 @@ struct App {
         lastTick = bornTick;
         timeS = preview ? 1.6f : 0.0f;
         mark = resource_image(engine, 101);
-        cachedPathText = utf8(default_path().native());
+        const auto detected = detect_default_install_target();
+        cachedPathText = utf8(detected.path.native());
+        detectedSourceUtf8 = utf8(detected.source_hint);
+        existingVersionUtf8 = utf8(detected.existing_version);
+        targetHasExistingInstall = detected.existing_install;
         initSprings();
 
         alg_widget_class stageCls{};
@@ -1731,6 +1785,7 @@ struct App {
         if (pathEdit && alg_widget_is_visible(pathEdit)) {
             if (const char *cur = alg_widget_get_text(pathEdit); cur && cachedPathText != cur) {
                 cachedPathText = cur;
+                refreshTargetProbe(false);
             }
         }
 

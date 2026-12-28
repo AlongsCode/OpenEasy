@@ -754,7 +754,8 @@ bool PreparePending(easyc::program::ProgramModel& model, const eobjparse::sectio
                     Charset charset, const CommandLine& line, const std::optional<MergedProgram>& merged,
                     const eobjparse::sections::SystemInfo* system,
                     easyc::program::SourceIndex* sources = nullptr,
-                    const easyc::program::SourceMap* sourceMap = nullptr) {
+                    const easyc::program::SourceMap* sourceMap = nullptr,
+                    bool kReportErrors = true) {
     try {
         easyc::codegen::PreparePendingForAnalysis(model, resource, charset, line,
                                                   merged ? &merged->project : nullptr, system,
@@ -762,9 +763,9 @@ bool PreparePending(easyc::program::ProgramModel& model, const eobjparse::sectio
         return true;
     } catch (const easyc::codegen::CompilationError& error) {
         for (size_t i = 0; i < std::min(error.diagnostics.size(), line.ErrorLimit()); ++i)
-            std::cerr << error.diagnostics[i] << '\n';
+            if (kReportErrors) std::cerr << error.diagnostics[i] << std::endl;
     } catch (const std::exception& error) {
-        std::cerr << "easycl: " << error.what() << '\n';
+        std::cerr << "easycl: " << error.what() << std::endl;
     }
     return false;
 }
@@ -913,9 +914,8 @@ int CommandCheckEz(CommandLine line) {
     const auto& checkedNames = mergedEz ? mergedEz->project.savedNames : project.names;
     const auto& checkedExtAttrs = mergedEz ? mergedEz->project.extendedAttributes : extAttrs;
 
-    if (!PreparePending(checkedModel, checkedResource, charset, line, mergedEz, &systemInfo,
-                        &sourceIndex, &loadedEz.sourceMap))
-        return 1;
+    const bool pending_ok = PreparePending(checkedModel, checkedResource, charset, line, mergedEz, &systemInfo,
+                        &sourceIndex, &loadedEz.sourceMap, /*kReportErrors=*/true);
 
     CommandInfoCache commandCache;
     const auto findLibraryCommand = [&](u16 library, u32 command) {
@@ -1025,7 +1025,7 @@ int CommandCheckEz(CommandLine line) {
         PrintOmitted(errorCount, limit, "--max-errors");
         return 1;
     }
-    return missingModule ? 1 : 0;
+    return (missingModule || !pending_ok) ? 1 : 0;
 }
 
 int CommandCheck(CommandLine line) {
@@ -1137,9 +1137,8 @@ int CommandCheck(CommandLine line) {
             return 1;
         easyc::project::RemapHostPackageNames(*packages, loaded->model, model);
     }
-    if (!PreparePending(model, checkedResource ? *checkedResource : emptyResource, charset, line, merged,
-                        systemInfo ? &*systemInfo : nullptr))
-        return 1;
+    const bool pending_ok = PreparePending(model, checkedResource ? *checkedResource : emptyResource, charset, line, merged,
+                        systemInfo ? &*systemInfo : nullptr, nullptr, nullptr, /*kReportErrors=*/true);
     CommandInfoCache commandCache;
     const auto findLibraryCommand = [&](u16 library, u32 command) {
         return FindCommandInfo(libraries, library, command, commandCache);
@@ -1238,11 +1237,11 @@ int CommandCheck(CommandLine line) {
     if (!semantics.ok()) {
         const std::size_t limit = std::min(errorCount, line.ErrorLimit());
         for (const auto& error : errors | std::views::take(limit))
-            std::cerr << "  " << error.ToString() << '\n';
+            std::cerr << "  " << error.ToString() << " " << easyc::program::FormatDiagnosticLocation(error) << '\n';
         PrintOmitted(errorCount, limit, "--max-errors");
         return 1;
     }
-    return missingModule ? 1 : 0;
+    return (missingModule || !pending_ok) ? 1 : 0;
 }
 
 int CommandInfo(const CommandLine& line) {

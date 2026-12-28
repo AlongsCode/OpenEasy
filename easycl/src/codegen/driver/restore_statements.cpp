@@ -209,8 +209,10 @@ void restoreHandler(const program::ProgramModel& model, program::Handler& handle
                     const auto* loc = program::ResolveHandlerStatementLocation(
                         handler.id, static_cast<u32>(at), origins, sourceMap);
                     const std::string where = loc ? loc->format() : ("字节偏移 " + std::to_string(at));
+                    std::string stmt_text = utf8Source;
+                    for (char& ch : stmt_text) { if (ch == 10 || ch == 13) ch = ' '; }
                     errors.push_back("子程序“" + handler.name + "”的待编译语句（" +
-                                     where + "）出错，" + error.what());
+                                     where + "）出错，" + error.what() + "（语句：" + stmt_text + "）");
                     return;
                 }
             }

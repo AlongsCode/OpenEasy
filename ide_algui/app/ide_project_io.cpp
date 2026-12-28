@@ -129,7 +129,7 @@ void clear_code_editor_error_marks(alg_widget ce) {
 
 // 导出的源码含声明分隔空行、.否则和块尾等不可见行。按顺序配对可见语句与声明/.属性行，
 // 让同一子程序内重复的错误语句及扩展属性行都能各自定位到正确的编辑器行。
-static std::vector<int32_t> statement_editor_lines(alg_widget editor, std::string_view source) {
+std::vector<int32_t> statement_editor_lines(alg_widget editor, std::string_view source) {
     const auto trim = [](std::string_view s) {
         const auto pos = s.find_first_not_of(" \t\r");
         if (pos == s.npos) return std::string_view{};
@@ -325,7 +325,27 @@ bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode) {
     }
     if (!any_dirty) return true;
 
-    app.build_diagnostics.clear();
+    // 只移除代码页自己的实时/提交诊断（其它生成诊断与其它页诊断保留），
+    // 并记住带实时语句诊断的行，同步后重新校验，避免保存后错误提示消失。
+    auto is_live_diag_code = [](const std::string& c) {
+        return c == "E1001" || c == "E1002" || c == "E1003" || c == "E1004" ||
+               c == "W1005" || c == "W2001";
+    };
+    std::unordered_set<std::string> code_titles;
+    for (const auto& d : app.doc_list) {
+        if (d.kind == DocTabInfo::Kind::Code) code_titles.insert(d.title);
+    }
+    std::vector<std::pair<std::string, int32_t>> live_rows;
+    for (const auto& bd : app.build_diagnostics) {
+        if (bd.target_kind == core::BuildDiagTargetKind::None && bd.handler_id == 0 &&
+            code_titles.count(bd.file) && is_live_diag_code(bd.code) && bd.line > 0) {
+            live_rows.emplace_back(bd.file, bd.line);
+        }
+    }
+    std::erase_if(app.build_diagnostics, [&](const core::BuildDiagnostic& bd) {
+        return bd.target_kind == core::BuildDiagTargetKind::None && bd.handler_id == 0 &&
+               code_titles.count(bd.file);
+    });
     bool all_ok = true;
     // 先提交声明类页签（常量/数据类型/全局变量/DLL命令），再提交程序集语句页签，保证同批次跨页引用立即生效
     for (size_t i = 0; i < app.doc_list.size(); ++i) {
@@ -392,6 +412,23 @@ bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode) {
                 algui::DockPane(app.dock).set_pane_visible(app.slot_errors, true).select(app.slot_errors);
             }
         }
+    }
+    if (mode == CodeSync::Save || mode == CodeSync::Build) {
+        revalidate_all_code_tabs(app);
+    } else {
+        bool restored_live = false;
+        for (const auto& [title, line] : live_rows) {
+            for (const auto& d : app.doc_list) {
+                if (d.kind != DocTabInfo::Kind::Code || !d.editor || d.title != title) continue;
+                const int32_t row = line - 1;
+                if (row >= 0 && row < algui_code_editor_row_count(d.editor)) {
+                    (void)validate_editor_statement_row(app, d.editor, row, /*allow_rebuild_list=*/false);
+                    restored_live = true;
+                }
+                break;
+            }
+        }
+        if (restored_live) rebuild_error_list(app);
     }
     if (all_ok) {
         rebuild_error_list(app);
@@ -1813,6 +1850,8 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
         }
     }
     rebuild_error_list(app);
+    // 工程打开后先做一遍轻量校验，让已加载的源码页立即在错误列表/行首显示错误与警告
+    revalidate_all_code_tabs(app);
     app.global_search_hits.clear();
     if (app.sym_list) algui::ListView(app.sym_list).clear_rows();
     update_search_results_summary(app);
@@ -3518,6 +3557,10 @@ bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit
         log_out(app, ALG_CONSOLE_INFO, "已保存 e26 工程: " + app.project_doc.path_utf8);
         sync_status_and_title(app, ("已保存: " + app.project_doc.path_utf8).c_str());
         show_ide_toast(app, "已保存 e26 工程", 1);
+        revalidate_all_code_tabs(app);
+        rebuild_error_list(app);
+        revalidate_all_code_tabs(app);
+        rebuild_error_list(app);
         if (on_finished) on_finished(true);
         return true;
     }

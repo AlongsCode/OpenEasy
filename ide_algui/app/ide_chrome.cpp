@@ -3,8 +3,170 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
 #include "ide_universal_designer.hpp"
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#include <chrono>
+#include <thread>
+#endif
 
 namespace easycore_ide {
+
+#ifdef _WIN32
+static std::vector<HWND> snapshot_top_windows() {
+    std::vector<HWND> out;
+    ::EnumWindows(
+        [](HWND h, LPARAM lp) -> BOOL {
+            auto* v = reinterpret_cast<std::vector<HWND>*>(lp);
+            if (!::IsWindowVisible(h)) return TRUE;
+            wchar_t text[256] = {0};
+            if (::GetWindowTextW(h, text, 256) <= 0) return TRUE;
+            if (v->size() < 512u) v->push_back(h);
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&out));
+    return out;
+}
+
+static void force_foreground_window(HWND h) {
+    if (h == nullptr) return;
+    const HWND fg = ::GetForegroundWindow();
+    const DWORD fg_tid = fg != nullptr ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD cur_tid = ::GetCurrentThreadId();
+    if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, TRUE);
+    if (::IsIconic(h)) ::ShowWindow(h, SW_RESTORE);
+    ::BringWindowToTop(h);
+    ::SetForegroundWindow(h);
+    if (fg_tid != 0 && fg_tid != cur_tid) ::AttachThreadInput(cur_tid, fg_tid, FALSE);
+}
+
+// 通用前台处理：不依赖窗口标题/目标类型。启动前快照现有顶层窗口，启动后轮询：
+// 1) 若前台已切到别的进程窗口即完成；2) 找新出现的可见带标题窗口或属于新进程的窗口并拉到最前。
+static void bring_new_window_to_front(DWORD launched_pid, std::vector<HWND> before, HWND ide_hwnd,
+                                      std::wstring fallback_title) {
+    const DWORD self_pid = ::GetCurrentProcessId();
+    std::thread([launched_pid, before = std::move(before), ide_hwnd, fallback_title = std::move(fallback_title),
+                 self_pid]() {
+        for (int attempt = 0; attempt < 50; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            const HWND fg = ::GetForegroundWindow();
+            if (fg != nullptr && fg != ide_hwnd && ::IsWindowVisible(fg)) {
+                DWORD fpid = 0;
+                ::GetWindowThreadProcessId(fg, &fpid);
+                if (fpid != 0 && fpid != self_pid) return;
+            }
+            struct Ctx {
+                const std::vector<HWND>* before;
+                DWORD launched_pid;
+                DWORD self_pid;
+                HWND ide_hwnd;
+                const std::wstring* fallback;
+                HWND found;
+            } ctx{&before, launched_pid, self_pid, ide_hwnd, &fallback_title, nullptr};
+            ::EnumWindows(
+                [](HWND h, LPARAM lp) -> BOOL {
+                    auto* c = reinterpret_cast<Ctx*>(lp);
+                    if (h == c->ide_hwnd || !::IsWindowVisible(h)) return TRUE;
+                    DWORD pid = 0;
+                    ::GetWindowThreadProcessId(h, &pid);
+                    if (pid == 0 || pid == c->self_pid) return TRUE;
+                    if (c->launched_pid != 0 && pid == c->launched_pid) {
+                        c->found = h;
+                        return FALSE;
+                    }
+                    wchar_t text[512] = {0};
+                    const int n = ::GetWindowTextW(h, text, 512);
+                    if (n <= 0) return TRUE;
+                    if (std::find(c->before->begin(), c->before->end(), h) == c->before->end()) {
+                        c->found = h;
+                        return FALSE;
+                    }
+                    if (!c->fallback->empty()) {
+                        wchar_t cls[64] = {0};
+                        if (::GetClassNameW(h, cls, 64) && ::lstrcmpW(cls, L"CabinetWClass") == 0 &&
+                            std::wstring(text, static_cast<size_t>(n)) == *c->fallback) {
+                            c->found = h;
+                            return FALSE;
+                        }
+                    }
+                    return TRUE;
+                },
+                reinterpret_cast<LPARAM>(&ctx));
+            if (ctx.found != nullptr) {
+                force_foreground_window(ctx.found);
+                return;
+            }
+        }
+    }).detach();
+}
+#endif
+
+// 输出页链接 Ctrl+左键：URL 用默认浏览器打开；路径在资源管理器中打开目录/定位文件，不启动文件本身。
+static void open_console_link_target(int32_t kind, const std::string& target) {
+    if (target.empty()) return;
+#ifdef _WIN32
+    const HWND ide_hwnd = ::GetForegroundWindow();
+    std::vector<HWND> before = snapshot_top_windows();
+    ::AllowSetForegroundWindow(ASFW_ANY);
+    SHELLEXECUTEINFOW sei{};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.nShow = SW_SHOWNORMAL;
+    std::wstring file;
+    std::wstring params;
+    std::wstring fallback;
+    if (kind == ALGUI_CONSOLE_LINK_URL) {
+        std::string url = target;
+        auto prefix_ci = [&url](const char* p) {
+            const size_t n = std::strlen(p);
+            if (url.size() < n) return false;
+            for (size_t k = 0; k < n; ++k) {
+                char a = url[k], b = p[k];
+                if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+                if (a != b) return false;
+            }
+            return true;
+        };
+        if (url.find("://") == std::string::npos && !prefix_ci("mailto:")) {
+            url = "http://" + url;
+        }
+        file = core::utf8_to_fs_path(url).wstring();
+    } else {
+        std::error_code ec;
+        const std::filesystem::path p = core::utf8_to_fs_path(target);
+        if (!std::filesystem::exists(p, ec)) return;
+        const bool is_dir = std::filesystem::is_directory(p, ec);
+        file = L"explorer.exe";
+        if (is_dir) {
+            params = L"\"" + p.wstring() + L"\"";
+            fallback = p.filename().wstring();
+            if (fallback.empty()) fallback = p.parent_path().filename().wstring();
+        } else {
+            params = L"/select,\"" + p.wstring() + L"\"";
+            fallback = p.parent_path().filename().wstring();
+        }
+    }
+    sei.lpFile = file.c_str();
+    if (!params.empty()) sei.lpParameters = params.c_str();
+    DWORD pid = 0;
+    if (::ShellExecuteExW(&sei)) {
+        if (sei.hProcess != nullptr) {
+            pid = ::GetProcessId(sei.hProcess);
+            ::CloseHandle(sei.hProcess);
+        }
+    } else {
+        ::ShellExecuteW(nullptr, L"open", file.c_str(), params.empty() ? nullptr : params.c_str(), nullptr,
+                        SW_SHOWNORMAL);
+    }
+    bring_new_window_to_front(pid, std::move(before), ide_hwnd, std::move(fallback));
+#endif
+}
 
 void show_ide_toast(IdeApp& app, const std::string& msg, int32_t kind) {
     if (!app.window || msg.empty()) return;
@@ -3176,6 +3338,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     algui_list_view_on_activate(app.err_list, [](alg_widget, int32_t row, void* u) {
         if (row >= 0) (void)jump_to_error_diag(*static_cast<IdeApp*>(u), static_cast<size_t>(row), /*focus_editor=*/true);
     }, &app);
+    algui_list_view_on_context_menu(app.err_list, [](alg_widget, float wx, float wy, void* u) -> int32_t {
+        return show_error_list_context_menu(*static_cast<IdeApp*>(u), wx, wy);
+    }, &app);
     rebuild_error_list(app);
     if (app.err_search) {
         alg_widget_set_style_number(app.err_search, "search-mode", 1.0f, ALG_STYLE_ANY_STATE);
@@ -3205,6 +3370,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         algui_console_on_context_menu(app.out_console, [](alg_widget, float wx, float wy, void* u) -> int32_t {
             return show_output_console_context_menu(*static_cast<IdeApp*>(u), wx, wy);
         }, &app);
+        algui_console_on_link(app.out_console, [](alg_widget, int32_t kind, const char* target, void*) {
+            open_console_link_target(kind, target != nullptr ? std::string(target) : std::string());
+        }, nullptr);
     }
     app.out_auto_clear = d_out.find("out_auto_clear");
     if (app.out_auto_clear) {
@@ -3437,6 +3605,14 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         auto& a = *static_cast<IdeApp*>(u);
         layout_title_theme_switch(a);
         layout_ide_find_bar(a);
+        if (a.grid_cell_tip) algui_cell_tip_hide(a.grid_cell_tip);
+        // 拖动窗口过程中只更新列宽，不重建行。
+        update_error_list_column_widths(a);
+    }, &app);
+    // 停靠面板拖动分割条时同步重算错误列表列宽（无延迟）。
+    algui_dock_set_arrange_listener(app.dock, [](void* u) {
+        auto& a = *static_cast<IdeApp*>(u);
+        if (a.err_list) update_error_list_column_widths(a);
     }, &app);
     apply_ide_theme(app);
     algui_layout_apply(alg_window_root(app.window));

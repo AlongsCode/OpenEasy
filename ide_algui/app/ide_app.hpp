@@ -535,6 +535,9 @@ struct IdeApp {
     alg_widget telemetry_view =  0;
     alg_widget telemetry_status_lbl =  0;
     alg_widget grid_cell_tip =  0;
+    float      err_file_natural_w = 168.0f;
+    float      err_msg_natural_w = 200.0f;
+    bool       err_col_metrics_dirty = true;
 
     std::vector<algui::DeclDoc> decl_docs;
     std::vector<alg_widget>    popup_menus;
@@ -1269,6 +1272,7 @@ int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab, 
 void apply_build_diagnostics_to_editor(const IdeApp& app, const DocTabInfo& tab);
 void apply_build_diagnostics_to_all_editors(const IdeApp& app);
 void rebuild_error_list(IdeApp& app);
+void update_error_list_column_widths(IdeApp& app);
 void sync_toolbar_state(IdeApp& app);
 bool toolbar_command_enabled(alg_widget bar, int command);
 void execute_standard_toolbar_command(IdeApp& app, int cmd);
@@ -1325,6 +1329,10 @@ std::string find_enclosing_sub_name(alg_widget ce, int32_t stmt_row);
 bool is_smart_var_busy() noexcept;
 void sync_global_word_list(IdeApp& app, alg_widget target = 0);
 std::string validate_editor_statement_row(IdeApp& app, alg_widget ed, int32_t row, bool allow_rebuild_list = true);
+std::vector<int32_t> statement_editor_lines(alg_widget editor, std::string_view source);
+bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab);
+std::string revalidate_code_tab(IdeApp& app, const DocTabInfo& tab);
+void revalidate_all_code_tabs(IdeApp& app);
 void configure_code_editor(IdeApp& app, alg_widget ce);
 alg_widget open_or_focus_code_tab(IdeApp& app, const std::string& key, const std::string& title, CompIcon icon, const std::string& source_utf8, int32_t asm_index = -1);
 void open_or_focus_form_tab(IdeApp& app, size_t form_idx);
@@ -1588,6 +1596,7 @@ bool jump_to_error_diag(IdeApp& app, size_t visible_row, bool focus_editor = tru
 bool jump_adjacent_error_cmd(IdeApp& app, int32_t delta);
 std::string format_error_diag_line(const core::BuildDiagnostic& d);
 bool copy_selected_error_diag_cmd(IdeApp& app, bool copy_all = false);
+bool copy_error_code_line_cmd(IdeApp& app, bool copy_all = false);
 void clear_error_list_cmd(IdeApp& app);
 int32_t show_debug_watch_context_menu(IdeApp& app, float wx, float wy);
 int32_t show_error_list_context_menu(IdeApp& app, float wx, float wy);

@@ -143,6 +143,7 @@ add_library(easy_ide_core STATIC
   app/ide_core/ide_table_commit.cpp
   app/ide_core/ide_statement_env.cpp
   app/ide_core/ide_pinyin.cpp
+  app/ide_core/ide_text_utils.cpp
   app/ide_core/ide_live_source_index.cpp
   app/ide_core/ide_completion.cpp
   app/ide_core/ide_hover_tip.cpp

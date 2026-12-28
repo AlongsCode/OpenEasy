@@ -941,6 +941,10 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                 yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
             }
             if (m.role == AiMessageRole::Assistant && !m.tool_calls.empty()) {
+                if (!m.reasoning_content.empty()) {
+                    yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "reasoning_content",
+                                               m.reasoning_content.data(), m.reasoning_content.size());
+                }
                 yyjson_mut_val* tcs = yyjson_mut_obj_add_arr(mdoc.get(), obj, "tool_calls");
                 for (const auto& tc : m.tool_calls) {
                     yyjson_mut_val* tc_obj = yyjson_mut_arr_add_obj(mdoc.get(), tcs);
@@ -1919,6 +1923,11 @@ bool AiSseStreamParser::finish(AiCompletionResponse& out) {
             out.ok = false;
             out.error = "无法解析 AI 服务端响应：" + extract_ai_error_summary(raw_capture_, out.http_status);
             return false;
+        } else {
+            out.ok = false;
+            out.finish_reason = "stream_truncated";
+            out.error = "AI 服务端返回了空响应（连接可能被代理提前关闭）。";
+            return false;
         }
     }
 
@@ -1947,6 +1956,16 @@ bool AiSseStreamParser::finish(AiCompletionResponse& out) {
         tc.arguments_json = trim_copy(pt.arguments).empty() ? "{}" : pt.arguments;
         out.tool_calls.push_back(std::move(tc));
     }
+
+    // 流式响应收到数据块后却既未收到 [DONE]/message_stop/response.completed 也未收到任何 finish_reason，
+    // 说明上游代理或网络在传输中途静默断流；必须显式标为失败而非误判为“正常完成”。
+    if (saw_sse_data_ && !saw_done_ && finish_reason_.empty()) {
+        out.finish_reason = "stream_truncated";
+        out.ok = false;
+        out.error = "AI 流式连接在中途意外断开（未收到结束标记）。";
+        return false;
+    }
+
     out.ok = true;
     return true;
 }
@@ -2036,7 +2055,7 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
         resp.error = "无法初始化 WinHTTP (Win32 " + std::to_string(GetLastError()) + ")。";
         return resp;
     }
-    WinHttpSetTimeouts(session.get(), 15000, 15000, 30000, 120000);
+    WinHttpSetTimeouts(session.get(), 15000, 15000, 30000, 300000);
 
     std::string connect_host = ep.host;
     if (connect_host.size() >= 2 && connect_host.front() == '[' && connect_host.back() == ']') {

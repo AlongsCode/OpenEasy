@@ -5,6 +5,7 @@
 #include "ide_core/ide_module_catalog.hpp"
 #include "ide_core/ide_productivity.hpp"
 #include "ide_core/ide_table_commit.hpp"
+#include "ide_core/ide_text_utils.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include <edk/lib_package.hpp>
 #include <eobjparse/library_identity.hpp>
@@ -3278,26 +3279,69 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
                         : edk::runtime::UiKind::Win32);
                 uint16_t slot = 1u;
                 bool has_win32 = false;
-                for (const auto& lref : pre_manifest.libraries) {
-                    const std::string stem = core::normalize_core_aware_lib_stem(lref.stem);
-                    if (stem == "ert" || (!lref.guid.empty() && edk::runtime::same_id(lref.guid, edk::abi::kErtLibraryGuid))) {
-                        continue;
+                std::unordered_set<std::string> injected_stems{"ert"};
+                auto inject_meta_stem = [&](const std::string& raw_stem, const std::string& raw_guid) {
+                    const std::string stem = core::normalize_core_aware_lib_stem(raw_stem);
+                    if (stem == "ert" || (!raw_guid.empty() && edk::runtime::same_id(raw_guid, edk::abi::kErtLibraryGuid))) {
+                        return;
                     }
-                    if (stem == "win32" || (!lref.guid.empty() && edk::runtime::same_id(lref.guid, edk::abi::kWin32LibraryGuid))) {
+                    if (!stem.empty() && !injected_stems.insert(stem).second) return;
+                    if (stem == "win32" || (!raw_guid.empty() && edk::runtime::same_id(raw_guid, edk::abi::kWin32LibraryGuid))) {
                         has_win32 = true;
                     }
-                    const easy_libmeta::LibraryMeta* m = !lref.guid.empty()
-                        ? app.meta_catalog.find_by_guid(lref.guid, lref.stem)
+                    const easy_libmeta::LibraryMeta* m = !raw_guid.empty()
+                        ? app.meta_catalog.find_by_guid(raw_guid, raw_stem)
                         : nullptr;
-                    if (!m && !lref.stem.empty()) m = app.meta_catalog.find_by_stem(lref.stem);
+                    if (!m && !raw_stem.empty()) m = app.meta_catalog.find_by_stem(raw_stem);
                     if (m) {
                         core::inject_library_meta_into_sdk(load_sdk, slot, *m, eobjparse::text::Charset::Utf8, "x64");
                     }
                     ++slot;
+                };
+                for (const auto& lref : pre_manifest.libraries) {
+                    inject_meta_stem(lref.stem, lref.guid);
                 }
                 if (!has_win32 && pre_manifest.target != eobjparse::sections::CompileTarget::UniversalApp) {
-                    if (const auto* w32 = app.meta_catalog.find_by_stem("win32")) {
-                        core::inject_library_meta_into_sdk(load_sdk, slot, *w32, eobjparse::text::Charset::Utf8, "x64");
+                    inject_meta_stem("win32", edk::abi::kWin32LibraryGuid);
+                }
+                // 扫描 .ui.ez 中的 `@使用 <库>` 与 `<库>::<类型>`，即便 *.eproj 未显式列出也能在冷打开时提前载入其离线元数据
+                namespace fs = std::filesystem;
+                std::error_code scan_ec;
+                const fs::path ui_scan_dir = pre_manifest.source_dir.empty()
+                    ? manifest_path.parent_path()
+                    : (manifest_path.parent_path() / core::utf8_to_fs_path(pre_manifest.source_dir));
+                if (fs::is_directory(ui_scan_dir, scan_ec) && !scan_ec) {
+                    for (const auto& ent : fs::recursive_directory_iterator(ui_scan_dir, scan_ec)) {
+                        if (scan_ec) break;
+                        if (!ent.is_regular_file(scan_ec) || scan_ec) continue;
+                        const std::string fn = core::to_lower_ascii(core::fs_path_to_utf8(ent.path().filename()));
+                        if (!fn.ends_with(".ui.ez")) continue;
+                        std::ifstream uifs(ent.path(), std::ios::binary);
+                        std::string line;
+                        while (std::getline(uifs, line)) {
+                            const std::string_view sv = core::trim_ascii_sv(line);
+                            if (sv.starts_with("@使用 ")) {
+                                std::string_view rest = sv.substr(std::string_view("@使用 ").size());
+                                while (!rest.empty()) {
+                                    const size_t sep = rest.find_first_of(",; \t");
+                                    const std::string_view tok = core::trim_ascii_sv(
+                                        sep == std::string_view::npos ? rest : rest.substr(0, sep));
+                                    if (!tok.empty()) inject_meta_stem(std::string(tok), {});
+                                    if (sep == std::string_view::npos) break;
+                                    rest.remove_prefix(sep + 1u);
+                                }
+                            } else if (const size_t sep = sv.find("::"); sep != std::string_view::npos && sep > 0u) {
+                                const std::string_view prefix = sv.substr(0, sep);
+                                bool simple_id = true;
+                                for (unsigned char ch : prefix) {
+                                    if (!(std::isalnum(ch) || ch == '_' || ch == '-')) {
+                                        simple_id = false;
+                                        break;
+                                    }
+                                }
+                                if (simple_id) inject_meta_stem(std::string(prefix), {});
+                            }
+                        }
                     }
                 }
             }
@@ -3312,6 +3356,10 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
             sync_status_and_title(app, ("打开 e26 工程失败: " + err).c_str());
             show_ide_toast(app, "打开 e26 工程失败", 2);
             return;
+        }
+        if (!err.empty()) {
+            log_out(app, ALG_CONSOLE_WARN, "打开 e26 工程存在警告: " + err);
+            show_ide_toast(app, "打开工程时存在未解析的组件类型或警告，详见输出面板", 1);
         }
         auto finalize_ez = [&app, ws = std::move(ws)](core::IdeProjectDoc doc) mutable {
             const std::string opened_path = doc.path_utf8;

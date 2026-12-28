@@ -94,6 +94,7 @@ std::unique_ptr<DialogSession> open_inline_decl_dialog(
         },
         raw_ptr);
 
+    attach_edit_box_context_menus_recursive(app, root);
     if (on_setup) on_setup(*sess);
 
     if (show) {
@@ -1385,16 +1386,11 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
                         }
                         std::ostringstream oss;
                         oss << ifs.rdbuf();
-                        std::string content = oss.str();
-                        if (content.size() >= 3u &&
-                            static_cast<unsigned char>(content[0]) == 0xEFu &&
-                            static_cast<unsigned char>(content[1]) == 0xBBu &&
-                            static_cast<unsigned char>(content[2]) == 0xBFu) {
-                            content.erase(0, 3);
-                        }
+                        std::string detected_enc;
+                        const std::string content = core::decode_imported_text_file(oss.str(), &detected_enc);
                         alg_widget_set_text(st->editor, content.c_str());
                         st->was_long_text = true;
-                        st->sync_stats("已导入文本文件");
+                        st->sync_stats("已导入文本文件 (" + detected_enc + ")");
                     },
                     true, sess.win);
             } else if (std::strcmp(cmd, "json_pretty") == 0 || std::strcmp(cmd, "json_minify") == 0 ||

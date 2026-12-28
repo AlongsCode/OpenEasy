@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +26,7 @@
 #include <set>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -4159,6 +4161,59 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
     bool pending_prev_dirty = false;
     bool turn_mutated = false;
     AiTokenUsage turn_usage;
+    int32_t auto_continues = 0;
+    int32_t empty_nudges = 0;
+    constexpr int32_t kMaxAutoContinues = 2;
+    constexpr int32_t kMaxEmptyNudges = 2;
+    constexpr int32_t kMaxTransientRetries = 2;
+
+    auto is_truncated_finish = [](std::string_view fr) -> bool {
+        const std::string low = lower_ascii(trim_copy(fr));
+        return low == "length" || low == "max_tokens" || low == "max_output_tokens" || low == "incomplete";
+    };
+    auto is_transient_failure = [](const AiCompletionResponse& r) -> bool {
+        if (r.cancelled) return false;
+        if (r.finish_reason == "stream_truncated") return true;
+        if (r.http_status == 408 || r.http_status == 429 || r.http_status == 500 ||
+            r.http_status == 502 || r.http_status == 503 || r.http_status == 504 ||
+            r.http_status == 520 || r.http_status == 522 || r.http_status == 524 ||
+            r.http_status == 529) {
+            return true;
+        }
+        if (r.http_status == 0) {
+            const std::string err_low = lower_ascii(r.error);
+            if (r.error.find("Win32 12002") != std::string::npos ||
+                r.error.find("Win32 12029") != std::string::npos ||
+                r.error.find("Win32 12030") != std::string::npos ||
+                r.error.find("Win32 12031") != std::string::npos ||
+                r.error.find("Win32 12152") != std::string::npos ||
+                r.error.find("意外断开") != std::string::npos ||
+                r.error.find("流式响应中断") != std::string::npos ||
+                r.error.find("空响应") != std::string::npos ||
+                err_low.find("timeout") != std::string::npos ||
+                err_low.find("timed out") != std::string::npos ||
+                err_low.find("connection reset") != std::string::npos ||
+                err_low.find("temporarily unavailable") != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto sleep_cancellable_ms = [](int32_t ms, std::atomic<bool>* c) {
+        int32_t waited = 0;
+        while (waited < ms) {
+            if (c && c->load()) return;
+            const int32_t slice = std::min<int32_t>(50, ms - waited);
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+            waited += slice;
+        }
+    };
+    auto is_valid_json_object = [](std::string_view raw_json) -> bool {
+        const std::string trimmed = trim_copy(raw_json);
+        if (trimmed.empty()) return true;
+        DocPtr d(yyjson_read(trimmed.data(), trimmed.size(), 0), &yyjson_doc_free);
+        return d && yyjson_is_obj(yyjson_doc_get_root(d.get()));
+    };
 
     auto commit_turn_snapshot_if_mutated = [&]() noexcept {
         if (turn_mutated && pending_snapshot.has_value()) {
@@ -4228,8 +4283,12 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         req.messages.push_back(std::move(sys_msg));
         for (const auto& h : history_) req.messages.push_back(h);
 
+        bool step_emitted_visible_text = false;
         AiStreamCallbacks stream_cbs;
-        stream_cbs.on_text_delta = callbacks.on_text_delta;
+        stream_cbs.on_text_delta = [&](std::string_view delta) {
+            if (!delta.empty()) step_emitted_visible_text = true;
+            if (callbacks.on_text_delta) callbacks.on_text_delta(delta);
+        };
         stream_cbs.on_reasoning_delta = callbacks.on_reasoning_delta;
         stream_cbs.on_usage = [&](const AiTokenUsage& live_usage) {
             if (!callbacks.on_usage) return;
@@ -4239,16 +4298,38 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             callbacks.on_usage(live_usage, projected, cur_ctx);
         };
 
-        const AiCompletionResponse resp = completion_fn_(req, stream_cbs, cancel);
+        AiCompletionResponse resp;
+        for (int32_t retry_idx = 0; retry_idx <= kMaxTransientRetries; ++retry_idx) {
+            step_emitted_visible_text = false;
+            resp = completion_fn_(req, stream_cbs, cancel);
 
-        // 即便流式过程中被取消，也记录已经收到的部分用量与速度
-        if (resp.usage.prompt_tokens > 0 || resp.usage.completion_tokens > 0 ||
-            resp.usage.total_tokens > 0 || resp.usage.elapsed_ms > 0.0) {
-            if (resp.usage.prompt_tokens > 0) {
-                last_provider_prompt_tokens_ = resp.usage.prompt_tokens;
+            // 即便流式过程中被取消或出错，也记录已经收到的部分用量与速度
+            if (resp.usage.prompt_tokens > 0 || resp.usage.completion_tokens > 0 ||
+                resp.usage.total_tokens > 0 || resp.usage.elapsed_ms > 0.0) {
+                if (resp.usage.prompt_tokens > 0) {
+                    last_provider_prompt_tokens_ = resp.usage.prompt_tokens;
+                }
+                accumulate_token_usage(turn_usage, resp.usage);
+                accumulate_token_usage(cumulative_usage_, resp.usage);
             }
-            accumulate_token_usage(turn_usage, resp.usage);
-            accumulate_token_usage(cumulative_usage_, resp.usage);
+
+            if (resp.ok || resp.cancelled || (cancel && cancel->load())) break;
+            // 若尚未向界面吐出可见正文，且属于可恢复的网络波动/429/5xx/中途静默断流，则自动退避重试
+            if (!step_emitted_visible_text && is_transient_failure(resp) && retry_idx < kMaxTransientRetries) {
+                const int32_t wait_ms = (retry_idx == 0) ? 1500 : 3500;
+                if (callbacks.on_status) {
+                    callbacks.on_status("网络或服务端波动，正在自动重试（第 " +
+                                        std::to_string(retry_idx + 1) + "/" +
+                                        std::to_string(kMaxTransientRetries) + " 次）…");
+                }
+                sleep_cancellable_ms(wait_ms, cancel);
+                if (cancel && cancel->load()) {
+                    resp.cancelled = true;
+                    break;
+                }
+                continue;
+            }
+            break;
         }
 
         if (resp.cancelled || (cancel && cancel->load())) {
@@ -4261,6 +4342,28 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             if (callbacks.on_error) callbacks.on_error(res.error);
             return res;
         }
+
+        // 流式在已输出部分正文后中途断流：把已收到的半截正文写入历史并自动续接，避免重复输出或直接失败中断
+        if (!resp.ok && resp.finish_reason == "stream_truncated" &&
+            !trim_copy(resp.text).empty() && auto_continues < kMaxAutoContinues && (step + 1) < max_steps) {
+            AiChatMessage partial_asst;
+            partial_asst.role = AiMessageRole::Assistant;
+            partial_asst.content = resp.text;
+            partial_asst.reasoning_content = resp.reasoning;
+            history_.push_back(std::move(partial_asst));
+
+            AiChatMessage cont_user;
+            cont_user.role = AiMessageRole::User;
+            cont_user.content = "上一条回复因网络连接中断未能输出完整，请紧接上文继续完成剩余内容或工具调用，不要重复已输出的部分。";
+            history_.push_back(std::move(cont_user));
+            ++auto_continues;
+            if (callbacks.on_status) {
+                callbacks.on_status("流式连接中途断开，正在自动续接（" + std::to_string(auto_continues) +
+                                    "/" + std::to_string(kMaxAutoContinues) + "）…");
+            }
+            continue;
+        }
+
         if (!resp.ok) {
             commit_turn_snapshot_if_mutated();
             finalize_usage_fields();
@@ -4268,6 +4371,31 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             res.error = resp.error.empty() ? "AI 模型调用失败。" : resp.error;
             if (callbacks.on_error) callbacks.on_error(res.error);
             return res;
+        }
+
+        const bool truncated = is_truncated_finish(resp.finish_reason);
+        const bool empty_reply = resp.tool_calls.empty() && trim_copy(resp.text).empty();
+
+        // 模型只输出了思考过程或空内容就停止：自动轻推一次继续执行，避免无报错静默中断
+        if (empty_reply && empty_nudges < kMaxEmptyNudges && (step + 1) < max_steps) {
+            AiChatMessage placeholder_asst;
+            placeholder_asst.role = AiMessageRole::Assistant;
+            placeholder_asst.content = "（继续处理中）";
+            placeholder_asst.reasoning_content = resp.reasoning;
+            history_.push_back(std::move(placeholder_asst));
+
+            AiChatMessage nudge_user;
+            nudge_user.role = AiMessageRole::User;
+            nudge_user.content = truncated
+                ? "上一条输出在思考阶段达到了单次最大输出 token 上限，未能输出正文或工具调用。请直接精简思考并发起下一步工具调用，或直接给出结论。"
+                : "你刚才没有输出正文或工具调用，请继续执行下一步工具调用；如果任务已全部完成，请给出简洁总结。";
+            history_.push_back(std::move(nudge_user));
+            ++empty_nudges;
+            if (callbacks.on_status) {
+                callbacks.on_status(truncated ? "思考达到单次输出上限，正在自动续接…"
+                                              : "模型未返回正文或工具调用，正在自动续接…");
+            }
+            continue;
         }
 
         AiChatMessage asst_msg;
@@ -4286,6 +4414,30 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         }
 
         if (resp.tool_calls.empty()) {
+            // 输出因单次 max_tokens 截断：自动续接，避免写代码或回复写到一半就提前结束
+            if (truncated && auto_continues < kMaxAutoContinues && (step + 1) < max_steps) {
+                AiChatMessage cont_user;
+                cont_user.role = AiMessageRole::User;
+                cont_user.content = "你的上一条输出因单次最大输出 token 限制被截断，请紧接上文直接继续完成剩余内容或工具调用，不要重复已输出的部分。";
+                history_.push_back(std::move(cont_user));
+                ++auto_continues;
+                if (callbacks.on_status) {
+                    callbacks.on_status("输出达到单次 token 上限，正在自动续接（" +
+                                        std::to_string(auto_continues) + "/" +
+                                        std::to_string(kMaxAutoContinues) + "）…");
+                }
+                continue;
+            }
+            if (truncated) {
+                commit_turn_snapshot_if_mutated();
+                finalize_usage_fields();
+                res.project_modified = turn_mutated;
+                res.final_text = resp.text;
+                res.error = "模型输出多次达到单次最大输出 token 上限（" + std::to_string(max_out_tokens) +
+                            "），可点击下方「继续」接着执行，或在 AI 设置中调大 max_tokens。";
+                if (callbacks.on_error) callbacks.on_error(res.error);
+                return res;
+            }
             res.ok = true;
             res.project_modified = turn_mutated;
             res.final_text = resp.text;
@@ -4319,17 +4471,23 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             if (callbacks.on_status) callbacks.on_status("正在执行工具：" + tc.name);
             if (callbacks.on_tool_start) callbacks.on_tool_start(tc.id, tc.name, tc.arguments_json);
 
-            // 每轮首次写工具前，在宿主线程留存整轮原子工程快照，支持一键整轮撤销。
-            if (!turn_snapshot_taken && is_ai_write_tool(tc.name)) {
-                run_in_host(hooks, [&] {
-                    pending_snapshot = doc.raw;
-                    pending_prev_dirty = doc.dirty;
-                    turn_snapshot_taken = true;
-                });
+            // 若工具参数 JSON 因单次 max_tokens 截断而不完整，直接返回明确的自愈提示让模型拆分重试
+            AiToolExecutionResult exec_res;
+            if (truncated && !is_valid_json_object(tc.arguments_json)) {
+                exec_res.ok = false;
+                exec_res.result_json = make_error_json(
+                    "工具参数 JSON 因单次 max_tokens 输出截断而不完整，请将改动拆分为更小的单次写入或精简参数后重试。");
+            } else {
+                // 每轮首次写工具前，在宿主线程留存整轮原子工程快照，支持一键整轮撤销。
+                if (!turn_snapshot_taken && is_ai_write_tool(tc.name)) {
+                    run_in_host(hooks, [&] {
+                        pending_snapshot = doc.raw;
+                        pending_prev_dirty = doc.dirty;
+                        turn_snapshot_taken = true;
+                    });
+                }
+                exec_res = execute_ai_tool(tc.name, tc.arguments_json, doc, sdk, knowledge_, hooks);
             }
-
-            const AiToolExecutionResult exec_res =
-                execute_ai_tool(tc.name, tc.arguments_json, doc, sdk, knowledge_, hooks);
             ++res.tool_calls_executed;
             if (exec_res.mutated_project) {
                 turn_mutated = true;

@@ -229,6 +229,89 @@ std::vector<std::string> split_macro_list(std::string_view raw) {
     return out;
 }
 
+std::string resolve_win32_unit_dsl_type_name(const SdkMetadataIndex& sdk,
+                                             uint32_t data_type,
+                                             std::vector<std::string>* out_using_libs) {
+    if (const SdkTypeMeta* tm = sdk.find_type_by_id(data_type); tm && !tm->name.empty()) {
+        if (const SdkLibraryInfo* linfo = sdk.find_library_info(tm->library_slot)) {
+            const std::string stem = normalize_lib_stem(linfo->file_stem);
+            if (!stem.empty() && stem != "win32" && stem != "ert" && stem != "krnln" && stem != "algui") {
+                if (out_using_libs &&
+                    std::find(out_using_libs->begin(), out_using_libs->end(), stem) == out_using_libs->end()) {
+                    out_using_libs->push_back(stem);
+                }
+                return stem + "::" + tm->name;
+            }
+        }
+        return tm->name;
+    }
+    std::string tname = sdk.resolve_type_name(data_type);
+    if (!tname.empty()) return tname;
+    char buf[32]{};
+    std::snprintf(buf, sizeof(buf), "组件_%08X", data_type);
+    return buf;
+}
+
+uint32_t remap_sdk_type_to_project_slot(const eobjparse::Project& proj,
+                                        const SdkMetadataIndex& sdk,
+                                        const SdkTypeMeta& t) noexcept {
+    const uint32_t type_low = t.type_id & 0xFFFFu;
+    if (type_low == 0u) return t.type_id;
+    if (const SdkLibraryInfo* linfo = sdk.find_library_info(t.library_slot)) {
+        const std::string want_stem = normalize_lib_stem(linfo->file_stem);
+        for (size_t li = 0; li < proj.program.libraries.size(); ++li) {
+            const auto& pl = proj.program.libraries[li];
+            if ((!linfo->guid.empty() && !pl.guid.empty() && edk::runtime::same_id(linfo->guid, pl.guid)) ||
+                (!want_stem.empty() && normalize_lib_stem(pl.file) == want_stem)) {
+                return (static_cast<uint32_t>(li + 1u) << 16u) | type_low;
+            }
+        }
+    }
+    return t.type_id;
+}
+
+uint32_t resolve_dsl_type_for_project(const eobjparse::Project& proj,
+                                      const SdkMetadataIndex& sdk,
+                                      std::string_view type_name) {
+    const std::string_view cleaned = trim_sv(type_name);
+    if (cleaned.empty()) return 0u;
+    const auto target_os = project_target_os(proj);
+    if (const size_t sep = cleaned.find("::"); sep != std::string_view::npos) {
+        const std::string_view lib_hint = trim_sv(cleaned.substr(0, sep));
+        const std::string_view bare = trim_sv(cleaned.substr(sep + 2u));
+        if (to_lower_ascii(lib_hint) == "win32" && bare == "窗口") {
+            if (const uint32_t root_dt = window_root_type(proj); root_dt != 0u) {
+                return root_dt;
+            }
+        }
+        const std::string bare_low = to_lower_ascii(bare);
+        for (const auto& t : sdk.types()) {
+            if (t.hidden || t.ui_unavailable) continue;
+            if (!sdk.matches_library(t.library_slot, lib_hint)) continue;
+            if (t.name == bare || (!t.english.empty() && to_lower_ascii(t.english) == bare_low)) {
+                if (sdk.type_available(t, target_os)) {
+                    return remap_sdk_type_to_project_slot(proj, sdk, t);
+                }
+            }
+        }
+        const uint32_t dt = resolve_type_name(proj, sdk, bare);
+        if (const SdkTypeMeta* tm = sdk.find_type_by_id(dt)) {
+            return remap_sdk_type_to_project_slot(proj, sdk, *tm);
+        }
+        return dt;
+    }
+    if (cleaned == "窗口") {
+        if (const uint32_t root_dt = window_root_type(proj); root_dt != 0u) {
+            return root_dt;
+        }
+    }
+    const uint32_t dt = resolve_type_name(proj, sdk, cleaned);
+    if (const SdkTypeMeta* tm = sdk.find_type_by_id(dt)) {
+        return remap_sdk_type_to_project_slot(proj, sdk, *tm);
+    }
+    return dt;
+}
+
 // Reconstructs a Win32 form unit tree as a yyjson mutable object for `easy_lang::json_to_eui`.
 yyjson_mut_val* build_win32_unit_json(
     yyjson_mut_doc* doc,
@@ -240,24 +323,17 @@ yyjson_mut_val* build_win32_unit_json(
     const std::string& forms_prefix,
     const std::string& form_stem,
     std::unordered_set<std::string>& used_paths,
+    std::vector<std::string>& used_ext_libs,
     bool is_root,
     std::string& out_err) {
     const auto& u = form.units[unit_idx];
     yyjson_mut_val* obj = yyjson_mut_obj(doc);
     if (!is_root) {
-        std::string tname = sdk.resolve_type_name(u.dataType);
-        if (tname.empty()) {
-            char buf[32]{};
-            std::snprintf(buf, sizeof(buf), "组件_%08X", u.dataType);
-            tname = buf;
-        }
+        const std::string tname = resolve_win32_unit_dsl_type_name(sdk, u.dataType, &used_ext_libs);
         yyjson_mut_obj_add_strcpy(doc, obj, "type", tname.c_str());
         if (!u.name.empty()) {
             yyjson_mut_obj_add_strcpy(doc, obj, "name", u.name.c_str());
         }
-    }
-    if (u.dataType != 0u) {
-        yyjson_mut_obj_add_uint(doc, obj, "dataType", u.dataType);
     }
 
     yyjson_mut_val* rect = yyjson_mut_arr(doc);
@@ -297,7 +373,7 @@ yyjson_mut_val* build_win32_unit_json(
         yyjson_mut_val* ch_arr = yyjson_mut_arr(doc);
         for (size_t child_idx : it->second) {
             yyjson_mut_val* ch_obj = build_win32_unit_json(
-                doc, form, child_idx, children_by_parent, sdk, root_dir, forms_prefix, form_stem, used_paths, false, out_err);
+                doc, form, child_idx, children_by_parent, sdk, root_dir, forms_prefix, form_stem, used_paths, used_ext_libs, false, out_err);
             if (!ch_obj) return nullptr;
             yyjson_mut_arr_append(ch_arr, ch_obj);
         }
@@ -698,6 +774,8 @@ bool save_project_as_ez_dir(
             }
 
             std::unordered_map<uint32_t, std::vector<size_t>> children_by_parent;
+            std::vector<std::string> used_ext_libs;
+            yyjson_mut_val* win_obj = nullptr;
             if (!form.units.empty()) {
                 const uint32_t root_id = form.units.front().id;
                 std::unordered_set<uint32_t> known_ids;
@@ -707,14 +785,20 @@ bool save_project_as_ez_dir(
                     if (pid == 0u || !known_ids.count(pid)) pid = root_id;
                     children_by_parent[pid].push_back(ui);
                 }
-                yyjson_mut_val* win_obj = build_win32_unit_json(
-                    mdoc.get(), form, 0, children_by_parent, sdk, root_dir, forms_prefix, paired_stem, used_paths, true, out_err);
+                win_obj = build_win32_unit_json(
+                    mdoc.get(), form, 0, children_by_parent, sdk, root_dir, forms_prefix, paired_stem, used_paths, used_ext_libs, true, out_err);
                 if (!win_obj) return false;
-                yyjson_mut_obj_add_val(mdoc.get(), root, "window", win_obj);
             } else {
-                yyjson_mut_val* win_obj = yyjson_mut_obj(mdoc.get());
-                yyjson_mut_obj_add_val(mdoc.get(), root, "window", win_obj);
+                win_obj = yyjson_mut_obj(mdoc.get());
             }
+            if (!used_ext_libs.empty()) {
+                yyjson_mut_val* using_arr = yyjson_mut_arr(mdoc.get());
+                for (const std::string& lib_stem : used_ext_libs) {
+                    yyjson_mut_arr_add_strcpy(mdoc.get(), using_arr, lib_stem.c_str());
+                }
+                yyjson_mut_obj_add_val(mdoc.get(), root, "using", using_arr);
+            }
+            yyjson_mut_obj_add_val(mdoc.get(), root, "window", win_obj);
             if (!form.menus.empty()) {
                 yyjson_mut_obj_add_val(mdoc.get(), root, "menus", build_win32_menus_json(mdoc.get(), form.menus));
             }
@@ -955,26 +1039,7 @@ bool load_project_from_ez_dir(
     };
 
     opts.resolve_external_type = [&sdk](const eobjparse::Project& proj, std::string_view type_name) -> uint32_t {
-        if (const size_t sep = type_name.find("::"); sep != std::string_view::npos) {
-            const std::string_view lib_hint = trim_sv(type_name.substr(0, sep));
-            const std::string_view bare = trim_sv(type_name.substr(sep + 2u));
-            if (to_lower_ascii(lib_hint) == "win32" && bare == "窗口") {
-                if (const uint32_t root_dt = window_root_type(proj); root_dt != 0u) {
-                    return root_dt;
-                }
-            }
-            const auto target_os = project_target_os(proj);
-            const std::string bare_low = to_lower_ascii(bare);
-            for (const auto& t : sdk.types()) {
-                if (t.hidden || t.ui_unavailable) continue;
-                if (!sdk.matches_library(t.library_slot, lib_hint)) continue;
-                if (t.name == bare || (!t.english.empty() && to_lower_ascii(t.english) == bare_low)) {
-                    if (sdk.type_available(t, target_os)) return t.type_id;
-                }
-            }
-            return resolve_type_name(proj, sdk, bare);
-        }
-        return resolve_type_name(proj, sdk, type_name);
+        return resolve_dsl_type_for_project(proj, sdk, type_name);
     };
 
     bool any_module_resolved = false;
@@ -988,6 +1053,9 @@ bool load_project_from_ez_dir(
     if (!easy_lang::load_ez_project_for_compile(load_target, loaded, opts)) {
         out_err = format_ez_load_diag_err(loaded.diagnostics);
         return false;
+    }
+    if (!loaded.diagnostics.empty()) {
+        out_err = format_ez_load_diag_err(loaded.diagnostics);
     }
 
     const fs::path manifest_path = !loaded.manifest_path.empty() ? loaded.manifest_path : resolved_manifest;
@@ -1469,9 +1537,10 @@ bool format_win32_form_to_ui_dsl(
         return std::string(static_cast<size_t>(depth) * 4u, ' ');
     };
 
-    out_dsl = "@后端: win32\n\n";
+    std::vector<std::string> used_ext_libs;
+    std::string body_dsl;
     if (form.units.empty()) {
-        out_dsl += "窗口 " + (form.name.empty() ? std::string("_启动窗口") : form.name) + " {\n}\n";
+        out_dsl = "@后端: win32\n\n窗口 " + (form.name.empty() ? std::string("_启动窗口") : form.name) + " {\n}\n";
         return true;
     }
 
@@ -1480,58 +1549,63 @@ bool format_win32_form_to_ui_dsl(
         const std::string ind = indent_str(depth);
         const std::string body_ind = indent_str(depth + 1);
         if (is_root) {
-            out_dsl += ind + "窗口 " + (form.name.empty() ? u.name : form.name) + " {\n";
+            body_dsl += ind + "窗口 " + (form.name.empty() ? u.name : form.name) + " {\n";
         } else {
-            std::string tname = sdk.resolve_type_name(u.dataType);
-            if (tname.empty()) {
-                char buf[32]{};
-                std::snprintf(buf, sizeof(buf), "组件_%08X", u.dataType);
-                tname = buf;
-            }
-            out_dsl += ind + tname + (u.name.empty() ? std::string{} : (" " + u.name)) + " {\n";
+            const std::string tname = resolve_win32_unit_dsl_type_name(sdk, u.dataType, &used_ext_libs);
+            body_dsl += ind + tname + (u.name.empty() ? std::string{} : (" " + u.name)) + " {\n";
         }
 
         // 与属性面板/支持库一致的属性名：左边 / 顶边 / 宽度 / 高度
-        out_dsl += body_ind + "左边: " + std::to_string(u.left) +
-                   ", 顶边: " + std::to_string(u.top) +
-                   ", 宽度: " + std::to_string(u.width) +
-                   ", 高度: " + std::to_string(u.height) + "\n";
+        body_dsl += body_ind + "左边: " + std::to_string(u.left) +
+                    ", 顶边: " + std::to_string(u.top) +
+                    ", 宽度: " + std::to_string(u.width) +
+                    ", 高度: " + std::to_string(u.height) + "\n";
 
         if (live_fne_props && ui < live_fne_props->size()) {
             for (const auto& [pk, pv] : (*live_fne_props)[ui]) {
                 if (pk.empty()) continue;
                 if (pv == "真" || pv == "假") {
-                    out_dsl += body_ind + pk + ": " + pv + "\n";
+                    body_dsl += body_ind + pk + ": " + pv + "\n";
                 } else {
-                    out_dsl += body_ind + pk + ": " + escape_dsl_str(pv) + "\n";
+                    body_dsl += body_ind + pk + ": " + escape_dsl_str(pv) + "\n";
                 }
             }
         }
 
         const bool visible  = edk::form::HasUnitFlag(u.flags, edk::form::UnitFlag::Visible);
         const bool disabled = edk::form::HasUnitFlag(u.flags, edk::form::UnitFlag::Disabled);
-        if (!visible) out_dsl += body_ind + "可视: 假\n";
-        if (disabled) out_dsl += body_ind + "禁止: 真\n";
-        if (!u.tag.empty()) out_dsl += body_ind + "标记: " + escape_dsl_str(u.tag) + "\n";
+        if (!visible) body_dsl += body_ind + "可视: 假\n";
+        if (disabled) body_dsl += body_ind + "禁止: 真\n";
+        if (!u.tag.empty()) body_dsl += body_ind + "标记: " + escape_dsl_str(u.tag) + "\n";
         if (!is_root) {
             if (auto tpit = child_tab_page.find(u.id); tpit != child_tab_page.end()) {
-                out_dsl += body_ind + "子夹: " + std::to_string(tpit->second) + "\n";
+                body_dsl += body_ind + "子夹: " + std::to_string(tpit->second) + "\n";
             }
         }
-        if (!is_root && u.tabIndex >= 0) out_dsl += body_ind + "停留顺序: " + std::to_string(u.tabIndex) + "\n";
+        if (!is_root && u.tabIndex >= 0) body_dsl += body_ind + "停留顺序: " + std::to_string(u.tabIndex) + "\n";
         const std::string& rmk = is_root ? (form.remark.empty() ? u.remark : form.remark) : u.remark;
-        if (!rmk.empty()) out_dsl += body_ind + "备注: " + escape_dsl_str(rmk) + "\n";
+        if (!rmk.empty()) body_dsl += body_ind + "备注: " + escape_dsl_str(rmk) + "\n";
 
         if (auto it = children_by_parent.find(u.id); it != children_by_parent.end() && !it->second.empty()) {
-            out_dsl += "\n";
+            body_dsl += "\n";
             for (size_t ci : it->second) {
                 self(self, ci, depth + 1, false);
             }
         }
-        out_dsl += ind + "}\n";
+        body_dsl += ind + "}\n";
     };
 
     emit_unit(emit_unit, 0, 0, true);
+    out_dsl = "@后端: win32\n";
+    if (!used_ext_libs.empty()) {
+        out_dsl += "@使用 ";
+        for (size_t i = 0; i < used_ext_libs.size(); ++i) {
+            if (i > 0) out_dsl += ", ";
+            out_dsl += used_ext_libs[i];
+        }
+        out_dsl += "\n";
+    }
+    out_dsl += "\n" + body_dsl;
     return true;
 }
 
@@ -1632,6 +1706,9 @@ bool apply_win32_form_ui_dsl(
 
     std::vector<eobjparse::sections::FormUnit> new_units;
     eobjparse::sections::FormUnit root_u = form.units.front();
+    if (const uint32_t live_root_dt = window_root_type(doc.raw); live_root_dt != 0u) {
+        root_u.dataType = live_root_dt;
+    }
     apply_common(root_u, win_obj);
     root_u.width  = std::max<int32_t>(120, root_u.width);
     root_u.height = std::max<int32_t>(80, root_u.height);
@@ -1672,18 +1749,33 @@ bool apply_win32_form_ui_dsl(
             }
 
             eobjparse::sections::FormUnit u{};
+            const bool is_placeholder_type = utype.empty() || utype.starts_with("组件_");
             if (auto it = old_by_name.find(uname); it != old_by_name.end()) {
                 u = it->second;
+                if (!is_placeholder_type) {
+                    const uint32_t resolved_dt = resolve_dsl_type_for_project(doc.raw, sdk, utype);
+                    if (resolved_dt == 0u) {
+                        out_err = "找不到组件类型「" + utype + "」（组件 " + uname + "），请确认工程已引用对应支持库";
+                        return false;
+                    }
+                    u.dataType = resolved_dt;
+                }
             } else {
                 uint32_t dt = 0u;
-                if (yyjson_val* dtv = yyjson_obj_get(item, "dataType"); yyjson_is_uint(dtv)) {
-                    dt = static_cast<uint32_t>(yyjson_get_uint(dtv));
+                if (!is_placeholder_type) {
+                    dt = resolve_dsl_type_for_project(doc.raw, sdk, utype);
                 }
-                if (dt == 0u && !utype.empty()) {
-                    dt = resolve_type_name(doc.raw, sdk, utype);
+                if (dt == 0u && is_placeholder_type) {
+                    if (yyjson_val* dtv = yyjson_obj_get(item, "dataType"); yyjson_is_uint(dtv)) {
+                        const uint32_t cand = static_cast<uint32_t>(yyjson_get_uint(dtv));
+                        const uint32_t slot_1b = cand >> 16u;
+                        if (slot_1b >= 1u && static_cast<size_t>(slot_1b) <= doc.raw.program.libraries.size()) {
+                            dt = cand;
+                        }
+                    }
                 }
                 if (dt == 0u) {
-                    out_err = "找不到组件类型「" + utype + "」（组件 " + uname + "）";
+                    out_err = "找不到组件类型「" + utype + "」（组件 " + uname + "），请确认工程已引用对应支持库";
                     return false;
                 }
                 u.id = ++max_uid;

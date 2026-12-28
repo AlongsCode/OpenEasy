@@ -2726,6 +2726,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         app.welcome_cat_tree = d_welcome.find("welcome_cat_tree");
         app.welcome_tpl_desc = d_welcome.find("welcome_tpl_desc");
         if (app.welcome_path) {
+            attach_edit_box_context_menu(app, app.welcome_path);
             algui_edit_box_on_change(app.welcome_path, [](alg_widget, void* u) {
                 if (auto* a = static_cast<IdeApp*>(u)) refresh_welcome_path_warn(*a);
             }, &app);
@@ -2897,6 +2898,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.prog_search = d_prog.find("prog_search");
     if (app.prog_search) {
         alg_widget_set_style_number(app.prog_search, "search-mode", 1.0f, ALG_STYLE_ANY_STATE);
+        attach_edit_box_context_menu(app, app.prog_search);
     }
     if (app.prog_tree) {
         alg_widget_set_style_number(app.prog_tree, "tree-root-buttons", 0.0f, ALG_STYLE_ANY_STATE);
@@ -2988,6 +2990,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.lib_search = d_lib.find("lib_search");
     if (app.lib_search) {
         alg_widget_set_style_number(app.lib_search, "search-mode", 1.0f, ALG_STYLE_ANY_STATE);
+        attach_edit_box_context_menu(app, app.lib_search);
     }
     if (app.lib_tree) {
         alg_widget_set_style_number(app.lib_tree, "tree-root-buttons", 0.0f, ALG_STYLE_ANY_STATE);
@@ -3198,6 +3201,14 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 log_out(a, ALG_CONSOLE_INFO, "属性更新 [行 " + std::to_string(row) + "] → " + v);
             }, &app);
     }
+    if (app.prop_grid) {
+        algui_prop_grid_on_context_menu(
+            app.prop_grid,
+            [](alg_widget, int32_t row, float wx, float wy, void* u) -> int32_t {
+                return show_prop_grid_context_menu(*static_cast<IdeApp*>(u), row, wx, wy);
+            },
+            &app);
+    }
 
     // 5d) 右侧「窗口组件箱」（单个超级列表框驱动 LIST / ICON / TILE 三视图 + 实时搜索）
     auto& d_tb = mount(app.slot_toolbox, kToolboxPanelJson);
@@ -3205,6 +3216,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.tb_search = d_tb.find("tb_search");
     if (app.tb_search) {
         alg_widget_set_style_number(app.tb_search, "search-mode", 1.0f, ALG_STYLE_ANY_STATE);
+        attach_edit_box_context_menu(app, app.tb_search);
     }
     app.tb_mode_btn = d_tb.find("btn_tb_mode");
     app.tb_list = d_tb.find("tb_list");
@@ -3348,6 +3360,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     rebuild_error_list(app);
     if (app.err_search) {
         alg_widget_set_style_number(app.err_search, "search-mode", 1.0f, ALG_STYLE_ANY_STATE);
+        attach_edit_box_context_menu(app, app.err_search);
         alg_widget_on_focus(app.err_search, [](alg_widget w, int32_t focused, void* u) {
             auto& a = *static_cast<IdeApp*>(u);
             a.err_search_focused = (focused != 0);

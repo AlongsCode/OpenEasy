@@ -308,4 +308,23 @@ inline std::vector<std::string> normalize_easy_clipboard_lines(std::string_view 
     return out;
 }
 
+inline std::string normalize_text_to_lf(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\r') {
+            if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
+            out.push_back('\n');
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    return out;
+}
+
+// 自动识别导入文本文件的字符编码并转换为 LF 规范化 UTF-8：
+// 支持 UTF-8 / UTF-8 BOM / UTF-16 LE & BE（含与不含 BOM）/ UTF-32 LE & BE BOM /
+// GBK / GB18030 / Big5 / Shift-JIS。out_encoding 可选输出识别到的编码名。
+std::string decode_imported_text_file(std::string_view raw, std::string* out_encoding = nullptr);
+
 } // namespace easycore_ide::core

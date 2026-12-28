@@ -2411,6 +2411,17 @@ const DocTabInfo* current_editor_tab(const IdeApp& app) {
 }
 
 void edit_clipboard_copy(IdeApp& app) {
+    if (app.window) {
+        alg_widget focused = alg_window_focused_widget(app.window);
+        if (focused != 0 && alg_widget_kind_of(focused) == ALG_WIDGET_EDIT_BOX) {
+            (void)algui_edit_box_copy(focused);
+            return;
+        }
+        if (focused != 0 && focused == app.prop_grid) {
+            (void)copy_prop_grid_row_value(app, algui_prop_grid_selected(app.prop_grid));
+            return;
+        }
+    }
     const auto* tab = current_editor_tab(app);
     if (!tab && !is_active_tab_form(app)) return;
     if (!tab) { (void)copy_selected_designer_units(app, false); return; }
@@ -2429,6 +2440,13 @@ void edit_clipboard_copy(IdeApp& app) {
 
 
 void edit_clipboard_cut(IdeApp& app) {
+    if (app.window) {
+        alg_widget focused = alg_window_focused_widget(app.window);
+        if (focused != 0 && alg_widget_kind_of(focused) == ALG_WIDGET_EDIT_BOX) {
+            (void)algui_edit_box_cut(focused);
+            return;
+        }
+    }
     if (app.debug_readonly || app.safe_view_only) return;
     const auto* tab = current_editor_tab(app);
     if (!tab && !is_active_tab_form(app)) return;
@@ -2449,6 +2467,13 @@ void edit_clipboard_cut(IdeApp& app) {
 
 
 void edit_clipboard_paste(IdeApp& app) {
+    if (app.window) {
+        alg_widget focused = alg_window_focused_widget(app.window);
+        if (focused != 0 && alg_widget_kind_of(focused) == ALG_WIDGET_EDIT_BOX) {
+            (void)algui_edit_box_paste(focused);
+            return;
+        }
+    }
     if (app.debug_readonly || app.safe_view_only) return;
     const auto* tab = current_editor_tab(app);
     if (!tab && !is_active_tab_form(app)) return;
@@ -2463,6 +2488,13 @@ void edit_clipboard_paste(IdeApp& app) {
 
 
 void edit_select_all(IdeApp& app) {
+    if (app.window) {
+        alg_widget focused = alg_window_focused_widget(app.window);
+        if (focused != 0 && alg_widget_kind_of(focused) == ALG_WIDGET_EDIT_BOX) {
+            (void)algui_edit_box_select_all(focused);
+            return;
+        }
+    }
     const auto* tab = current_editor_tab(app);
     if (!tab && !is_active_tab_form(app)) return;
     if (!tab) {
@@ -2487,6 +2519,13 @@ void edit_select_all(IdeApp& app) {
 
 
 void edit_delete_selection(IdeApp& app) {
+    if (app.window) {
+        alg_widget focused = alg_window_focused_widget(app.window);
+        if (focused != 0 && alg_widget_kind_of(focused) == ALG_WIDGET_EDIT_BOX) {
+            (void)algui_edit_box_delete(focused);
+            return;
+        }
+    }
     if (app.debug_readonly || app.safe_view_only) return;
     const auto* tab = current_editor_tab(app);
     if (!tab && !is_active_tab_form(app)) return;

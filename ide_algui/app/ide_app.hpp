@@ -543,6 +543,11 @@ struct IdeApp {
     std::vector<alg_widget>    popup_menus;
     alg_widget                 ctx_menu = 0;
     std::unordered_map<int32_t, std::function<void()>> ctx_actions;
+    struct WindowContextMenu {
+        alg_widget menu = 0;
+        std::unordered_map<int32_t, std::function<void()>> actions;
+    };
+    std::unordered_map<alg_window, WindowContextMenu> win_ctx_menus;
     std::vector<std::string>   recent_files;
     alg_widget                 recent_menu = 0;
     alg_widget                 view_menu = 0;
@@ -1626,6 +1631,11 @@ bool open_in_easy_lib_view(IdeApp& app, const std::string& target_path_utf8, con
 bool open_module_in_easy_lib_view(IdeApp& app, int32_t mod_index);
 void open_module_builtin_dialog(IdeApp& app, int32_t mod_index, bool open_tree_directly);
 int32_t show_doc_tab_context_menu(IdeApp& app, int32_t tab_idx, float wx, float wy);
+int32_t show_edit_box_context_menu(IdeApp& app, alg_widget edit_box, float wx, float wy);
+void attach_edit_box_context_menu(IdeApp& app, alg_widget edit_box);
+void attach_edit_box_context_menus_recursive(IdeApp& app, alg_widget root);
+bool copy_prop_grid_row_value(IdeApp& app, int32_t row);
+int32_t show_prop_grid_context_menu(IdeApp& app, int32_t row, float wx, float wy);
 alg_widget make_popup_menu(IdeApp& app);
 void rebuild_recent_files_menu(IdeApp& app);
 void setup_title_menu(IdeApp& app);

@@ -1713,7 +1713,7 @@ IdeAiModelProfile sanitize_ai_profile(IdeAiModelProfile p) {
     if (contains_header_control_chars(p.api_key)) p.api_key.clear();
     p.model = trim_copy(p.model);
     p.context_window = (p.context_window <= 0) ? 128000 : std::clamp(p.context_window, 4096, 2000000);
-    p.max_tokens = (p.max_tokens <= 0) ? 4096 : std::clamp(p.max_tokens, 16, 65536);
+    p.max_tokens = (p.max_tokens <= 0) ? 8192 : std::clamp(p.max_tokens, 16, 65536);
     return p;
 }
 
@@ -1759,7 +1759,7 @@ IdeAiSettings sanitize_ai_settings(IdeAiSettings s) {
         def.api_key = s.api_key;
         def.model = s.model;
         def.context_window = 128000;
-        def.max_tokens = 4096;
+        def.max_tokens = 8192;
         def.supports_vision = false;
         s.profiles.push_back(std::move(def));
         s.active_profile_id = "default";

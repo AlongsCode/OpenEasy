@@ -801,6 +801,12 @@ void apply_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab,
     const std::string& title = tab.title;
     const uint32_t asm_id = app.project_doc.raw.program.assemblies[static_cast<size_t>(tab.asm_index)].id;
     std::erase_if(app.build_diagnostics, [&](const core::BuildDiagnostic& bd) {
+        if (bd.target_kind == core::BuildDiagTargetKind::None && bd.handler_id == 0 &&
+            bd.file == title &&
+            (bd.code == "E1001" || bd.code == "E1002" || bd.code == "E1003" ||
+             bd.code == "E1004" || bd.code == "W1005")) {
+            return false;
+        }
         if (bd.file == title || bd.file.rfind(title + " › ", 0) == 0 || bd.file.rfind(title + " [", 0) == 0) {
             return true;
         }

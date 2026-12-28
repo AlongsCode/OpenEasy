@@ -3356,7 +3356,7 @@ void refresh_ai_panel_header(IdeApp& app) {
     if (st.hint_lbl) {
         alg_widget_set_text(st.hint_lbl,
                             st.running ? (st.compacting ? "压缩历史中…" : "AI 运行中")
-                                       : (st.hit_max_turns ? "已到轮数上限" : ""));
+                                       : (st.hit_max_turns ? "任务已暂停，可点继续" : ""));
     }
     refresh_ai_telemetry_ui(app);
     refresh_ai_pending_images_ui(app);
@@ -4082,7 +4082,7 @@ void pump_ai_panel_ui(IdeApp& app) {
                 FeedEntry e;
                 e.kind = FeedEntry::Kind::Error;
                 e.text = ev.text.empty() ? "AI 请求失败。" : ev.text;
-                if (e.text.find("最大工具调用轮数上限") != std::string::npos) {
+                if (!st.session.history().empty()) {
                     st.hit_max_turns = true;
                 }
                 st.feed.push_back(std::move(e));

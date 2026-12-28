@@ -1,6 +1,7 @@
 #include "ide_core_selftest_common.hpp"
 #include "ec_core/ec_formatter.h"
 #include "ide_core/ide_pinyin.hpp"
+#include "ide_core/ide_text_utils.hpp"
 #include <edk/lib_package.hpp>
 #include "platform/ec_platform_cpp.h"
 
@@ -32,6 +33,88 @@ int main(int argc, char** argv) {
         const size_t gn = ec_codec_from_utf8(sample.data(), sample.size(), EC_CHARSET_GBK, gbk, sizeof(gbk));
         const size_t bn = ec_codec_to_utf8(gbk, gn, EC_CHARSET_GBK, back, sizeof(back));
         req(gn > 0 && bn == sample.size() && std::string(back, bn) == sample, "GBK/UTF-8 编解码往返");
+
+        // 导入长文本自动编码识别（UTF-8 / UTF-8 BOM / UTF-16 LE & BE 含与不含 BOM / UTF-32 BOM / GBK / GB18030）
+        {
+            std::string enc;
+            bool dec_ok = true;
+            // 1) 空串 & UTF-8 + CRLF/CR 规范化
+            dec_ok = dec_ok && decode_imported_text_file("", &enc).empty() && enc == "UTF-8";
+            dec_ok = dec_ok && decode_imported_text_file("第一行\r\n第二行\r第三行", &enc) == "第一行\n第二行\n第三行" &&
+                     enc == "UTF-8";
+            // 2) UTF-8 BOM
+            const std::string utf8_bom = std::string("\xEF\xBB\xBF", 3) + "易镜常量\r\nOK";
+            dec_ok = dec_ok && decode_imported_text_file(utf8_bom, &enc) == "易镜常量\nOK" && enc == "UTF-8 BOM";
+            // 3) UTF-16 LE BOM（含代理对 U+1F600 😀）
+            const unsigned char u16le_bom_bytes[] = {
+                0xFF, 0xFE,             // BOM
+                0x2D, 0x4E, 0x87, 0x65, // 中文
+                0x3D, 0xD8, 0x00, 0xDE, // 😀 (U+1F600)
+                0x0D, 0x00, 0x0A, 0x00, // \r\n
+                0x41, 0x00              // A
+            };
+            const std::string u16le_bom(reinterpret_cast<const char*>(u16le_bom_bytes), sizeof(u16le_bom_bytes));
+            dec_ok = dec_ok && decode_imported_text_file(u16le_bom, &enc) == "中文\xF0\x9F\x98\x80\nA" &&
+                     enc == "UTF-16 LE BOM";
+            // 4) UTF-16 BE BOM
+            const unsigned char u16be_bom_bytes[] = {
+                0xFE, 0xFF,             // BOM
+                0x4E, 0x2D, 0x65, 0x87, // 中文
+                0x00, 0x0D, 0x00, 0x0A, // \r\n
+                0x00, 0x42              // B
+            };
+            const std::string u16be_bom(reinterpret_cast<const char*>(u16be_bom_bytes), sizeof(u16be_bom_bytes));
+            dec_ok = dec_ok && decode_imported_text_file(u16be_bom, &enc) == "中文\nB" && enc == "UTF-16 BE BOM";
+            // 5) 无 BOM UTF-16 LE & BE
+            const std::string u16le_nobom = u16le_bom.substr(2);
+            const std::string u16be_nobom = u16be_bom.substr(2);
+            dec_ok = dec_ok && decode_imported_text_file(u16le_nobom, &enc) == "中文\xF0\x9F\x98\x80\nA" &&
+                     enc == "UTF-16 LE";
+            dec_ok = dec_ok && decode_imported_text_file(u16be_nobom, &enc) == "中文\nB" && enc == "UTF-16 BE";
+            // 6) UTF-32 LE BOM（不得被 FF FE 误判为 UTF-16 LE BOM）& UTF-32 BE BOM
+            const unsigned char u32le_bytes[] = {
+                0xFF, 0xFE, 0x00, 0x00, // UTF-32 LE BOM
+                0x60, 0x4F, 0x00, 0x00, // 你 (U+4F60)
+                0x7D, 0x59, 0x00, 0x00, // 好 (U+597D)
+                0x21, 0x00, 0x00, 0x00  // !
+            };
+            const unsigned char u32be_bytes[] = {
+                0x00, 0x00, 0xFE, 0xFF, // UTF-32 BE BOM
+                0x00, 0x00, 0x4F, 0x60, // 你
+                0x00, 0x00, 0x59, 0x7D, // 好
+                0x00, 0x00, 0x00, 0x21  // !
+            };
+            dec_ok = dec_ok &&
+                     decode_imported_text_file(
+                         std::string_view(reinterpret_cast<const char*>(u32le_bytes), sizeof(u32le_bytes)), &enc) == "你好!" &&
+                     enc == "UTF-32 LE BOM";
+            dec_ok = dec_ok &&
+                     decode_imported_text_file(
+                         std::string_view(reinterpret_cast<const char*>(u32be_bytes), sizeof(u32be_bytes)), &enc) == "你好!" &&
+                     enc == "UTF-32 BE BOM";
+            // 7) GBK 文本（含 CRLF）
+            const std::string gbk_src = "你好世界\r\n易语言长文本常量";
+            char gbk_buf[256]{};
+            const size_t gbk_n = ec_codec_from_utf8(gbk_src.data(), gbk_src.size(), EC_CHARSET_GBK, gbk_buf, sizeof(gbk_buf));
+            dec_ok = dec_ok && gbk_n > 0 &&
+                     decode_imported_text_file(std::string_view(gbk_buf, gbk_n), &enc) == "你好世界\n易语言长文本常量" &&
+                     enc == "GBK";
+#ifdef _WIN32
+            // 8) GB18030 四字节增补汉字（U+20000 𠀀 = 95 32 82 36）
+            const unsigned char gb18030_bytes[] = {0x95, 0x32, 0x82, 0x36, 0x0D, 0x0A, 'O', 'K'};
+            dec_ok = dec_ok &&
+                     decode_imported_text_file(
+                         std::string_view(reinterpret_cast<const char*>(gb18030_bytes), sizeof(gb18030_bytes)), &enc) ==
+                         "\xF0\xA0\x80\x80\nOK" &&
+                     enc == "GB18030";
+            // 9) C1 误判防护：GBK 双字节 C2 81（若误走 UTF-8 会成控制字符 U+0081）必须识别为 GBK
+            const unsigned char gbk_c1_bytes[] = {0xC2, 0x81};
+            const std::string c1_out = decode_imported_text_file(
+                std::string_view(reinterpret_cast<const char*>(gbk_c1_bytes), sizeof(gbk_c1_bytes)), &enc);
+            dec_ok = dec_ok && enc == "GBK" && c1_out != std::string("\xC2\x81", 2);
+#endif
+            req(dec_ok, "长文本导入多编码自动识别（UTF-8/16/32/GBK/GB18030）");
+        }
 
         char exe_dir[1024]{};
         const size_t en = ec_executable_dir(exe_dir, sizeof(exe_dir));

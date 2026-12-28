@@ -3140,4 +3140,442 @@ int32_t show_doc_tab_context_menu(IdeApp& app, int32_t tab_idx, float wx, float 
 }
 
 
+namespace {
+
+std::string read_window_clipboard_utf8(alg_window win) {
+    if (!win) return {};
+    const int32_t need = alg_clipboard_get_text(win, nullptr, 0);
+    if (need <= 0) return {};
+    std::string out(static_cast<size_t>(need), '\0');
+    const int32_t got = alg_clipboard_get_text(win, out.data(), need + 1);
+    if (got <= 0) return {};
+    out.resize(static_cast<size_t>(got));
+    return out;
+}
+
+std::string read_prop_grid_row_display(alg_widget grid, int32_t row) {
+    if (!grid || row < 0) return {};
+    const int32_t need = algui_prop_grid_get_value(grid, row, nullptr, 0);
+    if (need <= 0) return {};
+    std::string out(static_cast<size_t>(need), '\0');
+    const int32_t got = algui_prop_grid_get_value(grid, row, out.data(), need + 1);
+    if (got <= 0) return {};
+    out.resize(static_cast<size_t>(got));
+    return out;
+}
+
+alg_widget prepare_window_context_menu(
+    IdeApp& app, alg_window win,
+    std::unordered_map<int32_t, std::function<void()>>*& out_actions) {
+    out_actions = nullptr;
+    if (!win) return 0;
+    if (win == app.window) {
+        alg_widget m = prepare_context_menu(app);
+        if (m) out_actions = &app.ctx_actions;
+        return m;
+    }
+
+    // 清理已关闭对话框留下的旧句柄（AlGUI 句柄带世代号，失效后 alg_widget_window 返回 0）
+    for (auto it = app.win_ctx_menus.begin(); it != app.win_ctx_menus.end();) {
+        if (!it->second.menu || alg_widget_window(it->second.menu) != it->first) {
+            it = app.win_ctx_menus.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    auto& slot = app.win_ctx_menus[win];
+    if (!slot.menu || alg_widget_window(slot.menu) != win) {
+        alg_widget root = alg_window_root(win);
+        if (!root) return 0;
+        slot.menu = alg_widget_create_ex(root, ALGUI_CLASS_MENU, &kZeroRect);
+        if (!slot.menu) return 0;
+        alg_widget_set_font_size(slot.menu, 13.0f);
+        alg_widget_set_style_number(slot.menu, ALGUI_STYLE_MENU_WIDTH, 0.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(slot.menu, ALGUI_STYLE_MENU_ITEM_H, 22.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(slot.menu, ALGUI_STYLE_MENU_SEP_H, 7.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(slot.menu, ALGUI_STYLE_MENU_LEFT_W, 24.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(slot.menu, ALGUI_STYLE_MENU_PAD, 4.0f, ALG_STYLE_ANY_STATE);
+        algui_menu_on_pick(slot.menu, [](alg_widget m, int32_t id, void* u) {
+            auto& a = *static_cast<IdeApp*>(u);
+            alg_window mw = alg_widget_window(m);
+            auto wit = a.win_ctx_menus.find(mw);
+            if (wit == a.win_ctx_menus.end()) return;
+            auto ait = wit->second.actions.find(id);
+            if (ait != wit->second.actions.end() && ait->second) {
+                auto fn = std::move(ait->second);
+                wit->second.actions.clear();
+                fn();
+            }
+        }, &app);
+    }
+
+    algui_menu_close(slot.menu);
+    algui_menu_clear(slot.menu);
+    slot.actions.clear();
+    style_ide_popup_menu(slot.menu, app.light_theme);
+    out_actions = &slot.actions;
+    return slot.menu;
+}
+
+int32_t add_window_menu_item(
+    alg_widget menu, std::unordered_map<int32_t, std::function<void()>>& actions,
+    const char* label, const char* shortcut, int32_t flags, std::function<void()> fn) {
+    if (!menu) return -1;
+    const int32_t id = algui_menu_add_item(menu, -1, label, flags);
+    if (id >= 0) {
+        if (shortcut && shortcut[0]) algui_menu_set_item_shortcut(menu, id, shortcut);
+        if ((flags & ALGUI_MENU_ITEM_DISABLED) == 0 && fn) {
+            actions[id] = std::move(fn);
+        }
+    }
+    return id;
+}
+
+void add_edit_box_standard_menu_items(
+    alg_widget menu, std::unordered_map<int32_t, std::function<void()>>& actions,
+    alg_widget ed, bool include_copy_all) {
+    alg_window win = alg_widget_window(ed);
+    const bool readonly =
+        alg_widget_style_number(ed, ALGUI_STYLE_READONLY, 0.0f, ALG_STYLE_ANY_STATE) != 0.0f;
+    const bool password =
+        alg_widget_style_number(ed, ALGUI_STYLE_PASSWORD, 0.0f, ALG_STYLE_ANY_STATE) != 0.0f;
+    int32_t sel_a = 0;
+    int32_t sel_b = 0;
+    algui_edit_box_selection(ed, &sel_a, &sel_b);
+    const bool has_sel = (sel_a != sel_b);
+    const char* raw_txt = alg_widget_get_text(ed);
+    const bool has_text = (raw_txt != nullptr && raw_txt[0] != '\0');
+    const bool can_undo = !readonly && (algui_edit_box_can_undo(ed) != 0);
+    const bool can_redo = !readonly && (algui_edit_box_can_redo(ed) != 0);
+    const bool has_clip = (win != 0) && (alg_clipboard_get_text(win, nullptr, 0) > 0);
+
+    add_window_menu_item(menu, actions, "撤销", "Ctrl+Z",
+                         can_undo ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                         [ed]() {
+                             if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                 (void)algui_edit_box_undo(ed);
+                                 algui_edit_box_focus(ed);
+                             }
+                         });
+    add_window_menu_item(menu, actions, "重做", "Ctrl+Y",
+                         can_redo ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                         [ed]() {
+                             if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                 (void)algui_edit_box_redo(ed);
+                                 algui_edit_box_focus(ed);
+                             }
+                         });
+    algui_menu_add_separator(menu, -1);
+
+    add_window_menu_item(menu, actions, "剪切", "Ctrl+X",
+                         (!readonly && !password && has_sel) ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                         [ed]() {
+                             if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                 (void)algui_edit_box_cut(ed);
+                                 algui_edit_box_focus(ed);
+                             }
+                         });
+    add_window_menu_item(menu, actions, "复制", "Ctrl+C",
+                         (!password && has_sel) ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                         [ed]() {
+                             if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                 (void)algui_edit_box_copy(ed);
+                                 algui_edit_box_focus(ed);
+                             }
+                         });
+    if (include_copy_all) {
+        add_window_menu_item(menu, actions, "复制全部", "",
+                             (!password && has_text) ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                             [ed]() {
+                                 if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                     if (alg_window w = alg_widget_window(ed)) {
+                                         const char* t = alg_widget_get_text(ed);
+                                         (void)alg_clipboard_set_text(w, t ? t : "");
+                                     }
+                                     algui_edit_box_focus(ed);
+                                 }
+                             });
+    }
+    add_window_menu_item(menu, actions, "粘贴", "Ctrl+V",
+                         (!readonly && has_clip) ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                         [ed]() {
+                             if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                 (void)algui_edit_box_paste(ed);
+                                 algui_edit_box_focus(ed);
+                             }
+                         });
+    add_window_menu_item(menu, actions, "删除", "Del",
+                         (!readonly && has_sel) ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                         [ed]() {
+                             if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                 (void)algui_edit_box_delete(ed);
+                                 algui_edit_box_focus(ed);
+                             }
+                         });
+    algui_menu_add_separator(menu, -1);
+
+    add_window_menu_item(menu, actions, "全选", "Ctrl+A",
+                         has_text ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                         [ed]() {
+                             if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                 (void)algui_edit_box_select_all(ed);
+                                 algui_edit_box_focus(ed);
+                             }
+                         });
+}
+
+struct PropRowCtxInfo {
+    std::string name;
+    std::string value;
+    bool read_only = false;
+    bool multiline_ellipsis = false;
+    bool has_action = false;
+    bool inline_editable = false;
+    bool can_paste_value = false;
+};
+
+bool resolve_prop_grid_row_info(const IdeApp& app, int32_t row, PropRowCtxInfo& out) {
+    if (!app.prop_grid || row < 0 || row >= algui_prop_grid_row_count(app.prop_grid)) return false;
+    const uint32_t flags = algui_prop_grid_get_flags(app.prop_grid, row);
+    out.read_only = (flags & ALGUI_PROP_FLAG_READ_ONLY) != 0u || app.debug_readonly || app.safe_view_only;
+
+    if (static_cast<size_t>(row) < app.live_props.size()) {
+        const auto& p = app.live_props[static_cast<size_t>(row)];
+        const bool has_bind = static_cast<size_t>(row) < app.live_prop_bindings.size();
+        const bool mixed = has_bind && app.live_prop_bindings[static_cast<size_t>(row)].mixed;
+        out.name = p.name;
+        out.value = (!mixed && !p.value_utf8.empty())
+            ? p.value_utf8
+            : read_prop_grid_row_display(app.prop_grid, row);
+        out.multiline_ellipsis = is_prop_multiline_text_ellipsis(p);
+        namespace abi = edk::abi;
+        out.has_action = out.multiline_ellipsis || p.is_customize ||
+                         p.kind == abi::PropertyKind::Font ||
+                         p.kind == abi::PropertyKind::FileName ||
+                         EdkFneHost::is_property_kind_blob_editable(p.kind) ||
+                         p.kind == abi::PropertyKind::Color ||
+                         p.kind == abi::PropertyKind::ColorBack ||
+                         p.kind == abi::PropertyKind::ColorTrans;
+        const bool text_or_num =
+            p.index < 0 || out.multiline_ellipsis ||
+            p.kind == abi::PropertyKind::Text ||
+            p.kind == abi::PropertyKind::Int ||
+            p.kind == abi::PropertyKind::Double ||
+            p.kind == abi::PropertyKind::DateTime ||
+            p.kind == abi::PropertyKind::FileName ||
+            (p.kind == abi::PropertyKind::EditPickText && p.choices.empty());
+        out.inline_editable = !out.read_only && text_or_num;
+        out.can_paste_value = out.inline_editable;
+        return true;
+    }
+
+    const char* nm = algui_prop_grid_row_name(app.prop_grid, row);
+    out.name = nm ? nm : "";
+    out.value = read_prop_grid_row_display(app.prop_grid, row);
+    out.inline_editable = !out.read_only;
+    out.can_paste_value = false;
+    return true;
+}
+
+} // namespace
+
+
+int32_t show_edit_box_context_menu(IdeApp& app, alg_widget edit_box, float wx, float wy) {
+    if (!edit_box || alg_widget_kind_of(edit_box) != ALG_WIDGET_EDIT_BOX) return 0;
+    alg_window win = alg_widget_window(edit_box);
+    if (!win) return 0;
+    std::unordered_map<int32_t, std::function<void()>>* actions = nullptr;
+    alg_widget m = prepare_window_context_menu(app, win, actions);
+    if (!m || !actions) return 0;
+
+    if (wx < 0.0f || wy < 0.0f) {
+        const alg_rect body = alg_widget_get_bounds(edit_box);
+        alg_rect cr{};
+        if (algui_edit_box_caret_rect(edit_box, &cr) != 0) {
+            wx = body.x + cr.x;
+            wy = body.y + cr.y + cr.h;
+        } else {
+            wx = body.x + 8.0f;
+            wy = body.y + 20.0f;
+        }
+    }
+
+    add_edit_box_standard_menu_items(m, *actions, edit_box, /*include_copy_all=*/true);
+    return algui_menu_popup(m, wx, wy);
+}
+
+
+void attach_edit_box_context_menu(IdeApp& app, alg_widget edit_box) {
+    if (!edit_box || alg_widget_kind_of(edit_box) != ALG_WIDGET_EDIT_BOX) return;
+    alg_widget_set_style_number(edit_box, ALGUI_STYLE_SELECTION_KEEP_ON_BLUR, 1.0f, ALG_STYLE_ANY_STATE);
+    algui_edit_box_on_context_menu(
+        edit_box,
+        [](alg_widget w, float wx, float wy, void* u) -> int32_t {
+            return show_edit_box_context_menu(*static_cast<IdeApp*>(u), w, wx, wy);
+        },
+        &app);
+}
+
+
+void attach_edit_box_context_menus_recursive(IdeApp& app, alg_widget root) {
+    if (!root) return;
+    if (alg_widget_kind_of(root) == ALG_WIDGET_EDIT_BOX) {
+        attach_edit_box_context_menu(app, root);
+    }
+    const int32_t n = alg_widget_child_count(root);
+    for (int32_t i = 0; i < n; ++i) {
+        attach_edit_box_context_menus_recursive(app, alg_widget_child_at(root, i));
+    }
+}
+
+
+bool copy_prop_grid_row_value(IdeApp& app, int32_t row) {
+    if (!app.window || !app.prop_grid) return false;
+    PropRowCtxInfo info{};
+    if (!resolve_prop_grid_row_info(app, row, info)) return false;
+    if (alg_clipboard_set_text(app.window, info.value.c_str()) == 0) return false;
+    sync_status_and_title(app, ("已复制属性「" + info.name + "」的值").c_str());
+    return true;
+}
+
+
+int32_t show_prop_grid_context_menu(IdeApp& app, int32_t row, float wx, float wy) {
+    if (!app.prop_grid || !app.window) return 0;
+    PropRowCtxInfo info{};
+    if (!resolve_prop_grid_row_info(app, row, info)) return 0;
+
+    alg_widget m = prepare_context_menu(app);
+    if (!m) return 0;
+
+    const int32_t editing_row = algui_prop_grid_editing_row(app.prop_grid);
+    alg_widget ed = (editing_row >= 0 && editing_row == row)
+        ? algui_prop_grid_edit_box(app.prop_grid)
+        : 0;
+
+    if (wx < 0.0f || wy < 0.0f) {
+        alg_rect rr{};
+        if (ed != 0) {
+            const alg_rect eb = alg_widget_get_bounds(ed);
+            alg_rect cr{};
+            if (algui_edit_box_caret_rect(ed, &cr) != 0) {
+                wx = eb.x + cr.x;
+                wy = eb.y + cr.y + cr.h;
+            } else {
+                wx = eb.x + 8.0f;
+                wy = eb.y + eb.h;
+            }
+        } else if (algui_prop_grid_row_rect(app.prop_grid, row, &rr) != 0) {
+            wx = rr.x + algui_prop_grid_name_column_width(app.prop_grid) + 12.0f;
+            wy = rr.y + rr.h;
+        } else {
+            const alg_rect gb = alg_widget_get_bounds(app.prop_grid);
+            wx = gb.x + 48.0f;
+            wy = gb.y + 24.0f;
+        }
+    }
+
+    if (ed != 0) {
+        // 正在行内编辑属性值：提供完整编辑框右键操作 + 整行属性快捷项
+        add_edit_box_standard_menu_items(m, app.ctx_actions, ed, /*include_copy_all=*/false);
+        algui_menu_add_separator(m, -1);
+
+        const std::string copy_name = info.name;
+        const std::string fallback_full = info.value;
+        const bool is_long_prop = info.multiline_ellipsis;
+        ctx_menu_add(app, -1, "复制属性值", "", 0, [&app, ed, copy_name, fallback_full, is_long_prop]() {
+            std::string val;
+            if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                const char* cur = alg_widget_get_text(ed);
+                val = cur ? cur : "";
+                // 若未修改且属于长文本属性，优先复制完整未截断值
+                if (is_long_prop && !fallback_full.empty() &&
+                    val == format_prop_single_line_preview(fallback_full)) {
+                    val = fallback_full;
+                }
+            } else {
+                val = fallback_full;
+            }
+            if (app.window) {
+                (void)alg_clipboard_set_text(app.window, val.c_str());
+                sync_status_and_title(app, ("已复制属性「" + copy_name + "」的值").c_str());
+            }
+            if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) algui_edit_box_focus(ed);
+        });
+        ctx_menu_add(app, -1, "复制属性名", "",
+                     copy_name.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
+                     [&app, ed, copy_name]() {
+                         if (app.window && !copy_name.empty()) {
+                             (void)alg_clipboard_set_text(app.window, copy_name.c_str());
+                             sync_status_and_title(app, ("已复制属性名「" + copy_name + "」").c_str());
+                         }
+                         if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) algui_edit_box_focus(ed);
+                     });
+        if (info.multiline_ellipsis && !info.read_only) {
+            algui_menu_add_separator(m, -1);
+            ctx_menu_add(app, -1, "编辑长文本 / 导入文本...", "", 0, [&app, row]() {
+                if (app.prop_grid) algui_prop_grid_commit_edit(app.prop_grid);
+                handle_prop_grid_action(app, row);
+            });
+        }
+        return algui_menu_popup(m, wx, wy);
+    }
+
+    // 非行内编辑态：提供属性值/属性名复制、粘贴属性值与打开编辑器
+    const std::string copy_name = info.name;
+    const std::string copy_val = info.value;
+    const bool has_clip = alg_clipboard_get_text(app.window, nullptr, 0) > 0;
+
+    ctx_menu_add(app, -1, "复制属性值", "Ctrl+C",
+                 copy_val.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
+                 [&app, copy_name, copy_val]() {
+                     if (app.window) {
+                         (void)alg_clipboard_set_text(app.window, copy_val.c_str());
+                         sync_status_and_title(app, ("已复制属性「" + copy_name + "」的值").c_str());
+                     }
+                 });
+    ctx_menu_add(app, -1, "复制属性名", "",
+                 copy_name.empty() ? ALGUI_MENU_ITEM_DISABLED : 0,
+                 [&app, copy_name]() {
+                     if (app.window && !copy_name.empty()) {
+                         (void)alg_clipboard_set_text(app.window, copy_name.c_str());
+                         sync_status_and_title(app, ("已复制属性名「" + copy_name + "」").c_str());
+                     }
+                 });
+    ctx_menu_add(app, -1, "粘贴属性值", "",
+                 (info.can_paste_value && has_clip) ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                 [&app, row, copy_name, is_multi = info.multiline_ellipsis]() {
+                     std::string clip = read_window_clipboard_utf8(app.window);
+                     if (clip.empty()) return;
+                     if (is_multi) {
+                         const bool win32_crlf = (active_designer(app).kind() == DesignerKind::Win32);
+                         clip = normalize_prop_text_newlines(clip, win32_crlf);
+                     } else {
+                         const size_t nl = clip.find_first_of("\r\n");
+                         if (nl != std::string::npos) clip.resize(nl);
+                     }
+                     if (apply_prop_grid_value_change(app, row, clip, ALGUI_PROP_COLOR_UNSET)) {
+                         sync_status_and_title(app, ("已粘贴到属性「" + copy_name + "」").c_str());
+                     }
+                 });
+
+    if (info.inline_editable || (info.has_action && !info.read_only)) {
+        algui_menu_add_separator(m, -1);
+    }
+    if (info.inline_editable) {
+        ctx_menu_add(app, -1, "编辑属性值", "F2", 0, [&app, row]() {
+            if (app.prop_grid) (void)algui_prop_grid_begin_edit(app.prop_grid, row);
+        });
+    }
+    if (info.has_action && !info.read_only) {
+        const char* act_label = info.multiline_ellipsis ? "编辑长文本 / 导入文本..." : "打开属性设置...";
+        ctx_menu_add(app, -1, act_label, "", 0, [&app, row]() {
+            handle_prop_grid_action(app, row);
+        });
+    }
+
+    return algui_menu_popup(m, wx, wy);
+}
+
+
 } // namespace easycore_ide

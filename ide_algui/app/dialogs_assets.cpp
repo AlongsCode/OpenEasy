@@ -1,5 +1,6 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_resource_utils.hpp"
+#include "ide_core/ide_text_utils.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -1074,108 +1075,7 @@ std::unique_ptr<DialogSession> open_folder_organize_dialog(IdeApp& app, bool sho
         show, out_zero_diag);
 }
 
-namespace {
-
-bool is_valid_utf8_bytes(std::string_view s) noexcept {
-    size_t i = 0;
-    const size_t n = s.size();
-    while (i < n) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80u) {
-            ++i;
-            continue;
-        }
-        size_t need = 0;
-        uint32_t cp = 0;
-        uint32_t min_cp = 0;
-        if ((c & 0xE0u) == 0xC0u) { need = 1; cp = c & 0x1Fu; min_cp = 0x80u; }
-        else if ((c & 0xF0u) == 0xE0u) { need = 2; cp = c & 0x0Fu; min_cp = 0x800u; }
-        else if ((c & 0xF8u) == 0xF0u) { need = 3; cp = c & 0x07u; min_cp = 0x10000u; }
-        else return false;
-        if (i + need >= n) return false;
-        for (size_t k = 1; k <= need; ++k) {
-            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
-            if ((cc & 0xC0u) != 0x80u) return false;
-            cp = (cp << 6) | (cc & 0x3Fu);
-        }
-        if (cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
-        i += need + 1;
-    }
-    return true;
-}
-
-void append_utf8_cp(std::string& out, uint32_t cp) {
-    if (cp < 0x80u) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800u) {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp < 0x10000u) {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp <= 0x10FFFFu) {
-        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
-}
-
-std::string normalize_text_to_lf(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '\r') {
-            if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
-            out.push_back('\n');
-        } else {
-            out.push_back(s[i]);
-        }
-    }
-    return out;
-}
-
-std::string decode_imported_text_file(std::string_view raw) {
-    if (raw.size() >= 3u &&
-        static_cast<unsigned char>(raw[0]) == 0xEFu &&
-        static_cast<unsigned char>(raw[1]) == 0xBBu &&
-        static_cast<unsigned char>(raw[2]) == 0xBFu) {
-        return normalize_text_to_lf(raw.substr(3));
-    }
-    if (raw.size() >= 2u &&
-        ((static_cast<unsigned char>(raw[0]) == 0xFFu && static_cast<unsigned char>(raw[1]) == 0xFEu) ||
-         (static_cast<unsigned char>(raw[0]) == 0xFEu && static_cast<unsigned char>(raw[1]) == 0xFFu))) {
-        const bool le = (static_cast<unsigned char>(raw[0]) == 0xFFu);
-        std::string utf8;
-        utf8.reserve(raw.size());
-        for (size_t i = 2; i + 1 < raw.size(); i += 2) {
-            const uint16_t u1 = le
-                ? static_cast<uint16_t>(static_cast<unsigned char>(raw[i]) | (static_cast<unsigned char>(raw[i + 1]) << 8))
-                : static_cast<uint16_t>((static_cast<unsigned char>(raw[i]) << 8) | static_cast<unsigned char>(raw[i + 1]));
-            uint32_t cp = u1;
-            if (u1 >= 0xD800u && u1 <= 0xDBFFu && i + 3 < raw.size()) {
-                const uint16_t u2 = le
-                    ? static_cast<uint16_t>(static_cast<unsigned char>(raw[i + 2]) | (static_cast<unsigned char>(raw[i + 3]) << 8))
-                    : static_cast<uint16_t>((static_cast<unsigned char>(raw[i + 2]) << 8) | static_cast<unsigned char>(raw[i + 3]));
-                if (u2 >= 0xDC00u && u2 <= 0xDFFFu) {
-                    cp = 0x10000u + ((static_cast<uint32_t>(u1 - 0xD800u) << 10) | static_cast<uint32_t>(u2 - 0xDC00u));
-                    i += 2;
-                }
-            }
-            append_utf8_cp(utf8, cp);
-        }
-        return normalize_text_to_lf(utf8);
-    }
-    if (is_valid_utf8_bytes(raw)) {
-        return normalize_text_to_lf(raw);
-    }
-    return normalize_text_to_lf(eobjparse::text::GbkToUtf8(raw));
-}
-
-} // namespace
-
-/// DLG 592：长文本输入对话框（支持组件文本型属性多行编辑、从磁盘导入 UTF-8/GBK/UTF-16 文本、以及新建工程长文本常量）
+/// DLG 592：长文本输入对话框（支持组件文本型属性多行编辑、从磁盘导入 UTF-8/GBK/GB18030/UTF-16/UTF-32/Big5/Shift-JIS 文本、以及新建工程长文本常量）
 std::unique_ptr<DialogSession> open_long_text_dialog(
     IdeApp& app, bool show, bool* out_zero_diag,
     const std::string& initial_text_utf8,
@@ -1189,6 +1089,7 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
         alg_widget info = 0;
         std::function<void(const std::string&)> on_confirm;
         std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+        std::string last_encoding;
 
         void sync_info() const {
             if (!info || !memo) return;
@@ -1198,9 +1099,12 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
             for (char ch : sv) {
                 if (ch == '\n') ++lines;
             }
-            const std::string msg = "行数：" + std::to_string(lines) +
-                                    "  ·  字节：" + std::to_string(sv.size()) +
-                                    "  ·  提示：回车换行，Ctrl+Enter 确认，Esc 取消";
+            std::string msg = "行数：" + std::to_string(lines) +
+                              "  ·  字节：" + std::to_string(sv.size());
+            if (!last_encoding.empty()) {
+                msg += "  ·  编码：" + last_encoding;
+            }
+            msg += "  ·  提示：右键复制/粘贴，回车换行，Ctrl+Enter 确认，Esc 取消";
             alg_widget_set_text(info, msg.c_str());
         }
 
@@ -1260,7 +1164,7 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
         ? title_override_utf8
         : (prop_mode ? std::string("请输入文本:") : std::string("请输入长文本常量"));
     auto st = std::make_shared<State>(State{&app, nullptr, 0, 0, std::move(on_confirm)});
-    const std::string init_lf = normalize_text_to_lf(initial_text_utf8);
+    const std::string init_lf = core::normalize_text_to_lf(initial_text_utf8);
 
     return open_json_dialog(
         app.engine, app.window, "long_text", dlg_title.c_str(), 552, 384, true,
@@ -1277,6 +1181,7 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
                 if (prop_mode || !init_lf.empty()) {
                     alg_widget_set_text(st->memo, init_lf.c_str());
                 }
+                if (st->app) attach_edit_box_context_menu(*st->app, st->memo);
                 algui_edit_box_focus(st->memo);
                 algui::EditBox(st->memo).on_change(
                     [](alg_widget, void* u) {
@@ -1288,6 +1193,7 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
                     [](alg_widget, int32_t key, int32_t shift, int32_t ctrl, int32_t alt, void* u) -> int32_t {
                         auto* s = static_cast<State*>(u);
                         if (!s || !s->sess) return 0;
+                        if (algui_popup_top() != 0) return 0;
                         if (key == ALG_KEY_ENTER && ctrl != 0 && alt == 0) {
                             s->commit_and_close();
                             return 1;
@@ -1318,11 +1224,13 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
                         if (ifs) {
                             std::ostringstream oss;
                             oss << ifs.rdbuf();
-                            const std::string content = decode_imported_text_file(oss.str());
+                            std::string detected_enc;
+                            const std::string content = core::decode_imported_text_file(oss.str(), &detected_enc);
+                            st->last_encoding = detected_enc;
                             alg_widget_set_text(st->memo, content.c_str());
                             st->sync_info();
                             log_out(*st->app, ALG_CONSOLE_INFO,
-                                    "已导入文本文件 (" + std::to_string(content.size()) + " 字节): " + p);
+                                    "已导入文本文件 [" + detected_enc + "] (" + std::to_string(content.size()) + " 字节): " + p);
                         }
                     },
                     true, sess.win);

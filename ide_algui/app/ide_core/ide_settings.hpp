@@ -343,7 +343,7 @@ struct IdeAiModelProfile {
     std::string api_key;                    // 留空时运行期回退环境变量 EASYCORE_AI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
     std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"
     int32_t     context_window = 128000;    // 上下文窗口上限（token），限制 4096..2000000
-    int32_t     max_tokens = 4096;          // 单次最大输出 token，限制 16..65536
+    int32_t     max_tokens = 8192;          // 单次最大输出 token，限制 16..65536
     bool        supports_vision = false;    // 是否支持多模态图片输入
 
     bool operator==(const IdeAiModelProfile&) const = default;

@@ -579,7 +579,7 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             mig_active != nullptr &&
             mig_active->model == "deepseek-chat" &&
             mig_active->context_window == 128000 &&
-            mig_active->max_tokens == 4096 &&
+            mig_active->max_tokens == 8192 &&
             !mig_active->supports_vision &&
             migrated.model == "deepseek-chat" &&
             migrated.base_url == "https://api.deepseek.com/v1",
@@ -950,6 +950,160 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
         req(eproj_w.ok && pdoc.raw.userInfo.programName == "AI模块工程V2" &&
             readd.ok && rm_res.ok && rm_res.mutated_project && pdoc.raw.moduleRecords.modules.empty(),
             "AI write_project_file 修改 .eproj 清单与 manage_module remove");
+    }
+
+    // 5) 纯文本 Win32 .ui.ez：保存不再写入固定 dataType 槽位号、打开自动修复旧错槽 dataType、未知组件类型严格报错 E2205
+    {
+        const fs::path wdir = tmp / "pure_text_win32_ui";
+        fs::remove_all(wdir, ec);
+        fs::create_directories(wdir, ec);
+        IdeProjectDoc wdoc;
+        CoreLibraryMeta rt; rt.guid = edk::abi::kErtLibraryGuid; rt.name = "ERT"; rt.major_ver = 1;
+        create_new_project(ProjectTemplateKind::WinForm, "纯文本窗体测试", rt, wdoc);
+        // 追加一个“按钮”子组件
+        const uint32_t btn_dt = resolve_type_name(wdoc.raw, sdk, "按钮");
+        if (!wdoc.raw.resource.forms.empty() && btn_dt != 0u) {
+            auto& form = wdoc.raw.resource.forms.front();
+            eobjparse::sections::FormUnit bu{};
+            bu.id = allocate_project_id(wdoc.raw, edk::ids::kKindFormUnit);
+            bu.parent = form.units.front().id;
+            bu.dataType = btn_dt;
+            bu.name = "按钮_测试";
+            bu.left = 10; bu.top = 20; bu.width = 96; bu.height = 32;
+            bu.flags = static_cast<uint32_t>(edk::form::UnitFlag::Visible);
+            bu.cursorData.resize(4u);
+            bu.complete = true;
+            form.units.front().childIds.push_back(bu.id);
+            form.units.push_back(std::move(bu));
+        }
+        EzSaveOptions sopt;
+        sopt.emit_ui_dsl = true;
+        fs::path out_ep;
+        std::string serr;
+        const bool saved_ok = save_project_as_ez_dir(wdoc, sdk, wdir, sopt, serr, &out_ep);
+        std::string saved_ui;
+        if (saved_ok) {
+            std::ifstream ifs(wdir / "src" / utf8_to_fs_path("_启动窗口.ui.ez"), std::ios::binary);
+            std::ostringstream oss;
+            oss << ifs.rdbuf();
+            saved_ui = oss.str();
+        }
+        const bool no_datatype_written = saved_ok && !saved_ui.empty() &&
+                                         saved_ui.find("dataType") == std::string::npos &&
+                                         saved_ui.find("按钮 按钮_测试") != std::string::npos;
+
+        // 模拟旧版漂移槽位：把 dataType: 262145 / 262155 (0x0004xxxx，超界槽位 4) 注入 .ui.ez，验证重载按纯文本自愈到实际 win32 槽位
+        const std::string stale_ui =
+            "@后端: win32\n"
+            "@程序集: 窗口程序集_启动窗口\n\n"
+            "窗口 _启动窗口 {\n"
+            "    左: 50, 顶: 50, 宽: 400, 高: 300\n"
+            "    dataType: 262145\n\n"
+            "    按钮 按钮_测试 {\n"
+            "        左: 10, 顶: 20, 宽: 96, 高: 32\n"
+            "        dataType: 262155\n"
+            "    }\n"
+            "}\n";
+        write_test_file(wdir / "src" / utf8_to_fs_path("_启动窗口.ui.ez"), stale_ui);
+        IdeProjectDoc healed_doc;
+        std::string herr;
+        const bool healed_ok = load_project_from_ez_dir(out_ep, sdk, healed_doc, nullptr, herr, StatementPolicy::RequireCompiled);
+        const uint32_t expected_root = 0x00020001u;
+        const bool slots_healed = healed_ok && !healed_doc.raw.resource.forms.empty() &&
+                                  healed_doc.raw.resource.forms.front().units.size() == 2u &&
+                                  healed_doc.raw.resource.forms.front().units[0].dataType == expected_root &&
+                                  healed_doc.raw.resource.forms.front().units[1].dataType == btn_dt &&
+                                  (healed_doc.raw.resource.forms.front().units[1].dataType >> 16u) != 4u;
+
+        // 未知组件类型：RequireCompiled 严格模式下必须报错 E2205，而不是静默吞掉
+        const std::string unknown_ui =
+            "@后端: win32\n"
+            "@程序集: 窗口程序集_启动窗口\n\n"
+            "窗口 _启动窗口 {\n"
+            "    左: 50, 顶: 50, 宽: 400, 高: 300\n\n"
+            "    不存在的未来组件 组件1 {\n"
+            "        左: 10, 顶: 20, 宽: 96, 高: 32\n"
+            "    }\n"
+            "}\n";
+        write_test_file(wdir / "src" / utf8_to_fs_path("_启动窗口.ui.ez"), unknown_ui);
+        IdeProjectDoc bad_doc;
+        std::string berr;
+        const bool bad_failed = !load_project_from_ez_dir(out_ep, sdk, bad_doc, nullptr, berr, StatementPolicy::RequireCompiled) &&
+                                berr.find("E2205") != std::string::npos &&
+                                berr.find("不存在的未来组件") != std::string::npos;
+
+        req(no_datatype_written && slots_healed && bad_failed,
+            "纯文本 Win32 .ui.ez 去固定索引保存、错槽 dataType 自动自愈与未知组件 E2205 严格报错");
+    }
+
+    // 6) AI 助手抗中断与续接回归：SSE 中途断流检测、reasoning_content 工具链回传、length 截断/空回复/断流自动续接与 503 自动重试
+    {
+        // 6a) SSE 收到半截流后既无 [DONE] 也无 finish_reason -> 判定为 stream_truncated 失败
+        AiSseStreamParser trunc_p(AiProtocol::OpenAiCompat);
+        trunc_p.feed("data: {\"choices\":[{\"delta\":{\"content\":\"说到一半\"},\"finish_reason\":null}]}\n\n");
+        AiCompletionResponse trunc_r;
+        const bool trunc_detected = !trunc_p.finish(trunc_r) && !trunc_r.ok &&
+                                    trunc_r.finish_reason == "stream_truncated" &&
+                                    trunc_r.text == "说到一半";
+
+        // 6b) OpenAiCompat 请求体在带 tool_calls 的 assistant 消息中保留 reasoning_content（兼容 DeepSeek 思考模式）
+        AiCompletionRequest rc_req;
+        rc_req.settings.protocol = "openai_compat";
+        rc_req.settings.model = "deepseek-reasoner";
+        rc_req.messages = {
+            {AiMessageRole::User, "检查", "", {}, "", ""},
+            {AiMessageRole::Assistant, "", "先查工程结构", {{"c1", "get_project_overview", "{}"}}, "", ""},
+            {AiMessageRole::Tool, R"({"ok":true})", "", {}, "c1", "get_project_overview"},
+        };
+        std::string rc_err;
+        const std::string rc_body = build_ai_request_body_json(rc_req, &rc_err);
+        const bool rc_echo_ok = rc_err.empty() &&
+                                rc_body.find("\"reasoning_content\":\"先查工程结构\"") != std::string::npos;
+
+        // 6c) run_turn 自动恢复链路：第1次 503 瞬态重试 -> 第2次仅思考空正文自动轻推 -> 第3次 length 截断自动续接 -> 第4次正常结束
+        IdeAiSettings rcfg;
+        rcfg.protocol = "openai_compat";
+        rcfg.model = "deepseek-reasoner";
+        rcfg.max_turns = 10;
+        int call_no = 0;
+        AiAgentSession rsess;
+        rsess.set_completion_fn([&](const AiCompletionRequest&, const AiStreamCallbacks& scb, std::atomic<bool>*) {
+            ++call_no;
+            AiCompletionResponse r;
+            if (call_no == 1) {
+                // 瞬态 503（无可见文本）-> 触发同一步自动重试
+                r.ok = false;
+                r.http_status = 503;
+                r.error = "HTTP 503 Service Unavailable";
+                return r;
+            }
+            if (call_no == 2) {
+                // 仅有思考内容、正文和工具均为空 -> 触发自动轻推
+                r.ok = true;
+                r.reasoning = "思考一下";
+                r.finish_reason = "stop";
+                return r;
+            }
+            if (call_no == 3) {
+                // 输出被 max_tokens 截断 -> 触发自动续接
+                r.ok = true;
+                r.text = "前半段答案，";
+                r.finish_reason = "length";
+                if (scb.on_text_delta) scb.on_text_delta(r.text);
+                return r;
+            }
+            r.ok = true;
+            r.text = "后半段补充完毕。";
+            r.finish_reason = "stop";
+            if (scb.on_text_delta) scb.on_text_delta(r.text);
+            return r;
+        });
+        IdeProjectDoc rdoc;
+        CoreLibraryMeta rrt; rrt.guid = edk::abi::kErtLibraryGuid; rrt.name = "ERT"; rrt.major_ver = 1;
+        create_new_project(ProjectTemplateKind::WinConsole, "AI抗中断测试", rrt, rdoc);
+        const auto rturn = rsess.run_turn("请分析并回答", rcfg, rdoc, ai_sdk, AiHostHooks{});
+        req(trunc_detected && rc_echo_ok && call_no == 4 && rturn.ok && rturn.final_text == "后半段补充完毕。",
+            "AI SSE 断流探测、DeepSeek reasoning_content 回传与 503/空回复/length 自动续接恢复");
     }
 }
 

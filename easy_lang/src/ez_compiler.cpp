@@ -1187,6 +1187,8 @@ void populate_win32_unit_from_json(yyjson_val* node,
                                    uint32_t parent_id,
                                    const std::string& form_name,
                                    uint32_t win32_root_dt,
+                                   size_t project_lib_count,
+                                   bool lenient_unknown_types,
                                    const std::filesystem::path& root_dir,
                                    std::vector<eobjparse::sections::FormUnit>& units,
                                    const std::function<uint32_t(uint32_t)>& alloc_id,
@@ -1263,22 +1265,37 @@ void populate_win32_unit_from_json(yyjson_val* node,
             }
         }
     }
-    if (yyjson_val* dt_v = yyjson_obj_get(node, "dataType")) {
-        if (yyjson_is_uint(dt_v)) {
-            u.dataType = static_cast<uint32_t>(yyjson_get_uint(dt_v));
-        } else if (yyjson_is_sint(dt_v) && yyjson_get_sint(dt_v) > 0) {
-            u.dataType = static_cast<uint32_t>(yyjson_get_sint(dt_v));
+    const std::string type_name = get_json_str(node, "type");
+    const bool is_placeholder_type = type_name.empty() || type_name.starts_with("组件_");
+    // 纯文本类型优先：按当前工程实际支持库槽位动态解析，彻底避免旧 dataType 固定槽位号随支持库增删漂移。
+    if (is_root) {
+        u.dataType = win32_root_dt;
+    } else if (!is_placeholder_type && resolve_ext_type) {
+        u.dataType = resolve_ext_type(type_name);
+    }
+    if (u.dataType == 0u && is_placeholder_type) {
+        uint32_t legacy_dt = 0u;
+        if (yyjson_val* dt_v = yyjson_obj_get(node, "dataType")) {
+            if (yyjson_is_uint(dt_v)) {
+                legacy_dt = static_cast<uint32_t>(yyjson_get_uint(dt_v));
+            } else if (yyjson_is_sint(dt_v) && yyjson_get_sint(dt_v) > 0) {
+                legacy_dt = static_cast<uint32_t>(yyjson_get_sint(dt_v));
+            }
+        }
+        const uint32_t slot_1b = legacy_dt >> 16u;
+        if (legacy_dt != 0u && slot_1b >= 1u && static_cast<size_t>(slot_1b) <= project_lib_count) {
+            u.dataType = legacy_dt;
         }
     }
     if (u.dataType == 0u) {
-        if (is_root) {
-            u.dataType = win32_root_dt;
-        } else if (resolve_ext_type) {
-            const std::string type_name = get_json_str(node, "type");
-            if (!type_name.empty()) {
-                u.dataType = resolve_ext_type(type_name);
-            }
-        }
+        if (!lenient_unknown_types) ok = false;
+        diags.push_back(EzDiagnostic{
+            SourceLocation{ui_rel, 1, 1},
+            "E2205",
+            "找不到组件类型「" + (type_name.empty() ? std::string("窗口") : type_name) +
+                "」（组件 " + u.name + "），请确认工程已引用对应支持库",
+            !lenient_unknown_types,
+        });
     }
     if (u.cursorData.empty()) {
         u.cursorData.resize(4u);
@@ -1300,8 +1317,8 @@ void populate_win32_unit_from_json(yyjson_val* node,
         yyjson_arr_foreach(children, i, max, child) {
             const size_t child_idx = units.size();
             populate_win32_unit_from_json(
-                child, false, my_id, form_name, win32_root_dt, root_dir, units,
-                alloc_id, resolve_ext_type, ui_rel, strict_win32_blobs, diags, ok, depth + 1);
+                child, false, my_id, form_name, win32_root_dt, project_lib_count, lenient_unknown_types,
+                root_dir, units, alloc_id, resolve_ext_type, ui_rel, strict_win32_blobs, diags, ok, depth + 1);
             if (child_idx < units.size()) {
                 int32_t tp = 0;
                 if (yyjson_val* tpv = yyjson_obj_get(child, "tabPage"); tpv && yyjson_is_num(tpv)) {
@@ -2318,6 +2335,29 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
     std::unordered_set<std::string> seen_form_names;
     bool saw_algui_ui = false;
     bool saw_win32_ui = false;
+    std::vector<std::string> ui_referenced_libs;
+    std::unordered_set<std::string> ui_referenced_libs_seen;
+    auto record_ui_lib = [&](std::string_view raw_stem) {
+        const std::string stem = to_lower_ascii(strip_lib_stem(trim_sv(raw_stem)));
+        if (stem.empty() || stem == "ert" || stem == "krnln" || stem == "win32" || stem == "algui") return;
+        if (ui_referenced_libs_seen.insert(stem).second) {
+            ui_referenced_libs.push_back(stem);
+        }
+    };
+    auto collect_qualified_unit_libs = [&](auto&& self, yyjson_val* node, unsigned depth) -> void {
+        if (!node || !yyjson_is_obj(node) || depth > 64u) return;
+        const std::string t = get_json_str(node, "type");
+        if (const size_t sep = t.find("::"); sep != std::string::npos && sep > 0u) {
+            record_ui_lib(std::string_view(t).substr(0, sep));
+        }
+        if (yyjson_val* ch = yyjson_obj_get(node, "children"); ch && yyjson_is_arr(ch)) {
+            size_t ci = 0, cm = 0;
+            yyjson_val* item = nullptr;
+            yyjson_arr_foreach(ch, ci, cm, item) {
+                self(self, item, depth + 1u);
+            }
+        }
+    };
 
     for (const size_t idx : ordered_ui) {
         const auto& ui = ui_inputs[idx];
@@ -2366,6 +2406,17 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
         if (is_algui) saw_algui_ui = true;
         else saw_win32_ui = true;
 
+        if (yyjson_val* us = yyjson_obj_get(jroot, "using"); us && yyjson_is_arr(us)) {
+            size_t ui_i = 0, ui_m = 0;
+            yyjson_val* uval = nullptr;
+            yyjson_arr_foreach(us, ui_i, ui_m, uval) {
+                if (yyjson_is_str(uval)) {
+                    record_ui_lib(std::string_view(yyjson_get_str(uval), yyjson_get_len(uval)));
+                }
+            }
+        }
+        collect_qualified_unit_libs(collect_qualified_unit_libs, yyjson_obj_get(jroot, "window"), 0u);
+
         DecodedUiForm df;
         df.rel = rel;
         df.stem = default_name;
@@ -2399,6 +2450,15 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
             dep.minor = 0;
             finalize_and_push_lib(std::move(dep));
             injected = true;
+        }
+        for (const std::string& lib_stem : ui_referenced_libs) {
+            if (!has_lib_stem(lib_stem)) {
+                eobjparse::sections::LibraryDescriptor dep;
+                dep.file = lib_stem;
+                dep.name = lib_stem;
+                finalize_and_push_lib(std::move(dep));
+                injected = true;
+            }
         }
         if (injected) {
             sync_lib_reqs();
@@ -2553,7 +2613,8 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                 (win32_root_dt & 0xFFFF0000u) ? ((win32_root_dt & 0xFFFF0000u) | 3u) : edk::ids::kFormMenuDataType;
             if (yyjson_val* win_obj = yyjson_obj_get(jroot, "window"); win_obj && yyjson_is_obj(win_obj)) {
                 populate_win32_unit_from_json(
-                    win_obj, true, 0u, df.fname, win32_root_dt, root_dir, form.units,
+                    win_obj, true, 0u, df.fname, win32_root_dt, proj.program.libraries.size(),
+                    opts.lenient_unknown_types, root_dir, form.units,
                     alloc_id, resolve_ext_type, df.rel, opts.strict_win32_blobs, out.diagnostics, out.ok);
             } else {
                 eobjparse::sections::FormUnit ru;

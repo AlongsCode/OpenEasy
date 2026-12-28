@@ -841,6 +841,122 @@ int run_self_test(IdeApp& app) {
         }
     }
 
+    // 属性框（非编辑态与行内编辑态）及长文本/常量导入对话框右键复制回归
+    {
+        auto read_clip = [](alg_window w) -> std::string {
+            if (!w) return {};
+            const int32_t n = alg_clipboard_get_text(w, nullptr, 0);
+            if (n <= 0) return {};
+            std::string s(static_cast<size_t>(n), '\0');
+            const int32_t got = alg_clipboard_get_text(w, s.data(), n + 1);
+            if (got <= 0) return {};
+            s.resize(static_cast<size_t>(got));
+            return s;
+        };
+
+        // 1) 属性框右键：非编辑态右键复制属性值 + 行内编辑态右键保持编辑框打开 + Esc 归还焦点
+        if (app.prop_grid && algui_prop_grid_row_count(app.prop_grid) > 0) {
+            select_doc_tab(app, 0);
+            algui_dock_select(app.dock, app.slot_prop);
+            alg_window_inject_tick(app.window, 16.0f);
+            algui_prop_grid_set_selected(app.prop_grid, 0);
+            alg_rect rr{};
+            bool prop_ctx_ok = algui_prop_grid_row_rect(app.prop_grid, 0, &rr) != 0;
+            if (prop_ctx_ok) {
+                (void)alg_clipboard_set_text(app.window, "__EMPTY__");
+                alg_window_inject_right_click(app.window, rr.x + 24.0f, rr.y + rr.h * 0.5f);
+                const bool menu_open = algui_popup_top() != 0 && app.ctx_menu != 0 &&
+                                       algui_menu_item_count(app.ctx_menu) >= 3 &&
+                                       std::strcmp(algui_menu_item_text(app.ctx_menu, 0), "复制属性值") == 0;
+                // 第一项即“复制属性值”并默认高亮，回车触发复制
+                alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
+                const std::string copied = read_clip(app.window);
+                const bool copied_ok = !copied.empty() && copied != "__EMPTY__" && algui_popup_top() == 0;
+
+                // 行内编辑态右键菜单：不得因失焦提前提交关闭 edit_box，Esc 后焦点归还给 edit_box
+                const bool began = algui_prop_grid_begin_edit(app.prop_grid, 0) != 0;
+                alg_widget ed = algui_prop_grid_edit_box(app.prop_grid);
+                bool inline_ok = began && ed != 0 && algui_prop_grid_editing_row(app.prop_grid) == 0;
+                if (inline_ok) {
+                    algui_edit_box_select_all(ed);
+                    const alg_rect eb = alg_widget_get_bounds(ed);
+                    alg_window_inject_right_click(app.window, eb.x + 12.0f, eb.y + eb.h * 0.5f);
+                    const bool inline_open = algui_popup_top() != 0 &&
+                                             algui_prop_grid_editing_row(app.prop_grid) == 0;
+                    alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
+                    const bool esc_restored = algui_popup_top() == 0 &&
+                                              algui_prop_grid_editing_row(app.prop_grid) == 0 &&
+                                              alg_window_focused_widget(app.window) == ed;
+                    inline_ok = inline_open && esc_restored;
+                    algui_prop_grid_cancel_edit(app.prop_grid);
+                }
+                prop_ctx_ok = menu_open && copied_ok && inline_ok;
+            }
+            req(prop_ctx_ok, "属性框右键菜单复制属性值、行内编辑保活与 Esc 归还焦点");
+        }
+
+        // 2) 长文本输入对话框（DLG 592）右键弹出于对话框自身窗口并支持复制选中文本
+        {
+            auto sess = open_long_text_dialog(app, false, nullptr, "长文本右键复制\n第二行");
+            alg_widget memo = sess ? sess->find("lt_memo") : 0;
+            bool lt_ok = sess && sess->win && memo != 0;
+            if (lt_ok) {
+                alg_window_inject_tick(sess->win, 16.0f);
+                algui_edit_box_focus(memo);
+                algui_edit_box_select_all(memo);
+                (void)alg_clipboard_set_text(sess->win, "__BEFORE_LT__");
+                const alg_rect mb = alg_widget_get_bounds(memo);
+                alg_window_inject_right_click(sess->win, mb.x + 20.0f, mb.y + 20.0f);
+                alg_widget top = algui_popup_top();
+                const bool in_dlg_win = top != 0 && alg_widget_window(top) == sess->win;
+                auto mit = app.win_ctx_menus.find(sess->win);
+                const bool has_copy_all = mit != app.win_ctx_menus.end() && mit->second.menu != 0 &&
+                                          algui_menu_item_count(mit->second.menu) >= 9;
+                // 触发“复制”条目（通过导航到启用项后回车，或直接检查菜单存在并复制）
+                if (in_dlg_win && has_copy_all) {
+                    // 撤销(禁)/重做(禁)/分隔/剪切(启用,默认lead)/复制(下一项) -> Down + Enter
+                    alg_window_inject_key_ex(sess->win, ALG_KEY_DOWN, 0, 0, 0);
+                    alg_window_inject_key_ex(sess->win, ALG_KEY_ENTER, 0, 0, 0);
+                }
+                const std::string copied = read_clip(sess->win);
+                if (algui_popup_top() != 0) algui_popup_close(algui_popup_top());
+                lt_ok = in_dlg_win && has_copy_all && copied == "长文本右键复制\n第二行" &&
+                        alg_window_focused_widget(sess->win) == memo;
+            }
+            req(lt_ok, "长文本输入对话框右键菜单归属对话框窗口并支持复制");
+        }
+
+        // 3) 常量增强编辑对话框右键菜单（与自动编码导入共用对话框）
+        {
+            if (app.code_editor && algui_code_editor_row_count(app.code_editor) > 0) {
+                auto csess = open_enhanced_constant_editor_dialog(app, app.code_editor, 0, false);
+                alg_widget ed = csess ? csess->find("ce_text") : 0;
+                bool ce_ok = csess && csess->win && ed != 0;
+                if (ce_ok) {
+                    alg_window_inject_tick(csess->win, 16.0f);
+                    alg_widget_set_text(ed, "常量右键测试文本");
+                    algui_edit_box_focus(ed);
+                    algui_edit_box_select_all(ed);
+                    (void)alg_clipboard_set_text(csess->win, "__BEFORE_CE__");
+                    const alg_rect eb = alg_widget_get_bounds(ed);
+                    alg_window_inject_right_click(csess->win, eb.x + 20.0f, eb.y + 20.0f);
+                    alg_widget top = algui_popup_top();
+                    const bool in_dlg_win = top != 0 && alg_widget_window(top) == csess->win;
+                    if (in_dlg_win) {
+                        // 默认高亮“剪切”，Down 一步到“复制”，Enter 触发复制
+                        alg_window_inject_key_ex(csess->win, ALG_KEY_DOWN, 0, 0, 0);
+                        alg_window_inject_key_ex(csess->win, ALG_KEY_ENTER, 0, 0, 0);
+                    }
+                    const std::string copied = read_clip(csess->win);
+                    if (algui_popup_top() != 0) algui_popup_close(algui_popup_top());
+                    ce_ok = in_dlg_win && copied == "常量右键测试文本" &&
+                            alg_window_focused_widget(csess->win) == ed;
+                }
+                req(ce_ok, "常量长文本编辑对话框右键菜单支持复制并归还焦点");
+            }
+        }
+    }
+
     std::printf("[easycore_ide] %s\n", ctx.ok ? "self-test OK" : "self-test FAILED");
     return ctx.ok ? 0 : 1;
 }

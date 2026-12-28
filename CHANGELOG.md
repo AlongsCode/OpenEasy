@@ -4,6 +4,23 @@
 
 ---
 
+## Beta 0.2.7 (2026-12-29)
+
+1. 编译器、SDK 与迁移器核心升级（`easycl` / `edk` / `ert` / `easy_migrate`）：
+   - **完整 6 种 `@调用约定` 与 `--static-lib` / `@静态调用`**：支持 `默认` / `C调用` / `系统调用` / `快速调用` / `对象调用` / `向量调用`（含 x86 `x86_vectorcallcc` 自动放行 SSE2 与 `.def` 修饰导出）；新增 `@静态调用` 与 `--static-lib` 静态库编译，支持直接链接 `.lib` / `.obj` / `.a` / `.o` 及跨平台无后缀静态库名，动态/静态/Linux/Android 全链路打通；
+   - **死循环检查可配置与更精准退出识别**：`easycl` 新增 `--check-dead-loop` / `--no-check-dead-loop`，并将 `结束()`、`返回错误()` 纳入合法循环退出路径，IDE「系统配置」同步提供勾选开关；
+   - **彻底脱离旧版易语言 `tools\link.ini` 与 VC6 环境污染**：Windows x86/x64 静态与动态编译统一走 LLVM `lld-link`，删除全部残留 VC6 / `link.ini` 死代码，自动过滤宿主机 `VC98\LIB` 并清空 `LINK` / `_LINK_` / `LIBPATH`；
+   - **工具链探测单源化与 `easycl doctor` 自检**：`easycl` 与 `easy_toolchain` 共用 `desktop_paths.hpp`，自动遍历所有 VS/BuildTools 与 MSVC 版本目录、校验 Clang ≥ LLVM 15、统一 `tools/llvm/bin` 优先，彻底消除“检测显示已就绪但编译报错/缺 `libcmt.lib`”；终端直接运行 `easycl doctor` 即可输出全平台工具链状态；
+   - **统一 `OPENEASY_HOME` 与便携模式锁死**：`easycl` / `EasyLens` / `easy_fne_host` 统一以“便携锁死 > 随附目录 > `OPENEASY_HOME` > 历史变量（带目录校验）”解析路径，支持命令行零参数直接调用，`.ec` 易模块编译同步透传 `--toolchain`；
+   - **64 位与旧假设收口**：放开 Windows 易模块 `--debug --x64` 调试运行；`强制交换变量` 按 32/64 位目标指针宽度计算 `文本型`/`字节集`/`子程序指针`/`平台整数型`/数组槽宽；迁移器自动把旧 `.DLL命令` `@` 前缀规范化为 `.属性 调用约定, C调用`。
+2. 易镜 IDE 体验与兼容性改进（`EasyLens` / `AlGUI`）：
+   - **Windows 原生现代文件对话框**：IDE 内全部打开/保存/编译输出/目录选择对话在 Windows 下切换为原生 `IFileOpenDialog` / `IFileSaveDialog`（Linux 与无头自测保留 AlGUI 对话框）；
+   - **对齐原版交互习惯**：调试运行中关闭/切换工程弹出「当前正在调试易程序，请问要中止调试吗？」确认框；代码编辑器左侧槽改为原版选行/拖选、`F9` 或双击槽位下断点，并支持鼠标直接选中程序集表头（保留删除保护）；
+   - **修复 `ECL-TOOLCHAIN` 误报**：仅当链接器明确报找不到 CRT/SDK 库时触发工具链缺失诊断，避免命令行回显误判。
+3. Win32 支持库修复（`CnCalendar` / `iext3`，`win32` + `win64` 同步更新）：
+   - **农历月历（`CnCalendar`）**：恢复原版蓝紫标题/浅黄日期格/绿色选中/节气底栏配色，并补齐 `WM_PRINTCLIENT` 设计器渲染；
+   - **高级选择夹（`iext3`）**：重做 XP 视觉主题（蓝/绿/银/自定义）与全部 4 方向标签栏双缓冲自绘，修复表头丢失主题与默认边框/底色错位。
+
 ## Beta 0.2.6 (2026-12-29)
 
 1. 修复界面明暗主题与浅色配色方案重启后自动重置的问题（`EasyLens`）：

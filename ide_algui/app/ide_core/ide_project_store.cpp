@@ -2037,6 +2037,23 @@ void populate_ec_module_summary(const eobjparse::Project& mod,
             out_summary.runtime_kind = EcRuntimeKind::Legacy;
         }
     }
+    if (out_summary.runtime_kind == EcRuntimeKind::Ert) {
+        const auto charset = mod.Charset();
+        for (const auto& h : mod.program.handlers) {
+            if (h.code.statements.empty()) continue;
+            auto rows = eobjparse::program::DecodeStatements(h.code.statements, charset);
+            if (!rows) continue;
+            for (const auto& st : *rows) {
+                if (eobjparse::program::IsPendingStatementFlags(st.flags) &&
+                    !eobjparse::program::IsMaskedStatement(st.flags) &&
+                    !eobjparse::program::IsFoldedBlockHeader(st.tag, st.library, st.flags)) {
+                    out_summary.has_pending_statements = true;
+                    break;
+                }
+            }
+            if (out_summary.has_pending_statements) break;
+        }
+    }
 
     if (mod.hasUserInfo) {
         const auto& u = mod.userInfo;

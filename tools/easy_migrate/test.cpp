@@ -1023,6 +1023,113 @@ Result run_unit_tests() {
         REQ(units[units.size() - 2].dataType == 0x20024u && units[units.size() - 1].dataType == 0x20023u,
             "数据报窗体组件 dataType 重绑结果错");
     }
+
+    // 12. 向后兼容尾部可选参数（如 指针到文本 新增可选编码参数）无损绑定 + 剥名 .ec 降级符号名持久化
+    {
+        auto [old_env, target_env] = build_envs(0x10004u, true, false);
+        auto old_cmds = old_env.sdk.commands();
+        auto old_types = old_env.sdk.types();
+        core::SdkCommandMeta old_pstr{.library_slot = 0, .command_id = 50, .return_type = edk::abi::sdt_text,
+                                      .arg_count = 1, .category = 1, .name = "指针到文本",
+                                      .args = {{edk::abi::sdt_int_ptr, 0, "内存文本指针"}}};
+        core::SdkCommandMeta old_vararg{.library_slot = 0, .command_id = 51,
+                                        .state = edk::abi::Raw(edk::abi::CommandState::AllowAppendNewArg),
+                                        .return_type = edk::abi::sdt_text, .arg_count = 1, .category = 1,
+                                        .name = "变参命令",
+                                        .args = {{edk::abi::sdt_int, 0, "a"}}};
+        old_cmds.push_back(old_pstr);
+        old_cmds.push_back(old_vararg);
+        old_env.sdk.replace_library_metadata(0, std::move(old_cmds), std::move(old_types), {},
+                                             {.slot = 0, .guid = edk::abi::kCoreLibraryGuid});
+
+        auto replace_ert_cmds = [&](std::vector<core::SdkCommandMeta> extra) {
+            std::vector<core::SdkCommandMeta> ert_cmds;
+            std::vector<core::SdkTypeMeta> ert_types;
+            for (const auto& c : target_env.sdk.commands())
+                if (c.library_slot == 0 && c.command_id < 50) ert_cmds.push_back(c);
+            for (const auto& t : target_env.sdk.types())
+                if (t.library_slot == 0) ert_types.push_back(t);
+            for (auto& c : extra) ert_cmds.push_back(std::move(c));
+            target_env.sdk.replace_library_metadata(0, std::move(ert_cmds), std::move(ert_types), {},
+                                                    {.slot = 0, .guid = edk::abi::kErtLibraryGuid});
+        };
+
+        // (a) ERT 新增尾部 DefaultValueEmpty 可选参数 -> 必须无损直连，不降级待预编译文本
+        auto new_pstr = old_pstr;
+        new_pstr.command_id = 579;
+        new_pstr.arg_count = 2;
+        new_pstr.args.push_back({edk::abi::sdt_int, edk::abi::Raw(edk::abi::ArgState::DefaultValueEmpty), "文本编码"});
+        replace_ert_cmds({new_pstr});
+        {
+            auto proj = build_project(make_call_stmt(50, 0, {make_var_ref(0x05000001u)}), false);
+            Report rep;
+            REQ(restore_statements(proj, old_env, &target_env, rep) && !rep.needs_repair && rep.pending == 0u,
+                "尾部 DefaultValueEmpty 可选参数不应降级");
+            const auto dec = prog::DecodeStatements(proj.program.handlers.front().code.statements, proj.Charset());
+            REQ(dec && dec->size() == 1 && !(dec->front().flags & 0x40u) && dec->front().command == 579u,
+                "指针到文本应直接重绑到 579");
+        }
+
+        // (b) 尾部新增必填参数或 HasDefaultValue（非纯 DefaultValueEmpty）参数 -> 必须降级
+        for (u32 bad_state : {0u, edk::abi::Raw(edk::abi::ArgState::HasDefaultValue)}) {
+            auto bad_pstr = old_pstr;
+            bad_pstr.command_id = 579;
+            bad_pstr.arg_count = 2;
+            bad_pstr.args.push_back({edk::abi::sdt_int, bad_state, "新参数"});
+            replace_ert_cmds({bad_pstr});
+            auto proj = build_project(make_call_stmt(50, 0, {make_var_ref(0x05000001u)}), false);
+            Report rep;
+            REQ(restore_statements(proj, old_env, &target_env, rep) && rep.needs_repair && rep.pending == 1u &&
+                first_issue_msg(rep).contains("目标命令签名已变"),
+                "新增必填或默认实参不应跳过签名检查");
+        }
+
+        // (c) 旧命令带 AllowAppendNewArg 变参标志时，新增尾部参数会错位 -> 必须降级
+        auto new_vararg = old_vararg;
+        new_vararg.command_id = 580;
+        new_vararg.arg_count = 2;
+        new_vararg.args.push_back({edk::abi::sdt_int, edk::abi::Raw(edk::abi::ArgState::DefaultValueEmpty), "追加可选"});
+        replace_ert_cmds({new_vararg});
+        {
+            auto proj = build_project(make_call_stmt(51, 0, {make_var_ref(0x05000001u)}), false);
+            Report rep;
+            REQ(restore_statements(proj, old_env, &target_env, rep) && rep.needs_repair && rep.pending == 1u &&
+                first_issue_msg(rep).contains("目标命令签名已变"),
+                "变参命令新增尾部参数必须降级");
+        }
+
+        // (d) 剥名 .ec 真正降级为待预编译文本时，被引用的无名局部变量/结构成员持久化合成名，未引用者保持空名
+        {
+            constexpr u32 kTypeId = 0x10000010u;
+            constexpr u32 kMemUsed = 0x35000011u;
+            constexpr u32 kMemUnused = 0x35000012u;
+            constexpr u32 kLocUsed = 0x25000021u;
+            constexpr u32 kLocUnused = 0x25000022u;
+            auto stmt = make_call_stmt(2, 0, {make_var_ref(kLocUsed, {{kMemUsed, kTypeId}})});
+            auto proj = build_project(stmt, false);
+            proj.systemInfo.fileType = sec::FileType::Module;
+            proj.systemInfo.target = sec::CompileTarget::WindowsModule;
+            proj.program.dataTypes.push_back({.id = kTypeId, .name = "测试结构",
+                                              .memberList = {make_var(kMemUsed, edk::abi::sdt_int, ""),
+                                                             make_var(kMemUnused, edk::abi::sdt_int, "")}});
+            auto& h = proj.program.handlers.front();
+            h.localVariables.clear();
+            h.localVariables.push_back(make_var(kLocUsed, kTypeId, ""));
+            h.localVariables.push_back(make_var(kLocUnused, edk::abi::sdt_int, ""));
+            Report rep;
+            REQ(restore_statements(proj, old_env, &target_env, rep) && rep.needs_repair && rep.pending == 1u,
+                "剥名 .ec 缺失命令应降级为待预编译文本");
+            const auto dec = prog::DecodeStatements(h.code.statements, proj.Charset());
+            REQ(dec && dec->size() == 1 && (dec->front().flags & 0x40u) &&
+                dec->front().firstText.contains("_loc_25000021._mem_35000011"),
+                "剥名 .ec 待预编译文本缺少合成符号名");
+            REQ(h.localVariables[0].name == "_loc_25000021" && h.localVariables[1].name.empty(),
+                "剥名 .ec 仅应持久化被引用的无名局部变量合成名");
+            REQ(proj.program.dataTypes.front().memberList[0].name == "_mem_35000011" &&
+                proj.program.dataTypes.front().memberList[1].name.empty(),
+                "剥名 .ec 仅应持久化被引用的无名结构成员合成名");
+        }
+    }
     return {};
 }
 

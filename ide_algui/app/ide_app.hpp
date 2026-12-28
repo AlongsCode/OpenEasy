@@ -454,6 +454,7 @@ struct IdeApp {
         bool                needs_password = false;
         bool                wrong_password = false;
         bool                protected_module = false;
+        bool                has_pending_statements = false;
         core::EcRuntimeKind runtime_kind = core::EcRuntimeKind::Unknown;
     };
     std::unordered_map<std::string, EcStatusCacheEntry> ec_status_cache;

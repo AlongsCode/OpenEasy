@@ -1961,6 +1961,10 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
             if (st.loaded && st.runtime_kind == core::EcRuntimeKind::Legacy &&
                 !st.was_encrypted && !st.protected_module) {
                 upgradable_ec_indices.push_back(mi);
+            } else if (st.loaded && st.runtime_kind == core::EcRuntimeKind::Ert &&
+                       st.has_pending_statements) {
+                // 含旧版迁移器残留待预编译语句的 .ert.ec：若同目录存在原 .ec 且迁移器已升级，自动重新转换修复
+                upgradable_ec_indices.push_back(mi);
             } else if (st.runtime_kind == core::EcRuntimeKind::Legacy &&
                        (st.was_encrypted || st.protected_module || st.needs_password || st.wrong_password)) {
                 log_out(app, ALG_CONSOLE_WARN,
@@ -2888,6 +2892,16 @@ void offer_legacy_ec_migration(IdeApp& app,
         std::string report_path;
         std::string source_hash;
     };
+    const auto root = core::utf8_to_fs_path(ec::platform::executable_dir());
+    const auto tool = root / "easy_migrate.exe";
+    auto derive_legacy_ec_from_ert = [](const std::string& p) -> std::string {
+        if (p.size() <= 7u) return {};
+        std::string tail = p.substr(p.size() - 7u);
+        for (char& c : tail) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (tail != ".ert.ec") return {};
+        return p.substr(0, p.size() - 7u) + ".ec";
+    };
+
     std::vector<PlanItem> plan;
     const auto& mods = app.project_doc.raw.moduleRecords.modules;
     for (size_t mi : mod_indices) {
@@ -2899,22 +2913,44 @@ void offer_legacy_ec_migration(IdeApp& app,
         const std::string pw = core::lookup_module_password(app.project_doc, m.path, m.name);
         core::EcModuleSummary sum;
         std::string err;
-        if (!core::inspect_ec_module_file(resolved, pw, sum, err) || !sum.is_legacy_unencrypted()) {
-            continue;
+        if (!core::inspect_ec_module_file(resolved, pw, sum, err)) continue;
+        if (sum.is_legacy_unencrypted()) {
+            PlanItem it;
+            it.mod_index = mi;
+            it.display_name = core::fs_path_to_utf8(core::utf8_to_fs_path(resolved).filename());
+            it.source_path = resolved;
+            it.output_path = core::derive_ert_module_output_path(resolved);
+            it.report_path = it.output_path + ".migration.json";
+            it.source_hash = ec::platform::sha256_file_hex(resolved);
+            plan.push_back(std::move(it));
+        } else if (sum.loaded && sum.runtime_kind == core::EcRuntimeKind::Ert && sum.has_pending_statements) {
+            const std::string legacy_src = derive_legacy_ec_from_ert(resolved);
+            if (legacy_src.empty()) continue;
+            std::error_code tec, oec, sec;
+            const auto out_p = core::utf8_to_fs_path(resolved);
+            const auto src_p = core::utf8_to_fs_path(legacy_src);
+            if (!fs::is_regular_file(src_p, sec) || sec) continue;
+            const auto tool_t = fs::last_write_time(tool, tec);
+            const auto out_t = fs::last_write_time(out_p, oec);
+            if (tec || oec || !(tool_t > out_t)) continue;
+            core::EcModuleSummary src_sum;
+            std::string src_err;
+            if (!core::inspect_ec_module_file(legacy_src, pw, src_sum, src_err) ||
+                !src_sum.is_legacy_unencrypted()) {
+                continue;
+            }
+            PlanItem it;
+            it.mod_index = mi;
+            it.display_name = core::fs_path_to_utf8(src_p.filename());
+            it.source_path = legacy_src;
+            it.output_path = resolved;
+            it.report_path = it.output_path + ".migration.json";
+            it.source_hash = ec::platform::sha256_file_hex(legacy_src);
+            plan.push_back(std::move(it));
         }
-        PlanItem it;
-        it.mod_index = mi;
-        it.display_name = core::fs_path_to_utf8(core::utf8_to_fs_path(resolved).filename());
-        it.source_path = resolved;
-        it.output_path = core::derive_ert_module_output_path(resolved);
-        it.report_path = it.output_path + ".migration.json";
-        it.source_hash = ec::platform::sha256_file_hex(resolved);
-        plan.push_back(std::move(it));
     }
     if (plan.empty()) return;
 
-    const auto root = core::utf8_to_fs_path(ec::platform::executable_dir());
-    const auto tool = root / "easy_migrate.exe";
     const auto override_dir = ec::platform::env_get("EASYCORE_LEGACY_LIB_DIR");
     const auto legacy = override_dir.empty() ? root / "ToBeDel" : core::utf8_to_fs_path(override_dir);
     fs::path target = core::utf8_to_fs_path(app.fne_host.lib_dir_utf8());
@@ -2961,17 +2997,29 @@ void offer_legacy_ec_migration(IdeApp& app,
             r.output_path = p.output_path;
             r.report_path = p.report_path;
 
-            // 若目标 .ert.ec 已存在且已是有效 ERT 易模块，直接复用并更新工程引用
+            // 若目标 .ert.ec 已存在、有效且未过时（不含迁移器更新前的降级待编译语句），直接复用并更新工程引用
             std::error_code fec;
-            if (fs::is_regular_file(core::utf8_to_fs_path(p.output_path), fec) && !fec) {
+            const fs::path out_p = core::utf8_to_fs_path(p.output_path);
+            if (fs::is_regular_file(out_p, fec) && !fec) {
                 core::EcModuleSummary existing_sum;
                 std::string existing_err;
                 if (core::inspect_ec_module_file(p.output_path, {}, existing_sum, existing_err) &&
                     existing_sum.loaded && existing_sum.runtime_kind == core::EcRuntimeKind::Ert) {
-                    r.code = 0;
-                    r.reused_existing = true;
-                    batch.items.push_back(std::move(r));
-                    continue;
+                    bool need_refresh = false;
+                    std::error_code tec, oec, sec;
+                    const auto out_t = fs::last_write_time(out_p, oec);
+                    const auto src_t = fs::last_write_time(core::utf8_to_fs_path(p.source_path), sec);
+                    if (!oec && !sec && src_t > out_t) need_refresh = true;
+                    if (!need_refresh && existing_sum.has_pending_statements) {
+                        const auto tool_t = fs::last_write_time(tool, tec);
+                        if (!oec && !tec && tool_t > out_t) need_refresh = true;
+                    }
+                    if (!need_refresh) {
+                        r.code = 0;
+                        r.reused_existing = true;
+                        batch.items.push_back(std::move(r));
+                        continue;
+                    }
                 }
             }
 

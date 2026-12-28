@@ -372,7 +372,7 @@ Reply SuperBtn::parent(UINT msg, WPARAM w, LPARAM) {
     }
     return {};
 }
-Reply SuperBtn::message(UINT msg, WPARAM, LPARAM) {
+Reply SuperBtn::message(UINT msg, WPARAM w, LPARAM) {
     if (msg == WM_NCDESTROY) {
         auto *cache = static_cast<RoundCache *>(paint_cache);
         round_cache_release(cache);
@@ -393,16 +393,21 @@ Reply SuperBtn::message(UINT msg, WPARAM, LPARAM) {
     }
     if (msg == WM_MOUSELEAVE)
         InvalidateRect(window, nullptr, FALSE);
-    if (msg != WM_PAINT)
+    const bool is_print = (msg == WM_PRINTCLIENT);
+    if (msg != WM_PAINT && !is_print)
         return {};
     PAINTSTRUCT ps{};
-    HDC dc = BeginPaint(window, &ps);
+    HDC dc = is_print ? reinterpret_cast<HDC>(w) : BeginPaint(window, &ps);
+    if (!dc)
+        return 0;
     RECT r{};
     GetClientRect(window, &r);
     POINT pt{};
-    GetCursorPos(&pt);
-    ScreenToClient(window, &pt);
-    bool hot = PtInRect(&r, pt), focus = GetFocus() == window, enabled = IsWindowEnabled(window);
+    if (!is_print) {
+        GetCursorPos(&pt);
+        ScreenToClient(window, &pt);
+    }
+    bool hot = !is_print && PtInRect(&r, pt), focus = !is_print && GetFocus() == window, enabled = IsWindowEnabled(window);
     bool pressed = (SendMessageW(window, BM_GETSTATE, 0, 0) & BST_PUSHED) || num(Checked);
     int fg = num(DefaultColor) ? GetSysColor(enabled ? COLOR_BTNTEXT : COLOR_GRAYTEXT)
                                : num(hot     ? FgColorIn
@@ -453,7 +458,8 @@ Reply SuperBtn::message(UINT msg, WPARAM, LPARAM) {
     DrawTextW(dc, label.c_str(), -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
     if (focus && num(DrawFocus))
         DrawFocusRect(dc, &r);
-    EndPaint(window, &ps);
+    if (!is_print)
+        EndPaint(window, &ps);
     return 0;
 }
 void IPEditBox::apply(int p) {
@@ -520,14 +526,18 @@ Reply SplitterBar::message(UINT m, WPARAM w, LPARAM l) {
             fire(0, {old, pos});
         return 0;
     }
-    if (m == WM_PAINT) {
-        PAINTSTRUCT ps;
-        auto dc = BeginPaint(window, &ps);
-        RECT r;
+    if (m == WM_PAINT || m == WM_PRINTCLIENT) {
+        const bool is_print = (m == WM_PRINTCLIENT);
+        PAINTSTRUCT ps{};
+        HDC dc = is_print ? reinterpret_cast<HDC>(w) : BeginPaint(window, &ps);
+        if (!dc)
+            return 0;
+        RECT r{};
         GetClientRect(window, &r);
         SetDCBrushColor(dc, num(BackColor) == default_color ? GetSysColor(COLOR_BTNFACE) : num(BackColor));
         FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
-        EndPaint(window, &ps);
+        if (!is_print)
+            EndPaint(window, &ps);
         return 0;
     }
     return {};

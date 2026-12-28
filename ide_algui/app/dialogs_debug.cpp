@@ -1702,6 +1702,7 @@ std::unique_ptr<DialogSession> open_missing_module_dialog(IdeApp& app, bool show
                     scan_dirs, st->app->general_settings.saved_module_passwords, /*index_symbols=*/false);
                 int matched_count = 0;
                 int skipped_untrusted = 0;
+                std::vector<size_t> legacy_relocated;
                 for (auto& row : st->rows) {
                     if (row.status != "未找到") continue;
                     const auto match = core::find_best_module_replacement(row.name, row.path, candidates);
@@ -1709,8 +1710,8 @@ std::unique_ptr<DialogSession> open_missing_module_dialog(IdeApp& app, bool show
                     core::EcModuleSummary sum;
                     std::string inspect_err;
                     const std::string pw = lookup_ide_module_password(*st->app, match->matched_path, row.name);
-                    if (core::inspect_ec_module_file(match->matched_path, pw, sum, inspect_err) &&
-                        sum.suspected_decompiled_recompiled) {
+                    const bool inspected = core::inspect_ec_module_file(match->matched_path, pw, sum, inspect_err);
+                    if (inspected && sum.suspected_decompiled_recompiled) {
                         ++skipped_untrusted;
                         row.status = "疑似重编译(需手动确认)";
                         continue;
@@ -1720,8 +1721,11 @@ std::unique_ptr<DialogSession> open_missing_module_dialog(IdeApp& app, bool show
                         st->app->project_doc.dirty = true;
                         st->modified = true;
                         row.path = match->matched_path;
-                        row.status = "已自动匹配";
+                        row.status = (inspected && sum.is_legacy_unencrypted()) ? "已匹配(升级中)" : "已自动匹配";
                         ++matched_count;
+                        if (inspected && sum.is_legacy_unencrypted()) {
+                            legacy_relocated.push_back(row.mod_index);
+                        }
                         log_out(*st->app, ALG_CONSOLE_INFO,
                                 "智能匹配缺失模块: " + row.name + " -> " + match->matched_file_name + " (" + match->reason + ")");
                     }
@@ -1733,6 +1737,20 @@ std::unique_ptr<DialogSession> open_missing_module_dialog(IdeApp& app, bool show
                         (skipped_untrusted > 0 ? ("（跳过 " + std::to_string(skipped_untrusted) + " 个疑似重编译模块）") : "");
                     sync_status_and_title(*st->app, msg.c_str());
                     show_ide_toast(*st->app, msg);
+                    if (!legacy_relocated.empty()) {
+                        offer_legacy_ec_migration(*st->app, std::move(legacy_relocated), sess.win,
+                            [st, alive = st->alive]() {
+                                if (!alive || !*alive || !st->app) return;
+                                const auto& cur = st->app->project_doc.raw.moduleRecords.modules;
+                                for (auto& r : st->rows) {
+                                    if (r.mod_index < cur.size()) {
+                                        r.path = cur[r.mod_index].path;
+                                        r.status = "已自动升级";
+                                    }
+                                }
+                                State::rebuild(st, 0);
+                            });
+                    }
                 } else {
                     State::rebuild(st, 0);
                     show_ide_toast(*st->app, "在 ecom 及模块目录中未找到可自动匹配的同名/新版模块。", 1);
@@ -1745,7 +1763,7 @@ std::unique_ptr<DialogSession> open_missing_module_dialog(IdeApp& app, bool show
                         [st, alive = st->alive, sel, owner = sess.win](const std::string& p) {
                             if (!alive || !*alive) return;
                             if (sel < 0 || sel >= static_cast<int32_t>(st->rows.size())) return;
-                            auto commit_relocate = [st, alive, sel, p]() {
+                            auto commit_relocate = [st, alive, sel, p, owner]() {
                                 if (!alive || !*alive) return;
                                 if (sel < 0 || sel >= static_cast<int32_t>(st->rows.size())) return;
                                 auto& row = st->rows[static_cast<size_t>(sel)];
@@ -1754,12 +1772,29 @@ std::unique_ptr<DialogSession> open_missing_module_dialog(IdeApp& app, bool show
                                     st->app->project_doc.dirty = true;
                                     st->modified = true;
                                     row.path = p;
-                                    row.status = "已重定位";
+                                    core::EcModuleSummary rel_sum;
+                                    std::string rel_err;
+                                    const std::string rel_pw = lookup_ide_module_password(*st->app, p, row.name);
+                                    const bool is_legacy = core::inspect_ec_module_file(p, rel_pw, rel_sum, rel_err) &&
+                                                           rel_sum.is_legacy_unencrypted();
+                                    row.status = is_legacy ? "已重定位(升级中)" : "已重定位";
                                     populate_program_tree(*st->app);
                                     const std::string msg = "已重定位易模块 " + row.name + " -> " + p;
                                     log_out(*st->app, ALG_CONSOLE_INFO, msg);
                                     sync_status_and_title(*st->app, msg.c_str());
                                     State::rebuild(st, sel);
+                                    if (is_legacy) {
+                                        const size_t mi = row.mod_index;
+                                        offer_legacy_ec_migration(*st->app, {mi}, owner, [st, alive, sel, mi]() {
+                                            if (!alive || !*alive || !st->app) return;
+                                            const auto& cur = st->app->project_doc.raw.moduleRecords.modules;
+                                            if (sel >= 0 && sel < static_cast<int32_t>(st->rows.size()) && mi < cur.size()) {
+                                                st->rows[static_cast<size_t>(sel)].path = cur[mi].path;
+                                                st->rows[static_cast<size_t>(sel)].status = "已自动升级";
+                                                State::rebuild(st, sel);
+                                            }
+                                        });
+                                    }
                                 } else {
                                     const std::string msg = "重定位易模块失败: " + err;
                                     log_out(*st->app, ALG_CONSOLE_ERROR, msg);

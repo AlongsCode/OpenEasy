@@ -3029,11 +3029,21 @@ void offer_legacy_ec_migration(IdeApp& app,
                 batch.items.push_back(std::move(r));
                 continue;
             }
+            const std::string staged_out = p.output_path + ".staging.ec";
+            const std::string staged_report = p.report_path + ".staging.json";
+            const fs::path staged_out_p = core::utf8_to_fs_path(staged_out);
+            const fs::path staged_rep_p = core::utf8_to_fs_path(staged_report);
+            const fs::path final_rep_p = core::utf8_to_fs_path(p.report_path);
+            {
+                std::error_code rm_ec;
+                fs::remove(staged_out_p, rm_ec);
+                fs::remove(staged_rep_p, rm_ec);
+            }
             const bool started = ec::platform::run_process_capture(
                 core::fs_path_to_utf8(tool),
                 {"convert", p.source_path, "--legacy-dir", core::fs_path_to_utf8(legacy),
                  "--target-dir", core::fs_path_to_utf8(target),
-                 "--out", p.output_path, "--report", p.report_path},
+                 "--out", staged_out, "--report", staged_report},
                 core::fs_path_to_utf8(tool.parent_path()),
                 [&](const std::string& line) {
                     if (r.diagnostic.size() < kMaxCaptureBytes) {
@@ -3045,6 +3055,34 @@ void offer_legacy_ec_migration(IdeApp& app,
             if (!started) {
                 r.code = -1;
                 r.diagnostic = "无法启动 easy_migrate.exe";
+            } else {
+                auto replace_staged = [](const fs::path& src, const fs::path& dst) -> bool {
+                    std::error_code ec_chk;
+                    if (!fs::is_regular_file(src, ec_chk) || ec_chk) return false;
+#ifdef _WIN32
+                    if (::MoveFileExW(src.c_str(), dst.c_str(),
+                                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE) {
+                        return true;
+                    }
+#endif
+                    std::error_code ec_rm, ec_rn;
+                    fs::remove(dst, ec_rm);
+                    fs::rename(src, dst, ec_rn);
+                    return !ec_rn;
+                };
+                if (r.code == 0 || r.code == 2) {
+                    if (!replace_staged(staged_out_p, out_p)) {
+                        r.code = -1;
+                        r.diagnostic = "无法写入升级后的易模块文件（可能正被占用）：" + p.output_path;
+                    }
+                }
+                std::error_code rep_ec;
+                if (fs::is_regular_file(staged_rep_p, rep_ec) && !rep_ec) {
+                    (void)replace_staged(staged_rep_p, final_rep_p);
+                }
+                std::error_code cl_ec;
+                fs::remove(staged_out_p, cl_ec);
+                fs::remove(staged_rep_p, cl_ec);
             }
             batch.items.push_back(std::move(r));
         }
@@ -4348,6 +4386,83 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
         log_out(app, ALG_CONSOLE_ERROR, fail.summary);
         return fail;
     }
+#ifdef _WIN32
+    // 若旧版 krnln 易模块正在后台自动升级，或工程中仍有未升级的旧版易模块（含重定位/手动编辑引入），
+    // 自动等待或触发 easy_migrate 升级后再无缝衔接编译，避免直接撞上 easycl 的“旧项目依赖 krnln”报错。
+    if (!app.suppress_mru_persist && app.engine != 0) {
+        auto make_resume_build = [&app, mode, explicit_output, arch_override,
+                                  resume_after_repair, android_device, on_async_finished](
+                                     std::vector<size_t> expected_indices) {
+            return [&app, mode, explicit_output, arch_override,
+                    resume_after_repair = std::move(resume_after_repair),
+                    android_device, on_async_finished = std::move(on_async_finished),
+                    expected_indices = std::move(expected_indices)]() mutable {
+                const auto& cur_mods = app.project_doc.raw.moduleRecords.modules;
+                for (size_t mi : expected_indices) {
+                    if (mi >= cur_mods.size()) continue;
+                    const std::string res_p = core::resolve_module_reference_path_cached(
+                        cur_mods[mi].path, app.project_doc.path_utf8, app.general_settings.module_dirs);
+                    if (res_p.empty()) continue;
+                    const std::string pw = core::lookup_module_password(
+                        app.project_doc, cur_mods[mi].path, cur_mods[mi].name);
+                    core::EcModuleSummary s;
+                    std::string e;
+                    if (core::inspect_ec_module_file(res_p, pw, s, e) && s.is_legacy_unencrypted()) {
+                        return; // 升级未成功时中止，避免死循环
+                    }
+                }
+                (void)build_current_project(app, mode, explicit_output, arch_override,
+                                            std::move(resume_after_repair), android_device,
+                                            std::move(on_async_finished));
+            };
+        };
+
+        if (app.module_migration.valid()) {
+            auto prev_done = std::move(app.module_migration_on_done);
+            auto next_build = make_resume_build({});
+            app.module_migration_on_done = [prev_done = std::move(prev_done),
+                                            next_build = std::move(next_build)]() mutable {
+                if (prev_done) prev_done();
+                next_build();
+            };
+            core::BuildResult queued;
+            queued.queued = true;
+            queued.summary = "正在自动升级旧版易模块，完成后将自动继续编译…";
+            log_out(app, ALG_CONSOLE_INFO, queued.summary);
+            sync_status_and_title(app, queued.summary.c_str());
+            return queued;
+        }
+
+        if (!app.project_doc.raw.moduleRecords.modules.empty()) {
+            std::vector<size_t> legacy_indices;
+            const auto& mods = app.project_doc.raw.moduleRecords.modules;
+            for (size_t mi = 0; mi < mods.size(); ++mi) {
+                const auto& m = mods[mi];
+                const std::string resolved = core::resolve_module_reference_path_cached(
+                    m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
+                if (resolved.empty()) continue;
+                const std::string pw = core::lookup_module_password(app.project_doc, m.path, m.name);
+                const auto st = probe_ec_module_status_cached(app, resolved, pw);
+                if ((st.loaded && st.runtime_kind == core::EcRuntimeKind::Legacy &&
+                     !st.was_encrypted && !st.protected_module) ||
+                    (st.loaded && st.runtime_kind == core::EcRuntimeKind::Ert && st.has_pending_statements)) {
+                    legacy_indices.push_back(mi);
+                }
+            }
+            if (!legacy_indices.empty()) {
+                offer_legacy_ec_migration(app, legacy_indices, app.window, make_resume_build(legacy_indices));
+                if (app.module_migration.valid()) {
+                    core::BuildResult queued;
+                    queued.queued = true;
+                    queued.summary = "检测到未升级的旧版易模块，正在自动升级，完成后将自动继续编译…";
+                    log_out(app, ALG_CONSOLE_INFO, queued.summary);
+                    sync_status_and_title(app, queued.summary.c_str());
+                    return queued;
+                }
+            }
+        }
+    }
+#endif
     commit_active_input(app);
     if (!sync_all_forms_to_doc(app)) {
         fail.summary = "同步设计窗体失败，已取消编译";

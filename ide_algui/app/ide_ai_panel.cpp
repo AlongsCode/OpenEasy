@@ -1390,6 +1390,13 @@ core::AiHostHooks build_ai_host_hooks(IdeApp& app) {
         populate_program_tree(app);
         refresh_all_code_editor_syntax_words(app);
         sync_status_and_title(app, ("AI 已引用易模块: " + out_name).c_str());
+        if (!app.project_doc.raw.moduleRecords.modules.empty()) {
+            core::EcModuleSummary mod_sum;
+            std::string mod_err;
+            if (core::inspect_ec_module_file(ec_path, pw, mod_sum, mod_err) && mod_sum.is_legacy_unencrypted()) {
+                offer_legacy_ec_migration(app, {app.project_doc.raw.moduleRecords.modules.size() - 1u}, app.window);
+            }
+        }
         return true;
     };
 

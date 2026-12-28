@@ -2152,6 +2152,28 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
 std::unique_ptr<DialogSession> confirm_project_change(
     IdeApp& app, const char* action_title, std::function<void()> on_proceed, bool show) {
     if (!on_proceed) return nullptr;
+    const bool debugging_active =
+        app.debug_session.is_active() || app.run_session.is_alive() || app.android_build.active();
+    if (debugging_active && show) {
+        const std::string title_copy = (action_title && action_title[0]) ? std::string(action_title) : std::string{};
+        return open_ide_message_dialog(
+            app, "询问", "当前正在调试易程序，请问要中止调试吗？",
+            "点击“是”先中止正在运行的调试目标，再继续执行当前操作；点击“否”继续调试。",
+            nullptr,
+            ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO,
+            nullptr,
+            [&app, title_copy, proceed = std::move(on_proceed)](int32_t btn, bool) mutable {
+                if (btn == ALG_MDLG_BUTTON_YES) {
+                    defer_ui_task(app, [&app, title_copy, cb = std::move(proceed)]() mutable {
+                        stop_running_project(app);
+                        (void)confirm_project_change(
+                            app, title_copy.empty() ? nullptr : title_copy.c_str(),
+                            std::move(cb), true);
+                    });
+                }
+            },
+            show);
+    }
     commit_active_input(app);
     if (!is_ide_project_dirty(app)) {
         on_proceed();

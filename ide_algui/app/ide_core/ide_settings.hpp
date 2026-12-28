@@ -231,6 +231,7 @@ struct IdeGeneralSettings {
     bool        fast_array_access = false;  // 快速数组访问方式（true -> --no-bounds-check，false -> --bounds-check；对应 settings.json compiler.boundsCheck 取反）
     bool        dll_stack_check = true;     // DLL 堆栈检查（--dll-stack-check / --no-dll-stack-check）
     bool        check_byref = true;         // 严格参数参考传递检查（--check-byref / --no-check-byref）
+    bool        check_dead_loop = true;     // 死循环代码检查（--check-dead-loop / --no-check-dead-loop）
     int32_t     noise_level = -1;           // 花指令插入级别 0..10（-1 = 未显式覆写，保存时保留 JSON 原值，生效默认 0）
     int32_t     manifest_mode = 0;          // 0 = 默认清单 (ComCtl 6.0), 1 = 不写入清单 (--no-manifest), 2 = 自定义清单 (--manifest)
     std::string custom_manifest_path;       // 自定义外部清单路径（manifest_mode == 2 时使用）

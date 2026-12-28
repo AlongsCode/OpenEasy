@@ -1030,6 +1030,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         out.fast_array_access = !bounds_check;
         read_bool_v(comp, "dllStackCheck", out.dll_stack_check);
         read_bool_v(comp, "checkByRef", out.check_byref);
+        read_bool_v(comp, "checkDeadLoop", out.check_dead_loop);
         if (yyjson_val* v = yyjson_obj_get(comp, "noiseLevel"); yyjson_is_int(v) || yyjson_is_uint(v)) {
             const int32_t nl = yyjson_is_int(v) ? static_cast<int32_t>(yyjson_get_sint(v))
                                                 : static_cast<int32_t>(yyjson_get_uint(v));
@@ -1276,6 +1277,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     put_or_replace_bool(mdoc.get(), comp, "boundsCheck", !settings.fast_array_access);
     put_or_replace_bool(mdoc.get(), comp, "dllStackCheck", settings.dll_stack_check);
     put_or_replace_bool(mdoc.get(), comp, "checkByRef", settings.check_byref);
+    put_or_replace_bool(mdoc.get(), comp, "checkDeadLoop", settings.check_dead_loop);
     if (settings.noise_level >= 0) {
         put_or_replace_int(mdoc.get(), comp, "noiseLevel", std::clamp(settings.noise_level, 0, 10));
     }

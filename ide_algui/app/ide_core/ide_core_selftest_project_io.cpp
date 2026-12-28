@@ -168,18 +168,26 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             IdeGeneralSettings gs_dark = gs_light_r;
             gs_dark.light_theme = false;
             gs_dark.light_theme_explicit = true;
+            gs_dark.check_dead_loop = false;
             req(save_ide_general_settings(gs_dark, &serr, tcfg_u8), "显式切回暗色主题并持久化");
             const auto gs_dark_r = load_ide_general_settings(tcfg_u8);
+            BuildCompilerOptions dead_off;
+            dead_off.check_dead_loop = false;
+            const auto dead_args = build_easycl_compile_args(
+                "s.e", "o.e", "a.exe", BuildMode::Static, BuildArch::X86, false, "/tc", false, &dead_off);
+            const bool has_no_dead_loop =
+                std::find(dead_args.begin(), dead_args.end(), "--no-check-dead-loop") != dead_args.end();
 
             req(legacy_infer_light &&
                     eff_light.background == "#FAF8F0" &&
                     eff_light.keyword == "#1234AB" &&
-                    gs_light_r.light_theme && gs_light_r.light_theme_explicit &&
+                    gs_light_r.light_theme && gs_light_r.light_theme_explicit && gs_light_r.check_dead_loop &&
                     resolve_startup_light_theme(gs_light_r, ed_reloaded, false) &&
-                    !gs_dark_r.light_theme && gs_dark_r.light_theme_explicit &&
+                    !gs_dark_r.light_theme && gs_dark_r.light_theme_explicit && !gs_dark_r.check_dead_loop &&
+                    has_no_dead_loop &&
                     !resolve_startup_light_theme(gs_dark_r, ed_reloaded, false) &&
                     resolve_startup_light_theme(gs_dark_r, ed_reloaded, true),
-                "界面明暗主题 ui.lightTheme 持久化往返、旧版 classic_light 推导与浅色覆盖保真");
+                "界面明暗主题 ui.lightTheme 持久化往返、死循环检查开关与浅色覆盖保真");
         }
 
         const auto active = resolve_effective_code_colors({}, false);

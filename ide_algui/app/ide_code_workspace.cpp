@@ -745,6 +745,7 @@ struct IdeApp::LiveCheckWorker {
         std::string             project_path;
         std::string             easycl;
         std::string             toolchain;
+        bool                    check_dead_loop = true;
         std::string             src;
         core::SdkMetadataIndex  sdk;
         core::IdeProjectDoc     tdoc;
@@ -1400,6 +1401,7 @@ std::shared_ptr<IdeApp::LiveCheckWorker> ensure_live_check_worker(IdeApp& app) {
                             args.push_back("--toolchain");
                             args.push_back(job.toolchain);
                         }
+                        args.push_back(job.check_dead_loop ? "--check-dead-loop" : "--no-check-dead-loop");
                         int32_t exit_code = -1;
                         (void)ec::platform::run_process_capture(
                             job.easycl, args, "",
@@ -1477,6 +1479,7 @@ void ALG_CALL live_check_debounce_timer_cb(alg_engine, alg_timer, void* user) {
         job.project_path = app->project_doc.path_utf8;
         job.easycl = easycl;
         job.toolchain = toolchain;
+        job.check_dead_loop = app->general_settings.check_dead_loop;
         job.src = export_code_editor_source_utf8(tab->editor);
         job.sdk = app->sdk_meta;
         job.tdoc = app->project_doc;
@@ -2290,6 +2293,17 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         a.hover_tip.hide();
         if (zone == ALGUI_CODE_GUTTER_MARKS) {
             const uint32_t cur = algui_code_editor_row_flags(ed, row);
+            const bool already_set = (cur & ALGUI_CODE_ROW_BREAKPOINT) != 0;
+            if (!already_set) {
+                const bool is_stmt = algui_code_editor_row_decl_kind(ed, row) == ALGUI_CODE_DECL_NONE;
+                const char* cell0 = algui_code_editor_cell_text(ed, row, 0);
+                std::string_view sv = cell0 ? std::string_view(cell0) : std::string_view{};
+                while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+                if (!is_stmt || sv.empty() || sv.front() == '\'') {
+                    sync_status_and_title(a, "只能在可执行语句行设置断点");
+                    return 1;
+                }
+            }
             const uint32_t next = cur ^ ALGUI_CODE_ROW_BREAKPOINT;
             algui_code_editor_set_row_flags(ed, row, next);
             const bool set = (next & ALGUI_CODE_ROW_BREAKPOINT) != 0;

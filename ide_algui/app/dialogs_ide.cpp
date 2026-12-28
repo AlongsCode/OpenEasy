@@ -11,6 +11,16 @@
 #include <memory>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 
 namespace easycore_ide {
 
@@ -99,13 +109,187 @@ void remember_ide_file_dialog_dir(IdeApp& app, int32_t mode, const std::string& 
     }
 }
 
+#ifdef _WIN32
+static std::wstring utf8_to_wide_dlg(std::string_view s) {
+    if (s.empty()) return {};
+    const int n = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+static std::string wide_to_utf8_dlg(const wchar_t* ws) {
+    if (!ws || !*ws) return {};
+    const int n = ::WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+    if (n <= 1) return {};
+    std::string out(static_cast<size_t>(n - 1), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, ws, -1, out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+static bool run_win32_native_file_dialog(
+    alg_window owner_win,
+    int32_t mode,
+    const char* title,
+    const char* filters,
+    const char* default_ext,
+    const std::string& init_dir,
+    const char* initial_file,
+    std::string& out_path_utf8,
+    bool& out_accepted) {
+    out_path_utf8.clear();
+    out_accepted = false;
+
+    const HRESULT co_hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool need_uninit = SUCCEEDED(co_hr);
+    if (FAILED(co_hr) && co_hr != RPC_E_CHANGED_MODE) {
+        return false;
+    }
+
+    IFileDialog* dlg = nullptr;
+    const CLSID clsid = (mode == ALGUI_FILE_DLG_SAVE) ? CLSID_FileSaveDialog : CLSID_FileOpenDialog;
+    const IID iid = (mode == ALGUI_FILE_DLG_SAVE) ? IID_IFileSaveDialog : IID_IFileOpenDialog;
+    HRESULT hr = ::CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, iid, reinterpret_cast<void**>(&dlg));
+    if (FAILED(hr) || !dlg) {
+        if (need_uninit) ::CoUninitialize();
+        return false;
+    }
+
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+        opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if (mode == ALGUI_FILE_DLG_OPEN) {
+            opts |= FOS_FILEMUSTEXIST;
+        } else if (mode == ALGUI_FILE_DLG_SAVE) {
+            opts |= FOS_OVERWRITEPROMPT;
+        } else if (mode == ALGUI_FILE_DLG_FOLDER) {
+            opts |= FOS_PICKFOLDERS;
+        }
+        (void)dlg->SetOptions(opts);
+    }
+
+    const std::wstring wtitle = utf8_to_wide_dlg(
+        (title && title[0]) ? title
+                            : (mode == ALGUI_FILE_DLG_SAVE   ? "另存为"
+                             : mode == ALGUI_FILE_DLG_FOLDER ? "选择文件夹"
+                                                             : "打开文件"));
+    if (!wtitle.empty()) {
+        (void)dlg->SetTitle(wtitle.c_str());
+    }
+
+    if (!init_dir.empty()) {
+        const std::wstring wdir = utf8_to_wide_dlg(init_dir);
+        if (!wdir.empty()) {
+            IShellItem* folder = nullptr;
+            if (SUCCEEDED(::SHCreateItemFromParsingName(wdir.c_str(), nullptr, IID_PPV_ARGS(&folder))) && folder) {
+                (void)dlg->SetFolder(folder);
+                folder->Release();
+            }
+        }
+    }
+
+    std::vector<std::pair<std::wstring, std::wstring>> filter_storage;
+    std::vector<COMDLG_FILTERSPEC> filter_specs;
+    if (mode != ALGUI_FILE_DLG_FOLDER) {
+        const std::string fstr = (filters && filters[0])
+            ? std::string(filters)
+            : std::string("易语言源码 (*.e;*.ec)|*.e;*.ec|所有文件 (*.*)|*.*");
+        size_t pos = 0;
+        while (pos < fstr.size()) {
+            const size_t p1 = fstr.find('|', pos);
+            if (p1 == std::string::npos) break;
+            const size_t p2 = fstr.find('|', p1 + 1);
+            const std::string name = fstr.substr(pos, p1 - pos);
+            const std::string spec = (p2 == std::string::npos) ? fstr.substr(p1 + 1) : fstr.substr(p1 + 1, p2 - p1 - 1);
+            if (!name.empty() && !spec.empty()) {
+                filter_storage.emplace_back(utf8_to_wide_dlg(name), utf8_to_wide_dlg(spec));
+            }
+            if (p2 == std::string::npos) break;
+            pos = p2 + 1;
+        }
+        if (!filter_storage.empty()) {
+            filter_specs.reserve(filter_storage.size());
+            for (const auto& kv : filter_storage) {
+                filter_specs.push_back({kv.first.c_str(), kv.second.c_str()});
+            }
+            (void)dlg->SetFileTypes(static_cast<UINT>(filter_specs.size()), filter_specs.data());
+            (void)dlg->SetFileTypeIndex(1);
+        }
+    }
+
+    if (mode == ALGUI_FILE_DLG_SAVE) {
+        if (initial_file && initial_file[0]) {
+            const std::wstring wfile = utf8_to_wide_dlg(initial_file);
+            if (!wfile.empty()) (void)dlg->SetFileName(wfile.c_str());
+        }
+        std::string ext = (default_ext && default_ext[0]) ? std::string(default_ext) : std::string{};
+        if (!ext.empty() && ext.front() == '.') ext.erase(0, 1);
+        if (ext.empty() && !filter_storage.empty()) {
+            const std::string spec0 = wide_to_utf8_dlg(filter_storage.front().second.c_str());
+            if (spec0.rfind("*.", 0) == 0 && spec0.find(';') == std::string::npos && spec0 != "*.*") {
+                ext = spec0.substr(2);
+            }
+        }
+        if (!ext.empty()) {
+            const std::wstring wext = utf8_to_wide_dlg(ext);
+            if (!wext.empty()) (void)dlg->SetDefaultExtension(wext.c_str());
+        }
+    }
+
+    HWND owner_hwnd = owner_win ? static_cast<HWND>(alg_window_native_handle(owner_win)) : nullptr;
+    hr = dlg->Show(owner_hwnd);
+    if (SUCCEEDED(hr)) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+            PWSTR psz = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                out_path_utf8 = wide_to_utf8_dlg(psz);
+                out_accepted = !out_path_utf8.empty();
+                ::CoTaskMemFree(psz);
+            }
+            item->Release();
+        }
+    }
+
+    dlg->Release();
+    if (need_uninit) ::CoUninitialize();
+    return true;
+}
+#endif
+
 std::unique_ptr<DialogSession> open_ide_file_dialog(
     IdeApp& app, int32_t mode, const char* title, const char* filters,
     std::function<void(const std::string&)> on_accept, bool show,
     alg_window custom_owner,
     std::function<void()> on_cancel,
     const char* default_ext,
-    const char* initial_dir) {
+    const char* initial_dir,
+    const char* initial_file) {
+    const std::string init_dir = resolve_ide_file_dialog_dir(app, mode, initial_dir);
+#ifdef _WIN32
+    // Windows 下交互模式统一使用系统原生现代文件/目录对话框（完整支持新建文件夹、快速访问、搜索与覆写提示）；
+    // Linux 及无头自检（show == false）继续沿用 AlGUI 内置文件对话框。
+    if (show) {
+        std::string chosen;
+        bool accepted = false;
+        if (run_win32_native_file_dialog(custom_owner ? custom_owner : app.window, mode, title, filters,
+                                         default_ext, init_dir, initial_file, chosen, accepted)) {
+            if (accepted) {
+                remember_ide_file_dialog_dir(app, mode, chosen);
+                if (on_accept) {
+                    defer_ui_task(app, [cb = std::move(on_accept), chosen]() mutable { cb(chosen); });
+                } else {
+                    log_out(app, ALG_CONSOLE_INFO,
+                            std::string(mode == ALGUI_FILE_DLG_SAVE ? "另存为: " : "打开文件: ") + chosen);
+                }
+            } else if (on_cancel) {
+                defer_ui_task(app, [cb = std::move(on_cancel)]() mutable { cb(); });
+            }
+            return nullptr;
+        }
+    }
+#endif
     uint32_t flags = (mode == ALGUI_FILE_DLG_OPEN)   ? ALG_OFN_FILEMUSTEXIST
                    : (mode == ALGUI_FILE_DLG_SAVE)   ? ALG_OFN_OVERWRITEPROMPT
                                                      : ALG_OFN_PATHMUSTEXIST;
@@ -126,7 +310,6 @@ std::unique_ptr<DialogSession> open_ide_file_dialog(
     auto* ctx = new Ctx{&app, sess.get(), mode, std::move(on_accept), std::move(on_cancel)};
     sess->cleanup = [ctx] { delete ctx; };
 
-    const std::string init_dir = resolve_ide_file_dialog_dir(app, mode, initial_dir);
     alg_widget root = alg_window_root(sess->win);
     alg_file_dialog_desc desc{};
     desc.struct_size = sizeof(desc);
@@ -134,6 +317,7 @@ std::unique_ptr<DialogSession> open_ide_file_dialog(
     desc.flags = flags;
     desc.title_utf8 = title;
     desc.initial_dir_utf8 = init_dir.empty() ? nullptr : init_dir.c_str();
+    desc.initial_file_utf8 = (initial_file && initial_file[0]) ? initial_file : nullptr;
     desc.filters_utf8 = filters ? filters : "易语言源码 (*.e;*.ec)|*.e;*.ec|所有文件 (*.*)|*.*";
     desc.default_ext_utf8 = default_ext;
     desc.view_mode = -1;
@@ -2291,6 +2475,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_fast_array"))       algui_check_box_set_checked(w, g.fast_array_access ? 1 : 0);
         if (auto w = sess.find("sc_dll_stack"))        algui_check_box_set_checked(w, g.dll_stack_check ? 1 : 0);
         if (auto w = sess.find("sc_check_byref"))      algui_check_box_set_checked(w, g.check_byref ? 1 : 0);
+        if (auto w = sess.find("sc_check_dead_loop"))  algui_check_box_set_checked(w, g.check_dead_loop ? 1 : 0);
         if (auto w = sess.find("sc_ask_deps"))         algui_check_box_set_checked(w, g.ask_write_deps ? 1 : 0);
         if (auto w = sess.find("sc_save_before_build")) algui_check_box_set_checked(w, g.save_before_build ? 1 : 0);
         if (auto w = sess.find("sc_hint_view")) {
@@ -2438,9 +2623,11 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             g.module_dirs = core::split_ide_module_dirs(raw ? raw : "");
             g.module_dirs_explicit = true;
         }
+        const bool prev_check_dead_loop = g.check_dead_loop;
         if (auto w = sess.find("sc_fast_array"))       g.fast_array_access = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_dll_stack"))        g.dll_stack_check = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_check_byref"))      g.check_byref = (algui_check_box_is_checked(w) != 0);
+        if (auto w = sess.find("sc_check_dead_loop"))  g.check_dead_loop = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_ask_deps"))         g.ask_write_deps = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_save_before_build")) g.save_before_build = (algui_check_box_is_checked(w) != 0);
 
@@ -2492,6 +2679,9 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         }
         alg_widget_set_text(st->hint, "配置已保存。");
         apply_hint_view_mode(app, g.hint_view_mode == 1, /*persist=*/false);
+        if (prev_check_dead_loop != g.check_dead_loop) {
+            revalidate_all_code_tabs(app);
+        }
         log_out(app, ALG_CONSOLE_INFO, "已保存系统配置。");
         return true;
     };

@@ -178,7 +178,19 @@ void toggle_breakpoint_cmd(IdeApp& app, alg_widget ed) {
     int32_t r = -1, c = 0;
     algui_code_editor_active_cell(ed, &r, &c);
     if (r < 0 || r >= rc) r = 0;
-    const uint32_t next = algui_code_editor_row_flags(ed, r) ^ ALGUI_CODE_ROW_BREAKPOINT;
+    const uint32_t cur = algui_code_editor_row_flags(ed, r);
+    const bool already_set = (cur & ALGUI_CODE_ROW_BREAKPOINT) != 0;
+    if (!already_set) {
+        const bool is_stmt = algui_code_editor_row_decl_kind(ed, r) == ALGUI_CODE_DECL_NONE;
+        const char* cell0 = algui_code_editor_cell_text(ed, r, 0);
+        std::string_view sv = cell0 ? std::string_view(cell0) : std::string_view{};
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+        if (!is_stmt || sv.empty() || sv.front() == '\'') {
+            sync_status_and_title(app, "只能在可执行语句行设置断点");
+            return;
+        }
+    }
+    const uint32_t next = cur ^ ALGUI_CODE_ROW_BREAKPOINT;
     algui_code_editor_set_row_flags(ed, r, next);
     const bool set = (next & ALGUI_CODE_ROW_BREAKPOINT) != 0;
     sync_live_breakpoint_for_row(app, ed, r, set);

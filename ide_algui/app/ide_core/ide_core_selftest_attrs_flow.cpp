@@ -257,6 +257,49 @@ void run_core_tests_attrs_flow(CoreTestContext& ctx) {
             has_code(dt_bad, 0, "E1020") &&
             check_asm(".属性 对齐长度, 4", 0, "E1019", false),
             "@对齐长度 数据类型补全、枚举选项与非法值/目标拦截");
+
+        // @调用约定（calling_convention）仅在子程序与 DLL 命令上补全并校验（默认|C调用|系统调用|快速调用|对象调用|向量调用 + 英文别名）
+        CompletionRequest qn_dll = qn_dt; qn_dll.attr_target = edk::attrs::TargetMask::DllCommand;
+        CompletionRequest qv_cc = qn_fn; qv_cc.role = CompletionCellRole::AttrValue; qv_cc.attr_name = "调用约定";
+        const auto cn_dll = collect_ide_completions(qn_dll);
+        const auto cv_cc = collect_ide_completions(qv_cc);
+        CodeCommitResult cc_dll_ok, cc_dll_fast_ok, cc_dll_bad, cc_dt_bad, cc_fn_ok;
+        req(has_completion_label(cn_fn, "调用约定") && has_completion_label(cn_dll, "调用约定") &&
+            !has_completion_label(cn_dt, "调用约定") &&
+            has_completion_label(cv_cc, "默认") && has_completion_label(cv_cc, "C调用") &&
+            has_completion_label(cv_cc, "系统调用") && has_completion_label(cv_cc, "快速调用") &&
+            has_completion_label(cv_cc, "对象调用") && has_completion_label(cv_cc, "向量调用") &&
+            commit_assembly_source(doc.raw, 0,
+                ".版本 2\n.程序集 程序集1\n.子程序 _启动子程序, 整数型\n    .属性 调用约定, C调用\n    返回 (0)\n", sdk, cc_fn_ok) &&
+            cc_fn_ok.ok &&
+            commit_dll_commands_source(doc.raw,
+                ".版本 2\n.DLL命令 CFunc, 整数型\n    .属性 调用约定, cdecl\n    .DLL库 test.dll\n    .DLL入口 c_func\n", sdk, cc_dll_ok) &&
+            cc_dll_ok.ok &&
+            commit_dll_commands_source(doc.raw,
+                ".版本 2\n.DLL命令 FastFunc, 整数型\n    .属性 调用约定, fastcall\n    .DLL库 test.dll\n    .DLL入口 fast_fn\n", sdk, cc_dll_fast_ok) &&
+            cc_dll_fast_ok.ok &&
+            !commit_dll_commands_source(doc.raw,
+                ".版本 2\n.DLL命令 BadCc, 整数型\n    .属性 调用约定, pascal\n    .DLL库 test.dll\n    .DLL入口 f\n", sdk, cc_dll_bad) &&
+            has_code(cc_dll_bad, 0, "E1020") &&
+            !commit_datatypes_source(doc.raw,
+                ".版本 2\n.数据类型 BadCcDt\n    .属性 调用约定, C调用\n    .成员 x, 整数型\n", sdk, cc_dt_bad) &&
+            has_code(cc_dt_bad, 0, "E1019"),
+            "@调用约定 子程序/DLL命令补全、枚举选项与非法值/目标拦截");
+
+        // @静态调用（static_link）仅在 DLL 命令上补全并校验（真|假）
+        CodeCommitResult sl_ok, sl_bad, sl_fn_bad;
+        req(has_completion_label(cn_dll, "静态调用") && !has_completion_label(cn_fn, "静态调用") &&
+            !has_completion_label(cn_dt, "静态调用") &&
+            commit_dll_commands_source(doc.raw,
+                ".版本 2\n.DLL命令 StaticAdd, 整数型\n    .属性 静态调用, 真\n    .属性 调用约定, C调用\n    .DLL库 mymath\n    .DLL入口 mylib_Add\n", sdk, sl_ok) &&
+            sl_ok.ok &&
+            !commit_dll_commands_source(doc.raw,
+                ".版本 2\n.DLL命令 BadStatic, 整数型\n    .属性 static_link, maybe\n    .DLL库 mymath\n    .DLL入口 f\n", sdk, sl_bad) &&
+            has_code(sl_bad, 0, "E1020") &&
+            !commit_assembly_source(doc.raw, 0,
+                ".版本 2\n.程序集 程序集1\n.子程序 _启动子程序, 整数型\n    .属性 静态调用, 真\n    返回 (0)\n", sdk, sl_fn_bad) &&
+            has_code(sl_fn_bad, 0, "E1019"),
+            "@静态调用 DLL命令补全、布尔值校验与目标拦截");
     }
 
     // 旧版 krnln .ec 与现代 ERT .ec 识别 + 引用升级 + FormatContext::resolve_cmd 回退

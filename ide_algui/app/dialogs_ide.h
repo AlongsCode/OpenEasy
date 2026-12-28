@@ -32,7 +32,8 @@ std::unique_ptr<DialogSession> open_ide_file_dialog(
     alg_window custom_owner = 0,
     std::function<void()> on_cancel = nullptr,
     const char* default_ext = "e",
-    const char* initial_dir = nullptr);
+    const char* initial_dir = nullptr,
+    const char* initial_file = nullptr);
 
 std::unique_ptr<DialogSession> open_ide_find_replace_dialog(
     IdeApp& app, bool replace_mode, bool show = true);

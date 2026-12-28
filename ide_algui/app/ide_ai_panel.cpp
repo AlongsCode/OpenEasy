@@ -1011,6 +1011,8 @@ void run_external_easycl_check_hook(const core::IdeProjectDoc& doc,
         args.push_back("--toolchain");
         args.push_back(toolchain_root);
     }
+    const bool check_dead_loop = core::load_ide_general_settings().check_dead_loop;
+    args.push_back(check_dead_loop ? "--check-dead-loop" : "--no-check-dead-loop");
 
     int32_t exit_code = -1;
     std::vector<std::string> raw_lines;

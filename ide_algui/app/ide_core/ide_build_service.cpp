@@ -845,6 +845,7 @@ std::vector<std::string> build_easycl_compile_args(
         args.push_back(compiler_opts->fast_array_access ? "--no-bounds-check" : "--bounds-check");
         args.push_back(compiler_opts->dll_stack_check ? "--dll-stack-check" : "--no-dll-stack-check");
         args.push_back(compiler_opts->check_byref ? "--check-byref" : "--no-check-byref");
+        args.push_back(compiler_opts->check_dead_loop ? "--check-dead-loop" : "--no-check-dead-loop");
         args.push_back("--noise-level");
         args.push_back(std::to_string(std::min<uint32_t>(10u, compiler_opts->noise_level)));
         if (!effective_ec_module && !want_linux_x64 && !is_android_arch(arch)) {
@@ -1594,6 +1595,7 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
         eff_opts.fast_array_access = gs.fast_array_access;
         eff_opts.dll_stack_check = gs.dll_stack_check;
         eff_opts.check_byref = gs.check_byref;
+        eff_opts.check_dead_loop = gs.check_dead_loop;
         eff_opts.noise_level = gs.effective_noise_level();
         eff_opts.manifest_mode = std::clamp(gs.manifest_mode, 0, 2);
         eff_opts.custom_manifest_path = gs.custom_manifest_path;
@@ -1707,6 +1709,7 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
             "，数组越界检查=" + (eff_opts.fast_array_access ? "关(快速访问)" : "开") +
             "，DLL堆栈检查=" + (eff_opts.dll_stack_check ? "开" : "关") +
             "，严格传址检查=" + (eff_opts.check_byref ? "开" : "关") +
+            "，死循环检查=" + (eff_opts.check_dead_loop ? "开" : "关") +
             "，花指令级别=" + std::to_string(eff_opts.noise_level);
         if (!effective_ec_module && !want_linux_x64) {
             flags_msg += (eff_opts.manifest_mode == 1)
@@ -1864,11 +1867,22 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
                 }
 
                 // 2) 缺少编译工具链（MSVC/Windows SDK / Clang / LLD / Linux sysroot / Android JDK/NDK/SDK）
-                if (low.find("libcmt.lib") != std::string::npos ||
+                // 注意：仅当报错行确实指明“打不开/找不到”对应 CRT/SDK 库时才判为缺少工具链，
+                // 避免第三方 link.exe（或 link.ini 回显命令行）里的 libcmt.lib / kernel32.lib 字样误报。
+                const bool mentions_crt_lib =
+                    low.find("libcmt.lib") != std::string::npos ||
                     low.find("libvcruntime.lib") != std::string::npos ||
                     low.find("libcpmt.lib") != std::string::npos ||
                     low.find("libucrt.lib") != std::string::npos ||
-                    low.find("kernel32.lib") != std::string::npos ||
+                    low.find("kernel32.lib") != std::string::npos;
+                const bool is_missing_lib_err =
+                    low.find("cannot open") != std::string::npos ||
+                    low.find("could not open") != std::string::npos ||
+                    low.find("lnk1104") != std::string::npos ||
+                    low.find("lnk1181") != std::string::npos ||
+                    low.find("unable to find") != std::string::npos ||
+                    low.find("no such file") != std::string::npos;
+                if ((mentions_crt_lib && is_missing_lib_err) ||
                     ln.find("Windows SDK") != std::string::npos ||
                     ln.find("未找到 MSVC") != std::string::npos) {
                     make_env_diag("ECL-TOOLCHAIN",

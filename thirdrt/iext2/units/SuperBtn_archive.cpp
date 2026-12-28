@@ -29,11 +29,12 @@ SuperBtn::SuperBtn()
             edk::bytes{},
             edk::bytes{},
             std::string{},
+            0,
             0}) {
-    version = 2;
+    version = 3;
 }
 void SuperBtn::archive(edk::archive_reader *in, edk::archive_writer *out) {
-    archive_version(in, out, 2);
+    archive_version(in, out, 3);
     fields(in, out,
            {BtnStyle,     CheckBox,      Checked,      AlignStyle,    PressStyle,   DrawBorder, DrawFocus,
             TransColorIn, TransColorOut, DefaultColor, StandardSound, DefaultStyle, FgColorOut, BkColorOut,
@@ -41,6 +42,8 @@ void SuperBtn::archive(edk::archive_reader *in, edk::archive_writer *out) {
             OverSound,    ClickSound,    Caption,      ToolTip});
     if (version >= 2)
         fields(in, out, {TransColorDisabled, PicDisabled});
+    if (version >= 3)
+        fields(in, out, {CornerRadius});
 }
 void SuperBtn::convert(abi::pfn_cnv_t fn, intptr_t arg) {
     convert_font(blob(Font), fn, arg);

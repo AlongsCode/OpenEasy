@@ -4,7 +4,61 @@
 #include <vfw.h>
 #include <cstdio>
 #include <mmsystem.h>
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
 namespace iext2 {
+namespace {
+// [local-patch] GDI+ 抗锯齿圆角：GDI 的 RoundRect 与窗口区域裁剪都是硬边，半径一大就有台阶
+bool gdip_ready() {
+    static ULONG_PTR token = 0;
+    static bool ok = [] {
+        Gdiplus::GdiplusStartupInput input;
+        return Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok;
+    }();
+    return ok;
+}
+
+void gdip_round_rect(Gdiplus::GraphicsPath &path, float x, float y, float w, float h, float r) {
+    const float d = r * 2.0f;
+    path.Reset();
+    path.AddArc(x, y, d, d, 180.0f, 90.0f);
+    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
+// 取按钮外侧若干采样点，出现最多的颜色即父窗口背景色（设计器里也能取到窗体底色）
+COLORREF parent_around(HWND wnd, int radius) {
+    RECT r{};
+    GetWindowRect(wnd, &r);
+    const int inset = std::max(2, radius / 2);
+    const POINT probes[4] = {
+        {r.left - 3, r.top + inset}, {r.right + 3, r.top + inset},
+        {r.left + inset, r.top - 3}, {r.left + inset, r.bottom + 3}};
+    HDC screen = GetDC(nullptr);
+    COLORREF best = CLR_INVALID;
+    int best_hits = 0;
+    for (const POINT &p : probes) {
+        const COLORREF c = GetPixel(screen, p.x, p.y);
+        if (c == CLR_INVALID) continue;
+        int hits = 0;
+        for (const POINT &q : probes) {
+            const COLORREF d = GetPixel(screen, q.x, q.y);
+            if (d != CLR_INVALID && RGB(GetRValue(d), GetGValue(d), GetBValue(d)) ==
+                                          RGB(GetRValue(c), GetGValue(c), GetBValue(c)))
+                ++hits;
+        }
+        if (hits > best_hits) {
+            best_hits = hits;
+            best = RGB(GetRValue(c), GetGValue(c), GetBValue(c));
+        }
+    }
+    ReleaseDC(nullptr, screen);
+    return best == CLR_INVALID ? GetSysColor(COLOR_BTNFACE) : best;
+}
+} // namespace
+
 void SuperBtn::after_change(int p) {
     if (p == PicDisabled || p == TransColorDisabled)
         version = 2;
@@ -32,7 +86,14 @@ void SuperBtn::apply(int p) {
         if (!tip_text.empty())
             SendMessageW(tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
     }
+    update_region();
     InvalidateRect(window, nullptr, TRUE);
+}
+// [local-patch] 圆角改用 GDI+ 抗锯齿绘制，窗口不再做区域裁剪（裁剪是硬边，会出锯齿）
+void SuperBtn::update_region() {
+    if (!window || !IsWindow(window))
+        return;
+    SetWindowRgn(window, nullptr, TRUE);
 }
 void SuperBtn::snapshot(int p) {
     if ((p == Checked || p == -1) && num(CheckBox))
@@ -51,6 +112,10 @@ Reply SuperBtn::parent(UINT msg, WPARAM w, LPARAM) {
     return {};
 }
 Reply SuperBtn::message(UINT msg, WPARAM, LPARAM) {
+    if (msg == WM_SIZE) {
+        update_region();
+        return {};
+    }
     if (msg == WM_MOUSEMOVE) {
         TRACKMOUSEEVENT e{sizeof e, TME_LEAVE, window, 0};
         TrackMouseEvent(&e);
@@ -77,10 +142,49 @@ Reply SuperBtn::message(UINT msg, WPARAM, LPARAM) {
                                : num(hot     ? BkColorIn
                                      : focus ? BkColorFocus
                                              : BkColorOut);
-    SetDCBrushColor(dc, bg == default_color ? GetSysColor(COLOR_BTNFACE) : bg);
-    FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
-    if (num(DrawBorder))
-        DrawEdge(dc, &r, pressed ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT | BF_ADJUST);
+    const int box_w = r.right - r.left;
+    const int box_h = r.bottom - r.top;
+    const int radius = std::clamp<int>(num(CornerRadius), 0, std::min(box_w, box_h) / 2);
+    const COLORREF face = bg == default_color ? GetSysColor(COLOR_BTNFACE) : static_cast<COLORREF>(bg);
+    const COLORREF border_clr = GetSysColor(enabled ? COLOR_BTNSHADOW : COLOR_GRAYTEXT);
+    bool painted = false;
+    if (radius > 0 && box_w > 2 && box_h > 2 && gdip_ready()) {
+        Gdiplus::Bitmap canvas(box_w, box_h, PixelFormat32bppPARGB);
+        {
+            Gdiplus::Graphics g(&canvas);
+            const COLORREF around = parent_around(window, radius);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            g.Clear(Gdiplus::Color(255, GetRValue(around), GetGValue(around), GetBValue(around)));
+            COLORREF fill_clr = face;
+            if (pressed && enabled)
+                fill_clr = RGB(GetRValue(face) * 86 / 100, GetGValue(face) * 86 / 100, GetBValue(face) * 86 / 100);
+            const bool has_border = num(DrawBorder) != 0;
+            const float pad = has_border ? 0.5f : 0.0f;
+            Gdiplus::GraphicsPath path;
+            gdip_round_rect(path, pad, pad, static_cast<float>(box_w - 1) - pad * 2.0f,
+                            static_cast<float>(box_h - 1) - pad * 2.0f,
+                            std::max(0.0f, static_cast<float>(radius) - pad));
+            Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(fill_clr), GetGValue(fill_clr),
+                                                     GetBValue(fill_clr)));
+            g.FillPath(&brush, &path);
+            if (has_border) {
+                Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(border_clr), GetGValue(border_clr),
+                                                GetBValue(border_clr)), 1.0f);
+                g.DrawPath(&pen, &path);
+            }
+        }
+        Gdiplus::Graphics target(dc);
+        target.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+        target.DrawImage(&canvas, 0, 0, box_w, box_h);
+        painted = true;
+    }
+    if (!painted) {
+        SetDCBrushColor(dc, face);
+        FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
+        if (num(DrawBorder))
+            DrawEdge(dc, &r, pressed ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT | BF_ADJUST);
+    }
     int p = !enabled && !blob(PicDisabled).empty() ? PicDisabled : hot && !blob(PicIn).empty() ? PicIn : PicOut;
     Image img(blob(p));
     auto label = edk::os::to_wide(str(Caption));

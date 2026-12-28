@@ -325,12 +325,24 @@ IdeCodeColorScheme resolve_effective_code_colors(const IdeEditorSettings& settin
 }
 
 std::string resolve_ide_settings_path() {
-    if (const std::string env_cfg = trim_copy(get_env_utf8("EASYCORE_CONFIG")); !env_cfg.empty()) {
-        const bool ends_sep = env_cfg.back() == '\\' || env_cfg.back() == '/';
-        const fs::path p = utf8_to_fs_path(env_cfg);
-        if (ends_sep || is_dir_safe(p))
-            return fs_path_to_utf8((p / "settings.json").lexically_normal());
-        return fs_path_to_utf8(p.lexically_normal());
+    // 0) 便携模式严格锁死：只要当前安装目录含 portable 标记，直接忽略所有外部环境变量和 %APPDATA%
+    if (const std::string exe_dir = get_exe_dir_utf8(); !exe_dir.empty()) {
+        const fs::path d = utf8_to_fs_path(exe_dir);
+        for (const fs::path& r : {d, d.has_parent_path() ? d.parent_path() : fs::path{}}) {
+            if (!r.empty() && exists_safe(r / "portable"))
+                return fs_path_to_utf8((r / "config" / "settings.json").lexically_normal());
+        }
+    }
+
+    // 1) 显式配置环境变量：OPENEASY_CONFIG > EASYCORE_CONFIG
+    for (const char* env_var : {"OPENEASY_CONFIG", "EASYCORE_CONFIG"}) {
+        if (const std::string env_cfg = trim_copy(get_env_utf8(env_var)); !env_cfg.empty()) {
+            const bool ends_sep = env_cfg.back() == '\\' || env_cfg.back() == '/';
+            const fs::path p = utf8_to_fs_path(env_cfg);
+            if (ends_sep || is_dir_safe(p))
+                return fs_path_to_utf8((p / "settings.json").lexically_normal());
+            return fs_path_to_utf8(p.lexically_normal());
+        }
     }
 
     std::vector<fs::path> roots;
@@ -341,8 +353,6 @@ std::string resolve_ide_settings_path() {
             if (ex == n) return;
         roots.push_back(n);
     };
-    if (const std::string env_home = trim_copy(get_env_utf8("EASYCORE_HOME")); !env_home.empty())
-        push_unique(utf8_to_fs_path(env_home));
     if (const std::string exe_dir = get_exe_dir_utf8(); !exe_dir.empty()) {
         const fs::path d = utf8_to_fs_path(exe_dir);
         push_unique(d);
@@ -350,6 +360,10 @@ std::string resolve_ide_settings_path() {
             push_unique(d.parent_path());
             if (d.parent_path().has_parent_path()) push_unique(d.parent_path().parent_path());
         }
+    }
+    for (const char* env_var : {"OPENEASY_HOME", "EASYCORE_HOME"}) {
+        if (const std::string env_home = trim_copy(get_env_utf8(env_var)); !env_home.empty())
+            push_unique(utf8_to_fs_path(env_home));
     }
 
     for (const auto& r : roots) {

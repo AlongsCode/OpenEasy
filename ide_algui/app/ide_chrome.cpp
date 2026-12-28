@@ -2610,7 +2610,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         app.fne_host.set_preferred_core_lib(app.support_lib_settings.core_lib);
     }
     app.fne_host.init_default_libraries(app.fne_init_error);
-    if (ec::platform::env_get("EASY_LIB_DIR").empty() && !app.support_lib_settings.lib_dir.empty() &&
+    if (ec::platform::env_get("OPENEASY_LIB_DIR").empty() &&
+        ec::platform::env_get("EASY_LIB_DIR").empty() &&
+        !app.support_lib_settings.lib_dir.empty() &&
         app.support_lib_settings.lib_dir != app.fne_host.lib_dir_utf8()) {
         std::error_code lec;
         const auto custom_ld = core::utf8_to_fs_path(app.support_lib_settings.lib_dir);

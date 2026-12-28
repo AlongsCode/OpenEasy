@@ -712,23 +712,46 @@ bool EdkFneHost::init_default_libraries(std::string& out_error) {
     ::GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
     const fs::path exe_dir = fs::path(exe_buf).parent_path();
 
-    std::vector<fs::path> candidates;
-    wchar_t env_buf[4096]{};
-    const DWORD env_len = ::GetEnvironmentVariableW(L"EASY_LIB_DIR", env_buf, 4096);
-    if (env_len > 0 && env_len < 4096) candidates.emplace_back(env_buf);
-    if (!preferred_lib_dir_utf8_.empty()) {
-        candidates.emplace_back(br_utf8_to_wide(preferred_lib_dir_utf8_));
-    }
-    candidates.push_back(exe_dir / L"libs");
-    candidates.push_back(exe_dir / L"lib" / L"win32");
     std::error_code ec;
-    wchar_t core_env[4096]{};
-    const DWORD clen = ::GetEnvironmentVariableW(L"EASYCORE_CORE_LIB", core_env, 4096);
-    if (clen >= std::size(core_env)) {
-        out_error = "EASYCORE_CORE_LIB 路径过长。";
-        return false;
+    const bool is_portable =
+        (fs::exists(exe_dir / L"portable", ec) && !ec) ||
+        (exe_dir.has_parent_path() && fs::exists(exe_dir.parent_path() / L"portable", ec) && !ec);
+
+    std::vector<fs::path> candidates;
+    auto push_env_dir = [&](const wchar_t* name, bool append_libs) {
+        wchar_t env_buf[4096]{};
+        const DWORD env_len = ::GetEnvironmentVariableW(name, env_buf, 4096);
+        if (env_len > 0 && env_len < 4096) {
+            fs::path p(std::wstring(env_buf, env_len));
+            if (append_libs) p /= L"libs";
+            candidates.push_back(std::move(p));
+        }
+    };
+    if (is_portable) {
+        candidates.push_back(exe_dir / L"libs");
+        candidates.push_back(exe_dir / L"lib" / L"win32");
+    } else {
+        push_env_dir(L"OPENEASY_LIB_DIR", false);
+        push_env_dir(L"EASY_LIB_DIR", false);
+        if (!preferred_lib_dir_utf8_.empty()) {
+            candidates.emplace_back(br_utf8_to_wide(preferred_lib_dir_utf8_));
+        }
+        candidates.push_back(exe_dir / L"libs");
+        push_env_dir(L"OPENEASY_HOME", true);
+        push_env_dir(L"EASYCORE_HOME", true);
+        candidates.push_back(exe_dir / L"lib" / L"win32");
     }
-    const fs::path spec = clen ? std::wstring(core_env, clen) : br_utf8_to_wide(preferred_core_lib_utf8_);
+
+    fs::path spec;
+    if (!is_portable) {
+        wchar_t core_env[4096]{};
+        const DWORD clen = ::GetEnvironmentVariableW(L"EASYCORE_CORE_LIB", core_env, 4096);
+        if (clen >= std::size(core_env)) {
+            out_error = "EASYCORE_CORE_LIB 路径过长。";
+            return false;
+        }
+        spec = clen ? std::wstring(core_env, clen) : br_utf8_to_wide(preferred_core_lib_utf8_);
+    }
     if (!spec.empty()) {
         // Explicit directories may relocate ERT, but cannot select a different runtime.
         const auto name = spec.filename().wstring();

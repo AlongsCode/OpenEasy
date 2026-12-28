@@ -270,7 +270,7 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
                 has_cli_arg(a_s64, "--static") && has_cli_arg(a_s64, "--x64") && arg_val(a_s64, "--password") == "Pw1" &&
                 has_cli_arg(a_dbg86, "--debug") && !has_cli_arg(a_dbg86, "--x64") &&
                 has_cli_arg(a_dbg64, "--debug") && has_cli_arg(a_dbg64, "--x64") &&
-                !has_cli_arg(a_mod, "--static") && !has_cli_arg(a_mod, "--toolchain") &&
+                !has_cli_arg(a_mod, "--static") && !has_cli_arg(a_mod, "--x64") && arg_val(a_mod, "--toolchain") == "/tc" &&
                 has_cli_arg(a_lx, "--linux-x64") && has_cli_arg(a_lx, "--source-debug") &&
                 has_cli_arg(a_epk, "--static") && has_cli_arg(a_epk, "--linux-x64") && !has_cli_arg(a_epk, "--no-manifest") &&
                 arg_val(a_epk, "--password") == "LPw" &&

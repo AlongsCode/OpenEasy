@@ -2695,8 +2695,18 @@ std::vector<std::string> collect_module_search_dirs(
         }
     };
 
-    push_env_paths("EASYCORE_MODULE_PATH");
-    push_env_paths("EASYC_MODULE_PATH");
+    const std::string exe_dir_str = trim_utf8(ec::platform::executable_dir());
+    const fs::path exe_dir = exe_dir_str.empty() ? fs::path{} : utf8_to_fs_path(exe_dir_str);
+    std::error_code pec;
+    const bool is_portable = !exe_dir.empty() &&
+        ((fs::exists(exe_dir / "portable", pec) && !pec) ||
+         (exe_dir.has_parent_path() && fs::exists(exe_dir.parent_path() / "portable", pec) && !pec));
+
+    if (!is_portable) {
+        push_env_paths("OPENEASY_MODULE_PATH");
+        push_env_paths("EASYCORE_MODULE_PATH");
+        push_env_paths("EASYC_MODULE_PATH");
+    }
     for (const auto& d : configured_module_dirs) {
         push_dir(d);
     }
@@ -2709,16 +2719,19 @@ std::vector<std::string> collect_module_search_dirs(
             push_dir(fs_path_to_utf8(ecom));
         }
     };
-    if (const std::string home = trim_utf8(ec::platform::env_get("EASYCORE_HOME")); !home.empty()) {
-        try_ecom_under(utf8_to_fs_path(home));
+    if (!exe_dir.empty()) {
+        try_ecom_under(exe_dir);
+        if (exe_dir.has_parent_path()) {
+            try_ecom_under(exe_dir.parent_path());
+            if (!is_portable && exe_dir.parent_path().has_parent_path()) {
+                try_ecom_under(exe_dir.parent_path().parent_path());
+            }
+        }
     }
-    if (const std::string exe_dir = trim_utf8(ec::platform::executable_dir()); !exe_dir.empty()) {
-        const fs::path d = utf8_to_fs_path(exe_dir);
-        try_ecom_under(d);
-        if (d.has_parent_path()) {
-            try_ecom_under(d.parent_path());
-            if (d.parent_path().has_parent_path()) {
-                try_ecom_under(d.parent_path().parent_path());
+    if (!is_portable) {
+        for (const char* env_var : {"OPENEASY_HOME", "EASYCORE_HOME"}) {
+            if (const std::string home = trim_utf8(ec::platform::env_get(env_var)); !home.empty()) {
+                try_ecom_under(utf8_to_fs_path(home));
             }
         }
     }

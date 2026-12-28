@@ -143,10 +143,39 @@ void TestPortableEnvAndLibsPrecedence() {
     TouchFile(pkgRoot / "libs" / "ert" / "native" / "win32" / "ert.fne");
     TouchFile(pkgRoot / "lib" / "win32" / "ert.fne");
     {
-        ScopedEnv c1("EASYCORE_CONFIG", ""), c2("EASYCORE_HOME", ""), c3("EASYCORE_LIB_DIR", "");
+        ScopedEnv c1("EASYCORE_CONFIG", ""), c2("EASYCORE_HOME", ""), c3("EASYCORE_LIB_DIR", ""),
+                  c4("OPENEASY_CONFIG", ""), c5("OPENEASY_HOME", ""), c6("OPENEASY_LIB_DIR", "");
         std::string source;
         assert(fs::equivalent(Utf8ToPath(ResolveSupportLibraryDir(&source, true, pkgComp)), pkgRoot / "libs", ec));
         assert(fs::equivalent(Utf8ToPath(ResolveHomeDir(&source, pkgComp)), pkgRoot, ec));
+
+        // 随附 libs/ 优先于历史遗留 EASYCORE_HOME，防旧装劫持新安装目录
+        const fs::path legacyRoot = fs::temp_directory_path() / "easycl_settings_legacy_root"; fs::remove_all(legacyRoot, ec);
+        TouchFile(legacyRoot / "libs" / "ert" / "native" / "win32" / "ert.fne");
+        {
+            ScopedEnv legacyHome("EASYCORE_HOME", PathToUtf8(legacyRoot));
+            assert(fs::equivalent(Utf8ToPath(ResolveSupportLibraryDir(&source, true, pkgComp)), pkgRoot / "libs", ec));
+            assert(fs::equivalent(Utf8ToPath(ResolveHomeDir(&source, pkgComp)), pkgRoot, ec));
+        }
+
+        // OPENEASY_HOME 生效且高于历史 EASYCORE_HOME
+        const fs::path openRoot = fs::temp_directory_path() / "easycl_settings_openeasy_root"; fs::remove_all(openRoot, ec);
+        TouchFile(openRoot / "libs" / "ert" / "native" / "win32" / "ert.fne");
+        {
+            ScopedEnv oeHome("OPENEASY_HOME", PathToUtf8(openRoot)),
+                      legacyHome("EASYCORE_HOME", PathToUtf8(legacyRoot));
+            assert(fs::equivalent(Utf8ToPath(ResolveSupportLibraryDir(&source, true, pkgComp)), openRoot / "libs", ec));
+            assert(fs::equivalent(Utf8ToPath(ResolveHomeDir(&source, pkgComp)), openRoot, ec));
+
+            // portable 标记彻底锁定当前便携目录，屏蔽 OPENEASY_HOME 与 OPENEASY_LIB_DIR
+            TouchFile(pkgRoot / "portable");
+            ScopedEnv oeLib("OPENEASY_LIB_DIR", PathToUtf8(openRoot / "libs"));
+            assert(fs::equivalent(Utf8ToPath(ResolveSupportLibraryDir(&source, true, pkgComp)), pkgRoot / "libs", ec));
+            assert(fs::equivalent(Utf8ToPath(ResolveHomeDir(&source, pkgComp)), pkgRoot, ec));
+            fs::remove(pkgRoot / "portable", ec);
+        }
+        fs::remove_all(openRoot, ec);
+        fs::remove_all(legacyRoot, ec);
     }
     fs::remove_all(pkgRoot, ec);
     fs::remove_all(root, ec);

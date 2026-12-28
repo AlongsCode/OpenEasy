@@ -682,11 +682,172 @@ INT_PTR CALLBACK tree_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // ============================================================================
+// [local-patch] 现代化对话框外观（白底 + 圆角 + 自绘按钮/列表行）
+// 与「选择夹 - 子夹管理」对话框保持同一套视觉：主色 #2D7FF9、行高 30、圆角 6
+// ============================================================================
+constexpr COLORREF kUiAccent   = RGB(45, 127, 249);   // #2D7FF9
+constexpr COLORREF kUiAccentDn = RGB(24, 106, 224);
+constexpr COLORREF kUiText     = RGB(32, 33, 36);
+constexpr COLORREF kUiSubText  = RGB(128, 132, 140);
+constexpr COLORREF kUiDivider  = RGB(232, 232, 232);
+constexpr COLORREF kUiBorder   = RGB(222, 224, 228);
+constexpr COLORREF kUiFace     = RGB(242, 243, 245);
+constexpr COLORREF kUiFaceHot  = RGB(233, 235, 239);
+constexpr COLORREF kUiFaceDown = RGB(224, 226, 231);
+constexpr COLORREF kUiDisabled = RGB(176, 178, 184);
+constexpr COLORREF kUiRowSel   = RGB(232, 240, 254);
+
+HBRUSH ui_white_brush() {
+    static HBRUSH brush = CreateSolidBrush(RGB(255, 255, 255));
+    return brush;
+}
+
+HFONT ui_font(int height, int weight) {
+    LOGFONTW lf{};
+    lf.lfHeight = height;
+    lf.lfWeight = weight;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    wcsncpy_s(lf.lfFaceName, L"Microsoft YaHei UI", _TRUNCATE);
+    return CreateFontIndirectW(&lf);
+}
+
+void ui_fill_round(HDC dc, const RECT& r, int radius, COLORREF color) {
+    HBRUSH brush = CreateSolidBrush(color);
+    HGDIOBJ old_brush = SelectObject(dc, brush);
+    HGDIOBJ old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+    DeleteObject(brush);
+}
+
+void ui_stroke_round(HDC dc, const RECT& r, int radius, COLORREF color) {
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ old_pen = SelectObject(dc, pen);
+    HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+    DeleteObject(pen);
+}
+
+// 让子控件自身按圆角裁剪，四角才不会露出直角
+void ui_round_window(HWND child, int radius) {
+    if (!child || !IsWindow(child)) return;
+    RECT r{};
+    GetClientRect(child, &r);
+    if (r.right <= 0 || r.bottom <= 0) return;
+    HRGN rgn = CreateRoundRectRgn(0, 0, r.right + 1, r.bottom + 1, radius * 2, radius * 2);
+    if (rgn) SetWindowRgn(child, rgn, TRUE);
+}
+
+// 依据子控件当前屏幕位置，在父窗口 DC 上画一圈圆角描边
+void ui_frame_child(HDC dc, HWND dlg, HWND child, int radius, int expand, COLORREF color) {
+    if (!child || !IsWindow(child)) return;
+    RECT r{};
+    GetWindowRect(child, &r);
+    POINT pts[2] = {{r.left, r.top}, {r.right, r.bottom}};
+    MapWindowPoints(nullptr, dlg, pts, 2);
+    RECT frame{pts[0].x - expand, pts[0].y - expand, pts[1].x + expand, pts[1].y + expand};
+    ui_stroke_round(dc, frame, radius, color);
+}
+
+void ui_draw_header(HDC dc, HWND dlg, LPCWSTR title, LPCWSTR subtitle, HFONT title_font, HFONT sub_font) {
+    RECT client{};
+    GetClientRect(dlg, &client);
+    FillRect(dc, &client, ui_white_brush());
+    SetBkMode(dc, TRANSPARENT);
+    HGDIOBJ old_font = SelectObject(dc, title_font);
+    SetTextColor(dc, kUiText);
+    RECT rt{24, 16, client.right - 24, 44};
+    DrawTextW(dc, title, -1, &rt, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
+    SelectObject(dc, sub_font);
+    SetTextColor(dc, kUiSubText);
+    RECT rs{24, 42, client.right - 24, 64};
+    DrawTextW(dc, subtitle, -1, &rs, DT_SINGLELINE | DT_LEFT | DT_VCENTER);
+    SelectObject(dc, old_font);
+    RECT line{24, 72, client.right - 24, 73};
+    HBRUSH divider = CreateSolidBrush(kUiDivider);
+    FillRect(dc, &line, divider);
+    DeleteObject(divider);
+}
+
+void ui_draw_flat_button(const DRAWITEMSTRUCT* dis, const HWND hot) {
+    const bool primary = dis->CtlID == IDOK;
+    const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+    const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+    const bool hovered = !disabled && dis->hwndItem == hot;
+    RECT r = dis->rcItem;
+    if (primary) {
+        COLORREF bg = disabled ? RGB(190, 202, 224) : (pressed || hovered ? kUiAccentDn : kUiAccent);
+        ui_fill_round(dis->hDC, r, 6, bg);
+        SetTextColor(dis->hDC, RGB(255, 255, 255));
+    } else {
+        COLORREF bg = disabled ? RGB(247, 247, 248) : (pressed ? kUiFaceDown : (hovered ? kUiFaceHot : kUiFace));
+        ui_fill_round(dis->hDC, r, 6, bg);
+        SetTextColor(dis->hDC, disabled ? kUiDisabled : kUiText);
+    }
+    wchar_t text[128]{};
+    GetWindowTextW(dis->hwndItem, text, 128);
+    HFONT font = reinterpret_cast<HFONT>(SendMessageW(dis->hwndItem, WM_GETFONT, 0, 0));
+    HGDIOBJ old_font = SelectObject(dis->hDC, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+    SetBkMode(dis->hDC, TRANSPARENT);
+    DrawTextW(dis->hDC, text, -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+    SelectObject(dis->hDC, old_font);
+}
+
+void ui_draw_list_row(const DRAWITEMSTRUCT* dis) {
+    const bool selected = (dis->itemState & ODS_SELECTED) != 0;
+    RECT r = dis->rcItem;
+    FillRect(dis->hDC, &r, ui_white_brush());
+    if (dis->itemID == static_cast<UINT>(-1)) return;
+    if (selected) {
+        RECT pill{r.left + 4, r.top + 2, r.right - 4, r.bottom - 2};
+        ui_fill_round(dis->hDC, pill, 5, kUiRowSel);
+    }
+    wchar_t text[512]{};
+    if (SendMessageW(dis->hwndItem, LB_GETTEXT, dis->itemID, reinterpret_cast<LPARAM>(text)) <= 0) return;
+    RECT tr{r.left + 14, r.top, r.right - 8, r.bottom};
+    SetBkMode(dis->hDC, TRANSPARENT);
+    SetTextColor(dis->hDC, selected ? kUiAccent : kUiText);
+    HFONT font = reinterpret_cast<HFONT>(SendMessageW(dis->hwndItem, WM_GETFONT, 0, 0));
+    HGDIOBJ old_font = SelectObject(dis->hDC, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+    DrawTextW(dis->hDC, text, -1, &tr, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+    SelectObject(dis->hDC, old_font);
+}
+
+// 对话框内悬停按钮的跟踪与重绘
+void ui_track_hover(HWND dlg, HWND* hot, HWND candidate) {
+    if (!hot || *hot == candidate) return;
+    HWND old = *hot;
+    *hot = candidate;
+    if (old && IsWindow(old)) InvalidateRect(old, nullptr, TRUE);
+    if (candidate && IsWindow(candidate)) InvalidateRect(candidate, nullptr, TRUE);
+    SetWindowLongPtrW(dlg, DWLP_MSGRESULT, 0);
+}
+
+HWND ui_button_at(HWND dlg, POINT pt) {
+    POINT screen = pt;
+    ClientToScreen(dlg, &screen);
+    HWND child = ChildWindowFromPointEx(dlg, screen, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED);
+    if (!child) return nullptr;
+    if (GetParent(child) != dlg) child = GetParent(child);
+    if (!child) return nullptr;
+    wchar_t cls[32]{};
+    if (GetClassNameW(child, cls, 32) <= 0) return nullptr;
+    return lstrcmpiW(cls, L"Button") == 0 ? child : nullptr;
+}
+
+// ============================================================================
 // 4. 超级列表框 报表列 & 表项编辑器 (ListView::Columns / ListView::Items)
 // ============================================================================
 struct LvColumnsState {
     HWND owner{};
     HFONT font{};
+    HFONT title_font{};
+    HFONT sub_font{};
+    HWND hot{};
     std::vector<list_view::Column> items;
     int current = -1;
     bool loading = false;
@@ -706,6 +867,9 @@ struct LvColumnsState {
         bool has = (current >= 0 && current < static_cast<int>(items.size()));
         for (int id : {IDC_EDIT_TEXT, IDC_EDIT_NUM1, IDC_EDIT_NUM2, IDC_COMBO_KIND, IDC_CHK_1})
             EnableWindow(GetDlgItem(dlg, id), has);
+        EnableWindow(GetDlgItem(dlg, IDC_BTN_DEL), has);
+        EnableWindow(GetDlgItem(dlg, IDC_BTN_UP), current > 0);
+        EnableWindow(GetDlgItem(dlg, IDC_BTN_DOWN), current >= 0 && current + 1 < static_cast<int>(items.size()));
         if (has) {
             const auto& c = items[current];
             set_item_utf8(dlg, IDC_EDIT_TEXT, c.title);
@@ -736,34 +900,98 @@ INT_PTR CALLBACK lv_cols_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_INITDIALOG) {
         st = reinterpret_cast<LvColumnsState*>(lp);
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
-        st->font = create_ui_font();
-        size_dialog_client(dlg, 520, 320, st->owner, L"设置超级列表框报表列");
-        make_ctrl(dlg, st->font, L"STATIC", L"报表列:", 0, 0, 14, 12, 180, 20, -1);
-        make_ctrl(dlg, st->font, L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
-                  WS_EX_CLIENTEDGE, 14, 34, 196, 194, IDC_LIST);
-        make_ctrl(dlg, st->font, L"BUTTON", L"新增列", BS_PUSHBUTTON | WS_TABSTOP, 0, 14, 236, 94, 28, IDC_BTN_ADD);
-        make_ctrl(dlg, st->font, L"BUTTON", L"删除", BS_PUSHBUTTON | WS_TABSTOP, 0, 116, 236, 94, 28, IDC_BTN_DEL);
-        make_ctrl(dlg, st->font, L"BUTTON", L"上移", BS_PUSHBUTTON | WS_TABSTOP, 0, 14, 272, 94, 28, IDC_BTN_UP);
-        make_ctrl(dlg, st->font, L"BUTTON", L"下移", BS_PUSHBUTTON | WS_TABSTOP, 0, 116, 272, 94, 28, IDC_BTN_DOWN);
+        st->font = ui_font(-16, FW_NORMAL);
+        st->title_font = ui_font(-22, FW_SEMIBOLD);
+        st->sub_font = ui_font(-13, FW_NORMAL);
+        size_dialog_client(dlg, 620, 388, st->owner, L"设置超级列表框报表列");
+        HWND list = make_ctrl(dlg, st->font, L"LISTBOX", L"",
+                              LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS |
+                                  WS_VSCROLL | WS_TABSTOP,
+                              0, 25, 89, 318, 234, IDC_LIST);
+        make_ctrl(dlg, st->font, L"BUTTON", L"新增列", BS_OWNERDRAW | WS_TABSTOP, 0, 24, 336, 74, 32, IDC_BTN_ADD);
+        make_ctrl(dlg, st->font, L"BUTTON", L"删除", BS_OWNERDRAW | WS_TABSTOP, 0, 106, 336, 74, 32, IDC_BTN_DEL);
+        make_ctrl(dlg, st->font, L"BUTTON", L"上移", BS_OWNERDRAW | WS_TABSTOP, 0, 188, 336, 74, 32, IDC_BTN_UP);
+        make_ctrl(dlg, st->font, L"BUTTON", L"下移", BS_OWNERDRAW | WS_TABSTOP, 0, 270, 336, 74, 32, IDC_BTN_DOWN);
 
-        int rx = 226;
-        make_ctrl(dlg, st->font, L"STATIC", L"列标题:", 0, 0, rx, 36, 70, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 74, 34, 206, 24, IDC_EDIT_TEXT);
-        make_ctrl(dlg, st->font, L"STATIC", L"列宽度:", 0, 0, rx, 70, 70, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 74, 68, 100, 24, IDC_EDIT_NUM1);
-        make_ctrl(dlg, st->font, L"STATIC", L"对齐方式:", 0, 0, rx, 104, 70, 20, -1);
-        HWND cb = make_ctrl(dlg, st->font, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, rx + 74, 102, 160, 120, IDC_COMBO_KIND);
+        struct FieldRow {
+            int id;
+            LPCWSTR label;
+            int y;
+        };
+        for (const FieldRow& row : {FieldRow{IDC_EDIT_TEXT, L"列标题", 88}, FieldRow{IDC_EDIT_NUM1, L"列宽度", 132},
+                                    FieldRow{IDC_COMBO_KIND, L"对齐方式", 176},
+                                    FieldRow{IDC_EDIT_NUM2, L"图片索引", 220}})
+            make_ctrl(dlg, st->font, L"STATIC", row.label, SS_RIGHT, 0, 372, row.y + 6, 84, 20, -1);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 88, 140, 30, IDC_EDIT_TEXT);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 132, 140, 30, IDC_EDIT_NUM1);
+        HWND cb = make_ctrl(dlg, st->font, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 464, 176,
+                            140, 160, IDC_COMBO_KIND);
         for (auto* label : {L"左对齐", L"右对齐", L"居中"}) SendMessageW(cb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
-        make_ctrl(dlg, st->font, L"STATIC", L"图片索引:", 0, 0, rx, 138, 70, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 74, 136, 100, 24, IDC_EDIT_NUM2);
-        make_ctrl(dlg, st->font, L"BUTTON", L"图片居右显示", BS_AUTOCHECKBOX | WS_TABSTOP, 0, rx + 74, 174, 130, 22, IDC_CHK_1);
-
-        make_ctrl(dlg, st->font, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 324, 272, 88, 28, IDOK);
-        make_ctrl(dlg, st->font, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, 0, 420, 272, 88, 28, IDCANCEL);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 220, 140, 30, IDC_EDIT_NUM2);
+        make_ctrl(dlg, st->font, L"BUTTON", L"图片居右显示", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 464, 262, 140, 22, IDC_CHK_1);
+        make_ctrl(dlg, st->font, L"BUTTON", L"取消", BS_OWNERDRAW | WS_TABSTOP, 0, 412, 336, 86, 32, IDCANCEL);
+        make_ctrl(dlg, st->font, L"BUTTON", L"确定", BS_OWNERDRAW | WS_TABSTOP, 0, 508, 336, 88, 32, IDOK);
+        ui_round_window(list, 6);
+        for (int id : {IDC_EDIT_TEXT, IDC_EDIT_NUM1, IDC_EDIT_NUM2, IDC_COMBO_KIND})
+            ui_round_window(GetDlgItem(dlg, id), 4);
+        SendMessageW(dlg, DM_SETDEFID, IDOK, 0);
         st->refresh_list(dlg, 0);
         return TRUE;
     }
-    if (msg == WM_DESTROY && st && st->font) { DeleteObject(st->font); st->font = nullptr; return FALSE; }
+    if (msg == WM_DESTROY) {
+        if (st) {
+            for (HFONT* f : {&st->font, &st->title_font, &st->sub_font})
+                if (*f) {
+                    DeleteObject(*f);
+                    *f = nullptr;
+                }
+        }
+        return FALSE;
+    }
+    if (msg == WM_ERASEBKGND) {
+        RECT r{};
+        GetClientRect(dlg, &r);
+        FillRect(reinterpret_cast<HDC>(wp), &r, ui_white_brush());
+        return TRUE;
+    }
+    if (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLORSTATIC) {
+        SetTextColor(reinterpret_cast<HDC>(wp), kUiText);
+        SetBkColor(reinterpret_cast<HDC>(wp), RGB(255, 255, 255));
+        return reinterpret_cast<INT_PTR>(ui_white_brush());
+    }
+    if (msg == WM_MEASUREITEM) {
+        auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+        if (mis && mis->CtlID == IDC_LIST) {
+            mis->itemHeight = 30;
+            return TRUE;
+        }
+        return FALSE;
+    }
+    if (msg == WM_DRAWITEM) {
+        auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+        if (!dis) return FALSE;
+        if (dis->CtlID == IDC_LIST)
+            ui_draw_list_row(dis);
+        else
+            ui_draw_flat_button(dis, st ? st->hot : nullptr);
+        return TRUE;
+    }
+    if (msg == WM_MOUSEMOVE && st) {
+        POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        ui_track_hover(dlg, &st->hot, ui_button_at(dlg, pt));
+        return FALSE;
+    }
+    if (msg == WM_PAINT && st) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(dlg, &ps);
+        ui_draw_header(dc, dlg, L"设置超级列表框报表列", L"配置各列的标题、宽度、对齐方式与图标", st->title_font,
+                       st->sub_font);
+        ui_frame_child(dc, dlg, GetDlgItem(dlg, IDC_LIST), 6, 1, kUiBorder);
+        for (int id : {IDC_EDIT_TEXT, IDC_EDIT_NUM1, IDC_EDIT_NUM2, IDC_COMBO_KIND})
+            ui_frame_child(dc, dlg, GetDlgItem(dlg, id), 4, 1, kUiBorder);
+        EndPaint(dlg, &ps);
+        return TRUE;
+    }
     if (msg != WM_COMMAND || !st) return FALSE;
     const int id = LOWORD(wp), code = HIWORD(wp);
     if (id == IDC_LIST && code == LBN_SELCHANGE) {
@@ -811,6 +1039,9 @@ INT_PTR CALLBACK lv_cols_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 struct LvItemsState {
     HWND owner{};
     HFONT font{};
+    HFONT title_font{};
+    HFONT sub_font{};
+    HWND hot{};
     std::vector<list_view::Item> items;
     int current = -1;
     bool loading = false;
@@ -831,6 +1062,9 @@ struct LvItemsState {
         bool has = (current >= 0 && current < static_cast<int>(items.size()));
         for (int id : {IDC_EDIT_TEXT, IDC_EDIT_TIP, IDC_EDIT_NUM1, IDC_EDIT_NUM2, IDC_EDIT_NUM3, IDC_EDIT_NUM4})
             EnableWindow(GetDlgItem(dlg, id), has);
+        EnableWindow(GetDlgItem(dlg, IDC_BTN_DEL), has);
+        EnableWindow(GetDlgItem(dlg, IDC_BTN_UP), current > 0);
+        EnableWindow(GetDlgItem(dlg, IDC_BTN_DOWN), current >= 0 && current + 1 < static_cast<int>(items.size()));
         if (has) {
             const auto& it = items[current];
             set_item_utf8(dlg, IDC_EDIT_TEXT, it.title);
@@ -862,37 +1096,100 @@ INT_PTR CALLBACK lv_items_dlg_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_INITDIALOG) {
         st = reinterpret_cast<LvItemsState*>(lp);
         SetWindowLongPtrW(dlg, DWLP_USER, lp);
-        st->font = create_ui_font();
-        size_dialog_client(dlg, 540, 360, st->owner, L"设置超级列表框表项");
-        make_ctrl(dlg, st->font, L"STATIC", L"表项记录:", 0, 0, 14, 12, 180, 20, -1);
-        make_ctrl(dlg, st->font, L"LISTBOX", L"", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP,
-                  WS_EX_CLIENTEDGE, 14, 34, 210, 234, IDC_LIST);
-        make_ctrl(dlg, st->font, L"BUTTON", L"新增行", BS_PUSHBUTTON | WS_TABSTOP, 0, 14, 276, 100, 28, IDC_BTN_ADD);
-        make_ctrl(dlg, st->font, L"BUTTON", L"新增子列项", BS_PUSHBUTTON | WS_TABSTOP, 0, 124, 276, 100, 28, IDC_BTN_ADD2);
-        make_ctrl(dlg, st->font, L"BUTTON", L"删除", BS_PUSHBUTTON | WS_TABSTOP, 0, 14, 312, 64, 28, IDC_BTN_DEL);
-        make_ctrl(dlg, st->font, L"BUTTON", L"上移", BS_PUSHBUTTON | WS_TABSTOP, 0, 86, 312, 64, 28, IDC_BTN_UP);
-        make_ctrl(dlg, st->font, L"BUTTON", L"下移", BS_PUSHBUTTON | WS_TABSTOP, 0, 158, 312, 66, 28, IDC_BTN_DOWN);
+        st->font = ui_font(-16, FW_NORMAL);
+        st->title_font = ui_font(-22, FW_SEMIBOLD);
+        st->sub_font = ui_font(-13, FW_NORMAL);
+        size_dialog_client(dlg, 660, 428, st->owner, L"设置超级列表框表项");
+        HWND list = make_ctrl(dlg, st->font, L"LISTBOX", L"",
+                              LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS |
+                                  WS_VSCROLL | WS_TABSTOP,
+                              0, 25, 89, 318, 234, IDC_LIST);
+        make_ctrl(dlg, st->font, L"BUTTON", L"新增行", BS_OWNERDRAW | WS_TABSTOP, 0, 24, 336, 150, 32, IDC_BTN_ADD);
+        make_ctrl(dlg, st->font, L"BUTTON", L"新增子列项", BS_OWNERDRAW | WS_TABSTOP, 0, 182, 336, 162, 32, IDC_BTN_ADD2);
+        make_ctrl(dlg, st->font, L"BUTTON", L"删除", BS_OWNERDRAW | WS_TABSTOP, 0, 24, 376, 94, 32, IDC_BTN_DEL);
+        make_ctrl(dlg, st->font, L"BUTTON", L"上移", BS_OWNERDRAW | WS_TABSTOP, 0, 126, 376, 94, 32, IDC_BTN_UP);
+        make_ctrl(dlg, st->font, L"BUTTON", L"下移", BS_OWNERDRAW | WS_TABSTOP, 0, 228, 376, 116, 32, IDC_BTN_DOWN);
 
-        int rx = 240;
-        make_ctrl(dlg, st->font, L"STATIC", L"标题文本:", 0, 0, rx, 36, 74, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 78, 34, 206, 24, IDC_EDIT_TEXT);
-        make_ctrl(dlg, st->font, L"STATIC", L"提示文本:", 0, 0, rx, 70, 74, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 78, 68, 206, 24, IDC_EDIT_TIP);
-        make_ctrl(dlg, st->font, L"STATIC", L"列索引:", 0, 0, rx, 104, 74, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 78, 102, 100, 24, IDC_EDIT_NUM1);
-        make_ctrl(dlg, st->font, L"STATIC", L"图片索引:", 0, 0, rx, 138, 74, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 78, 136, 100, 24, IDC_EDIT_NUM2);
-        make_ctrl(dlg, st->font, L"STATIC", L"状态图片:", 0, 0, rx, 172, 74, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 78, 170, 100, 24, IDC_EDIT_NUM3);
-        make_ctrl(dlg, st->font, L"STATIC", L"表项数值:", 0, 0, rx, 206, 74, 20, -1);
-        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, rx + 78, 204, 100, 24, IDC_EDIT_NUM4);
+        struct FieldRow {
+            int id;
+            LPCWSTR label;
+            int y;
+        };
+        for (const FieldRow& row :
+             {FieldRow{IDC_EDIT_TEXT, L"标题文本", 88}, FieldRow{IDC_EDIT_TIP, L"提示文本", 132},
+              FieldRow{IDC_EDIT_NUM1, L"列索引", 176}, FieldRow{IDC_EDIT_NUM2, L"图片索引", 220},
+              FieldRow{IDC_EDIT_NUM3, L"状态图片", 264}, FieldRow{IDC_EDIT_NUM4, L"表项数值", 308}})
+            make_ctrl(dlg, st->font, L"STATIC", row.label, SS_RIGHT, 0, 372, row.y + 6, 84, 20, -1);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 88, 180, 30, IDC_EDIT_TEXT);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 132, 180, 30, IDC_EDIT_TIP);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 176, 100, 30, IDC_EDIT_NUM1);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 220, 100, 30, IDC_EDIT_NUM2);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 264, 100, 30, IDC_EDIT_NUM3);
+        make_ctrl(dlg, st->font, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, 0, 464, 308, 100, 30, IDC_EDIT_NUM4);
 
-        make_ctrl(dlg, st->font, L"BUTTON", L"确定", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 344, 312, 88, 28, IDOK);
-        make_ctrl(dlg, st->font, L"BUTTON", L"取消", BS_PUSHBUTTON | WS_TABSTOP, 0, 440, 312, 88, 28, IDCANCEL);
+        make_ctrl(dlg, st->font, L"BUTTON", L"取消", BS_OWNERDRAW | WS_TABSTOP, 0, 472, 376, 86, 32, IDCANCEL);
+        make_ctrl(dlg, st->font, L"BUTTON", L"确定", BS_OWNERDRAW | WS_TABSTOP, 0, 564, 376, 80, 32, IDOK);
+        ui_round_window(list, 6);
+        for (int id : {IDC_EDIT_TEXT, IDC_EDIT_TIP, IDC_EDIT_NUM1, IDC_EDIT_NUM2, IDC_EDIT_NUM3, IDC_EDIT_NUM4})
+            ui_round_window(GetDlgItem(dlg, id), 4);
+        SendMessageW(dlg, DM_SETDEFID, IDOK, 0);
         st->refresh_list(dlg, 0);
         return TRUE;
     }
-    if (msg == WM_DESTROY && st && st->font) { DeleteObject(st->font); st->font = nullptr; return FALSE; }
+    if (msg == WM_DESTROY) {
+        if (st) {
+            for (HFONT* f : {&st->font, &st->title_font, &st->sub_font})
+                if (*f) {
+                    DeleteObject(*f);
+                    *f = nullptr;
+                }
+        }
+        return FALSE;
+    }
+    if (msg == WM_ERASEBKGND) {
+        RECT r{};
+        GetClientRect(dlg, &r);
+        FillRect(reinterpret_cast<HDC>(wp), &r, ui_white_brush());
+        return TRUE;
+    }
+    if (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLORSTATIC) {
+        SetTextColor(reinterpret_cast<HDC>(wp), kUiText);
+        SetBkColor(reinterpret_cast<HDC>(wp), RGB(255, 255, 255));
+        return reinterpret_cast<INT_PTR>(ui_white_brush());
+    }
+    if (msg == WM_MEASUREITEM) {
+        auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lp);
+        if (mis && mis->CtlID == IDC_LIST) {
+            mis->itemHeight = 30;
+            return TRUE;
+        }
+        return FALSE;
+    }
+    if (msg == WM_DRAWITEM) {
+        auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+        if (!dis) return FALSE;
+        if (dis->CtlID == IDC_LIST)
+            ui_draw_list_row(dis);
+        else
+            ui_draw_flat_button(dis, st ? st->hot : nullptr);
+        return TRUE;
+    }
+    if (msg == WM_MOUSEMOVE && st) {
+        POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        ui_track_hover(dlg, &st->hot, ui_button_at(dlg, pt));
+        return FALSE;
+    }
+    if (msg == WM_PAINT && st) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(dlg, &ps);
+        ui_draw_header(dc, dlg, L"设置超级列表框表项", L"维护数据行与子列项，可设置图标、状态图与数值", st->title_font,
+                       st->sub_font);
+        ui_frame_child(dc, dlg, GetDlgItem(dlg, IDC_LIST), 6, 1, kUiBorder);
+        for (int id : {IDC_EDIT_TEXT, IDC_EDIT_TIP, IDC_EDIT_NUM1, IDC_EDIT_NUM2, IDC_EDIT_NUM3, IDC_EDIT_NUM4})
+            ui_frame_child(dc, dlg, GetDlgItem(dlg, id), 4, 1, kUiBorder);
+        EndPaint(dlg, &ps);
+        return TRUE;
+    }
     if (msg != WM_COMMAND || !st) return FALSE;
     const int id = LOWORD(wp), code = HIWORD(wp);
     if (id == IDC_LIST && code == LBN_SELCHANGE) {
@@ -1025,8 +1322,10 @@ abi::bool_t EDK_WINAPI customize_dialog(abi::hunit_t unit, int property, abi::bo
     try {
         const auto prop = static_cast<Property>(property);
         if (prop == Property::Columns) {
-            iext::units::detail::LvColumnsState st{owner, nullptr, read_columns(state->props.columns)};
-            if (iext::units::detail::run_modal_dialog(owner, 520, 320, iext::units::detail::lv_cols_dlg_proc, reinterpret_cast<LPARAM>(&st))) {
+            iext::units::detail::LvColumnsState st{};
+            st.owner = owner;
+            st.items = read_columns(state->props.columns);
+            if (iext::units::detail::run_modal_dialog(owner, 620, 388, iext::units::detail::lv_cols_dlg_proc, reinterpret_cast<LPARAM>(&st))) {
                 edk::bytes buf;
                 edk::archive_writer out(buf);
                 for (const auto& c : st.items) {
@@ -1041,8 +1340,10 @@ abi::bool_t EDK_WINAPI customize_dialog(abi::hunit_t unit, int property, abi::bo
             return TRUE;
         }
         if (prop == Property::Items) {
-            iext::units::detail::LvItemsState st{owner, nullptr, read_items(state->props.items)};
-            if (iext::units::detail::run_modal_dialog(owner, 540, 360, iext::units::detail::lv_items_dlg_proc, reinterpret_cast<LPARAM>(&st))) {
+            iext::units::detail::LvItemsState st{};
+            st.owner = owner;
+            st.items = read_items(state->props.items);
+            if (iext::units::detail::run_modal_dialog(owner, 660, 428, iext::units::detail::lv_items_dlg_proc, reinterpret_cast<LPARAM>(&st))) {
                 edk::bytes buf;
                 edk::archive_writer out(buf);
                 for (const auto& it : st.items) {

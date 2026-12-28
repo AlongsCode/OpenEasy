@@ -506,7 +506,8 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
     font-size: 12px;
     height: 18px;
 }
-
+)CSS"
+R"CSS(
 .welcome-sec {
     color: var(--text-dim);
     font-size: 12px;

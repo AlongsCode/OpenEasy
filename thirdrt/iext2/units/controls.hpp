@@ -33,7 +33,8 @@ struct SuperBtn final : Unit {
         OverSound,
         ClickSound,
         ToolTip,
-        DefaultStyle
+        DefaultStyle,
+        CornerRadius
     };
     SuperBtn();
     bool enabled(int) override;
@@ -53,6 +54,8 @@ struct SuperBtn final : Unit {
     Reply message(UINT, WPARAM, LPARAM) override;
     HWND tip{};
     std::wstring tip_text;
+    void update_region();  // [local-patch] 按「圆角半径」重建窗口区域
+    void *paint_cache{};   // [local-patch] 圆角绘制的离屏缓存，避免每次 WM_PAINT 重画
     void after_change(int) override;
 };
 

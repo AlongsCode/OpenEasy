@@ -401,15 +401,15 @@ void ScintillaBase::ContextMenu(Point pt) {
 	if (displayPopupMenu) {
 		bool writable = !WndProc(SCI_GETREADONLY, 0, 0);
 		popup.CreatePopUp();
-		AddToPopUp("撤消", idcmdUndo, writable && pdoc->CanUndo());
-		AddToPopUp("重复", idcmdRedo, writable && pdoc->CanRedo());
+		AddToPopUp("鎾ゆ秷", idcmdUndo, writable && pdoc->CanUndo());
+		AddToPopUp("閲嶅", idcmdRedo, writable && pdoc->CanRedo());
 		AddToPopUp("");
-		AddToPopUp("剪切", idcmdCut, writable && currentPos != anchor);
-		AddToPopUp("复制", idcmdCopy, currentPos != anchor);
-		AddToPopUp("粘贴", idcmdPaste, writable && WndProc(SCI_CANPASTE, 0, 0));
-		AddToPopUp("删除", idcmdDelete, writable && currentPos != anchor);
+		AddToPopUp("鍓垏", idcmdCut, writable && currentPos != anchor);
+		AddToPopUp("澶嶅埗", idcmdCopy, currentPos != anchor);
+		AddToPopUp("绮樿创", idcmdPaste, writable && WndProc(SCI_CANPASTE, 0, 0));
+		AddToPopUp("鍒犻櫎", idcmdDelete, writable && currentPos != anchor);
 		AddToPopUp("");
-		AddToPopUp("选择全部", idcmdSelectAll);
+		AddToPopUp("閫夋嫨鍏ㄩ儴", idcmdSelectAll);
 		popup.Show(pt, wMain);
 	}
 }

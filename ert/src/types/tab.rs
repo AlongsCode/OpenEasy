@@ -304,6 +304,112 @@ fn ensure_hidden_tab_class() -> bool {
     ensure_window_class_registered("_EL_HiddenTab", cls_style, null_brush)
 }
 
+// 2.1 Win32 残留滚动按钮清理
+
+/// 延时清理消息：comctl32 在自身的 WM_SIZE 里才创建/显示滚动按钮，因此清理必须
+/// 排在其后执行（PostMessage 回到消息队列，等默认过程返回后才处理）。
+#[cfg(windows)]
+const K_MSG_PRUNE_TAB_UPDOWN: u32 = 0x8000 + 220; // WM_APP + 220
+
+/// Win32 的 `SysTabControl32` 在表头溢出且控件尺寸被反复改变时，会重复创建
+/// `msctls_updown32`（表头左右滚动按钮）子窗口而不销毁旧的，表现为设计期把
+/// 窗体拉宽再缩窄后，表头右侧出现两组调节按钮。这里只保留一个（优先保留仍
+/// 位于当前控件区域内、且可见的那个，即系统正在使用的那一个），其余全部隐藏。
+#[cfg(windows)]
+struct TabUpdownPrune {
+    parent: Handle,
+    tab: w32::RECT,
+    // (窗口, 左边屏幕坐标, 是否可见, 是否完全位于选择夹区域内)
+    items: Vec<(Handle, i32, bool, bool)>,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn tab_updown_prune_cb(hwnd: w32::HWND, lparam: w32::LPARAM) -> w32::BOOL {
+    let ctx = &mut *(lparam as *mut TabUpdownPrune);
+    if w32::GetParent(hwnd) != ctx.parent as w32::HWND {
+        return 1;
+    }
+    let mut buf = [0u16; 64];
+    let n = w32::GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        return 1;
+    }
+    let cls = buf[..n as usize]
+        .iter()
+        .map(|c| *c as u8)
+        .eq(b"msctls_updown32".iter().copied());
+    if !cls {
+        return 1;
+    }
+    let mut rc: w32::RECT = zeroed();
+    if w32::GetWindowRect(hwnd, &mut rc) == 0 {
+        return 1;
+    }
+    // 残留按钮会停留在控件变窄之前的旧位置（已被裁掉），据此区分「系统正在用的」和「残留的」。
+    let t = &ctx.tab;
+    let inside = rc.left >= t.left - 2
+        && rc.top >= t.top - 2
+        && rc.right <= t.right + 2
+        && rc.bottom <= t.bottom + 2;
+    let visible = w32::IsWindowVisible(hwnd) != 0 && rc.left > -10000;
+    ctx.items
+        .push((hwnd as *mut c_void as Handle, rc.left, visible, inside));
+    1
+}
+
+#[cfg(windows)]
+unsafe fn prune_extra_tab_updowns(hwnd: Handle) {
+    if hwnd.is_null() || w32::IsWindow(hwnd) == 0 {
+        return;
+    }
+    let mut tab_rect: w32::RECT = zeroed();
+    if w32::GetWindowRect(hwnd as w32::HWND, &mut tab_rect) == 0 {
+        return;
+    }
+    let mut ctx = TabUpdownPrune {
+        parent: hwnd,
+        tab: tab_rect,
+        items: Vec::new(),
+    };
+    w32::EnumChildWindows(
+        hwnd as w32::HWND,
+        tab_updown_prune_cb,
+        &mut ctx as *mut TabUpdownPrune as w32::LPARAM,
+    );
+    if ctx.items.len() <= 1 {
+        return;
+    }
+    // 选择优先级：① 可见且在当前控件区域内 ② 在当前控件区域内 ③ 全部。
+    // 同一优先级内取最右侧那个（表头滚动按钮固定在表头右端）。
+    let mut keep: Option<usize> = None;
+    for pass in 0..3 {
+        let need_visible = pass == 0;
+        let need_inside = pass < 2;
+        keep = None;
+        for (i, (_, left, visible, inside)) in ctx.items.iter().enumerate() {
+            if need_visible && !*visible {
+                continue;
+            }
+            if need_inside && !*inside {
+                continue;
+            }
+            keep = Some(match keep {
+                Some(k) if ctx.items[k].1 >= *left => k,
+                _ => i,
+            });
+        }
+        if keep.is_some() {
+            break;
+        }
+    }
+    let keep = keep.unwrap_or(0);
+    for (i, (h, _, _, _)) in ctx.items.iter().enumerate() {
+        if i != keep {
+            w32::ShowWindow(*h as w32::HWND, w32::SW_HIDE);
+        }
+    }
+}
+
 // 3. Pure-Rust `TabState`, Painting, & Child-Tab Visibility Switching
 
 #[cfg(windows)]
@@ -490,6 +596,14 @@ unsafe fn tab_msg_handler(
     wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
+    // 0. Win32 残留滚动按钮清理（放在反射之前，避免被反射路径提前 return 掉）。
+    if msg == w32::WM_SIZE || msg == K_MSG_PRUNE_TAB_UPDOWN {
+        prune_extra_tab_updowns(hwnd);
+        if msg == w32::WM_SIZE {
+            w32::PostMessageW(hwnd as w32::HWND, K_MSG_PRUNE_TAB_UPDOWN, 0, 0);
+        }
+    }
+
     // 1. EDK Fast Path container reflection for child controls hosted inside Tab.
     if let Some(lr) = handle_container_reflect(hwnd, msg, wparam, lparam) {
         return Some(lr);
@@ -546,7 +660,9 @@ unsafe fn tab_msg_handler(
 
     // 3. Hidden-mode background painting & designer init messages.
     match msg {
+        K_MSG_PRUNE_TAB_UPDOWN => Some(0),
         w32::WM_PAINT => {
+            prune_extra_tab_updowns(hwnd);
             let (should_fill, bg) = {
                 let st = &*(state_raw as *const TabState);
                 (

@@ -109,6 +109,9 @@ constexpr abi::unit_property properties[] = {
     { .m_szName = "默认类型", .m_szEgName = "DefaultStyle",
       .m_szExplain = "当在窗口上按下Enter键时，如果没有将窗口的“回车下移输入点”属性设置为真，则等同于按下了具有“默认”类型的按钮。因此具有“默认”类型的按钮在同一窗口上应当只有一个。“通常”类型的按钮无对应的操作默认键", .m_shtType = abi::PropertyKind::PickInt,
       .m_wState = abi::PropertyState::None, .m_szzPickStr = "通常\0默认\0" },
+    { .m_szName = "圆角半径", .m_szEgName = "CornerRadius",
+      .m_szExplain = "本属性指定按钮四个角的圆角半径（像素）。为 0 时保持直角，最大值不超过按钮短边的一半", .m_shtType = abi::PropertyKind::Int,
+      .m_wState = abi::PropertyState::None, .m_szzPickStr = nullptr },
 };
 
 constexpr abi::event_info events[] = {
@@ -127,7 +130,7 @@ const abi::lib_data_type_info dataType{
     .m_dwUnitBmpID = 11018u,
     .m_nEventCount = 1,
     .m_pEventBegin = reinterpret_cast<const abi::event_info2*>(events),
-    .m_nPropertyCount = 35,
+    .m_nPropertyCount = 36,
     .m_pPropertyBegin = properties,
     .m_pfnGetInterface = &iext2_GetInterface_SuperBtn,
     .m_nElementCount = 0,

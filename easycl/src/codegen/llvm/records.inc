@@ -68,6 +68,12 @@ struct RecordEmitter : IrTypes {
         }
         return edk::attrs::StructPackMode::Default;
     }
+    const char *handlerCallingConvention(const program::Handler &h) const {
+        return callingConventionIr(handlerCallingConventionMode(h, input));
+    }
+    std::string decorateHandlerArgs(const program::Handler &h, std::string_view argList) const {
+        return decorateCallingConventionArgs(argList, handlerCallingConventionMode(h, input));
+    }
     bool recordContainsText(u32 type, std::set<u32> &visited) {
         if (!isTranscodableRecord(type)) return false;
         if (!visited.insert(type).second) return false;

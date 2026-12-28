@@ -1,5 +1,8 @@
 // ScalarMethod slice: inline assembly/mixed native frames, semanticBody(),
 // emitHandlerBoundaryWrapper(), and write().
+    const char *methodCallingConvention() const {
+        return records.handlerCallingConvention(method);
+    }
 #include "llvm/source_assembly.inc"
 #include "llvm/mixed_native_frame.inc"
     string semanticBody(const string &params, const string &fnName = {}, bool internalLinkage = false) {
@@ -118,7 +121,7 @@
                 commands.insert("\"" + llvmBytes(sym) + "\"");
             }
             // 1. Public launcher: creates krnln async task, starts LLVM presplitcoroutine, returns i64 task_id
-            out << "define " << userCallingConvention() << "i64 @" << name << "(" << params << ") {\n"
+            out << "define " << (internalLinkage ? "internal " : "") << userCallingConvention() << "i64 @" << name << "(" << params << ") {\n"
                 << "entry:\n"
                 << "  %l_buf = alloca [1 x %MDATA_INF], align " << stackAlign() << "\n"
                 << "  %l_ret = alloca %MDATA_INF, align " << stackAlign() << "\n"
@@ -165,17 +168,23 @@
             return out.str();
         }
         const string sym = fnName.empty() ? name : fnName;
+        const char *cc = methodCallingConvention();
+        const string decParams = records.decorateHandlerArgs(method, params);
         if (trackEventReturn) {
             // Ordinary callers keep the declared Easy signature and discard the presence flag.
-            out << "define " << (internalLinkage ? "internal " : "") << userCallingConvention() << result << " @" << sym << "(" << params << ") {\n"
+            const string evCallArgs = records.decorateHandlerArgs(
+                method, params + (params.empty() ? "ptr %present" : ", ptr %present"));
+            out << "define " << (internalLinkage ? "internal " : "") << cc << result << " @" << sym << "(" << decParams << ") {\n"
                 << "  %present = alloca i32, align 4\n"
-                << "  %value = call " << userCallingConvention() << result << " @" << sym << ".event_body("
-                << params << (params.empty() ? "" : ", ") << "ptr %present)\n  ret " << result << " %value\n}\n";
+                << "  %value = call " << cc << result << " @" << sym << ".event_body("
+                << evCallArgs << ")\n  ret " << result << " %value\n}\n";
         }
-        out << "define " << ((trackEventReturn || internalLinkage) ? "internal " : "") << userCallingConvention() << result << " @" << sym
-            << (trackEventReturn ? ".event_body" : "") << "(" << params;
-        if (trackEventReturn) out << (params.empty() ? "" : ", ") << "ptr %event_present";
-        out << ")";
+        const string bodyParams = trackEventReturn
+            ? records.decorateHandlerArgs(
+                  method, params + (params.empty() ? "ptr %event_present" : ", ptr %event_present"))
+            : decParams;
+        out << "define " << ((trackEventReturn || internalLinkage) ? "internal " : "") << cc << result << " @" << sym
+            << (trackEventReturn ? ".event_body" : "") << "(" << bodyParams << ")";
         if (debugState) {
             const auto [subMeta, _] = ensureHandlerSubprogram(sym);
             debugState->handlers.push_back(method.id);
@@ -192,12 +201,13 @@
     string emitHandlerBoundaryWrapper(const string &pubName, const string &innerName,
                                       const string &params, const string &result,
                                       bool isClassMethod, bool rawAny,
-                                      edk::attrs::BoundaryEncoding enc) {
+                                      edk::attrs::BoundaryEncoding enc,
+                                      bool internalLinkage = false) {
         records.usedBoundaryEncoding = true;
         const u32 cp = boundaryEncodingCp(enc);
         const string cpStr = to_string(cp);
         const string pAlign = to_string(target.pointerBytes());
-        const string cc = userCallingConvention();
+        const string cc = methodCallingConvention();
 
         struct CleanupItem {
             enum class Kind { TextVal, TextRef, TextArr, AnyRef, RecVal, RecRef, RecArr } kind;
@@ -420,10 +430,12 @@
         }
 
         std::ostringstream wout;
-        wout << "define " << cc << result << " @" << pubName << "(" << params << ") {\nentry:\n"
+        const string decWrapParams = records.decorateHandlerArgs(method, params);
+        const string decWrapCallArgs = records.decorateHandlerArgs(method, callArgs);
+        wout << "define " << (internalLinkage ? "internal " : "") << cc << result << " @" << pubName << "(" << decWrapParams << ") {\nentry:\n"
              << allocs.str() << pre.str()
              << (method.resultType ? "  %w_ret = call " : "  call ") << cc << result << " @" << innerName
-             << "(" << callArgs << ")\n"
+             << "(" << decWrapCallArgs << ")\n"
              << retDecode.str()
              << post.str();
         if (method.resultType == abi::sdt_text) {
@@ -472,7 +484,7 @@
         }
         return wout.str();
     }
-    string write(const string &exportName, bool internalAbiExport = false) {
+    string write(const string &exportName, bool internalAbiExport = false, bool internalMethods = false) {
         if (method.argumentCount != method.argumentVariables.size())
             throw Incomplete{};
         handlerEnc = resolveHandlerBoundaryEncoding();
@@ -577,12 +589,13 @@
         const bool wrapBoundary = (handlerEnc != edk::attrs::BoundaryEncoding::Utf8);
         const string bodyName = wrapBoundary ? (name + ".native_enc") : name;
         std::ostringstream out;
-        auto source = native ? sourceAssembly(params, bodyName, wrapBoundary) : std::nullopt;
+        const bool bodyInternal = wrapBoundary || internalMethods;
+        auto source = native ? sourceAssembly(params, bodyName, bodyInternal) : std::nullopt;
         if (!source && native && target.supportsInlineX86Asm() && needsMixedNativeFrame())
-            source = mixedNativeFrame(params, bodyName, wrapBoundary);
-        out << (source ? *source : semanticBody(params, bodyName, wrapBoundary));
+            source = mixedNativeFrame(params, bodyName, bodyInternal);
+        out << (source ? *source : semanticBody(params, bodyName, bodyInternal));
         if (wrapBoundary)
-            out << emitHandlerBoundaryWrapper(name, bodyName, params, result, isClassMethod, rawAny, handlerEnc);
+            out << emitHandlerBoundaryWrapper(name, bodyName, params, result, isClassMethod, rawAny, handlerEnc, internalMethods);
         auto emitRawOptionalAnyUnpack = [&](std::ostringstream &u, const string &pfx, u32 id,
                                             const string &arg, const string &presentVar) -> string {
             const string hi = pfx + "_hi" + to_string(id);
@@ -677,20 +690,25 @@
             }
             const string epkRetTy = isAsyncMethod ? string("i64") : result;
             const bool epkHasRet = isAsyncMethod || method.resultType != 0;
-            out << "define " << userCallingConvention() << epkRetTy << " @\"" << llvmBytes(exportName) << "\"(" << epkParams << ") {\n";
+            const char *exportCc = methodCallingConvention();
+            const string decEpkParams = records.decorateHandlerArgs(method, epkParams);
+            const string decEpkPassed = records.decorateHandlerArgs(method, epkPassed);
+            out << "define " << exportCc << epkRetTy << " @\"" << llvmBytes(exportName) << "\"(" << decEpkParams << ") {\n";
             if (isDynamicLink())
                 out << "  call void @easy_dyn_ensure_started()\n";
             out << epkUnpack.str()
-                << (epkHasRet ? "  %result = " : "  ") << "call " << userCallingConvention() << epkRetTy << " @" << name
-                << "(" << epkPassed << ")\n"
+                << (epkHasRet ? "  %result = " : "  ") << "call " << exportCc << epkRetTy << " @" << name
+                << "(" << decEpkPassed << ")\n"
                 << "  ret " << epkRetTy << (epkHasRet ? " %result" : "") << "\n}\n";
         } else if (!exportName.empty()) {
             const auto returnSlot = "@easy_export_result_" + to_string(method.id);
             if (ownedType(method.resultType)) out << returnSlot << " = internal global ptr null\n";
-            // Public Win32 DLL exports follow C __stdcall ABI (float/double in ST(0)),
+            // Public Win32 DLL exports follow C ABI (float/double in ST(0)),
             // bridging from Easy's internal Win32 x86 EAX/EDX:EAX return ABI.
             const string exportRet = scalarType(method.resultType);
-            out << "define " << userCallingConvention() << exportRet << " @\"" << llvmBytes(exportName) << "\"(" << params << ") {\n";
+            const char *exportCc = methodCallingConvention();
+            const string decExportParams = records.decorateHandlerArgs(method, params);
+            out << "define " << exportCc << exportRet << " @\"" << llvmBytes(exportName) << "\"(" << decExportParams << ") {\n";
             if (isDynamicLink())
                 out << "  call void @easy_dyn_ensure_started()\n";
             string passed = model.FindAssembly(method.assembly)->IsClass() ? "ptr %self" : "";
@@ -709,8 +727,9 @@
                 passed += string(indirectParam(arg) ? "ptr" : rawAny && arg.type == abi::sdt_all ? "i32" : scalarType(arg.type)) + " " + value;
                 if (arg.flags & 4) passed += ", i32 %present" + to_string(arg.id);
             }
-            out << (method.resultType ? "  %result = " : "  ") << "call " << userCallingConvention() << result << " @" << name
-                << "(" << passed << ")\n";
+            const string decPassed = records.decorateHandlerArgs(method, passed);
+            out << (method.resultType ? "  %result = " : "  ") << "call " << exportCc << result << " @" << name
+                << "(" << decPassed << ")\n";
             for (const auto &slot : textSlots) out << "  call void @easy_release_string_slot(ptr " << slot << ")\n";
             string value = method.resultType ? " %result" : "";
             if (x86RegisterFloatReturn(method.resultType)) {

@@ -224,7 +224,8 @@ inline void emitEventAdapter(std::ostream& out, RecordEmitter& types, const prog
         if (!passed.empty()) passed += ", ";
         passed += "ptr %explicit";
     }
-    out << (resultType ? "  %ret = call " : "  call ") << types.userCallingConvention() << ret << " @" << name
+    passed = types.decorateHandlerArgs(method, passed);
+    out << (resultType ? "  %ret = call " : "  call ") << types.handlerCallingConvention(method) << ret << " @" << name
         << (trackReturn ? ".event_body" : "") << "(" << passed << ")\n";
     out << cleanup.str();
     if (trackReturn)

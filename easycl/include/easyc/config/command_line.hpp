@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 // 命令行解析：用 cxxopts（与原版同一套开源 CLI）解析，替代手写扫描。
 //
@@ -54,6 +54,7 @@ struct CommandLine {
     std::string icon;
     std::string manifest;
     bool staticLink = false;
+    bool staticLib = false;
     bool debug = false;
     // Absent for normal builds. Linux receives its token at launch; Android
     // needs the token at link time for the per-session ADB socket.

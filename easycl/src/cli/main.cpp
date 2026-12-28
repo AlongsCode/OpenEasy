@@ -144,6 +144,7 @@ void PrintOptions() {
     std::cout << "选项: bounds-check=" << OnOff(options.boundsCheck)
               << " check-byref=" << OnOff(options.checkByRef)
               << " dll-stack-check=" << OnOff(options.dllStackCheck)
+              << " check-dead-loop=" << OnOff(options.checkDeadLoop)
               << " strict-archive=" << OnOff(options.strictArchive) << '\n';
 }
 
@@ -971,7 +972,7 @@ int CommandCheckEz(CommandLine line) {
         [&](std::string_view name, bool constant, auto* command) {
             return FindLibraryName(libraries, namesCache, name, constant, command);
         },
-        &input, false, targetSpec.is64Bit(), &sourceIndex);
+        &input, false, targetSpec.is64Bit(), &sourceIndex, line.options.checkDeadLoop);
     {
         std::map<u16, std::optional<edk::platform::TableSnapshot>> platformTableCache;
         const auto findLibMeta = [&](u16 slot) -> std::optional<easyc::semantics::LibraryMetadataSummary> {
@@ -1191,7 +1192,7 @@ int CommandCheck(CommandLine line) {
         [&](u16 library, u16 type) { return FindLibraryTypeState(libraries, library, type); },
         systemInfo ? &*systemInfo : nullptr,
         [&](std::string_view name, bool constant, auto* command) { return FindLibraryName(libraries, namesCache, name, constant, command); }, &input,
-        false, targetSpec.is64Bit());
+        false, targetSpec.is64Bit(), nullptr, line.options.checkDeadLoop);
     {
         std::map<u16, std::optional<edk::platform::TableSnapshot>> platformTableCache;
         const auto findLibMeta = [&](u16 slot) -> std::optional<easyc::semantics::LibraryMetadataSummary> {
@@ -2513,7 +2514,7 @@ int CommandMerge(const CommandLine& line) {
         const auto mergeTarget = easyc::config::TargetSpec::FromCommandLine(line);
         const auto semantics = easyc::semantics::CheckProgram(
             merged.model, loaded->charset, &merged.resource, &merged.savedNames, nullptr, nullptr,
-            nullptr, {}, {}, nullptr, {}, nullptr, false, mergeTarget.is64Bit());
+            nullptr, {}, {}, nullptr, {}, nullptr, false, mergeTarget.is64Bit(), nullptr, line.options.checkDeadLoop);
         auto errors = semantics.OfSeverity(easyc::Severity::Error);
         auto warnings = semantics.OfSeverity(easyc::Severity::Warning);
         const auto errorCount = static_cast<std::size_t>(std::ranges::distance(errors));

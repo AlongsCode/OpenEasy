@@ -78,12 +78,16 @@ TargetSpec TargetSpec::FromCommandLine(
     spec.universal = system != nullptr && system->target == CompileTarget::UniversalApp;
 
     const std::string_view ext = outputExt.empty() ? ExtractExtension(line.output) : outputExt;
-    if (ExtMatches(ext, "epk")) {
+    if (line.staticLib) {
+        spec.output = OutputKind::StaticLibrary;
+    } else if (ExtMatches(ext, "epk")) {
         spec.output = OutputKind::EasyPackage;
     } else if (spec.isAndroid() && ExtMatches(ext, "aar")) {
         spec.output = OutputKind::AndroidAar;
     } else if (line.debug) {
         spec.output = OutputKind::Executable;
+    } else if (ExtMatches(ext, "lib") || ExtMatches(ext, "a")) {
+        spec.output = OutputKind::StaticLibrary;
     } else if (system && (system->target == CompileTarget::WindowsModule ||
                           system->target == CompileTarget::LinuxModule)) {
         spec.output = OutputKind::Module;
@@ -95,6 +99,8 @@ TargetSpec TargetSpec::FromCommandLine(
     } else {
         spec.output = OutputKind::Executable;
     }
+    if (spec.isStaticLib())
+        spec.link = LinkMode::Static;
 
     return spec;
 }

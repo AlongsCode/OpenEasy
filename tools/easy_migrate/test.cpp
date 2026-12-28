@@ -747,6 +747,46 @@ Result run_unit_tests() {
         linux_p.program.dllCommands.push_back(make_dll(0x0A030001u, "L1", edk::abi::sdt_int, {make_var(0x45030001u, edk::abi::sdt_text, "s")}));
         REQ(inject_legacy_dll_boundary_encoding(utf8_p, utf8_p.Charset()) == 0u &&
             inject_legacy_dll_boundary_encoding(linux_p, linux_p.Charset()) == 0u, "UTF-8/Linux 不应注入 GBK 编码");
+
+        // 9b. 旧版 DLL 前导 "@" (cdecl) 迁移：剥离 "@" 并自动注入 @调用约定 = C调用（可与 @边界编码 共存；已有 @调用约定 则不破坏 @foo@8）
+        auto cc_p = make_base(eobjparse::text::Charset::Gbk, sec::FileType::Source, sec::CompileTarget::WindowsConsole);
+        auto d_strstr = make_dll(0x0A040001u, "API_查找文本", edk::abi::sdt_int,
+                                 {make_var(0x45040001u, edk::abi::sdt_int, "原始文本"),
+                                  make_var(0x45040002u, edk::abi::sdt_text, "查找内容")});
+        d_strstr.library = "ntdll.dll";
+        d_strstr.api = "@strstr";
+        auto d_atoi = make_dll(0x0A040002u, "API_atoi", edk::abi::sdt_int,
+                               {make_var(0x45040003u, edk::abi::sdt_int, "ptr")});
+        d_atoi.api = "@atoi";
+        auto d_fast = make_dll(0x0A040003u, "API_Fast", edk::abi::sdt_int,
+                               {make_var(0x45040004u, edk::abi::sdt_int, "a"),
+                                make_var(0x45040005u, edk::abi::sdt_int, "b")});
+        d_fast.api = "@fast_add@8";
+        auto d_std = make_dll(0x0A040004u, "API_Std", edk::abi::sdt_int, {});
+        d_std.api = "GetTickCount";
+        cc_p.program.dllCommands = {d_strstr, d_atoi, d_fast, d_std};
+        cc_p.extendedAttributes.Add({.targetId = 0x0A040003u, .targetKind = sec::AttrTargetKind::DllCommand,
+                                     .name = "调用约定", .value = "快速调用"});
+        Report cc_rep;
+        REQ(migrate_legacy_dll_cdecl_prefix(cc_p, &cc_rep) == 2u && cc_rep.dll_calling_convention_migrated == 2u,
+            "旧版 @ cdecl 迁移数量错");
+        REQ(migrate_legacy_dll_cdecl_prefix(cc_p, &cc_rep) == 0u, "旧版 @ cdecl 迁移应幂等");
+        REQ(inject_legacy_dll_boundary_encoding(cc_p, cc_p.Charset(), &cc_rep) == 1u,
+            "带文本参数的 @strstr 应同时注入 @边界编码");
+        REQ(cc_p.program.dllCommands[0].api == "strstr" &&
+            cc_p.extendedAttributes.FindFirst(0x0A040001u, 0u, "调用约定")->value == "C调用" &&
+            cc_p.extendedAttributes.FindFirst(0x0A040001u, 0u, "边界编码")->value == "GBK",
+            "@strstr 应同时剥离 @ 并声明 @调用约定=C调用 与 @边界编码=GBK");
+        REQ(cc_p.program.dllCommands[1].api == "atoi" &&
+            cc_p.extendedAttributes.FindFirst(0x0A040002u, 0u, "调用约定")->value == "C调用" &&
+            !cc_p.extendedAttributes.FindFirst(0x0A040002u, 0u, "边界编码"),
+            "无文本参数的 @atoi 仅应声明 @调用约定=C调用");
+        REQ(cc_p.program.dllCommands[2].api == "@fast_add@8" &&
+            cc_p.extendedAttributes.FindFirst(0x0A040003u, 0u, "调用约定")->value == "快速调用",
+            "显式 @调用约定=快速调用 不得剥离 MSVC 修饰名 @fast_add@8");
+        REQ(cc_p.program.dllCommands[3].api == "GetTickCount" &&
+            !cc_p.extendedAttributes.FindFirst(0x0A040004u, 0u, "调用约定"),
+            "普通 stdcall DLL 命令不应注入 @调用约定");
     }
 
     // 10. e26 to-ez 导出（控制台/同目录隔离、Win32 窗体+.win32.bin、AlGUI 页面/样式过滤、libs/ 离线加载）

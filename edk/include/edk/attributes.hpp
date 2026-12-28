@@ -106,7 +106,7 @@ struct attr_schema_table {
 
 // 系统内置扩展属性表（JSON 映射属性作为一等系统内置属性内置于此）。
 [[nodiscard]] inline std::span<const attr_schema_item> builtin_attr_schemas() noexcept {
-    static constexpr std::array<attr_schema_item, 15> kBuiltins{{
+    static constexpr std::array<attr_schema_item, 17> kBuiltins{{
         {
             "启用条件", "cfg", "条件编译",
             "仅当条件成立时编译该声明。可以重复添加，各行须同时成立。例如 PRO=真、TEST=假，或 Windows 且 x64。",
@@ -198,6 +198,24 @@ struct attr_schema_table {
             "自然", "自然|1|2|4|8|16",
             Raw(TargetMask::DataType),
             static_cast<std::uint8_t>(ValueKind::Enum),
+            static_cast<std::uint8_t>(Origin::SystemBuiltin),
+            Raw(SchemaFlags::None),
+        },
+        {
+            "调用约定", "calling_convention", "语言特性",
+            "指定子程序、DLL命令及公开导出函数的调用约定（默认 / C调用 / 系统调用 / 快速调用 / 对象调用 / 向量调用；亦支持 default / cdecl / stdcall / 标准调用 / winapi / fastcall / thiscall / vectorcall）。Windows x86 默认沿用 stdcall，完整支持上述调用约定；Windows x64 支持默认 C ABI 与 vectorcall；Linux / Android 统一采用目标平台标准 C ABI。",
+            "默认", "默认|C调用|系统调用|快速调用|对象调用|向量调用",
+            Raw(TargetMask::Handler | TargetMask::DllCommand),
+            static_cast<std::uint8_t>(ValueKind::Enum),
+            static_cast<std::uint8_t>(Origin::SystemBuiltin),
+            Raw(SchemaFlags::None),
+        },
+        {
+            "静态调用", "static_link", "语言特性",
+            "为真时将 DLL 命令按静态库或目标文件直接链接进产物（支持 .lib / .obj / .a / .o 及省略后缀的跨平台库名，Windows 自动匹配 .lib，Linux / Android 自动匹配 lib*.a），在调试、普通编译、静态编译及跨平台编译中均直接静态链接，无需运行期动态加载。",
+            "真", "真|假",
+            Raw(TargetMask::DllCommand),
+            static_cast<std::uint8_t>(ValueKind::Bool),
             static_cast<std::uint8_t>(Origin::SystemBuiltin),
             Raw(SchemaFlags::None),
         },
@@ -322,6 +340,12 @@ struct attr_schema_table {
             return true;
     } else if (schema_name == "定时执行") {
         if (ascii_iequals(norm, "scheduled"))
+            return true;
+    } else if (schema_name == "调用约定") {
+        if (ascii_iequals(norm, "call_conv") || ascii_iequals(norm, "callconv") || ascii_iequals(norm, "cc"))
+            return true;
+    } else if (schema_name == "静态调用") {
+        if (norm == "静态链接" || ascii_iequals(norm, "static") || ascii_iequals(norm, "static_call"))
             return true;
     }
     return false;
@@ -540,6 +564,39 @@ enum class StructPackMode : std::uint8_t {
     return std::nullopt;
 }
 
+// 子程序 / DLL命令 / 导出函数调用约定（对应 @调用约定 / @calling_convention）。
+enum class CallingConvention : std::uint8_t {
+    Default    = 0, // 平台默认（Windows x86 沿用 stdcall / DLL 按 @ 前缀规则；x64/ELF 为标准 C ABI）
+    Cdecl      = 1, // C调用 / cdecl
+    Stdcall    = 2, // 系统调用 / 标准调用 / stdcall / winapi
+    Fastcall   = 3, // 快速调用 / fastcall / __fastcall
+    Thiscall   = 4, // 对象调用 / thiscall / __thiscall
+    Vectorcall = 5, // 向量调用 / vectorcall / __vectorcall
+};
+
+[[nodiscard]] inline std::optional<CallingConvention> try_parse_calling_convention(
+    std::string_view raw,
+    CallingConvention default_when_empty = CallingConvention::Default) noexcept {
+    const std::string_view v = trim_attr_ws(strip_attr_quotes(raw));
+    if (v.empty())
+        return default_when_empty;
+    if (v == "默认" || ascii_iequals(v, "default") || ascii_iequals(v, "auto"))
+        return CallingConvention::Default;
+    if (v == "C调用" || v == "c调用" || ascii_iequals(v, "cdecl") ||
+        ascii_iequals(v, "__cdecl") || ascii_iequals(v, "c"))
+        return CallingConvention::Cdecl;
+    if (v == "系统调用" || v == "标准调用" || ascii_iequals(v, "stdcall") ||
+        ascii_iequals(v, "__stdcall") || ascii_iequals(v, "winapi"))
+        return CallingConvention::Stdcall;
+    if (v == "快速调用" || ascii_iequals(v, "fastcall") || ascii_iequals(v, "__fastcall"))
+        return CallingConvention::Fastcall;
+    if (v == "对象调用" || v == "成员调用" || ascii_iequals(v, "thiscall") || ascii_iequals(v, "__thiscall"))
+        return CallingConvention::Thiscall;
+    if (v == "向量调用" || ascii_iequals(v, "vectorcall") || ascii_iequals(v, "__vectorcall"))
+        return CallingConvention::Vectorcall;
+    return std::nullopt;
+}
+
 // 与 easycl / ide_algui 共享的轻量 Schema 视图（非拥有，可直接从 attr_schema_item 或库表构造）
 struct AttrSchemaView {
     std::string_view name;
@@ -666,6 +723,17 @@ struct ValidationResult {
             return {true, {}};
         }
         case ValueKind::Enum: {
+            if (schema.name == "调用约定") {
+                if (!try_parse_calling_convention(raw_value)) {
+                    std::string msg = "扩展属性“@";
+                    msg.append(schema.name);
+                    msg += "”的值“";
+                    msg.append(trimmed);
+                    msg += "”无效，可选值：默认|C调用|系统调用|快速调用|对象调用|向量调用（亦支持 default/cdecl/stdcall/fastcall/thiscall/vectorcall）。";
+                    return {false, std::move(msg)};
+                }
+                return {true, {}};
+            }
             if (!schema.enum_options.empty() &&
                 !validate_enum_attr_value(raw_value, schema.enum_options)) {
                 std::string msg = "扩展属性“@";

@@ -49,6 +49,7 @@ enum class SourceDebug {
 enum class OutputKind {
     Executable,
     SharedLibrary,
+    StaticLibrary,
     EasyPackage,
     Module,
     AndroidAar,
@@ -80,6 +81,7 @@ struct TargetSpec {
     [[nodiscard]] constexpr bool isDynamic() const noexcept { return link == LinkMode::Dynamic; }
     [[nodiscard]] constexpr bool isEpk() const noexcept { return output == OutputKind::EasyPackage; }
     [[nodiscard]] constexpr bool isAar() const noexcept { return output == OutputKind::AndroidAar; }
+    [[nodiscard]] constexpr bool isStaticLib() const noexcept { return output == OutputKind::StaticLibrary; }
     [[nodiscard]] constexpr bool isDllLike() const noexcept {
         return output == OutputKind::SharedLibrary || output == OutputKind::EasyPackage ||
                output == OutputKind::AndroidAar;
@@ -100,7 +102,7 @@ struct TargetSpec {
         return isWindows();
     }
     [[nodiscard]] constexpr bool usesStaticAppInfoInEStartup() const noexcept {
-        return isStatic() && (is64Bit() || isElf());
+        return !isStaticLib() && isStatic() && (is64Bit() || isElf());
     }
     [[nodiscard]] constexpr bool usesOldnamesDefaultLib() const noexcept {
         return isWindows();

@@ -1174,7 +1174,7 @@ void Compile(const project::Project &project, const config::CommandLine &line,
             !error.empty())
             throw CompilationError({"错误(10202): " + error});
     };
-    if (spec.isAndroid()) {
+    if (spec.isAndroid() && !spec.isStaticLib()) {
         using Target = eobjparse::sections::CompileTarget;
         if (spec.isAar()) {
             if (system.target != Target::WindowsDll)
@@ -1255,7 +1255,7 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         // 原版 e.exe 对易模块按 F5 时按 Windows 窗口程序子系统调试运行（保留 _临时子程序）。
         system.target = eobjparse::sections::CompileTarget::WindowsForm;
     }
-    if (!spec.isEpk() && (system.target == eobjparse::sections::CompileTarget::WindowsModule ||
+    if (!spec.isEpk() && !spec.isStaticLib() && (system.target == eobjparse::sections::CompileTarget::WindowsModule ||
                           system.target == eobjparse::sections::CompileTarget::LinuxModule)) {
         if (system.fileType != eobjparse::sections::FileType::Source)
             throw std::runtime_error("module compilation requires a source (.e) project");
@@ -1445,11 +1445,22 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     if (spec.isElf()) {
         if (fs::exists(target))
             throw std::runtime_error("output already exists: " + text::WideToUtf8(target.wstring()));
-        if (system.fileType != eobjparse::sections::FileType::Source ||
-            (!spec.isEpk() && !spec.isAar() && !universalApp &&
-             system.target != eobjparse::sections::CompileTarget::LinuxConsole &&
-             system.target != eobjparse::sections::CompileTarget::WindowsConsole))
+        if (spec.isStaticLib()) {
+            if (_wcsicmp(extension.c_str(), L".a") != 0)
+                throw std::runtime_error("ELF 静态库输出文件必须为新的 .a 文件");
+            if (system.fileType != eobjparse::sections::FileType::Source)
+                throw std::runtime_error("静态库编译需要源码工程");
+        } else if (system.fileType != eobjparse::sections::FileType::Source ||
+                   (!spec.isEpk() && !spec.isAar() && !universalApp &&
+                    system.target != eobjparse::sections::CompileTarget::LinuxConsole &&
+                    system.target != eobjparse::sections::CompileTarget::WindowsConsole)) {
             throw std::runtime_error("Linux x64 编译需要控制台、全平台程序或易包。请先切换工程类型或选择易包输出。");
+        }
+    } else if (spec.isStaticLib()) {
+        if (fs::exists(target) || _wcsicmp(extension.c_str(), L".lib") != 0)
+            throw std::runtime_error("Windows 静态库输出文件必须为新的 .lib 文件");
+        if (system.fileType != eobjparse::sections::FileType::Source)
+            throw std::runtime_error("静态库编译需要源码工程");
     } else {
         if (fs::exists(target) || (_wcsicmp(extension.c_str(), L".exe") &&
                                    (!dllProject || (_wcsicmp(extension.c_str(), L".dll") && !spec.isEpk())) &&
@@ -1473,7 +1484,7 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     const auto &modules = project.modules;
     removeHiddenAssemblies(model, modules, packages);
     filterConditions(model, resource, packages, names, &modules);
-    const bool packageForms = spec.isWindows() && !spec.isUniversal();
+    const bool packageForms = spec.isWindows() && !spec.isUniversal() && !spec.isStaticLib();
     validateForms(resource);
     for (auto &h : model.handlers) {
         if (!line.DebugBuild() && (h.assembly >> 24) == 9 && h.name == "_临时子程序") {
@@ -1685,13 +1696,13 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         normalizeVariables(handler.argumentVariables);
         normalizeVariables(handler.localVariables);
     }
-    if (!program.mainMethod) {
+    if (!program.mainMethod && !spec.isStaticLib()) {
         if (auto entry = project::ResolveEntry(program, &system, &resource, line.options.entryPreference))
             program.mainMethod = entry->id;
         else if (!spec.isEpk())
             throw std::runtime_error(entry.error().ToString());
     }
-    if (!program.mainMethod && !dllProject)
+    if (!program.mainMethod && !dllProject && !spec.isStaticLib())
         throw std::runtime_error("no entry point");
     if (packageForms) session.ensureLoadedForForms(resource);
     auto forms = packageForms ? bindForms(program, resource, project.sourceEventNames, session, system.charset)
@@ -1739,6 +1750,18 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     // 编译易包时公开类方法会在 EmitLlvmProgram 补充为导出根，保守不裁剪静态类对象。
     const bool pruneStaticClassObjects = !spec.isEpk();
     std::vector<u32> reachRoots = generated.initializers;
+    if (spec.isStaticLib()) {
+        for (const auto &handler : program.handlers) {
+            if (!handler.IsPublic()) continue;
+            const auto *owner = program.FindAssembly(handler.assembly);
+            if (!owner) continue;
+            if (owner->IsClass() &&
+                (!user.exportPublicClassMethods || !owner->IsPublicClass() || owner->name.empty()))
+                continue;
+            if (std::ranges::find(reachRoots, handler.id) == reachRoots.end())
+                reachRoots.push_back(handler.id);
+        }
+    }
     for (u32 tid : autoTimerRoots) {
         if (std::ranges::find(reachRoots, tid) == reachRoots.end())
             reachRoots.push_back(tid);
@@ -1778,7 +1801,8 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         generated.diagnostics.push_back(std::format("错误({}): {} {}", issue.code, issue.message,
             program::FormatStatementLocation(issue.handlerId, issue.statementOffset, sources, project.sourceMap)));
     const auto exportAbi = spec.isEpk() ? semantics::ExportAbi::EasyPackage :
-        spec.isAar() ? semantics::ExportAbi::AndroidLibrary : semantics::ExportAbi::WindowsDll;
+        spec.isAar() ? semantics::ExportAbi::AndroidLibrary :
+        spec.isStaticLib() ? semantics::ExportAbi::StaticLibrary : semantics::ExportAbi::WindowsDll;
     for (const auto &diag : semantics::CheckDllExportSignatures(program, &system, &user, &packages, exportAbi))
         generated.diagnostics.push_back(std::format("错误({}): {}{}", diag.code, diag.message,
             semantics::FormatDiagnosticLocationTag(diag, sources, project.sourceMap)));
@@ -1815,6 +1839,10 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         return candidate;
     };
     const auto publish = [&](const edk::bytes &image) {
+        if (spec.isStaticLib()) {
+            WriteNewBinaryFile(target, {image.data(), image.size()});
+            return;
+        }
         if (std::max({user.major, user.minor, user.build, user.revision}) > UINT16_MAX)
             throw std::runtime_error("version exceeds 16 bits");
         if (spec.isDynamic()) {
@@ -1855,7 +1883,7 @@ void Compile(const project::Project &project, const config::CommandLine &line,
                 }
             }
         }
-        if (spec.isAndroid()) {
+        if (spec.isAndroid() && !spec.isStaticLib()) {
             WriteNewBinaryFile(target, {image.data(), image.size()});
             return;
         }
@@ -1889,10 +1917,12 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     for (const auto &method : program.handlers)
         if (calls.allReachable || calls.reachable.contains(method.id))
             generated.ids.push_back(method.id);
-    if (auto entry = project::ResolveEntry(program, &system, &resource, line.options.entryPreference))
-        generated.windowEntry = entry->kind == project::EntryKind::Window;
-    else if (!spec.isEpk())
-        throw std::runtime_error(entry.error().ToString());
+    if (!spec.isStaticLib()) {
+        if (auto entry = project::ResolveEntry(program, &system, &resource, line.options.entryPreference))
+            generated.windowEntry = entry->kind == project::EntryKind::Window;
+        else if (!spec.isEpk())
+            throw std::runtime_error(entry.error().ToString());
+    }
     generated.target = spec;
     generated.epackage = spec.isEpk();
     if (!forms.empty()) {
@@ -2182,13 +2212,15 @@ void Compile(const project::Project &project, const config::CommandLine &line,
         ir.committed = true;
         return;
     }
-    auto image = LinkStatic(generated, session.bindings, line, spec, buildIcon(), manifest);
+    auto image = spec.isStaticLib()
+        ? LinkStaticArchive(generated, line, spec)
+        : LinkStatic(generated, session.bindings, line, spec, buildIcon(), manifest);
     publish(image);
     if (spec.isEpk())
         WriteNewBinaryFile(companionEcPath, {companionEcBytes.data(), companionEcBytes.size()});
     ir.committed = true;
     if (line.verbose)
-        std::cout << (spec.isEpk() ? "EPK static: " : "LLVM: ")
+        std::cout << (spec.isStaticLib() ? "StaticLib: " : (spec.isEpk() ? "EPK static: " : "LLVM: "))
                   << "modules=" << modules.modules.size() << " forms=" << forms.size() << " generated=" << generated.ids.size()
                   << " IR=" << generated.llvmModule.size() << " bytes"
                   << (spec.isEpk() ? (" ec=" + std::to_string(companionEcBytes.size()) + " bytes") : "") << '\n';

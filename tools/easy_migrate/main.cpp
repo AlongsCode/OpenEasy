@@ -176,6 +176,7 @@ Result process(const Options& opts, Report& report) {
         if (!opts.target_dir.empty()) {
             if (auto r = load_ert_target_metadata(p, opts.target_dir, sdk, report); !r) return r;
         }
+        (void)migrate_legacy_dll_cdecl_prefix(p, &report);
         (void)inject_legacy_dll_boundary_encoding(p, orig_charset, &report);
         if (initial != sha256(opts.input)) return std::unexpected("转换期间原工程已改变，请重试。");
         EzExportOptions ez_opts;
@@ -224,6 +225,7 @@ Result process(const Options& opts, Report& report) {
     if (auto r = restore_statements(p, old, upgrading ? &target : nullptr, report, &ext_search_dirs); !r) return r;
     if (!upgrading) return {};
     if (auto r = rebind_declarations(p, old, target, report); !r) return r;
+    (void)migrate_legacy_dll_cdecl_prefix(p, &report);
     (void)inject_legacy_dll_boundary_encoding(p, orig_charset, &report);
     if (orig_charset != eobjparse::text::Charset::Utf8 && (opts.to_ez || is_module) && !p.resource.forms.empty()) {
         // 旧版 GBK .e 升级为 UTF-8（.eproj / UTF-8 .ec）时，按已知原编码将 Win32 私有属性块严格转码为 UTF-8，
@@ -362,6 +364,7 @@ int wmain(int argc, wchar_t** argv) {
     report.put(report.root, "restored", report.restored);
     report.put(report.root, "pending", report.pending);
     report.put(report.root, "dllBoundaryEncodingAdded", report.dll_boundary_encoding_added);
+    report.put(report.root, "dllCallingConventionMigrated", report.dll_calling_convention_migrated);
     report.put(report.root, "status", !result ? "blocked" : report.needs_repair ? "repair" :
                (opts.convert || opts.to_ez) ? "converted" : opts.layout ? "draft" : "inspected");
     size_t len = 0;

@@ -169,6 +169,36 @@ void TestCliTargetDerivation() {
                   LinkMode::Static, SourceDebug::Disabled, OutputKind::Executable,
                   "x86_64-unknown-linux-gnu", "linux-x64-glibc", edk::runtime::UiKind::None);
     }
+
+    // 静态库归档输出模式（--static-lib / .lib / .a，强制静态链接，禁用 EStartup 静态信息）
+    {
+        CommandLine l; l.output = "mylib.lib";
+        checkCase(l, CompileTarget::WindowsDll, "", TargetOs::Windows, TargetArch::X86,
+                  LinkMode::Static, SourceDebug::Disabled, OutputKind::StaticLibrary,
+                  "", "win32", edk::runtime::UiKind::Win32);
+        const auto s32 = TargetSpec::FromCommandLine(l, nullptr, "");
+        CHECK(s32.isStaticLib() && !s32.isDllLike() && !s32.usesStaticAppInfoInEStartup());
+    }
+    {
+        CommandLine l; l.targetX64 = true; l.staticLib = true; l.output = "mylib64.lib";
+        checkCase(l, CompileTarget::WindowsConsole, "", TargetOs::Windows, TargetArch::X64,
+                  LinkMode::Static, SourceDebug::Disabled, OutputKind::StaticLibrary,
+                  "x86_64-pc-windows-msvc", "win64", edk::runtime::UiKind::Win32);
+        const auto s64 = TargetSpec::FromCommandLine(l, nullptr, "");
+        CHECK(s64.isStaticLib() && !s64.usesStaticAppInfoInEStartup());
+    }
+    {
+        CommandLine l; l.targetLinuxX64 = true; l.output = "libmylib.a";
+        checkCase(l, CompileTarget::WindowsModule, "", TargetOs::Linux, TargetArch::X64,
+                  LinkMode::Static, SourceDebug::Disabled, OutputKind::StaticLibrary,
+                  "x86_64-unknown-linux-gnu", "linux-x64-glibc", edk::runtime::UiKind::None);
+    }
+    {
+        CommandLine l; l.targetAndroidArm64 = true; l.staticLib = true; l.output = "libmylib_arm64.a";
+        checkCase(l, CompileTarget::WindowsDll, "", TargetOs::Android, TargetArch::Arm64,
+                  LinkMode::Static, SourceDebug::Disabled, OutputKind::StaticLibrary,
+                  "aarch64-linux-android28", "android-arm64-v8a", edk::runtime::UiKind::None);
+    }
 }
 
 }  // namespace

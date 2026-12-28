@@ -1231,6 +1231,98 @@ void TestExtendedAttributeSchemaValidation() {
         }
     }
 
+    // @调用约定 / @calling_convention 扩展属性 Schema、别名解析与冲突校验
+    {
+        const auto* ccSchema = find_builtin_attr_schema("调用约定");
+        CHECK(ccSchema && find_builtin_attr_schema("calling_convention") == ccSchema);
+        CHECK(matches_attr_name("调用约定", "calling_convention", "call_conv") &&
+              matches_attr_name("调用约定", "calling_convention", "callconv") &&
+              matches_attr_name("调用约定", "calling_convention", "cc"));
+        CHECK(ccSchema && ccSchema->target_mask == (Raw(TargetMask::Handler) | Raw(TargetMask::DllCommand)));
+        CHECK(try_parse_calling_convention("") == CallingConvention::Default);
+        CHECK(try_parse_calling_convention("默认") == CallingConvention::Default);
+        CHECK(try_parse_calling_convention("default") == CallingConvention::Default);
+        CHECK(try_parse_calling_convention("C调用") == CallingConvention::Cdecl);
+        CHECK(try_parse_calling_convention("cdecl") == CallingConvention::Cdecl);
+        CHECK(try_parse_calling_convention("__cdecl") == CallingConvention::Cdecl);
+        CHECK(try_parse_calling_convention("系统调用") == CallingConvention::Stdcall);
+        CHECK(try_parse_calling_convention("标准调用") == CallingConvention::Stdcall);
+        CHECK(try_parse_calling_convention("stdcall") == CallingConvention::Stdcall);
+        CHECK(try_parse_calling_convention("winapi") == CallingConvention::Stdcall);
+        CHECK(try_parse_calling_convention("快速调用") == CallingConvention::Fastcall);
+        CHECK(try_parse_calling_convention("fastcall") == CallingConvention::Fastcall);
+        CHECK(try_parse_calling_convention("__fastcall") == CallingConvention::Fastcall);
+        CHECK(try_parse_calling_convention("对象调用") == CallingConvention::Thiscall);
+        CHECK(try_parse_calling_convention("成员调用") == CallingConvention::Thiscall);
+        CHECK(try_parse_calling_convention("thiscall") == CallingConvention::Thiscall);
+        CHECK(try_parse_calling_convention("__thiscall") == CallingConvention::Thiscall);
+        CHECK(try_parse_calling_convention("向量调用") == CallingConvention::Vectorcall);
+        CHECK(try_parse_calling_convention("vectorcall") == CallingConvention::Vectorcall);
+        CHECK(try_parse_calling_convention("__vectorcall") == CallingConvention::Vectorcall);
+        CHECK(!try_parse_calling_convention("pascal").has_value());
+
+        // 合法值标注在普通子程序和 DLL 命令上均通过
+        for (const char* val : {"默认", "C调用", "系统调用", "标准调用", "快速调用", "对象调用", "向量调用",
+                                "cdecl", "stdcall", "fastcall", "thiscall", "vectorcall", "default", ""}) {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "调用约定", val));
+            attrs.Add(MakeAttr(dll.id, 0, AttrKind::DllCommand, "calling_convention", val));
+            CHECK(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8).empty());
+        }
+        // 非法枚举值 -> 10243
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "调用约定", "pascal"));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10243"));
+        }
+        // 目标错配（标注在自定义数据类型上）-> 10241
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(dt.id, 0, AttrKind::DataType, "调用约定", "C调用"));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10241"));
+        }
+        // 同一子程序重复标注（中文名与别名）-> 10242
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "调用约定", "C调用"));
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "cc", "系统调用"));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10242"));
+        }
+        // 与 @异步 冲突 -> 10251；与 @可错误 冲突 -> 10252
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "异步", ""));
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "调用约定", "C调用"));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10251"));
+        }
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "可错误", ""));
+            attrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "调用约定", "C调用"));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10252"));
+        }
+        // 类方法禁止显式标注 @调用约定 -> 10250
+        {
+            eobjparse::sections::ExtendedAttributes attrs; attrs.present = true;
+            attrs.Add(MakeAttr(hClsMethod.id, 0, AttrKind::Handler, "调用约定", "C调用"));
+            CHECK(HasDiag(easyc::semantics::CheckExtendedAttributes(m, &attrs, easyc::text::Charset::Utf8), "10250"));
+        }
+        // StaticLibrary 导出签名校验：非 WindowsDll 工程无公开子程序报 10109，有公开子程序通过
+        {
+            eobjparse::sections::SystemInfo sys;
+            sys.target = eobjparse::sections::CompileTarget::WindowsConsole;
+            eobjparse::sections::UserInfo uinfo;
+            CHECK(HasDiag(easyc::semantics::CheckDllExportSignatures(
+                              m, &sys, &uinfo, nullptr, easyc::semantics::ExportAbi::StaticLibrary),
+                          "10109"));
+            auto mPub = m;
+            mPub.handlers[0].flags |= 8u;
+            CHECK(easyc::semantics::CheckDllExportSignatures(
+                      mPub, &sys, &uinfo, nullptr, easyc::semantics::ExportAbi::StaticLibrary)
+                      .empty());
+        }
+    }
+
     // 读自内存 (807) 语义校验（合法变量目标通过；非变量目标报 10051；缺参/空参/多参报错）
     {
         auto okF = MakeFixture({
@@ -1502,6 +1594,76 @@ void TestHandlerBoundaryEncodingGate() {
     }
 }
 
+void TestDeadLoopCheckToggle() {
+    auto boolLit = [](bool v) {
+        edk::bytes out{Tb(Tok::BooleanLiteral)};
+        AppendU16(out, v ? 1u : 0u);
+        return out;
+    };
+    // 1) 无出口 判断循环首 (真)：默认报 10064；关闭死循环检查时不报错
+    {
+        auto f = MakeFixture({
+            Call(Tb(Tok::LoopBegin), 3u, {boolLit(true)}),
+            edk::bytes{Tb(Tok::LoopBodyEnd)},
+            Call(Tb(Tok::LoopTail), 4u, {}),
+        });
+        const auto on = easyc::semantics::CheckProgram(f.model, easyc::text::Charset::Utf8);
+        CHECK(HasDiag(on.diagnostics, "10064"));
+        const auto off = easyc::semantics::CheckProgram(
+            f.model, easyc::text::Charset::Utf8,
+            nullptr, nullptr, nullptr, nullptr, nullptr, {}, {}, nullptr, {}, nullptr, false, false, nullptr, false);
+        CHECK(!HasDiag(off.diagnostics, "10064"));
+    }
+    // 2) 循环体内含 结束 () 视为有效退出路径，默认检查也不误报 10064
+    {
+        auto f = MakeFixture({
+            Call(Tb(Tok::LoopBegin), 3u, {boolLit(true)}),
+            CallStmt(14u, {}),
+            edk::bytes{Tb(Tok::LoopBodyEnd)},
+            Call(Tb(Tok::LoopTail), 4u, {}),
+        });
+        const auto on = easyc::semantics::CheckProgram(f.model, easyc::text::Charset::Utf8);
+        CHECK(!HasDiag(on.diagnostics, "10064"));
+    }
+    // 3) DLL 命令调用 .lib / .a 静态库及 @静态调用 属性校验（不再误报旧版 10144）
+    {
+        auto f = MakeFixture({});
+        easyc::program::DllCommand d1{};
+        d1.id = 0x0A010051u; d1.name = "LibAdd"; d1.library = "mymath.lib"; d1.api = "mylib_Add"; d1.returnType = edk::abi::sdt_int;
+        easyc::program::DllCommand d2{};
+        d2.id = 0x0A010052u; d2.name = "StaticBare"; d2.library = "mymath"; d2.api = "mylib_Sub"; d2.returnType = edk::abi::sdt_int;
+        f.model.dllCommands = {d1, d2};
+        SetStmts(f.model.handlers[0], {
+            CallStmt(d1.id, {}, 0xFFFDu),
+            CallStmt(d2.id, {}, 0xFFFDu),
+        });
+        eobjparse::sections::ExtendedAttributes attrs;
+        attrs.present = true;
+        attrs.Add({.targetId = d2.id, .targetKind = eobjparse::sections::AttrTargetKind::DllCommand,
+                   .name = "静态调用", .value = "真"});
+        easyc::projection::Input attrIn{.program = &f.model};
+        attrIn.extendedAttributes = &attrs;
+        const auto ok = easyc::semantics::CheckProgram(
+            f.model, easyc::text::Charset::Utf8,
+            nullptr, nullptr, nullptr, nullptr, nullptr, {}, {}, nullptr, {}, &attrIn);
+        CHECK(ok.ok() && !HasDiag(ok.diagnostics, "10144"));
+
+        // @静态调用 非布尔值或挂在非 DLL 目标上均报错
+        eobjparse::sections::ExtendedAttributes bad;
+        bad.present = true;
+        bad.Add({.targetId = d2.id, .targetKind = eobjparse::sections::AttrTargetKind::DllCommand,
+                 .name = "static_link", .value = "maybe"});
+        bad.Add({.targetId = f.model.handlers[0].id, .targetKind = eobjparse::sections::AttrTargetKind::Handler,
+                 .name = "静态调用", .value = "真"});
+        easyc::projection::Input badIn{.program = &f.model};
+        badIn.extendedAttributes = &bad;
+        const auto badRes = easyc::semantics::CheckProgram(
+            f.model, easyc::text::Charset::Utf8,
+            nullptr, nullptr, nullptr, nullptr, nullptr, {}, {}, nullptr, {}, &badIn);
+        CHECK(!badRes.ok() && HasDiag(badRes.diagnostics, "10241") && HasDiag(badRes.diagnostics, "10243"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1515,6 +1677,7 @@ int main() {
     TestMaskedStatementSkippedByChecker();
     TestExtendedAttributeSchemaValidation();
     TestHandlerBoundaryEncodingGate();
+    TestDeadLoopCheckToggle();
 
     std::cout << (g_failures == 0 ? "PASS" : "FAIL") << ": " << (g_checks - g_failures) << '/'
               << g_checks << " checks\n";

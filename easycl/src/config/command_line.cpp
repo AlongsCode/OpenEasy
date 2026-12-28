@@ -37,6 +37,7 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
         ("debug", "生成 IDE 调试载体和同名 .debug.bin 源码映射", Bool())
         ("source-debug", "启用源码调试（Linux 无参数，Android 需 IDE 提供的会话令牌）", sourceDebug)
         ("static", "使用静态链接（默认 x86）", Bool())
+        ("static-lib", "编译为静态库归档（Windows 输出 .lib，Linux/Android 输出 .a，仅导出公开子程序）", Bool())
         ("toolchain", "支持库、静态库与链接配置的安装根目录", cxxopts::value<std::string>()->default_value(""))
         ("icon", "覆盖工程图标的 ICO 文件", cxxopts::value<std::string>()->default_value(""))
         ("manifest", "指定 EXE 清单文件", cxxopts::value<std::string>()->default_value(""))
@@ -78,6 +79,8 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
         ("no-check-byref", "关闭传址检查", Bool())
         ("bounds-check", "数组边界检查（默认开）", Bool(true))
         ("no-bounds-check", "关闭数组边界检查", Bool())
+        ("check-dead-loop", "死循环检查（默认开）", Bool(true))
+        ("no-check-dead-loop", "关闭死循环检查", Bool())
         ("strict-archive", "校验不通过时拒绝（默认）", Bool(true))
         ("lenient-archive", "校验不通过时仅告警", Bool())
         ("h,help", "显示帮助", Bool());
@@ -157,6 +160,9 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     line.output = parsed["output"].as<std::string>();
     line.debug = parsed["debug"].as<bool>();
     line.staticLink = parsed["static"].as<bool>();
+    line.staticLib = parsed["static-lib"].as<bool>();
+    if (line.staticLib)
+        line.staticLink = true;
     line.targetX64 = parsed["x64"].as<bool>();
     line.targetLinuxX64 = parsed["linux-x64"].as<bool>();
     line.targetAndroidArm64 = parsed["android-arm64"].as<bool>();
@@ -259,6 +265,9 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
             return std::unexpected(MakeError("C0001", "Android --source-debug 需要 32 个小写十六进制字符"));
     }
     const int androidTargetCount = int(line.targetAndroidArm64) + int(line.targetAndroidArmv7a) + int(line.targetAndroidX64);
+    if (line.staticLib && (!targetAware || line.debug || line.sourceDebugToken.has_value() ||
+                           line.checkX64 || line.emitX64Ir))
+        return std::unexpected(MakeError("C0005", "--static-lib 仅用于静态编译目标（不可与 --debug / --source-debug / --check-x64 / --emit-x64-ir 同时使用）"));
     if (line.Android() && (!targetAware || line.targetX64 || line.targetLinuxX64 ||
                            androidTargetCount > 1 || line.checkX64 || line.emitX64Ir ||
                            line.debug || !line.icon.empty() || !line.manifest.empty()))
@@ -307,6 +316,8 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
         parsed["check-byref"].as<bool>() && !parsed["no-check-byref"].as<bool>();
     line.options.boundsCheck =
         parsed["bounds-check"].as<bool>() && !parsed["no-bounds-check"].as<bool>();
+    line.options.checkDeadLoop =
+        parsed["check-dead-loop"].as<bool>() && !parsed["no-check-dead-loop"].as<bool>();
     line.options.strictArchive =
         parsed["strict-archive"].as<bool>() && !parsed["lenient-archive"].as<bool>();
     return line;

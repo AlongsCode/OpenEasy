@@ -452,6 +452,7 @@ std::string SerializeSettingsJson(const AppSettings& settings) {
     yyjson_mut_obj_add_bool(doc.get(), compiler, "dllStackCheck", settings.compiler.dllStackCheck);
     yyjson_mut_obj_add_bool(doc.get(), compiler, "checkByRef", settings.compiler.checkByRef);
     yyjson_mut_obj_add_bool(doc.get(), compiler, "boundsCheck", settings.compiler.boundsCheck);
+    yyjson_mut_obj_add_bool(doc.get(), compiler, "checkDeadLoop", settings.compiler.checkDeadLoop);
     yyjson_mut_obj_add_bool(doc.get(), compiler, "saveBackup", settings.compiler.saveBackup);
 
     yyjson_mut_val* designer = yyjson_mut_obj_add_obj(doc.get(), root, "designer");
@@ -548,6 +549,7 @@ bool ParseSettingsJson(std::string_view json, AppSettings& out, std::string* err
         ReadJsonBool(compiler, "dllStackCheck", parsed.compiler.dllStackCheck);
         ReadJsonBool(compiler, "checkByRef", parsed.compiler.checkByRef);
         ReadJsonBool(compiler, "boundsCheck", parsed.compiler.boundsCheck);
+        ReadJsonBool(compiler, "checkDeadLoop", parsed.compiler.checkDeadLoop);
         ReadJsonBool(compiler, "saveBackup", parsed.compiler.saveBackup);
     }
 

@@ -46,6 +46,8 @@ struct EncodedProgram {
     std::vector<std::string> warnings;
     std::vector<std::string> exportNames;
     std::vector<u32> exportBytes;
+    std::vector<bool> exportCdecl;
+    std::vector<u8> exportCallingConventions; // edk::attrs::CallingConvention raw values
     // Keep the exact LLVM export symbol and its typed signature together. PE
     // export bytes alone cannot describe an Android JNI call.
     struct AndroidExport {

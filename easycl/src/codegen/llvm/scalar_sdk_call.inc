@@ -733,9 +733,24 @@
         const auto valid = w.value("icmp ne ptr " + calleePtr.ir + ", null");
         w.line("br i1 " + valid + ", label %" + invoke + ", label %" + done);
         label(invoke);
+        const program::Handler *directTarget = nullptr;
+        if (args.front().kind == Argument::Kind::Constant &&
+            args.front().token == TokenByte(Token::SubprogramAddress) &&
+            args.front().accessors.empty()) {
+            directTarget = model.FindHandler(args.front().id);
+        } else if (args.front().kind == Argument::Kind::Call && args.front().receiver.empty() &&
+                   isSubprogramAddress(args.front().library, args.front().command) &&
+                   args.front().args.size() == 1 &&
+                   args.front().args[0].kind == Argument::Kind::Constant &&
+                   args.front().args[0].token == TokenByte(Token::SubprogramAddress) &&
+                   args.front().args[0].accessors.empty()) {
+            directTarget = model.FindHandler(args.front().args[0].id);
+        }
+        const char *callCc = directTarget ? records.handlerCallingConvention(*directTarget) : userCallingConvention();
+        const string decParams = directTarget ? records.decorateHandlerArgs(*directTarget, parameters) : parameters;
         const string type = userReturnType(resultType);
-        const string call = string("call ") + userCallingConvention() +
-                            type + " " + calleePtr.ir + "(" + parameters + ")";
+        const string call = string("call ") + callCc +
+                            type + " " + calleePtr.ir + "(" + decParams + ")";
         if (resultType) {
             const auto value = w.value(call);
             guardHostCall();

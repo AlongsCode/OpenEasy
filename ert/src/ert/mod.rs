@@ -48,7 +48,7 @@ mod tests {
             );
         }
 
-        // Every named command in ERT (outside compiler intrinsics 688..=692) must support Linux.
+        // Every named command in ERT (including compiler intrinsics 688..=692) must support Linux.
         let mut named = 0usize;
         for (slot, cmd) in cmds.iter().enumerate() {
             let name = unsafe { CStr::from_ptr(cmd.name) }.to_str().unwrap_or("");
@@ -56,9 +56,6 @@ mod tests {
                 continue;
             }
             named += 1;
-            if (688..=692).contains(&slot) {
-                continue; // Always cross-platform LLVM compiler intrinsics.
-            }
             assert!(
                 (cmd.state.raw() & CommandState::OS_LINUX.raw()) != 0,
                 "ERT command slot {slot} ({name}) is missing OS_LINUX"
@@ -155,6 +152,11 @@ mod tests {
             (565, "取操作系统类别"),
             (577, "标准输出"),
             (658, "载入易包文件"),
+            (688, "取数据类型标准尺寸"),
+            (689, "取地址"),
+            (690, "取数据地址"),
+            (691, "取子程序地址"),
+            (692, "调用子程序"),
             (697, "解析"),
             (747, "异步延时"),
             (763, "启动"),

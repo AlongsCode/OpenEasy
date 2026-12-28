@@ -28,12 +28,14 @@ void TestValidCommandsAndOptions() {
     const auto dump = ParseCommandLine({"dump", "a.e"});
     CHECK(dump && dump->command == Command::Dump && dump->source == "a.e" &&
           dump->options.dllStackCheck && dump->options.checkByRef &&
-          dump->options.boundsCheck && dump->options.strictArchive);
+          dump->options.boundsCheck && dump->options.checkDeadLoop &&
+          dump->options.strictArchive);
 
     const auto opts = ParseCommandLine({"check", "a.e", "--no-bounds-check", "--no-check-byref",
-                                        "--no-dll-stack-check", "--lenient-archive"});
+                                        "--no-dll-stack-check", "--no-check-dead-loop", "--lenient-archive"});
     CHECK(opts && !opts->options.boundsCheck && !opts->options.checkByRef &&
-          !opts->options.dllStackCheck && !opts->options.strictArchive);
+          !opts->options.dllStackCheck && !opts->options.checkDeadLoop &&
+          !opts->options.strictArchive);
 
     const auto flags = ParseCommandLine({"dump", "a.e", "--tables", "-v", "--preview", "16", "--password=123"});
     CHECK(flags && flags->tables && flags->verbose && flags->preview == 16 && flags->password == "123");
@@ -86,6 +88,15 @@ void TestValidCommandsAndOptions() {
           src->forms && src->json);
     const auto search = ParseCommandLine({"search", "d.e", "--query", "信息框", "--json"});
     CHECK(search && search->command == Command::Search && search->query == "信息框" && search->json);
+
+    const auto slWin = ParseCommandLine({"compile", "a.e", "--static-lib", "-o", "a.lib"});
+    CHECK(slWin && slWin->staticLib && slWin->staticLink && slWin->output == "a.lib");
+    const auto slX64 = ParseCommandLine({"compile", "a.e", "--x64", "--static-lib", "-o", "a64.lib"});
+    CHECK(slX64 && slX64->staticLib && slX64->staticLink && slX64->targetX64);
+    const auto slLin = ParseCommandLine({"compile", "a.e", "--linux-x64", "--static-lib", "-o", "liba.a"});
+    CHECK(slLin && slLin->staticLib && slLin->staticLink && slLin->targetLinuxX64);
+    const auto slAnd = ParseCommandLine({"compile", "a.e", "--android-arm64", "--static-lib", "-o", "liba.a"});
+    CHECK(slAnd && slAnd->staticLib && slAnd->staticLink && slAnd->targetAndroidArm64);
 }
 
 void TestInvalidCombinationsAndErrorCodes() {
@@ -124,6 +135,11 @@ void TestInvalidCombinationsAndErrorCodes() {
         {"search", "d.e"},
         {"dump", "d.e", "--json"},
         {"outline", "d.e", "--query", "x"},
+        {"info", "b.e", "--static-lib"},
+        {"compile", "b.e", "--static-lib", "--debug", "-o", "b.lib"},
+        {"compile", "b.e", "--linux-x64", "--static-lib", "--source-debug", "-o", "libb.a"},
+        {"compile", "b.e", "--static-lib", "--check-x64", "-o", "b.lib"},
+        {"compile", "b.e", "--static-lib", "--emit-x64-ir", "-o", "b.ll"},
     };
     for (const auto& args : badCases)
         CHECK(!ParseCommandLine(args).has_value());

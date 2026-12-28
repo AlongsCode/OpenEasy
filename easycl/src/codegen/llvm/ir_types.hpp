@@ -115,6 +115,76 @@ struct IrTypes {
     }
     const char *stackAlign() const { return (emitCodeViewDebug() && target.isX86()) ? "4" : "8"; }
     const char *userCallingConvention() const { return target.usesX86Stdcall() ? "x86_stdcallcc " : ""; }
+    const char *callingConventionIr(edk::attrs::CallingConvention cc) const {
+        if (target.isWindows() && cc == edk::attrs::CallingConvention::Vectorcall)
+            return "x86_vectorcallcc ";
+        if (!target.usesX86Stdcall()) return "";
+        switch (cc) {
+        case edk::attrs::CallingConvention::Cdecl:      return "";
+        case edk::attrs::CallingConvention::Fastcall:   return "x86_fastcallcc ";
+        case edk::attrs::CallingConvention::Thiscall:   return "x86_thiscallcc ";
+        case edk::attrs::CallingConvention::Vectorcall: return "x86_vectorcallcc ";
+        case edk::attrs::CallingConvention::Default:
+        case edk::attrs::CallingConvention::Stdcall:
+        default:
+            return "x86_stdcallcc ";
+        }
+    }
+    // Windows x86 下 fastcall (ECX/EDX) 与 vectorcall (ECX/EDX + XMM0..5) 需要按 MSVC ABI
+    // 为对应形参/实参标注 `inreg` 属性；thiscall 由 LLVM 自动分配 ECX，x64/Linux/Android 无需标注。
+    std::string decorateCallingConventionArgs(std::string_view argList,
+                                              edk::attrs::CallingConvention cc) const {
+        if (!target.usesX86Stdcall()) return std::string(argList);
+        if (cc != edk::attrs::CallingConvention::Fastcall &&
+            cc != edk::attrs::CallingConvention::Vectorcall) {
+            return std::string(argList);
+        }
+        int gprUsed = 0;
+        int xmmUsed = 0;
+        auto needsInreg = [&](std::string_view ty) -> bool {
+            if (ty == "ptr" || ty == "i32" || ty == "i16" || ty == "i8" || ty == "i1") {
+                if (gprUsed < 2) { ++gprUsed; return true; }
+                return false;
+            }
+            if (cc == edk::attrs::CallingConvention::Vectorcall &&
+                (ty == "float" || ty == "double")) {
+                if (xmmUsed < 6) { ++xmmUsed; return true; }
+                return false;
+            }
+            return false;
+        };
+        std::string out;
+        out.reserve(argList.size() + 32);
+        int depth = 0;
+        size_t start = 0;
+        auto flush = [&](size_t end) {
+            std::string_view item = argList.substr(start, end - start);
+            while (!item.empty() && item.front() == ' ') item.remove_prefix(1);
+            while (!item.empty() && item.back() == ' ') item.remove_suffix(1);
+            if (item.empty()) return;
+            if (!out.empty()) out += ", ";
+            const size_t sp = item.find(' ');
+            const std::string_view ty = (sp == std::string_view::npos) ? item : item.substr(0, sp);
+            if (needsInreg(ty)) {
+                out.append(ty);
+                out += " inreg";
+                if (sp != std::string_view::npos) out.append(item.substr(sp));
+            } else {
+                out.append(item);
+            }
+        };
+        for (size_t i = 0; i < argList.size(); ++i) {
+            const char ch = argList[i];
+            if (ch == '(' || ch == '{' || ch == '[') ++depth;
+            else if (ch == ')' || ch == '}' || ch == ']') --depth;
+            else if (ch == ',' && depth == 0) {
+                flush(i);
+                start = i + 1;
+            }
+        }
+        flush(argList.size());
+        return out;
+    }
     u32 libraryTranscodeCp(u16 library) const {
         if (!target.usesBoundaryTranscode() || library == 0 || library >= libraries.size() || !libraries[library])
             return 0u;
@@ -363,6 +433,74 @@ inline bool isFallibleHandler(const program::Handler &h, const projection::Input
     };
     if (auto v = checkScope(0)) return *v;
     if (auto v = checkScope(h.assembly)) return *v;
+    return false;
+}
+
+inline edk::attrs::CallingConvention handlerCallingConventionMode(const program::Handler &h,
+                                                                  const projection::Input &input) {
+    if (!input.extendedAttributes) return edk::attrs::CallingConvention::Default;
+    auto checkScope = [&](u32 ownerId) -> std::optional<edk::attrs::CallingConvention> {
+        for (const auto *ea : input.extendedAttributes->FindForTarget(h.id, ownerId)) {
+            if (edk::attrs::matches_attr_name("调用约定", "calling_convention", ea->name)) {
+                if (const auto cc = edk::attrs::try_parse_calling_convention(ea->value))
+                    return *cc;
+            }
+        }
+        return std::nullopt;
+    };
+    if (auto v = checkScope(0)) return *v;
+    if (auto v = checkScope(h.assembly)) return *v;
+    return edk::attrs::CallingConvention::Default;
+}
+
+inline edk::attrs::CallingConvention dllCallingConventionMode(u32 dllId,
+                                                              const projection::Input &input) {
+    if (!input.extendedAttributes) return edk::attrs::CallingConvention::Default;
+    for (const auto *ea : input.extendedAttributes->FindForTarget(dllId, 0u)) {
+        if (ea->targetKind != eobjparse::sections::AttrTargetKind::DllCommand)
+            continue;
+        if (edk::attrs::matches_attr_name("调用约定", "calling_convention", ea->name)) {
+            if (const auto cc = edk::attrs::try_parse_calling_convention(ea->value))
+                return *cc;
+        }
+    }
+    return edk::attrs::CallingConvention::Default;
+}
+
+inline std::optional<bool> dllStaticLinkMode(u32 dllId, const projection::Input &input) {
+    if (!input.extendedAttributes) return std::nullopt;
+    for (const auto *ea : input.extendedAttributes->FindForTarget(dllId, 0u)) {
+        if (ea->targetKind != eobjparse::sections::AttrTargetKind::DllCommand)
+            continue;
+        if (edk::attrs::matches_attr_name("静态调用", "static_link", ea->name)) {
+            if (const auto v = edk::attrs::try_parse_bool_attr_value(ea->value, true))
+                return *v;
+        }
+    }
+    return std::nullopt;
+}
+
+inline bool hasStaticLibrarySuffix(std::string_view libList) noexcept {
+    auto trim = [](std::string_view s) {
+        while (!s.empty() && static_cast<unsigned char>(s.front()) <= 0x20u) s.remove_prefix(1);
+        while (!s.empty() && static_cast<unsigned char>(s.back()) <= 0x20u) s.remove_suffix(1);
+        return s;
+    };
+    auto endsWithCI = [](std::string_view s, std::string_view suf) {
+        if (s.size() < suf.size()) return false;
+        return edk::attrs::ascii_iequals(s.substr(s.size() - suf.size()), suf);
+    };
+    std::size_t pos = 0;
+    while (pos <= libList.size()) {
+        const std::size_t comma = libList.find(',', pos);
+        const std::string_view item = trim(
+            comma == std::string_view::npos ? libList.substr(pos) : libList.substr(pos, comma - pos));
+        if (endsWithCI(item, ".lib") || endsWithCI(item, ".obj") ||
+            endsWithCI(item, ".a")   || endsWithCI(item, ".o"))
+            return true;
+        if (comma == std::string_view::npos) break;
+        pos = comma + 1;
+    }
     return false;
 }
 

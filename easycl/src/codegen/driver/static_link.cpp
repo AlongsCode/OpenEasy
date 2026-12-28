@@ -6,6 +6,7 @@
 #include "dynamic_bootstrap_objs.hpp"
 #include "easyc/rt/support_library_host.hpp"
 #include "easyc/util/text.hpp"
+#include <edk/attributes.hpp>
 #include <edk/lib_package.hpp>
 #include <objbase.h>
 #include <algorithm>
@@ -297,7 +298,8 @@ void compileProgramIr(const fs::path &stagePath, const std::string &llvmModule,
         debug ? L"-O0" : L"-O2",
         L"-Wno-override-module",
     };
-    if (spec.isX86()) args.insert(args.end(), {L"-mno-sse", L"-mno-sse2"});
+    if (spec.isX86() && llvmModule.find("x86_vectorcallcc") == std::string::npos)
+        args.insert(args.end(), {L"-mno-sse", L"-mno-sse2"});
     args.insert(args.end(), {L"-fno-addrsig", L"-c", L"program.ll", L"-o", L"program.obj"});
 
     std::wstring cmd;
@@ -307,6 +309,10 @@ void compileProgramIr(const fs::path &stagePath, const std::string &llvmModule,
     }
     runProcess(clangExe, cmd, stagePath, nullptr,
                stagePath / L"clang-output.log", verbose, verbose);
+    if (!fs::is_regular_file(stagePath / L"program.obj")) {
+        throw std::runtime_error("Clang 编译结束但未生成目标文件 program.obj（所用编译器：" +
+                                 text::WideToUtf8(clangExe.wstring()) + "）");
+    }
 }
 
 fs::path resolveInstallRoot(const config::CommandLine &line) {
@@ -332,8 +338,11 @@ fs::path stageOutputFile(const fs::path &stagePath, const config::TargetSpec &sp
     return fs::path(L"image") / (asciiName && !filename.empty() ? filename : fs::path(L"linked.dll"));
 }
 
-std::vector<fs::path> collectProjectInputs(const EncodedProgram &g, const config::CommandLine &line) {
-    const auto projectDirectory = fs::absolute(Utf8ToWide(line.SourceOrigin())).parent_path();
+std::vector<fs::path> collectProjectInputs(const EncodedProgram &g,
+                                           const config::CommandLine &line,
+                                           const config::TargetSpec &spec) {
+    const fs::path srcOrigin = fs::absolute(Utf8ToWide(line.SourceOrigin()));
+    const fs::path projectDirectory = fs::is_directory(srcOrigin) ? srcOrigin : srcOrigin.parent_path();
     std::set<fs::path> seen;
     std::vector<fs::path> inputs;
     for (const auto &list : g.staticLibraryLists) {
@@ -343,8 +352,31 @@ std::vector<fs::path> collectProjectInputs(const EncodedProgram &g, const config
             const auto first = item.find_first_not_of(L" \t");
             if (first == std::wstring::npos) continue;
             fs::path path = item.substr(first, item.find_last_not_of(L" \t") - first + 1);
-            if (path.has_parent_path() || fs::is_regular_file(projectDirectory / path))
+            if (!path.has_extension()) {
+                if (spec.isWindows()) {
+                    fs::path withExt = path;
+                    withExt += L".lib";
+                    if (withExt.has_parent_path() || fs::is_regular_file(projectDirectory / withExt))
+                        path = (projectDirectory / withExt).lexically_normal();
+                    else
+                        path = std::move(withExt);
+                } else if (spec.isElf()) {
+                    const fs::path dir = path.parent_path();
+                    const std::wstring stem = path.filename().wstring();
+                    const fs::path libPrefixed = dir / (L"lib" + stem + L".a");
+                    const fs::path plainA = dir / (stem + L".a");
+                    if (fs::is_regular_file(projectDirectory / libPrefixed))
+                        path = (projectDirectory / libPrefixed).lexically_normal();
+                    else if (fs::is_regular_file(projectDirectory / plainA))
+                        path = (projectDirectory / plainA).lexically_normal();
+                    else if (!dir.empty())
+                        path = (projectDirectory / libPrefixed).lexically_normal();
+                    else
+                        path = fs::path(L"-l" + stem);
+                }
+            } else if (path.has_parent_path() || fs::is_regular_file(projectDirectory / path)) {
                 path = (projectDirectory / path).lexically_normal();
+            }
             if (seen.insert(path).second)
                 inputs.push_back(std::move(path));
         }
@@ -359,6 +391,29 @@ std::map<std::string, std::string> writeDllExportsDef(const fs::path &defPath,
     std::ofstream def(defPath, std::ios::binary);
     def.exceptions(std::ios::badbit | std::ios::failbit);
     def << "EXPORTS\r\n";
+    auto formatDefRhs = [&](const char *prefix, size_t i) -> std::string {
+        const auto cc = i < g.exportCallingConventions.size()
+            ? static_cast<edk::attrs::CallingConvention>(g.exportCallingConventions[i])
+            : ((i < g.exportCdecl.size() && g.exportCdecl[i])
+                   ? edk::attrs::CallingConvention::Cdecl
+                   : edk::attrs::CallingConvention::Default);
+        const std::string sym = std::string(prefix) + std::to_string(i);
+        if (spec.isWindows() && cc == edk::attrs::CallingConvention::Vectorcall)
+            return sym + "@@" + std::to_string(g.exportBytes.at(i));
+        if (!spec.usesX86Stdcall())
+            return sym;
+        switch (cc) {
+        case edk::attrs::CallingConvention::Cdecl:
+        case edk::attrs::CallingConvention::Thiscall:
+            return sym;
+        case edk::attrs::CallingConvention::Fastcall:
+            return "@" + sym + "@" + std::to_string(g.exportBytes.at(i));
+        case edk::attrs::CallingConvention::Default:
+        case edk::attrs::CallingConvention::Stdcall:
+        default:
+            return "_" + sym + "@" + std::to_string(g.exportBytes.at(i));
+        }
+    };
     if (spec.isEpk()) {
         // 易包 (.epk) 导出均为纯 ASCII 符号（__easy_epk_<hex> 与生命周期钩子），无需回写 PE 导出名。
         def << "\tEasyEpkEnsureStarted\r\n";
@@ -366,10 +421,7 @@ std::map<std::string, std::string> writeDllExportsDef(const fs::path &defPath,
         for (size_t i = 0; i < g.exportNames.size(); ++i) {
             const std::string &name = g.exportNames[i];
             if (name.empty()) continue;
-            if (!spec.usesX86Stdcall())
-                def << "\t" << name << "=easy_epk_export_" << i << "\r\n";
-            else
-                def << "\t" << name << "=_easy_epk_export_" << i << "@" << g.exportBytes.at(i) << "\r\n";
+            def << "\t" << name << "=" << formatDefRhs("easy_epk_export_", i) << "\r\n";
         }
         def.close();
         return publicExports;
@@ -380,10 +432,7 @@ std::map<std::string, std::string> writeDllExportsDef(const fs::path &defPath,
         // LINK 会对 .def 中的非 ASCII 导出名做转码，先用等长以上 ASCII 占位名，链接后再原样回写归档字节名。
         const std::string label = "easy_public_" + std::to_string(i) + std::string(name.size(), '_');
         publicExports.emplace(label, name);
-        if (!spec.usesX86Stdcall())
-            def << "\t" << label << "=easy_export_" << i << "\r\n";
-        else
-            def << "\t" << label << "=_easy_export_" << i << "@" << g.exportBytes.at(i) << "\r\n";
+        def << "\t" << label << "=" << formatDefRhs("easy_export_", i) << "\r\n";
     }
     def.close();
     return publicExports;
@@ -722,7 +771,8 @@ std::vector<wchar_t> buildWindowsLinkerEnv(const fs::path &installRoot,
                                            const fs::path &linkerPath,
                                            const std::vector<fs::path> &staticLibDirs,
                                            const fs::path &stagePath,
-                                           bool x64) {
+                                           bool x64,
+                                           bool *hasCrtOut = nullptr) {
     const bool vc6 = !x64 && isVc6LinkerPath(linkerPath);
     std::vector<fs::path> libraryDirs;
     auto appendLib = [&](const fs::path &dir) {
@@ -777,6 +827,13 @@ std::vector<wchar_t> buildWindowsLinkerEnv(const fs::path &installRoot,
     }
     for (const auto &dir : staticLibDirs)
         appendLib(dir);
+    if (hasCrtOut) {
+        *hasCrtOut = vc6
+            ? (hasLibrary(L"libcmt.lib") && hasLibrary(L"kernel32.lib"))
+            : (hasLibrary(L"libcmt.lib") && hasLibrary(L"libvcruntime.lib") &&
+               hasLibrary(L"libucrt.lib") && hasLibrary(L"kernel32.lib") &&
+               hasLibrary(L"user32.lib"));
+    }
 
     std::wstring libEnv;
     for (const auto &dir : libraryDirs) {
@@ -1031,6 +1088,8 @@ void EasyEpkShutdown(void) {
     args.push_back(L"easycl_startup.o");
     args.push_back(L"program.o");
     args.push_back(L"--start-group");
+    for (const auto &extra : collectProjectInputs(g, line, spec))
+        args.push_back(extra.wstring());
     const bool hasRuntimeDebug = spec.debug == config::SourceDebug::RuntimeHooks;
     if (hasRuntimeDebug) {
         const auto runtime = sysrootDir / L"libeasy_source_debug.a";
@@ -1231,6 +1290,8 @@ extern "C" __attribute__((visibility("default"))) int easy_android_main() {
     }
     for (const auto &file : nativeRecords)
         cmd += L" " + quoteArg(file.wstring());
+    for (const auto &extra : collectProjectInputs(program, line, spec))
+        cmd += L" " + quoteArg(extra.wstring());
     for (const auto &file : archives)
         cmd += L" " + quoteArg(file.wstring());
     cmd += L" -Wl,--end-group -ljnigraphics -landroid -llog -ldl -lm -o linked.so";
@@ -1251,7 +1312,201 @@ extern "C" __attribute__((visibility("default"))) int easy_android_main() {
     return image;
 }
 
+std::vector<std::string> extractElfDefinedSymbols(const edk::bytes &obj, u8 expectedClass, u16 expectedMachine) {
+    auto rd16 = [&](size_t off) -> u16 {
+        if (off + 2 > obj.size()) throw std::runtime_error("ELF 目标文件意外截断");
+        return static_cast<u16>(static_cast<u16>(obj[off]) | (static_cast<u16>(obj[off + 1]) << 8));
+    };
+    auto rd32 = [&](size_t off) -> u32 {
+        if (off + 4 > obj.size()) throw std::runtime_error("ELF 目标文件意外截断");
+        return static_cast<u32>(obj[off]) |
+               (static_cast<u32>(obj[off + 1]) << 8) |
+               (static_cast<u32>(obj[off + 2]) << 16) |
+               (static_cast<u32>(obj[off + 3]) << 24);
+    };
+    auto rd64 = [&](size_t off) -> u64 {
+        return static_cast<u64>(rd32(off)) | (static_cast<u64>(rd32(off + 4)) << 32);
+    };
+
+    if (obj.size() < 52 || std::memcmp(obj.data(), "\x7f" "ELF", 4) != 0 ||
+        obj[4] != expectedClass || obj[5] != 1)
+        throw std::runtime_error("ELF 静态库目标文件头不匹配指定架构");
+    const u16 eType = rd16(16);
+    const u16 eMachine = rd16(18);
+    if (eType != 1u || eMachine != expectedMachine)
+        throw std::runtime_error("ELF 静态库目标文件不是指定架构的 ET_REL 可重定位目标");
+
+    std::vector<std::string> symbols;
+    const bool is64 = (expectedClass == 2u);
+    const u64 shoff = is64 ? rd64(40) : static_cast<u64>(rd32(32));
+    const u16 shentsize = is64 ? rd16(58) : rd16(46);
+    u64 shnum = is64 ? rd16(60) : rd16(48);
+    if (shoff == 0 || shentsize < (is64 ? 64u : 40u))
+        return symbols;
+    if (shnum == 0)
+        shnum = is64 ? rd64(static_cast<size_t>(shoff + 32)) : static_cast<u64>(rd32(static_cast<size_t>(shoff + 20)));
+    if (shoff > obj.size() || shnum > (obj.size() - shoff) / shentsize)
+        throw std::runtime_error("ELF 节表越界");
+
+    for (u64 i = 0; i < shnum; ++i) {
+        const size_t sh = static_cast<size_t>(shoff + i * shentsize);
+        const u32 shType = rd32(sh + 4);
+        if (shType != 2u) continue; // SHT_SYMTAB
+        const u64 symOff = is64 ? rd64(sh + 24) : static_cast<u64>(rd32(sh + 16));
+        const u64 symSize = is64 ? rd64(sh + 32) : static_cast<u64>(rd32(sh + 20));
+        const u32 strIdx = is64 ? rd32(sh + 40) : rd32(sh + 24);
+        const u64 entSize = is64 ? rd64(sh + 56) : static_cast<u64>(rd32(sh + 36));
+        const u64 minEnt = is64 ? 24u : 16u;
+        if (entSize < minEnt || strIdx >= shnum) continue;
+        if (symOff > obj.size() || symSize > obj.size() - symOff) continue;
+
+        const size_t strSh = static_cast<size_t>(shoff + static_cast<u64>(strIdx) * shentsize);
+        const u64 strOff = is64 ? rd64(strSh + 24) : static_cast<u64>(rd32(strSh + 16));
+        const u64 strSize = is64 ? rd64(strSh + 32) : static_cast<u64>(rd32(strSh + 20));
+        if (strOff > obj.size() || strSize > obj.size() - strOff) continue;
+
+        const u64 count = symSize / entSize;
+        for (u64 s = 0; s < count; ++s) {
+            const size_t entry = static_cast<size_t>(symOff + s * entSize);
+            const u32 stName = rd32(entry);
+            const u8 stInfo = is64 ? obj[entry + 4] : obj[entry + 12];
+            const u16 stShndx = is64 ? rd16(entry + 6) : rd16(entry + 14);
+            const u8 bind = stInfo >> 4;
+            if ((bind != 1u && bind != 2u && bind != 10u) || stShndx == 0u || stName == 0u || stName >= strSize)
+                continue;
+            const size_t namePos = static_cast<size_t>(strOff + stName);
+            const size_t maxLen = static_cast<size_t>(strSize - stName);
+            const void *nul = std::memchr(obj.data() + namePos, '\0', maxLen);
+            const size_t len = nul ? static_cast<size_t>(static_cast<const u8 *>(nul) - (obj.data() + namePos)) : maxLen;
+            if (len > 0)
+                symbols.emplace_back(reinterpret_cast<const char *>(obj.data() + namePos), len);
+        }
+    }
+    return symbols;
+}
+
+edk::bytes buildElfStaticArchive(std::string_view memberName, const edk::bytes &obj,
+                                 u8 expectedClass, u16 expectedMachine) {
+    const auto symbols = extractElfDefinedSymbols(obj, expectedClass, expectedMachine);
+    auto appendHeader = [](edk::bytes &out, std::string_view name, std::string_view mode, size_t size) {
+        char hdr[60];
+        std::memset(hdr, ' ', sizeof(hdr));
+        const size_t nlen = std::min<size_t>(name.size(), 16u);
+        std::memcpy(hdr, name.data(), nlen);
+        hdr[16] = '0'; // mtime
+        hdr[28] = '0'; // uid
+        hdr[34] = '0'; // gid
+        std::memcpy(hdr + 40, mode.data(), std::min<size_t>(mode.size(), 8u));
+        const std::string sz = std::to_string(size);
+        if (sz.size() > 10u) throw std::runtime_error("归档成员体积超出 GNU ar 头上限");
+        std::memcpy(hdr + 48, sz.data(), sz.size());
+        hdr[58] = '`';
+        hdr[59] = '\n';
+        out.insert(out.end(), reinterpret_cast<const u8 *>(hdr), reinterpret_cast<const u8 *>(hdr) + 60);
+    };
+    auto appendBe32 = [](edk::bytes &out, u32 v) {
+        out.push_back(static_cast<u8>((v >> 24) & 0xFFu));
+        out.push_back(static_cast<u8>((v >> 16) & 0xFFu));
+        out.push_back(static_cast<u8>((v >> 8) & 0xFFu));
+        out.push_back(static_cast<u8>(v & 0xFFu));
+    };
+
+    edk::bytes archive;
+    const char magic[8] = {'!', '<', 'a', 'r', 'c', 'h', '>', '\n'};
+    archive.insert(archive.end(), reinterpret_cast<const u8 *>(magic), reinterpret_cast<const u8 *>(magic) + 8);
+
+    if (!symbols.empty()) {
+        size_t strBytes = 0;
+        for (const auto &s : symbols) strBytes += s.size() + 1u;
+        const size_t symtabSize = 4u + 4u * symbols.size() + strBytes;
+        const size_t symtabPadded = symtabSize + (symtabSize & 1u);
+        const size_t memberOffset = 8u + 60u + symtabPadded;
+        if (memberOffset > 0xFFFFFFFFu)
+            throw std::runtime_error("归档符号表偏移超出 32 位 ar 索引范围");
+        appendHeader(archive, "/", "0", symtabSize);
+        appendBe32(archive, static_cast<u32>(symbols.size()));
+        for (size_t i = 0; i < symbols.size(); ++i)
+            appendBe32(archive, static_cast<u32>(memberOffset));
+        for (const auto &s : symbols) {
+            archive.insert(archive.end(), reinterpret_cast<const u8 *>(s.data()),
+                           reinterpret_cast<const u8 *>(s.data()) + s.size());
+            archive.push_back(0u);
+        }
+        if (symtabSize & 1u)
+            archive.push_back('\n');
+    }
+
+    const std::string memberField = std::string(memberName) + "/";
+    appendHeader(archive, memberField, "100644", obj.size());
+    archive.insert(archive.end(), obj.begin(), obj.end());
+    if (obj.size() & 1u)
+        archive.push_back('\n');
+    return archive;
+}
+
 } // namespace
+
+edk::bytes LinkStaticArchive(const EncodedProgram &g,
+                             const config::CommandLine &line,
+                             const config::TargetSpec &spec) {
+    LinkStageDirectory stage;
+    const fs::path installRoot = resolveInstallRoot(line);
+
+    if (spec.isWindows()) {
+        compileProgramIr(stage.path, g.llvmModule, installRoot, spec, false, line.verbose);
+        const LldInvocation lld = resolveLldLinkInvocation(installRoot);
+        std::vector<std::wstring> args = { lld.exe.wstring() };
+        args.insert(args.end(), lld.prefixArgs.begin(), lld.prefixArgs.end());
+        args.insert(args.end(), {
+            L"/lib",
+            L"/nologo",
+            L"/out:output.lib",
+            L"program.obj",
+        });
+        for (const auto &extra : collectProjectInputs(g, line, spec))
+            args.push_back(extra.wstring());
+        std::wstring cmd;
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (i) cmd += L' ';
+            cmd += quoteArg(args[i]);
+        }
+        runProcess(lld.exe, cmd, stage.path, nullptr,
+                   stage.path / L"lld-lib.log", line.verbose, line.verbose);
+        const fs::path outLib = stage.path / L"output.lib";
+        if (!fs::is_regular_file(outLib))
+            throw std::runtime_error("lld-link /lib succeeded without producing output.lib");
+        auto archive = readFile(outLib);
+        if (archive.size() < 8 || std::memcmp(archive.data(), "!<arch>\n", 8) != 0)
+            throw std::runtime_error("生成的 Windows 静态库归档格式无效");
+        return archive;
+    }
+
+    if (spec.isElf()) {
+        saveBytes(stage.path / L"program.ll",
+                  {reinterpret_cast<const u8 *>(g.llvmModule.data()), g.llvmModule.size()});
+        const fs::path clangExe = resolveClangExecutable(installRoot);
+        const std::wstring targetTriple = Utf8ToWide(spec.clangTriple());
+        const std::wstring irCmd =
+            quoteArg(clangExe.wstring()) +
+            L" \"--target=" + targetTriple + L"\" \"-fPIC\""
+            L" \"-O2\" \"-Wno-override-module\" \"-fno-addrsig\""
+            L" \"-ffunction-sections\" \"-fdata-sections\" \"-c\" \"program.ll\" \"-o\" \"program.o\"";
+        runProcess(clangExe, irCmd, stage.path, nullptr,
+                   stage.path / L"clang-elf-archive.log", line.verbose, line.verbose);
+        const fs::path outObj = stage.path / L"program.o";
+        if (!fs::is_regular_file(outObj))
+            throw std::runtime_error("clang succeeded without producing program.o");
+        const auto objBytes = readFile(outObj);
+        const u8 expectedClass = spec.is64Bit() ? 2u : 1u;
+        const u16 expectedMachine =
+            spec.arch == config::TargetArch::Arm64  ? 183u :
+            spec.arch == config::TargetArch::Armv7a ? 40u  :
+            spec.arch == config::TargetArch::X64    ? 62u  : 3u;
+        return buildElfStaticArchive("program.o", objBytes, expectedClass, expectedMachine);
+    }
+
+    throw std::runtime_error("暂不支持为目标平台生成静态库归档：" + std::string(spec.clangTriple()));
+}
 
 edk::bytes LinkStatic(const EncodedProgram &g, const Libraries &libs,
                         const config::CommandLine &line,
@@ -1274,8 +1529,8 @@ edk::bytes LinkStatic(const EncodedProgram &g, const Libraries &libs,
     const fs::path legacyStaticLibDir = installRoot / L"static_lib" / Utf8ToWide(targetSubdir);
 
     LinkIni ini;
-    if (!x64)
-        LoadLinkIni(installRoot / L"tools\\link.ini", ini);
+    // OpenEasy 统一使用自带或工具链管理器定位的 LLVM LLD，不再读取旧版易语言 tools\link.ini，
+    // 避免被第三方链接器包装器（如易核 EasyMaxCore / VC6 link.exe）劫持。
 
     std::vector<fs::path> libResFiles;
     std::vector<fs::path> libStaticFiles;
@@ -1331,7 +1586,7 @@ edk::bytes LinkStatic(const EncodedProgram &g, const Libraries &libs,
         publicExports = writeDllExportsDef(stage.path / L"exports.def", g, spec);
 
     const auto depLibs = collectLibraryDependencies(libs, g.usedLibraries, libStaticDirBySlot, legacyStaticLibDir);
-    const auto projectInputs = collectProjectInputs(g, line);
+    const auto projectInputs = collectProjectInputs(g, line, spec);
 
     fs::path linkerExe;
     std::vector<std::wstring> args;
@@ -1417,12 +1672,15 @@ int main(void) {
         runProcess(clangExe, startupCmd, stage.path, nullptr,
                    stage.path / L"clang-startup.log", line.verbose, line.verbose);
 
-        const auto sel = resolveX86Linker(installRoot, ini);
-        linkerExe = sel.linkerPath;
+        const LldInvocation lld = resolveLldLinkInvocation(installRoot);
+        linkerExe = lld.exe;
         args = {linkerExe.wstring()};
-        args.insert(args.end(), sel.prefixArgs.begin(), sel.prefixArgs.end());
-        args.insert(args.end(), {L"easycl_startup.obj", L"program.obj"});
-        childEnv = buildWindowsLinkerEnv(installRoot, sel.vc6Root, sel.linkerPath, staticLibDirs, stage.path, false);
+        args.insert(args.end(), lld.prefixArgs.begin(), lld.prefixArgs.end());
+        args.insert(args.end(), {
+            (stage.path / L"easycl_startup.obj").wstring(),
+            (stage.path / L"program.obj").wstring(),
+        });
+        childEnv = buildWindowsLinkerEnv(installRoot, {}, linkerExe, staticLibDirs, stage.path, false);
         envPtr = &childEnv;
 
         for (const auto &libFile : libStaticFiles) args.push_back(libFile.wstring());
@@ -1435,25 +1693,27 @@ int main(void) {
             L"advapi32.lib", L"shell32.lib", L"ole32.lib", L"oleaut32.lib",
             L"uuid.lib", L"odbc32.lib", L"odbccp32.lib",
             L"libcmt.lib", L"libvcruntime.lib", L"libucrt.lib",
-            L"app.res",
+            (stage.path / L"app.res").wstring(),
             L"/nologo",
             L"/machine:I386",
-        });
-        if (!isVc6LinkerPath(sel.linkerPath)) {
-            args.push_back(L"/safeseh:no");
+            L"/safeseh:no",
             // 兼容旧易语言模块通过 CallWindowProcA 直接执行字节集机器码（如 Bzw/精易等）
-            args.push_back(L"/nxcompat:no");
-        }
+            L"/nxcompat:no",
+        });
         for (const auto &dir : staticLibDirs)
             args.push_back(L"/LIBPATH:" + dir.wstring());
         if (isDll) {
-            args.insert(args.end(), {L"/dll", L"/entry:EasyStaticDllEntry@12", L"/def:exports.def"});
+            args.insert(args.end(), {
+                L"/dll",
+                L"/entry:EasyStaticDllEntry@12",
+                L"/def:" + (stage.path / L"exports.def").wstring(),
+            });
         } else if (isConsole) {
             args.insert(args.end(), {L"/subsystem:console", L"/entry:mainCRTStartup"});
         } else {
             args.insert(args.end(), {L"/subsystem:windows", L"/entry:mainCRTStartup"});
         }
-        args.push_back(L"/out:" + relOutput.wstring());
+        args.push_back(L"/out:" + (stage.path / relOutput).wstring());
     }
 
     if (x64) {
@@ -1537,7 +1797,7 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
     if (isDll)
         publicExports = writeDllExportsDef(stage.path / L"exports.def", g, spec);
 
-    const auto projectInputs = collectProjectInputs(g, line);
+    const auto projectInputs = collectProjectInputs(g, line, spec);
 
     LinkIni ini;
     fs::path linkerExe;
@@ -1546,12 +1806,17 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
     const std::vector<wchar_t> *envPtr = nullptr;
 
     if (x64) {
-        const bool freestanding = portable || projectInputs.empty();
         const LldInvocation lld = resolveLldLinkInvocation(installRoot);
         linkerExe = lld.exe;
-        childEnv = freestanding
-            ? buildChildEnvironment({{L"LIB", L""}, {L"LIBPATH", L""}, {L"LINK", L""}, {L"_LINK_", L""}})
-            : buildWindowsLinkerEnv(installRoot, {}, lld.exe, {}, stage.path, true);
+        bool freestanding = portable || projectInputs.empty();
+        if (!freestanding) {
+            bool hasCrt = false;
+            childEnv = buildWindowsLinkerEnv(installRoot, {}, lld.exe, {}, stage.path, true, &hasCrt);
+            if (!hasCrt)
+                freestanding = true;
+        }
+        if (freestanding)
+            childEnv = buildChildEnvironment({{L"LIB", L""}, {L"LIBPATH", L""}, {L"LINK", L""}, {L"_LINK_", L""}});
         envPtr = &childEnv;
         args = {linkerExe.wstring()};
         args.insert(args.end(), lld.prefixArgs.begin(), lld.prefixArgs.end());
@@ -1593,25 +1858,32 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
         }
         args.push_back(L"/out:" + relOutput.wstring());
     } else {
-        LoadLinkIni(installRoot / L"tools\\link.ini", ini);
-        const auto sel = resolveX86Linker(installRoot, ini);
-        const bool freestanding = portable || (projectInputs.empty() && ini.linker.empty() && ini.extraArgs.empty() && !isVc6LinkerPath(sel.linkerPath));
-        linkerExe = sel.linkerPath;
+        // Windows x86 动态/调试编译与 x64 一致，统一直接使用 LLD，不读取旧易语言 tools\link.ini。
+        const LldInvocation lld = resolveLldLinkInvocation(installRoot);
+        linkerExe = lld.exe;
+        bool freestanding = portable || projectInputs.empty();
+        if (!freestanding) {
+            bool hasCrt = false;
+            childEnv = buildWindowsLinkerEnv(installRoot, {}, linkerExe, {}, stage.path, false, &hasCrt);
+            if (!hasCrt)
+                freestanding = true;
+        }
         if (freestanding) {
             std::map<std::wstring, std::wstring> overrides{
                 {L"LIB", L""}, {L"LIBPATH", L""}, {L"LINK", L""}, {L"_LINK_", L""},
             };
-            if (!sel.linkerPath.empty() && sel.linkerPath.has_parent_path())
-                overrides[L"PATH"] = sel.linkerPath.parent_path().wstring() + L";" + getEnvWide(L"PATH");
+            if (!linkerExe.empty() && linkerExe.has_parent_path())
+                overrides[L"PATH"] = linkerExe.parent_path().wstring() + L";" + getEnvWide(L"PATH");
             childEnv = buildChildEnvironment(overrides);
-        } else {
-            childEnv = buildWindowsLinkerEnv(installRoot, sel.vc6Root, sel.linkerPath, {}, stage.path, false);
         }
         envPtr = &childEnv;
 
-        args = {sel.linkerPath.wstring()};
-        args.insert(args.end(), sel.prefixArgs.begin(), sel.prefixArgs.end());
-        args.insert(args.end(), {L"dyn_bootstrap.obj", L"program.obj"});
+        args = {linkerExe.wstring()};
+        args.insert(args.end(), lld.prefixArgs.begin(), lld.prefixArgs.end());
+        args.insert(args.end(), {
+            (stage.path / L"dyn_bootstrap.obj").wstring(),
+            (stage.path / L"program.obj").wstring(),
+        });
         for (const auto &input : projectInputs) args.push_back(input.wstring());
         if (freestanding) {
             const struct {
@@ -1625,7 +1897,7 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
             };
             for (const auto &[name, contents] : imports) {
                 saveBytes(stage.path / name, contents);
-                args.emplace_back(name);
+                args.emplace_back((stage.path / name).wstring());
             }
             args.push_back(L"/nodefaultlib");
         } else {
@@ -1634,23 +1906,21 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
             });
         }
         args.insert(args.end(), {
-            L"app.res",
+            (stage.path / L"app.res").wstring(),
             L"/nologo",
             L"/machine:I386",
+            L"/safeseh:no",
+            L"/nxcompat:no",
         });
-        if (!isVc6LinkerPath(sel.linkerPath)) {
-            args.push_back(L"/safeseh:no");
-            args.push_back(L"/nxcompat:no");
-        }
         if (isDll) {
-            args.insert(args.end(), {L"/dll", L"/def:exports.def"});
+            args.insert(args.end(), {L"/dll", L"/def:" + (stage.path / L"exports.def").wstring()});
             if (freestanding)
                 args.push_back(L"/entry:DllMain@12");
         } else {
             args.push_back(isConsole ? L"/subsystem:console" : L"/subsystem:windows");
             args.push_back(freestanding ? L"/entry:EasyDynamicExeEntry" : L"/entry:mainCRTStartup");
         }
-        args.push_back(L"/out:" + relOutput.wstring());
+        args.push_back(L"/out:" + (stage.path / relOutput).wstring());
     }
 
     std::wstring cmd;

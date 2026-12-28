@@ -193,7 +193,42 @@ bool has_boundary_encoding_attr(const sec::ExtendedAttributes& attrs, u32 dll_id
                edk::attrs::matches_attr_name("边界编码", "boundary_encoding", entry.name);
     });
 }
+
+bool has_calling_convention_attr(const sec::ExtendedAttributes& attrs, u32 dll_id) noexcept {
+    return std::ranges::any_of(attrs.entries, [&](const sec::ExtendedAttribute& entry) {
+        return entry.targetId == dll_id &&
+               entry.ownerId == 0u &&
+               (edk::attrs::matches_attr_name("调用约定", "calling_convention", entry.name) ||
+                edk::attrs::matches_attr_name("调用约定", "cc", entry.name));
+    });
+}
 } // namespace
+
+size_t migrate_legacy_dll_cdecl_prefix(Project& project, Report* report) {
+    if (project.program.dllCommands.empty())
+        return 0u;
+    size_t migrated = 0u;
+    for (auto& dll : project.program.dllCommands) {
+        if (dll.id == 0u)
+            continue;
+        if (dll.api.size() <= 1u || dll.api.front() != '@')
+            continue;
+        if (has_calling_convention_attr(project.extendedAttributes, dll.id))
+            continue;
+        dll.api.erase(0, 1);
+        sec::ExtendedAttribute attr{};
+        attr.targetId = dll.id;
+        attr.ownerId = 0u;
+        attr.targetKind = sec::AttrTargetKind::DllCommand;
+        attr.name = "调用约定";
+        attr.value = "C调用";
+        project.extendedAttributes.Add(std::move(attr));
+        ++migrated;
+    }
+    if (report)
+        report->dll_calling_convention_migrated += static_cast<u32>(migrated);
+    return migrated;
+}
 
 size_t inject_legacy_dll_boundary_encoding(Project& project, eobjparse::text::Charset original_charset,
                                            Report* report) {

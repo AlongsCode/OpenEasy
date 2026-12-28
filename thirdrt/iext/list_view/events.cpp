@@ -75,11 +75,15 @@ LRESULT CALLBACK list_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR k
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
     if (msg != WM_DESTROY) rebind_parent(hwnd, *state);
-    if (state->props.editable && !state->props.hotTrack && state->props.view == 3) {
+    const bool editing = (state->props.editable || state->props.dblClickEdit) &&
+        !state->props.hotTrack && state->props.view == 3;
+    if (editing) {
         if (msg == WM_LBUTTONDBLCLK) {
             LVHITTESTINFO hit{};
             hit.pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            if (ListView_SubItemHitTest(hwnd, &hit) >= 0 && hit.iItem >= 0 && hit.iSubItem > 0 &&
+            // 只开“允许编辑”时第一列交给系统原生编辑；开“双击可编辑”则所有列都由自绘编辑框接管。
+            if (ListView_SubItemHitTest(hwnd, &hit) >= 0 && hit.iItem >= 0 &&
+                (state->props.dblClickEdit || hit.iSubItem > 0) &&
                 state->begin_edit(hit.iItem, hit.iSubItem))
                 return 0;
         } else if (msg == WM_VSCROLL || msg == WM_HSCROLL || msg == WM_MOUSEWHEEL) {
@@ -124,10 +128,9 @@ bool watch_window(const State& state) {
 }
 
 namespace {
-COLORREF alternate_color(const Properties& p) {
-    if (p.alternateColor != CLR_DEFAULT) return p.alternateColor;
-    const auto base = p.backColor == CLR_DEFAULT ? GetSysColor(COLOR_BTNFACE) : p.backColor;
-    return RGB(GetRValue(base) * 96 / 100, GetGValue(base) * 96 / 100, GetBValue(base) * 96 / 100);
+// CLR_DEFAULT 表示该行沿用控件的默认背景，不参与交替着色。
+COLORREF row_color(std::int32_t configured) {
+    return configured == static_cast<std::int32_t>(CLR_DEFAULT) ? CLR_NONE : static_cast<COLORREF>(configured);
 }
 } // namespace
 
@@ -137,9 +140,12 @@ std::optional<LRESULT> custom_draw(const std::shared_ptr<Window>& state, const N
     case CDDS_PREPAINT:
         return CDRF_NOTIFYITEMDRAW;
     case CDDS_ITEMPREPAINT: {
-        if ((static_cast<int>(draw.nmcd.dwItemSpec) & 1) == 0) return CDRF_DODEFAULT;
         if (draw.nmcd.uItemState & (CDIS_SELECTED | CDIS_HOT | CDIS_FOCUS)) return CDRF_DODEFAULT;
-        const_cast<NMLVCUSTOMDRAW&>(draw).clrTextBk = alternate_color(state->props);
+        // 第 1、3、5… 行用“隔行背景色”，第 2、4、6… 行用“隔行背景色二”。
+        const bool first = (static_cast<int>(draw.nmcd.dwItemSpec) & 1) == 0;
+        const auto color = row_color(first ? state->props.alternateColor : state->props.alternateColor2);
+        if (color == CLR_NONE) return CDRF_DODEFAULT;
+        const_cast<NMLVCUSTOMDRAW&>(draw).clrTextBk = color;
         return CDRF_NEWFONT;
     }
     default:

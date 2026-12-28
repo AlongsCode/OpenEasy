@@ -14,9 +14,9 @@ constexpr Field panel[] = {
     &P::view, &P::align, &P::autoArrange, &P::wrapText, &P::columns, &P::noHeader,
     &P::headerImages, &P::clickableHeader, &P::fullRow, &P::grid, &P::dragColumns,
     &P::images, &P::stateImages, &P::hotTrack, &P::handCursor, &P::underlineCold,
-    &P::underlineHot, &P::editable, &P::sort, &P::checkBoxes, &P::flatScroll,
+    &P::underlineHot, &P::editable, &P::dblClickEdit, &P::sort, &P::checkBoxes, &P::flatScroll,
     &P::singleSelect, &P::current, &P::showSelection, &P::items, &P::sortOnClick,
-    &P::alternate, &P::alternateColor, &P::editColumn
+    &P::alternate, &P::alternateColor, &P::alternateColor2, &P::editColumn
 };
 static_assert(std::size(panel) == static_cast<int>(Property::EditingText));
 
@@ -30,9 +30,11 @@ constexpr Number archived_numbers[] = {
 constexpr Blob archived_blobs[] = {
     &P::font, &P::headerImages, &P::images, &P::columns, &P::stateImages, &P::items
 };
-// 版本 2 在末尾追加了表头点击排序、隔行变色、隔行背景色三个字段。
+// 版本 2 在末尾追加了表头点击排序、隔行变色、隔行背景色三个字段；
+// 版本 3 再追加第二隔行背景色和双击可编辑。
 constexpr Number archived_numbers_v2[] = {&P::sortOnClick, &P::alternate, &P::alternateColor};
-constexpr std::uint32_t archive_version = 2;
+constexpr Number archived_numbers_v3[] = {&P::alternateColor2, &P::dblClickEdit};
+constexpr std::uint32_t archive_version = 3;
 
 std::string take_string(edk::bytes_view& input) {
     const auto end = std::find(input.begin(), input.end(), 0);
@@ -142,6 +144,9 @@ Properties Properties::load(abi::byte_t* data, int size) {
     if (version >= 2) {
         for (auto field : archived_numbers_v2) in >> props.*field;
     }
+    if (version >= 3) {
+        for (auto field : archived_numbers_v3) in >> props.*field;
+    }
     return props;
 }
 
@@ -152,6 +157,7 @@ HGLOBAL Properties::save(int* size) const {
     for (auto field : archived_numbers) out << this->*field;
     for (auto field : archived_blobs) out << this->*field;
     for (auto field : archived_numbers_v2) out << this->*field;
+    for (auto field : archived_numbers_v3) out << this->*field;
     if (buffer.size() > INT_MAX) return nullptr;
     auto block = GlobalAlloc(GMEM_MOVEABLE, buffer.size());
     if (!block) return nullptr;

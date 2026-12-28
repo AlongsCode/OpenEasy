@@ -22,6 +22,24 @@ std::wstring editor_text(HWND editor) {
 
 void finish_edit(EditSlot* slot, bool commit);
 
+// 第 0 列 LVM_GETSUBITEMRECT 不返回列矩形，用表头的列矩形与行矩形拼出来。
+bool cell_bounds(HWND list, int row, int column, RECT& out) {
+    if (column > 0) {
+        out.left = column;
+        return ListView_GetSubItemRect(list, row, column, LVIR_BOUNDS, &out) != FALSE;
+    }
+    RECT row_rect{};
+    if (!ListView_GetItemRect(list, row, &row_rect, LVIR_BOUNDS)) return false;
+    RECT column_rect{};
+    const HWND header = ListView_GetHeader(list);
+    if (header && Header_GetItemRect(header, 0, &column_rect)) {
+        out = {column_rect.left, row_rect.top, column_rect.right, row_rect.bottom};
+        return out.right > out.left;
+    }
+    out = row_rect;
+    return true;
+}
+
 LRESULT CALLBACK editor_proc(HWND editor, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
     auto slot = reinterpret_cast<EditSlot*>(data);
     if (msg == WM_NCDESTROY) {
@@ -71,11 +89,10 @@ void finish_edit(EditSlot* slot, bool commit) {
 bool Window::begin_edit(int row, int column) {
     if (!IsWindow(window) || id.design || props.view != 3) return false;
     if (row < 0 || row >= ListView_GetItemCount(window)) return false;
-    if (column <= 0 || column >= std::max(1, Control::columns())) return false;
+    if (column < 0 || column >= std::max(1, Control::columns())) return false;
     end_edit(true);
     RECT cell{};
-    cell.left = column;
-    if (!ListView_GetSubItemRect(window, row, column, LVIR_BOUNDS, &cell)) return false;
+    if (!cell_bounds(window, row, column, cell)) return false;
     props.editColumn = column;
     if (!fire(BeginEdit, {row})) {
         props.editColumn = -1;

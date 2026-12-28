@@ -10,7 +10,7 @@
 
 namespace tc {
 namespace fs = std::filesystem;
-enum Platform : unsigned { Windows = 1, Linux = 2, Android = 4 };
+enum Platform : unsigned { Windows = 1, Linux = 2, Android = 4, Git = 8 };
 struct Component {
     std::wstring id, name, detail;
     unsigned platforms;

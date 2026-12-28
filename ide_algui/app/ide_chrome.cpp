@@ -849,6 +849,11 @@ void rebuild_recent_files_menu(IdeApp& app) {
     add_item(-1, "导出为文本目录工程 (.eproj)...", "", 0, [&app]() { request_export_ez_project_dialog(app); });
     add_item(-1, "导出为旧版二进制 .e...", "", 0, [&app]() { request_export_legacy_e_dialog(app); });
     add_item(-1, "B.历史备份与恢复...", "", 0, [&app]() { (void)open_backup_history_dialog(app, true); });
+    algui_menu_add_separator(app.recent_menu, -1);
+    add_item(-1, "从 GitHub / Gitee 克隆工程...", "", 0, [&app]() { (void)open_git_clone_dialog(app, true); });
+    add_item(-1, "发布工程到 GitHub / Gitee...", "", 0, [&app]() { (void)open_git_publish_dialog(app, true); });
+    add_item(-1, "Git 账号与身份配置...", "", 0, [&app]() { (void)open_git_accounts_dialog(app, true); });
+    algui_menu_add_separator(app.recent_menu, -1);
     add_item(-1, "C.关闭工程", "", 0, [&app]() { close_current_project_cmd(app); });
     add_item(-1, "D.打开工程所在目录", "", 0, [&app]() { open_project_folder_cmd(app); });
     const int32_t recent_sub = algui_menu_add_item(app.recent_menu, -1, "R.最近打开的工程", ALGUI_MENU_ITEM_SUB);
@@ -1173,6 +1178,18 @@ void setup_title_menu(IdeApp& app) {
         sync_toolbar_state(app);
         sync_view_menu_checks(app);
     });
+    app.view_menu_checks.git = add_top_item(m_view, tb_menu, "版本控制 (Git)", "Ctrl+Shift+G", ALGUI_MENU_ITEM_CHECK, [&app]() {
+        if (!app.dock || !app.slot_git) return;
+        alg_rect rc{};
+        const bool shown = algui_dock_pane_rect(app.dock, app.slot_git, &rc) != 0;
+        if (shown) {
+            algui::DockPane(app.dock).set_pane_visible(app.slot_git, false);
+        } else {
+            show_git_panel(app);
+        }
+        sync_toolbar_state(app);
+        sync_view_menu_checks(app);
+    });
     algui_menu_add_separator(m_view, tb_menu);
     add_top_item(m_view, tb_menu, "恢复默认界面布局", "", 0, [&app]() {
         reset_dock_layout_cmd(app);
@@ -1195,6 +1212,10 @@ void setup_title_menu(IdeApp& app) {
     });
     add_top_item(m_view, pane_menu, "属性", "F4", 0, [&app]() {
         (void)execute_ide_accel_command(app, IDE_CMD_FOCUS_PROP);
+        sync_view_menu_checks(app);
+    });
+    add_top_item(m_view, pane_menu, "版本控制 (Git)", "Ctrl+Shift+G", 0, [&app]() {
+        show_git_panel(app);
         sync_view_menu_checks(app);
     });
     algui_menu_add_separator(m_view, pane_menu);
@@ -1344,11 +1365,9 @@ void setup_title_menu(IdeApp& app) {
         }
     });
     add_top_item(m_tools, -1, "工具链管理器…", "", 0, [&app]() {
-        const auto root = ec::platform::executable_dir();
-        const auto manager = root + "\\tools\\easy_toolchain.exe";
-        auto* proc = root.empty() ? nullptr : ec_process_spawn(manager.c_str(), nullptr, root.c_str(), 0);
-        if (proc) ec_process_close(proc);
-        else show_ide_toast(app, "无法启动工具链管理器，请检查安装目录中的 tools\\easy_toolchain.exe。", 2);
+        if (!launch_toolchain_manager(app)) {
+            show_ide_toast(app, "无法启动工具链管理器，请检查安装目录中的 tools\\easy_toolchain.exe。", 2);
+        }
     });
 #endif
     algui_menu_add_separator(m_tools, -1);
@@ -1470,6 +1489,26 @@ void layout_title_theme_switch(IdeApp& app) {
         const alg_rect rc{sx, sy, kSwW, kSwH};
         alg_widget_set_bounds(app.theme_switch, &rc);
     }
+}
+
+
+bool launch_toolchain_manager(IdeApp& app, const char* select_arg) {
+    (void)app;
+#ifdef _WIN32
+    const auto root = ec::platform::executable_dir();
+    if (root.empty()) return false;
+    const auto manager = root + "\\tools\\easy_toolchain.exe";
+    const char* argv_sel[3] = {"--select", select_arg, nullptr};
+    auto* proc = ec_process_spawn(manager.c_str(),
+                                  (select_arg && select_arg[0]) ? argv_sel : nullptr,
+                                  root.c_str(), 0);
+    if (!proc) return false;
+    ec_process_close(proc);
+    return true;
+#else
+    (void)select_arg;
+    return false;
+#endif
 }
 
 
@@ -1659,7 +1698,8 @@ void sync_toolbar_state(IdeApp& app) {
     const bool debugging = app.debug_session.is_active();
     const bool paused = app.debug_session.is_paused();
     const bool running = debugging || app.run_session.is_alive() || app.android_build.active();
-    const bool idle = !running && !app.debug_readonly;
+    const bool building = is_desktop_build_active(app);
+    const bool idle = !running && !building && !app.debug_readonly;
     using CT = eobjparse::sections::CompileTarget;
     const auto target = app.project_doc.raw.systemInfo.target;
     const bool is_source_file =
@@ -1749,8 +1789,8 @@ void sync_toolbar_state(IdeApp& app) {
         if (algui_toolbar_item_kind(app.std_toolbar, i) != ALGUI_TOOL_ITEM_BUTTON) continue;
         auto button = [&](bool enabled, bool checked = false) { set_button(app.std_toolbar, i, enabled, checked); };
         switch (algui_toolbar_item_command(app.std_toolbar, i)) {
-            case 1: case 2: button(!app.debug_readonly); break;
-            case 3: button(project && editable); break; // 原版保存后仍可再次保存
+            case 1: case 2: button(!app.debug_readonly && !building); break;
+            case 3: button(project && editable && !building); break; // 原版保存后仍可再次保存
             case 4: button(editable && cut); break;
             case 5: button(copy); break;
             case 6: button(editable && paste); break;
@@ -2504,6 +2544,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.slot_lib  = dock.add("支持库", app.slot_docs, ALGUI_DOCK_LEFT);
     app.slot_prog = dock.add("程序",   app.slot_lib,  ALGUI_DOCK_CENTER);
     app.slot_prop = dock.add("属性",   app.slot_lib,  ALGUI_DOCK_CENTER);
+    app.slot_git  = dock.add("版本控制", app.slot_lib, ALGUI_DOCK_CENTER);
     dock.select(app.slot_prog);
     // 恢复上次保存的右侧停靠组宽度（窗口组件箱 / AI 助手共用同一停靠组）
     dock.new_pane_share(static_cast<float>(std::clamp(app.general_settings.right_dock_share, 0.05, 0.60)));
@@ -2545,6 +2586,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     algui_dock_set_pane_key(app.dock, app.slot_lib,        "lib");
     algui_dock_set_pane_key(app.dock, app.slot_prog,       "prog");
     algui_dock_set_pane_key(app.dock, app.slot_prop,       "prop");
+    algui_dock_set_pane_key(app.dock, app.slot_git,        "git");
     algui_dock_set_pane_key(app.dock, app.slot_toolbox,    "toolbox");
     algui_dock_set_pane_key(app.dock, app.slot_ai,         "ai");
     algui_dock_set_pane_key(app.dock, app.slot_hint,       "hint");
@@ -2922,10 +2964,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         auto& a = *static_cast<IdeApp*>(u);
         if (id >= 0 && id < static_cast<int32_t>(a.prog_model.nodes.size())) {
             const auto node = a.prog_model.nodes[static_cast<size_t>(id)];
-            if (node.node_kind == TreeNodeKind::Folder && a.prog_tree) {
-                const int32_t cur = algui_tree_is_expanded(a.prog_tree, id);
-                algui_tree_expand(a.prog_tree, id, cur ? 0 : 1);
-                return 1;
+            // 分组目录与可展开模块节点的展开/收起交给展开箭头、双击与左右键，单击仅选中不反复切换
+            if (node.node_kind == TreeNodeKind::Folder) {
+                return 0;
             }
             if (node.node_kind == TreeNodeKind::PicResource && node.res_id != 0u) {
                 open_image_res_prop_dialog(a, true, nullptr, node.res_id);
@@ -2942,10 +2983,6 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                                       std::move(doc), /*activate_tab=*/true);
                 } else if (!node.detail_text.empty()) {
                     show_ide_hint(a, node.detail_text, /*activate_tab=*/true);
-                }
-                if (!node.kids.empty() && a.prog_tree) {
-                    const int32_t cur = algui_tree_is_expanded(a.prog_tree, id);
-                    algui_tree_expand(a.prog_tree, id, cur ? 0 : 1);
                 }
                 return 1;
             }
@@ -3029,12 +3066,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                             show_ide_hint(a, nd.detail_text, /*activate_tab=*/true);
                         }
                     }
-                    // 支持库根节点与所有可展开分类/数据类型节点双击仅切换展开/折叠，不自动拉起 EasyLibView
-                    if (!nd.kids.empty() && a.lib_tree) {
-                        const int32_t cur = algui_tree_is_expanded(a.lib_tree, id);
-                        algui_tree_expand(a.lib_tree, id, cur ? 0 : 1);
-                        return 1;
-                    }
+                    // 支持库根节点与分类/数据类型节点的展开/折叠由展开箭头、双击与左右键控制，
+                    // 单击行体仅选中并刷新底部提示，避免点箭头或双击时二次反转
                     if (!nd.detail_text.empty()) return 1;
                 }
                 return 0;
@@ -3213,6 +3246,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     // 5d) 右侧「窗口组件箱」（单个超级列表框驱动 LIST / ICON / TILE 三视图 + 实时搜索）
     auto& d_tb = mount(app.slot_toolbox, kToolboxPanelJson);
     mount_ai_panel(app);
+    mount_git_panel(app);
     app.tb_search = d_tb.find("tb_search");
     if (app.tb_search) {
         alg_widget_set_style_number(app.tb_search, "search-mode", 1.0f, ALG_STYLE_ANY_STATE);
@@ -3578,12 +3612,14 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     sb.add_panel("\tUTF-8", 66.0f);
     sb.add_panel("\tLF", 48.0f);
     sb.add_panel(format_build_arch_statusbar(effective_build_arch(app)));
+    sb.add_panel("\tGit", 128.0f);
     sb.panel_icon(0, app.icon(CompIcon::ReadyDot))
       .panel_tooltip(1, "当前选中组件位置与尺寸 / 代码光标行列（设计期点击聚焦属性栏，代码期点击打开书签跳转）")
       .panel_tooltip(2, "点击切换组件箱视图 (列表 / 图标 / 平铺)；右键切换 Simple 单格模式")
       .panel_tooltip(3, "点击切换文件编码 (UTF-8 / GB18030)")
       .panel_tooltip(4, "点击切换行尾序列 (LF / CRLF)")
       .panel_tooltip(5, "当前编译目标架构（点击切换 Windows / Linux / Android，亦可在顶部工具条或「工具 -> 系统配置」修改）")
+      .panel_tooltip(6, "当前 Git 分支与同步状态（点击打开左侧「版本控制」面板，Ctrl+Shift+G）")
       .on_click([](alg_widget w, int32_t panel, int32_t kind, void* u) {
           auto& a = *static_cast<IdeApp*>(u);
           if (panel == ALGUI_SB_SIMPLEID) { algui::StatusBar(w).simple(false); return; }
@@ -3598,6 +3634,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
           else if (panel == 3 && kind == ALGUI_SB_CLICK) { a.enc_gb18030 = !a.enc_gb18030; sync_status_and_title(a); }
           else if (panel == 4 && kind == ALGUI_SB_CLICK) { a.eol_crlf = !a.eol_crlf; sync_status_and_title(a); }
           else if (panel == 5 && kind == ALGUI_SB_CLICK) { toggle_default_build_arch(a); }
+          else if (panel == 6 && kind == ALGUI_SB_CLICK) { show_git_panel(a); }
       }, &app);
     app.statusbar = sb.handle();
 

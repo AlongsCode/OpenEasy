@@ -1632,39 +1632,9 @@ std::string project_working_directory_utf8(const IdeApp& app) {
 }
 
 
-bool start_debug_session_internal(IdeApp& app, bool break_at_entry,
-                                  uint32_t rtc_handler, uint32_t rtc_source) {
-    if (app.android_build.active()) {
-        sync_status_and_title(app, "Android 任务运行中，按 Ctrl+F5 停止");
-        return false;
-    }
-    (void)app.debug_session.stop();
-    (void)app.run_session.stop();
-    set_debug_readonly(app, false);
-    if (app.general_settings.auto_clear_output_on_debug && app.out_console) {
-        algui::Console(app.out_console).clear();
-    }
-    clear_all_exec_markers(app);
-    app.debug_err_handler = 0u;
-    app.debug_err_source = 0u;
-    app.debug_target = {break_at_entry, rtc_handler, rtc_source};
-
-    // F5 可以在单元格或属性编辑框仍有焦点时触发。先提交输入，再生成快照。
-    commit_active_input(app);
+static bool launch_built_debug_target(IdeApp& app, const core::BuildResult& res) {
     using CT = eobjparse::sections::CompileTarget;
     const auto tgt = app.project_doc.raw.systemInfo.target;
-    if (tgt == CT::WindowsModule) {
-        log_out(app, ALG_CONSOLE_INFO, "易模块调试模式：将通过 Win32 调试载体编译并运行（保留 _临时子程序）。");
-    } else if (tgt == CT::WindowsDll) {
-        log_out(app, ALG_CONSOLE_INFO, "DLL 调试模式：将通过 Win32 调试载体编译并运行 _启动子程序。");
-    }
-    core::BuildResult res = build_current_project(app, core::BuildMode::Debug, {}, -1,
-        [&app, break_at_entry, rtc_handler, rtc_source] {
-            (void)start_debug_session_internal(app, break_at_entry, rtc_handler, rtc_source);
-        });
-    if (res.queued) return true;
-    if (!res.ok) return false;
-
     const std::vector<std::string> debug_args =
         split_debug_command_args(app.project_doc.raw.program.debugCommand);
     if (!debug_args.empty()) {
@@ -1763,6 +1733,58 @@ bool start_debug_session_internal(IdeApp& app, bool break_at_entry,
 }
 
 
+bool start_debug_session_internal(IdeApp& app, bool break_at_entry,
+                                  uint32_t rtc_handler, uint32_t rtc_source) {
+    if (app.android_build.active()) {
+        sync_status_and_title(app, "Android 任务运行中，按 Ctrl+F5 停止");
+        return false;
+    }
+    if (is_desktop_build_active(app)) {
+        log_out(app, ALG_CONSOLE_WARN, "正在编译工程，请等待当前编译完成。");
+        return false;
+    }
+    (void)app.debug_session.stop();
+    (void)app.run_session.stop();
+    set_debug_readonly(app, false);
+    if (app.general_settings.auto_clear_output_on_debug && app.out_console) {
+        algui::Console(app.out_console).clear();
+    }
+    clear_all_exec_markers(app);
+    app.debug_err_handler = 0u;
+    app.debug_err_source = 0u;
+    app.debug_target = {break_at_entry, rtc_handler, rtc_source};
+
+    // F5 可以在单元格或属性编辑框仍有焦点时触发。先提交输入，再生成快照。
+    commit_active_input(app);
+    using CT = eobjparse::sections::CompileTarget;
+    const auto tgt = app.project_doc.raw.systemInfo.target;
+    if (tgt == CT::WindowsModule) {
+        log_out(app, ALG_CONSOLE_INFO, "易模块调试模式：将通过 Win32 调试载体编译并运行（保留 _临时子程序）。");
+    } else if (tgt == CT::WindowsDll) {
+        log_out(app, ALG_CONSOLE_INFO, "DLL 调试模式：将通过 Win32 调试载体编译并运行 _启动子程序。");
+    }
+    const auto project_guid = app.project_doc.raw.program.programGuid;
+    const std::string project_path = app.project_doc.path_utf8;
+    core::BuildResult res = build_current_project(app, core::BuildMode::Debug, {}, -1,
+        [&app, break_at_entry, rtc_handler, rtc_source] {
+            (void)start_debug_session_internal(app, break_at_entry, rtc_handler, rtc_source);
+        },
+        {},
+        [&app, project_guid, project_path](const core::BuildResult& build_res) {
+            if (!build_res.ok) return;
+            if (!app.project_doc.loaded ||
+                app.project_doc.raw.program.programGuid != project_guid ||
+                app.project_doc.path_utf8 != project_path) {
+                return;
+            }
+            (void)launch_built_debug_target(app, build_res);
+        });
+    if (res.queued) return true;
+    if (!res.ok) return false;
+    return launch_built_debug_target(app, res);
+}
+
+
 bool run_current_project(IdeApp& app) {
     if (app.debug_session.is_paused()) {
         if (app.debug_session.resume()) {
@@ -1781,55 +1803,38 @@ bool run_current_project(IdeApp& app) {
 }
 
 
-bool run_with_build_toolbar(IdeApp& app) {
-    if (app.debug_session.is_active()) return run_current_project(app);
-    const auto resume_run = [&app] { (void)run_with_build_toolbar(app); };
-    const core::BuildArch eff_arch = effective_build_arch(app);
-    if (core::is_android_arch(eff_arch) || app.android_build.active() ||
-        app.build_toolbar_mode == core::BuildMode::Debug) return run_current_project(app);
-    if (eff_arch == core::BuildArch::LinuxX64) {
-        (void)app.debug_session.stop();
-        (void)app.run_session.stop();
-        set_debug_readonly(app, false);
-        const core::BuildResult res = build_current_project(app, core::BuildMode::Static, {}, 2, resume_run);
-        if (!res.ok) return false;
+static bool launch_built_linux_run_target(IdeApp& app, const core::BuildResult& res) {
 #ifdef _WIN32
-        log_out(app, ALG_CONSOLE_INFO,
-                "Linux x64 交叉编译完成（按 F5 可通过 WSL 调试）: " +
-                res.output_path_utf8);
-        sync_status_and_title(app, ("Linux x64 交叉编译完成: " + res.output_path_utf8).c_str());
-        return true;
+    log_out(app, ALG_CONSOLE_INFO,
+            "Linux x64 交叉编译完成（按 F5 可通过 WSL 调试）: " +
+            res.output_path_utf8);
+    sync_status_and_title(app, ("Linux x64 交叉编译完成: " + res.output_path_utf8).c_str());
+    return true;
 #else
-        std::string run_err;
-        const std::vector<std::string> run_args =
-            split_debug_command_args(app.project_doc.raw.program.debugCommand);
-        if (!run_args.empty()) {
-            log_out(app, ALG_CONSOLE_INFO,
-                    "运行命令行参数 (" + std::to_string(run_args.size()) + "): " +
-                    app.project_doc.raw.program.debugCommand);
-        }
-        std::string work_dir = project_working_directory_utf8(app);
-        if (work_dir.empty()) {
-            work_dir = core::fs_path_to_utf8(core::utf8_to_fs_path(res.output_path_utf8).parent_path());
-        }
-        if (!app.run_session.start(res.output_path_utf8, work_dir, true, "", run_err, run_args)) {
-            log_out(app, ALG_CONSOLE_ERROR, "启动 Linux ELF 目标失败: " + run_err);
-            sync_status_and_title(app, ("启动失败: " + run_err).c_str());
-            return false;
-        }
-        log_out(app, ALG_CONSOLE_INFO, "已编译并启动 Linux x64 ELF: " + res.output_path_utf8);
-        sync_status_and_title(app, ("运行中: " + res.output_path_utf8).c_str());
-        return true;
+    std::string run_err;
+    const std::vector<std::string> run_args =
+        split_debug_command_args(app.project_doc.raw.program.debugCommand);
+    if (!run_args.empty()) {
+        log_out(app, ALG_CONSOLE_INFO,
+                "运行命令行参数 (" + std::to_string(run_args.size()) + "): " +
+                app.project_doc.raw.program.debugCommand);
+    }
+    std::string work_dir = project_working_directory_utf8(app);
+    if (work_dir.empty()) {
+        work_dir = core::fs_path_to_utf8(core::utf8_to_fs_path(res.output_path_utf8).parent_path());
+    }
+    if (!app.run_session.start(res.output_path_utf8, work_dir, true, "", run_err, run_args)) {
+        log_out(app, ALG_CONSOLE_ERROR, "启动 Linux ELF 目标失败: " + run_err);
+        sync_status_and_title(app, ("启动失败: " + run_err).c_str());
+        return false;
+    }
+    log_out(app, ALG_CONSOLE_INFO, "已编译并启动 Linux x64 ELF: " + res.output_path_utf8);
+    sync_status_and_title(app, ("运行中: " + res.output_path_utf8).c_str());
+    return true;
 #endif
-    }
-    (void)app.debug_session.stop();
-    (void)app.run_session.stop();
-    set_debug_readonly(app, false);
-    if (app.general_settings.auto_clear_output_on_debug && app.out_console) {
-        algui::Console(app.out_console).clear();
-    }
-    const core::BuildResult res = build_current_project(app, app.build_toolbar_mode, {}, -1, resume_run);
-    if (!res.ok) return false;
+}
+
+static bool launch_built_desktop_run_target(IdeApp& app, const core::BuildResult& res) {
     using CT = eobjparse::sections::CompileTarget;
     const auto tgt = app.project_doc.raw.systemInfo.target;
     if (tgt == CT::WindowsDll || tgt == CT::WindowsModule || tgt == CT::LinuxModule) {
@@ -1862,16 +1867,69 @@ bool run_with_build_toolbar(IdeApp& app) {
     return true;
 }
 
+bool run_with_build_toolbar(IdeApp& app) {
+    if (app.debug_session.is_active()) return run_current_project(app);
+    if (is_desktop_build_active(app)) {
+        log_out(app, ALG_CONSOLE_WARN, "正在编译工程，请等待当前编译完成。");
+        return false;
+    }
+    const auto resume_run = [&app] { (void)run_with_build_toolbar(app); };
+    const core::BuildArch eff_arch = effective_build_arch(app);
+    if (core::is_android_arch(eff_arch) || app.android_build.active() ||
+        app.build_toolbar_mode == core::BuildMode::Debug) return run_current_project(app);
+    const auto project_guid = app.project_doc.raw.program.programGuid;
+    const std::string project_path = app.project_doc.path_utf8;
+    if (eff_arch == core::BuildArch::LinuxX64) {
+        (void)app.debug_session.stop();
+        (void)app.run_session.stop();
+        set_debug_readonly(app, false);
+        const core::BuildResult res = build_current_project(app, core::BuildMode::Static, {}, 2, resume_run, {},
+            [&app, project_guid, project_path](const core::BuildResult& build_res) {
+                if (!build_res.ok) return;
+                if (!app.project_doc.loaded ||
+                    app.project_doc.raw.program.programGuid != project_guid ||
+                    app.project_doc.path_utf8 != project_path) {
+                    return;
+                }
+                (void)launch_built_linux_run_target(app, build_res);
+            });
+        if (res.queued) return true;
+        if (!res.ok) return false;
+        return launch_built_linux_run_target(app, res);
+    }
+    (void)app.debug_session.stop();
+    (void)app.run_session.stop();
+    set_debug_readonly(app, false);
+    if (app.general_settings.auto_clear_output_on_debug && app.out_console) {
+        algui::Console(app.out_console).clear();
+    }
+    const core::BuildResult res = build_current_project(app, app.build_toolbar_mode, {}, -1, resume_run, {},
+        [&app, project_guid, project_path](const core::BuildResult& build_res) {
+            if (!build_res.ok) return;
+            if (!app.project_doc.loaded ||
+                app.project_doc.raw.program.programGuid != project_guid ||
+                app.project_doc.path_utf8 != project_path) {
+                return;
+            }
+            (void)launch_built_desktop_run_target(app, build_res);
+        });
+    if (res.queued) return true;
+    if (!res.ok) return false;
+    return launch_built_desktop_run_target(app, res);
+}
+
 
 bool compile_with_build_toolbar(IdeApp& app) {
     if (core::is_android_arch(effective_build_arch(app)))
         return build_current_project(app, core::BuildMode::Static).queued;
     if (effective_build_arch(app) == core::BuildArch::LinuxX64) {
-        return build_current_project(app, core::BuildMode::Static, {}, 2).ok;
+        const auto res = build_current_project(app, core::BuildMode::Static, {}, 2);
+        return res.ok || res.queued;
     }
     const core::BuildMode mode = (app.build_toolbar_mode == core::BuildMode::Debug)
         ? core::BuildMode::Dynamic : app.build_toolbar_mode;
-    return build_current_project(app, mode).ok;
+    const auto res = build_current_project(app, mode);
+    return res.ok || res.queued;
 }
 
 

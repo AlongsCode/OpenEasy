@@ -360,10 +360,14 @@ void download(const Context &ctx, const std::wstring &url, const fs::path &dest,
               const std::wstring &publisher) {
     if (hash.empty() && publisher.empty()) throw std::runtime_error("缺少下载校验信息。");
     std::wstring mirror;
-    if (ctx.preferMirror && hash.size() == 64 &&
-        url.starts_with(L"https://github.com/adoptium/temurin17-binaries/"))
-        mirror = L"https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jdk/x64/windows/" +
-                 url.substr(url.rfind(L'/') + 1);
+    if (ctx.preferMirror && hash.size() == 64) {
+        if (url.starts_with(L"https://github.com/adoptium/temurin17-binaries/")) {
+            mirror = L"https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jdk/x64/windows/" +
+                     url.substr(url.rfind(L'/') + 1);
+        } else if (url.starts_with(L"https://github.com/git-for-windows/git/releases/download/")) {
+            mirror = L"https://gh-proxy.com/" + url;
+        }
+    }
     auto attempt = [&](const std::wstring &source) {
         try {
             receive(ctx, source, dest, hash, publisher);

@@ -424,8 +424,10 @@ int main(int argc, char** argv) {
         easycore_ide::save_ide_ui_state(app);
     }
     easycore_ide::shutdown_ai_panel(app);
+    easycore_ide::shutdown_git_panel(app);
     easycore_ide::stop_mouse_gesture_timer(app);
     easycore_ide::stop_async_live_check(app);
+    easycore_ide::stop_async_desktop_build(app);
     easycore_ide::stop_async_probe_libraries(app);
     if (app.auto_save_timer) {
         alg_timer_cancel(engine, app.auto_save_timer);

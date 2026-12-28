@@ -2,6 +2,7 @@
 #include "ide_core/ide_project_store.hpp"
 #include "ide_core/ide_debug_session.hpp"
 #include "ide_core/ide_build_service.hpp"
+#include "ide_core/ide_symbol_rename.hpp"
 #include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_text_utils.hpp"
 #include "ide_core/ide_window_types.hpp"
@@ -709,13 +710,11 @@ std::string revalidate_code_tab(IdeApp& app, const DocTabInfo& tab) {
     if (!is_assembly_code_tab(app, tab.editor)) return {};
     const int32_t rows = algui_code_editor_row_count(tab.editor);
     std::string last;
+    // 语句级实时检查统一由后台单遍 commit_assembly_source + easycl check 异步完成，
+    // 绝不在 UI 线程逐行 O(N^2) 重导全文与重建符号表；此处仅做轻量的扩展属性行校验。
     for (int32_t r = 0; r < rows; ++r) {
         const int32_t dk = algui_code_editor_row_decl_kind(tab.editor, r);
-        if (dk == ALGUI_CODE_DECL_NONE) {
-            const std::string d = validate_editor_statement_row(app, tab.editor, r, /*allow_rebuild_list=*/false);
-            if (!d.empty()) last = d;
-            continue;
-        }
+        if (dk == ALGUI_CODE_DECL_NONE) continue;
         int32_t host_dk = dk;
         if (dk == ALGUI_CODE_DECL_ATTRIBUTE) {
             for (int32_t k = r - 1; k >= 0; --k) {
@@ -737,17 +736,18 @@ std::string revalidate_code_tab(IdeApp& app, const DocTabInfo& tab) {
 
 struct IdeApp::LiveCheckWorker {
     struct Job {
-        uint64_t                           gen = 0;
-        alg_widget                         editor = 0;
-        uint32_t                           asm_id = 0;
-        int32_t                            asm_index = -1;
-        std::string                        title;
-        std::string                        proj_name;
-        std::string                        project_path;
-        std::string                        easycl;
-        std::string                        toolchain;
-        std::vector<core::BuildDiagnostic> commit_diags;
-        core::IdeProjectDoc                tdoc;
+        uint64_t                gen = 0;
+        alg_widget              editor = 0;
+        uint32_t                asm_id = 0;
+        int32_t                 asm_index = -1;
+        std::string             title;
+        std::string             proj_name;
+        std::string             project_path;
+        std::string             easycl;
+        std::string             toolchain;
+        std::string             src;
+        core::SdkMetadataIndex  sdk;
+        core::IdeProjectDoc     tdoc;
     };
 
     IdeApp*                                  app = nullptr;
@@ -1292,7 +1292,8 @@ struct LiveCheckUiPayload {
     alg_widget                             editor = 0;
     uint32_t                               asm_id = 0;
     std::string                            project_path;
-    std::vector<core::BuildDiagnostic>     commit_diags;
+    std::string                            src;
+    core::CodeCommitResult                 commit_res;
     core::IdeProjectDoc                    tdoc;
     std::vector<std::string>               raw_lines;
 };
@@ -1318,7 +1319,8 @@ void ALG_CALL apply_live_check_result_on_ui(void* u) {
     if (app.project_doc.raw.program.assemblies[static_cast<size_t>(tab->asm_index)].id != payload->asm_id) {
         return;
     }
-    std::vector<core::BuildDiagnostic> merged = std::move(payload->commit_diags);
+    std::vector<core::BuildDiagnostic> merged;
+    collect_commit_diagnostics_for_tab(app, *tab, payload->src, payload->commit_res, merged);
     parse_and_merge_easycl_lines(app, *tab, payload->tdoc, payload->project_path, payload->raw_lines, merged);
     apply_tab_compile_diagnostics(app, *tab, std::move(merged));
 }
@@ -1351,44 +1353,61 @@ std::shared_ptr<IdeApp::LiveCheckWorker> ensure_live_check_worker(IdeApp& app) {
                 if (git != raw->latest_gen.end() && job.gen < git->second) continue;
             }
 
+            core::CodeCommitResult commit_res;
+            if (job.asm_index >= 0 &&
+                static_cast<size_t>(job.asm_index) < job.tdoc.raw.program.assemblies.size()) {
+                (void)core::commit_assembly_source(job.tdoc.raw, static_cast<size_t>(job.asm_index),
+                                                   job.src, job.sdk, commit_res,
+                                                   core::StatementPolicy::PreservePending);
+            }
+
+            {
+                std::lock_guard<std::mutex> lk(raw->mtx);
+                if (raw->stop) break;
+                auto git = raw->latest_gen.find(job.editor);
+                if (git != raw->latest_gen.end() && job.gen < git->second) continue;
+            }
+
             std::vector<std::string> raw_lines;
-            std::error_code ec;
-            const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path(ec) / "easylens_live_check";
-            if (!ec) std::filesystem::create_directories(tmp_dir, ec);
-            if (!ec) {
-                const uint64_t seq = ++s_live_seq;
-                const auto stamp = static_cast<uint64_t>(
-                    std::chrono::steady_clock::now().time_since_epoch().count());
-                const std::filesystem::path snap_path =
-                    tmp_dir / ("live_" + std::to_string(seq) + "_" + std::to_string(stamp & 0xFFFFu) + ".e");
-                const std::string snap_utf8 = core::fs_path_to_utf8(snap_path);
-                bool written = false;
-                {
-                    const auto bytes = eobjparse::WriteProjectBytes(job.tdoc.raw);
-                    std::ofstream ofs(snap_path, std::ios::binary | std::ios::trunc);
-                    if (ofs) {
-                        ofs.write(reinterpret_cast<const char*>(bytes.data()),
-                                  static_cast<std::streamsize>(bytes.size()));
-                        written = static_cast<bool>(ofs);
+            if (!job.easycl.empty()) {
+                std::error_code ec;
+                const std::filesystem::path tmp_dir = std::filesystem::temp_directory_path(ec) / "easylens_live_check";
+                if (!ec) std::filesystem::create_directories(tmp_dir, ec);
+                if (!ec) {
+                    const uint64_t seq = ++s_live_seq;
+                    const auto stamp = static_cast<uint64_t>(
+                        std::chrono::steady_clock::now().time_since_epoch().count());
+                    const std::filesystem::path snap_path =
+                        tmp_dir / ("live_" + std::to_string(seq) + "_" + std::to_string(stamp & 0xFFFFu) + ".e");
+                    const std::string snap_utf8 = core::fs_path_to_utf8(snap_path);
+                    bool written = false;
+                    {
+                        const auto bytes = eobjparse::WriteProjectBytes(job.tdoc.raw);
+                        std::ofstream ofs(snap_path, std::ios::binary | std::ios::trunc);
+                        if (ofs) {
+                            ofs.write(reinterpret_cast<const char*>(bytes.data()),
+                                      static_cast<std::streamsize>(bytes.size()));
+                            written = static_cast<bool>(ofs);
+                        }
                     }
+                    if (written) {
+                        std::vector<std::string> args = {"check", snap_utf8};
+                        if (!job.project_path.empty()) {
+                            args.push_back("--source-origin");
+                            args.push_back(job.project_path);
+                        }
+                        if (!job.toolchain.empty()) {
+                            args.push_back("--toolchain");
+                            args.push_back(job.toolchain);
+                        }
+                        int32_t exit_code = -1;
+                        (void)ec::platform::run_process_capture(
+                            job.easycl, args, "",
+                            [&](const std::string& line) { raw_lines.push_back(line); },
+                            exit_code);
+                    }
+                    std::filesystem::remove(snap_path, ec);
                 }
-                if (written) {
-                    std::vector<std::string> args = {"check", snap_utf8};
-                    if (!job.project_path.empty()) {
-                        args.push_back("--source-origin");
-                        args.push_back(job.project_path);
-                    }
-                    if (!job.toolchain.empty()) {
-                        args.push_back("--toolchain");
-                        args.push_back(job.toolchain);
-                    }
-                    int32_t exit_code = -1;
-                    (void)ec::platform::run_process_capture(
-                        job.easycl, args, "",
-                        [&](const std::string& line) { raw_lines.push_back(line); },
-                        exit_code);
-                }
-                std::filesystem::remove(snap_path, ec);
             }
 
             {
@@ -1405,7 +1424,8 @@ std::shared_ptr<IdeApp::LiveCheckWorker> ensure_live_check_worker(IdeApp& app) {
             payload->editor = job.editor;
             payload->asm_id = job.asm_id;
             payload->project_path = std::move(job.project_path);
-            payload->commit_diags = std::move(job.commit_diags);
+            payload->src = std::move(job.src);
+            payload->commit_res = std::move(commit_res);
             payload->tdoc = std::move(job.tdoc);
             payload->raw_lines = std::move(raw_lines);
             if (!alg_engine_post_ex(raw->engine, &apply_live_check_result_on_ui, payload,
@@ -1434,8 +1454,7 @@ void ALG_CALL live_check_debounce_timer_cb(alg_engine, alg_timer, void* user) {
     if (pending.empty()) return;
 
     const std::string easycl = core::resolve_easycl_path();
-    if (easycl.empty()) return;
-    const std::string toolchain = core::resolve_toolchain_root(easycl);
+    const std::string toolchain = easycl.empty() ? std::string{} : core::resolve_toolchain_root(easycl);
     const std::string proj_name = app->project_doc.raw.userInfo.programName.empty()
         ? "当前工程" : app->project_doc.raw.userInfo.programName;
 
@@ -1448,14 +1467,6 @@ void ALG_CALL live_check_debounce_timer_cb(alg_engine, alg_timer, void* user) {
             static_cast<size_t>(tab->asm_index) >= app->project_doc.raw.program.assemblies.size()) {
             continue;
         }
-        const std::string src = export_code_editor_source_utf8(tab->editor);
-        eobjparse::Project temp = app->project_doc.raw;
-        core::CodeCommitResult commit_res;
-        (void)core::commit_assembly_source(temp, static_cast<size_t>(tab->asm_index), src, app->sdk_meta,
-                                           commit_res, core::StatementPolicy::PreservePending);
-        std::vector<core::BuildDiagnostic> commit_diags;
-        collect_commit_diagnostics_for_tab(*app, *tab, src, commit_res, commit_diags);
-
         IdeApp::LiveCheckWorker::Job job;
         job.gen = gen;
         job.editor = ed;
@@ -1466,9 +1477,9 @@ void ALG_CALL live_check_debounce_timer_cb(alg_engine, alg_timer, void* user) {
         job.project_path = app->project_doc.path_utf8;
         job.easycl = easycl;
         job.toolchain = toolchain;
-        job.commit_diags = std::move(commit_diags);
+        job.src = export_code_editor_source_utf8(tab->editor);
+        job.sdk = app->sdk_meta;
         job.tdoc = app->project_doc;
-        job.tdoc.raw = std::move(temp);
 
         {
             std::lock_guard<std::mutex> lk(w->mtx);
@@ -1512,18 +1523,9 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
         static_cast<size_t>(tab.asm_index) >= app.project_doc.raw.program.assemblies.size()) return false;
     if (!is_assembly_code_tab(app, tab.editor)) return false;
 
-    // 1) 轻量内置提交诊断同步执行（纯内存，毫秒级）
-    const std::string src = export_code_editor_source_utf8(tab.editor);
-    eobjparse::Project temp = app.project_doc.raw;
-    core::CodeCommitResult commit_res;
-    (void)core::commit_assembly_source(temp, static_cast<size_t>(tab.asm_index), src, app.sdk_meta,
-                                       commit_res, core::StatementPolicy::PreservePending);
-    std::vector<core::BuildDiagnostic> commit_diags;
-    collect_commit_diagnostics_for_tab(app, tab, src, commit_res, commit_diags);
-    apply_tab_compile_diagnostics(app, tab, std::move(commit_diags));
-
-    // 2) easycl 语义检查改由 180ms 防抖的后台单线程异步执行，结果经 alg_engine_post_ex 回写 UI
-    if (app.engine) {
+    // 交互态一律交由 180ms 防抖单后台线程执行 commit_assembly_source + easycl check，
+    // UI 线程零深拷贝、零同步编译阻塞；无头自检模式保留轻量同步检查。
+    if (!app.suppress_mru_persist && app.engine) {
         auto w = ensure_live_check_worker(app);
         uint64_t gen = 0;
         {
@@ -1536,7 +1538,17 @@ bool refresh_code_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab) {
             w->debounce_timer = 0;
         }
         w->debounce_timer = alg_timer_start(app.engine, 180, 0, &live_check_debounce_timer_cb, &app);
+        return true;
     }
+
+    const std::string src = export_code_editor_source_utf8(tab.editor);
+    eobjparse::Project temp = app.project_doc.raw;
+    core::CodeCommitResult commit_res;
+    (void)core::commit_assembly_source(temp, static_cast<size_t>(tab.asm_index), src, app.sdk_meta,
+                                       commit_res, core::StatementPolicy::PreservePending);
+    std::vector<core::BuildDiagnostic> commit_diags;
+    collect_commit_diagnostics_for_tab(app, tab, src, commit_res, commit_diags);
+    apply_tab_compile_diagnostics(app, tab, std::move(commit_diags));
     return true;
 }
 
@@ -1550,6 +1562,310 @@ void revalidate_all_code_tabs(IdeApp& app) {
     }
     if (any) rebuild_error_list(app);
 }
+
+namespace {
+
+struct PendingSymbolRename {
+    alg_widget  editor = 0;
+    int32_t     row = -1;
+    int32_t     col = -1;
+    int32_t     decl_kind = ALGUI_CODE_DECL_NONE;
+    std::string old_name;
+    std::string enclosing_sub;
+};
+
+PendingSymbolRename s_pending_symbol_rename;
+bool                s_symbol_rename_busy = false;
+
+bool map_decl_kind_to_rename_kind(int32_t dk, core::SymbolRenameKind& out) noexcept {
+    switch (dk) {
+        case ALGUI_CODE_DECL_SUB:          out = core::SymbolRenameKind::Subroutine;  return true;
+        case ALGUI_CODE_DECL_PARAM:        out = core::SymbolRenameKind::Param;       return true;
+        case ALGUI_CODE_DECL_LOCAL:        out = core::SymbolRenameKind::LocalVar;    return true;
+        case ALGUI_CODE_DECL_ASSEMBLY_VAR: out = core::SymbolRenameKind::AssemblyVar; return true;
+        case ALGUI_CODE_DECL_GLOBAL:       out = core::SymbolRenameKind::GlobalVar;   return true;
+        case ALGUI_CODE_DECL_DLL_CMD:      out = core::SymbolRenameKind::DllCommand;  return true;
+        case ALGUI_CODE_DECL_CONSTANT:
+        case ALGUI_CODE_DECL_RESOURCE:     out = core::SymbolRenameKind::Constant;    return true;
+        case ALGUI_CODE_DECL_DATA_TYPE:
+        case ALGUI_CODE_DECL_CLASS:        out = core::SymbolRenameKind::DataType;    return true;
+        default:                           return false;
+    }
+}
+
+bool rename_collides_in_editor_scope(alg_widget ed, int32_t edited_row, int32_t decl_kind,
+                                     std::string_view new_name) {
+    const int32_t rc = algui_code_editor_row_count(ed);
+    if (decl_kind == ALGUI_CODE_DECL_PARAM || decl_kind == ALGUI_CODE_DECL_LOCAL) {
+        int32_t sub_start = edited_row;
+        while (sub_start > 0 && algui_code_editor_row_decl_kind(ed, sub_start) != ALGUI_CODE_DECL_SUB) {
+            --sub_start;
+        }
+        int32_t sub_end = edited_row + 1;
+        while (sub_end < rc && algui_code_editor_row_decl_kind(ed, sub_end) != ALGUI_CODE_DECL_SUB) {
+            ++sub_end;
+        }
+        for (int32_t r = sub_start + 1; r < sub_end; ++r) {
+            if (r == edited_row) continue;
+            const int32_t rk = algui_code_editor_row_decl_kind(ed, r);
+            if (rk != ALGUI_CODE_DECL_PARAM && rk != ALGUI_CODE_DECL_LOCAL) continue;
+            const char* t = algui_code_editor_cell_text(ed, r, 0);
+            if (t && core::rename_ident_equals(core::trim_ascii_sv(t), new_name)) return true;
+        }
+        return false;
+    }
+    if (decl_kind == ALGUI_CODE_DECL_CLASS) return false;
+    for (int32_t r = 0; r < rc; ++r) {
+        if (r == edited_row) continue;
+        const int32_t rk = algui_code_editor_row_decl_kind(ed, r);
+        const bool same_group = (rk == decl_kind) ||
+            ((decl_kind == ALGUI_CODE_DECL_CONSTANT || decl_kind == ALGUI_CODE_DECL_RESOURCE) &&
+             (rk == ALGUI_CODE_DECL_CONSTANT || rk == ALGUI_CODE_DECL_RESOURCE));
+        if (!same_group) continue;
+        const char* t = algui_code_editor_cell_text(ed, r, 0);
+        if (t && core::rename_ident_equals(core::trim_ascii_sv(t), new_name)) return true;
+    }
+    return false;
+}
+
+bool replace_editor_source_preserving_marks(alg_widget target_ed, const std::string& next_src) {
+    const int32_t old_rc = algui_code_editor_row_count(target_ed);
+    std::vector<uint32_t> saved_flags(static_cast<size_t>(std::max(0, old_rc)), 0u);
+    for (int32_t r = 0; r < old_rc; ++r) {
+        saved_flags[static_cast<size_t>(r)] = algui_code_editor_row_flags(target_ed, r);
+    }
+    int32_t err_ln = 0;
+    if (!algui_code_editor_replace_source_undoable(target_ed, next_src.c_str(), &err_ln)) {
+        return false;
+    }
+    const int32_t new_rc = algui_code_editor_row_count(target_ed);
+    const int32_t n = std::min(old_rc, new_rc);
+    for (int32_t r = 0; r < n; ++r) {
+        if (saved_flags[static_cast<size_t>(r)] != 0u) {
+            algui_code_editor_set_row_flags(target_ed, r, saved_flags[static_cast<size_t>(r)]);
+        }
+    }
+    return true;
+}
+
+// 声明名称变更后，按易语言作用域与局部遮蔽规则自动同步所有打开页签及工程未打开程序集中的符号引用。
+std::string synchronize_renamed_symbol(IdeApp& app, alg_widget owner_ed,
+                                       const PendingSymbolRename& pending,
+                                       const std::string& new_name) {
+    core::SymbolRenameKind rkind = core::SymbolRenameKind::Subroutine;
+    if (!map_decl_kind_to_rename_kind(pending.decl_kind, rkind)) return {};
+    if (pending.old_name.empty() || new_name.empty() || pending.old_name == new_name) return {};
+    if (!core::is_valid_rename_identifier(pending.old_name) ||
+        !core::is_valid_rename_identifier(new_name)) {
+        return {};
+    }
+    if (rename_collides_in_editor_scope(owner_ed, pending.row, pending.decl_kind, new_name)) {
+        return {};
+    }
+
+    const DocTabInfo* owner_tab = find_doc_tab_for_editor(app, owner_ed);
+    uint32_t owner_asm_id = 0u;
+    std::string owner_asm_name;
+    bool owner_is_class = false;
+    if (owner_tab && owner_tab->asm_index >= 0 &&
+        static_cast<size_t>(owner_tab->asm_index) < app.project_doc.raw.program.assemblies.size()) {
+        const auto& a = app.project_doc.raw.program.assemblies[static_cast<size_t>(owner_tab->asm_index)];
+        owner_asm_id = a.id;
+        owner_asm_name = a.name;
+        owner_is_class = a.IsClass();
+    } else if (algui_code_editor_row_count(owner_ed) > 0) {
+        const int32_t k0 = algui_code_editor_row_decl_kind(owner_ed, 0);
+        if (k0 == ALGUI_CODE_DECL_CLASS || k0 == ALGUI_CODE_DECL_ASSEMBLY) {
+            owner_is_class = (k0 == ALGUI_CODE_DECL_CLASS);
+            if (const char* t = algui_code_editor_cell_text(owner_ed, 0, 0)) {
+                owner_asm_name = std::string(core::trim_ascii_sv(t));
+            }
+        }
+    }
+
+    core::SymbolRenameRequest req;
+    req.kind = rkind;
+    req.old_name = pending.old_name;
+    req.new_name = new_name;
+    req.owner_assembly = owner_asm_name;
+    req.owner_is_class = owner_is_class;
+    req.enclosing_sub = pending.enclosing_sub;
+
+    const bool cross_assembly =
+        (rkind == core::SymbolRenameKind::Subroutine && !owner_is_class) ||
+        rkind == core::SymbolRenameKind::GlobalVar ||
+        rkind == core::SymbolRenameKind::DllCommand ||
+        rkind == core::SymbolRenameKind::Constant ||
+        rkind == core::SymbolRenameKind::DataType;
+
+    struct BusyGuard {
+        bool& flag;
+        explicit BusyGuard(bool& f) : flag(f) { flag = true; }
+        ~BusyGuard() { flag = false; }
+    } guard(s_symbol_rename_busy);
+
+    int32_t total_refs = 0;
+    int32_t touched_docs = 0;
+    bool raw_decl_renamed = false;
+
+    // 1. 同步更新内存工程模型中的声明名称（保留原 ID，所有已编译未打开程序集的字节码引用立即生效）。
+    if (app.project_doc.loaded) {
+        if (rkind == core::SymbolRenameKind::Subroutine && owner_asm_id != 0u) {
+            for (auto& h : app.project_doc.raw.program.handlers) {
+                if (h.assembly == owner_asm_id && core::rename_ident_equals(h.name, req.old_name)) {
+                    h.name = new_name;
+                    raw_decl_renamed = true;
+                    break;
+                }
+            }
+        } else if (rkind == core::SymbolRenameKind::GlobalVar) {
+            for (auto& g : app.project_doc.raw.program.globals) {
+                if (core::rename_ident_equals(g.name, req.old_name)) {
+                    g.name = new_name;
+                    raw_decl_renamed = true;
+                    break;
+                }
+            }
+        } else if (rkind == core::SymbolRenameKind::DllCommand) {
+            for (auto& d : app.project_doc.raw.program.dllCommands) {
+                if (core::rename_ident_equals(d.name, req.old_name)) {
+                    d.name = new_name;
+                    raw_decl_renamed = true;
+                    break;
+                }
+            }
+        } else if (rkind == core::SymbolRenameKind::Constant) {
+            for (auto& c : app.project_doc.raw.resource.constants) {
+                if (core::rename_ident_equals(c.name, req.old_name)) {
+                    c.name = new_name;
+                    raw_decl_renamed = true;
+                    break;
+                }
+            }
+        } else if (rkind == core::SymbolRenameKind::DataType) {
+            if (pending.decl_kind == ALGUI_CODE_DECL_DATA_TYPE) {
+                for (auto& dt : app.project_doc.raw.program.dataTypes) {
+                    if (core::rename_ident_equals(dt.name, req.old_name)) {
+                        dt.name = new_name;
+                        raw_decl_renamed = true;
+                        break;
+                    }
+                }
+            } else if (pending.decl_kind == ALGUI_CODE_DECL_CLASS && owner_asm_id != 0u) {
+                for (auto& a : app.project_doc.raw.program.assemblies) {
+                    if (a.id == owner_asm_id && core::rename_ident_equals(a.name, req.old_name)) {
+                        a.name = new_name;
+                        raw_decl_renamed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (raw_decl_renamed) {
+            app.project_doc.dirty = true;
+        }
+    }
+
+    // 2. 更新所有已打开的代码页（当前页 + 其他打开页签）
+    std::unordered_set<size_t> open_asm_indices;
+    for (size_t i = 0; i < app.doc_list.size(); ++i) {
+        auto& d = app.doc_list[i];
+        if (d.kind != DocTabInfo::Kind::Code || !d.editor) continue;
+        if (d.asm_index >= 0) {
+            open_asm_indices.insert(static_cast<size_t>(d.asm_index));
+        }
+        const bool is_owner = (d.editor == owner_ed);
+        if (!is_owner && !cross_assembly) continue;
+
+        if (d.asm_index >= 0) {
+            const std::string src = export_code_editor_utf8(d.editor);
+            const auto r = core::rename_symbol_in_assembly_source(src, req, is_owner);
+            if (r.changed && r.replacements > 0 &&
+                replace_editor_source_preserving_marks(d.editor, r.source_utf8)) {
+                mark_code_editor_unsaved(app, d.editor);
+                total_refs += r.replacements;
+                ++touched_docs;
+            }
+        } else if (rkind == core::SymbolRenameKind::DataType &&
+                   (d.key == "code:globals" || d.key == "code:datatypes" || d.key == "code:dll")) {
+            const std::string src = export_code_editor_utf8(d.editor);
+            const auto r = core::rename_type_in_decl_table_source(src, req.old_name, req.new_name);
+            if (r.changed && r.replacements > 0 &&
+                replace_editor_source_preserving_marks(d.editor, r.source_utf8)) {
+                mark_code_editor_unsaved(app, d.editor);
+                total_refs += r.replacements;
+                ++touched_docs;
+            }
+        }
+    }
+
+    // 3. 对尚未打开的惰性 e26 程序集或含待预编译语句(0x6A)的程序集，按词法同步替换后写回
+    if (cross_assembly && app.project_doc.loaded) {
+        const auto& asms = app.project_doc.raw.program.assemblies;
+        for (size_t ai = 0; ai < asms.size(); ++ai) {
+            if (open_asm_indices.count(ai) > 0u) continue;
+            const uint32_t asm_id = asms[ai].id;
+            const bool deferred = core::is_deferred_ez_assembly(app.project_doc.path_utf8, asm_id);
+            bool has_pending = deferred;
+            if (!has_pending) {
+                for (const auto& h : app.project_doc.raw.program.handlers) {
+                    if (h.assembly == asm_id && core::count_pending_statements(h) > 0u) {
+                        has_pending = true;
+                        break;
+                    }
+                }
+            }
+            if (!has_pending) continue;
+
+            const std::string asm_src = ec::core::format_assembly_source(app.project_doc.raw, ai, &app.sdk_meta);
+            const auto r = core::rename_symbol_in_assembly_source(asm_src, req, /*is_owner_assembly=*/false);
+            if (r.changed && r.replacements > 0) {
+                core::CodeCommitResult cres;
+                const bool committed = core::commit_assembly_source(
+                    app.project_doc.raw, ai, r.source_utf8, app.sdk_meta, cres,
+                    core::StatementPolicy::PreservePending);
+                if (committed && cres.ok && deferred) {
+                    core::clear_deferred_ez_assembly(app.project_doc.path_utf8, asm_id);
+                }
+                app.project_doc.dirty = true;
+                total_refs += r.replacements;
+                ++touched_docs;
+            }
+        }
+    }
+
+    // 4. 刷新导航栏、程序树与全局高亮词表
+    if (pending.decl_kind == ALGUI_CODE_DECL_CLASS && owner_tab) {
+        for (size_t i = 0; i < app.doc_list.size(); ++i) {
+            if (app.doc_list[i].editor == owner_ed) {
+                app.doc_list[i].title = new_name;
+                sync_doc_tab_dirty_ui(app, i);
+                break;
+            }
+        }
+    }
+    if (pending.decl_kind == ALGUI_CODE_DECL_SUB || pending.decl_kind == ALGUI_CODE_DECL_CLASS) {
+        refresh_locate_toolbar(app);
+    }
+    if (raw_decl_renamed) {
+        populate_program_tree(app);
+        sync_global_word_list(app);
+    }
+
+    if (total_refs > 0) {
+        std::string msg = "已同步重命名符号「" + pending.old_name + "」→「" + new_name +
+                          "」（更新 " + std::to_string(total_refs) + " 处引用";
+        if (touched_docs > 1) {
+            msg += "，涉及 " + std::to_string(touched_docs) + " 个代码页";
+        }
+        msg += "）";
+        log_out(app, ALG_CONSOLE_INFO, msg);
+        return msg;
+    }
+    return {};
+}
+
+} // namespace
 
 void configure_code_editor(IdeApp& app, alg_widget ce) {
     if (!ce) return;
@@ -1795,6 +2111,30 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                                               const char* txt, int32_t caret_byte,
                                               char* out_buf, int32_t out_cap, void* u) -> int32_t {
         auto& a = *static_cast<IdeApp*>(u);
+        // 记录声明名称列提交前的旧名称，供 on_change 自动同步所有引用
+        if (!s_symbol_rename_busy && col == 0 && row >= 0 && row < algui_code_editor_row_count(ed)) {
+            const int32_t dk = algui_code_editor_row_decl_kind(ed, row);
+            core::SymbolRenameKind dummy{};
+            if (map_decl_kind_to_rename_kind(dk, dummy)) {
+                const char* old_c = algui_code_editor_cell_text(ed, row, 0);
+                const std::string old_s = old_c ? std::string(core::trim_ascii_sv(old_c)) : std::string{};
+                if (!old_s.empty()) {
+                    s_pending_symbol_rename.editor = ed;
+                    s_pending_symbol_rename.row = row;
+                    s_pending_symbol_rename.col = col;
+                    s_pending_symbol_rename.decl_kind = dk;
+                    s_pending_symbol_rename.old_name = old_s;
+                    s_pending_symbol_rename.enclosing_sub =
+                        (dk == ALGUI_CODE_DECL_PARAM || dk == ALGUI_CODE_DECL_LOCAL)
+                            ? find_enclosing_sub_name(ed, row)
+                            : std::string{};
+                } else {
+                    s_pending_symbol_rename = {};
+                }
+            } else {
+                s_pending_symbol_rename = {};
+            }
+        }
         if (!txt || !txt[0] || !out_buf || out_cap <= 1) return 0;
         if (a.intellisense.applying) return 0;
         if (a.intellisense.is_visible() && a.intellisense.target_editor == ed && a.intellisense.keyboard_engaged) {
@@ -1841,8 +2181,9 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         return 1;
     }, &app);
 
-    algui_code_editor_on_edit_end(ce, [](alg_widget, void* u) {
+    algui_code_editor_on_edit_end(ce, [](alg_widget ed, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
+        if (s_pending_symbol_rename.editor == ed) s_pending_symbol_rename = {};
         a.sig_help.hide();
         a.hover_tip.hide();
         a.last_caret_row = -1;
@@ -1854,6 +2195,10 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
 
     algui_code_editor_on_change(ce, [](alg_widget ed, int32_t row, int32_t col, const char* committed_text, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
+        if (s_symbol_rename_busy) return;
+        const PendingSymbolRename pending_rename = std::move(s_pending_symbol_rename);
+        s_pending_symbol_rename = {};
+
         a.intellisense.hide();
         a.sig_help.hide();
         a.hover_tip.hide();
@@ -1877,6 +2222,17 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
 
         update_condition_rows(a, ed, row);
         mark_code_editor_unsaved(a, ed);
+
+        std::string rename_msg;
+        if (pending_rename.editor == ed && pending_rename.row == row && pending_rename.col == col &&
+            !a.debug_readonly && !a.safe_view_only) {
+            const char* cur_c = (row >= 0 && row < algui_code_editor_row_count(ed))
+                ? algui_code_editor_cell_text(ed, row, 0) : nullptr;
+            const std::string new_name = cur_c ? std::string(core::trim_ascii_sv(cur_c))
+                : (committed_text ? std::string(core::trim_ascii_sv(committed_text)) : std::string{});
+            rename_msg = synchronize_renamed_symbol(a, ed, pending_rename, new_name);
+        }
+
         if (col <= 0) {
             if (const DocTabInfo* doc = find_doc_tab_for_editor(a, ed); doc && doc->key == "code:globals") {
                 sync_global_word_list(a);
@@ -1923,7 +2279,8 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                 (void)refresh_code_tab_compile_diagnostics(a, *dt);
             }
         }
-        sync_status_and_title(a, row_diag.empty() ? buf : row_diag.c_str());
+        sync_status_and_title(a, !row_diag.empty() ? row_diag.c_str()
+                                 : (!rename_msg.empty() ? rename_msg.c_str() : buf));
     }, &app);
 
     algui_code_editor_on_gutter_click(ce, [](alg_widget ed, int32_t row, int32_t zone, void* u) -> int32_t {

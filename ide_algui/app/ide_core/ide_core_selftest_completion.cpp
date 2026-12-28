@@ -137,8 +137,9 @@ void run_core_tests_completion(CoreTestContext& ctx) {
                 sd.active && sm.active && sm.params[2].name == "宽度" &&
                 !resolve_signature_help(make_req("信息框 (\"hi\", 0)")).active &&
                 resolve_call_signature(vreq, "标准输出").variadic &&
+                resolve_call_signature(vreq, "调试输出").variadic &&
                 !resolve_call_signature(vreq, "信息框").variadic &&
-                !resolve_call_signature(vreq, "调试输出").active &&
+                !resolve_call_signature(vreq, "不存在的命令名").active &&
                 c_lt && c_lt->insert_text == "＜" && !c_lt->is_callable &&
                 c_le && c_le->insert_text == "≤" && (!c_ch || c_ch->is_callable) &&
                 dedup_ok && has_completion_label(r_sw, "判断") && !has_completion_label(r_sw, "判断开始"),

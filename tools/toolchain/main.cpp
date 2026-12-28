@@ -13,7 +13,7 @@
 
 namespace tc {
 namespace {
-constexpr unsigned all = Windows | Linux | Android;
+constexpr unsigned all = Windows | Linux | Android | Git;
 constexpr int width = 764, height = 614;
 constexpr alg_color ink{24, 41, 69, 255}, muted{79, 99, 129, 255}, white{255, 255, 255, 255},
     accent{28, 88, 216, 255}, green{15, 122, 89, 255}, amber{163, 83, 11, 255};
@@ -35,6 +35,8 @@ unsigned parse_selection(std::wstring_view list) {
             flags |= Linux;
         else if (target == L"android")
             flags |= Android;
+        else if (target == L"git")
+            flags |= Git;
         else
             return 0;
         if (next == list.npos) return flags;
@@ -122,7 +124,7 @@ struct App {
     alg_engine engine{};
     alg_window win{};
     HWND hwnd{};
-    alg_widget root{}, windows{}, linuxBox{}, android{}, mirror{}, ndk{}, table{}, prog{}, headline{}, message{},
+    alg_widget root{}, windows{}, linuxBox{}, android{}, gitBox{}, mirror{}, ndk{}, table{}, prog{}, headline{}, message{},
         install{}, refresh{}, detail{};
     std::thread worker;
     std::atomic<bool> cancelled{}, done{};
@@ -252,11 +254,12 @@ struct App {
         label({28, 11, 244, 48}, "工具链管理器", 24, white, 700);
         auto logo = label({547, 14, 187, 40}, OE_PRODUCT, 16, {201, 224, 255, 255}, 600);
         alg_widget_set_text_align(logo, ALG_ALIGN_RIGHT, ALG_VALIGN_MIDDLE);
-        windows = check({28, 84, 142, 34}, "Windows", opt.selected & Windows);
-        linuxBox = check({177, 84, 135, 34}, "Linux x64", opt.selected & Linux);
-        android = check({319, 84, 137, 34}, "Android", opt.selected & Android);
-        ndk = button({431, 84, 93, 33}, "选择 NDK");
-        mirror = check({545, 84, 199, 34}, "JDK 优先用清华镜像", true);
+        windows = check({28, 84, 104, 34}, "Windows", opt.selected & Windows);
+        linuxBox = check({136, 84, 104, 34}, "Linux x64", opt.selected & Linux);
+        android = check({244, 84, 94, 34}, "Android", opt.selected & Android);
+        gitBox = check({342, 84, 92, 34}, "Git", opt.selected & Git);
+        ndk = button({438, 84, 92, 33}, "选择 NDK");
+        mirror = check({540, 84, 200, 34}, "优先使用国内镜像", true);
         alg_rect body{28, 130, width - 56, 354};
         table = algui_paint_box_create(root, &body);
         alg_widget_set_font_size(table, 13);
@@ -310,14 +313,15 @@ struct App {
         alg_widget_set_text(install, available ? "安装缺项" : "完成");
         alg_widget_set_enabled(detail, total != 0);
         alg_widget_set_visible(ndk, (opt.selected & Android) != 0);
-        alg_widget_set_visible(mirror, (opt.selected & Android) != 0);
+        alg_widget_set_visible(mirror, (opt.selected & (Android | Git)) != 0);
         alg_window_invalidate(win);
     }
 
     unsigned selection() const {
         return (algui_check_box_is_checked(windows) ? unsigned(Windows) : 0) |
                (algui_check_box_is_checked(linuxBox) ? unsigned(Linux) : 0) |
-               (algui_check_box_is_checked(android) ? unsigned(Android) : 0);
+               (algui_check_box_is_checked(android) ? unsigned(Android) : 0) |
+               (algui_check_box_is_checked(gitBox) ? unsigned(Git) : 0);
     }
 
     void begin() {
@@ -326,7 +330,7 @@ struct App {
                       L"\n部分安装程序需要管理员权限或单独确认许可。";
         if (MessageBoxW(hwnd, prompt.c_str(), L"安装工具链", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) return;
         bool useMirror = algui_check_box_is_checked(mirror);
-        for (auto w : {windows, linuxBox, android, mirror, ndk, refresh, detail})
+        for (auto w : {windows, linuxBox, android, gitBox, mirror, ndk, refresh, detail})
             alg_widget_set_enabled(w, 0);
         alg_widget_set_text(headline, "正在配置工具链");
         alg_widget_set_text(install, "停止安装");
@@ -432,7 +436,7 @@ struct App {
         worker.join();
         algui_progress_bar_set_progress(prog, (!cancelled && error.empty()) ? 1.0f : 0.0f);
         alg_widget_set_visible(prog, 0);
-        for (auto w : {windows, linuxBox, android, mirror, ndk, refresh})
+        for (auto w : {windows, linuxBox, android, gitBox, mirror, ndk, refresh})
             alg_widget_set_enabled(w, 1);
         reload();
         if (cancelled && missing)
@@ -468,7 +472,7 @@ int start(int argc, wchar_t **argv) {
         else
             return 2;
     }
-    if (!hasSelect) opt.selected = opt.check ? all : unsigned(Windows);
+    if (!hasSelect) opt.selected = opt.check ? all : unsigned(Windows | Git);
     if (!opt.selected || (int(opt.install) + opt.check + !opt.preview.empty() > 1)) return 2;
     app.items = scan(opt.root);
     if (opt.check) {

@@ -150,7 +150,7 @@ struct TreeModelData {
 };
 
 struct DocTabInfo {
-    enum class Kind { Form, Code };
+    enum class Kind { Form, Code, Diff };
     Kind        kind = Kind::Code;
     std::string key;
     std::string title;
@@ -177,6 +177,7 @@ struct DocTabInfo {
 
 struct IdeApp;
 struct IdeAiPanelState;
+struct IdeGitPanelState;
 
 // ---- 设计器画布（Skia 离屏帧缓冲 / 32位桥接 + 原版 e.exe 7×7 控点 + 虚线拖拉预览） ---
 constexpr uint32_t kDesignerMagic = 0x45434453u; // 'ECDS'
@@ -407,6 +408,7 @@ struct IdeApp {
     alg_widget slot_lib =  0;
     alg_widget slot_prog =  0;
     alg_widget slot_prop =  0;
+    alg_widget slot_git =  0;
     alg_widget slot_toolbox =  0;
     alg_widget slot_ai =  0;
     alg_widget slot_hint =  0;
@@ -563,6 +565,7 @@ struct IdeApp {
         int32_t work_and_status = -1;
         int32_t toolbox = -1;
         int32_t ai = -1;
+        int32_t git = -1;
     } view_menu_checks;
     std::string                default_dock_layout_json;
     alg_widget                 run_menu = 0;
@@ -691,6 +694,10 @@ struct IdeApp {
     struct LiveCheckWorker;
     std::shared_ptr<LiveCheckWorker>               live_check_worker;
 
+    // 后台异步桌面编译（避免大型工程编译阻塞 UI 线程）
+    struct DesktopBuildWorker;
+    std::shared_ptr<DesktopBuildWorker>            desktop_build_worker;
+
     // 鼠标手势跟踪状态（右键拖拽 >=36px 执行导航/标签/切换动作，不影响普通右键菜单）
     alg_timer                                      gesture_timer = 0;
     core::MouseGestureRecognizer                   gesture_recognizer;
@@ -739,6 +746,7 @@ struct IdeApp {
     alg_spring                        err_badge_pulse{};
     size_t                            last_err_count = 0;
     std::shared_ptr<IdeAiPanelState>  ai_panel;
+    std::shared_ptr<IdeGitPanelState> git_panel;
 
     alg_widget active_code_editor() const {
         if (empty_workspace || !doc_tabs) return 0;
@@ -1171,6 +1179,7 @@ enum IdeAccelCmd : uint32_t {
     IDE_CMD_TOGGLE_PROP_DOCK,
     IDE_CMD_TOGGLE_TOOLBOX_DOCK,
     IDE_CMD_VIEW_AI,
+    IDE_CMD_VIEW_GIT,
     IDE_CMD_TOOLS_AI_SETTINGS,
     IDE_CMD_MENU_BAR_0,
     IDE_CMD_MENU_BAR_1,
@@ -1386,6 +1395,8 @@ bool build_lib_node_doc(const IdeApp& app, const TreeNode& nd, core::HintTableDo
 // 按程序树易模块节点（模块根 / 公开子程序 / 类 / 数据类型 / 成员 / 全局 / DLL / 常量）重建提示表格文档
 bool build_prog_module_node_doc(const IdeApp& app, const TreeNode& nd, core::HintTableDoc* out);
 void show_unit_type_hint(IdeApp& app, uint32_t data_type, std::string_view fallback_name);
+bool locate_data_type_in_lib_tree(IdeApp& app, uint32_t data_type, std::string_view fallback_name);
+bool launch_toolchain_manager(IdeApp& app, const char* select_arg = nullptr);
 std::string format_lib_cmd_tree_detail(const core::SdkCommandMeta& cmd, const core::SdkMetadataIndex& sdk, const std::string& lib_disp, const std::string& cat_disp);
 void populate_library_tree(IdeApp& app);
 void populate_program_tree(IdeApp& app);
@@ -1397,7 +1408,7 @@ std::string export_code_editor_utf8(alg_widget ce);
 void clear_code_editor_error_marks(alg_widget ce);
 enum class CodeSync { Changes, Save, Build, Close };
 bool sync_code_tab_to_doc(IdeApp& app, size_t tab_idx, CodeSync mode, bool retry_pending = false);
-bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode = CodeSync::Changes);
+bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode = CodeSync::Changes, bool defer_closed_ez = false);
 void insert_subprogram_cmd(IdeApp& app);
 void insert_assembly_cmd(IdeApp& app, bool is_class);
 void insert_new_form_cmd(IdeApp& app, bool page = false);
@@ -1452,7 +1463,9 @@ bool module_quick_dropdown_double_click_node_for_test(IdeApp& app, int32_t node_
 void handle_ide_dropped_files(IdeApp& app, const char* const* paths_utf8, int32_t count);
 bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit_path = {}, std::function<void(bool)> on_finished = nullptr, bool force_utf8_upgrade = false);
 void confirm_source_repair_for_build(IdeApp& app, std::function<void()> resume);
-core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode, const std::string& explicit_output = {}, int arch_override = -1, std::function<void()> resume_after_repair = {}, const std::string& android_device = {});
+bool is_desktop_build_active(const IdeApp& app) noexcept;
+void stop_async_desktop_build(IdeApp& app);
+core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode, const std::string& explicit_output = {}, int arch_override = -1, std::function<void()> resume_after_repair = {}, const std::string& android_device = {}, std::function<void(const core::BuildResult&)> on_async_finished = {});
 void poll_android_build(IdeApp& app);
 std::unique_ptr<DialogSession> open_android_settings(IdeApp& app, bool show = true, bool* out_zero_diag = nullptr, alg_window owner = 0);
 void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_override = -1);
@@ -1665,6 +1678,16 @@ void reload_all_project_modules_cmd(IdeApp& app);
 std::string extract_class_member_name_at_row(alg_widget ce, int32_t row);
 void generate_class_accessors_cmd(IdeApp& app, size_t asm_index, const std::string& member_name = "",
                                   bool gen_getter = true, bool gen_setter = true);
+std::unique_ptr<DialogSession> open_inline_decl_dialog(
+    IdeApp& app,
+    const char* title,
+    int32_t width,
+    int32_t height,
+    bool resizable,
+    const char* layout_json,
+    std::function<void(DialogSession&)> on_setup,
+    std::function<void(DialogSession&, const char*, const char*)> on_command,
+    bool show = true);
 std::unique_ptr<DialogSession> open_batch_import_resources_dialog(IdeApp& app, bool show = true);
 std::unique_ptr<DialogSession> open_global_replace_dialog(IdeApp& app, bool show = true);
 bool maybe_create_rolling_backup(IdeApp& app, std::string_view reason_tag);
@@ -1686,4 +1709,6 @@ void destroy_code_backdrop_resources(IdeApp& app);
 
 #include "ide_universal_designer.hpp"
 #include "ide_designer_provider.hpp"
+#include "ide_diff_view.hpp"
+#include "ide_git_panel.hpp"
 #include "dialogs_ide.h"

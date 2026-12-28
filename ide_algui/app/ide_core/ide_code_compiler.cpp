@@ -529,6 +529,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
     };
     std::unordered_map<uint32_t, ExistingHandlerMeta> existing_handlers;
     std::unordered_map<std::string, std::vector<uint32_t>> existing_sub_ids;
+    std::vector<uint32_t> orig_asm_handler_order;
     for (const auto& h : proj.program.handlers) {
         if (h.assembly != orig_asm.id) continue;
         ExistingHandlerMeta hm;
@@ -537,6 +538,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
         for (const auto& p : h.argumentVariables) hm.arg_ids.try_emplace(p.name, p.id);
         for (const auto& l : h.localVariables) hm.local_ids.try_emplace(l.name, l.id);
         existing_sub_ids[h.name].push_back(h.id);
+        orig_asm_handler_order.push_back(h.id);
         existing_handlers.emplace(h.id, std::move(hm));
     }
 
@@ -724,7 +726,7 @@ bool commit_assembly_source(eobjparse::Project& proj,
         }
 
         if (starts_with_directive(trimmed, ".子程序")) {
-            const auto fields = split_decl_fields(trimmed.substr(std::string_view(".子程序").size()), 5);
+            const auto fields = split_decl_fields(trimmed.substr(std::string_view(".子程序").size()), 4);
             if (fields.empty() || fields[0].empty()) {
                 out_result.diagnostics.push_back({line_no, "E1003", "子程序声明缺少名称", {}});
                 continue;
@@ -770,10 +772,8 @@ bool commit_assembly_source(eobjparse::Project& proj,
             if (fields.size() > 2 && fields[2].find("公开") != std::string::npos) {
                 sub.handler.flags |= 0x08u;
             }
-            if (fields.size() >= 5) {
-                sub.package_name = fields[3];
-                sub.handler.remark = fields[4];
-            } else if (fields.size() == 4) {
+            // .子程序 固定为 4 列（名称, 返回值, 公开, 备注），易包完全由 .属性 易包 控制
+            if (fields.size() >= 4) {
                 sub.handler.remark = fields[3];
             }
             last_attr_target = sub.handler.id;
@@ -917,6 +917,33 @@ bool commit_assembly_source(eobjparse::Project& proj,
 
     // 整理本程序集已声明子程序列表供 Pass 2 前向引用查找，并汇总全工程子程序 @异步 / @可错误 / 参考参数特征
     std::vector<eobjparse::sections::Handler> compiled_handlers;
+    // 位置兜底复用：若用户重命名了子程序（或撤销重命名）且子程序总数未变，复用同位置尚未被占用的旧 Handler::id，
+    // 防止跨程序集已编译调用点沦为悬空 ID（反编译出「子程序_NNN」）。
+    if (pending_subs.size() == orig_asm_handler_order.size()) {
+        std::unordered_set<uint32_t> used_ids;
+        used_ids.reserve(pending_subs.size());
+        for (const auto& sub : pending_subs) {
+            if (existing_handlers.contains(sub.handler.id)) {
+                used_ids.insert(sub.handler.id);
+            }
+        }
+        for (size_t i = 0; i < pending_subs.size(); ++i) {
+            auto& sub = pending_subs[i];
+            if (existing_handlers.contains(sub.handler.id)) continue;
+            const uint32_t cand_id = orig_asm_handler_order[i];
+            if (used_ids.contains(cand_id)) continue;
+            const uint32_t old_tmp_id = sub.handler.id;
+            sub.handler.id = cand_id;
+            const bool is_pub = (sub.handler.flags & 0x08u) != 0u;
+            sub.handler.flags = (existing_handlers.at(cand_id).flags & ~0x08u) | (is_pub ? 0x08u : 0u);
+            for (auto& ea : pending_attrs) {
+                if (ea.targetId == old_tmp_id) ea.targetId = cand_id;
+                if (ea.ownerId == old_tmp_id) ea.ownerId = cand_id;
+            }
+            used_ids.insert(cand_id);
+        }
+    }
+
     compiled_handlers.reserve(pending_subs.size());
     for (const auto& sub : pending_subs) {
         // 必须先读完紧随声明的属性。各变体是否同时启用由实际构建目标决定。

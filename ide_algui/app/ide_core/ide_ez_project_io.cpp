@@ -949,7 +949,67 @@ bool save_project_as_ez_dir(
         }
     }
 
-    // 8. Save `*.eproj` manifest
+    // 8. Clean up orphaned managed source files in exclusive sourceDir (e.g. after renaming/deleting an assembly
+    //    or consolidating split *.global.ez / *.type.ez / *.extern.ez files) so they are never reloaded as duplicates.
+    {
+        const fs::path src_dir_abs = root_dir / utf8_to_fs_path(src_dir_rel);
+        std::string norm_src_dir = src_dir_rel;
+        std::replace(norm_src_dir.begin(), norm_src_dir.end(), '\\', '/');
+        while (!norm_src_dir.empty() && norm_src_dir.back() == '/') norm_src_dir.pop_back();
+
+        bool shared_with_sibling_eproj = false;
+        std::error_code sec;
+        for (const auto& entry : fs::directory_iterator(root_dir, sec)) {
+            if (sec) break;
+            if (!entry.is_regular_file(sec)) continue;
+            if (!easy_lang::is_eproj_path(entry.path())) continue;
+            std::error_code eq_ec;
+            if (fs::equivalent(entry.path(), manifest_path, eq_ec) && !eq_ec) continue;
+            easy_lang::EzManifest other_mf;
+            if (easy_lang::load_ez_manifest_file(entry.path(), other_mf)) {
+                std::string other_src = other_mf.effective_source_dir();
+                std::replace(other_src.begin(), other_src.end(), '\\', '/');
+                while (!other_src.empty() && other_src.back() == '/') other_src.pop_back();
+                if (to_lower_ascii(other_src) == to_lower_ascii(norm_src_dir)) {
+                    shared_with_sibling_eproj = true;
+                    break;
+                }
+            }
+        }
+
+        if (!shared_with_sibling_eproj && fs::is_directory(src_dir_abs, sec) && !sec) {
+            auto is_managed_source_file = [](const fs::path& p) -> bool {
+                const std::string low = to_lower_ascii(fs_path_to_utf8(p.filename()));
+                return low.ends_with(".ez") || low.ends_with(".ui.json");
+            };
+            std::vector<fs::path> stale_files;
+            for (fs::recursive_directory_iterator it(src_dir_abs, sec), end; it != end && !sec; it.increment(sec)) {
+                const fs::path cur = it->path();
+                const std::string fname_low = to_lower_ascii(fs_path_to_utf8(cur.filename()));
+                if (it->is_directory(sec)) {
+                    if (fname_low == ".easy" || fname_low == ".git" || fname_low == ".openeasy_backup") {
+                        it.disable_recursion_pending();
+                    }
+                    continue;
+                }
+                if (!it->is_regular_file(sec) || !is_managed_source_file(cur)) continue;
+                std::error_code rel_ec;
+                const fs::path rel_p = fs::relative(cur, root_dir, rel_ec);
+                if (rel_ec) continue;
+                std::string rel_str = fs_path_to_utf8(rel_p);
+                std::replace(rel_str.begin(), rel_str.end(), '\\', '/');
+                if (used_paths.count(to_lower_ascii(rel_str)) == 0u) {
+                    stale_files.push_back(cur);
+                }
+            }
+            for (const auto& stale : stale_files) {
+                std::error_code rm_ec;
+                fs::remove(stale, rm_ec);
+            }
+        }
+    }
+
+    // 9. Save `*.eproj` manifest
     if (!easy_lang::save_ez_manifest_file(manifest_path, manifest, &out_err)) {
         return false;
     }

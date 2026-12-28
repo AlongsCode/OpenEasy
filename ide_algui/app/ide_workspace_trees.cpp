@@ -112,6 +112,105 @@ void show_unit_type_hint(IdeApp& app, uint32_t data_type, std::string_view fallb
 }
 
 
+bool locate_data_type_in_lib_tree(IdeApp& app, uint32_t data_type, std::string_view fallback_name) {
+    if (!app.lib_tree) return false;
+
+    const core::SdkTypeMeta* tm = (data_type != 0u) ? app.sdk_meta.find_type_by_id(data_type) : nullptr;
+    if (!tm && !fallback_name.empty()) {
+        tm = app.sdk_meta.find_type_by_name(fallback_name);
+    }
+    const uint32_t resolved_dt = tm ? tm->type_id : data_type;
+    const std::string resolved_name = tm ? tm->name : std::string(fallback_name);
+
+    // 若支持库搜索框当前处于过滤状态，先清空筛选并恢复完整支持库树
+    if (app.lib_search) {
+        const char* cur_q = alg_widget_get_text(app.lib_search);
+        if (cur_q && cur_q[0] != '\0') {
+            alg_widget_set_text(app.lib_search, "");
+            populate_library_tree(app);
+        }
+    }
+    if (app.lib_model.nodes.empty()) {
+        populate_library_tree(app);
+    }
+
+    int32_t matched = -1;
+    // 1) 优先按支持库元数据精确 type_id 匹配（hint_kind == 4 为数据类型节点）
+    if (resolved_dt != 0u) {
+        for (size_t i = 0; i < app.lib_model.nodes.size(); ++i) {
+            const auto& nd = app.lib_model.nodes[i];
+            if (nd.hint_kind == 4 && nd.hint_id == resolved_dt) {
+                matched = static_cast<int32_t>(i);
+                break;
+            }
+        }
+    }
+    // 2) 回退按数据类型名称精确匹配
+    if (matched < 0 && !resolved_name.empty()) {
+        for (size_t i = 0; i < app.lib_model.nodes.size(); ++i) {
+            const auto& nd = app.lib_model.nodes[i];
+            if (nd.hint_kind == 4 && nd.label == resolved_name) {
+                matched = static_cast<int32_t>(i);
+                break;
+            }
+        }
+    }
+
+    // 同步刷新底部「提示」文档表格
+    if (tm) {
+        app.dock_status_visible = true;
+        show_ide_hint_doc(app, core::format_lib_datatype_hint(*tm, app.sdk_meta),
+                          core::build_lib_datatype_table(*tm, app.sdk_meta),
+                          /*activate_tab=*/true, /*update_status=*/false);
+    } else if (resolved_dt != 0u || !resolved_name.empty()) {
+        show_unit_type_hint(app, resolved_dt, resolved_name);
+    }
+
+    if (matched < 0) {
+        if (!resolved_name.empty()) {
+            sync_status_and_title(app, ("未在当前已载入支持库树中找到数据类型: " + resolved_name).c_str());
+        }
+        return false;
+    }
+
+    // 切换并显示左侧「支持库」停靠页
+    if (app.dock && app.slot_lib) {
+        app.dock_work_visible = true;
+        algui::DockPane(app.dock).set_pane_visible(app.slot_lib, true).select(app.slot_lib);
+        sync_view_menu_checks(app);
+    }
+
+    // 自顶向下展开全部祖先节点（支持库根 -> 数据类型），并展开该数据类型节点自身以便直接浏览方法/属性/事件
+    std::vector<int32_t> ancestors;
+    for (int32_t p = app.lib_model.nodes[static_cast<size_t>(matched)].parent;
+         p >= 0 && static_cast<size_t>(p) < app.lib_model.nodes.size();
+         p = app.lib_model.nodes[static_cast<size_t>(p)].parent) {
+        ancestors.push_back(p);
+    }
+    algui_tree_begin_update(app.lib_tree);
+    for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+        algui_tree_expand(app.lib_tree, *it, 1);
+    }
+    algui_tree_expand(app.lib_tree, matched, 1);
+    algui_tree_end_update(app.lib_tree);
+
+    algui_tree_set_selected(app.lib_tree, matched);
+    algui_tree_ensure_visible(app.lib_tree, matched);
+    // 将定位到的数据类型节点尽量置顶显示，使其下属方法/属性列表一目了然（对齐原版易语言）
+    alg_rect node_rc{};
+    if (algui_tree_node_rect(app.lib_tree, matched, &node_rc) != 0) {
+        const alg_rect tree_b = alg_widget_get_bounds(app.lib_tree);
+        const float delta = node_rc.y - (tree_b.y + 4.0f);
+        if (delta > 4.0f) {
+            algui_tree_set_scroll(app.lib_tree, std::max(0.0f, algui_tree_scroll(app.lib_tree) + delta));
+        }
+    }
+    alg_widget_set_focus(app.lib_tree);
+    sync_status_and_title(app, ("已在支持库树定位数据类型: " + app.lib_model.nodes[static_cast<size_t>(matched)].label).c_str());
+    return true;
+}
+
+
 std::string format_lib_cmd_tree_detail(const core::SdkCommandMeta& cmd,
                                        const core::SdkMetadataIndex& sdk,
                                        const std::string& lib_disp,

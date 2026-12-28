@@ -199,6 +199,77 @@ void scan_llvm(const fs::path &root, std::vector<Component> &out) {
                        missing, false});
 }
 
+fs::path find_git_executable(const fs::path &root) {
+    const auto portable_git = root / L"tools/git/cmd/git.exe";
+    if (file(root / L"portable") && file(portable_git)) return portable_git;
+    if (auto p = from_path(L"git.exe"); !p.empty()) return p;
+    if (file(portable_git)) return portable_git;
+    const auto local_app = env(L"LOCALAPPDATA");
+    for (const fs::path &cand : {
+             env(L"ProgramFiles") / L"Git/cmd/git.exe",
+             program_files_x86() / L"Git/cmd/git.exe",
+             local_app.empty() ? fs::path{} : (local_app / L"Programs/Git/cmd/git.exe"),
+         }) {
+        if (!cand.empty() && file(cand)) return cand;
+    }
+    return {};
+}
+
+void scan_git(const fs::path &root, std::vector<Component> &out) {
+    const auto git = find_git_executable(root);
+    if (!git.empty()) {
+        out.push_back({L"git", L"Git 版本控制", git.wstring(), Git, true});
+    } else {
+        out.push_back({L"git", L"Git 版本控制 (MinGit)",
+                       L"按需下载官方 MinGit 2.56.1 便携版（~50 MiB，解压至 tools\\git，不污染 PATH）",
+                       Git, false, true});
+    }
+}
+
+void install_mingit_portable(const Context &ctx) {
+    wchar_t system[MAX_PATH]{};
+    const DWORD len = GetSystemDirectoryW(system, MAX_PATH);
+    if (!len || len >= MAX_PATH || !file(fs::path(system) / L"tar.exe"))
+        throw std::runtime_error("需要 Windows 自带的 tar.exe 来解压 MinGit 便携包");
+
+    const fs::path home = ctx.root / L"tools/git";
+    if (file(home / L"cmd/git.exe")) return;
+
+    const fs::path zip = ctx.temp / L"MinGit-2.56.1.2-64-bit.zip";
+    download(ctx,
+             L"https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+             zip, L"e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28");
+    if (ctx.cancelled && ctx.cancelled()) return;
+
+    const fs::path parent = home.parent_path();
+    fs::create_directories(parent);
+    const fs::path staging = parent / (L".openeasy-git-" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code ec;
+    fs::remove_all(staging, ec);
+    if (!fs::create_directory(staging))
+        throw std::runtime_error("临时解压目录被占用，请重试");
+
+    try {
+        ctx.log(L"正在解压 MinGit 便携版到 " + home.wstring());
+        if (ctx.progress) ctx.progress(-1.0f);
+        if (run_hidden(fs::path(system) / L"tar.exe", {L"-xf", zip.wstring(), L"-C", staging.wstring()},
+                       ctx.cancelled) != 0 ||
+            !file(staging / L"cmd/git.exe")) {
+            throw std::runtime_error("MinGit 便携包解压失败或缺少 cmd\\git.exe");
+        }
+        if (ctx.cancelled && ctx.cancelled()) throw std::runtime_error("已取消安装。");
+        if (fs::exists(home, ec)) fs::remove_all(home, ec);
+        fs::rename(staging, home);
+    } catch (...) {
+        fs::remove_all(staging, ec);
+        fs::remove(zip, ec);
+        throw;
+    }
+    fs::remove(zip, ec);
+    if (ctx.progress) ctx.progress(1.0f);
+    ctx.log(L"已安装便携版 Git: " + (home / L"cmd/git.exe").wstring());
+}
+
 } // namespace
 
 void scan_desktop(const fs::path &root, std::vector<Component> &out) {
@@ -228,6 +299,7 @@ void scan_desktop(const fs::path &root, std::vector<Component> &out) {
     out.push_back({L"glibc", L"Linux x64 · glibc 2.28",
                    glibc ? L"随易镜安装" : L"缺少随包链接文件，请重新安装易镜", Linux, glibc,
                    false});
+    scan_git(root, out);
 }
 
 void install_desktop(const Context &ctx, const Component &item) {
@@ -239,6 +311,9 @@ void install_desktop(const Context &ctx, const Component &item) {
         const bool needSdk = sdk_lib().empty() && !local_winsdk_ready(ctx.root);
         if (!needMsvc && !needSdk) return;
         install_msvc_sdk(ctx, needMsvc, needSdk, false);
+        return;
+    } else if (item.id == L"git") {
+        install_mingit_portable(ctx);
         return;
     } else if (item.id == L"llvm") {
         installer = ctx.temp / L"LLVM-21.1.8-win64.exe";

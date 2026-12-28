@@ -1197,18 +1197,25 @@ bool show_context_help_cmd(IdeApp& app) {
     app.sig_help.hide();
     app.hover_tip.hide();
 
-    // 1) 窗体设计器上下文：显示当前选中组件（或主窗体）的完整支持库数据类型/属性/事件文档
+    // 1) 窗体设计器上下文：定位到左侧「支持库」树中的数据类型定义，并同步刷新底部「提示」文档表
     if (is_active_tab_form(app)) {
-        const core::SdkTypeMeta* tm = nullptr;
-        if (app.fne_host.core_loaded() && !app.fne_host.live_units().empty()) {
-            const auto& live = app.fne_host.live_units();
-            const size_t uidx = (app.selected_live_unit < live.size()) ? app.selected_live_unit : 0u;
-            const auto& u = live[uidx];
-            if (u.data_type != 0u) tm = app.sdk_meta.find_type_by_id(u.data_type);
-            if (!tm && uidx == 0u) tm = app.sdk_meta.find_type_by_name("窗口");
+        uint32_t dt = 0u;
+        std::string tname;
+        const auto& units = designer_units(app);
+        if (!units.empty()) {
+            const size_t uidx = (app.selected_live_unit < units.size()) ? app.selected_live_unit : 0u;
+            const auto& u = units[uidx];
+            dt = u.data_type;
+            tname = u.type_name;
+            if (tname.empty() && uidx == 0u) tname = using_universal(app) ? "页面" : "窗口";
         } else {
-            tm = app.sdk_meta.find_type_by_name("窗口");
+            tname = using_universal(app) ? "页面" : "窗口";
         }
+        if (locate_data_type_in_lib_tree(app, dt, tname)) {
+            return true;
+        }
+        const core::SdkTypeMeta* tm = (dt != 0u) ? app.sdk_meta.find_type_by_id(dt) : nullptr;
+        if (!tm && !tname.empty()) tm = app.sdk_meta.find_type_by_name(tname);
         if (tm) {
             app.dock_status_visible = true;
             show_ide_hint_doc(app, core::format_lib_datatype_hint(*tm, app.sdk_meta),
@@ -2460,17 +2467,24 @@ void show_designer_context_menu(IdeApp& app, float wx, float wy) {
                 algui::DockPane(app.dock).set_pane_visible(app.slot_prop, true).select(app.slot_prop);
             }
         });
-        ctx_menu_add(app, -1, "查看组件文档说明", "F1", 0, [&app]() {
-            (void)show_context_help_cmd(app);
+        ctx_menu_add(app, -1, "A.查看数据类型定义", "F1", 0, [&app, dt = u.data_type, tname = u.type_name]() {
+            (void)locate_data_type_in_lib_tree(app, dt, tname);
         });
         algui_menu_add_separator(m, -1);
-    } else if (!using_universal(app) && app.fne_host.core_loaded() && !app.fne_host.live_units().empty()) {
-        ctx_menu_add(app, -1, "转到窗口创建完毕事件", "双击", 0, [&app]() {
-            (void)open_default_unit_event(app, 0);
+    } else if (!designer_units(app).empty()) {
+        const auto& root_u = designer_units(app).front();
+        const uint32_t root_dt = root_u.data_type;
+        const std::string root_tname = !root_u.type_name.empty()
+            ? root_u.type_name
+            : (using_universal(app) ? std::string("页面") : std::string("窗口"));
+        ctx_menu_add(app, -1, "A.查看数据类型定义", "F1", 0, [&app, root_dt, root_tname]() {
+            (void)locate_data_type_in_lib_tree(app, root_dt, root_tname);
         });
-        ctx_menu_add(app, -1, "查看窗口文档说明", "F1", 0, [&app]() {
-            (void)show_context_help_cmd(app);
-        });
+        if (!using_universal(app) && app.fne_host.core_loaded()) {
+            ctx_menu_add(app, -1, "转到窗口创建完毕事件", "双击", 0, [&app]() {
+                (void)open_default_unit_event(app, 0);
+            });
+        }
         algui_menu_add_separator(m, -1);
     }
 
@@ -3096,8 +3110,10 @@ int32_t show_doc_tab_context_menu(IdeApp& app, int32_t tab_idx, float wx, float 
         if (i > tab_idx) has_right_closable = true;
     }
 
-    const std::string hdr = tab.title + (tab.kind == DocTabInfo::Kind::Form ? "  (设计窗)" : "  (代码页)") +
-                            (tab.unsaved ? "  *" : "");
+    const char* kind_tag = (tab.kind == DocTabInfo::Kind::Form) ? "  (设计窗)"
+                         : (tab.kind == DocTabInfo::Kind::Diff) ? "  (差异对比)"
+                                                                : "  (代码页)";
+    const std::string hdr = tab.title + kind_tag + (tab.unsaved ? "  *" : "");
     ctx_menu_add(app, -1, hdr.c_str(), "", ALGUI_MENU_ITEM_DISABLED, nullptr);
     algui_menu_add_separator(m, -1);
 
@@ -3114,14 +3130,16 @@ int32_t show_doc_tab_context_menu(IdeApp& app, int32_t tab_idx, float wx, float 
 
     ctx_menu_add(app, -1, "S.保存工程", "Ctrl+S", 0,
         [&app]() { (void)save_current_project(app, false); });
-    ctx_menu_add(app, -1,
-        tab.kind == DocTabInfo::Kind::Form ? "切换到对应代码页" : "切换到设计窗", "Ctrl+U", 0,
-        [&app, tab_idx]() {
-            select_doc_tab(app, tab_idx);
-            switch_form_and_code_cmd(app);
-        });
-    ctx_menu_add(app, -1, "在左侧程序树中定位", "", 0,
-        [&app, tab_idx]() { (void)locate_doc_tab_in_prog_tree(app, tab_idx); });
+    if (tab.kind != DocTabInfo::Kind::Diff) {
+        ctx_menu_add(app, -1,
+            tab.kind == DocTabInfo::Kind::Form ? "切换到对应代码页" : "切换到设计窗", "Ctrl+U", 0,
+            [&app, tab_idx]() {
+                select_doc_tab(app, tab_idx);
+                switch_form_and_code_cmd(app);
+            });
+        ctx_menu_add(app, -1, "在左侧程序树中定位", "", 0,
+            [&app, tab_idx]() { (void)locate_doc_tab_in_prog_tree(app, tab_idx); });
+    }
 
     algui_menu_add_separator(m, -1);
 

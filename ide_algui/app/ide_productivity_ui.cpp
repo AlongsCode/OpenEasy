@@ -29,9 +29,7 @@ namespace easycore_ide {
 void reload_open_constants_tab(IdeApp& app);
 void reload_open_resources_tab(IdeApp& app);
 
-namespace {
-
-// 通用内联模态对话框宿主
+// 通用内联模态对话框宿主（跨模块复用，供生产力与 Git 云端对话框调用）
 std::unique_ptr<DialogSession> open_inline_decl_dialog(
     IdeApp& app,
     const char* title,
@@ -41,7 +39,7 @@ std::unique_ptr<DialogSession> open_inline_decl_dialog(
     const char* layout_json,
     std::function<void(DialogSession&)> on_setup,
     std::function<void(DialogSession&, const char*, const char*)> on_command,
-    bool show = true) {
+    bool show) {
     auto sess = create_modal_dialog_shell(app.engine, app.window, title, width, height, resizable);
     if (!sess) return nullptr;
 
@@ -103,6 +101,8 @@ std::unique_ptr<DialogSession> open_inline_decl_dialog(
     }
     return sess;
 }
+
+namespace {
 
 std::string format_size_human(uint64_t bytes) {
     char buf[48]{};
@@ -690,7 +690,8 @@ std::unique_ptr<DialogSession> open_backup_history_dialog(IdeApp& app, bool show
           "type": "row",
           "class": "dlg-footer-split",
           "children": [
-            { "type": "label", "id": "bh_info", "class": "dlg-hint", "text": "自动保存与编译前会按时间戳滚动备份，选中任意快照即可打开恢复", "style": { "flex": "1" } },
+            { "type": "label", "id": "bh_info", "class": "dlg-hint", "text": "自动保存与编译前会按时间戳滚动备份，支持选中快照对比代码差异或直接恢复", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "对比差异", "command": "diff_snap", "style": { "width": "86px" } },
             { "type": "button", "class": "dlg-btn-primary", "text": "打开/恢复选中备份", "command": "restore", "style": { "width": "134px" } },
             { "type": "button", "class": "dlg-btn", "text": "关闭", "command": "cancel", "style": { "width": "66px" } }
           ]
@@ -782,6 +783,45 @@ std::unique_ptr<DialogSession> open_backup_history_dialog(IdeApp& app, bool show
                 const auto wp = core::utf8_to_fs_path(dir).wstring();
                 ::ShellExecuteW(nullptr, L"open", wp.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #endif
+            } else if (std::strcmp(cmd, "diff_snap") == 0 && st->app && st->list) {
+                const int32_t sel = algui_list_view_selected(st->list);
+                if (sel < 0 || static_cast<size_t>(sel) >= st->items.size()) {
+                    show_ide_toast(*st->app, "请先选择一份历史快照", 1);
+                    return;
+                }
+                IdeApp* a = st->app;
+                const auto snap = st->items[static_cast<size_t>(sel)];
+                (void)sync_all_code_editors_to_doc(*a, CodeSync::Changes);
+                core::IdeProjectDoc bak_doc;
+                std::string err;
+                if (!core::load_project_from_file(snap.path_utf8, {}, bak_doc, err)) {
+                    show_ide_toast(*a, "无法读取历史快照进行对比：" + err, 2);
+                    return;
+                }
+                auto build_project_text = [&](const eobjparse::Project& raw) {
+                    std::string out;
+                    const std::string g = ec::core::format_globals_source(raw);
+                    if (!g.empty()) out += "// === 全局变量 ===\n" + g + "\n";
+                    for (size_t i = 0; i < raw.program.assemblies.size(); ++i) {
+                        out += "// === " + raw.program.assemblies[i].name + " ===\n";
+                        out += ec::core::format_assembly_source(raw, i, &a->sdk_meta);
+                        if (!out.empty() && out.back() != '\n') out.push_back('\n');
+                        out.push_back('\n');
+                    }
+                    return out;
+                };
+                DiffTabRequest req;
+                req.key = "diff:backup:" + snap.file_name;
+                req.tab_title = "备份对比 · " + snap.timestamp_label;
+                req.left_label = "历史快照: " + snap.file_name + " (" + snap.timestamp_label + ")";
+                req.right_label = "当前工程工作区";
+                req.left_text = build_project_text(bak_doc.raw);
+                req.right_text = build_project_text(a->project_doc.raw);
+                req.side_by_side = true;
+                sess.request_close();
+                defer_ui_task(*a, [a, req = std::move(req)]() mutable {
+                    open_or_update_diff_tab(*a, std::move(req));
+                });
             } else if ((std::strcmp(cmd, "restore") == 0 || std::strcmp(cmd, "ok") == 0) && st->app && st->list) {
                 const int32_t sel = algui_list_view_selected(st->list);
                 if (sel >= 0 && static_cast<size_t>(sel) < st->items.size()) {

@@ -957,6 +957,205 @@ int run_self_test(IdeApp& app) {
         }
     }
 
+    // 25. 支持库树点击子节点展开箭头不得误收起已选父节点，也不得点击自选子节点箭头后立刻回弹
+    if (app.dock && app.slot_lib && app.lib_tree && app.window) {
+        algui::DockPane(app.dock).set_pane_visible(app.slot_lib, true).select(app.slot_lib);
+        alg_window_inject_tick(app.window, 16.0f);
+        int32_t parent_id = -1;
+        int32_t child_id = -1;
+        for (size_t i = 0; i < app.lib_model.nodes.size(); ++i) {
+            const int32_t nid = static_cast<int32_t>(i);
+            if (app.lib_model.nodes[i].parent == -1 && algui_tree_child_count(app.lib_tree, nid) > 0) {
+                for (size_t j = 0; j < app.lib_model.nodes.size(); ++j) {
+                    const int32_t cid = static_cast<int32_t>(j);
+                    if (app.lib_model.nodes[j].parent == nid && algui_tree_child_count(app.lib_tree, cid) > 0) {
+                        parent_id = nid;
+                        child_id = cid;
+                        break;
+                    }
+                }
+                if (child_id >= 0) break;
+            }
+        }
+        bool lib_chevron_ok = false;
+        if (parent_id >= 0 && child_id >= 0) {
+            algui_tree_collapse_all(app.lib_tree);
+            algui_tree_expand(app.lib_tree, parent_id, 1);
+            algui_tree_expand(app.lib_tree, child_id, 0);
+            algui_tree_set_selected(app.lib_tree, parent_id);
+            alg_window_inject_tick(app.window, 16.0f);
+            alg_rect cb{};
+            if (algui_tree_expand_rect(app.lib_tree, child_id, &cb)) {
+                const float mx = cb.x + cb.w * 0.5f;
+                const float my = cb.y + cb.h * 0.5f;
+                alg_window_inject_mouse(app.window, 0, mx, my);
+                alg_window_inject_mouse(app.window, 1, mx, my);
+                alg_window_inject_mouse(app.window, 2, mx, my);
+                const bool step1 = algui_tree_is_expanded(app.lib_tree, parent_id) == 1 &&
+                                   algui_tree_is_expanded(app.lib_tree, child_id) == 1 &&
+                                   algui_tree_selected(app.lib_tree) == parent_id;
+                // 选中该子分类后点它自己的展开箭头应稳定收起，不再因 mouse-up activate 立刻回弹展开
+                algui_tree_set_selected(app.lib_tree, child_id);
+                alg_window_inject_tick(app.window, 16.0f);
+                algui_tree_expand_rect(app.lib_tree, child_id, &cb);
+                const float mx2 = cb.x + cb.w * 0.5f;
+                const float my2 = cb.y + cb.h * 0.5f;
+                alg_window_inject_mouse(app.window, 0, mx2, my2);
+                alg_window_inject_mouse(app.window, 1, mx2, my2);
+                alg_window_inject_mouse(app.window, 2, mx2, my2);
+                const bool step2 = algui_tree_is_expanded(app.lib_tree, parent_id) == 1 &&
+                                   algui_tree_is_expanded(app.lib_tree, child_id) == 0;
+                lib_chevron_ok = step1 && step2;
+            }
+        }
+        req(lib_chevron_ok, "支持库树点击子分类展开箭头不误折叠已选父节点且不回弹");
+    }
+
+    // 26. 代码编辑器中修改子程序/局部变量声明名时，所有同作用域引用自动同步更新
+    if (app.code_editor && app.window) {
+        select_doc_tab(app, 1);
+        const std::string saved_src = export_code_editor_utf8(app.code_editor);
+        const char* rename_src =
+            ".版本 2\n"
+            ".程序集 同步测试集\n"
+            ".子程序 旧辅助函数, 整数型\n"
+            ".参数 入参, 整数型\n"
+            ".局部变量 旧局, 整数型\n"
+            "旧局 ＝ 入参 ＋ 1\n"
+            "返回 (旧局)\n"
+            ".子程序 主调\n"
+            ".局部变量 旧局, 整数型\n"
+            "旧局 ＝ 旧辅助函数 (10)\n"
+            "调试输出 (“旧辅助函数”, 旧局) ' 旧辅助函数 (99)\n";
+        int32_t r_err = 0;
+        bool sync_rename_ok = false;
+        if (algui_code_editor_load_source(app.code_editor, rename_src, &r_err)) {
+            int32_t sub_row = -1;
+            int32_t loc_row = -1;
+            const int32_t rc = algui_code_editor_row_count(app.code_editor);
+            for (int32_t r = 0; r < rc; ++r) {
+                const int32_t dk = algui_code_editor_row_decl_kind(app.code_editor, r);
+                const char* ct = algui_code_editor_cell_text(app.code_editor, r, 0);
+                if (dk == ALGUI_CODE_DECL_SUB && ct && std::strcmp(ct, "旧辅助函数") == 0) sub_row = r;
+                if (dk == ALGUI_CODE_DECL_LOCAL && loc_row < 0 && ct && std::strcmp(ct, "旧局") == 0) loc_row = r;
+            }
+            if (sub_row >= 0 && loc_row >= 0) {
+                // 改名子程序：旧辅助函数 -> 新辅助函数
+                algui_code_editor_focus_cell(app.code_editor, sub_row, 0, 1);
+                algui_code_editor_set_active_text(app.code_editor, "新辅助函数");
+                alg_window_inject_key_ex(app.window, ALG_KEY_TAB, 0, 0, 0);
+                const std::string after_sub = export_code_editor_utf8(app.code_editor);
+                const bool sub_synced =
+                    after_sub.find("旧局 ＝ 新辅助函数 (10)") != std::string::npos &&
+                    after_sub.find("“旧辅助函数”") != std::string::npos &&
+                    after_sub.find("' 旧辅助函数 (99)") != std::string::npos;
+
+                // 改名第一个子程序的局部变量：旧局 -> 临时和（不影响“主调”里的同名旧局）
+                algui_code_editor_focus_cell(app.code_editor, loc_row, 0, 1);
+                algui_code_editor_set_active_text(app.code_editor, "临时和");
+                alg_window_inject_key_ex(app.window, ALG_KEY_TAB, 0, 0, 0);
+                const std::string after_loc = export_code_editor_utf8(app.code_editor);
+                const bool loc_synced =
+                    after_loc.find("临时和 ＝ 入参 ＋ 1") != std::string::npos &&
+                    after_loc.find("返回 (临时和)") != std::string::npos &&
+                    after_loc.find("旧局 ＝ 新辅助函数 (10)") != std::string::npos;
+                sync_rename_ok = sub_synced && loc_synced;
+            }
+            if (!saved_src.empty()) {
+                (void)algui_code_editor_load_source(app.code_editor, saved_src.c_str(), &r_err);
+            }
+        }
+        req(sync_rename_ok, "代码页修改子程序/局部变量名时自动同步同作用域引用并保护字符串与注释");
+    }
+
+    // 27. 设计器右键「查看数据类型定义」精准定位左侧支持库树并自动展开该数据类型节点
+    // 前序用例末尾关闭了无窗 Linux 工程回到空工作区，这里重新创建窗口工程以恢复完整工作区与 win32.fne
+#ifdef _WIN32
+    create_new_project_in_workspace(app, core::ProjectTemplateKind::WinForm, "自检窗口工程");
+#else
+    create_new_project_in_workspace(app, core::ProjectTemplateKind::LinuxConsole, "自检控制台工程");
+#endif
+    alg_window_inject_tick(app.window, 16.0f);
+
+    if (app.dock && app.slot_lib && app.lib_tree && app.window) {
+        std::string target_type = "窗口";
+        if (!app.sdk_meta.find_type_by_name(target_type)) {
+            for (const auto& nd : app.lib_model.nodes) {
+                if (nd.hint_kind == 4 && !nd.kids.empty() && !nd.label.empty()) {
+                    target_type = nd.label;
+                    break;
+                }
+            }
+        }
+        algui::DockPane(app.dock).select(app.slot_prog);
+        algui_tree_collapse_all(app.lib_tree);
+        const bool loc_ok = locate_data_type_in_lib_tree(app, 0u, target_type);
+        const int32_t sel_id = algui_tree_selected(app.lib_tree);
+        const bool exp_ok = (sel_id >= 0 && algui_tree_is_expanded(app.lib_tree, sel_id) == 1);
+        const bool dock_ok = (algui_dock_selected(app.dock, app.slot_lib) == app.slot_lib);
+        const bool node_ok =
+            loc_ok && sel_id >= 0 && static_cast<size_t>(sel_id) < app.lib_model.nodes.size() &&
+            app.lib_model.nodes[static_cast<size_t>(sel_id)].label == target_type &&
+            app.lib_model.nodes[static_cast<size_t>(sel_id)].hint_kind == 4 &&
+            exp_ok && dock_ok;
+        if (!node_ok) {
+            std::printf("  [diag #27] target=%s loc_ok=%d sel_id=%d label=%s hk=%d exp=%d dock_ok=%d\n",
+                        target_type.c_str(), loc_ok ? 1 : 0, sel_id,
+                        (sel_id >= 0 && static_cast<size_t>(sel_id) < app.lib_model.nodes.size())
+                            ? app.lib_model.nodes[static_cast<size_t>(sel_id)].label.c_str() : "<none>",
+                        (sel_id >= 0 && static_cast<size_t>(sel_id) < app.lib_model.nodes.size())
+                            ? app.lib_model.nodes[static_cast<size_t>(sel_id)].hint_kind : -1,
+                        exp_ok ? 1 : 0, dock_ok ? 1 : 0);
+        }
+        req(node_ok, "设计器查看数据类型定义自动切到支持库树、选中并展开对应数据类型节点");
+    }
+
+    // 28. 原生 Diff 差异对比页签与 Git 云端配置/发布/克隆对话框无头挂载校验
+    if (app.doc_tabs && app.window) {
+        const size_t before_tabs = app.doc_list.size();
+        DiffTabRequest dreq;
+        dreq.key = "diff:selftest:demo";
+        dreq.tab_title = "差异测试 · 主程序.ez";
+        dreq.left_label = "HEAD (旧版)";
+        dreq.right_label = "工作区 (新版)";
+        dreq.left_text = ".版本 2\n.程序集 主程序\n调试输出 (“旧”)\n";
+        dreq.right_text = ".版本 2\n.程序集 主程序\n调试输出 (“新”)\n";
+        dreq.side_by_side = true;
+        open_or_update_diff_tab(app, dreq);
+        alg_window_inject_tick(app.window, 16.0f);
+        const int32_t diff_idx = algui_tab_selected(app.doc_tabs);
+        const bool diff_open_ok =
+            app.doc_list.size() == before_tabs + 1 && diff_idx >= 0 &&
+            static_cast<size_t>(diff_idx) < app.doc_list.size() &&
+            app.doc_list[static_cast<size_t>(diff_idx)].kind == DocTabInfo::Kind::Diff;
+        // 同 key 原地刷新不重复新建页签
+        dreq.side_by_side = false;
+        open_or_update_diff_tab(app, dreq);
+        const bool diff_reuse_ok = (app.doc_list.size() == before_tabs + 1);
+        const bool diff_close_ok = close_doc_tab_at(app, diff_idx) && app.doc_list.size() == before_tabs;
+
+        auto dlg_acc = open_git_accounts_dialog(app, false);
+        auto dlg_pub = open_git_publish_dialog(app, false);
+        auto dlg_cln = open_git_clone_dialog(app, false);
+        const bool dlgs_ok =
+            dlg_acc && dlg_acc->decl_doc.ok() && dlg_acc->decl_doc.warning_count() == 0 &&
+            dlg_pub && dlg_pub->decl_doc.ok() && dlg_pub->decl_doc.warning_count() == 0 &&
+            dlg_cln && dlg_cln->decl_doc.ok() && dlg_cln->decl_doc.warning_count() == 0;
+        if (!(diff_open_ok && diff_reuse_ok && diff_close_ok && dlgs_ok)) {
+            std::printf("  [diag #28] empty=%d open=%d reuse=%d close=%d diff_idx=%d tabs=%zu acc=%d(%d) pub=%d(%d) cln=%d(%d)\n",
+                        app.empty_workspace ? 1 : 0, diff_open_ok ? 1 : 0, diff_reuse_ok ? 1 : 0,
+                        diff_close_ok ? 1 : 0, diff_idx, app.doc_list.size(),
+                        dlg_acc && dlg_acc->decl_doc.ok() ? 1 : 0, dlg_acc ? dlg_acc->decl_doc.warning_count() : -1,
+                        dlg_pub && dlg_pub->decl_doc.ok() ? 1 : 0, dlg_pub ? dlg_pub->decl_doc.warning_count() : -1,
+                        dlg_cln && dlg_cln->decl_doc.ok() ? 1 : 0, dlg_cln ? dlg_cln->decl_doc.warning_count() : -1);
+        }
+        req(diff_open_ok && diff_reuse_ok && diff_close_ok && dlgs_ok,
+            "原生 Diff 对比页签开关/刷新与 GitHub/Gitee 云端对话框零诊断挂载");
+    }
+    app.project_doc.dirty = false;
+    clear_all_doc_tabs_unsaved(app);
+    close_current_project_cmd(app);
+
     std::printf("[easycore_ide] %s\n", ctx.ok ? "self-test OK" : "self-test FAILED");
     return ctx.ok ? 0 : 1;
 }
@@ -1098,8 +1297,10 @@ int main(int argc, char** argv) {
     }
 
     easycore_ide::shutdown_ai_panel(app);
+    easycore_ide::shutdown_git_panel(app);
     easycore_ide::stop_mouse_gesture_timer(app);
     easycore_ide::stop_async_live_check(app);
+    easycore_ide::stop_async_desktop_build(app);
     easycore_ide::stop_async_probe_libraries(app);
     if (app.auto_save_timer) alg_timer_cancel(engine, app.auto_save_timer);
     (void)app.debug_session.stop();

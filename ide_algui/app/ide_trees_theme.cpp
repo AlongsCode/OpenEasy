@@ -774,7 +774,9 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
             })) {
             (void)sync_active_form_to_doc(app);
         }
-        app.last_code_tab_index = tab_idx;
+        if (app.doc_list[static_cast<size_t>(tab_idx)].kind == DocTabInfo::Kind::Code) {
+            app.last_code_tab_index = tab_idx;
+        }
     }
     // 窗口组件箱：设计页显示、代码页隐藏；对齐工具条与设计器页面绑定显示/隐藏（悬浮窗不自动隐藏）
     if (app.dock && app.slot_toolbox && !toolbox_floating) {
@@ -1203,6 +1205,8 @@ void apply_ide_theme(IdeApp& app) {
     refresh_win32_dsl_panel_theme(app);
     universal::refresh_theme(app);
     refresh_ai_panel_theme(app);
+    refresh_git_panel_theme(app);
+    refresh_all_diff_tabs_theme(app);
     if (auto r = alg_window_root(app.window)) alg_widget_invalidate(r);
 }
 

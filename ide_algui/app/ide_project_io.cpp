@@ -306,7 +306,7 @@ bool sync_code_tab_to_doc(IdeApp& app, size_t tab_idx, CodeSync mode, bool retry
 }
 
 
-bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode) {
+bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode, bool defer_closed_ez) {
     if (!app.project_doc.loaded || app.safe_view_only || app.debug_readonly) return true;
 
     if (using_universal(app) && !universal::apply_source(app)) return false;
@@ -314,10 +314,14 @@ bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode) {
     std::unordered_set<uint32_t> retry;
     const auto& program = app.project_doc.raw.program;
     if (mode == CodeSync::Build) {
-        for (const auto& h : program.handlers)
+        for (const auto& h : program.handlers) {
+            if (defer_closed_ez && core::is_deferred_ez_assembly(app.project_doc.path_utf8, h.assembly))
+                continue;
             if (core::count_pending_statements(h)) retry.insert(h.assembly);
+        }
     }
     const bool need_materialize_deferred =
+        !defer_closed_ez &&
         (mode == CodeSync::Build || mode == CodeSync::Save) &&
         core::has_deferred_ez_assemblies(app.project_doc.path_utf8);
     bool any_dirty = mode == CodeSync::Save || !retry.empty() || need_materialize_deferred;
@@ -362,7 +366,8 @@ bool sync_all_code_editors_to_doc(IdeApp& app, CodeSync mode) {
             const uint32_t asm_id = index < program.assemblies.size() ? program.assemblies[index].id : 0u;
             const bool pending = asm_id != 0u &&
                                  (retry.count(asm_id) > 0u ||
-                                  ((mode == CodeSync::Build || mode == CodeSync::Save) &&
+                                  (!defer_closed_ez &&
+                                   (mode == CodeSync::Build || mode == CodeSync::Save) &&
                                    core::is_deferred_ez_assembly(app.project_doc.path_utf8, asm_id)));
             if (!sync_code_tab_to_doc(app, i, mode, pending)) all_ok = false;
         }
@@ -1676,6 +1681,10 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
     universal::reset(app);
     while (app.doc_tabs && algui_tab_count(app.doc_tabs) > 2) {
         const int32_t last = algui_tab_count(app.doc_tabs) - 1;
+        if (last >= 0 && static_cast<size_t>(last) < app.doc_list.size() &&
+            app.doc_list[static_cast<size_t>(last)].kind == DocTabInfo::Kind::Diff) {
+            release_diff_tab_state(app.doc_list[static_cast<size_t>(last)].page);
+        }
         algui_tab_close_page(app.doc_tabs, last);
         if (app.doc_list.size() > 2) app.doc_list.pop_back();
     }
@@ -1965,6 +1974,7 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
             });
         }
     }
+    refresh_git_panel_status(app, true);
 }
 
 
@@ -3555,7 +3565,7 @@ bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit
         const int32_t sel_tab = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
         for (size_t i = 0; i < app.doc_list.size(); ++i) {
             const auto& d = app.doc_list[i];
-            if (d.key.empty()) continue;
+            if (d.key.empty() || d.kind == DocTabInfo::Kind::Diff) continue;
             easy_lang::EzOpenTab ot;
             ot.file = d.key;
             ot.kind = (d.kind == DocTabInfo::Kind::Form) ? "ui" : "code";
@@ -3606,6 +3616,7 @@ bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit
         sync_status_and_title(app, ("已保存: " + app.project_doc.path_utf8).c_str());
         show_ide_toast(app, "已保存 e26 工程", 1);
         revalidate_all_code_tabs(app);
+        refresh_git_panel_status(app, false);
         if (on_finished) on_finished(true);
         return true;
     }
@@ -3654,6 +3665,7 @@ bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit
     log_out(app, ALG_CONSOLE_INFO, detail);
     sync_status_and_title(app, ("已保存: " + app.project_doc.path_utf8 + pending_info).c_str());
     show_ide_toast(app, "已保存工程", 1);
+    refresh_git_panel_status(app, false);
     if (on_finished) on_finished(true);
     return true;
 }
@@ -4110,14 +4122,176 @@ void poll_android_build(IdeApp& app) {
     }
 }
 
+struct IdeApp::DesktopBuildWorker {
+    IdeApp*               app = nullptr;
+    alg_engine            engine = 0;
+    std::atomic<bool>     alive{true};
+    std::atomic<bool>     running{false};
+    std::atomic<uint64_t> active_gen{0};
+    std::mutex            mtx;
+    std::thread           worker;
+};
+
+namespace {
+
+struct DesktopBuildLogPayload {
+    std::weak_ptr<IdeApp::DesktopBuildWorker> worker;
+    uint64_t                                  gen = 0;
+    std::string                               line;
+};
+
+struct DesktopBuildMaterializedAsm {
+    uint32_t                                    asm_id = 0;
+    std::vector<eobjparse::sections::Handler>   handlers;
+};
+
+struct DesktopBuildDonePayload {
+    std::weak_ptr<IdeApp::DesktopBuildWorker>       worker;
+    uint64_t                                        gen = 0;
+    std::array<eobjparse::u8, 16>                   project_guid{};
+    std::string                                     project_path;
+    bool                                            deferred_ok = true;
+    std::vector<core::BuildDiagnostic>              deferred_diags;
+    std::vector<std::string>                        deferred_log_lines;
+    std::vector<DesktopBuildMaterializedAsm>        materialized_asms;
+    core::BuildResult                               res;
+    std::function<void(const core::BuildResult&)>   on_async_finished;
+};
+
+void ALG_CALL release_desktop_build_log_payload(void* user) {
+    delete static_cast<DesktopBuildLogPayload*>(user);
+}
+
+void ALG_CALL apply_desktop_build_log_on_ui(void* user) {
+    auto* p = static_cast<DesktopBuildLogPayload*>(user);
+    if (!p) return;
+    auto w = p->worker.lock();
+    if (!w || !w->alive.load(std::memory_order_acquire) || !w->app) return;
+    if (w->active_gen.load(std::memory_order_acquire) != p->gen) return;
+    log_build_line(*w->app, p->line);
+}
+
+void ALG_CALL release_desktop_build_done_payload(void* user) {
+    delete static_cast<DesktopBuildDonePayload*>(user);
+}
+
+void ALG_CALL apply_desktop_build_done_on_ui(void* user) {
+    auto* p = static_cast<DesktopBuildDonePayload*>(user);
+    if (!p) return;
+    auto w = p->worker.lock();
+    if (!w || !w->alive.load(std::memory_order_acquire) || !w->app) return;
+    if (w->active_gen.load(std::memory_order_acquire) != p->gen) return;
+
+    {
+        std::thread finished;
+        {
+            std::lock_guard<std::mutex> lk(w->mtx);
+            finished = std::move(w->worker);
+        }
+        if (finished.joinable()) finished.join();
+    }
+    w->running.store(false, std::memory_order_release);
+
+    IdeApp& app = *w->app;
+    const bool same_project =
+        app.project_doc.loaded &&
+        app.project_doc.raw.program.programGuid == p->project_guid &&
+        app.project_doc.path_utf8 == p->project_path;
+    if (!same_project) {
+        sync_toolbar_state(app);
+        return;
+    }
+
+    // 回填已在后台完成实体化的惰性 e26 程序集，避免后续编译重复编译。
+    if (!p->materialized_asms.empty()) {
+        std::unordered_set<uint32_t> dirty_asm_ids;
+        for (const auto& d : app.doc_list) {
+            if (d.kind == DocTabInfo::Kind::Code && d.dirty && d.asm_index >= 0 &&
+                static_cast<size_t>(d.asm_index) < app.project_doc.raw.program.assemblies.size()) {
+                dirty_asm_ids.insert(
+                    app.project_doc.raw.program.assemblies[static_cast<size_t>(d.asm_index)].id);
+            }
+        }
+        auto& handlers = app.project_doc.raw.program.handlers;
+        for (auto& m : p->materialized_asms) {
+            if (dirty_asm_ids.count(m.asm_id) > 0u) continue;
+            if (!core::is_deferred_ez_assembly(app.project_doc.path_utf8, m.asm_id)) continue;
+            std::vector<size_t> idxs;
+            for (size_t hi = 0; hi < handlers.size(); ++hi) {
+                if (handlers[hi].assembly == m.asm_id) idxs.push_back(hi);
+            }
+            if (idxs.size() != m.handlers.size()) continue;
+            bool ids_match = true;
+            for (size_t k = 0; k < idxs.size(); ++k) {
+                if (handlers[idxs[k]].id != m.handlers[k].id) {
+                    ids_match = false;
+                    break;
+                }
+            }
+            if (!ids_match) continue;
+            for (size_t k = 0; k < idxs.size(); ++k) {
+                handlers[idxs[k]] = std::move(m.handlers[k]);
+            }
+            core::clear_deferred_ez_assembly(app.project_doc.path_utf8, m.asm_id);
+        }
+    }
+
+    if (!p->deferred_ok) {
+        for (const auto& line : p->deferred_log_lines) {
+            log_build_line(app, line);
+        }
+        app.build_diagnostics = p->deferred_diags;
+        rebuild_error_list(app);
+        if (app.dock && app.slot_errors) {
+            algui::DockPane(app.dock).set_pane_visible(app.slot_errors, true).select(app.slot_errors);
+        }
+        sync_status_and_title(app, "代码页编译检查失败，请查看错误列表");
+        show_ide_toast(app, "编译失败，请查看错误列表", 3);
+        sync_toolbar_state(app);
+        if (p->on_async_finished) p->on_async_finished(p->res);
+        return;
+    }
+
+    finish_project_build(app, p->res);
+    sync_toolbar_state(app);
+    if (p->on_async_finished) p->on_async_finished(p->res);
+}
+
+} // namespace
+
+bool is_desktop_build_active(const IdeApp& app) noexcept {
+    return app.desktop_build_worker &&
+           app.desktop_build_worker->running.load(std::memory_order_acquire);
+}
+
+void stop_async_desktop_build(IdeApp& app) {
+    auto w = std::move(app.desktop_build_worker);
+    if (!w) return;
+    w->alive.store(false, std::memory_order_release);
+    w->active_gen.fetch_add(1, std::memory_order_acq_rel);
+    std::thread t;
+    {
+        std::lock_guard<std::mutex> lk(w->mtx);
+        t = std::move(w->worker);
+    }
+    if (t.joinable()) t.join();
+    w->running.store(false, std::memory_order_release);
+}
+
 core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
                                         const std::string& explicit_output,
                                         int arch_override,
                                         std::function<void()> resume_after_repair,
-                                        const std::string& android_device) {
+                                        const std::string& android_device,
+                                        std::function<void(const core::BuildResult&)> on_async_finished) {
     core::BuildResult fail;
     if (app.debug_readonly) {
         fail.summary = "请先结束调试，再重新编译工程。";
+        log_out(app, ALG_CONSOLE_WARN, fail.summary);
+        return fail;
+    }
+    if (is_desktop_build_active(app)) {
+        fail.summary = "正在编译工程，请等待当前编译完成。";
         log_out(app, ALG_CONSOLE_WARN, fail.summary);
         return fail;
     }
@@ -4140,7 +4314,16 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
             return fail;
         }
     }
-    if (!sync_all_code_editors_to_doc(app, CodeSync::Build)) {
+
+    const core::BuildArch eff_arch = arch_override >= 0 && arch_override <= 5
+        ? static_cast<core::BuildArch>(arch_override) : effective_build_arch(app);
+    const bool use_async_desktop =
+        !app.suppress_mru_persist &&
+        app.engine != 0 &&
+        !core::is_android_arch(eff_arch) &&
+        app.project_doc.source_statement_issues.empty();
+
+    if (!sync_all_code_editors_to_doc(app, CodeSync::Build, /*defer_closed_ez=*/use_async_desktop)) {
         fail.summary = "代码页编译检查失败，请查看错误列表";
         fail.diagnostics = app.build_diagnostics;
         return fail;
@@ -4155,8 +4338,7 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
 
     core::BuildRequest req;
     req.mode = mode;
-    req.arch = arch_override >= 0 && arch_override <= 5
-        ? static_cast<core::BuildArch>(arch_override) : effective_build_arch(app);
+    req.arch = eff_arch;
     req.android_device = android_device;
     if (core::is_android_arch(req.arch) && mode != core::BuildMode::Debug && android_passwords_match(app))
         req.android_signing_input = app.android_signing.input;
@@ -4196,6 +4378,145 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
         set_debug_readonly(app, true);
         sync_status_and_title(app, queued.summary.c_str());
         arm_debug_ticker(app);
+        return queued;
+    }
+
+    if (use_async_desktop) {
+        if (!app.desktop_build_worker) {
+            auto w = std::make_shared<IdeApp::DesktopBuildWorker>();
+            w->app = &app;
+            w->engine = app.engine;
+            app.desktop_build_worker = std::move(w);
+        }
+        auto w = app.desktop_build_worker;
+        {
+            std::thread prev;
+            {
+                std::lock_guard<std::mutex> lk(w->mtx);
+                prev = std::move(w->worker);
+            }
+            if (prev.joinable()) prev.join();
+        }
+
+        std::vector<size_t> deferred_asm_indices;
+        if (core::has_deferred_ez_assemblies(app.project_doc.path_utf8)) {
+            for (size_t ai = 0; ai < app.project_doc.raw.program.assemblies.size(); ++ai) {
+                const uint32_t asm_id = app.project_doc.raw.program.assemblies[ai].id;
+                if (core::is_deferred_ez_assembly(app.project_doc.path_utf8, asm_id)) {
+                    deferred_asm_indices.push_back(ai);
+                }
+            }
+        }
+
+        core::IdeProjectDoc doc_copy = app.project_doc;
+        core::SdkMetadataIndex sdk_copy;
+        if (!deferred_asm_indices.empty()) sdk_copy = app.sdk_meta;
+        const auto project_guid = app.project_doc.raw.program.programGuid;
+        const std::string project_path = app.project_doc.path_utf8;
+        const std::string proj_name = app.project_doc.raw.userInfo.programName.empty()
+            ? "当前工程" : app.project_doc.raw.userInfo.programName;
+        const uint64_t gen = w->active_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+        w->running.store(true, std::memory_order_release);
+
+        std::weak_ptr<IdeApp::DesktopBuildWorker> weak_w = w;
+        alg_engine engine = w->engine;
+        {
+            std::lock_guard<std::mutex> lk(w->mtx);
+            w->worker = std::thread(
+                [weak_w, engine, gen, doc_copy = std::move(doc_copy), sdk_copy = std::move(sdk_copy),
+                 deferred_asm_indices = std::move(deferred_asm_indices),
+                 req = std::move(req), project_guid, project_path, proj_name,
+                 on_async_finished = std::move(on_async_finished)]() mutable {
+                    auto* done = new DesktopBuildDonePayload();
+                    done->worker = weak_w;
+                    done->gen = gen;
+                    done->project_guid = project_guid;
+                    done->project_path = project_path;
+                    done->on_async_finished = std::move(on_async_finished);
+
+                    // 1. 后台实体化尚未展开的惰性 e26 程序集，不阻塞 UI 线程。
+                    for (size_t ai : deferred_asm_indices) {
+                        auto locked = weak_w.lock();
+                        if (!locked || !locked->alive.load(std::memory_order_acquire) ||
+                            locked->active_gen.load(std::memory_order_acquire) != gen) {
+                            delete done;
+                            return;
+                        }
+                        if (ai >= doc_copy.raw.program.assemblies.size()) continue;
+                        const uint32_t asm_id = doc_copy.raw.program.assemblies[ai].id;
+                        const std::string asm_title = doc_copy.raw.program.assemblies[ai].name.empty()
+                            ? ("程序集" + std::to_string(ai + 1))
+                            : doc_copy.raw.program.assemblies[ai].name;
+                        const std::string asm_src = ec::core::format_assembly_source(doc_copy.raw, ai, &sdk_copy);
+                        core::CodeCommitResult cres;
+                        const bool committed = core::commit_assembly_source(
+                            doc_copy.raw, ai, asm_src, sdk_copy, cres,
+                            core::StatementPolicy::RequireCompiled);
+                        for (const auto& d : cres.diagnostics) {
+                            core::BuildDiagnostic bd;
+                            bd.kind = d.kind;
+                            bd.code = d.code.empty() ? (d.kind == 1 ? "W2001" : "E2001") : d.code;
+                            bd.message = d.sub_name.empty() ? d.message : ("[" + d.sub_name + "] " + d.message);
+                            bd.project = proj_name;
+                            bd.file = asm_title;
+                            bd.line = d.line;
+                            done->deferred_log_lines.push_back(
+                                std::string(d.kind == 1 ? "[警告] 代码检查警告 (" : "[错误] 代码编译错误 (") +
+                                asm_title + ":" + std::to_string(bd.line) + "): " + d.message);
+                            done->deferred_diags.push_back(std::move(bd));
+                        }
+                        if (committed && cres.ok) {
+                            DesktopBuildMaterializedAsm m;
+                            m.asm_id = asm_id;
+                            for (const auto& h : doc_copy.raw.program.handlers) {
+                                if (h.assembly == asm_id) m.handlers.push_back(h);
+                            }
+                            done->materialized_asms.push_back(std::move(m));
+                        } else {
+                            done->deferred_ok = false;
+                        }
+                    }
+
+                    // 2. 后台执行 easycl 编译并实时流式投递输出日志到 UI 线程。
+                    if (done->deferred_ok) {
+                        done->res = core::run_easycl_build(doc_copy, req,
+                            [weak_w, engine, gen](const std::string& line) {
+                                auto locked = weak_w.lock();
+                                if (!locked || !locked->alive.load(std::memory_order_acquire) ||
+                                    locked->active_gen.load(std::memory_order_acquire) != gen) {
+                                    return;
+                                }
+                                auto* lp = new DesktopBuildLogPayload{weak_w, gen, line};
+                                if (!alg_engine_post_ex(engine, &apply_desktop_build_log_on_ui, lp,
+                                                        &release_desktop_build_log_payload)) {
+                                    delete lp;
+                                }
+                            });
+                    } else {
+                        done->res.ok = false;
+                        done->res.summary = "代码页编译检查失败，请查看错误列表";
+                        done->res.diagnostics = done->deferred_diags;
+                    }
+
+                    auto locked = weak_w.lock();
+                    if (!locked || !locked->alive.load(std::memory_order_acquire) ||
+                        locked->active_gen.load(std::memory_order_acquire) != gen) {
+                        delete done;
+                        return;
+                    }
+                    if (!alg_engine_post_ex(engine, &apply_desktop_build_done_on_ui, done,
+                                            &release_desktop_build_done_payload)) {
+                        locked->running.store(false, std::memory_order_release);
+                        delete done;
+                    }
+                });
+        }
+
+        core::BuildResult queued;
+        queued.queued = true;
+        queued.summary = "正在编译工程…";
+        sync_status_and_title(app, queued.summary.c_str());
+        sync_toolbar_state(app);
         return queued;
     }
 

@@ -2804,7 +2804,7 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
             }
 
             if (starts_with_directive(t, ".子程序")) {
-                const auto f = split_decl_columns(t.substr(std::string_view(".子程序").size()), 5);
+                const auto f = split_decl_columns(t.substr(std::string_view(".子程序").size()), 4);
                 if (f.empty() || f[0].empty()) continue;
 
                 if (cur_asm_idx == std::string::npos) {
@@ -2839,11 +2839,9 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                 if (proj.program.assemblies[cur_asm_idx].IsWindow() && h.name.starts_with("_")) {
                     h.flags |= 0x04u;
                 }
+                // .子程序 固定为 4 列（名称, 返回值, 公开, 备注），易包完全由 .属性 易包 控制
                 std::string pkg_name;
-                if (f.size() >= 5) {
-                    pkg_name = f[3];
-                    h.remark = f[4];
-                } else if (f.size() == 4) {
+                if (f.size() >= 4) {
                     h.remark = f[3];
                 }
 

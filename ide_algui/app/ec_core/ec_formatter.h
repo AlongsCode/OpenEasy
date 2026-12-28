@@ -724,10 +724,7 @@ inline std::string format_assembly_source(
                 pkg_name = it->second;
             }
         }
-        if (!pkg_name.empty()) {
-            out += ", " + clean_field(ret) + ", " + (is_pub ? "公开" : "") +
-                   ", " + clean_field(pkg_name) + ", " + clean_field(h->remark);
-        } else if (!ret.empty() || is_pub || !h->remark.empty()) {
+        if (!ret.empty() || is_pub || !h->remark.empty()) {
             out += ", " + clean_field(ret);
             if (is_pub || !h->remark.empty()) {
                 out += ", ";
@@ -736,6 +733,9 @@ inline std::string format_assembly_source(
             }
         }
         out += "\n";
+        if (!pkg_name.empty()) {
+            out += "    .属性 易包, “" + clean_field(pkg_name) + "”\n";
+        }
         append_extended_attributes(out, proj, h->id, 0u, "    ");
 
         for (const auto& p : h->argumentVariables) {

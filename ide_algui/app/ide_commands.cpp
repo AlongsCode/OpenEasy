@@ -1594,7 +1594,14 @@ void finalize_after_doc_tab_close(IdeApp& app, const std::string& status_msg) {
 
 
 static bool close_doc_tab_page(IdeApp& app, int32_t idx) {
-    const auto& key = app.doc_list[static_cast<size_t>(idx)].key;
+    const auto& tab = app.doc_list[static_cast<size_t>(idx)];
+    const auto& key = tab.key;
+    if (tab.kind == DocTabInfo::Kind::Diff) {
+        release_diff_tab_state(tab.page);
+        app.doc_list.erase(app.doc_list.begin() + idx);
+        algui_tab_close_page(app.doc_tabs, idx);
+        return true;
+    }
     auto& designer = active_designer(app);
     if (designer.kind() == DesignerKind::Universal && key.starts_with("form:")) {
         if (app.doc_list[idx].canvas == app.universal.canvas) {
@@ -1761,7 +1768,8 @@ static bool dock_slot_is_shown(const IdeApp& app, alg_widget slot) {
 void sync_view_menu_checks(IdeApp& app) {
     const bool work_shown = dock_slot_is_shown(app, app.slot_lib) ||
                             dock_slot_is_shown(app, app.slot_prog) ||
-                            dock_slot_is_shown(app, app.slot_prop);
+                            dock_slot_is_shown(app, app.slot_prop) ||
+                            dock_slot_is_shown(app, app.slot_git);
     const bool status_shown = dock_slot_is_shown(app, app.slot_hint) ||
                               dock_slot_is_shown(app, app.slot_errors) ||
                               dock_slot_is_shown(app, app.slot_output) ||
@@ -1787,6 +1795,7 @@ void sync_view_menu_checks(IdeApp& app) {
     set_chk(app.view_menu_checks.work_and_status, work_shown && status_shown);
     set_chk(app.view_menu_checks.toolbox, dock_slot_is_shown(app, app.slot_toolbox));
     set_chk(app.view_menu_checks.ai, dock_slot_is_shown(app, app.slot_ai));
+    set_chk(app.view_menu_checks.git, dock_slot_is_shown(app, app.slot_git));
     set_chk(app.view_menu_grid_id, app.show_grid);
     set_chk(app.view_menu_tray_id, app.general_settings.nonvisual_component_tray);
 }
@@ -1819,6 +1828,7 @@ void reset_dock_layout_cmd(IdeApp& app) {
     if (app.slot_output)    dk.set_pane_visible(app.slot_output, true);
     if (app.slot_hint)      dk.set_pane_visible(app.slot_hint, true);
     if (app.slot_prop)      dk.set_pane_visible(app.slot_prop, true);
+    if (app.slot_git)       dk.set_pane_visible(app.slot_git, true);
     if (app.slot_lib)       dk.set_pane_visible(app.slot_lib, true);
     if (app.slot_prog)      dk.set_pane_visible(app.slot_prog, true);
     if (app.slot_ai)        dk.set_pane_visible(app.slot_ai, true);
@@ -1942,6 +1952,9 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     while (app.doc_tabs && algui_tab_count(app.doc_tabs) > 2) {
         const int32_t last = algui_tab_count(app.doc_tabs) - 1;
         if (static_cast<size_t>(last) < app.doc_list.size()) {
+            if (app.doc_list[static_cast<size_t>(last)].kind == DocTabInfo::Kind::Diff) {
+                release_diff_tab_state(app.doc_list[static_cast<size_t>(last)].page);
+            }
             app.doc_list.erase(app.doc_list.begin() + last);
         }
         algui_tab_close_page(app.doc_tabs, last);
@@ -1969,6 +1982,7 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     update_search_results_summary(app);
 
     stop_async_live_check(app);
+    stop_async_desktop_build(app);
     stop_async_probe_libraries(app);
     app.fne_host.destroy_all_forms();
     const bool had_project_lib_dir = !app.fne_host.project_lib_dir_utf8().empty();
@@ -2032,6 +2046,7 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     populate_program_tree(app);
     refresh_locate_toolbar(app);
     sync_toolbar_state(app);
+    refresh_git_panel_status(app, true);
     sync_status_and_title(app, status_msg);
     if (app.docs_host) algui_layout_apply(app.docs_host);
     if (app.window) {
@@ -2445,9 +2460,11 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
                 algui::DockPane dk(app.dock);
                 const bool cur_shown = dock_slot_is_shown(app, app.slot_lib) ||
                                        dock_slot_is_shown(app, app.slot_prog) ||
-                                       dock_slot_is_shown(app, app.slot_prop);
+                                       dock_slot_is_shown(app, app.slot_prop) ||
+                                       dock_slot_is_shown(app, app.slot_git);
                 app.dock_work_visible = !cur_shown;
                 if (app.dock_work_visible) {
+                    if (app.slot_git)  dk.set_pane_visible(app.slot_git, true);
                     if (app.slot_prop) dk.set_pane_visible(app.slot_prop, true);
                     if (app.slot_lib)  dk.set_pane_visible(app.slot_lib, true);
                     if (app.slot_prog) dk.set_pane_visible(app.slot_prog, true);
@@ -2456,6 +2473,7 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
                     if (app.slot_prog) dk.set_pane_visible(app.slot_prog, false);
                     if (app.slot_lib)  dk.set_pane_visible(app.slot_lib, false);
                     if (app.slot_prop) dk.set_pane_visible(app.slot_prop, false);
+                    if (app.slot_git)  dk.set_pane_visible(app.slot_git, false);
                 }
             }
             sync_toolbar_state(app);
@@ -2529,6 +2547,10 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
             return 1;
         case IDE_CMD_VIEW_AI:
             show_ai_panel(app, true);
+            sync_view_menu_checks(app);
+            return 1;
+        case IDE_CMD_VIEW_GIT:
+            show_git_panel(app);
             sync_view_menu_checks(app);
             return 1;
         case IDE_CMD_TOOLS_AI_SETTINGS:
@@ -2637,6 +2659,7 @@ void install_ide_accelerators(IdeApp& app) {
         {IDE_CMD_TOGGLE_WORK_AND_STATUS_DOCK, ALG_KEY_NONE, '3',  ALG_ACCEL_ALT},
         {IDE_CMD_TOGGLE_TOOLBOX_DOCK,         ALG_KEY_NONE, '4',  ALG_ACCEL_ALT},
         {IDE_CMD_VIEW_AI,            ALG_KEY_NONE, 'A',  ALG_ACCEL_CTRL | ALG_ACCEL_SHIFT},
+        {IDE_CMD_VIEW_GIT,           ALG_KEY_NONE, 'G',  ALG_ACCEL_CTRL | ALG_ACCEL_SHIFT},
         // Alt+F/E/V/I/R/C/T/W/H：顶部菜单栏标准助记键展开
         {IDE_CMD_MENU_BAR_0,         ALG_KEY_NONE, 'F',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},
         {IDE_CMD_MENU_BAR_1,         ALG_KEY_NONE, 'E',  ALG_ACCEL_ALT | ALG_ACCEL_FALLBACK},

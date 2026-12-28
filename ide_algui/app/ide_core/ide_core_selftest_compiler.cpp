@@ -5,6 +5,7 @@
 #include "ide_core/ide_module_catalog.hpp"
 #include "ide_core/ide_settings.hpp"
 #include "ide_core/ide_smart_var.hpp"
+#include "ide_core/ide_symbol_rename.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include "ide_core/ide_window_types.hpp"
 #include "eobjparse/text.hpp"
@@ -157,30 +158,35 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
             "easycl 诊断行解析（声明标签/偏移/汇总行过滤）");
     }
 
-    // 0x0D PackageInfo1（易包）往返与清除
+    // 0x0D PackageInfo1（易包完全由 .属性 易包 控制；备注中的逗号绝不误拆为易包）
     {
         IdeProjectDoc doc, rel;
         create_new_project(ProjectTemplateKind::WinConsole, "易包往返", {}, doc);
         const char* src =
             ".版本 2\n.程序集 程序集1\n"
-            ".子程序 _启动子程序, 整数型, , 普通备注\n返回 (0)\n"
-            ".子程序 导出加法, 整数型, 公开, 数学易包, 两数相加\n返回 (1)\n";
+            ".子程序 _启动子程序, 整数型, , 普通备注（含[4, 5，0]逗号）\n返回 (0)\n"
+            ".子程序 导出加法, 整数型, 公开, 两数相加\n    .属性 易包, “数学易包”\n返回 (1)\n";
         CodeCommitResult cr;
         std::string err;
         const std::string p = fs_path_to_utf8(tmp / "epk_rt.e");
-        req(commit_assembly_source(doc.raw, 0, src, sdk, cr) && cr.ok &&
-            save_project_to_file(doc, p, err) && load_project_from_file(p, "", rel, err) &&
+        const bool ok1 = commit_assembly_source(doc.raw, 0, src, sdk, cr) && cr.ok &&
+            save_project_to_file(doc, p, err) && load_project_from_file(p, "", rel, err);
+        const std::string fmt1 = ok1 ? ec::core::format_assembly_source(rel.raw, 0, &sdk) : std::string{};
+        req(ok1 &&
             rel.raw.packageInfo.present && rel.raw.packageInfo.packageNames.size() == 2 &&
+            rel.raw.packageInfo.packageNames[0].empty() &&
             rel.raw.packageInfo.packageNames[1] == "数学易包" &&
-            ec::core::format_assembly_source(rel.raw, 0, &sdk).find(".子程序 导出加法, 整数型, 公开, 数学易包, 两数相加") != std::string::npos,
-            "0x0D PackageInfo1 易包保存重载与反编译往返");
+            rel.raw.program.handlers[0].remark == "普通备注（含[4, 5，0]逗号）" &&
+            fmt1.find(".子程序 导出加法, 整数型, 公开, 两数相加") != std::string::npos &&
+            fmt1.find(".属性 易包, “数学易包”") != std::string::npos,
+            "0x0D PackageInfo1 易包由 .属性 易包 控制且备注逗号不误拆");
 
         const char* cleared =
             ".版本 2\n.程序集 程序集1\n.子程序 _启动子程序, 整数型, , 普通备注\n返回 (0)\n"
-            ".子程序 导出加法, 整数型, 公开, , 两数相加\n返回 (1)\n";
+            ".子程序 导出加法, 整数型, 公开, 两数相加\n返回 (1)\n";
         req(commit_assembly_source(rel.raw, 0, cleared, sdk, cr) && cr.ok &&
             !rel.raw.packageInfo.present && rel.raw.program.handlers[1].remark == "两数相加",
-            "清空易包后移除 PackageInfo1 且保留备注");
+            "清空 .属性 易包 后移除 PackageInfo1 且保留备注");
     }
 
     // JSON 字面量 / 数字分隔符 / 64 位精确整数 / 全角运算符 / ≈ 与 ?=
@@ -603,6 +609,122 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
                                       normalize_module_stem_for_match("精易模块[v11.1.5].ec");
             req(prefs_ok && search_ok && match_ok,
                 "模块偏好持久化、ecom 公开命令联合搜索与缺失模块按基名自动匹配最高版本");
+        }
+
+        // 符号声明改名自动同步引擎：作用域、局部遮蔽、字符串/注释/字段/常量/类型列保护
+        {
+            const bool valid_ok =
+                is_valid_rename_identifier("E在目录找支持库文") &&
+                is_valid_rename_identifier("_abc123") &&
+                !is_valid_rename_identifier("") &&
+                !is_valid_rename_identifier("1abc") &&
+                !is_valid_rename_identifier("如果真") &&
+                !is_valid_rename_identifier("整数型") &&
+                !is_valid_rename_identifier("a+b");
+
+            // 1. 子程序重命名（含流控表达式、&地址、程序集::限定、字符串/注释/字段/其他模块保护）
+            const std::string sub_src =
+                ".版本 2\n"
+                ".程序集 易工程解包\n"
+                ".子程序 E在目录找支持库文, 文本型\n"
+                ".参数 目录, 文本型\n"
+                ".局部变量 候选, 文本型\n"
+                ".如果真 (E在目录找支持库文件 (目录) ≠ “E在目录找支持库文件”)\n"
+                "    候选 ＝ 易工程解包::E在目录找支持库文件 (目录) ＋ 其他集::E在目录找支持库文件 (目录)\n"
+                "    候选 ＝ 对象.E在目录找支持库文件 ＋ #E在目录找支持库文件 ' E在目录找支持库文件 ()\n"
+                "    候选 ＝ E在目录找支持库文件扩展 (目录)\n"
+                "    取地址 (&E在目录找支持库文件)\n"
+                ".如果真结束\n";
+            SymbolRenameRequest sub_req;
+            sub_req.kind = SymbolRenameKind::Subroutine;
+            sub_req.old_name = "E在目录找支持库文件";
+            sub_req.new_name = "E在目录找支持库文";
+            sub_req.owner_assembly = "易工程解包";
+            const auto sub_r = rename_symbol_in_assembly_source(sub_src, sub_req, true);
+            const bool sub_ok =
+                sub_r.changed && sub_r.replacements == 3 &&
+                sub_r.source_utf8.find(".如果真 (E在目录找支持库文 (目录) ≠ “E在目录找支持库文件”)") != std::string::npos &&
+                sub_r.source_utf8.find("易工程解包::E在目录找支持库文 (目录) ＋ 其他集::E在目录找支持库文件 (目录)") != std::string::npos &&
+                sub_r.source_utf8.find("对象.E在目录找支持库文件 ＋ #E在目录找支持库文件 ' E在目录找支持库文件 ()") != std::string::npos &&
+                sub_r.source_utf8.find("E在目录找支持库文件扩展 (目录)") != std::string::npos &&
+                sub_r.source_utf8.find("取地址 (&E在目录找支持库文)") != std::string::npos;
+
+            // 2. 局部变量 / 参数重命名仅限当前子程序，程序集变量跳过局部遮蔽
+            const std::string var_src =
+                ".版本 2\n"
+                ".程序集 测试集\n"
+                ".程序集变量 计数, 整数型\n"
+                ".子程序 甲\n"
+                ".局部变量 x, 整数型\n"
+                "x ＝ x ＋ 计数 ＋ 对象.x ＋ #x\n"
+                ".子程序 乙\n"
+                ".局部变量 x, 整数型\n"
+                ".局部变量 计数, 整数型\n"
+                "x ＝ 计数 ＋ 1\n"
+                ".子程序 丙\n"
+                "计数 ＝ 计数 ＋ 2\n";
+            SymbolRenameRequest loc_req;
+            loc_req.kind = SymbolRenameKind::LocalVar;
+            loc_req.old_name = "x";
+            loc_req.new_name = "新局部";
+            loc_req.enclosing_sub = "甲";
+            const auto loc_r = rename_symbol_in_assembly_source(var_src, loc_req, true);
+            const bool loc_ok =
+                loc_r.changed && loc_r.replacements == 2 &&
+                loc_r.source_utf8.find("新局部 ＝ 新局部 ＋ 计数 ＋ 对象.x ＋ #x") != std::string::npos &&
+                loc_r.source_utf8.find("x ＝ 计数 ＋ 1") != std::string::npos;
+
+            SymbolRenameRequest asmvar_req;
+            asmvar_req.kind = SymbolRenameKind::AssemblyVar;
+            asmvar_req.old_name = "计数";
+            asmvar_req.new_name = "总计数";
+            const auto av_r = rename_symbol_in_assembly_source(var_src, asmvar_req, true);
+            const bool av_ok =
+                av_r.changed && av_r.replacements == 3 &&
+                av_r.source_utf8.find("x ＝ x ＋ 总计数 ＋ 对象.x ＋ #x") != std::string::npos &&
+                av_r.source_utf8.find("x ＝ 计数 ＋ 1") != std::string::npos &&
+                av_r.source_utf8.find("总计数 ＝ 总计数 ＋ 2") != std::string::npos;
+
+            // 3. 常量仅替换 #旧名，自定义数据类型仅替换类型列（保留备注逗号）
+            const std::string ct_src =
+                ".版本 2\n"
+                ".程序集 类型集\n"
+                ".程序集变量 项, 旧结构, , , 说明, 含逗号\n"
+                ".子程序 处理, 旧结构\n"
+                ".参数 入参, 旧结构\n"
+                "旧常量 ＝ #旧常量 ＋ 对象.旧常量\n";
+            SymbolRenameRequest const_req;
+            const_req.kind = SymbolRenameKind::Constant;
+            const_req.old_name = "旧常量";
+            const_req.new_name = "新常量";
+            const auto cr_res = rename_symbol_in_assembly_source(ct_src, const_req, false);
+            const bool const_ok =
+                cr_res.changed && cr_res.replacements == 1 &&
+                cr_res.source_utf8.find("旧常量 ＝ #新常量 ＋ 对象.旧常量") != std::string::npos;
+
+            SymbolRenameRequest dt_req;
+            dt_req.kind = SymbolRenameKind::DataType;
+            dt_req.old_name = "旧结构";
+            dt_req.new_name = "新结构";
+            const auto dt_res = rename_symbol_in_assembly_source(ct_src, dt_req, false);
+            const bool dt_ok =
+                dt_res.changed && dt_res.replacements == 3 &&
+                dt_res.source_utf8.find(".程序集变量 项, 新结构, , , 说明, 含逗号") != std::string::npos &&
+                dt_res.source_utf8.find(".子程序 处理, 新结构") != std::string::npos &&
+                dt_res.source_utf8.find(".参数 入参, 新结构") != std::string::npos;
+
+            const std::string tbl_src =
+                ".版本 2\n"
+                ".全局变量 列表, 旧结构, 公开, \"0\", 全局备注\n"
+                ".成员 字段, 旧结构, , , 成员备注\n";
+            const auto tbl_res = rename_type_in_decl_table_source(tbl_src, "旧结构", "新结构");
+            const bool tbl_ok =
+                tbl_res.changed && tbl_res.replacements == 2 &&
+                tbl_res.source_utf8.find(".全局变量 列表, 新结构, 公开, \"0\", 全局备注") != std::string::npos &&
+                tbl_res.source_utf8.find(".成员 字段, 新结构, , , 成员备注") != std::string::npos;
+
+            req(valid_ok && sub_ok && loc_ok && av_ok && const_ok && dt_ok && tbl_ok,
+                "符号声明改名同步引擎（子程序/参数/局部/程序集变量遮蔽/#常量/数据类型列与字面量注释保护）");
         }
     }
 }

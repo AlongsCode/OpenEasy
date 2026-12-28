@@ -384,6 +384,8 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
     std::snprintf(mode_buf, sizeof(mode_buf), "\t组件箱: %s",
                   kModeNames[static_cast<int>(app.toolbox_mode) & 3]);
     const char* arch_panel = format_build_arch_statusbar(effective_build_arch(app));
+    const std::string git_sum = git_panel_statusbar_summary(app);
+    const std::string git_panel = git_sum.empty() ? std::string("\tGit") : ("\t" + git_sum);
 
     if (app.empty_workspace) {
         if (auto lbl = alg_window_title_part(app.window, ALG_TITLE_LABEL)) {
@@ -402,7 +404,8 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
           .panel_text(2, mode_buf)
           .panel_text(3, app.enc_gb18030 ? "\tGB18030" : "\tUTF-8")
           .panel_text(4, app.eol_crlf ? "\tCRLF" : "\tLF")
-          .panel_text(5, arch_panel);
+          .panel_text(5, arch_panel)
+          .panel_text(6, git_panel.c_str());
         return;
     }
 
@@ -432,16 +435,19 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
           .panel_text(2, mode_buf)
           .panel_text(3, app.enc_gb18030 ? "\tGB18030" : "\tUTF-8")
           .panel_text(4, app.eol_crlf ? "\tCRLF" : "\tLF")
-          .panel_text(5, arch_panel);
+          .panel_text(5, arch_panel)
+          .panel_text(6, git_panel.c_str());
         return;
     }
 
     const int32_t sel = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : 0;
-    const bool is_form = !is_project_windowless(app) &&
+    const bool is_diff = (sel >= 0 && static_cast<size_t>(sel) < app.doc_list.size() &&
+                          app.doc_list[static_cast<size_t>(sel)].kind == DocTabInfo::Kind::Diff);
+    const bool is_form = !is_diff && !is_project_windowless(app) &&
                          ((sel >= 0 && static_cast<size_t>(sel) < app.doc_list.size())
                               ? (app.doc_list[static_cast<size_t>(sel)].kind == DocTabInfo::Kind::Form)
                               : (sel == 0));
-    std::string active_title = is_form ? "_启动窗口" : "窗口程序集_启动窗口";
+    std::string active_title = is_form ? "_启动窗口" : (is_diff ? "差异对比" : "窗口程序集_启动窗口");
     if (sel >= 0 && static_cast<size_t>(sel) < app.doc_list.size() &&
         !app.doc_list[static_cast<size_t>(sel)].title.empty()) {
         active_title = app.doc_list[static_cast<size_t>(sel)].title;
@@ -463,10 +469,14 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
     if (!app.statusbar) return;
     const std::string ctx = (ctx_override && ctx_override[0])
         ? (ctx_override[0] == '\t' ? std::string(ctx_override) : (std::string("\t") + ctx_override))
-        : format_statusbar_context_info(app, is_form);
+        : (is_diff ? std::string("\t差异对比") : format_statusbar_context_info(app, is_form));
     algui::StatusBar sb(app.statusbar);
     if (msg && msg[0] != '\0') sb.panel_text(0, msg);
-    else if (is_form) {
+    else if (is_diff) {
+        std::string st = "就绪  |  差异对比: " + active_title +
+                         "（F7 下一差异 · Shift+F7 上一差异 · 滚轮纵向滚动 · Shift+滚轮横向滚动）";
+        sb.panel_text(0, st.c_str());
+    } else if (is_form) {
         std::string st = "就绪  |  设计视图: " + active_title +
                          "（Tab 切换组件 · 虚线拖拉 · Alt 自由微调 · Enter/双击编辑事件）";
         sb.panel_text(0, st.c_str());
@@ -479,7 +489,8 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
       .panel_text(2, mode_buf)
       .panel_text(3, app.enc_gb18030 ? "\tGB18030" : "\tUTF-8")
       .panel_text(4, app.eol_crlf ? "\tCRLF" : "\tLF")
-      .panel_text(5, arch_panel);
+      .panel_text(5, arch_panel)
+      .panel_text(6, git_panel.c_str());
 }
 
 

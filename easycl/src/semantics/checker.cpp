@@ -1579,39 +1579,68 @@ void CheckArguments(const std::vector<Argument>& arguments, const Scope& scope,
 // sub_4D6D89 normalizes punctuation before examining the previous token at ']'.
 std::optional<std::string> NormalizeStatementText(std::string_view source) {
     std::string normalized;
-    bool quoted = false;
+    int quote_mode = 0; // 0=未引号, 1=ASCII "...", 2=中文 “...”, 3=全角 ＂...＂
     while (!source.empty() && source.front() != '\0') {
         const auto first = static_cast<unsigned char>(source[0]);
         char current = source.front();
         std::size_t width = 1;
-        if (source.starts_with("“") || source.starts_with("”") || source.starts_with("＂")) {
-            current = '"';
-            width = 3;
-        } else if (!quoted && source.starts_with("　")) {
-            current = ' ';
-            width = 3;
-        } else if (!quoted && (source.starts_with("‘") || source.starts_with("’"))) {
-            break;
-        } else if (!quoted && first == 0xEF && source.size() >= 3) {
-            const auto second = static_cast<unsigned char>(source[1]);
-            const auto third = static_cast<unsigned char>(source[2]);
-            if ((second == 0xBC && third >= 0x81 && third <= 0xBF) ||
-                (second == 0xBD && third >= 0x80 && third <= 0x9E)) {
-                current = static_cast<char>(third - (second == 0xBC ? 0x60 : 0x20));
+        if (quote_mode == 0) {
+            if (current == '"') {
+                quote_mode = 1;
+            } else if (source.starts_with("“")) {
+                current = '"';
                 width = 3;
+                quote_mode = 2;
+            } else if (source.starts_with("”")) {
+                current = '"';
+                width = 3;
+                quote_mode = 2;
+            } else if (source.starts_with("＂")) {
+                current = '"';
+                width = 3;
+                quote_mode = 3;
+            } else if (source.starts_with("　")) {
+                current = ' ';
+                width = 3;
+            } else if (source.starts_with("‘") || source.starts_with("’")) {
+                break;
+            } else if (first == 0xEF && source.size() >= 3) {
+                const auto second = static_cast<unsigned char>(source[1]);
+                const auto third = static_cast<unsigned char>(source[2]);
+                if ((second == 0xBC && third >= 0x81 && third <= 0xBF) ||
+                    (second == 0xBD && third >= 0x80 && third <= 0x9E)) {
+                    current = static_cast<char>(third - (second == 0xBC ? 0x60 : 0x20));
+                    width = 3;
+                }
+            }
+            if (quote_mode == 0 && current == '\'')
+                break;
+            if (quote_mode == 0 && current >= 'A' && current <= 'Z')
+                current += 'a' - 'A';
+            normalized.push_back(current);
+            source.remove_prefix(width);
+        } else {
+            if (quote_mode == 1 && current == '"') {
+                quote_mode = 0;
+                normalized.push_back('"');
+                source.remove_prefix(1);
+            } else if (quote_mode == 2 && source.starts_with("”")) {
+                quote_mode = 0;
+                normalized.push_back('"');
+                source.remove_prefix(3);
+            } else if (quote_mode == 3 && source.starts_with("＂")) {
+                quote_mode = 0;
+                normalized.push_back('"');
+                source.remove_prefix(3);
+            } else {
+                // 引号内原样保留非匹配定界符（例如 ASCII "..." 中包含中文 “ 或 ”）
+                normalized.push_back(current);
+                source.remove_prefix(1);
             }
         }
-        if (current == '"')
-            quoted = !quoted;
-        if (current == '\'' && !quoted)
-            break;
-        if (!quoted && current >= 'A' && current <= 'Z')
-            current += 'a' - 'A';
-        normalized.push_back(current);
-        source.remove_prefix(width);
     }
     // An unterminated string is rejected by the original normalization pass (error 5).
-    if (quoted)
+    if (quote_mode != 0)
         return std::nullopt;
     return normalized;
 }

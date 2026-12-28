@@ -101,5 +101,6 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx);
 void run_core_tests_compiler(CoreTestContext& ctx);
 void run_core_tests_attrs_flow(CoreTestContext& ctx);
 void run_core_tests_ai_wave3(CoreTestContext& ctx);
+void run_core_tests_git(CoreTestContext& ctx);
 
 } // namespace easycore_ide::core_selftest

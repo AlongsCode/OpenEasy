@@ -6,6 +6,8 @@
 #include "platform/ec_platform_cpp.h"
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     namespace fs = std::filesystem;
     using namespace easycore_ide::core;
     using namespace easycore_ide::core_selftest;
@@ -216,6 +218,7 @@ int main(int argc, char** argv) {
     run_core_tests_compiler(ctx);
     run_core_tests_attrs_flow(ctx);
     run_core_tests_ai_wave3(ctx);
+    run_core_tests_git(ctx);
     ok = ctx.ok;
 
     // 真实 .e 语料解析与程序集反编译（test_matrix.py 契约：保留 --corpus / corpus= / RESULT=PASS）

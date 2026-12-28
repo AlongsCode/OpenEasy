@@ -161,6 +161,10 @@ add_library(easy_ide_core STATIC
   app/ide_core/ide_plugin_contributes.cpp
   app/ide_core/ide_ez_project_io.cpp
   app/ide_core/ide_module_catalog.cpp
+  app/ide_core/ide_symbol_rename.cpp
+  app/ide_core/ide_diff_engine.cpp
+  app/ide_core/ide_git_service.cpp
+  app/ide_core/ide_git_hosting.cpp
 )
 target_link_libraries(easy_ide_core
   PUBLIC
@@ -172,7 +176,7 @@ target_link_libraries(easy_ide_core
     ide_zlib_inflate
 )
 if(WIN32)
-  target_link_libraries(easy_ide_core PRIVATE ws2_32 winhttp bcrypt)
+  target_link_libraries(easy_ide_core PRIVATE ws2_32 winhttp bcrypt crypt32)
 endif()
 if(UNIX AND NOT APPLE)
   find_package(Threads REQUIRED)
@@ -191,6 +195,7 @@ add_executable(easy_ide_core_test
   app/ide_core/ide_core_selftest_compiler.cpp
   app/ide_core/ide_core_selftest_attrs_flow.cpp
   app/ide_core/ide_core_selftest_ai_wave3.cpp
+  app/ide_core/ide_core_selftest_git.cpp
 )
 target_link_libraries(easy_ide_core_test PRIVATE easy_ide_core ${_ide_yyjson})
 
@@ -275,6 +280,8 @@ add_library(easy_ide_app OBJECT
   app/ide_universal_designer.cpp
   app/ide_universal_panel.cpp
   app/ide_ai_panel.cpp
+  app/ide_diff_view.cpp
+  app/ide_git_panel.cpp
   app/ide_productivity_ui.cpp
   app/ide_module_quick_bar.cpp
   app/dialogs_ide.cpp

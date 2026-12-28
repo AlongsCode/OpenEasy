@@ -828,7 +828,7 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
                 ".参数 进程ID, 整数型, 可空\n"
                 ".参数 模块信息数组, 精易_模块信息, 参考 可空 数组\n"
                 "返回 (0)\n\n"
-                ".子程序 调试输出, , 公开\n"
+                ".子程序 模块调试输出, , 公开\n"
                 ".参数 内容, 通用型\n\n"
                 ".子程序 异步可错拉取, 文本型, 公开\n"
                 "    .属性 异步, 真\n"
@@ -875,7 +875,7 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             ".局部变量 名, 文本型\n\n"
             "进程ID ＝ 进程_名取ID (“QQ.exe”, )\n"
             "mun ＝ 进程_ID取模块 (进程ID, pt)\n"
-            "调试输出 (mun)\n"
+            "模块调试输出 (mun)\n"
             "名 ＝ pt [1].模块名\n"
             "名 ＝ 测试对象.取名称 ()\n"
             "名 ＝ #模块标识\n"
@@ -906,7 +906,7 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         const bool all_live_ok = commit_ok &&
             live_ok("进程ID ＝ 进程_名取ID (“QQ.exe”, )") &&
             live_ok("mun ＝ 进程_ID取模块 (进程ID, pt)") &&
-            live_ok("调试输出 (mun)") &&
+            live_ok("模块调试输出 (mun)") &&
             live_ok("名 ＝ pt [1].模块名") &&
             live_ok("名 ＝ 测试对象.取名称 ()") &&
             live_ok("名 ＝ #模块标识") &&

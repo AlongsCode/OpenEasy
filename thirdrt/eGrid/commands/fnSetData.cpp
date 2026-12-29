@@ -33,14 +33,14 @@ const abi::arg_info arguments[] = {
     },
     {
         .m_szName = "数据类型",
-        .m_szExplain = "指定要置入的数据类型，为以下常量值之一： 1: #表格常量.文本型； 5: #表格常量.选择型； 6: #表格常量.图片型；",
+        .m_szExplain = "指定要置入的数据类型，为以下常量值之一： 1: #表格常量.文本型； 5: #表格常量.选择型； 6: #表格常量.图片型； 9: #表格常量.组件型； 10: #表格常量.宽文本型；",
         .m_dtType = abi::sdt_int,
         .m_nDefault = 0,
         .m_dwState = abi::ArgState::None,
     },
     {
         .m_szName = "数据",
-        .m_szExplain = "要置入单元格的数据：如类型为图片型，则为字节集数据或图片文件名；如类型为选择型，则真为选中，假为取消选中。",
+        .m_szExplain = "要置入单元格的数据：如类型为图片型，则为字节集数据或图片文件名；如类型为选择型，则真为选中，假为取消选中；如类型为组件型，则为表格按钮等组件数据类型；如类型为宽文本型，则为Unicode文本字节集；日期型列也可直接置入日期时间型数据。",
         .m_dtType = abi::sdt_all,
         .m_nDefault = 0,
         .m_dwState = abi::ArgState::None,

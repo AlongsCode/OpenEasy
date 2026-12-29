@@ -7,7 +7,7 @@ namespace egrid {
 namespace {
 
 constexpr std::uint32_t signature = 0x44524745u; // EGRD
-constexpr std::uint32_t file_version = 6;
+constexpr std::uint32_t file_version = 7;
 constexpr int record_types = 7;
 
 struct Header {
@@ -106,12 +106,69 @@ void read_property(Cell &cell, int index, int value) {
 
 bool is_column_record(const Column &column) { return column.type != CellType::Default; }
 
+// 单元格组件记录：先写位置与数量，再逐个写组件属性与两个宽字符串。
+struct ControlCell {
+    Position position;
+    int count;
+};
+struct ControlValue {
+    int kind, id, width, height, text_color, back_color, border_color, icon_color, icon_color2;
+    int checked, progress, minimum, maximum, foreground;
+    int text_bytes, checked_text_bytes;
+};
+static_assert(sizeof(ControlCell) == 12 && sizeof(ControlValue) == 64);
+constexpr int control_kinds = 5;
+
+std::wstring decode_wide(edk::bytes_view raw) {
+    std::wstring text(raw.size() / sizeof(wchar_t), L'\0');
+    if (!text.empty())
+        std::memcpy(text.data(), raw.data(), text.size() * sizeof(wchar_t));
+    return text;
+}
+
+void write_controls(edk::archive_writer &out, const std::map<Position, Cell> &cells) {
+    int total{};
+    for (const auto &[p, cell] : cells)
+        if (!cell.controls.empty())
+            ++total;
+    out << total;
+    for (const auto &[p, cell] : cells) {
+        if (cell.controls.empty())
+            continue;
+        write_record(out, ControlCell{p, static_cast<int>(cell.controls.size())});
+        for (const auto &control : cell.controls) {
+            ControlValue value{static_cast<int>(control.kind), control.id, control.width, control.height,
+                               control.text_color, control.back_color, control.border_color, control.icon_color,
+                               control.icon_color2, static_cast<int>(control.checked), control.position,
+                               control.minimum, control.maximum, control.foreground};
+            value.text_bytes = static_cast<int>(control.text.size() * sizeof(wchar_t));
+            value.checked_text_bytes = static_cast<int>(control.checked_text.size() * sizeof(wchar_t));
+            write_record(out, value);
+            if (!control.text.empty())
+                out.write_raw(edk::bytes_view(reinterpret_cast<const abi::byte_t *>(control.text.data()),
+                                              control.text.size() * sizeof(wchar_t)));
+            if (!control.checked_text.empty())
+                out.write_raw(
+                    edk::bytes_view(reinterpret_cast<const abi::byte_t *>(control.checked_text.data()),
+                                    control.checked_text.size() * sizeof(wchar_t)));
+        }
+    }
+}
+
 } // namespace
 
 bool Grid::save_file(std::wstring_view path) {
-    selection = {};
-    if (path.empty())
+    edk::bytes data;
+    if (path.empty() || !save_binary(data))
         return false;
+    std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+    if (!file)
+        return false;
+    return static_cast<bool>(file.write(reinterpret_cast<const char *>(data.data()), data.size()));
+}
+
+bool Grid::save_binary(edk::bytes &data) {
+    selection = {};
 
     FileInfo info{};
     info.rows = rows();
@@ -165,8 +222,8 @@ bool Grid::save_file(std::wstring_view path) {
     for (int index = 0; index < record_types; ++index)
         info.property_counts[index] = static_cast<int>(properties[index].size());
 
-    edk::bytes data;
-    edk::archive_writer out(data);
+    edk::bytes payload;
+    edk::archive_writer out(payload);
     write_record(out, Header{signature, file_version, {0, 0}});
     write_record(out, info);
     write_records(out, heights);
@@ -205,11 +262,10 @@ bool Grid::save_file(std::wstring_view path) {
         write_records(out, list);
     write_records(out, formulas);
     write_records(out, sums);
+    write_controls(out, cells);
 
-    std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
-    if (!file)
-        return false;
-    return static_cast<bool>(file.write(reinterpret_cast<const char *>(data.data()), data.size()));
+    data = std::move(payload);
+    return true;
 }
 
 bool Grid::load_file(std::wstring_view path) {
@@ -218,8 +274,12 @@ bool Grid::load_file(std::wstring_view path) {
     std::ifstream file(std::filesystem::path(path), std::ios::binary);
     if (!file)
         return false;
-    std::vector<abi::byte_t> data(std::istreambuf_iterator<char>(file), {});
-    edk::archive_reader in(edk::bytes_view(data.data(), data.size()));
+    std::vector<abi::byte_t> raw(std::istreambuf_iterator<char>(file), {});
+    return load_binary(edk::bytes_view(raw.data(), raw.size()));
+}
+
+bool Grid::load_binary(edk::bytes_view payload) {
+    edk::archive_reader in(payload);
     Header header{};
     if (!read_record(in, header) || header.signature != signature || header.version == 0 || header.version > file_version)
         return false;
@@ -247,7 +307,7 @@ bool Grid::load_file(std::wstring_view path) {
             record.choices < 0 || static_cast<std::size_t>(record.choices) > in.remaining() / 100)
             return false;
         auto &column = disk_columns[record.column];
-        if (record.type >= 101 && record.type <= 108)
+        if (record.type >= 101 && record.type <= 110)
             column.type = static_cast<CellType>(record.type - 100);
         column.picture = record.picture;
         column.digits = record.digits;
@@ -317,6 +377,50 @@ bool Grid::load_file(std::wstring_view path) {
         const auto within = [&](int col) { return col >= 0 && col < info.columns; };
         return !within(rule.left) || !within(rule.right) || !within(rule.result);
     });
+    if (header.version >= 7) {
+        int control_cells{};
+        if (!read_record(in, control_cells) || control_cells < 0 ||
+            static_cast<std::size_t>(control_cells) > in.remaining() / sizeof(ControlCell))
+            return false;
+        for (int i = 0; i < control_cells; ++i) {
+            ControlCell entry{};
+            if (!read_record(in, entry) || entry.count < 0 || entry.count > 0xffff ||
+                static_cast<std::size_t>(entry.count) > in.remaining() / sizeof(ControlValue))
+                return false;
+            std::vector<Control> list;
+            for (int k = 0; k < entry.count; ++k) {
+                ControlValue value{};
+                if (!read_record(in, value) || value.text_bytes < 0 || value.checked_text_bytes < 0 ||
+                    static_cast<std::size_t>(value.text_bytes) + static_cast<std::size_t>(value.checked_text_bytes) >
+                        in.remaining())
+                    return false;
+                const auto text = in.read_raw(static_cast<std::size_t>(value.text_bytes));
+                const auto checked_text = in.read_raw(static_cast<std::size_t>(value.checked_text_bytes));
+                if (value.kind < 0 || value.kind >= control_kinds)
+                    return false;
+                Control control;
+                control.kind = static_cast<ControlKind>(value.kind);
+                control.id = value.id;
+                control.width = value.width;
+                control.height = value.height;
+                control.text_color = value.text_color;
+                control.back_color = value.back_color;
+                control.border_color = value.border_color;
+                control.icon_color = value.icon_color;
+                control.icon_color2 = value.icon_color2;
+                control.checked = value.checked != 0;
+                control.position = value.progress;
+                control.minimum = value.minimum;
+                control.maximum = value.maximum;
+                control.foreground = value.foreground;
+                control.text = decode_wide(text);
+                control.checked_text = decode_wide(checked_text);
+                list.push_back(std::move(control));
+            }
+            if (valid_position(entry.position) && !list.empty())
+                disk_cells[entry.position].controls = std::move(list);
+        }
+    }
 
     end_edit(false);
     heights = std::move(row_sizes);

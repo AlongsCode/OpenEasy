@@ -2,6 +2,7 @@
 #include "image_state.hpp"
 
 #include <cmath>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <format>
@@ -48,6 +49,7 @@ Grid::~Grid() {
 
 void Grid::parse_header() {
     header_columns.clear();
+    header_rows.clear();
     const auto &raw = blob(HeaderData);
     if (raw.size() < 8)
         return;
@@ -57,6 +59,21 @@ void Grid::parse_header() {
     in >> header_version >> count;
     if (header_version != 1 || count < 0 || count > 0xffff)
         return;
+    auto read_text = [](edk::archive_reader &reader, int size) {
+        std::wstring text;
+        if (size <= 0)
+            return text;
+        const auto bytes = reader.read_raw(static_cast<std::size_t>(size));
+        if (size >= 2 && (size % 2) == 0) {
+            text.resize(static_cast<std::size_t>(size) / 2);
+            std::memcpy(text.data(), bytes.data(), static_cast<std::size_t>(size));
+        } else {
+            text = edk::os::to_wide(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+        }
+        while (!text.empty() && text.back() == L'\0')
+            text.pop_back();
+        return text;
+    };
     std::vector<HeaderColumn> parsed;
     parsed.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
@@ -66,39 +83,87 @@ void Grid::parse_header() {
         in >> f0 >> f1 >> width >> f3 >> text_bytes;
         if (text_bytes < 0 || static_cast<std::size_t>(text_bytes) > in.remaining())
             return;
-        std::wstring title;
-        if (text_bytes > 0) {
-            const auto bytes = in.read_raw(static_cast<std::size_t>(text_bytes));
-            if (text_bytes >= 2 && (text_bytes % 2) == 0) {
-                title.resize(static_cast<std::size_t>(text_bytes) / 2);
-                std::memcpy(title.data(), bytes.data(), static_cast<std::size_t>(text_bytes));
-                while (!title.empty() && title.back() == L'\0')
-                    title.pop_back();
-            } else {
-                title = edk::os::to_wide(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
-                while (!title.empty() && title.back() == L'\0')
-                    title.pop_back();
-            }
-        }
-        parsed.push_back({width, std::move(title)});
+        parsed.push_back({width, read_text(in, text_bytes), f0, f1, f3});
     }
     header_columns = std::move(parsed);
+    // 行标题段为本实现扩展，原版存档无此段，读取时缺失即忽略。
+    std::vector<std::wstring> titles;
+    if (in.remaining() >= 2 * sizeof(int)) {
+        int section{}, row_count{};
+        in >> section >> row_count;
+        if (section == 2 && row_count >= 0 && row_count <= 0xffff) {
+            titles.reserve(static_cast<std::size_t>(row_count));
+            for (int i = 0; i < row_count; ++i) {
+                if (in.remaining() < sizeof(int))
+                    break;
+                int text_bytes{};
+                in >> text_bytes;
+                if (text_bytes < 0 || static_cast<std::size_t>(text_bytes) > in.remaining())
+                    break;
+                titles.push_back(read_text(in, text_bytes));
+            }
+        }
+    }
+    header_rows = std::move(titles);
 }
 
 void Grid::apply_header() {
-    if (header_columns.empty())
-        return;
-    auto_widths.assign(cols(), false);
     const int limit = std::min(cols(), static_cast<int>(header_columns.size()));
-    for (int col = 0; col < limit; ++col) {
-        const auto &hc = header_columns[col];
-        if (rows() > 0 && !hc.title.empty())
-            cell({0, col}).text = hc.title;
-        if (hc.width < 0)
-            auto_widths[col] = true;
-        else
-            widths[col] = std::min(hc.width, 0xffff);
+    if (limit > 0) {
+        auto_widths.assign(cols(), false);
+        for (int col = 0; col < limit; ++col) {
+            const auto &hc = header_columns[col];
+            if (rows() > 0 && !hc.title.empty())
+                cell({0, col}).text = hc.title;
+            if (hc.width < 0)
+                auto_widths[col] = true;
+            else
+                widths[col] = std::min(hc.width, 0xffff);
+        }
     }
+    const int rows_limit = std::min(rows(), static_cast<int>(header_rows.size()));
+    for (int row = 0; row < rows_limit; ++row)
+        if (!header_rows[row].empty())
+            cell({row, 0}).text = header_rows[row];
+}
+
+void Grid::write_header() {
+    std::vector<HeaderColumn> columns(static_cast<std::size_t>(cols()));
+    for (int col = 0; col < cols(); ++col) {
+        auto &target = columns[static_cast<std::size_t>(col)];
+        if (col < static_cast<int>(header_columns.size()))
+            target = header_columns[static_cast<std::size_t>(col)];
+        else
+            target.title = read_cell({0, col}).text;
+        if (col < static_cast<int>(auto_widths.size()) && auto_widths[static_cast<std::size_t>(col)])
+            target.width = -1;
+        else if (col < static_cast<int>(widths.size()))
+            target.width = widths[static_cast<std::size_t>(col)];
+    }
+    std::vector<std::wstring> titles = header_rows;
+    titles.resize(static_cast<std::size_t>(rows()));
+    const bool has_titles = std::ranges::any_of(titles, [](const std::wstring &text) { return !text.empty(); });
+
+    edk::bytes data;
+    edk::archive_writer out(data);
+    out << 1 << cols();
+    for (const auto &column : columns) {
+        out << column.reserved0 << column.reserved1 << column.width << column.reserved2
+            << static_cast<int>(column.title.size() * sizeof(wchar_t));
+        if (!column.title.empty())
+            out.write_raw(edk::bytes_view(reinterpret_cast<const abi::byte_t *>(column.title.data()),
+                                          column.title.size() * sizeof(wchar_t)));
+    }
+    if (has_titles) {
+        out << 2 << static_cast<int>(titles.size());
+        for (const auto &title : titles) {
+            out << static_cast<int>(title.size() * sizeof(wchar_t));
+            if (!title.empty())
+                out.write_raw(edk::bytes_view(reinterpret_cast<const abi::byte_t *>(title.data()),
+                                              title.size() * sizeof(wchar_t)));
+        }
+    }
+    blob(HeaderData) = std::move(data);
 }
 
 void Grid::archive(edk::archive_reader *reader, edk::archive_writer *writer) {
@@ -195,7 +260,9 @@ bool Grid::valid(Range area) const {
 }
 bool Grid::fixed(Position p) { return p.row < fixed_rows() || p.col < fixed_cols(); }
 bool Grid::editable(Position p) {
-    return valid(p) && num(IsEdit) && !fixed(p) && !read_cell(p).read_only() && type(p) != CellType::Picture;
+    const auto kind = valid(p) ? type(p) : CellType::Default;
+    return valid(p) && num(IsEdit) && !fixed(p) && !read_cell(p).read_only() &&
+           kind != CellType::Picture && kind != CellType::Control;
 }
 const Cell &Grid::read_cell(Position p) const {
     static const Cell empty{};
@@ -258,6 +325,7 @@ void Grid::resize(int new_rows, int new_cols) {
     widths.resize(std::clamp(new_cols, 0, 0xffff), std::max(0, num(ColWidth)));
     auto_widths.resize(cols(), false);
     columns.resize(cols());
+    header_rows.resize(static_cast<std::size_t>(rows()));
     num(RowCount) = rows();
     num(ColCount) = cols();
     std::erase_if(cells, [&](const auto &item) { return !valid(item.first); });
@@ -329,6 +397,21 @@ bool Grid::change_band(bool horizontal, bool insert, int index, std::wstring lab
             columns.erase(columns.begin() + index);
         }
     }
+    // 表头标题与行标题随行列同步，避免设计期表头与数据错位。
+    if (horizontal) {
+        if (static_cast<int>(header_columns.size()) == count) {
+            if (insert)
+                header_columns.insert(header_columns.begin() + index,
+                                      HeaderColumn{index < cols() ? widths[index] : 0, label, 0, 0, 0});
+            else
+                header_columns.erase(header_columns.begin() + index);
+        }
+    } else if (static_cast<int>(header_rows.size()) == count) {
+        if (insert)
+            header_rows.insert(header_rows.begin() + index, label);
+        else
+            header_rows.erase(header_rows.begin() + index);
+    }
     num(RowCount) = rows();
     num(ColCount) = cols();
     selection = {};
@@ -338,9 +421,13 @@ bool Grid::change_band(bool horizontal, bool insert, int index, std::wstring lab
     redraw();
     return true;
 }
-void Grid::clear() {
+void Grid::clear(bool keep_header) {
     end_edit(false);
-    cells.clear();
+    if (keep_header) {
+        std::erase_if(cells, [this](const auto &item) { return !fixed(item.first); });
+    } else {
+        cells.clear();
+    }
     merges.clear();
     formulas.clear();
     sums.clear();
@@ -415,9 +502,27 @@ bool Grid::set_data(Position p, CellType destination, const abi::mdata_inf &sour
     if (!valid(p))
         return false;
     auto target = type(p);
+    if (destination == CellType::Control && source.m_dtDataType != abi::sdt_null) {
+        // 「置数据」以组件型赋值时替换单元格内的组件，「置组件」则追加。
+        cell(p).controls.clear();
+        return set_control(p, source);
+    }
     if (destination == CellType::Check && target == CellType::Check && source.m_dtDataType == abi::sdt_bool) {
         cell(p).checked = !!source.m_bool;
         redraw();
+        return true;
+    }
+    if (target == CellType::WideText && source.m_dtDataType == abi::sdt_bin) {
+        const auto payload = edk::bin_to_span(source.m_pBin);
+        std::wstring text(payload.size() / sizeof(wchar_t), L'\0');
+        if (!text.empty())
+            std::memcpy(text.data(), payload.data(), text.size() * sizeof(wchar_t));
+        write_text(p, std::move(text));
+        return true;
+    }
+    if (destination == CellType::Date && target == CellType::Date && source.m_dtDataType == abi::sdt_date_time) {
+        auto pattern = columns[p.col].date;
+        write_text(p, format_time(pattern.empty() ? L"%Y-%m-%d" : pattern, ole_date(source.m_date)));
         return true;
     }
     if (destination == CellType::Picture && target == CellType::Picture) {
@@ -449,7 +554,8 @@ bool Grid::set_data(Position p, CellType destination, const abi::mdata_inf &sour
     const bool text_like =
         destination == CellType::Text || destination == CellType::Number ||
         destination == CellType::Date || destination == CellType::List ||
-        destination == CellType::Money || destination == CellType::EditList;
+        destination == CellType::Money || destination == CellType::EditList ||
+        destination == CellType::WideText;
     if (!text_like || target == CellType::Picture || target == CellType::Check)
         return false;
     std::wstring text;
@@ -516,6 +622,35 @@ void Grid::recalculate() {
             total += numeric_value(read_cell({row, rule.col}).text);
         store({rule.result, rule.col}, total);
     }
+}
+
+std::wstring format_time(std::wstring_view pattern, const SYSTEMTIME &value) {
+    std::tm tm{};
+    tm.tm_year = value.wYear - 1900;
+    tm.tm_mon = value.wMonth - 1;
+    tm.tm_mday = value.wDay;
+    tm.tm_hour = value.wHour;
+    tm.tm_min = value.wMinute;
+    tm.tm_sec = value.wSecond;
+    const std::wstring text(pattern.empty() ? L"%Y-%m-%d" : pattern);
+    wchar_t output[128]{};
+    wcsftime(output, std::size(output), text.c_str(), &tm);
+    return output;
+}
+
+SYSTEMTIME ole_date(double value) {
+    // OLE 自动化日期以 1899-12-30 为零点，先折算为 1601-01-01 起的 FILETIME。
+    SYSTEMTIME result{};
+    if (!std::isfinite(value) || value < -657434.0 || value > 2958465.0)
+        return result;
+    const double shifted = value + 109205.0;
+    if (shifted < 0)
+        return result;
+    ULARGE_INTEGER stamp{};
+    stamp.QuadPart = static_cast<ULONGLONG>(std::llround(shifted * 864000000000.0));
+    const FILETIME file{stamp.LowPart, stamp.HighPart};
+    FileTimeToSystemTime(&file, &result);
+    return result;
 }
 
 LOGFONTA legacy_font(const LOGFONTW &font) {

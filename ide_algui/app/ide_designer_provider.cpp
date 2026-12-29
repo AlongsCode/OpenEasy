@@ -434,6 +434,11 @@ bool Win32DesignerProvider::move_units_batch(IdeApp& app, const std::vector<Unit
     return app.fne_host.move_units_batch(specs);
 }
 
+bool Win32DesignerProvider::set_units_zorder(IdeApp& app, const std::vector<size_t>& unit_indices,
+                                             bool bring_to_front) const {
+    return app.fne_host.set_units_zorder(unit_indices, bring_to_front);
+}
+
 void Win32DesignerProvider::resize_form(IdeApp& app, int32_t w, int32_t h) const {
     app.form_w = w;
     app.form_h = h;
@@ -703,6 +708,11 @@ bool UniversalDesignerProvider::place_unit(IdeApp& app, const char* comp_name_ut
 bool UniversalDesignerProvider::move_unit(IdeApp& app, size_t unit_index,
                                           int32_t x, int32_t y, int32_t w, int32_t h) const {
     return designer_move(app, unit_index, x, y, w, h);
+}
+
+bool UniversalDesignerProvider::set_units_zorder(IdeApp& app, const std::vector<size_t>& unit_indices,
+                                                 bool bring_to_front) const {
+    return universal::set_zorder(app, unit_indices, bring_to_front);
 }
 
 void UniversalDesignerProvider::resize_form(IdeApp& app, int32_t w, int32_t h) const {

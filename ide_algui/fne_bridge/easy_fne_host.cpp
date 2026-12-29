@@ -4039,6 +4039,72 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
                 break;
             }
+            case RpcOp::SetUnitsZOrder: {
+                const uint32_t form_id = rd.u32();
+                const bool bring_to_front = rd.b();
+                const uint32_t req_count = rd.u32();
+                LiveForm* form = state.find_form(form_id);
+                if (!rd.ok() || !form || req_count == 0u || req_count > 4096u) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "调整层次参数无效");
+                    break;
+                }
+                std::vector<size_t> req_indices;
+                req_indices.reserve(req_count);
+                for (uint32_t i = 0; i < req_count && rd.ok(); ++i) {
+                    const uint32_t uidx = rd.u32();
+                    if (uidx > 0u && uidx < form->units.size() &&
+                        std::find(req_indices.begin(), req_indices.end(), static_cast<size_t>(uidx)) == req_indices.end()) {
+                        req_indices.push_back(static_cast<size_t>(uidx));
+                    }
+                }
+                if (!rd.ok()) {
+                    send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "调整层次载荷解析失败");
+                    break;
+                }
+                const auto cur_ranks = compute_unit_zorder_ranks(*form);
+                std::unordered_map<HWND, std::vector<size_t>> by_parent;
+                for (size_t idx : req_indices) {
+                    HWND chwnd = form->units[idx].hwnd;
+                    if (!chwnd || !::IsWindow(chwnd)) continue;
+                    HWND parent = ::GetParent(chwnd);
+                    if (!parent || !::IsWindow(parent)) continue;
+                    by_parent[parent].push_back(idx);
+                }
+                bool any_reordered = false;
+                for (auto& [parent, group] : by_parent) {
+                    // 保持多选组件之间的原有相对层叠顺序（按当前自顶向下的 Z 序排列）
+                    std::stable_sort(group.begin(), group.end(), [&](size_t a, size_t b) {
+                        const uint32_t ra = a < cur_ranks.size() ? cur_ranks[a] : static_cast<uint32_t>(a);
+                        const uint32_t rb = b < cur_ranks.size() ? cur_ranks[b] : static_cast<uint32_t>(b);
+                        return ra < rb;
+                    });
+                    if (bring_to_front) {
+                        HWND insert_after = HWND_TOP;
+                        for (size_t idx : group) {
+                            HWND chwnd = form->units[idx].hwnd;
+                            ::SetWindowPos(chwnd, insert_after, 0, 0, 0, 0,
+                                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            insert_after = chwnd;
+                            any_reordered = true;
+                        }
+                    } else {
+                        for (size_t idx : group) {
+                            HWND chwnd = form->units[idx].hwnd;
+                            ::SetWindowPos(chwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            any_reordered = true;
+                        }
+                    }
+                    ::RedrawWindow(parent, nullptr, nullptr,
+                                   RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                }
+                if (any_reordered) {
+                    pump_messages_brief();
+                }
+                write_live_units(rep, *form);
+                send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());
+                break;
+            }
             case RpcOp::ExportSnapshot: {
                 const uint32_t form_id = rd.u32();
                 LiveForm* form = state.find_form(form_id);

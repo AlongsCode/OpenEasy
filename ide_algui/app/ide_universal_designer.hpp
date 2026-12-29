@@ -31,6 +31,7 @@ void place(IdeApp& app, uint32_t type, int x, int y, int w, int h);
 void resize(IdeApp& app, int w, int h);
 bool apply_property(IdeApp& app, int row, const std::string& value, uint32_t color_argb = 0xFFFFFFFFu);
 bool erase(IdeApp& app);
+bool set_zorder(IdeApp& app, const std::vector<size_t>& unit_indices, bool bring_to_front);
 bool copy(IdeApp& app, bool cut);
 bool paste(IdeApp& app);
 bool capture_selected_preset(IdeApp& app, core::WidgetPresetItem& out_preset, std::string& out_error);

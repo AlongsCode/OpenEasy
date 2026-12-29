@@ -2544,6 +2544,13 @@ void show_designer_context_menu(IdeApp& app, float wx, float wy) {
         ctx_menu_add(app, align_sub, "对齐到点阵网格 (8×8)", "", 0, [&app]() { (void)apply_designer_alignment(app, Op::SnapToGrid); });
     }
 
+    ctx_menu_add(app, -1, "T.到最顶层", "Ctrl+T",
+        has_child_sel && !app.debug_readonly ? 0 : ALGUI_MENU_ITEM_DISABLED,
+        [&app]() { (void)reorder_selected_designer_units_zorder(app, true); });
+    ctx_menu_add(app, -1, "B.到最底层", "",
+        has_child_sel && !app.debug_readonly ? 0 : ALGUI_MENU_ITEM_DISABLED,
+        [&app]() { (void)reorder_selected_designer_units_zorder(app, false); });
+
     bool any_unlocked = false, any_locked = false;
     for (size_t idx : sel) {
         if (is_designer_unit_locked(app, idx)) any_locked = true;

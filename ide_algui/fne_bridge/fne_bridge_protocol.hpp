@@ -46,6 +46,7 @@ enum class RpcOp : uint32_t {
     ConvertUnitProperties = 28,
     MoveUnitsBatch      = 29,
     RemoveUnitsBatch    = 30,
+    SetUnitsZOrder      = 31,
 };
 
 #pragma pack(push, 1)

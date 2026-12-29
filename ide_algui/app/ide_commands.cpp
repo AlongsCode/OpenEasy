@@ -2416,6 +2416,14 @@ int32_t execute_ide_accel_command(IdeApp& app, uint32_t command_id) {
             app.sig_help.hide();
             open_menu_editor_dialog(app, true);
             return 1;
+        case IDE_CMD_BRING_TO_FRONT:
+            if (!is_active_tab_form(app)) return 0;
+            (void)reorder_selected_designer_units_zorder(app, true);
+            return 1;
+        case IDE_CMD_SEND_TO_BACK:
+            if (!is_active_tab_form(app)) return 0;
+            (void)reorder_selected_designer_units_zorder(app, false);
+            return 1;
         case IDE_CMD_FILE_SAVE:
             app.intellisense.hide();
             app.sig_help.hide();
@@ -2653,6 +2661,7 @@ void install_ide_accelerators(IdeApp& app) {
         {IDE_CMD_REPLACE,            ALG_KEY_NONE, 'H',  ALG_ACCEL_CTRL},
         {IDE_CMD_SWITCH_FORM_CODE,   ALG_KEY_NONE, 'U',  ALG_ACCEL_CTRL},
         {IDE_CMD_MENU_EDITOR,        ALG_KEY_NONE, 'E',  ALG_ACCEL_CTRL},
+        {IDE_CMD_BRING_TO_FRONT,     ALG_KEY_NONE, 'T',  ALG_ACCEL_CTRL | ALG_ACCEL_FALLBACK},
         {IDE_CMD_FILE_SAVE,          ALG_KEY_NONE, 'S',  ALG_ACCEL_CTRL},
         {IDE_CMD_FILE_SAVE_AS,       ALG_KEY_NONE, 'S',  ALG_ACCEL_CTRL | ALG_ACCEL_SHIFT},
         {IDE_CMD_FILE_OPEN,          ALG_KEY_NONE, 'O',  ALG_ACCEL_CTRL},

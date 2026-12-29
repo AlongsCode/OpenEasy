@@ -1168,6 +1168,8 @@ enum IdeAccelCmd : uint32_t {
     IDE_CMD_REPLACE,
     IDE_CMD_SWITCH_FORM_CODE,
     IDE_CMD_MENU_EDITOR,
+    IDE_CMD_BRING_TO_FRONT,
+    IDE_CMD_SEND_TO_BACK,
     IDE_CMD_FILE_EXIT,
     IDE_CMD_SEARCH_LIB_MODULE,
     IDE_CMD_SEARCH_GLOBAL,
@@ -1594,6 +1596,7 @@ bool paste_designer_units(IdeApp& app);
 void set_selected_units_locked(IdeApp& app, bool lock_state);
 bool nudge_selected_designer_units(IdeApp& app, int32_t dx, int32_t dy, bool resize_mode);
 bool apply_designer_alignment(IdeApp& app, core::DesignerAlignOp op);
+bool reorder_selected_designer_units_zorder(IdeApp& app, bool bring_to_front);
 void edit_clipboard_copy(IdeApp& app);
 void edit_clipboard_cut(IdeApp& app);
 bool try_smart_paste_in_editor(IdeApp& app, alg_widget ce);

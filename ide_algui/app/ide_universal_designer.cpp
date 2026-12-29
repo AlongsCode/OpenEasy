@@ -789,7 +789,9 @@ static bool render(IdeApp& app, std::string json, std::string css, bool force = 
     std::unordered_map<std::string_view, uint32_t> ids;
     for (size_t i = 1; i < model->units.size(); ++i)
         ids.emplace(model->units[i].name, model->units[i].id);
-    for (const auto& node : tree.nodes()) {
+    const size_t total_nodes = tree.nodes().size();
+    for (size_t ni = 0; ni < total_nodes; ++ni) {
+        const auto& node = tree.nodes()[ni];
         const auto tag = prop(node.object, "type");
         const auto* type = app.sdk_meta.find_type_by_id(types.resolve(tag));
         const auto control = alg_decl_find(doc, node.id.c_str());
@@ -797,6 +799,7 @@ static bool render(IdeApp& app, std::string json, std::string css, bool force = 
         const auto r = alg_widget_get_bounds(control);
         FneLiveUnit unit{};
         unit.widget = control;
+        unit.z_order = static_cast<uint32_t>(total_nodes - ni); // AlGUI 按数组后绘制在上层，反转映射到 0=最顶层
         unit.parent_id = (node.parent_node_index >= 0 && static_cast<size_t>(node.parent_node_index + 1) < u.units.size())
             ? u.units[static_cast<size_t>(node.parent_node_index + 1)].id : 0u;
         unit.name = prop(node.object, "name");
@@ -1386,6 +1389,63 @@ bool erase(IdeApp& app) {
     }
     if (!commit(app, tree.serialize(), "删除组件")) return false;
     select_designer_units(app, {});
+    return true;
+}
+
+bool set_zorder(IdeApp& app, const std::vector<size_t>& unit_indices, bool bring_to_front) {
+    if (!editable(app) || unit_indices.empty()) return false;
+    auto& u = app.universal;
+    Layout tree(u.json);
+    if (!tree.valid()) return false;
+
+    std::vector<std::string> selected_node_ids;
+    std::unordered_map<yyjson_mut_val*, std::vector<std::pair<size_t, yyjson_mut_val*>>> by_siblings;
+    for (size_t idx : unit_indices) {
+        if (idx == 0 || idx >= u.ids.size() || is_designer_unit_locked(app, idx)) continue;
+        const std::string& nid = u.ids[idx];
+        if (nid.empty()) continue;
+        if (std::find(selected_node_ids.begin(), selected_node_ids.end(), nid) != selected_node_ids.end()) continue;
+        if (auto* node = tree.find(nid); node && node->siblings && node->object) {
+            selected_node_ids.push_back(nid);
+            by_siblings[node->siblings].emplace_back(node->index, node->object);
+        }
+    }
+    if (by_siblings.empty()) return false;
+
+    bool changed = false;
+    for (auto& [siblings, group] : by_siblings) {
+        const size_t n = yyjson_mut_arr_size(siblings);
+        if (n <= 1 || group.size() >= n) continue;
+        // 升序保留相对顺序；倒序移除确保索引不漂移
+        std::sort(group.begin(), group.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::vector<yyjson_mut_val*> moved;
+        moved.reserve(group.size());
+        for (const auto& [_, obj] : group) moved.push_back(obj);
+        for (auto it = group.rbegin(); it != group.rend(); ++it) {
+            (void)yyjson_mut_arr_remove(siblings, it->first);
+        }
+        if (bring_to_front) {
+            // AlGUI 画家顺序：数组末尾绘制在最顶层
+            for (yyjson_mut_val* obj : moved) (void)yyjson_mut_arr_append(siblings, obj);
+        } else {
+            // 数组开头绘制在最底层，逆序 prepend 保持多选相对顺序
+            for (auto it = moved.rbegin(); it != moved.rend(); ++it) {
+                (void)yyjson_mut_arr_prepend(siblings, *it);
+            }
+        }
+        changed = true;
+    }
+    if (!changed) return true; // 已经在最顶层/最底层，无需重复提交
+    // 撤销快照由上层 reorder_selected_designer_units_zorder 统一压栈，避免重复入栈
+    if (!commit(app, tree.serialize(), nullptr)) return false;
+
+    std::vector<size_t> new_sel;
+    for (const auto& nid : selected_node_ids) {
+        for (size_t i = 1; i < u.ids.size(); ++i) {
+            if (u.ids[i] == nid) { new_sel.push_back(i); break; }
+        }
+    }
+    if (!new_sel.empty()) select_designer_units(app, std::move(new_sel));
     return true;
 }
 

@@ -2401,6 +2401,39 @@ bool apply_designer_alignment(IdeApp& app, core::DesignerAlignOp op) {
 }
 
 
+bool reorder_selected_designer_units_zorder(IdeApp& app, bool bring_to_front) {
+    if (app.debug_readonly || app.safe_view_only) return false;
+    auto& designer = active_designer(app);
+    if (!designer.is_ready(app) || !designer.is_editable(app)) return false;
+    const auto raw_sel = current_designer_child_selection(app);
+    std::vector<size_t> sel;
+    sel.reserve(raw_sel.size());
+    for (size_t idx : raw_sel) {
+        if (!is_designer_unit_locked(app, idx)) sel.push_back(idx);
+    }
+    if (sel.empty()) {
+        sync_status_and_title(app, raw_sel.empty() ? "请先在设计窗中选中至少一个子组件"
+                                                   : "所选组件已锁定，无法调整层次");
+        return false;
+    }
+    const char* action_label = bring_to_front ? "移到最顶层" : "移到最底层";
+    core::DesignerFormState before_st;
+    const bool has_before = capture_current_designer_state(app, action_label, before_st);
+    if (!designer.set_units_zorder(app, sel, bring_to_front)) {
+        return false;
+    }
+    if (has_before) push_captured_designer_undo(app, std::move(before_st));
+    mark_active_form_tab_unsaved(app);
+    if (designer.kind() == DesignerKind::Win32) {
+        refresh_designer_frame(app);
+    }
+    if (alg_widget c = active_designer_canvas(app)) alg_widget_invalidate(c);
+    sync_status_and_title(app, bring_to_front ? "已将选中的组件移到最顶层"
+                                              : "已将选中的组件移到最底层");
+    return true;
+}
+
+
 // 编辑命令只作用于当前可见页。
 const DocTabInfo* current_editor_tab(const IdeApp& app) {
     if (app.empty_workspace || !app.doc_tabs) return nullptr;

@@ -183,6 +183,7 @@ public:
     size_t remove_units_batch(const std::vector<uint32_t>& unit_ids);
     bool move_unit(size_t unit_index, int32_t left, int32_t top, int32_t width, int32_t height);
     bool move_units_batch(const std::vector<UnitMoveSpec>& moves);
+    bool set_units_zorder(const std::vector<size_t>& unit_indices, bool bring_to_front);
     void destroy_form();
     void destroy_all_forms();
 

@@ -2004,6 +2004,34 @@ bool EdkFneHost::move_units_batch(const std::vector<UnitMoveSpec>& moves) {
     return any;
 }
 
+bool EdkFneHost::set_units_zorder(const std::vector<size_t>& unit_indices, bool bring_to_front) {
+    if (!bridge_ || unit_indices.empty() || live_units_.size() <= 1u) return false;
+    fb::WireWriter wr;
+    wr.u32(form_id_);
+    wr.b(bring_to_front);
+    wr.u32(static_cast<uint32_t>(unit_indices.size()));
+    for (size_t idx : unit_indices) {
+        wr.u32(static_cast<uint32_t>(idx));
+    }
+    fb::RpcReplyHeader rh{};
+    std::vector<uint8_t> rp;
+    if (!bridge_->call_raw(fb::RpcOp::SetUnitsZOrder, wr.data(), wr.size(), rh, rp, nullptr)) {
+        return false;
+    }
+    fb::WireReader rd(rp.data(), rp.size());
+    uint32_t rfid = 0; int32_t rw = 0, rh_v = 0;
+    std::vector<FneLiveUnit> units;
+    if (!br_read_live_units(rd, rfid, rw, rh_v, units)) return false;
+    live_units_ = units;
+    if (auto it = bridge_->forms.find(form_id_); it != bridge_->forms.end()) {
+        it->second.units = std::move(units);
+        const uint64_t rev = ++bridge_->rev_seq;
+        it->second.content_revision = rev;
+        it->second.visual_revision = rev;
+    }
+    return true;
+}
+
 static void br_read_tab_child_ids_trailer(fb::WireReader& rd,
                                           std::vector<core::FormUnitSnapshot>& out_units) {
     if (!rd.ok() || rd.remaining() < 4u) return;

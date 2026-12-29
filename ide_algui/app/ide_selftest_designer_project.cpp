@@ -172,6 +172,34 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
                            app.fne_host.live_units().size() == 5 && delete_selected_designer_units(app) &&
                            app.fne_host.live_units().size() == 4;
 
+        // Z 序：到最顶层 (Ctrl+T) / 到最底层 + 撤销还原
+        const uint32_t u1_id = app.fne_host.live_units()[1].id;
+        const uint32_t u2_id = app.fne_host.live_units()[2].id;
+        const uint32_t u3_id = app.fne_host.live_units()[3].id;
+        auto z_of = [&](uint32_t id) -> uint32_t {
+            for (const auto& u : app.fne_host.live_units()) {
+                if (u.id == id) return u.z_order;
+            }
+            return UINT32_MAX;
+        };
+        select_designer_units(app, {1}, 1);
+        const bool z_to_back = reorder_selected_designer_units_zorder(app, false) &&
+                               z_of(u1_id) != UINT32_MAX &&
+                               z_of(u1_id) > z_of(u2_id) &&
+                               z_of(u1_id) > z_of(u3_id);
+        const bool z_to_front = reorder_selected_designer_units_zorder(app, true) &&
+                                z_of(u1_id) == 0u;
+        const bool z_undo = designer_undo_cmd(app) &&
+                            app.fne_host.live_units().size() == 4 &&
+                            z_of(u1_id) != UINT32_MAX &&
+                            z_of(u1_id) > z_of(u2_id) &&
+                            z_of(u1_id) > z_of(u3_id);
+        const bool z_redo = designer_redo_cmd(app) &&
+                            app.fne_host.live_units().size() == 4 &&
+                            z_of(u1_id) == 0u;
+        req(z_to_back && z_to_front && z_undo && z_redo,
+            "窗体设计器组件到最顶层/到最底层与撤销重做往返");
+
         // 分组框容器父子挂接、重建保子组件与级联删除
         const uint32_t dt_gb = app.fne_host.find_unit_type_by_name("分组框");
         const uint32_t dt_bt = app.fne_host.find_unit_type_by_name("按钮");

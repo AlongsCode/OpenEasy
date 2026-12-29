@@ -810,18 +810,17 @@ void populate_program_tree(IdeApp& app) {
         };
         auto add_pic_node = [&](int32_t parent_id, size_t pi) {
             const auto& pic = pic_res[pi];
-            const std::string lbl = "图片资源: " + (pic.name.empty() ? "未命名图片" : pic.name) +
-                                    " (" + std::to_string(pic.byte_size) + "B)";
+            // 树节点名称与资源列表保持一致：只显示资源名，不加类型前缀和大小
+            const std::string lbl = pic.name.empty() ? "未命名资源" : pic.name;
             const std::string rk = "res:pic:" + std::to_string(pic.id);
-            app.prog_model.add(parent_id, lbl.c_str(), CompIcon::ProgResPic, -1, rk.c_str(),
+            app.prog_model.add(parent_id, lbl.c_str(), CompIcon::LibCatBytes, -1, rk.c_str(),
                                -1, "", "", TreeNodeKind::PicResource, -1, pic.id);
         };
         auto add_snd_node = [&](int32_t parent_id, size_t si) {
             const auto& snd = snd_res[si];
-            const std::string lbl = "声音资源: " + (snd.name.empty() ? "未命名声音" : snd.name) +
-                                    " (" + std::to_string(snd.byte_size) + "B)";
+            const std::string lbl = snd.name.empty() ? "未命名资源" : snd.name;
             const std::string rk = "res:snd:" + std::to_string(snd.id);
-            app.prog_model.add(parent_id, lbl.c_str(), CompIcon::ProgResSnd, -1, rk.c_str(),
+            app.prog_model.add(parent_id, lbl.c_str(), CompIcon::LibCatBytes, -1, rk.c_str(),
                                -1, "", "", TreeNodeKind::SoundResource, -1, snd.id);
         };
 

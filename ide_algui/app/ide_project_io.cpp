@@ -292,6 +292,7 @@ bool sync_code_tab_to_doc(IdeApp& app, size_t tab_idx, CodeSync mode, bool retry
     tab.dirty = false;
     if (tab.key == "code:resources") {
         populate_program_tree(app);
+        refresh_resource_duplicate_marks(app);
     }
     if (tab.asm_index >= 0 &&
         static_cast<size_t>(tab.asm_index) < app.project_doc.raw.program.assemblies.size()) {
@@ -2450,10 +2451,7 @@ void handle_ide_dropped_files(IdeApp& app, const char* const* paths_utf8, int32_
             reload_open_resources_tab(app);
             reload_open_constants_tab(app);
             const int32_t total = summary.pictures_added + summary.sounds_added + summary.constants_added;
-            const std::string msg = "已通过拖放导入 " + std::to_string(total) + " 项资源"
-                "（图片 " + std::to_string(summary.pictures_added) +
-                " / 声音 " + std::to_string(summary.sounds_added) +
-                " / 常量 " + std::to_string(summary.constants_added) + "）";
+            const std::string msg = "导入成功：资源 " + std::to_string(total) + " 项";
             log_out(app, ALG_CONSOLE_INFO, msg);
             sync_status_and_title(app, msg.c_str());
             show_ide_toast(app, msg);
@@ -3617,6 +3615,7 @@ bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit
         if (on_finished) on_finished(false);
         return false;
     }
+    refresh_resource_duplicate_marks(app);
 
     std::string target = explicit_path;
     if (target.empty() && !save_as) target = app.project_doc.path_utf8;
@@ -4163,6 +4162,8 @@ static void finish_project_build(IdeApp& app, core::BuildResult& res) {
         }
     }
     app.build_diagnostics = res.diagnostics;
+    // 编译/本地调试会整体替换诊断列表：重新补回资源重复等资源页检查结果
+    refresh_resource_duplicate_marks(app);
     rebuild_error_list(app);
     if (!res.ok && !res.diagnostics.empty()) {
         if (app.dock && app.slot_errors) {
@@ -4353,6 +4354,7 @@ void ALG_CALL apply_desktop_build_done_on_ui(void* user) {
             log_build_line(app, line);
         }
         app.build_diagnostics = p->deferred_diags;
+        refresh_resource_duplicate_marks(app);
         rebuild_error_list(app);
         if (app.dock && app.slot_errors) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_errors, true).select(app.slot_errors);

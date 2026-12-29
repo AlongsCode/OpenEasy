@@ -1512,6 +1512,8 @@ void insert_global_var_cmd(IdeApp& app);
 void insert_constant_cmd(IdeApp& app);
 void insert_long_text_constant_cmd(IdeApp& app);
 void insert_binary_resource_cmd(IdeApp& app, edk::ids::ResourceKind kind, int32_t after_row = -1);
+bool focus_resource_row_by_id(IdeApp& app, uint32_t res_id);
+void refresh_resource_duplicate_marks(IdeApp& app);
 void insert_datatype_cmd(IdeApp& app);
 void insert_dll_cmd(IdeApp& app);
 void insert_current_unit_cmd(IdeApp& app);

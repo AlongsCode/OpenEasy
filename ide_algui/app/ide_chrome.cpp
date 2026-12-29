@@ -2904,12 +2904,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             if (node.node_kind == TreeNodeKind::Folder) {
                 return 0;
             }
-            if (node.node_kind == TreeNodeKind::PicResource && node.res_id != 0u) {
-                open_image_res_prop_dialog(a, true, nullptr, node.res_id);
-                return 1;
-            }
-            if (node.node_kind == TreeNodeKind::SoundResource && node.res_id != 0u) {
-                open_sound_res_prop_dialog(a, true, nullptr, node.res_id);
+            if ((node.node_kind == TreeNodeKind::PicResource ||
+                 node.node_kind == TreeNodeKind::SoundResource) && node.res_id != 0u) {
+                // 单击树里的资源：跳到资源页并高亮该资源行；双击才打开资源属性窗口
+                (void)focus_resource_row_by_id(a, node.res_id);
                 return 1;
             }
             if (node.node_kind == TreeNodeKind::ModuleRef || node.node_kind == TreeNodeKind::ModuleSymbol) {
@@ -2932,6 +2930,21 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         return 0;
     }, &app);
     if (app.prog_tree) {
+        algui_tree_on_double_click(app.prog_tree, [](alg_widget, int32_t id, void* u) -> int32_t {
+            auto& a = *static_cast<IdeApp*>(u);
+            if (id >= 0 && id < static_cast<int32_t>(a.prog_model.nodes.size())) {
+                const auto& node = a.prog_model.nodes[static_cast<size_t>(id)];
+                if (node.node_kind == TreeNodeKind::PicResource && node.res_id != 0u) {
+                    open_image_res_prop_dialog(a, true, nullptr, node.res_id);
+                    return 1;
+                }
+                if (node.node_kind == TreeNodeKind::SoundResource && node.res_id != 0u) {
+                    open_sound_res_prop_dialog(a, true, nullptr, node.res_id);
+                    return 1;
+                }
+            }
+            return 0;
+        }, &app);
         algui_tree_on_expand(app.prog_tree, [](alg_widget, int32_t id, int32_t expanded, void* u) {
             auto& a = *static_cast<IdeApp*>(u);
             if (a.prog_tree_binding || !a.has_loaded_project) return;

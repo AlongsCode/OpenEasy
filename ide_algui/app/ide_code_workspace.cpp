@@ -6,6 +6,7 @@
 #include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_text_utils.hpp"
 #include "ide_core/ide_window_types.hpp"
+#include "platform/ec_platform_cpp.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2238,6 +2239,20 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         update_condition_rows(a, ed, row);
         mark_code_editor_unsaved(a, ed);
 
+        // 资源表编辑（改名/删除/新增/公开/备注）立即写回 raw 并刷新左侧程序树，不必等保存
+        if (a.has_loaded_project && !a.debug_readonly && !a.safe_view_only) {
+            if (const DocTabInfo* rtab = find_doc_tab_for_editor(a, ed);
+                rtab && rtab->kind == DocTabInfo::Kind::Code && rtab->key == "code:resources") {
+                const std::string rsrc = export_code_editor_utf8(ed);
+                core::CodeCommitResult rcr;
+                if (core::commit_resources_source(a.project_doc.raw, rsrc, rcr) && rcr.ok) {
+                    a.project_doc.dirty = true;
+                    populate_program_tree(a);
+                    refresh_resource_duplicate_marks(a);
+                }
+            }
+        }
+
         std::string rename_msg;
         if (pending_rename.editor == ed && pending_rename.row == row && pending_rename.col == col &&
             !a.debug_readonly && !a.safe_view_only) {
@@ -2841,6 +2856,7 @@ void open_doc_by_key(IdeApp& app, const std::string& key, int32_t asm_index) {
             ? ec::core::format_resources_source(app.project_doc.raw)
             : std::string(kShowcaseResourcesCode);
         open_or_focus_code_tab(app, key, "图片与声音资源", CompIcon::PictureBox, src);
+        refresh_resource_duplicate_marks(app);
         return;
     }
     if (key.starts_with("code:asm:")) {
@@ -2903,6 +2919,92 @@ uint32_t resolve_resource_id_at_row(IdeApp& app, alg_widget ed, int32_t row) {
     return 0u;
 }
 
+bool focus_resource_row_by_id(IdeApp& app, uint32_t res_id) {
+    if (!app.has_loaded_project || res_id == 0u) return false;
+    std::string rname;
+    for (const auto& c : app.project_doc.raw.resource.constants) {
+        if (c.id == res_id && !c.hidden &&
+            (c.kind == edk::ids::ResourceKind::Picture || c.kind == edk::ids::ResourceKind::Sound)) {
+            rname = c.name;
+            break;
+        }
+    }
+    if (rname.empty()) return false;
+    open_doc_by_key(app, "code:resources");
+    alg_widget ed = app.active_code_editor();
+    if (!ed) return false;
+    const int32_t rc = algui_code_editor_row_count(ed);
+    for (int32_t r = 0; r < rc; ++r) {
+        if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_RESOURCE) continue;
+        const char* c0 = algui_code_editor_cell_text(ed, r, 0);
+        const std::string_view nm = c0 ? core::trim_ascii_sv(c0) : std::string_view{};
+        if (nm == rname) {
+            algui_code_editor_select_row(ed, r);
+            algui_code_editor_scroll_to_row(ed, r);
+            return true;
+        }
+    }
+    return false;
+}
+
+void refresh_resource_duplicate_marks(IdeApp& app) {
+    if (!app.has_loaded_project) return;
+    constexpr const char* kDupDiagCode = "W7001";
+    std::erase_if(app.build_diagnostics, [&](const core::BuildDiagnostic& bd) {
+        return bd.code == kDupDiagCode;
+    });
+
+    std::unordered_map<std::string, std::vector<std::string>> names_by_hash;
+    std::unordered_map<std::string, std::string> hash_by_name;
+    for (const auto& c : app.project_doc.raw.resource.constants) {
+        if (c.hidden) continue;
+        if (c.kind != edk::ids::ResourceKind::Picture && c.kind != edk::ids::ResourceKind::Sound) continue;
+        const auto sp = core::binary_resource_payload_span(c);
+        if (sp.size() == 0) continue;
+        const std::string h = ec::platform::md5_hex(
+            std::string_view(reinterpret_cast<const char*>(sp.data()), sp.size()));
+        names_by_hash[h].push_back(c.name);
+        hash_by_name[c.name] = h;
+    }
+    std::unordered_map<std::string, bool> dup_by_name;
+    for (const auto& kv : names_by_hash) {
+        if (kv.second.size() < 2) continue;
+        for (const auto& n : kv.second) dup_by_name[n] = true;
+    }
+    const std::string proj_name = app.project_doc.raw.userInfo.programName.empty()
+                                      ? std::string("当前工程")
+                                      : app.project_doc.raw.userInfo.programName;
+    for (auto& d : app.doc_list) {
+        if (d.kind != DocTabInfo::Kind::Code || d.key != "code:resources" || !d.editor) continue;
+        const int32_t rc = algui_code_editor_row_count(d.editor);
+        for (int32_t r = 0; r < rc; ++r) {
+            if (algui_code_editor_row_decl_kind(d.editor, r) != ALGUI_CODE_DECL_RESOURCE) continue;
+            const char* c0 = algui_code_editor_cell_text(d.editor, r, 0);
+            const std::string nm = c0 ? std::string(core::trim_ascii_sv(c0)) : std::string{};
+            auto hit = hash_by_name.find(nm);
+            if (hit == hash_by_name.end()) continue;
+            if (dup_by_name[nm] != true) continue;
+            const auto& group = names_by_hash[hit->second];
+            std::string others;
+            for (const auto& n : group) {
+                if (n == nm) continue;
+                if (!others.empty()) others += "、";
+                others += "「" + n + "」";
+            }
+            core::BuildDiagnostic bd;
+            bd.kind = 1;
+            bd.code = kDupDiagCode;
+            bd.message = "资源内容重复：与 " + others + " 内容相同（MD5 " + hit->second.substr(0, 8) + "）";
+            bd.project = proj_name;
+            bd.file = d.title;
+            bd.line = r + 1;
+            app.build_diagnostics.push_back(std::move(bd));
+        }
+        apply_build_diagnostics_to_editor(app, d);
+    }
+    rebuild_error_list(app);
+}
+
 void reload_open_constants_tab(IdeApp& app) {
     const std::string fresh = ec::core::format_constants_source(app.project_doc.raw, edk::ids::ResourceKind::Constant);
     for (auto& d : app.doc_list) {
@@ -2935,6 +3037,7 @@ void reload_open_resources_tab(IdeApp& app) {
             d.unsaved = true;
         }
     }
+    refresh_resource_duplicate_marks(app);
 }
 
 alg_item_model make_string_vec_model(std::vector<std::string>* vec) {

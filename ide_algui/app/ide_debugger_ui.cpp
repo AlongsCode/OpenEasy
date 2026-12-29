@@ -1468,9 +1468,21 @@ void poll_debug_session_events(IdeApp& app) {
                     app.debug_err_source = app.debug_exec_source;
                 }
                 break;
-            case core::DebugEvent::Kind::ProgramOutput:
-                log_out(app, ALG_CONSOLE_NORMAL, "[调试输出] " + ev.text);
+            case core::DebugEvent::Kind::ProgramOutput: {
+                // 一行一条日志；调试输出可能包含多行文本，拆开分别输出便于选择与滚动。
+                size_t pos = 0;
+                const std::string& t = ev.text;
+                while (pos <= t.size()) {
+                    const size_t nl = t.find('\n', pos);
+                    const size_t end = nl == std::string::npos ? t.size() : nl;
+                    std::string line = t.substr(pos, end - pos);
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
+                    log_out(app, ALG_CONSOLE_NORMAL, line);
+                    if (nl == std::string::npos) break;
+                    pos = nl + 1;
+                }
                 break;
+            }
             case core::DebugEvent::Kind::Stack: {
                 const bool switched = app.debug_view_tid && app.debug_view_tid != ev.selected_tid;
                 app.debug_stop_tid = ev.stopped_tid;

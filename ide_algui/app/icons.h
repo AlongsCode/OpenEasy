@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tree_icons_data.h"
+#include "tree_icons_phosphor_data.h"
 #include <algui/algui.h>
 #include <algorithm>
 #include <cmath>
@@ -154,28 +155,32 @@ inline alg_image make_component_icon(alg_engine engine, CompIcon kind, bool ligh
 #define EASY_LOAD_TREE_ICON(Name) \
     return load_emb(tree_icons::k##Name##Dark, sizeof(tree_icons::k##Name##Dark), \
                     tree_icons::k##Name##Light, sizeof(tree_icons::k##Name##Light))
+#define EASY_LOAD_PH_ICON(Name) \
+    return load_emb(tree_icons_ph::k##Name##Dark, sizeof(tree_icons_ph::k##Name##Dark), \
+                    tree_icons_ph::k##Name##Light, sizeof(tree_icons_ph::k##Name##Light))
     switch (kind) {
-        case CompIcon::Folder:        EASY_LOAD_TREE_ICON(ProgFolder);
-        case CompIcon::FolderOpen:    EASY_LOAD_TREE_ICON(ProgFolderOpen);
-        case CompIcon::CodeFile:      EASY_LOAD_TREE_ICON(ProgAsm);
-        case CompIcon::FormFile:      EASY_LOAD_TREE_ICON(ProgForm);
-        case CompIcon::ConstTable:    EASY_LOAD_TREE_ICON(ProgConst);
+        // 程序树及相关页签统一使用 Phosphor Icons (Regular) 单色图标
+        case CompIcon::Folder:        EASY_LOAD_PH_ICON(Folder);
+        case CompIcon::FolderOpen:    EASY_LOAD_PH_ICON(FolderOpen);
+        case CompIcon::CodeFile:      EASY_LOAD_PH_ICON(ProgAsm);
+        case CompIcon::FormFile:      EASY_LOAD_PH_ICON(ProgForm);
+        case CompIcon::ConstTable:    EASY_LOAD_PH_ICON(ProgConst);
+        case CompIcon::ProgRoot:      EASY_LOAD_PH_ICON(ProgRoot);
+        case CompIcon::ProgAsmGroup:  EASY_LOAD_PH_ICON(ProgAsmGroup);
+        case CompIcon::ProgAsm:       EASY_LOAD_PH_ICON(ProgAsm);
+        case CompIcon::ProgClass:     EASY_LOAD_PH_ICON(ProgClass);
+        case CompIcon::ProgGlobal:    EASY_LOAD_PH_ICON(ProgGlobal);
+        case CompIcon::ProgDataType:  EASY_LOAD_PH_ICON(ProgDataType);
+        case CompIcon::ProgDll:       EASY_LOAD_PH_ICON(ProgDll);
+        case CompIcon::ProgFormGroup: EASY_LOAD_PH_ICON(ProgFormGroup);
+        case CompIcon::ProgForm:      EASY_LOAD_PH_ICON(ProgForm);
+        case CompIcon::ProgConst:     EASY_LOAD_PH_ICON(ProgConst);
+        case CompIcon::ProgResGroup:  EASY_LOAD_PH_ICON(ProgRes);
+        case CompIcon::ProgResPic:    EASY_LOAD_PH_ICON(ProgRes);
+        case CompIcon::ProgResSnd:    EASY_LOAD_PH_ICON(ProgRes);
+        case CompIcon::ProgModGroup:  EASY_LOAD_PH_ICON(ProgModGroup);
+        case CompIcon::ProgModItem:   EASY_LOAD_PH_ICON(ProgModItem);
         case CompIcon::EventBolt:     EASY_LOAD_TREE_ICON(LibEvent);
-        case CompIcon::ProgRoot:      EASY_LOAD_TREE_ICON(ProgRoot);
-        case CompIcon::ProgAsmGroup:  EASY_LOAD_TREE_ICON(ProgAsmGroup);
-        case CompIcon::ProgAsm:       EASY_LOAD_TREE_ICON(ProgAsm);
-        case CompIcon::ProgClass:     EASY_LOAD_TREE_ICON(ProgClass);
-        case CompIcon::ProgGlobal:    EASY_LOAD_TREE_ICON(ProgGlobal);
-        case CompIcon::ProgDataType:  EASY_LOAD_TREE_ICON(ProgDataType);
-        case CompIcon::ProgDll:       EASY_LOAD_TREE_ICON(ProgDll);
-        case CompIcon::ProgFormGroup: EASY_LOAD_TREE_ICON(ProgFormGroup);
-        case CompIcon::ProgForm:      EASY_LOAD_TREE_ICON(ProgForm);
-        case CompIcon::ProgConst:     EASY_LOAD_TREE_ICON(ProgConst);
-        case CompIcon::ProgResGroup:  EASY_LOAD_TREE_ICON(ProgResGroup);
-        case CompIcon::ProgResPic:    EASY_LOAD_TREE_ICON(ProgResPic);
-        case CompIcon::ProgResSnd:    EASY_LOAD_TREE_ICON(ProgResSnd);
-        case CompIcon::ProgModGroup:  EASY_LOAD_TREE_ICON(ProgModGroup);
-        case CompIcon::ProgModItem:   EASY_LOAD_TREE_ICON(ProgModItem);
         case CompIcon::LibRoot:       EASY_LOAD_TREE_ICON(LibRoot);
         case CompIcon::LibCmdCat:     EASY_LOAD_TREE_ICON(LibCmdCat);
         case CompIcon::LibDbCat:      EASY_LOAD_TREE_ICON(LibDbCat);
@@ -209,6 +214,7 @@ inline alg_image make_component_icon(alg_engine engine, CompIcon kind, bool ligh
         default: break;
     }
 #undef EASY_LOAD_TREE_ICON
+#undef EASY_LOAD_PH_ICON
 
     MiniBmp b;
     // VS / iDraw 风格中性白灰线框 + 克制语义色点缀（暗色/亮色双适配，16x16 1:1 锐利像素）

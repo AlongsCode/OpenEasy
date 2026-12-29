@@ -24,6 +24,86 @@
 namespace easycore_ide {
 
 void reload_open_resources_tab(IdeApp& app);
+
+void persist_ide_workspace_state(IdeApp& app) {
+    if (!app.has_loaded_project || app.empty_workspace || app.restoring_workspace_tabs ||
+        app.safe_view_only || app.project_doc.path_utf8.empty() ||
+        app.project_doc.project_format != core::ProjectFormat::EzDir) {
+        return;
+    }
+    namespace fs = std::filesystem;
+    fs::path manifest = core::utf8_to_fs_path(app.project_doc.path_utf8);
+    std::error_code ec;
+    if (fs::is_directory(manifest, ec) && !ec) {
+        manifest = core::resolve_ez_manifest_path(manifest);
+    }
+    if (manifest.empty()) return;
+    const fs::path ws_path = easy_lang::workspace_file_for_eproj(manifest);
+    easy_lang::EzWorkspaceState ws;
+    std::string werr;
+    if (fs::is_regular_file(ws_path, ec) && !ec) {
+        (void)easy_lang::load_ez_workspace_state_file(ws_path, ws, &werr);
+    }
+    ws.open_tabs.clear();
+    ws.active_tab.clear();
+    const int32_t sel = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
+    for (size_t i = 0; i < app.doc_list.size(); ++i) {
+        const auto& d = app.doc_list[i];
+        if (d.key.empty() || d.kind == DocTabInfo::Kind::Diff) continue;
+        if (is_doc_tab_hidden(app, static_cast<int32_t>(i))) continue;
+        easy_lang::EzOpenTab ot;
+        ot.file = d.key;
+        ot.kind = (d.kind == DocTabInfo::Kind::Form) ? "ui" : "code";
+        ot.pinned = false;
+        ws.open_tabs.push_back(std::move(ot));
+        if (static_cast<int32_t>(i) == sel) ws.active_tab = d.key;
+    }
+    if (ws.active_tab.empty() && !ws.open_tabs.empty()) ws.active_tab = ws.open_tabs.back().file;
+    (void)easy_lang::save_ez_workspace_state_file(ws_path, ws, &werr);
+}
+
+void restore_ide_workspace_tabs(IdeApp& app, const easy_lang::EzWorkspaceState& ws) {
+    if (!app.has_loaded_project || app.empty_workspace || app.safe_view_only) return;
+    app.restoring_workspace_tabs = true;
+    std::unordered_set<std::string> saved_keys;
+    for (const auto& ot : ws.open_tabs) {
+        const std::string& key = ot.file;
+        if (key.empty()) continue;
+        if (key.starts_with("form:")) {
+            const int fi = std::atoi(key.c_str() + 5);
+            if (is_project_windowless(app) || fi < 0 ||
+                static_cast<size_t>(fi) >= app.project_doc.raw.resource.forms.size()) continue;
+        } else if (key == "code:main") {
+            if (app.project_doc.raw.program.assemblies.empty()) continue;
+        } else if (!key.starts_with("code:")) {
+            continue;
+        }
+        open_doc_by_key(app, key);
+        saved_keys.insert(key);
+    }
+    // 主设计页/主代码页若是软隐藏关闭的，按记录保持隐藏（不强行显示）
+    if (!saved_keys.empty()) {
+        for (size_t i = 0; i < app.doc_list.size() && i < 2; ++i) {
+            const std::string& k = app.doc_list[i].key;
+            if (!k.empty() && saved_keys.count(k) == 0u) {
+                set_doc_tab_hidden(app, static_cast<int32_t>(i), true);
+            }
+        }
+    }
+    if (!ws.active_tab.empty()) {
+        for (size_t i = 0; i < app.doc_list.size(); ++i) {
+            if (app.doc_list[i].key == ws.active_tab) {
+                const auto& d = app.doc_list[i];
+                const bool valid = !(d.kind == DocTabInfo::Kind::Form && is_project_windowless(app)) &&
+                                   !(ws.active_tab == "code:main" && app.project_doc.raw.program.assemblies.empty());
+                if (valid) reveal_and_select_doc_tab(app, static_cast<int32_t>(i));
+                break;
+            }
+        }
+    }
+    app.restoring_workspace_tabs = false;
+    persist_ide_workspace_state(app);
+}
 void reload_open_constants_tab(IdeApp& app);
 
 static bool sync_selected_form(IdeApp& app, size_t form_idx, bool active) {
@@ -292,6 +372,7 @@ bool sync_code_tab_to_doc(IdeApp& app, size_t tab_idx, CodeSync mode, bool retry
     tab.dirty = false;
     if (tab.key == "code:resources") {
         populate_program_tree(app);
+        refresh_resource_duplicate_marks(app);
     }
     if (tab.asm_index >= 0 &&
         static_cast<size_t>(tab.asm_index) < app.project_doc.raw.program.assemblies.size()) {
@@ -1658,6 +1739,8 @@ bool ensure_project_doc_ready(IdeApp& app) {
     app.project_doc = std::move(doc);
     app.has_loaded_project = true;
     app.safe_view_only = false;
+    app.prog_tree_expanded.clear();
+    app.prog_tree_expanded.insert("label:程序数据");
     return sync_active_form_to_doc(app);
 }
 
@@ -1676,6 +1759,9 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
     }
     reset_ai_panel_for_project_change(app);
     exit_empty_workspace(app);
+    app.prog_tree_expanded.clear();
+    // 程序树默认只展开「程序数据」根节点，其余分组/子节点保持收缩。
+    app.prog_tree_expanded.insert("label:程序数据");
     app.intellisense.hide();
     app.sig_help.hide();
     app.hover_tip.hide();
@@ -2452,10 +2538,7 @@ void handle_ide_dropped_files(IdeApp& app, const char* const* paths_utf8, int32_
             reload_open_resources_tab(app);
             reload_open_constants_tab(app);
             const int32_t total = summary.pictures_added + summary.sounds_added + summary.constants_added;
-            const std::string msg = "已通过拖放导入 " + std::to_string(total) + " 项资源"
-                "（图片 " + std::to_string(summary.pictures_added) +
-                " / 声音 " + std::to_string(summary.sounds_added) +
-                " / 常量 " + std::to_string(summary.constants_added) + "）";
+            const std::string msg = "导入成功：资源 " + std::to_string(total) + " 项";
             log_out(app, ALG_CONSOLE_INFO, msg);
             sync_status_and_title(app, msg.c_str());
             show_ide_toast(app, msg);
@@ -3584,12 +3667,19 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
             const std::string opened_path = doc.path_utf8;
             install_or_upgrade_project(
                 app, std::move(doc), /*trusted=*/true, /*confirm_upgrade=*/false,
-                [&app, enabled_libs = std::move(ws.ide_enabled_libraries), opened_path](bool loaded_trusted) {
+                [&app, enabled_libs = std::move(ws.ide_enabled_libraries), opened_path,
+                 saved_tabs = std::move(ws.open_tabs), saved_active = std::move(ws.active_tab)](bool loaded_trusted) {
                     if (loaded_trusted && !enabled_libs.empty() && app.fne_host.core_loaded()) {
                         // 恢复 .easy/<stem>.workspace.json 中用户本地勾选的支持库视图（仅放行已通过 SHA-256 校验的库）
                         (void)apply_support_library_selection(
                             app, enabled_libs, /*persist_settings=*/false, /*sync_project=*/false,
                             nullptr, /*persist_cache=*/false);
+                    }
+                    if (loaded_trusted && !saved_tabs.empty()) {
+                        easy_lang::EzWorkspaceState restore_ws;
+                        restore_ws.open_tabs = saved_tabs;
+                        restore_ws.active_tab = saved_active;
+                        restore_ide_workspace_tabs(app, restore_ws);
                     }
                     log_out(app, ALG_CONSOLE_INFO, "已打开 e26 工程: " + opened_path);
                 });
@@ -3718,6 +3808,7 @@ bool save_current_project(IdeApp& app, bool save_as, const std::string& explicit
         if (on_finished) on_finished(false);
         return false;
     }
+    refresh_resource_duplicate_marks(app);
 
     std::string target = explicit_path;
     if (target.empty() && !save_as) target = app.project_doc.path_utf8;
@@ -4264,6 +4355,8 @@ static void finish_project_build(IdeApp& app, core::BuildResult& res) {
         }
     }
     app.build_diagnostics = res.diagnostics;
+    // 编译/本地调试会整体替换诊断列表：重新补回资源重复等资源页检查结果
+    refresh_resource_duplicate_marks(app);
     rebuild_error_list(app);
     if (!res.ok && !res.diagnostics.empty()) {
         if (app.dock && app.slot_errors) {
@@ -4454,6 +4547,7 @@ void ALG_CALL apply_desktop_build_done_on_ui(void* user) {
             log_build_line(app, line);
         }
         app.build_diagnostics = p->deferred_diags;
+        refresh_resource_duplicate_marks(app);
         rebuild_error_list(app);
         if (app.dock && app.slot_errors) {
             algui::DockPane(app.dock).set_pane_visible(app.slot_errors, true).select(app.slot_errors);

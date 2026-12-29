@@ -3574,6 +3574,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         auto& a = *static_cast<IdeApp*>(u);
         sync_context_for_active_tab(a, idx);
         sync_ide_find_bar_for_active_tab(a);
+        persist_ide_workspace_state(a);
     }, &app);
     algui_tab_on_closing(app.doc_tabs, [](alg_widget, int32_t idx, void* u) -> int32_t {
         // 统一交由 close_doc_tab_at 处理：附加页销毁，主设计窗/主代码页软隐藏且随时可从程序树重开
@@ -3587,6 +3588,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         auto moved = std::move(a.doc_list[static_cast<size_t>(from_idx)]);
         a.doc_list.erase(a.doc_list.begin() + from_idx);
         a.doc_list.insert(a.doc_list.begin() + to_idx, std::move(moved));
+        persist_ide_workspace_state(a);
     }, &app);
     algui_tab_on_context(app.doc_tabs, [](alg_widget tw, int32_t idx, float lx, float ly, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
@@ -3815,12 +3817,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             if (node.node_kind == TreeNodeKind::Folder) {
                 return 0;
             }
-            if (node.node_kind == TreeNodeKind::PicResource && node.res_id != 0u) {
-                open_image_res_prop_dialog(a, true, nullptr, node.res_id);
-                return 1;
-            }
-            if (node.node_kind == TreeNodeKind::SoundResource && node.res_id != 0u) {
-                open_sound_res_prop_dialog(a, true, nullptr, node.res_id);
+            if ((node.node_kind == TreeNodeKind::PicResource ||
+                 node.node_kind == TreeNodeKind::SoundResource) && node.res_id != 0u) {
+                // 单击树里的资源：跳到资源页并高亮该资源行；双击才打开资源属性窗口
+                (void)focus_resource_row_by_id(a, node.res_id);
                 return 1;
             }
             if (node.node_kind == TreeNodeKind::ModuleRef || node.node_kind == TreeNodeKind::ModuleSymbol) {
@@ -3833,9 +3833,13 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 }
                 return 1;
             }
-            if (node.doc_key == "dialog:module_manager") {
-                open_module_manager_dialog(a, true);
+            if (node.node_kind == TreeNodeKind::DataType && node.data_type_index >= 0) {
+                (void)focus_datatype_decl(a, node.data_type_index);
                 return 1;
+            }
+            if (node.doc_key == "dialog:module_manager") {
+                // 模块引用表双击才弹出系统多选模块对话框，单击仅选中
+                return 0;
             }
             if (!node.doc_key.empty()) { open_doc_by_key(a, node.doc_key, node.asm_index); return 1; }
             if (node.doc_tab >= 0) { select_doc_tab(a, node.doc_tab); return 1; }
@@ -3843,18 +3847,33 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         return 0;
     }, &app);
     if (app.prog_tree) {
+        algui_tree_on_double_click(app.prog_tree, [](alg_widget, int32_t id, void* u) -> int32_t {
+            auto& a = *static_cast<IdeApp*>(u);
+            if (id >= 0 && id < static_cast<int32_t>(a.prog_model.nodes.size())) {
+                const auto& node = a.prog_model.nodes[static_cast<size_t>(id)];
+                if (node.node_kind == TreeNodeKind::PicResource && node.res_id != 0u) {
+                    open_image_res_prop_dialog(a, true, nullptr, node.res_id);
+                    return 1;
+                }
+                if (node.node_kind == TreeNodeKind::SoundResource && node.res_id != 0u) {
+                    open_sound_res_prop_dialog(a, true, nullptr, node.res_id);
+                    return 1;
+                }
+                if (node.doc_key == "dialog:module_manager") {
+                    pick_and_reference_ec_modules(a, a.window);
+                    return 1;
+                }
+            }
+            return 0;
+        }, &app);
         algui_tree_on_expand(app.prog_tree, [](alg_widget, int32_t id, int32_t expanded, void* u) {
             auto& a = *static_cast<IdeApp*>(u);
             if (a.prog_tree_binding || !a.has_loaded_project) return;
             if (id < 0 || static_cast<size_t>(id) >= a.prog_model.nodes.size()) return;
-            const auto& nd = a.prog_model.nodes[static_cast<size_t>(id)];
-            if (nd.node_kind != TreeNodeKind::Folder || nd.folder_index == 0u) return;
-            for (auto& g : a.project_doc.raw.editFilter.groups) {
-                if (g.index == nd.folder_index) {
-                    g.SetExpanded(expanded != 0);
-                    break;
-                }
-            }
+            const std::string key = prog_tree_node_state_key(a.prog_model.nodes[static_cast<size_t>(id)]);
+            if (expanded != 0) a.prog_tree_expanded.insert(key);
+            else a.prog_tree_expanded.erase(key);
+            // 不写回工程 editFilter 的展开位：展开状态只在本次会话保留，重新打开工程默认全收缩。
         }, &app);
         algui_tree_on_context_menu(app.prog_tree, [](alg_widget, int32_t id, float x, float y, void* u) -> int32_t {
             return show_prog_tree_context_menu(*static_cast<IdeApp*>(u), id, x, y);
@@ -4265,6 +4284,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     auto& d_out = mount(app.slot_output, kOutputPanelJson);
     app.out_console = d_out.find("out_console");
     if (app.out_console) {
+        // 调试输出可能一次打印上万行，提高保留上限避免被默认 2000 行环形缓冲截断。
+        alg_widget_set_style_number(app.out_console, ALGUI_STYLE_CONSOLE_MAX_LINES, 50000.0f, ALG_STYLE_ANY_STATE);
         algui_console_on_context_menu(app.out_console, [](alg_widget, float wx, float wy, void* u) -> int32_t {
             return show_output_console_context_menu(*static_cast<IdeApp*>(u), wx, wy);
         }, &app);

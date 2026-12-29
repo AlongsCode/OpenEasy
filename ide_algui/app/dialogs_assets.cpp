@@ -1,6 +1,7 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_resource_utils.hpp"
 #include "ide_core/ide_text_utils.hpp"
+#include "platform/ec_platform_cpp.h"
 
 #include <algorithm>
 #include <chrono>
@@ -14,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <unordered_set>
 
 namespace easycore_ide {
 
@@ -187,6 +189,7 @@ std::unique_ptr<DialogSession> open_resource_dialog(IdeApp& app, bool show,
             bool                     is_public = false;
             uint64_t                 size_bytes = 0;
             bool                     checked = true;
+            bool                     duplicate = false;
             bool                     loaded = false;
             std::vector<uint8_t>     bytes;
         };
@@ -470,6 +473,7 @@ std::unique_ptr<DialogSession> open_resource_dialog(IdeApp& app, bool show,
             const std::string prefix = prefix_edit ? alg_widget_get_text(prefix_edit) : "";
             const bool rec = recursive_chk && algui_check_box_is_checked(recursive_chk) != 0;
             const auto plan = core::plan_batch_resource_import(app->project_doc.raw, clean_sources, prefix, rec);
+            // 导入阶段不限制/不跳过同内容文件，导入后在资源页统一检测并标记
             std::vector<Item> next;
             if (ex >= 0) next.push_back(existing_item);
             for (const auto& p : plan) {
@@ -648,10 +652,8 @@ std::unique_ptr<DialogSession> open_resource_dialog(IdeApp& app, bool show,
                 populate_program_tree(*app);
                 reload_open_constants_tab(*app);
                 reload_open_resources_tab(*app);
-                const std::string msg = "导入资源完成：图片 " + std::to_string(sum.pictures_added) +
-                                        " 项，声音 " + std::to_string(sum.sounds_added) +
-                                        " 项，常量 " + std::to_string(sum.constants_added) + " 项" +
-                                        (sum.failed > 0 ? ("，跳过 " + std::to_string(sum.failed) + " 项") : "");
+                const int32_t total_added = sum.pictures_added + sum.sounds_added + sum.constants_added;
+                const std::string msg = "导入成功：资源 " + std::to_string(total_added) + " 项";
                 log_out(*app, ALG_CONSOLE_INFO, msg);
                 sync_status_and_title(*app, msg.c_str());
                 show_ide_toast(*app, msg);
@@ -1607,6 +1609,7 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
             }
             msg += "  ·  提示：右键复制/粘贴，回车换行，Ctrl+Enter 确认，Esc 取消";
             alg_widget_set_text(info, msg.c_str());
+            alg_widget_invalidate(info);
         }
 
         void commit_and_close() {

@@ -734,13 +734,27 @@ IdeApp::EcStatusCacheEntry probe_ec_module_status_cached(IdeApp& app,
     return entry;
 }
 
+std::string prog_tree_node_state_key(const TreeNode& node) {
+    if (node.node_kind == TreeNodeKind::Folder && node.folder_index != 0u) {
+        return "folder:" + std::to_string(node.folder_index);
+    }
+    if (!node.doc_key.empty()) return "doc:" + node.doc_key;
+    return "label:" + node.label;
+}
+
 void populate_program_tree(IdeApp& app) {
     refresh_module_symbols(app);
     app.prog_model.nodes.clear();
     auto rebind_prog_tree = [&]() {
         if (!app.prog_tree) return;
         app.prog_tree_binding = true;
-        bind_tree_model(app.prog_tree, app.prog_model, app);
+        bind_tree_model(app.prog_tree, app.prog_model, app, /*expand_all=*/false);
+        for (size_t i = 0; i < app.prog_model.nodes.size(); ++i) {
+            const auto& node = app.prog_model.nodes[i];
+            if (!node.kids.empty() && app.prog_tree_expanded.count(prog_tree_node_state_key(node)) != 0u) {
+                algui_tree_expand(app.prog_tree, static_cast<int32_t>(i), 1);
+            }
+        }
         app.prog_tree_binding = false;
     };
     if (app.empty_workspace) {
@@ -810,18 +824,17 @@ void populate_program_tree(IdeApp& app) {
         };
         auto add_pic_node = [&](int32_t parent_id, size_t pi) {
             const auto& pic = pic_res[pi];
-            const std::string lbl = "图片资源: " + (pic.name.empty() ? "未命名图片" : pic.name) +
-                                    " (" + std::to_string(pic.byte_size) + "B)";
+            // 树节点名称与资源列表保持一致：只显示资源名，不加类型前缀和大小
+            const std::string lbl = pic.name.empty() ? "未命名资源" : pic.name;
             const std::string rk = "res:pic:" + std::to_string(pic.id);
             app.prog_model.add(parent_id, lbl.c_str(), CompIcon::ProgResPic, -1, rk.c_str(),
                                -1, "", "", TreeNodeKind::PicResource, -1, pic.id);
         };
         auto add_snd_node = [&](int32_t parent_id, size_t si) {
             const auto& snd = snd_res[si];
-            const std::string lbl = "声音资源: " + (snd.name.empty() ? "未命名声音" : snd.name) +
-                                    " (" + std::to_string(snd.byte_size) + "B)";
+            const std::string lbl = snd.name.empty() ? "未命名资源" : snd.name;
             const std::string rk = "res:snd:" + std::to_string(snd.id);
-            app.prog_model.add(parent_id, lbl.c_str(), CompIcon::ProgResSnd, -1, rk.c_str(),
+            app.prog_model.add(parent_id, lbl.c_str(), CompIcon::ProgResPic, -1, rk.c_str(),
                                -1, "", "", TreeNodeKind::SoundResource, -1, snd.id);
         };
 
@@ -1001,9 +1014,17 @@ void populate_program_tree(IdeApp& app) {
         for (const auto& dt : raw.program.dataTypes) {
             if (!(dt.flags & 0x02u)) ++visible_dt_count;
         }
-        app.prog_model.add(r_data,
+        const int32_t r_dt = app.prog_model.add(r_data,
             ("自定义数据类型 (" + std::to_string(visible_dt_count) + ")").c_str(),
             CompIcon::ProgDataType, -1, "code:datatypes");
+        for (size_t di = 0; di < raw.program.dataTypes.size(); ++di) {
+            const auto& dt = raw.program.dataTypes[di];
+            if (dt.flags & 0x02u) continue; // 隐藏数据类型与「自定义数据类型 (N)」计数口径一致
+            const int32_t dt_node = app.prog_model.add(
+                r_dt, dt.name.c_str(), CompIcon::ProgDataType, -1, "code:datatypes");
+            app.prog_model.nodes[static_cast<size_t>(dt_node)].node_kind = TreeNodeKind::DataType;
+            app.prog_model.nodes[static_cast<size_t>(dt_node)].data_type_index = static_cast<int32_t>(di);
+        }
         size_t visible_dll_count = 0;
         for (const auto& d : raw.program.dllCommands) {
             if (!(d.flags & 0x04u)) ++visible_dll_count;
@@ -1020,13 +1041,8 @@ void populate_program_tree(IdeApp& app) {
             CompIcon::ProgConst, -1, "code:constants");
 
         const std::string res_hdr = "图片与声音资源 (" + std::to_string(pic_res.size() + snd_res.size()) + ")";
-        const int32_t r_res = app.prog_model.add(r_data, res_hdr.c_str(), CompIcon::ProgResGroup, -1, "code:resources");
-        for (size_t pi = 0; pi < pic_res.size(); ++pi) {
-            if (!grouped_res_ids.contains(pic_res[pi].id)) add_pic_node(r_res, pi);
-        }
-        for (size_t si = 0; si < snd_res.size(); ++si) {
-            if (!grouped_res_ids.contains(snd_res[si].id)) add_snd_node(r_res, si);
-        }
+        // 资源节点仅作为入口：不展开树子项，点击直接跳转到资源页
+        app.prog_model.add(r_data, res_hdr.c_str(), CompIcon::ProgResGroup, -1, "code:resources");
 
         const auto& mods = raw.moduleRecords.modules;
         const std::string mod_hdr = "模块引用表 (" + std::to_string(mods.size()) + ")";
@@ -1144,7 +1160,17 @@ void populate_program_tree(IdeApp& app) {
             const std::string resolved = core::resolve_module_reference_path_cached(
                 m.path, app.project_doc.path_utf8, app.general_settings.module_dirs);
             const std::string base_name = m.name.empty() ? ("模块" + std::to_string(mi + 1)) : m.name;
-            std::string ml = base_name;
+            // 模块记录里的 name 是模块内部程序名（可能被简写成「精易模块」），
+            // 程序树显示实际模块文件名全名，便于区分不同版本/改版。
+            std::string display_name = base_name;
+            {
+                const std::string& src_path = !resolved.empty() ? resolved : m.path;
+                if (!src_path.empty()) {
+                    const std::string fn = core::fs_path_to_utf8(core::utf8_to_fs_path(src_path).filename());
+                    if (!fn.empty()) display_name = fn;
+                }
+            }
+            std::string ml = display_name;
             std::string status_tag = "已加载";
             if (resolved.empty()) {
                 ml += " [缺失]";
@@ -1171,13 +1197,12 @@ void populate_program_tree(IdeApp& app) {
             const auto& bucket = mod_buckets[mi];
             const auto& mod_classes = bucket.classes;
             const auto& mod_subs = bucket.subs;
-            const auto& mod_cls_methods = bucket.cls_methods;
             const auto& mod_dts = bucket.dts;
             const auto& mod_globals = bucket.globals;
             const auto& mod_dlls = bucket.dlls;
             const auto& mod_consts = bucket.consts;
 
-            std::string mod_detail = "易模块：" + base_name + "  [" + status_tag + "]\n";
+            std::string mod_detail = "易模块：" + display_name + "  [" + status_tag + "]\n";
             mod_detail += "路径：" + (!resolved.empty() ? resolved : m.path) + "\n";
             mod_detail += "公开接口：子程序 " + std::to_string(mod_subs.size()) +
                           " / 类模块 " + std::to_string(mod_classes.size()) +
@@ -1198,126 +1223,8 @@ void populate_program_tree(IdeApp& app) {
                 mnd.hint_owner = base_name;
             }
 
-            auto add_mod_folder = [&](const std::string& label) -> int32_t {
-                return app.prog_model.add(
-                    mod_node_id, label.c_str(), CompIcon::Folder, -1, "",
-                    -1, "", "", TreeNodeKind::ModuleSymbol, -1, 0,
-                    static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-            };
-
-            // 模块公开符号叶子节点的 detail_text 保持空串，选中时按需通过 build_prog_module_node_doc 惰性生成
-            if (!mod_subs.empty()) {
-                const int32_t g_sub = add_mod_folder("公开子程序 (" + std::to_string(mod_subs.size()) + ")");
-                for (const auto* h : mod_subs) {
-                    const std::string ins = h->name + " ()";
-                    const int32_t nid = app.prog_model.add(
-                        g_sub, h->name.c_str(), CompIcon::LibCmd, -1, "",
-                        -1, "", ins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
-                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-                    auto& nd = app.prog_model.nodes[static_cast<size_t>(nid)];
-                    nd.hint_kind = 11;
-                    nd.hint_id = h->id;
-                    nd.hint_owner = base_name;
-                }
-            }
-            if (!mod_classes.empty()) {
-                const int32_t g_cls = add_mod_folder("类模块 (" + std::to_string(mod_classes.size()) + ")");
-                for (const auto* cls : mod_classes) {
-                    const auto mit = mod_cls_methods.find(cls->id);
-                    const int32_t cid = app.prog_model.add(
-                        g_cls, cls->name.c_str(), CompIcon::ProgClass, -1, "",
-                        -1, "", cls->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
-                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-                    {
-                        auto& nd = app.prog_model.nodes[static_cast<size_t>(cid)];
-                        nd.hint_kind = 12;
-                        nd.hint_id = cls->id;
-                        nd.hint_owner = base_name;
-                    }
-                    if (mit != mod_cls_methods.end()) {
-                        for (const auto* mh : mit->second) {
-                            const std::string mins = mh->name + " ()";
-                            const int32_t mid = app.prog_model.add(
-                                cid, mh->name.c_str(), CompIcon::LibMethod, -1, "",
-                                -1, "", mins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
-                                static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-                            auto& nd = app.prog_model.nodes[static_cast<size_t>(mid)];
-                            nd.hint_kind = 11;
-                            nd.hint_id = mh->id;
-                            nd.hint_name = cls->name;
-                            nd.hint_owner = base_name;
-                        }
-                    }
-                }
-            }
-            if (!mod_dts.empty()) {
-                const int32_t g_dt = add_mod_folder("自定义数据类型 (" + std::to_string(mod_dts.size()) + ")");
-                for (const auto* dt : mod_dts) {
-                    const int32_t did = app.prog_model.add(
-                        g_dt, dt->name.c_str(), CompIcon::ProgDataType, -1, "",
-                        -1, "", dt->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
-                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-                    {
-                        auto& nd = app.prog_model.nodes[static_cast<size_t>(did)];
-                        nd.hint_kind = 13;
-                        nd.hint_id = dt->id;
-                        nd.hint_owner = base_name;
-                    }
-                    for (const auto& mem : dt->memberList) {
-                        if (mem.name.empty()) continue;
-                        const int32_t mid = app.prog_model.add(
-                            did, mem.name.c_str(), CompIcon::LibProp, -1, "",
-                            -1, "", mem.name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
-                            static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-                        auto& nd = app.prog_model.nodes[static_cast<size_t>(mid)];
-                        nd.hint_kind = 14;
-                        nd.hint_id = dt->id;
-                        nd.hint_name = mem.name;
-                        nd.hint_owner = base_name;
-                    }
-                }
-            }
-            if (!mod_globals.empty()) {
-                const int32_t g_glb = add_mod_folder("全局变量 (" + std::to_string(mod_globals.size()) + ")");
-                for (const auto* g : mod_globals) {
-                    const int32_t gid = app.prog_model.add(
-                        g_glb, g->name.c_str(), CompIcon::ProgGlobal, -1, "",
-                        -1, "", g->name.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
-                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-                    auto& nd = app.prog_model.nodes[static_cast<size_t>(gid)];
-                    nd.hint_kind = 15;
-                    nd.hint_id = g->id;
-                    nd.hint_owner = base_name;
-                }
-            }
-            if (!mod_dlls.empty()) {
-                const int32_t g_dll = add_mod_folder("动态库命令 (" + std::to_string(mod_dlls.size()) + ")");
-                for (const auto* d : mod_dlls) {
-                    const std::string dins = d->name + " ()";
-                    const int32_t did = app.prog_model.add(
-                        g_dll, d->name.c_str(), CompIcon::ProgDll, -1, "",
-                        -1, "", dins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
-                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-                    auto& nd = app.prog_model.nodes[static_cast<size_t>(did)];
-                    nd.hint_kind = 16;
-                    nd.hint_id = d->id;
-                    nd.hint_owner = base_name;
-                }
-            }
-            if (!mod_consts.empty()) {
-                const int32_t g_cst = add_mod_folder("公开常量 (" + std::to_string(mod_consts.size()) + ")");
-                for (const auto* c : mod_consts) {
-                    const std::string cins = "#" + c->name;
-                    const int32_t cid = app.prog_model.add(
-                        g_cst, c->name.c_str(), CompIcon::ProgConst, -1, "",
-                        -1, "", cins.c_str(), TreeNodeKind::ModuleSymbol, -1, 0,
-                        static_cast<int32_t>(mi), 0u, /*init_expanded=*/false);
-                    auto& nd = app.prog_model.nodes[static_cast<size_t>(cid)];
-                    nd.hint_kind = 17;
-                    nd.hint_id = c->id;
-                    nd.hint_owner = base_name;
-                }
-            }
+            // 程序树只显示模块节点，不展开模块公开命令/类型等子项；
+            // 公开声明桩仍保留在工程数据中，供编译合并与代码补全使用。
         }
     }
     rebind_prog_tree();

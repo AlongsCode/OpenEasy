@@ -1728,6 +1728,7 @@ void finalize_after_doc_tab_close(IdeApp& app, const std::string& status_msg) {
         refresh_locate_toolbar(app);
     }
     sync_status_and_title(app, status_msg.c_str());
+    persist_ide_workspace_state(app);
 }
 
 
@@ -2079,7 +2080,48 @@ void exit_empty_workspace(IdeApp& app) {
 }
 
 
+bool focus_datatype_decl(IdeApp& app, int32_t data_type_index) {
+    if (!app.has_loaded_project) return false;
+    const auto& dts = app.project_doc.raw.program.dataTypes;
+    if (data_type_index < 0 || static_cast<size_t>(data_type_index) >= dts.size()) return false;
+    const auto& dt = dts[static_cast<size_t>(data_type_index)];
+    if (dt.flags & 0x02u) return false;
+    open_doc_by_key(app, "code:datatypes");
+    alg_widget ed = app.active_code_editor();
+    if (!ed) return false;
+    int32_t visible_ordinal = -1;
+    int32_t seen_visible = 0;
+    for (size_t i = 0; i < dts.size(); ++i) {
+        if (dts[i].flags & 0x02u) continue;
+        if (static_cast<int32_t>(i) == data_type_index) { visible_ordinal = seen_visible; break; }
+        ++seen_visible;
+    }
+    const int32_t rc = algui_code_editor_row_count(ed);
+    int32_t target_row = -1;
+    int32_t row_ordinal = 0;
+    for (int32_t r = 0; r < rc; ++r) {
+        if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_DATA_TYPE) continue;
+        const char* nm = algui_code_editor_cell_text(ed, r, 0);
+        const std::string cell = nm ? std::string(core::trim_ascii_sv(nm)) : std::string();
+        if (!dt.name.empty() && cell == dt.name) { target_row = r; break; }
+        if (target_row < 0 && row_ordinal == visible_ordinal) target_row = r;
+        ++row_ordinal;
+    }
+    if (target_row < 0) {
+        sync_status_and_title(app, ("未在数据类型页找到: " + dt.name).c_str());
+        return false;
+    }
+    algui_code_editor_scroll_to_row(ed, target_row);
+    algui_code_editor_focus_cell(ed, target_row, 0, 0);
+    algui_code_editor_select_row(ed, target_row);
+    sync_status_and_title(app, ("已定位到数据类型: " + dt.name).c_str());
+    return true;
+}
+
+
 void enter_empty_workspace(IdeApp& app, const char* status_msg) {
+    persist_ide_workspace_state(app);
+    app.prog_tree_expanded.clear();
     reset_ai_panel_for_project_change(app);
     app.intellisense.hide();
     app.sig_help.hide();

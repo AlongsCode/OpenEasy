@@ -3,6 +3,7 @@
 #include "ide_core/ide_settings.hpp"
 #include "ide_core/ide_project_store.hpp"
 #include "ec_core/ec_formatter.h"
+#include "../platform/ec_platform_cpp.h"
 
 #include <yyjson.h>
 
@@ -22,6 +23,7 @@
 #include <unordered_set>
 
 namespace easycore_ide::core {
+std::string decode_imported_text_file_owned(std::string raw, std::string* out_encoding = nullptr);
 
 namespace fs = std::filesystem;
 
@@ -460,6 +462,17 @@ std::vector<BatchResourcePlanItem> plan_batch_resource_import(
     std::string_view name_prefix_utf8,
     bool recursive) {
     std::unordered_set<std::string> batch_used_names;
+    std::unordered_set<std::string> existing_names;
+    std::unordered_map<std::string, std::string> existing_hash_by_name;
+    for (const auto& c : proj.resource.constants) {
+        if (c.hidden || c.name.empty()) continue;
+        existing_names.insert(c.name);
+        if (c.kind != edk::ids::ResourceKind::Picture && c.kind != edk::ids::ResourceKind::Sound) continue;
+        const auto sp = binary_resource_payload_span(c);
+        if (sp.size() == 0) continue;
+        existing_hash_by_name[c.name] = ec::platform::md5_hex(
+            std::string_view(reinterpret_cast<const char*>(sp.data()), sp.size()));
+    }
 
     std::vector<fs::path> files;
     std::error_code ec;
@@ -490,12 +503,18 @@ std::vector<BatchResourcePlanItem> plan_batch_resource_import(
         // 不做任何格式/类型限制：任何文件（含 .e/.ec）都按原始字节集导入为资源文件
         const std::string stem = fs_path_to_utf8(f.stem());
         std::string candidate = sanitize_resource_ident(stem, name_prefix_utf8);
-        // 与工程中已有资源同名时不追加 _序号，导入时覆盖更新原资源；
-        // 仅同一批次内出现同名文件时才加序号区分。
-        if (batch_used_names.count(candidate) > 0) {
-            for (int n = 2; n < 10000; ++n) {
+        // 同名且内容相同（同文件再次导入）：追加 _2、_3… 作为重复资源导入；
+        // 同名但内容已变化：沿用原名覆盖更新原资源。
+        bool same_file_exists = false;
+        auto ehit = existing_hash_by_name.find(candidate);
+        if (ehit != existing_hash_by_name.end()) {
+            const std::string fh = ec::platform::md5_file_hex(fs_path_to_utf8(f));
+            same_file_exists = (!fh.empty() && fh == ehit->second);
+        }
+        if (same_file_exists || batch_used_names.count(candidate) > 0) {
+            for (int n = 1; n < 10000; ++n) {
                 std::string numbered = candidate + "_" + std::to_string(n);
-                if (batch_used_names.count(numbered) == 0) {
+                if (existing_names.count(numbered) == 0 && batch_used_names.count(numbered) == 0) {
                     candidate = std::move(numbered);
                     break;
                 }
@@ -595,13 +614,9 @@ bool execute_batch_resource_import(
             rc.name = item.resource_name;
             rc.remark = file_note;
             rc.complete = true;
-            std::string text(reinterpret_cast<const char*>(data.data()), data.size());
-            if (text.size() >= 3 &&
-                static_cast<unsigned char>(text[0]) == 0xEF &&
-                static_cast<unsigned char>(text[1]) == 0xBB &&
-                static_cast<unsigned char>(text[2]) == 0xBF) {
-                text.erase(0, 3);
-            }
+            std::string raw_text(reinterpret_cast<const char*>(data.data()), data.size());
+            // 文本常量导入统一解码为 UTF-8（自动识别 UTF-8/16/32/GBK/GB18030 等），避免把 GBK 字节直接当 UTF-8 显示成乱码
+            std::string text = decode_imported_text_file_owned(std::move(raw_text), nullptr);
             if (text.size() > 200u ||
                 text.find('\n') != std::string::npos ||
                 text.find('\r') != std::string::npos) {

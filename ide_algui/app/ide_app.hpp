@@ -103,6 +103,7 @@ enum class TreeNodeKind : uint8_t {
     ModuleRef,
     Folder,
     ModuleSymbol,
+    DataType,
 };
 
 struct TreeNode {
@@ -129,6 +130,7 @@ struct TreeNode {
     uint32_t     hint_id = 0;         // 命令编号 / 数据类型编号
     std::string  hint_name;           // 属性 / 事件 / 常量名
     std::string  hint_owner;          // 方法所属数据类型名
+    int32_t      data_type_index = -1; // 自定义数据类型在 raw.program.dataTypes 中的下标
 };
 
 struct TreeModelData {
@@ -600,6 +602,10 @@ struct IdeApp {
     TreeModelData               prog_model;
     TreeModelData               lib_model;
     bool                        prog_tree_binding = false;
+    // 仅本次会话有效的程序树展开状态（不写入工程文件；每次打开工程清空，默认全收缩）
+    std::unordered_set<std::string> prog_tree_expanded;
+    // 恢复上次工作区页签期间禁止回写，避免半恢复状态覆盖 workspace.json
+    bool                        restoring_workspace_tabs = false;
 
     // 实时联动状态
     bool light_theme = false;
@@ -1297,6 +1303,9 @@ int32_t ALG_CALL tm_child_at(void* u, int32_t parent, int32_t idx);
 void defer_ui_task(IdeApp& app, std::function<void()> fn);
 int32_t ALG_CALL debug_ticker_proc(alg_widget self, int32_t ev, const alg_widget_event_info* info, void*);
 void bind_tree_model(alg_widget tree_w, TreeModelData& data, const IdeApp& app, bool expand_all = true);
+std::string prog_tree_node_state_key(const TreeNode& node);
+void persist_ide_workspace_state(IdeApp& app);
+void restore_ide_workspace_tabs(IdeApp& app, const easy_lang::EzWorkspaceState& ws);
 bool diag_file_matches_doc_title(const std::string& diag_file, const std::string& doc_title);
 int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab, const core::BuildDiagnostic& diag);
 void apply_build_diagnostics_to_editor(const IdeApp& app, const DocTabInfo& tab);
@@ -1503,7 +1512,9 @@ void offer_legacy_ec_migration(IdeApp& app, std::vector<size_t> mod_indices, alg
 std::string lookup_ide_module_password(const IdeApp& app, std::string_view ec_path_utf8, std::string_view mod_name_utf8 = {});
 void save_ide_module_password(IdeApp& app, std::string_view ec_path_utf8, std::string_view password_utf8);
 void clear_ide_module_password(IdeApp& app, std::string_view ec_path_utf8);
-void reference_ec_module_interactive(IdeApp& app, const std::string& ec_path, alg_window owner = 0, std::function<void(bool)> on_done = {}, const std::string& explicit_password = {}, int attempt = 0);
+void reference_ec_module_interactive(IdeApp& app, const std::string& ec_path, alg_window owner = 0, std::function<void(bool)> on_done = {}, const std::string& explicit_password = {}, int attempt = 0, bool defer_legacy_migration = false);
+void reference_ec_modules_interactive(IdeApp& app, const std::vector<std::string>& ec_paths, alg_window owner = 0, std::function<void(bool)> on_done = {});
+void pick_and_reference_ec_modules(IdeApp& app, alg_window owner = 0);
 void style_title_module_quick_button(IdeApp& app);
 bool module_quick_dropdown_is_open(const IdeApp& app);
 void close_module_quick_dropdown(IdeApp& app);
@@ -1562,6 +1573,8 @@ void insert_global_var_cmd(IdeApp& app);
 void insert_constant_cmd(IdeApp& app);
 void insert_long_text_constant_cmd(IdeApp& app);
 void insert_binary_resource_cmd(IdeApp& app, edk::ids::ResourceKind kind, int32_t after_row = -1);
+bool focus_resource_row_by_id(IdeApp& app, uint32_t res_id);
+void refresh_resource_duplicate_marks(IdeApp& app);
 void insert_datatype_cmd(IdeApp& app);
 void insert_dll_cmd(IdeApp& app);
 void insert_current_unit_cmd(IdeApp& app);
@@ -1613,6 +1626,7 @@ void open_project_folder_cmd(IdeApp& app);
 void refresh_welcome_recent_list(IdeApp& app);
 void exit_empty_workspace(IdeApp& app);
 void enter_empty_workspace(IdeApp& app, const char* status_msg = nullptr);
+bool focus_datatype_decl(IdeApp& app, int32_t data_type_index);
 void close_current_project_cmd(IdeApp& app);
 bool rename_selected_prog_tree_item_cmd(IdeApp& app);
 bool delete_selected_prog_tree_item_cmd(IdeApp& app);

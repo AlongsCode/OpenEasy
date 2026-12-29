@@ -419,6 +419,10 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
     console-color-warn: var(--console-warn);
     console-color-error: var(--console-error);
     font-size: 12px;
+    scrollbar-width: 6px;
+    scrollbar-radius: 3px;
+    scrollbar-color: var(--scroll-thumb);
+    scrollbar-track-color: transparent;
 }
 
 .hint-memo {

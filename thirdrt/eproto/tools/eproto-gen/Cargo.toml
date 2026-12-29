@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "eproto-gen"
+version = "1.0.0"
+edition = "2021"
+publish = false
+description = "Zero-dependency .proto -> OpenEasy e26 (.type.ez / .const.ez / .ez / .ec) code generator"
+
+[[bin]]
+name = "eproto-gen"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

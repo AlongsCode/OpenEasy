@@ -174,7 +174,8 @@ Result process(const Options& opts, Report& report) {
         }
         core::SdkMetadataIndex sdk;
         if (!opts.target_dir.empty()) {
-            if (auto r = load_ert_target_metadata(p, opts.target_dir, sdk, report); !r) return r;
+            const fs::path input_parent = opts.input.parent_path();
+            if (auto r = load_ert_target_metadata(p, opts.target_dir, sdk, report, input_parent); !r) return r;
         }
         (void)migrate_legacy_dll_cdecl_prefix(p, &report);
         (void)inject_legacy_dll_boundary_encoding(p, orig_charset, &report);
@@ -252,6 +253,16 @@ Result process(const Options& opts, Report& report) {
             (void)catalog.scan_directory(dir, recursive);
         }
         (void)load_libmeta_catalog_into_sdk(p, catalog, target.sdk, &report);
+        // 对尚未匹配到离线 lib.meta.json 的第三方扩展支持库（如闭源 e2ee.fne），
+        // 复用已启动的 target_host 从目标库目录、工程同目录与旧库目录加载真实元数据，避免导出成 类型_200xx / 库_命令xxx 占位名。
+        {
+            std::vector<fs::path> fne_dirs;
+            if (!opts.target_dir.empty()) fne_dirs.push_back(opts.target_dir);
+            for (const auto& d : ext_search_dirs.dirs) {
+                if (d != opts.target_dir) fne_dirs.push_back(d);
+            }
+            (void)load_unresolved_extension_fne_metadata(p, fne_dirs, target_host, target.sdk, report);
+        }
         if (initial != sha256(opts.input)) return std::unexpected("转换期间原工程已改变，请重试。");
         EzExportOptions ez_opts;
         ez_opts.fallback_project_name = utf8(opts.input.stem());

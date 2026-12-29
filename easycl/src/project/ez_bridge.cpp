@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstring>
 #include <optional>
 #include <system_error>
 #include <unordered_map>
@@ -78,7 +80,55 @@ struct ProbedFneDescriptor {
     std::string name;
     uint32_t major = 0;
     uint32_t minor = 0;
+    std::vector<easy_libmeta::TypeMeta> types;
 };
+
+#ifdef _WIN32
+bool IsReadableRange(const void* ptr, std::size_t bytes) noexcept {
+    if (!ptr || bytes == 0u || reinterpret_cast<std::uintptr_t>(ptr) < 0x10000u)
+        return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (::VirtualQuery(ptr, &mbi, sizeof(mbi)) != sizeof(mbi))
+        return false;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0u)
+        return false;
+    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    if ((mbi.Protect & kReadMask) == 0u)
+        return false;
+    const auto base = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+    const auto addr = reinterpret_cast<std::uintptr_t>(ptr);
+    return addr >= base && (base + mbi.RegionSize - addr) >= bytes;
+}
+
+std::string SafeDecodeLibraryText(const char* ptr, edk::abi::lang language) {
+    if (!ptr || reinterpret_cast<std::uintptr_t>(ptr) < 0x10000u) return {};
+    constexpr std::size_t kMaxLen = 4096u;
+    std::string raw;
+    const char* cur = ptr;
+    while (raw.size() < kMaxLen) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (::VirtualQuery(cur, &mbi, sizeof(mbi)) != sizeof(mbi)) return {};
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0u) return {};
+        constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                    PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if ((mbi.Protect & kReadMask) == 0u) return {};
+        const auto base = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+        const auto addr = reinterpret_cast<std::uintptr_t>(cur);
+        if (addr < base) return {};
+        const std::size_t avail = std::min<std::size_t>(
+            base + mbi.RegionSize - addr, kMaxLen - raw.size());
+        const void* nul = std::memchr(cur, '\0', avail);
+        if (nul) {
+            raw.append(cur, static_cast<const char*>(nul) - cur);
+            return easyc::text::DecodeLibraryText(raw, language);
+        }
+        raw.append(cur, avail);
+        cur += avail;
+    }
+    return {};
+}
+#endif
 
 bool ProbeFneDescriptor(const std::filesystem::path& fnePath, ProbedFneDescriptor& out) {
 #ifdef _WIN32
@@ -95,15 +145,44 @@ bool ProbeFneDescriptor(const std::filesystem::path& fnePath, ProbedFneDescripto
     const auto get = reinterpret_cast<edk::abi::pfn_get_lib_info_t>(
         GetProcAddress(mod, edk::abi::kFuncNameGetLibInfo));
     const auto* info = get ? get() : nullptr;
-    if (!info || !edk::abi::is_supported_lib_format_ver(info->m_dwLibFormatVer) ||
-        !info->m_szGuid || !*info->m_szGuid || !info->m_szName ||
+    if (!info || !IsReadableRange(info, sizeof(edk::abi::lib_info)) ||
+        !edk::abi::is_supported_lib_format_ver(info->m_dwLibFormatVer) ||
+        !info->m_szGuid || !IsReadableRange(info->m_szGuid, 1u) || !*info->m_szGuid ||
+        !info->m_szName || !IsReadableRange(info->m_szName, 1u) ||
         !easyc::text::IsSupportedLibraryLanguage(info->m_nLanguage)) {
         return false;
     }
-    out.guid = info->m_szGuid;
-    out.name = easyc::text::DecodeLibraryText(info->m_szName, info->m_nLanguage);
+    // 某些闭源第三方 .fne（如 e2ee.fne）在 DllMain 注册 VEH 却未在卸载时注销；
+    // 卸载后只要进程内抛出 C++ 异常（如 CompilationError）就会跳转到已释放地址引发 0xC0000005。
+    // easycl 为短生命周期 CLI 进程，探测成功的 .fne 直接驻留，后续 LibrarySession 可复用同一映射。
+    HMODULE pinned = nullptr;
+    if (::GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(get), &pinned)) {
+        guard.h = nullptr;
+    } else {
+        guard.h = nullptr;
+    }
+    out.guid = SafeDecodeLibraryText(info->m_szGuid, edk::abi::lang::english);
+    out.name = SafeDecodeLibraryText(info->m_szName, info->m_nLanguage);
     out.major = static_cast<uint32_t>(std::max(0, info->m_nMajorVersion));
     out.minor = static_cast<uint32_t>(std::max(0, info->m_nMinorVersion));
+    out.types.clear();
+    if (info->m_pDataType && info->m_nDataTypeCount > 0 && info->m_nDataTypeCount <= 65536 &&
+        IsReadableRange(info->m_pDataType,
+                        static_cast<std::size_t>(info->m_nDataTypeCount) *
+                            sizeof(edk::abi::lib_data_type_info))) {
+        out.types.reserve(static_cast<std::size_t>(info->m_nDataTypeCount));
+        for (int32_t ti = 0; ti < info->m_nDataTypeCount; ++ti) {
+            const auto& raw = info->m_pDataType[ti];
+            easy_libmeta::TypeMeta tm;
+            tm.index = ti;
+            tm.state = edk::abi::Raw(raw.m_dwState);
+            tm.name = SafeDecodeLibraryText(raw.m_szName, info->m_nLanguage);
+            tm.english = SafeDecodeLibraryText(raw.m_szEgName, info->m_nLanguage);
+            out.types.push_back(std::move(tm));
+        }
+    }
     return !out.guid.empty();
 #else
     (void)fnePath;
@@ -257,22 +336,33 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
         return nullptr;
     };
 
-    auto findProbedFneForStem = [&](std::string_view stem) -> const ProbedFneDescriptor* {
+    auto findProbedFneForStem = [&](std::string_view stem,
+                                    std::string_view expectedGuid = {}) -> const ProbedFneDescriptor* {
         if (stem.empty()) return nullptr;
         const std::string key = ToLowerAscii(stem);
         if (auto it = fneCacheByStem.find(key); it != fneCacheByStem.end()) {
-            return it->second ? &*it->second : nullptr;
+            if (!it->second) {
+                if (expectedGuid.empty()) return nullptr;
+            } else if (expectedGuid.empty() ||
+                       eobjparse::library_identity::same(stem, expectedGuid, stem, it->second->guid)) {
+                return &*it->second;
+            }
         }
         for (const auto& root : searchRoots) {
             const auto fne = edk::pkg::find_fne_in_root(root, stem, "win32");
             if (fne.empty()) continue;
             ProbedFneDescriptor probed;
-            if (ProbeFneDescriptor(fne, probed)) {
-                auto [it, _] = fneCacheByStem.emplace(key, std::move(probed));
-                return &*it->second;
+            if (!ProbeFneDescriptor(fne, probed)) continue;
+            if (!expectedGuid.empty() &&
+                !eobjparse::library_identity::same(stem, expectedGuid, stem, probed.guid)) {
+                continue;
             }
+            auto [it, _] = fneCacheByStem.insert_or_assign(key, std::move(probed));
+            return &*it->second;
         }
-        fneCacheByStem.emplace(key, std::nullopt);
+        if (expectedGuid.empty()) {
+            fneCacheByStem.emplace(key, std::nullopt);
+        }
         return nullptr;
     };
 
@@ -286,6 +376,15 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
             if (stem.empty()) continue;
             if (const auto* meta = findMetaForStem(stem, desc.guid)) {
                 slotMetas[li] = *meta;
+            } else if (const auto* probed = findProbedFneForStem(stem, desc.guid)) {
+                easy_libmeta::LibraryMeta synth;
+                synth.file_stem = stem;
+                synth.guid = probed->guid;
+                synth.name = probed->name;
+                synth.version.major = static_cast<std::int32_t>(probed->major);
+                synth.version.minor = static_cast<std::int32_t>(probed->minor);
+                synth.types = probed->types;
+                slotMetas[li] = std::move(synth);
             }
         }
     };
@@ -308,7 +407,7 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
                     return;
                 }
             }
-            if (const auto* probed = findProbedFneForStem(stem)) {
+            if (const auto* probed = findProbedFneForStem(stem, {})) {
                 if (edk::runtime::from_guid(probed->guid) == edk::runtime::CoreKind::Ert) {
                     if (desc.guid.empty()) desc.guid = probed->guid;
                     if (!probed->name.empty()) desc.name = probed->name;
@@ -334,7 +433,7 @@ bool LoadEzProject(const std::filesystem::path& dirOrManifest,
                 return;
             }
         }
-        if (const auto* probed = findProbedFneForStem(stem)) {
+        if (const auto* probed = findProbedFneForStem(stem, desc.guid)) {
             if (desc.guid.empty() ||
                 eobjparse::library_identity::same(desc.file, desc.guid, stem, probed->guid)) {
                 if (desc.guid.empty()) desc.guid = probed->guid;

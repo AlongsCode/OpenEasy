@@ -465,6 +465,15 @@ mod abi_tests {
         crate::server::remove_server(srv.id);
     }
 
+    #[test]
+    fn tokio_handle_singleton_is_idempotent() {
+        let h1 = crate::runtime::tokio_handle();
+        let h2 = crate::runtime::tokio_handle();
+        assert!(core::ptr::eq(h1, h2));
+        let sum = h1.block_on(async { 17 + 25 });
+        assert_eq!(sum, 42);
+    }
+
     /// 真实跨实现双向协议互通测试（仅 Win32 且本机存在 `D:\e595\lib\ESSLayer.fne` 时运行）：
     /// 1) 原版 ESSLayer.fne 服务器 <-> 新 Rust Tokio 客户端（RC4 + DES 双向收发）
     /// 2) 新 Rust Tokio 服务器 <-> 原版 ESSLayer.fne 客户端（RC4 + DES 双向收发）

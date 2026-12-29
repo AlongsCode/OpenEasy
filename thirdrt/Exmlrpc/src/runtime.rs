@@ -14,17 +14,8 @@ use edk::abi::*;
 // 全局懒加载 Tokio 多线程运行时
 // ============================================================================
 
-static TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-
 pub fn tokio_handle() -> &'static tokio::runtime::Handle {
-    TOKIO_RT
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_name("exmlrpc-tokio")
-                .build()
-                .expect("failed to initialize exmlrpc tokio runtime")
-        })
+    edk::tokio_rt::init_idempotent("exmlrpc-tokio", edk::tokio_rt::RuntimeProfile::ClientPool)
         .handle()
 }
 

@@ -744,7 +744,8 @@ std::optional<std::vector<project::LibraryAttrSchema>> ProbeLibraryAttrSchemas(
         for (const auto& s : meta.attr_schemas) {
             out.push_back(project::LibraryAttrSchema{
                 s.name, s.alias, s.default_value, s.enum_options,
-                s.target_mask, s.value_kind, s.flags});
+                s.target_mask, s.value_kind, s.flags,
+                s.hook_cmd_slot, s.hook_flags, 0xFFFFFFFFu});
         }
         error.clear();
         return out;
@@ -763,20 +764,40 @@ std::optional<std::vector<project::LibraryAttrSchema>> ProbeLibraryAttrSchemas(
         error = "sdkprobe 返回的扩展属性表计数无效";
         return std::nullopt;
     }
-    if (fields.size() != 18 + static_cast<std::size_t>(count) * 7u) {
+    const std::size_t cnt = static_cast<std::size_t>(count);
+    std::size_t stride = 9u;
+    if (cnt == 0u) {
+        if (fields.size() != 18u) {
+            error = "sdkprobe 返回的扩展属性表字段数无效";
+            return std::nullopt;
+        }
+    } else if (fields.size() == 18u + cnt * 9u) {
+        stride = 9u;
+    } else if (fields.size() == 18u + cnt * 7u) {
+        stride = 7u;
+    } else {
         error = "sdkprobe 返回的扩展属性表字段数无效";
         return std::nullopt;
     }
     std::vector<project::LibraryAttrSchema> out;
-    out.reserve(static_cast<std::size_t>(count));
-    for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
-        const std::size_t base = 18 + i * 7u;
+    out.reserve(cnt);
+    for (std::size_t i = 0; i < cnt; ++i) {
+        const std::size_t base = 18u + i * stride;
         long long targetMask = 0, valueKind = 0, flags = 0;
+        long long hookCmdSlot = edk::attrs::kNoHookCmdSlot, hookFlags = 0;
         if (!ParseNumber(fields[base + 4], targetMask) || targetMask < 0 || targetMask > UINT32_MAX ||
             !ParseNumber(fields[base + 5], valueKind) || valueKind < 0 || valueKind > 255 ||
             !ParseNumber(fields[base + 6], flags) || flags < 0 || flags > 65535) {
             error = "sdkprobe 返回的扩展属性元信息无效";
             return std::nullopt;
+        }
+        if (stride == 9u) {
+            if (!ParseNumber(fields[base + 7], hookCmdSlot) ||
+                hookCmdSlot < INT32_MIN || hookCmdSlot > INT32_MAX ||
+                !ParseNumber(fields[base + 8], hookFlags) || hookFlags < 0 || hookFlags > UINT32_MAX) {
+                error = "sdkprobe 返回的扩展属性槽号信息无效";
+                return std::nullopt;
+            }
         }
         out.push_back(project::LibraryAttrSchema{
             fields[base + 0],
@@ -786,6 +807,9 @@ std::optional<std::vector<project::LibraryAttrSchema>> ProbeLibraryAttrSchemas(
             static_cast<u32>(targetMask),
             static_cast<u8>(valueKind),
             static_cast<u16>(flags),
+            static_cast<i32>(hookCmdSlot),
+            static_cast<u32>(hookFlags),
+            0xFFFFFFFFu,
         });
     }
     return out;

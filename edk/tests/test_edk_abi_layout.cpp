@@ -1,5 +1,7 @@
 // ABI 布局回归：从公开头文件迁出的结构体尺寸与关键字段偏移核对，防止 C++ / Rust / 旧 .fne 跑偏。
 #include <edk/abi.hpp>
+#include <edk/attributes.hpp>
+#include <edk/reflect.hpp>
 #include <edk/service_registry.hpp>
 
 #include <cstddef>
@@ -8,6 +10,19 @@
 
 using namespace edk::abi;
 using namespace edk::services;
+
+static_assert(std::is_standard_layout_v<edk::reflect::attr_kv> && std::is_trivially_copyable_v<edk::reflect::attr_kv>);
+static_assert(std::is_standard_layout_v<edk::reflect::field_desc> && std::is_trivially_copyable_v<edk::reflect::field_desc>);
+static_assert(std::is_standard_layout_v<edk::reflect::struct_desc> && std::is_trivially_copyable_v<edk::reflect::struct_desc>);
+static_assert(std::is_standard_layout_v<edk::reflect::struct_arg> && std::is_trivially_copyable_v<edk::reflect::struct_arg>);
+static_assert(std::is_standard_layout_v<edk::attrs::attr_schema_item> && std::is_trivially_copyable_v<edk::attrs::attr_schema_item>);
+static_assert(std::is_standard_layout_v<edk::attrs::attr_schema_table> && std::is_trivially_copyable_v<edk::attrs::attr_schema_table>);
+static_assert(std::is_standard_layout_v<edk::attrs::attr_hook_param_desc> && std::is_trivially_copyable_v<edk::attrs::attr_hook_param_desc>);
+static_assert(std::is_standard_layout_v<edk::attrs::attr_hook_registration> && std::is_trivially_copyable_v<edk::attrs::attr_hook_registration>);
+static_assert(offsetof(edk::reflect::field_desc, attrs) == edk::reflect::kFieldDescV1Size);
+static_assert(offsetof(edk::reflect::struct_desc, attrs) == edk::reflect::kStructDescV1Size);
+static_assert(offsetof(edk::attrs::attr_schema_item, hook_cmd_slot) == edk::attrs::kAttrSchemaItemV1Size);
+static_assert(offsetof(edk::attrs::attr_schema_table, item_size) == edk::attrs::kAttrSchemaTableV1Size);
 
 static_assert(std::is_standard_layout_v<image_decode_request> && std::is_trivially_copyable_v<image_decode_request>);
 static_assert(std::is_standard_layout_v<decoded_image_rgba> && std::is_trivially_copyable_v<decoded_image_rgba>);

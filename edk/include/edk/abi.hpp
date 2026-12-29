@@ -145,6 +145,7 @@ enum class ArgState : std::uint32_t {
     ReceiveArrayData  = 1u << 5,
     ReceiveAllType    = 1u << 6,
     ReceiveVarOrOther = 1u << 9,
+    ReceiveStructDesc = 1u << 10, // AS_RECEIVE_STRUCT_DESC：编译器传入 edk::reflect::struct_arg*（含 ReflectStructDesc 与结构体/数组指针）
 };
 
 EDK_ABI_NODISCARD constexpr ArgState operator|(ArgState a, ArgState b) noexcept {

@@ -6,9 +6,11 @@ use core::ffi::c_char;
 use core::ptr;
 
 use edk::abi::{
-    attr_origin, attr_schema_flags, attr_target_mask, attr_value_kind, AttrSchemaItem,
-    AttrSchemaTable, ATTR_SCHEMA_ABI_VERSION,
+    attr_hook_flags, attr_origin, attr_schema_flags, attr_target_mask, attr_value_kind,
+    AttrSchemaItem, AttrSchemaTable, ATTR_SCHEMA_ABI_VERSION, NO_HOOK_CMD_SLOT,
 };
+
+use crate::commands::GRPC_HOOK_CMD_SLOT;
 
 const fn cstr(s: &'static [u8]) -> *const c_char {
     s.as_ptr() as *const c_char
@@ -16,8 +18,9 @@ const fn cstr(s: &'static [u8]) -> *const c_char {
 
 const GRP_ROUTE: *const c_char = cstr("HTTP路由\0".as_bytes());
 const GRP_BIND: *const c_char = cstr("请求参数绑定\0".as_bytes());
+const GRP_GRPC: *const c_char = cstr("gRPC服务\0".as_bytes());
 
-static ATTR_ITEMS: [AttrSchemaItem; 14] = [
+static ATTR_ITEMS: [AttrSchemaItem; 16] = [
     // ---- 子程序（Handler）级 HTTP 路由属性 ----
     AttrSchemaItem {
         name_utf8: cstr("请求方法\0".as_bytes()),
@@ -30,6 +33,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::ENUM,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("请求路由\0".as_bytes()),
@@ -42,6 +47,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::ROUTE_PATH,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("GET\0".as_bytes()),
@@ -54,6 +61,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::ROUTE_PATH,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("POST\0".as_bytes()),
@@ -66,6 +75,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::ROUTE_PATH,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("PUT\0".as_bytes()),
@@ -78,6 +89,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::ROUTE_PATH,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("DELETE\0".as_bytes()),
@@ -90,6 +103,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::ROUTE_PATH,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("路由标签\0".as_bytes()),
@@ -102,6 +117,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("中间件\0".as_bytes()),
@@ -114,6 +131,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     // ---- 程序集 / 类级前缀属性 ----
     AttrSchemaItem {
@@ -127,6 +146,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::ROUTE_PATH,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::NONE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     // ---- 参数（Param）级请求数据自动绑定属性 ----
     AttrSchemaItem {
@@ -140,6 +161,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::NONE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("查询参数\0".as_bytes()),
@@ -152,6 +175,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::NONE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("请求头\0".as_bytes()),
@@ -164,6 +189,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::NONE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("Cookie\0".as_bytes()),
@@ -176,6 +203,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::NONE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("请求体\0".as_bytes()),
@@ -188,6 +217,41 @@ static ATTR_ITEMS: [AttrSchemaItem; 14] = [
         value_kind: attr_value_kind::BOOL,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::NONE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
+    },
+    // ---- 原生 HTTP/2 gRPC 声明式服务与方法属性 ----
+    AttrSchemaItem {
+        name_utf8: cstr("gRPC服务\0".as_bytes()),
+        alias_utf8: cstr("grpc_service\0".as_bytes()),
+        group_utf8: GRP_GRPC,
+        doc_utf8: cstr("指定当前程序集对应的 gRPC 服务全名（如 \"user.UserService\"），与子程序上的 @gRPC方法 自动组合为 /<service>/<method> 路径。\0".as_bytes()),
+        default_value_utf8: ptr::null(),
+        enum_options_utf8: ptr::null(),
+        target_mask: attr_target_mask::ASSEMBLY,
+        value_kind: attr_value_kind::STRING,
+        origin: attr_origin::LIBRARY_EXTENSION,
+        flags: attr_schema_flags::REQUIRED,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
+    },
+    AttrSchemaItem {
+        name_utf8: cstr("gRPC方法\0".as_bytes()),
+        alias_utf8: cstr("grpc_method\0".as_bytes()),
+        group_utf8: GRP_GRPC,
+        doc_utf8: cstr("声明启动期免注册 gRPC 方法（与所属程序集的 @gRPC服务 自动拼出 /<service>/<method>，也可直接写完整 /pkg.Svc/Method），自动支持结构体 Protobuf 编解码、@异步 与 @可错误。\0".as_bytes()),
+        default_value_utf8: ptr::null(),
+        enum_options_utf8: ptr::null(),
+        target_mask: attr_target_mask::HANDLER,
+        value_kind: attr_value_kind::STRING,
+        origin: attr_origin::LIBRARY_EXTENSION,
+        flags: attr_schema_flags::REPEATABLE | attr_schema_flags::REQUIRED,
+        hook_cmd_slot: GRPC_HOOK_CMD_SLOT,
+        hook_flags: attr_hook_flags::STARTUP_REGISTER
+            | attr_hook_flags::ALLOW_ASYNC
+            | attr_hook_flags::ALLOW_FALLIBLE
+            | attr_hook_flags::COLLECT_STRUCT
+            | attr_hook_flags::PASS_OWNER_ATTRS,
     },
 ];
 
@@ -197,6 +261,8 @@ static ATTR_TABLE: AttrSchemaTable = AttrSchemaTable {
     namespace_utf8: cstr("互联网扩展支持库\0".as_bytes()),
     count: ATTR_ITEMS.len() as u32,
     items: ATTR_ITEMS.as_ptr(),
+    item_size: core::mem::size_of::<AttrSchemaItem>() as u32,
+    reserved: 0,
 };
 
 pub fn attr_schema_table() -> *const AttrSchemaTable {

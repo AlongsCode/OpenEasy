@@ -1334,6 +1334,10 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 if (!meta.empty()) meta += " · ";
                 meta += type_hint;
             }
+            if (schema->hook_cmd_slot >= 0) {
+                if (!meta.empty()) meta += " · ";
+                meta += "启动期自动注册 (槽位 #" + std::to_string(schema->hook_cmd_slot) + ")";
+            }
             out.meta_line = std::move(meta);
             edk::attrs::AttrSchemaView view{
                 schema->name, schema->alias, schema->default_value, schema->enum_options,

@@ -200,6 +200,8 @@ define_abi_flags! {
     RECEIVE_ARRAY_DATA = 1 << 5;
     RECEIVE_ALL_TYPE = 1 << 6;
     RECEIVE_VAR_OR_OTHER = 1 << 9;
+    /// 编译器传入 `ReflectStructArg*`（含 `ReflectStructDesc*` 与结构体/数组数据指针）。
+    RECEIVE_STRUCT_DESC = 1 << 10;
 }
 
 define_abi_flags! {
@@ -1582,7 +1584,8 @@ const _: () = {
 // 6b. 静态反射结构体描述符 C-ABI（对齐 edk/include/edk/reflect.hpp）
 // ============================================================================
 
-pub const REFLECT_ABI_VERSION: u32 = 1;
+pub const REFLECT_ABI_VERSION_V1: u32 = 1;
+pub const REFLECT_ABI_VERSION: u32 = 2;
 
 pub mod reflect_type {
     pub const VOID: u8      = 0;
@@ -1615,11 +1618,30 @@ pub mod reflect_field_flag {
     pub const BY_REF: u32      = 1 << 5;
 }
 
+pub mod reflect_struct_arg_flag {
+    pub const NONE: u32     = 0;
+    pub const BY_REF: u32   = 1 << 0;
+    pub const IS_ARRAY: u32 = 1 << 1;
+}
+
 pub type PfnStructSlot = unsafe extern "C" fn(slot: *mut *mut c_void);
 
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct ReflectAttrKv {
+    pub name_utf8: *const c_char,
+    pub value_utf8: *const c_char,
+}
+
+unsafe impl Sync for ReflectAttrKv {}
+
+pub const REFLECT_FIELD_DESC_V1_SIZE: usize = 3 * size_of::<*const c_void>() + 16;
+pub const REFLECT_STRUCT_DESC_V1_SIZE: usize = 4 * size_of::<*const c_void>() + 24;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct ReflectFieldDesc {
+    // ---- v1 fields ----
     pub name_utf8: *const c_char,
     pub json_name_utf8: *const c_char,
     pub sub_desc: *const ReflectStructDesc,
@@ -1629,11 +1651,16 @@ pub struct ReflectFieldDesc {
     pub type_kind: u8,
     pub array_dims: u8,
     pub reserved: u16,
+    // ---- v2 fields ----
+    pub attrs: *const ReflectAttrKv,
+    pub attr_count: u32,
+    pub reserved2: u32,
 }
 
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ReflectStructDesc {
+    // ---- v1 fields ----
     pub name_utf8: *const c_char,
     pub fields: *const ReflectFieldDesc,
     pub new_fn: Option<PfnStructSlot>,
@@ -1644,18 +1671,48 @@ pub struct ReflectStructDesc {
     pub byte_size: u32,
     pub field_count: u32,
     pub flags: u32,
+    // ---- v2 fields ----
+    pub attrs: *const ReflectAttrKv,
+    pub attr_count: u32,
+    pub field_size: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct ReflectStructArg {
+    pub desc: *const ReflectStructDesc,
+    pub data: *mut c_void,
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub type_id: u32,
+    pub flags: u32,
 }
 
 const _: () = {
-    assert!(size_of::<ReflectFieldDesc>() == 3 * size_of::<*const c_void>() + 16);
-    assert!(size_of::<ReflectStructDesc>() == 4 * size_of::<*const c_void>() + 24);
+    assert!(size_of::<ReflectAttrKv>() == 2 * size_of::<*const c_void>());
+    assert!(size_of::<ReflectFieldDesc>() == 4 * size_of::<*const c_void>() + 24);
+    assert!(size_of::<ReflectStructDesc>() == 5 * size_of::<*const c_void>() + 32);
+    assert!(size_of::<ReflectStructArg>() == 2 * size_of::<*const c_void>() + 16);
+    assert!(offset_of!(ReflectFieldDesc, attrs) == REFLECT_FIELD_DESC_V1_SIZE);
+    assert!(offset_of!(ReflectStructDesc, attrs) == REFLECT_STRUCT_DESC_V1_SIZE);
 };
 
 // ============================================================================
-// 6c. Extension Attribute Schema C-ABI (mirrors edk/include/edk/attributes.hpp)
+// 6c. Extension Attribute Schema & Declarative Hook C-ABI (mirrors edk/include/edk/attributes.hpp)
 // ============================================================================
 
-pub const ATTR_SCHEMA_ABI_VERSION: u32 = 1;
+pub const ATTR_SCHEMA_ABI_VERSION_V1: u32 = 1;
+pub const ATTR_SCHEMA_ABI_VERSION: u32 = 2;
+pub const NO_HOOK_CMD_SLOT: i32 = -1;
+
+pub mod attr_hook_flags {
+    pub const NONE: u32             = 0;
+    pub const STARTUP_REGISTER: u32 = 1 << 0;
+    pub const ALLOW_ASYNC: u32      = 1 << 1;
+    pub const ALLOW_FALLIBLE: u32   = 1 << 2;
+    pub const COLLECT_STRUCT: u32   = 1 << 3;
+    pub const PASS_OWNER_ATTRS: u32 = 1 << 4;
+}
 
 pub mod attr_target_mask {
     pub const NONE: u32         = 0;
@@ -1692,11 +1749,13 @@ pub mod attr_schema_flags {
     pub const NONE: u16       = 0;
     pub const REPEATABLE: u16 = 1 << 0;
     pub const REQUIRED: u16   = 1 << 1;
+    pub const POSITIVE: u16   = 1 << 2;
 }
 
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct AttrSchemaItem {
+    // ---- v1 fields ----
     pub name_utf8: *const c_char,
     pub alias_utf8: *const c_char,
     pub group_utf8: *const c_char,
@@ -1707,6 +1766,9 @@ pub struct AttrSchemaItem {
     pub value_kind: u8,
     pub origin: u8,
     pub flags: u16,
+    // ---- v2 fields ----
+    pub hook_cmd_slot: i32,
+    pub hook_flags: u32,
 }
 
 unsafe impl Sync for AttrSchemaItem {}
@@ -1719,9 +1781,83 @@ pub struct AttrSchemaTable {
     pub namespace_utf8: *const c_char,
     pub count: u32,
     pub items: *const AttrSchemaItem,
+    // ---- v2 fields ----
+    pub item_size: u32,
+    pub reserved: u32,
 }
 
 unsafe impl Sync for AttrSchemaTable {}
+
+pub const ATTR_HOOK_ABI_VERSION: u32 = 1;
+
+pub mod attr_hook_target_kind {
+    pub const HANDLER: u32   = 1;
+    pub const DATA_TYPE: u32 = 2;
+    pub const ASSEMBLY: u32  = 3;
+    pub const CLASS: u32     = 4;
+}
+
+pub mod attr_hook_reg_flags {
+    pub const NONE: u32          = 0;
+    pub const IS_ASYNC: u32      = 1 << 0;
+    pub const IS_FALLIBLE: u32   = 1 << 1;
+    pub const IS_CLASS_ITEM: u32 = 1 << 2;
+    pub const HAS_RETURN: u32    = 1 << 3;
+}
+
+pub type PfnAttrHookInvoke = unsafe extern "C" fn(
+    argc: i32,
+    args: *const MDataInf,
+    out_ret: *mut MDataInf,
+    out_err: *mut c_void,
+) -> i32;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct AttrHookParamDesc {
+    pub name_utf8: *const c_char,
+    pub struct_desc: *const ReflectStructDesc,
+    pub attrs: *const ReflectAttrKv,
+    pub type_id: u32,
+    pub attr_count: u32,
+}
+
+unsafe impl Sync for AttrHookParamDesc {}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct AttrHookRegistration {
+    pub attr_name_utf8: *const c_char,
+    pub attr_value_utf8: *const c_char,
+    pub owner_name_utf8: *const c_char,
+    pub target_name_utf8: *const c_char,
+    pub owner_attrs: *const ReflectAttrKv,
+    pub target_attrs: *const ReflectAttrKv,
+    pub params: *const AttrHookParamDesc,
+    pub target_struct: *const ReflectStructDesc,
+    pub invoke_thunk: Option<PfnAttrHookInvoke>,
+    pub reserved_ptr: *const c_void,
+    pub abi_version: u32,
+    pub struct_size: u32,
+    pub target_kind: u32,
+    pub reg_flags: u32,
+    pub target_id: u32,
+    pub owner_attr_count: u32,
+    pub target_attr_count: u32,
+    pub param_count: u32,
+    pub return_type: u32,
+    pub reserved_u32: u32,
+}
+
+unsafe impl Sync for AttrHookRegistration {}
+
+const _: () = {
+    assert!(size_of::<AttrSchemaItem>() == 6 * size_of::<*const c_void>() + 16);
+    assert!(offset_of!(AttrSchemaItem, hook_cmd_slot) == 6 * size_of::<*const c_void>() + 8);
+    assert!(size_of::<AttrSchemaTable>() == offset_of!(AttrSchemaTable, item_size) + 8);
+    assert!(size_of::<AttrHookParamDesc>() == 3 * size_of::<*const c_void>() + 8);
+    assert!(size_of::<AttrHookRegistration>() == 10 * size_of::<*const c_void>() + 40);
+};
 
 // ============================================================================
 // 6d. Shared Async Coroutine Runtime C-ABI (NotifyLib::NAS_GET_ASYNC_VTABLE = 1045)

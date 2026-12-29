@@ -531,10 +531,7 @@ inline void write_ary_spec(JsonWriter& w, const abi::byte_t* spec) {
             const auto r = lib.m_pfnNotify(abi::NotifyLib::NasGetAttrSchema, 0, 0);
             if (detail::is_plausible_ptr(r)) {
                 const auto* tbl = reinterpret_cast<const edk::attrs::attr_schema_table*>(r);
-                if (tbl->abi_version == edk::attrs::kAttrSchemaAbiVersion &&
-                    tbl->struct_size >= sizeof(edk::attrs::attr_schema_table) &&
-                    tbl->count <= 4096u &&
-                    (tbl->count == 0u || tbl->items != nullptr)) {
+                if (edk::attrs::is_valid_attr_schema_table(tbl, 4096u)) {
                     attr_table = tbl;
                 }
             }
@@ -661,7 +658,7 @@ inline void write_ary_spec(JsonWriter& w, const abi::byte_t* spec) {
                 ? std::string_view(attr_table->namespace_utf8)
                 : detail::cstr_view(lib.m_szName);
         for (std::uint32_t i = 0; i < attr_table->count; ++i) {
-            const auto& item = attr_table->items[i];
+            const auto item = edk::attrs::read_attr_schema_item_at(*attr_table, i);
             if (!item.name_utf8 || item.name_utf8[0] == '\0') continue;
             w.begin_object();
             w.field_string("name", detail::cstr_view(item.name_utf8));
@@ -675,6 +672,12 @@ inline void write_ary_spec(JsonWriter& w, const abi::byte_t* spec) {
             w.field_uint("value_kind", item.value_kind);
             w.field_uint("origin", item.origin);
             w.field_uint("flags", item.flags);
+            if (item.hook_cmd_slot >= 0) {
+                w.field_int("hook_cmd_slot", item.hook_cmd_slot);
+            }
+            if (item.hook_flags != 0u) {
+                w.field_uint("hook_flags", item.hook_flags);
+            }
             w.end_object();
         }
     }

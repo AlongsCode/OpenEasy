@@ -8,6 +8,9 @@ pub mod gui;
 pub mod library;
 pub mod marshal;
 pub mod props;
+pub mod reflect;
+#[cfg(any(feature = "tokio-rt", feature = "rustls-ring"))]
+pub mod tokio_rt;
 pub mod ui;
 
 /// Convenient re-export of ergonomic marshaling types.

@@ -3377,87 +3377,174 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
     if (app.debug_readonly) return;
     core::clear_module_reference_path_cache();
     if (core::is_ez_project_path_utf8(path_utf8)) {
-        // 冷打开 e26 工程前，按 *.eproj 的目标窗口体系与依赖槽位重建副本 SDK（不加载 DLL），
-        // 避免沿用当前工程的 algui/win32 槽位或 ui_kind 造成错槽或组件类型无法解析。
+        // 冷打开 e26 工程前，按 *.eproj 的目标窗口体系与依赖槽位重建副本 SDK（不加载未授权 DLL），
+        // 避免沿用当前工程的 algui/win32 槽位或 ui_kind 造成错槽或组件/第三方支持库类型无法解析。
         if (app.meta_catalog.empty()) {
             refresh_offline_meta_catalog(app);
         }
+        const bool safe_view_forced = (attempt == 2);
+        const std::string prev_proj_path = app.has_loaded_project ? app.project_doc.path_utf8 : std::string{};
         core::SdkMetadataIndex load_sdk = app.sdk_meta;
         const auto open_path = core::utf8_to_fs_path(path_utf8);
         const auto manifest_path = core::resolve_ez_manifest_path(open_path);
-        if (!app.meta_catalog.empty() && !manifest_path.empty()) {
+        const std::string manifest_utf8 = core::fs_path_to_utf8(!manifest_path.empty() ? manifest_path : open_path);
+
+        struct PendingMetaLib {
+            uint16_t slot = 0;
+            std::string raw_stem;
+            std::string raw_guid;
+        };
+        std::vector<PendingMetaLib> all_manifest_libs;
+        std::vector<PendingMetaLib> unresolved_meta_libs;
+        bool preloaded_trusted_lib = false;
+
+        if (!manifest_path.empty()) {
             easy_lang::EzManifest pre_manifest;
             std::string pre_err;
             if (easy_lang::load_ez_manifest_file(manifest_path, pre_manifest, &pre_err)) {
-                auto load_sdk_batch = load_sdk.scoped_batch();
-                load_sdk.clear_extra_libraries();
-                load_sdk.set_ui_kind(
-                    pre_manifest.target == eobjparse::sections::CompileTarget::UniversalApp
-                        ? edk::runtime::UiKind::AlGui
-                        : edk::runtime::UiKind::Win32);
-                uint16_t slot = 1u;
-                bool has_win32 = false;
-                std::unordered_set<std::string> injected_stems{"ert"};
-                auto inject_meta_stem = [&](const std::string& raw_stem, const std::string& raw_guid) {
-                    const std::string stem = core::normalize_core_aware_lib_stem(raw_stem);
-                    if (stem == "ert" || (!raw_guid.empty() && edk::runtime::same_id(raw_guid, edk::abi::kErtLibraryGuid))) {
+                auto find_live_sdk_slot = [&](const std::string& raw_stem, const std::string& raw_guid) -> uint16_t {
+                    const std::string want_stem = core::normalize_core_aware_lib_stem(raw_stem);
+                    for (const auto& [live_slot, info] : app.sdk_meta.library_infos()) {
+                        if (live_slot == 0u || !app.sdk_meta.has_live_lib_info(live_slot)) continue;
+                        if (!raw_guid.empty() && !info.guid.empty()) {
+                            if (edk::runtime::same_id(raw_guid, info.guid)) return live_slot;
+                            continue;
+                        }
+                        if (!want_stem.empty() &&
+                            core::normalize_core_aware_lib_stem(info.file_stem) == want_stem) {
+                            return live_slot;
+                        }
+                    }
+                    return 0u;
+                };
+
+                {
+                    auto load_sdk_batch = load_sdk.scoped_batch();
+                    load_sdk.clear_extra_libraries();
+                    load_sdk.set_ui_kind(
+                        pre_manifest.target == eobjparse::sections::CompileTarget::UniversalApp
+                            ? edk::runtime::UiKind::AlGui
+                            : edk::runtime::UiKind::Win32);
+                    uint16_t slot = 1u;
+                    bool has_win32 = false;
+                    std::unordered_set<std::string> injected_stems{"ert"};
+                    auto inject_meta_stem = [&](const std::string& raw_stem, const std::string& raw_guid) {
+                        const std::string stem = core::normalize_core_aware_lib_stem(raw_stem);
+                        if (stem == "ert" || (!raw_guid.empty() && edk::runtime::same_id(raw_guid, edk::abi::kErtLibraryGuid))) {
+                            return;
+                        }
+                        if (!stem.empty() && !injected_stems.insert(stem).second) return;
+                        if (stem == "win32" || (!raw_guid.empty() && edk::runtime::same_id(raw_guid, edk::abi::kWin32LibraryGuid))) {
+                            has_win32 = true;
+                        }
+                        all_manifest_libs.push_back(PendingMetaLib{slot, raw_stem, raw_guid});
+                        const easy_libmeta::LibraryMeta* m = !raw_guid.empty()
+                            ? app.meta_catalog.find_by_guid(raw_guid, raw_stem)
+                            : nullptr;
+                        if (!m && !raw_stem.empty()) m = app.meta_catalog.find_by_stem(raw_stem);
+                        if (m) {
+                            core::inject_library_meta_into_sdk(load_sdk, slot, *m, eobjparse::text::Charset::Utf8, "x64");
+                        } else if (const uint16_t live_slot = find_live_sdk_slot(raw_stem, raw_guid); live_slot != 0u) {
+                            (void)load_sdk.copy_library_slot(app.sdk_meta, live_slot, slot, /*rebuild_now=*/false);
+                        } else {
+                            unresolved_meta_libs.push_back(PendingMetaLib{slot, raw_stem, raw_guid});
+                        }
+                        ++slot;
+                    };
+                    for (const auto& lref : pre_manifest.libraries) {
+                        inject_meta_stem(lref.stem, lref.guid);
+                    }
+                    if (!has_win32 && pre_manifest.target != eobjparse::sections::CompileTarget::UniversalApp) {
+                        inject_meta_stem("win32", edk::abi::kWin32LibraryGuid);
+                    }
+                    // 扫描 .ui.ez 中的 `@使用 <库>` 与 `<库>::<类型>`，即便 *.eproj 未显式列出也能在冷打开时提前载入其离线元数据
+                    namespace fs = std::filesystem;
+                    std::error_code scan_ec;
+                    const fs::path ui_scan_dir = pre_manifest.source_dir.empty()
+                        ? manifest_path.parent_path()
+                        : (manifest_path.parent_path() / core::utf8_to_fs_path(pre_manifest.source_dir));
+                    if (fs::is_directory(ui_scan_dir, scan_ec) && !scan_ec) {
+                        for (const auto& ent : fs::recursive_directory_iterator(ui_scan_dir, scan_ec)) {
+                            if (scan_ec) break;
+                            if (!ent.is_regular_file(scan_ec) || scan_ec) continue;
+                            const std::string fn = core::to_lower_ascii(core::fs_path_to_utf8(ent.path().filename()));
+                            if (!fn.ends_with(".ui.ez")) continue;
+                            std::ifstream uifs(ent.path(), std::ios::binary);
+                            std::string line;
+                            while (std::getline(uifs, line)) {
+                                const std::string_view sv = core::trim_ascii_sv(line);
+                                if (sv.starts_with("@使用 ")) {
+                                    std::string_view rest = sv.substr(std::string_view("@使用 ").size());
+                                    while (!rest.empty()) {
+                                        const size_t sep = rest.find_first_of(",; \t");
+                                        const std::string_view tok = core::trim_ascii_sv(
+                                            sep == std::string_view::npos ? rest : rest.substr(0, sep));
+                                        if (!tok.empty()) inject_meta_stem(std::string(tok), {});
+                                        if (sep == std::string_view::npos) break;
+                                        rest.remove_prefix(sep + 1u);
+                                    }
+                                } else if (const size_t sep = sv.find("::"); sep != std::string_view::npos && sep > 0u) {
+                                    const std::string_view prefix = sv.substr(0, sep);
+                                    bool simple_id = true;
+                                    for (unsigned char ch : prefix) {
+                                        if (!(std::isalnum(ch) || ch == '_' || ch == '-')) {
+                                            simple_id = false;
+                                            break;
+                                        }
+                                    }
+                                    if (simple_id) inject_meta_stem(std::string(prefix), {});
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 若工程引用了不含离线 lib.meta.json 的第三方 .fne（如 e2ee.fne），
+                // 在解析 .ez 声明前先走信任确认并预载其元数据到 load_sdk，避免第三方类型回退为整数型（W2005）。
+                if (!safe_view_forced && !unresolved_meta_libs.empty()) {
+                    eobjparse::Project pre_proj;
+                    eobjparse::sections::LibraryDescriptor core_desc;
+                    core_desc.file = "ert";
+                    core_desc.guid = edk::abi::kErtLibraryGuid;
+                    pre_proj.program.libraries.push_back(std::move(core_desc));
+                    for (const auto& item : all_manifest_libs) {
+                        eobjparse::sections::LibraryDescriptor desc;
+                        desc.file = item.raw_stem;
+                        desc.guid = item.raw_guid;
+                        pre_proj.program.libraries.push_back(std::move(desc));
+                    }
+                    auto untrusted = collect_untrusted_project_libraries(app, pre_proj, manifest_utf8);
+                    if (!untrusted.empty() && prompt_trust && !app.suppress_mru_persist && app.window) {
+                        ensure_libraries_trusted(
+                            app, "安全信任确认 — 工程引用了未认证支持库", std::move(untrusted),
+                            /*allow_safe_view=*/true,
+                            [&app, path_utf8, password_utf8, prev_proj_path](int decision) {
+                                if (decision == 2) {
+                                    request_open_eproject(app, path_utf8, /*prompt_trust=*/false, password_utf8, /*attempt=*/1);
+                                } else if (decision == 1) {
+                                    request_open_eproject(app, path_utf8, /*prompt_trust=*/false, password_utf8, /*attempt=*/2);
+                                } else {
+                                    (void)sync_project_library_directory(app, prev_proj_path, /*force_rescan=*/false);
+                                    sync_status_and_title(app, "已取消打开包含未信任支持库的工程");
+                                }
+                            });
                         return;
                     }
-                    if (!stem.empty() && !injected_stems.insert(stem).second) return;
-                    if (stem == "win32" || (!raw_guid.empty() && edk::runtime::same_id(raw_guid, edk::abi::kWin32LibraryGuid))) {
-                        has_win32 = true;
-                    }
-                    const easy_libmeta::LibraryMeta* m = !raw_guid.empty()
-                        ? app.meta_catalog.find_by_guid(raw_guid, raw_stem)
-                        : nullptr;
-                    if (!m && !raw_stem.empty()) m = app.meta_catalog.find_by_stem(raw_stem);
-                    if (m) {
-                        core::inject_library_meta_into_sdk(load_sdk, slot, *m, eobjparse::text::Charset::Utf8, "x64");
-                    }
-                    ++slot;
-                };
-                for (const auto& lref : pre_manifest.libraries) {
-                    inject_meta_stem(lref.stem, lref.guid);
-                }
-                if (!has_win32 && pre_manifest.target != eobjparse::sections::CompileTarget::UniversalApp) {
-                    inject_meta_stem("win32", edk::abi::kWin32LibraryGuid);
-                }
-                // 扫描 .ui.ez 中的 `@使用 <库>` 与 `<库>::<类型>`，即便 *.eproj 未显式列出也能在冷打开时提前载入其离线元数据
-                namespace fs = std::filesystem;
-                std::error_code scan_ec;
-                const fs::path ui_scan_dir = pre_manifest.source_dir.empty()
-                    ? manifest_path.parent_path()
-                    : (manifest_path.parent_path() / core::utf8_to_fs_path(pre_manifest.source_dir));
-                if (fs::is_directory(ui_scan_dir, scan_ec) && !scan_ec) {
-                    for (const auto& ent : fs::recursive_directory_iterator(ui_scan_dir, scan_ec)) {
-                        if (scan_ec) break;
-                        if (!ent.is_regular_file(scan_ec) || scan_ec) continue;
-                        const std::string fn = core::to_lower_ascii(core::fs_path_to_utf8(ent.path().filename()));
-                        if (!fn.ends_with(".ui.ez")) continue;
-                        std::ifstream uifs(ent.path(), std::ios::binary);
-                        std::string line;
-                        while (std::getline(uifs, line)) {
-                            const std::string_view sv = core::trim_ascii_sv(line);
-                            if (sv.starts_with("@使用 ")) {
-                                std::string_view rest = sv.substr(std::string_view("@使用 ").size());
-                                while (!rest.empty()) {
-                                    const size_t sep = rest.find_first_of(",; \t");
-                                    const std::string_view tok = core::trim_ascii_sv(
-                                        sep == std::string_view::npos ? rest : rest.substr(0, sep));
-                                    if (!tok.empty()) inject_meta_stem(std::string(tok), {});
-                                    if (sep == std::string_view::npos) break;
-                                    rest.remove_prefix(sep + 1u);
-                                }
-                            } else if (const size_t sep = sv.find("::"); sep != std::string_view::npos && sep > 0u) {
-                                const std::string_view prefix = sv.substr(0, sep);
-                                bool simple_id = true;
-                                for (unsigned char ch : prefix) {
-                                    if (!(std::isalnum(ch) || ch == '_' || ch == '-')) {
-                                        simple_id = false;
-                                        break;
-                                    }
-                                }
-                                if (simple_id) inject_meta_stem(std::string(prefix), {});
+                    if (app.fne_host.core_loaded()) {
+                        auto load_sdk_batch = load_sdk.scoped_batch();
+                        for (const auto& item : unresolved_meta_libs) {
+                            const size_t sidx = app.fne_host.find_scanned_index(item.raw_stem, item.raw_guid);
+                            if (sidx == static_cast<size_t>(-1)) continue;
+                            const auto& sc = app.fne_host.scanned_libraries()[sidx];
+                            if (sc.is_com || sc.path_utf8.empty()) continue;
+                            std::string sha;
+                            const auto trust = library_trust_status(app, sc, &sha);
+                            if (!core::is_lib_trust_allowed(trust) || sha.empty()) continue;
+                            std::string load_err;
+                            if (app.fne_host.load_authorized_library_slot(sidx, item.slot, sha, load_err)) {
+                                (void)app.fne_host.populate_library_metadata(
+                                    item.slot, load_sdk, eobjparse::text::Charset::Utf8);
+                                preloaded_trusted_lib = true;
                             }
                         }
                     }
@@ -3470,6 +3557,10 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
         if (!core::load_project_from_ez_dir(
                 !manifest_path.empty() ? manifest_path : open_path, load_sdk, pending, &ws, err,
                 core::StatementPolicy::PreservePending)) {
+            (void)sync_project_library_directory(app, prev_proj_path, /*force_rescan=*/false);
+            if (preloaded_trusted_lib && app.has_loaded_project) {
+                load_trusted_project_libraries(app, !app.safe_view_only, nullptr);
+            }
             log_out(app, ALG_CONSOLE_ERROR, "打开 e26 工程失败: " + err);
             sync_status_and_title(app, ("打开 e26 工程失败: " + err).c_str());
             show_ide_toast(app, "打开 e26 工程失败", 2);
@@ -3478,6 +3569,14 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
         if (!err.empty()) {
             log_out(app, ALG_CONSOLE_WARN, "打开 e26 工程存在警告: " + err);
             show_ide_toast(app, "打开工程时存在未解析的组件类型或警告，详见输出面板", 1);
+        }
+        if (safe_view_forced) {
+            const std::string opened_path = pending.path_utf8;
+            log_out(app, ALG_CONSOLE_WARN,
+                    "已跳过未信任支持库，按只读安全查看模式打开工程（零未授权 DLL 执行）。");
+            install_project_doc(app, std::move(pending), /*trusted=*/false, false);
+            log_out(app, ALG_CONSOLE_INFO, "已打开 e26 工程: " + opened_path);
+            return;
         }
         auto finalize_ez = [&app, ws = std::move(ws)](core::IdeProjectDoc doc) mutable {
             const std::string opened_path = doc.path_utf8;

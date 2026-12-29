@@ -8,7 +8,9 @@
 
 #include <cstddef>
 #include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace easycore_ide::core {
@@ -25,6 +27,24 @@ struct IdePluginMenuGroup {
     std::vector<IdePluginInsertEntry> items;
 };
 
+struct IdePluginToolEntry {
+    std::string                       lib_stem;
+    std::string                       lib_display_name;
+    easy_libmeta::IdeToolContribution tool;
+};
+
+struct IdePluginToolGroup {
+    std::string                     lib_stem;
+    std::string                     lib_display_name;
+    std::vector<IdePluginToolEntry> tools;
+};
+
+struct IdePluginToolExecPlan {
+    std::string              exe_path;
+    std::vector<std::string> args;
+    std::string              cwd;
+};
+
 // Built-in Tier 1 declarative sample contribution for the `internet` library
 // ("internet.newRoute" — "插入新路由...").
 [[nodiscard]] easy_libmeta::IdeInsertItem make_builtin_internet_route_item();
@@ -39,6 +59,28 @@ struct IdePluginMenuGroup {
     const easy_libmeta::LibraryMetaCatalog& catalog,
     const std::vector<std::string>& enabled_lib_stems,
     const SdkMetadataIndex* sdk = nullptr);
+
+// 按已启用支持库过滤并分组收集 Tier-2 工具插件（忽略空 id/label）
+[[nodiscard]] std::vector<IdePluginToolGroup> collect_enabled_tool_contributions(
+    const easy_libmeta::LibraryMetaCatalog& catalog,
+    const std::vector<std::string>& enabled_lib_stems,
+    const SdkMetadataIndex* sdk = nullptr);
+
+// 在已启用支持库中按属性名查询 attrBadges（规范化去除 @ / ＠ 并忽略 ASCII 大小写）
+[[nodiscard]] std::optional<easy_libmeta::IdeAttrBadge> find_enabled_attr_badge(
+    const easy_libmeta::LibraryMetaCatalog& catalog,
+    const std::vector<std::string>& enabled_lib_stems,
+    std::string_view attr_name);
+
+// 解析支持库工具插件的安全执行计划（拒绝绝对路径与 .. 路径穿越，仅允许受控目录内的相对可执行文件）
+[[nodiscard]] bool resolve_plugin_tool_exec_plan(
+    const IdePluginToolEntry& entry,
+    std::string_view app_root_dir,
+    std::string_view support_lib_dir,
+    std::string_view project_file_path,
+    std::string_view input_file_path,
+    IdePluginToolExecPlan& out_plan,
+    std::string& out_err);
 
 // 展开模板并追加编译到目标程序集
 [[nodiscard]] bool apply_insert_template_to_project(

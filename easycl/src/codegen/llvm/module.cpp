@@ -265,6 +265,7 @@ void emitStaticAppInfo(std::ostringstream &out,
 using namespace llvm_ir;
 #include "llvm/auto_routes.inc"
 #include "llvm/auto_rpc.inc"
+#include "llvm/auto_attr_hooks.inc"
 #include "llvm/auto_timers.inc"
 #include "llvm/android_exports.inc"
 
@@ -319,6 +320,8 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
     out << "; easycl semantic LLVM IR\n"
         << "%easy_any = type { i32, i32, i32 }\n"
         << "%MDATA_INF = type <{ [2 x ptr], i32 }>\n"
+        << "%EasyAttrKv = type { ptr, ptr }\n"
+        << "%EasyStructArg = type { ptr, ptr, i32, i32, i32, i32 }\n"
         << "define " << (staticLib ? "internal " : "") << "void @easy_code_base() { ret void }\n";
     if (emitDebug) {
         static_assert(EASY_DEBUG_TEXT_CAPACITY == source_debug::wire::MaxText + 1);
@@ -623,10 +626,12 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
     const auto exmlrpcLibIdx = staticLib ? std::optional<size_t>{} : findExmlrpcLibraryIndex(model, libs);
     const auto autoRpc = staticLib ? decltype(collectAutoRpc(model, input, exmlrpcLibIdx, records, p.warnings)){}
                                    : collectAutoRpc(model, input, exmlrpcLibIdx, records, p.warnings);
+    const auto autoAttrHooks = staticLib ? decltype(collectAutoAttrHooks(model, input, libs, records, p.warnings)){}
+                                         : collectAutoAttrHooks(model, input, libs, records, p.warnings);
     const auto autoTimers = staticLib ? decltype(collectAutoTimers(model, input, records)){}
                                       : collectAutoTimers(model, input, records);
-    if (records.hostBoundary && (!autoTimers.empty() || !autoRpc.empty() || !autoRoutes.empty()))
-        throw std::runtime_error("AAR 不能在宿主调用之外执行定时器、RPC 或路由回调");
+    if (records.hostBoundary && (!autoTimers.empty() || !autoRpc.empty() || !autoRoutes.empty() || !autoAttrHooks.empty()))
+        throw std::runtime_error("AAR 不能在宿主调用之外执行定时器、RPC、路由或扩展属性挂钩回调");
     bool emittedEpkStub = false;
     size_t nextType = 0, nextMethod = 0;
     while (nextType < records.types.size() || nextMethod < p.ids.size()) {
@@ -1023,6 +1028,10 @@ end:
     if (!autoRpc.empty() && exmlrpcLibIdx) {
         emitAutoRpcSection(out, autoRpc, *exmlrpcLibIdx, model, libs, symbols, records,
                            commands, p.usedCommands, p.usedLibraries);
+    }
+    if (!autoAttrHooks.empty()) {
+        emitAutoAttrHooksSection(out, autoAttrHooks, model, input, libs, symbols, records,
+                                 commands, p.usedCommands, p.usedLibraries);
     }
     if (!autoTimers.empty()) {
         emitAutoTimersSection(out, autoTimers, model, libs, symbols, records,
@@ -1472,6 +1481,8 @@ entry:
         out << "  call void @easy_register_auto_routes()\n";
     if (!autoRpc.empty() && exmlrpcLibIdx)
         out << "  call void @easy_register_auto_rpc()\n";
+    if (!autoAttrHooks.empty())
+        out << "  call void @easy_register_attr_hooks()\n";
     for (auto id : p.initializers) {
         const auto *init = model.FindHandler(id);
         if (!init || init->argumentCount || (init->resultType && init->resultType != abi::sdt_int))

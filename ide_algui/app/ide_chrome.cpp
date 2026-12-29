@@ -2,6 +2,7 @@
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
+#include "ide_core/ide_text_utils.hpp"
 #include "ide_universal_designer.hpp"
 #include <cstring>
 #include <cstdio>
@@ -983,6 +984,319 @@ void rebuild_insert_menu(IdeApp& app) {
 }
 
 
+struct IdeApp::PluginToolHostState {
+    std::mutex mtx;
+    bool       alive = true;
+    IdeApp*    app = nullptr;
+    alg_engine engine = 0;
+};
+
+void stop_plugin_tool_host(IdeApp& app) {
+    if (!app.plugin_tool_host) return;
+    std::lock_guard<std::mutex> lk(app.plugin_tool_host->mtx);
+    app.plugin_tool_host->alive = false;
+    app.plugin_tool_host->app = nullptr;
+    app.plugin_tool_host->engine = 0;
+}
+
+namespace {
+
+std::string build_plugin_tool_file_filter(std::string_view raw_ext, std::string& out_default_ext) {
+    out_default_ext.clear();
+    std::string ext = core::trim_ascii_str(raw_ext);
+    while (!ext.empty() && (ext.front() == '*' || ext.front() == '.')) {
+        ext.erase(ext.begin());
+    }
+    if (ext.empty()) {
+        return "所有文件 (*.*)|*.*";
+    }
+    std::string lower_ext = core::to_lower_ascii(ext);
+    out_default_ext = lower_ext;
+    std::string label_prefix = lower_ext;
+    if (!label_prefix.empty() &&
+        label_prefix.front() >= 'a' && label_prefix.front() <= 'z') {
+        label_prefix.front() = static_cast<char>(label_prefix.front() - 'a' + 'A');
+    }
+    return label_prefix + " 文件 (*." + lower_ext + ")|*." + lower_ext + "|所有文件 (*.*)|*.*";
+}
+
+void post_plugin_tool_ui(const std::weak_ptr<IdeApp::PluginToolHostState>& weak_host,
+                         std::function<void(IdeApp&)> task) {
+    if (!task) return;
+    auto h = weak_host.lock();
+    if (!h) return;
+    std::lock_guard<std::mutex> lk(h->mtx);
+    if (!h->alive || !h->engine) return;
+
+    struct Payload {
+        std::weak_ptr<IdeApp::PluginToolHostState> host;
+        std::function<void(IdeApp&)>               fn;
+    };
+    auto* payload = new Payload{weak_host, std::move(task)};
+    auto exec = [](void* u) {
+        auto* pl = static_cast<Payload*>(u);
+        auto locked = pl->host.lock();
+        if (!locked) return;
+        IdeApp* app_ptr = nullptr;
+        {
+            std::lock_guard<std::mutex> lk2(locked->mtx);
+            if (!locked->alive || !locked->app) return;
+            app_ptr = locked->app;
+        }
+        defer_ui_task(*app_ptr, [weak = pl->host, fn = std::move(pl->fn)]() mutable {
+            auto locked2 = weak.lock();
+            if (!locked2) return;
+            IdeApp* a2 = nullptr;
+            {
+                std::lock_guard<std::mutex> lk3(locked2->mtx);
+                if (!locked2->alive || !locked2->app) return;
+                a2 = locked2->app;
+            }
+            if (fn) fn(*a2);
+        });
+    };
+    auto release = [](void* u) { delete static_cast<Payload*>(u); };
+    if (!alg_engine_post_ex(h->engine, exec, payload, release)) {
+        delete payload;
+    }
+}
+
+void launch_plugin_tool_exec(IdeApp& app,
+                             const core::IdePluginToolEntry& entry,
+                             const std::string& input_file_path) {
+    const std::string app_root_dir = ec::platform::executable_dir();
+    const std::string support_lib_dir = app.fne_host.lib_dir_utf8();
+    const std::string project_file_path = app.has_loaded_project ? app.project_doc.path_utf8 : std::string{};
+
+    core::IdePluginToolExecPlan plan;
+    std::string err;
+    if (!core::resolve_plugin_tool_exec_plan(
+            entry, app_root_dir, support_lib_dir, project_file_path, input_file_path, plan, err)) {
+        log_out(app, ALG_CONSOLE_ERROR,
+                "[支持库插件] " + entry.tool.label + " 解析失败: " + err);
+        show_ide_toast(app, err, 2);
+        return;
+    }
+
+    std::string cmd_summary = plan.exe_path;
+    for (const auto& a : plan.args) {
+        cmd_summary += ' ';
+        if (a.find(' ') != std::string::npos || a.find('\t') != std::string::npos) {
+            cmd_summary += '"' + a + '"';
+        } else {
+            cmd_summary += a;
+        }
+    }
+    log_out(app, ALG_CONSOLE_INFO,
+            "[支持库插件] 启动 " + entry.lib_display_name + " / " + entry.tool.label +
+                ": " + cmd_summary);
+
+    if (!app.plugin_tool_host) {
+        app.plugin_tool_host = std::make_shared<IdeApp::PluginToolHostState>();
+    }
+    {
+        std::lock_guard<std::mutex> lk(app.plugin_tool_host->mtx);
+        app.plugin_tool_host->alive = true;
+        app.plugin_tool_host->app = &app;
+        app.plugin_tool_host->engine = app.engine;
+    }
+    std::weak_ptr<IdeApp::PluginToolHostState> weak_host = app.plugin_tool_host;
+    const std::string tool_label = entry.tool.label;
+
+    std::thread([weak_host, plan = std::move(plan), tool_label]() mutable {
+        std::vector<const char*> argv;
+        argv.reserve(plan.args.size() + 1u);
+        for (const auto& a : plan.args) argv.push_back(a.c_str());
+        argv.push_back(nullptr);
+
+        struct LineCtx {
+            std::weak_ptr<IdeApp::PluginToolHostState> host;
+            std::string                                label;
+        } line_ctx{weak_host, tool_label};
+
+        ec_process_line_fn on_line = [](const char* line_utf8, void* user) {
+            auto* ctx = static_cast<LineCtx*>(user);
+            if (!ctx || !line_utf8) return;
+            std::string line(line_utf8);
+            const std::string lbl = ctx->label;
+            post_plugin_tool_ui(ctx->host, [lbl, line = std::move(line)](IdeApp& a) {
+                log_out(a, ALG_CONSOLE_INFO, "[" + lbl + "] " + line);
+            });
+        };
+
+        int32_t exit_code = -1;
+        const int32_t started = ec_process_run_capture(
+            plan.exe_path.c_str(),
+            argv.data(),
+            plan.cwd.empty() ? nullptr : plan.cwd.c_str(),
+            on_line,
+            &line_ctx,
+            &exit_code);
+
+        const std::string exe_path = plan.exe_path;
+        post_plugin_tool_ui(weak_host, [tool_label, exe_path, started, exit_code](IdeApp& a) {
+            if (started == 0) {
+                log_out(a, ALG_CONSOLE_ERROR,
+                        "[支持库插件] " + tool_label + " 启动失败: " + exe_path);
+                show_ide_toast(a, tool_label + " 启动失败", 2);
+            } else if (exit_code == 0) {
+                log_out(a, ALG_CONSOLE_INFO,
+                        "[支持库插件] " + tool_label + " 执行完成 (退出码 0)");
+                show_ide_toast(a, tool_label + " 执行成功", 1);
+            } else {
+                log_out(a, ALG_CONSOLE_ERROR,
+                        "[支持库插件] " + tool_label + " 执行失败 (退出码 " +
+                            std::to_string(exit_code) + ")");
+                show_ide_toast(a,
+                               tool_label + " 执行失败 (退出码 " + std::to_string(exit_code) + ")",
+                               2);
+            }
+        });
+    }).detach();
+}
+
+void run_plugin_tool_cmd(IdeApp& app, const core::IdePluginToolEntry& entry) {
+    const std::string ext_trim = core::trim_ascii_str(entry.tool.ext);
+    if (!ext_trim.empty()) {
+        std::string default_ext;
+        const std::string filter = build_plugin_tool_file_filter(ext_trim, default_ext);
+        const std::string dlg_title = "选择输入文件 - " + entry.tool.label;
+        std::string initial_dir;
+        if (app.has_loaded_project && !app.project_doc.path_utf8.empty()) {
+            const auto p = core::utf8_to_fs_path(app.project_doc.path_utf8);
+            std::error_code ec;
+            if (std::filesystem::is_directory(p, ec) && !ec) {
+                initial_dir = core::fs_path_to_utf8(p);
+            } else if (p.has_parent_path()) {
+                initial_dir = core::fs_path_to_utf8(p.parent_path());
+            }
+        }
+        (void)open_ide_file_dialog(
+            app,
+            ALGUI_FILE_DLG_OPEN,
+            dlg_title.c_str(),
+            filter.c_str(),
+            [&app, entry](const std::string& chosen) {
+                if (chosen.empty()) return;
+                launch_plugin_tool_exec(app, entry, chosen);
+            },
+            true,
+            0,
+            nullptr,
+            default_ext.empty() ? nullptr : default_ext.c_str(),
+            initial_dir.empty() ? nullptr : initial_dir.c_str());
+        return;
+    }
+    launch_plugin_tool_exec(app, entry, {});
+}
+
+} // namespace
+
+
+void rebuild_tools_menu(IdeApp& app) {
+    alg_widget m_tools = app.tools_menu;
+    if (!m_tools) return;
+    algui_menu_close(m_tools);
+    algui_menu_clear(m_tools);
+    app.top_menu_actions[m_tools].clear();
+    std::erase_if(app.edit_menu_items, [&](const auto& p) { return p.first == m_tools; });
+
+    auto add_top_item = [&](int32_t parent_id, const char* text, const char* shortcut,
+                            int32_t flags, std::function<void()> fn) -> int32_t {
+        const int32_t id = algui_menu_add_item(m_tools, parent_id, text, flags);
+        if (id >= 0 && shortcut && shortcut[0]) {
+            algui_menu_set_item_shortcut(m_tools, id, shortcut);
+        }
+        if (id >= 0 && (flags & ALGUI_MENU_ITEM_DISABLED) == 0 && fn) {
+            app.top_menu_actions[m_tools][id] = std::move(fn);
+        }
+        return id;
+    };
+    auto add_edit_item = [&](int32_t parent_id, const char* text, const char* shortcut,
+                             int32_t flags, std::function<void()> fn) -> int32_t {
+        const int32_t id = add_top_item(parent_id, text, shortcut, flags, std::move(fn));
+        if (id >= 0 && !(flags & ALGUI_MENU_ITEM_DISABLED)) {
+            app.edit_menu_items.emplace_back(m_tools, id);
+            if (app.debug_readonly) algui_menu_set_item_flags(m_tools, id, flags | ALGUI_MENU_ITEM_DISABLED);
+        }
+        return id;
+    };
+
+    add_edit_item(-1, "M.菜单编辑器...", "Ctrl+E", 0, [&app]() { open_menu_editor_dialog(app, true); });
+    add_edit_item(-1, "L.支持库配置...", "", 0, [&app]() { open_lib_config_dialog(app, true); });
+    add_top_item(-1, "支持库包管理...", "", 0, [&app]() { open_pkg_manager_dialog(app, true); });
+    add_top_item(-1, "安装新支持库...", "", 0, [&app]() { open_install_lib_dialog(app, true); });
+    add_top_item(-1, "O.系统配置...", "", 0, [&app]() { open_sys_config_dialog(app, true); });
+    add_top_item(-1, "AI 模型设置...", "", 0, [&app]() { (void)open_ai_settings_dialog(app, true); });
+#ifdef _WIN32
+    add_top_item(-1, "支持库与模块检查器 (EasyLibView)…", "", 0, [&app]() {
+        const auto root = ec::platform::executable_dir();
+        const auto viewer = root + "\\EasyLibView.exe";
+        auto* proc = root.empty() ? nullptr : ec_process_spawn(viewer.c_str(), nullptr, root.c_str(), 0);
+        if (proc) ec_process_close(proc);
+        else show_ide_toast(app, "无法启动支持库与模块检查器，请检查安装目录中的 EasyLibView.exe。", 2);
+    });
+    add_top_item(-1, "注册文件关联 (.eproj / .e / .ez / .fne / .ec)", "", 0, [&app]() {
+        const auto root = ec::platform::executable_dir();
+        const auto viewer = root + "\\EasyLibView.exe";
+        const char* argv[] = {"--register-all", nullptr};
+        auto* proc = root.empty() ? nullptr : ec_process_spawn(viewer.c_str(), argv, root.c_str(), 0);
+        if (proc) {
+            ec_process_close(proc);
+            show_ide_toast(app, "已注册文件关联 (.eproj / .e / .ez / .fne / .ec)", 1);
+        } else {
+            show_ide_toast(app, "注册文件关联失败，请检查安装目录中的 EasyLibView.exe。", 2);
+        }
+    });
+    add_top_item(-1, "工具链管理器…", "", 0, [&app]() {
+        if (!launch_toolchain_manager(app)) {
+            show_ide_toast(app, "无法启动工具链管理器，请检查安装目录中的 tools\\easy_toolchain.exe。", 2);
+        }
+    });
+#endif
+    algui_menu_add_separator(m_tools, -1);
+    add_edit_item(-1, "易模块管理...", "", 0, [&app]() { open_module_manager_dialog(app, true); });
+    add_edit_item(-1, "一键更新全部模块引用", "", 0, [&app]() { reload_all_project_modules_cmd(app); });
+    add_edit_item(-1, "缺失模块重定位...", "", 0, [&app]() { open_missing_module_dialog(app, true); });
+    add_top_item(-1, "F.在模块及支持库中查找...", "Ctrl+Shift+F", 0, [&app]() { open_lib_module_search_dialog(app, true); });
+    algui_menu_add_separator(m_tools, -1);
+    add_top_item(-1, "组件模板收藏箱...", "", 0, [&app]() { (void)open_widget_preset_box_dialog(app, true); });
+    add_top_item(-1, "屏幕吸管取色...", "Ctrl+Alt+C", 0, [&app]() { (void)open_screen_color_picker_dialog(app, true); });
+    add_top_item(-1, "切换右键鼠标手势开关", "", 0, [&app]() {
+        app.general_settings.mouse_gestures_enabled = !app.general_settings.mouse_gestures_enabled;
+        (void)core::save_ide_general_settings(app.general_settings);
+        sync_mouse_gesture_timer(app);
+        show_ide_toast(app, app.general_settings.mouse_gestures_enabled
+            ? "已启用右键拖拽鼠标手势（←后退 / →前进 / ↓→关闭标签 / ↑切设计代码 / ↓运行）"
+            : "已关闭右键鼠标手势");
+    });
+    add_top_item(-1, "字体选择...", "", 0, [&app]() { open_ide_font_dialog(app, true); });
+
+    // 支持库 Tier-2 工具插件菜单项（按当前启用支持库过滤）
+    const auto enabled_stems = core::collect_enabled_library_stems(
+        app.sdk_meta, app.has_loaded_project ? &app.project_doc.raw : nullptr);
+    const auto tool_groups = core::collect_enabled_tool_contributions(
+        app.meta_catalog, enabled_stems, &app.sdk_meta);
+    if (!tool_groups.empty()) {
+        algui_menu_add_separator(m_tools, -1);
+        const int32_t plugins_sub = algui_menu_add_item(
+            m_tools, -1, "支持库插件", ALGUI_MENU_ITEM_SUB);
+        if (plugins_sub >= 0) {
+            for (const auto& grp : tool_groups) {
+                const int32_t lib_sub = algui_menu_add_item(
+                    m_tools, plugins_sub, grp.lib_display_name.c_str(), ALGUI_MENU_ITEM_SUB);
+                if (lib_sub < 0) continue;
+                for (const auto& entry : grp.tools) {
+                    add_top_item(lib_sub, entry.tool.label.c_str(), "", 0, [&app, entry]() {
+                        run_plugin_tool_cmd(app, entry);
+                    });
+                }
+            }
+        }
+    }
+}
+
+
 void setup_title_menu(IdeApp& app) {
     auto slot = alg_window_title_custom_slot(app.window, 560.0f);
     if (!slot) return;
@@ -1338,55 +1652,8 @@ void setup_title_menu(IdeApp& app) {
     // TODO: 原版「COM 类型库/OCX -> 支持库」封装工具还没做
     auto m_tools = make_popup_menu(app);
     bind_top_menu_dispatch(m_tools);
-    add_edit_item(m_tools, -1, "M.菜单编辑器...", "Ctrl+E", 0, [&app]() { open_menu_editor_dialog(app, true); });
-    add_edit_item(m_tools, -1, "L.支持库配置...", "", 0, [&app]() { open_lib_config_dialog(app, true); });
-    add_top_item(m_tools, -1, "支持库包管理...", "", 0, [&app]() { open_pkg_manager_dialog(app, true); });
-    add_top_item(m_tools, -1, "安装新支持库...", "", 0, [&app]() { open_install_lib_dialog(app, true); });
-    add_top_item(m_tools, -1, "O.系统配置...", "", 0, [&app]() { open_sys_config_dialog(app, true); });
-    add_top_item(m_tools, -1, "AI 模型设置...", "", 0, [&app]() { (void)open_ai_settings_dialog(app, true); });
-#ifdef _WIN32
-    add_top_item(m_tools, -1, "支持库与模块检查器 (EasyLibView)…", "", 0, [&app]() {
-        const auto root = ec::platform::executable_dir();
-        const auto viewer = root + "\\EasyLibView.exe";
-        auto* proc = root.empty() ? nullptr : ec_process_spawn(viewer.c_str(), nullptr, root.c_str(), 0);
-        if (proc) ec_process_close(proc);
-        else show_ide_toast(app, "无法启动支持库与模块检查器，请检查安装目录中的 EasyLibView.exe。", 2);
-    });
-    add_top_item(m_tools, -1, "注册文件关联 (.eproj / .e / .ez / .fne / .ec)", "", 0, [&app]() {
-        const auto root = ec::platform::executable_dir();
-        const auto viewer = root + "\\EasyLibView.exe";
-        const char* argv[] = {"--register-all", nullptr};
-        auto* proc = root.empty() ? nullptr : ec_process_spawn(viewer.c_str(), argv, root.c_str(), 0);
-        if (proc) {
-            ec_process_close(proc);
-            show_ide_toast(app, "已注册文件关联 (.eproj / .e / .ez / .fne / .ec)", 1);
-        } else {
-            show_ide_toast(app, "注册文件关联失败，请检查安装目录中的 EasyLibView.exe。", 2);
-        }
-    });
-    add_top_item(m_tools, -1, "工具链管理器…", "", 0, [&app]() {
-        if (!launch_toolchain_manager(app)) {
-            show_ide_toast(app, "无法启动工具链管理器，请检查安装目录中的 tools\\easy_toolchain.exe。", 2);
-        }
-    });
-#endif
-    algui_menu_add_separator(m_tools, -1);
-    add_edit_item(m_tools, -1, "易模块管理...", "", 0, [&app]() { open_module_manager_dialog(app, true); });
-    add_edit_item(m_tools, -1, "一键更新全部模块引用", "", 0, [&app]() { reload_all_project_modules_cmd(app); });
-    add_edit_item(m_tools, -1, "缺失模块重定位...", "", 0, [&app]() { open_missing_module_dialog(app, true); });
-    add_top_item(m_tools, -1, "F.在模块及支持库中查找...", "Ctrl+Shift+F", 0, [&app]() { open_lib_module_search_dialog(app, true); });
-    algui_menu_add_separator(m_tools, -1);
-    add_top_item(m_tools, -1, "组件模板收藏箱...", "", 0, [&app]() { (void)open_widget_preset_box_dialog(app, true); });
-    add_top_item(m_tools, -1, "屏幕吸管取色...", "Ctrl+Alt+C", 0, [&app]() { (void)open_screen_color_picker_dialog(app, true); });
-    add_top_item(m_tools, -1, "切换右键鼠标手势开关", "", 0, [&app]() {
-        app.general_settings.mouse_gestures_enabled = !app.general_settings.mouse_gestures_enabled;
-        (void)core::save_ide_general_settings(app.general_settings);
-        sync_mouse_gesture_timer(app);
-        show_ide_toast(app, app.general_settings.mouse_gestures_enabled
-            ? "已启用右键拖拽鼠标手势（←后退 / →前进 / ↓→关闭标签 / ↑切设计代码 / ↓运行）"
-            : "已关闭右键鼠标手势");
-    });
-    add_top_item(m_tools, -1, "字体选择...", "", 0, [&app]() { open_ide_font_dialog(app, true); });
+    app.tools_menu = m_tools;
+    rebuild_tools_menu(app);
 
     // W.窗口
     auto m_win = make_popup_menu(app);

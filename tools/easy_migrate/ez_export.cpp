@@ -958,10 +958,81 @@ size_t load_libmeta_catalog_into_sdk(const Project& project,
     return loaded;
 }
 
+size_t load_unresolved_extension_fne_metadata(const Project& project,
+                                              const std::vector<fs::path>& search_dirs,
+                                              app::EdkFneHost& host,
+                                              core::SdkMetadataIndex& sdk,
+                                              Report& report) {
+    if (!host.core_loaded() || project.program.libraries.size() <= 1u || search_dirs.empty()) {
+        return 0u;
+    }
+    size_t loaded = 0u;
+    std::string err;
+    for (size_t i = 1; i < project.program.libraries.size(); ++i) {
+        const auto slot = static_cast<u16>(i);
+        if (sdk.has_live_lib_info(slot)) continue;
+        const auto& ref = project.program.libraries[i];
+        const auto candidates = find_extension_library_candidates(ref.file, ref.guid, search_dirs);
+        for (const auto& abs : candidates) {
+            const std::string hash = sha256(abs);
+            if (hash.empty()) continue;
+
+            std::optional<size_t> pos;
+            const auto& scanned = host.scanned_libraries();
+            for (size_t idx = 0; idx < scanned.size(); ++idx) {
+                const auto& entry = scanned[idx];
+                if (entry.is_com || entry.loaded_slot == 0) continue;
+                std::error_code entry_ec;
+                const auto entry_abs = fs::canonical(easy_lang::utf8_to_fs_path(entry.path_utf8), entry_ec);
+                if (!entry_ec && entry_abs == abs) {
+                    pos = idx;
+                    break;
+                }
+            }
+            if (!pos.has_value()) {
+                auto& scanned_mut = host.scanned_libraries_mut();
+                pos = scanned_mut.size();
+                app::FneLibrarySummary entry{};
+                entry.file_name = utf8(abs.filename());
+                entry.path_utf8 = utf8(abs);
+                entry.loaded_slot = 0xFFFFu;
+                scanned_mut.push_back(std::move(entry));
+            }
+            err.clear();
+            if (!host.load_authorized_library_slot(*pos, slot, hash, err)) continue;
+            const auto& meta = host.scanned_libraries()[*pos];
+            if (!ref.guid.empty() && !meta.guid.empty() &&
+                !extension_guid_matches(ref.file, ref.guid, meta.file_name, meta.guid)) {
+                host.unload_library_slot(slot);
+                continue;
+            }
+            if (meta.sha256.empty() || !host.populate_library_metadata(slot, sdk, project.Charset())) {
+                host.unload_library_slot(slot);
+                continue;
+            }
+            auto* item = report.append(report.loaded);
+            report.put(item, "environment", "target");
+            report.put(item, "slot", slot);
+            report.put(item, "file", meta.file_name);
+            report.put(item, "guid", meta.guid);
+            report.put(item, "major", static_cast<uint64_t>(std::max(0, meta.major_ver)));
+            report.put(item, "minor", static_cast<uint64_t>(std::max(0, meta.minor_ver)));
+            report.put(item, "commands", static_cast<uint64_t>(std::max(0, meta.cmd_count)));
+            report.put(item, "types", static_cast<uint64_t>(std::max(0, meta.type_count)));
+            report.put(item, "constants", static_cast<uint64_t>(std::max(0, meta.const_count)));
+            report.put(item, "sha256", meta.sha256);
+            ++loaded;
+            break;
+        }
+    }
+    return loaded;
+}
+
 Result load_ert_target_metadata(const Project& project,
                                 const fs::path& target_dir,
                                 core::SdkMetadataIndex& sdk,
-                                Report& report) {
+                                Report& report,
+                                const fs::path& extra_search_dir) {
     std::error_code ec;
     const auto home = fs::canonical(target_dir, ec);
     if (ec || !fs::is_directory(home, ec)) {
@@ -971,6 +1042,12 @@ Result load_ert_target_metadata(const Project& project,
     // 1. Offline EDK v2 *.meta.json catalog (zero native code execution).
     easy_libmeta::LibraryMetaCatalog catalog;
     (void)catalog.scan_directory(home, /*recursive=*/true);
+    if (!extra_search_dir.empty()) {
+        std::error_code eec;
+        if (fs::is_directory(extra_search_dir, eec) && !eec) {
+            (void)catalog.scan_directory(extra_search_dir, /*recursive=*/false);
+        }
+    }
     (void)load_libmeta_catalog_into_sdk(project, catalog, sdk, &report);
 
     // 2. Fall back to trusted FNE host for any unresolved slots if ert.fne is present.
@@ -1022,64 +1099,9 @@ Result load_ert_target_metadata(const Project& project,
     if (!need_ext) return {};
 
     host.scan_library_directory(utf8(home));
-    for (size_t i = 1; i < project.program.libraries.size(); ++i) {
-        const auto slot = static_cast<u16>(i);
-        if (sdk.has_live_lib_info(slot)) continue;
-        const auto& ref = project.program.libraries[i];
-        const auto stem = ids::stem(ref.file);
-        if (stem.empty()) continue;
-        const auto ext_found = edk::pkg::find_fne_in_root(home, stem, "win32");
-        if (ext_found.empty()) continue;
-        std::error_code ext_ec;
-        const auto abs = fs::canonical(ext_found, ext_ec);
-        if (ext_ec || !path_is_within(home, abs)) continue;
-        const std::string hash = sha256(abs);
-        if (hash.empty()) continue;
-
-        std::optional<size_t> pos;
-        const auto& scanned = host.scanned_libraries();
-        for (size_t idx = 0; idx < scanned.size(); ++idx) {
-            const auto& entry = scanned[idx];
-            if (entry.is_com || entry.loaded_slot == 0) continue;
-            std::error_code entry_ec;
-            const auto entry_abs = fs::canonical(easy_lang::utf8_to_fs_path(entry.path_utf8), entry_ec);
-            if (!entry_ec && entry_abs == abs) {
-                pos = idx;
-                break;
-            }
-        }
-        if (!pos.has_value()) {
-            auto& scanned_mut = host.scanned_libraries_mut();
-            pos = scanned_mut.size();
-            app::FneLibrarySummary entry{};
-            entry.file_name = utf8(abs.filename());
-            entry.path_utf8 = utf8(abs);
-            entry.loaded_slot = 0xFFFFu;
-            scanned_mut.push_back(std::move(entry));
-        }
-        if (!host.load_authorized_library_slot(*pos, slot, hash, err)) continue;
-        const auto& meta = host.scanned_libraries()[*pos];
-        if (!ref.guid.empty() && !meta.guid.empty() &&
-            !extension_guid_matches(ref.file, ref.guid, meta.file_name, meta.guid)) {
-            host.unload_library_slot(slot);
-            continue;
-        }
-        if (meta.sha256.empty() || !host.populate_library_metadata(slot, sdk, project.Charset())) {
-            host.unload_library_slot(slot);
-            continue;
-        }
-        auto* item = report.append(report.loaded);
-        report.put(item, "environment", "target");
-        report.put(item, "slot", slot);
-        report.put(item, "file", meta.file_name);
-        report.put(item, "guid", meta.guid);
-        report.put(item, "major", static_cast<uint64_t>(std::max(0, meta.major_ver)));
-        report.put(item, "minor", static_cast<uint64_t>(std::max(0, meta.minor_ver)));
-        report.put(item, "commands", static_cast<uint64_t>(std::max(0, meta.cmd_count)));
-        report.put(item, "types", static_cast<uint64_t>(std::max(0, meta.type_count)));
-        report.put(item, "constants", static_cast<uint64_t>(std::max(0, meta.const_count)));
-        report.put(item, "sha256", meta.sha256);
-    }
+    std::vector<fs::path> search_dirs{home};
+    if (!extra_search_dir.empty()) search_dirs.push_back(extra_search_dir);
+    (void)load_unresolved_extension_fne_metadata(project, search_dirs, host, sdk, report);
     return {};
 }
 

@@ -9,7 +9,7 @@ authors = ["OpenEasyCore"]
 
 [package]
 name = "internet"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2021"
 publish = false
 
@@ -22,7 +22,7 @@ default = []
 static-lib = []
 
 [dependencies]
-edk = { path = "../../edk/rust/crates/edk" }
+edk = { path = "../../edk/rust/crates/edk", features = ["tokio-rt", "rustls-ring"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros", "fs"] }
 
 # HTTP/1.1 + HTTP/2 Server & TLS (Hyper 1.x + Rustls 0.23 + Ring)

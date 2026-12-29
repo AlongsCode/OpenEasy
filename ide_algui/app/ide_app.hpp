@@ -576,6 +576,7 @@ struct IdeApp {
     alg_widget                 build_menu = 0;
     int32_t                    build_menu_epk_id = -1;
     int32_t                    build_menu_android_id = -1;
+    alg_widget                 tools_menu = 0;
     std::unordered_map<int32_t, std::function<void()>> prog_menu_actions;
     std::unordered_map<alg_widget, std::unordered_map<int32_t, std::function<void()>>> top_menu_actions;
     std::vector<std::pair<alg_widget, int32_t>> edit_menu_items;
@@ -698,6 +699,10 @@ struct IdeApp {
     // 后台异步桌面编译（避免大型工程编译阻塞 UI 线程）
     struct DesktopBuildWorker;
     std::shared_ptr<DesktopBuildWorker>            desktop_build_worker;
+
+    // 后台支持库 Tier-2 插件工具异步执行宿主生命周期守卫
+    struct PluginToolHostState;
+    std::shared_ptr<PluginToolHostState>           plugin_tool_host;
 
     // 鼠标手势跟踪状态（右键拖拽 >=36px 执行导航/标签/切换动作，不影响普通右键菜单）
     alg_timer                                      gesture_timer = 0;
@@ -1383,6 +1388,8 @@ bool change_support_lib_directory(IdeApp& app, const std::string& new_dir_utf8, 
 void rescan_support_library_directory(IdeApp& app, const std::string& dir_utf8);
 void refresh_offline_meta_catalog(IdeApp& app);
 void rebuild_insert_menu(IdeApp& app);
+void rebuild_tools_menu(IdeApp& app);
+void stop_plugin_tool_host(IdeApp& app);
 bool sync_project_library_directory(IdeApp& app, const std::string& project_path_utf8, bool force_rescan = true);
 bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::string& error);
 bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems, bool persist_settings, bool sync_project, std::string* out_summary = nullptr, bool persist_cache = true);

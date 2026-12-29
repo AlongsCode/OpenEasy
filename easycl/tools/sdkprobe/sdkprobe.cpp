@@ -24,19 +24,8 @@ namespace {
 
 namespace abi = edk::abi;
 
-std::string ProbeName(const char* bytes, int language) {
-    auto name = easyc::text::DecodeLibraryText(bytes ? bytes : "", language);
-    for (char& character : name)
-        if (character == '\t' || character == '\r' || character == '\n')
-            character = ' ';
-    return name;
-}
-
-std::string Number(long long value) { return std::to_string(value); }
-std::string UnsignedNumber(std::uint64_t value) { return std::to_string(value); }
-
 bool IsReadableRange(const void* ptr, std::size_t bytes) {
-    if (!ptr || bytes == 0)
+    if (!ptr || bytes == 0 || reinterpret_cast<uintptr_t>(ptr) < 0x10000u)
         return false;
     MEMORY_BASIC_INFORMATION mbi{};
     if (::VirtualQuery(ptr, &mbi, sizeof(mbi)) != sizeof(mbi))
@@ -51,6 +40,19 @@ bool IsReadableRange(const void* ptr, std::size_t bytes) {
     const auto addr = reinterpret_cast<uintptr_t>(ptr);
     return addr >= base && (base + mbi.RegionSize - addr) >= bytes;
 }
+
+std::string ProbeName(const char* bytes, int language) {
+    if (!bytes || !IsReadableRange(bytes, 1))
+        return {};
+    auto name = easyc::text::DecodeLibraryText(bytes, language);
+    for (char& character : name)
+        if (character == '\t' || character == '\r' || character == '\n')
+            character = ' ';
+    return name;
+}
+
+std::string Number(long long value) { return std::to_string(value); }
+std::string UnsignedNumber(std::uint64_t value) { return std::to_string(value); }
 
 std::optional<std::string> EncodeEvents(const abi::lib_data_type_info& unit, int language) {
     if (!abi::HasFlag(unit.m_dwState, abi::DataTypeState::WindowUnit) || unit.m_nEventCount < 0 ||
@@ -145,15 +147,16 @@ std::string ProbeOne(const std::wstring& path, std::optional<int> command, bool 
             if (ret != 0 && ret != -1 && rawAddr >= 0x10000u &&
                 rawAddr <= (static_cast<uintptr_t>(-1) - 0x10000u)) {
                 const auto* tbl = reinterpret_cast<const edk::attrs::attr_schema_table*>(rawAddr);
-                if (IsReadableRange(tbl, sizeof(edk::attrs::attr_schema_table)) &&
-                    tbl->abi_version == edk::attrs::kAttrSchemaAbiVersion &&
-                    tbl->struct_size >= sizeof(edk::attrs::attr_schema_table) &&
-                    tbl->items != nullptr && tbl->count > 0 && tbl->count <= 1024u &&
+                if (IsReadableRange(tbl, edk::attrs::kAttrSchemaTableV1Size) &&
+                    (tbl->abi_version == edk::attrs::kAttrSchemaAbiVersionV1 ||
+                     IsReadableRange(tbl, sizeof(edk::attrs::attr_schema_table))) &&
+                    edk::attrs::is_valid_attr_schema_table(tbl, 1024u) &&
+                    tbl->items != nullptr && tbl->count > 0 &&
                     IsReadableRange(tbl->items,
-                                    static_cast<std::size_t>(tbl->count) * sizeof(edk::attrs::attr_schema_item))) {
+                                    static_cast<std::size_t>(tbl->count) * edk::attrs::attr_schema_item_stride(*tbl))) {
                     line += '\t' + Number(tbl->count);
                     for (std::uint32_t i = 0; i < tbl->count; ++i) {
-                        const auto& it = tbl->items[i];
+                        const auto it = edk::attrs::read_attr_schema_item_at(*tbl, i);
                         line += '\t' + ProbeUtf8Field(it.name_utf8);
                         line += '\t' + ProbeUtf8Field(it.alias_utf8);
                         line += '\t' + ProbeUtf8Field(it.default_value_utf8);
@@ -161,6 +164,8 @@ std::string ProbeOne(const std::wstring& path, std::optional<int> command, bool 
                         line += '\t' + Number(it.target_mask);
                         line += '\t' + Number(it.value_kind);
                         line += '\t' + Number(it.flags);
+                        line += '\t' + Number(it.hook_cmd_slot);
+                        line += '\t' + Number(it.hook_flags);
                     }
                     return line;
                 }
@@ -345,11 +350,27 @@ std::string ProbeOne(const std::wstring& path, std::optional<int> command, bool 
             *command < 0 || *command >= info->m_nCmdCount)
             return "ERR\t库格式不支持或命令号超出范围";
         const auto& entry = info->m_pBeginCmdInfo[*command];
+        if (entry.m_nArgCount < 0 || entry.m_nArgCount > 65535 ||
+            (entry.m_nArgCount && !entry.m_pBeginArgInfo))
+            return "ERR\t支持库命令参数表无效";
+        int safeArgCount = entry.m_nArgCount;
+        if (safeArgCount > 0) {
+            bool argsOk = IsReadableRange(
+                entry.m_pBeginArgInfo, static_cast<std::size_t>(safeArgCount) * sizeof(abi::arg_info));
+            for (int i = 0; argsOk && i < safeArgCount; ++i) {
+                const auto& arg = entry.m_pBeginArgInfo[i];
+                if ((arg.m_szName && !IsReadableRange(arg.m_szName, 1)) ||
+                    (arg.m_szExplain && !IsReadableRange(arg.m_szExplain, 1))) {
+                    argsOk = false;
+                }
+            }
+            if (!argsOk) safeArgCount = 0;
+        }
         line += '\t' + Number(entry.m_shtCategory);
         line += '\t' + Number(abi::Raw(entry.m_wState));
         line += '\t' + Number(entry.m_dtRetValType);
         line += '\t' + Number(entry.m_wReserved);
-        line += '\t' + Number(entry.m_nArgCount);
+        line += '\t' + Number(safeArgCount);
         if (entry.m_shtCategory < 0) {
             if (info->m_nDataTypeCount < 0 || info->m_nDataTypeCount > 65535 ||
                 (info->m_nDataTypeCount && !info->m_pDataType))
@@ -364,12 +385,9 @@ std::string ProbeOne(const std::wstring& path, std::optional<int> command, bool 
                     line += '\t' + Number(index + 1);
             }
         }
-        if (entry.m_nArgCount < 0 || entry.m_nArgCount > 65535 ||
-            (entry.m_nArgCount && !entry.m_pBeginArgInfo))
-            return "ERR\t支持库命令参数表无效";
         line += easyc::project::BindsMemberEvent(entry) ? "\tevent-args\t" : "\tnamed-args\t";
         line += ProbeName(entry.m_szName, language);
-        for (int i = 0; i < entry.m_nArgCount; ++i) {
+        for (int i = 0; i < safeArgCount; ++i) {
             line += '\t' + Number(entry.m_pBeginArgInfo[i].m_dtType);
             line += '\t' + Number(abi::Raw(entry.m_pBeginArgInfo[i].m_dwState));
             line += '\t' + ProbeName(entry.m_pBeginArgInfo[i].m_szName, language);

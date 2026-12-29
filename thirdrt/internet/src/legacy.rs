@@ -25,7 +25,7 @@ use crate::runtime::tokio_rt;
 fn legacy_tls_config() -> Arc<rustls::ClientConfig> {
     static CFG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     Arc::clone(CFG.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::runtime::ensure_rustls_provider();
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         Arc::new(

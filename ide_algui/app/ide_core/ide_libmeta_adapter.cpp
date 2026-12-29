@@ -341,6 +341,8 @@ void inject_library_meta_into_sdk(
         sm.value_kind = as.value_kind;
         sm.origin = static_cast<uint8_t>(edk::attrs::Origin::LibraryExtension);
         sm.flags = as.flags;
+        sm.hook_cmd_slot = as.hook_cmd_slot;
+        sm.hook_flags = as.hook_flags;
         attr_schemas.push_back(std::move(sm));
     }
 

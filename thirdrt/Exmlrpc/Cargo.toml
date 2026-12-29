@@ -22,7 +22,7 @@ default = []
 static-lib = []
 
 [dependencies]
-edk = { path = "../../edk/rust/crates/edk" }
+edk = { path = "../../edk/rust/crates/edk", features = ["tokio-rt"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
 

@@ -1231,6 +1231,29 @@ void TestExtendedAttributeSchemaValidation() {
         }
     }
 
+    // 第三方支持库 v2 挂钩属性（带 hookCmdSlot / hookFlags / libraryIndex）语义校验
+    {
+        std::vector<easyc::project::LibraryAttrSchema> hookSchemas = {
+            {"gRPC服务", "grpc_service", "", "", Raw(TargetMask::Assembly), static_cast<u8>(ValueKind::String),
+             Raw(SchemaFlags::Required), edk::attrs::kNoHookCmdSlot, 0u, 1u},
+            {"gRPC方法", "grpc_method", "", "", Raw(TargetMask::Handler), static_cast<u8>(ValueKind::RoutePath),
+             Raw(SchemaFlags::Required), 1, Raw(HookFlags::StartupRegister | HookFlags::PassOwnerAttrs), 1u},
+            {"数据表", "table", "", "", Raw(TargetMask::DataType), static_cast<u8>(ValueKind::String),
+             Raw(SchemaFlags::Required), 1, Raw(HookFlags::StartupRegister | HookFlags::CollectStruct), 1u},
+        };
+        eobjparse::sections::ExtendedAttributes okAttrs; okAttrs.present = true;
+        okAttrs.Add(MakeAttr(mainAsm.id, 0, AttrKind::Assembly, "gRPC服务", "demo.UserService"));
+        okAttrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "gRPC方法", "/demo.UserService/GetUser"));
+        okAttrs.Add(MakeAttr(dt.id, 0, AttrKind::DataType, "数据表", "users"));
+        CHECK(easyc::semantics::CheckExtendedAttributes(m, &okAttrs, easyc::text::Charset::Utf8, hookSchemas).empty());
+
+        eobjparse::sections::ExtendedAttributes badAttrs; badAttrs.present = true;
+        badAttrs.Add(MakeAttr(dt.id, 0, AttrKind::DataType, "gRPC方法", "/bad/target"));
+        badAttrs.Add(MakeAttr(hMain.id, 0, AttrKind::Handler, "gRPC方法", "no_leading_slash"));
+        const auto diags = easyc::semantics::CheckExtendedAttributes(m, &badAttrs, easyc::text::Charset::Utf8, hookSchemas);
+        CHECK(HasDiag(diags, "10241") && HasDiag(diags, "10243"));
+    }
+
     // @调用约定 / @calling_convention 扩展属性 Schema、别名解析与冲突校验
     {
         const auto* ccSchema = find_builtin_attr_schema("调用约定");

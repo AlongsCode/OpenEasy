@@ -60,7 +60,43 @@ BUILTIN_INTERNET_IDE_CONTRIBUTES = {
                 "{{#if async}}.属性 @异步, 真{{/if}}",
                 "' 在此编写路由处理代码",
             ],
-        }
+        },
+        {
+            "id": "internet.newGrpcMethod",
+            "label": "插入新 gRPC 方法...",
+            "submenu": "互联网支持库",
+            "fields": [
+                {
+                    "key": "name",
+                    "label": "子程序名",
+                    "kind": "text",
+                    "default_value": "处理gRPC",
+                    "enum_options": [],
+                },
+                {
+                    "key": "method",
+                    "label": "gRPC 方法名",
+                    "kind": "text",
+                    "default_value": "Hello",
+                    "enum_options": [],
+                },
+                {
+                    "key": "async",
+                    "label": "异步子程序",
+                    "kind": "bool",
+                    "default_value": "假",
+                    "enum_options": [],
+                },
+            ],
+            "template_lines": [
+                ".子程序 {{name}}, 字节集",
+                '.属性 @gRPC方法, "{{method}}"',
+                "{{#if async}}.属性 @异步, 真{{/if}}",
+                ".参数 请求数据, 字节集",
+                "' 在此编写 gRPC 处理逻辑（亦可将参数与返回值替换为带 @字段号 的自定义数据类型）",
+                "返回 (请求数据)",
+            ],
+        },
     ]
 }
 
@@ -219,7 +255,10 @@ def export_package(
         assert meta64 is not None
         meta = meta64
 
-    if pkg_name.lower() == "internet" and not meta.get("ideContributes"):
+    sidecar_contrib = ROOT / "thirdrt" / pkg_name / "ide_contributes.json"
+    if sidecar_contrib.is_file() and not meta.get("ideContributes"):
+        meta["ideContributes"] = json.loads(sidecar_contrib.read_text(encoding="utf-8-sig"))
+    elif pkg_name.lower() == "internet" and not meta.get("ideContributes"):
         meta["ideContributes"] = copy.deepcopy(BUILTIN_INTERNET_IDE_CONTRIBUTES)
 
     dest = pkg_dir / "lib.meta.json"

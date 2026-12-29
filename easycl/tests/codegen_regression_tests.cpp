@@ -15,6 +15,7 @@
 #include <edk/abi.hpp>
 #include <edk/attributes.hpp>
 #include <edk/bytes.hpp>
+#include <edk/reflect.hpp>
 #include <edk/runtime_identity.hpp>
 #include <algorithm>
 #include <cstring>
@@ -2462,6 +2463,331 @@ void TestCallingConventionAndStaticArchiveIr() {
     }
 }
 
+std::string LlvmUtf8Literal(std::string_view value) {
+    std::string result = "c\"";
+    for (unsigned char c : value) {
+        if (c < 32 || c > 126 || c == '"' || c == '\\')
+            result += std::format("\\{:02X}", c);
+        else
+            result += static_cast<char>(c);
+    }
+    result += "\\00\"";
+    return result;
+}
+
+// EDK 反射 ABI v2（ReflectStructDesc / ReflectAttrKv）、ArgState::ReceiveStructDesc 通用反射传参
+// 与通用声明式属性槽号启动期挂钩（auto_attr_hooks.inc）LLVM IR 回归
+void TestReflectV2ReceiveStructDescAndAutoAttrHooks() {
+    namespace attrs_ns = edk::attrs;
+    namespace reflect  = edk::reflect;
+
+    SyntheticEnv env;
+
+    // 构造支持库槽位 1：带 ReceiveStructDesc 命令（值传/数组、仅参考单结构、参考+数组）与槽位 1 挂钩注册命令
+    static const char* const kMockHookSyms[4] = {
+        "mock_reflect_encode",
+        "mock_register_attr_hook",
+        "mock_reflect_decode_ref",
+        "mock_reflect_decode_ref_or_arr",
+    };
+    auto mockNotify = [](abi::NotifyLib msg, abi::notify_param_t, abi::notify_param_t) -> abi::notify_ret_t {
+        if (msg == abi::NotifyLib::GetCmdFuncNames) return abi::NotifyPtr(kMockHookSyms);
+        return abi::nr_err;
+    };
+
+    abi::arg_info argAllDesc{"数据", "通用反射值/数组", 0, 0, abi::sdt_all, 0,
+                             abi::ArgState::ReceiveAllType | abi::ArgState::ReceiveStructDesc};
+    abi::arg_info argHookReg{"注册项", "AttrHookReg*", 0, 0, abi::sdt_ptr, 0, abi::ArgState::None};
+    abi::arg_info argRefDesc{"目标", "参考反射单结构", 0, 0, abi::sdt_all, 0,
+                             abi::ArgState::ReceiveVar | abi::ArgState::ReceiveStructDesc};
+    abi::arg_info argRefArrDesc{"目标数组", "参考反射结构或数组", 0, 0, abi::sdt_all, 0,
+                                abi::ArgState::ReceiveVarOrArray | abi::ArgState::ReceiveStructDesc};
+
+    abi::cmd_info mockCmds[4]{};
+    mockCmds[0].m_szName = "编码结构"; mockCmds[0].m_szEgName = "EncodeStruct";
+    mockCmds[0].m_shtCategory = 1; mockCmds[0].m_dtRetValType = abi::sdt_int;
+    mockCmds[0].m_nArgCount = 1; mockCmds[0].m_pBeginArgInfo = &argAllDesc;
+
+    mockCmds[1].m_szName = "注册扩展钩子"; mockCmds[1].m_szEgName = "RegisterAttrHook";
+    mockCmds[1].m_shtCategory = 1; mockCmds[1].m_dtRetValType = abi::sdt_null;
+    mockCmds[1].m_nArgCount = 1; mockCmds[1].m_pBeginArgInfo = &argHookReg;
+
+    mockCmds[2].m_szName = "解码结构"; mockCmds[2].m_szEgName = "DecodeStruct";
+    mockCmds[2].m_shtCategory = 1; mockCmds[2].m_dtRetValType = abi::sdt_bool;
+    mockCmds[2].m_nArgCount = 1; mockCmds[2].m_pBeginArgInfo = &argRefDesc;
+
+    mockCmds[3].m_szName = "解码结构集"; mockCmds[3].m_szEgName = "DecodeStructOrArr";
+    mockCmds[3].m_shtCategory = 1; mockCmds[3].m_dtRetValType = abi::sdt_bool;
+    mockCmds[3].m_nArgCount = 1; mockCmds[3].m_pBeginArgInfo = &argRefArrDesc;
+
+    abi::lib_info mockLib = env.thirdLib;
+    mockLib.m_nCmdCount = 4;
+    mockLib.m_pBeginCmdInfo = mockCmds;
+    mockLib.m_pfnNotify = mockNotify;
+    const std::vector<const abi::lib_info*> libs = {&env.ertLib, &mockLib, &env.win32Lib};
+
+    // 1 & 2. Struct reflection v2 自定义 .属性 KV 表发射 + ArgState::ReceiveStructDesc 通用反射传参
+    {
+        auto m = env.makeBaseModel();
+        const u32 mainId = m.handlers[0].id;
+        constexpr u32 kUserDt   = 0x410D0001u;
+        constexpr u32 kFldId    = 0x350D0001u;
+        constexpr u32 kFldName  = 0x350D0002u;
+        constexpr u32 kVarOne   = 0x250D0001u;
+        constexpr u32 kVarArr   = 0x250D0002u;
+
+        AddDataType(m, kUserDt, "UserRow", {
+            MakeVar(kFldId, "id", abi::sdt_int),
+            MakeVar(kFldName, "name", abi::sdt_text),
+        });
+        m.handlers[0].localVariables = {
+            MakeVar(kVarOne, "u", kUserDt),
+            MakeVar(kVarArr, "users", kUserDt, 0, 2),
+        };
+        SetStatements(m.handlers[0], {
+            CallStmt(0u, 1u, {VarRef(kVarOne)}), // ReceiveAllType | ReceiveStructDesc -> 值传 flags = 0
+            CallStmt(0u, 1u, {VarRef(kVarArr)}), // ReceiveAllType | ReceiveStructDesc -> 数组 flags = 2 (IsArray)
+            CallStmt(2u, 1u, {VarRef(kVarOne)}), // ReceiveVar | ReceiveStructDesc -> 参考 flags = 1 (ByRef)
+            CallStmt(3u, 1u, {VarRef(kVarArr)}), // ReceiveVarOrArray | ReceiveStructDesc -> 参考+数组 flags = 3 (ByRef|IsArray)
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+
+        eobjparse::sections::ExtendedAttributes attrs;
+        attrs.present = true;
+        attrs.Add({.targetId = kUserDt, .ownerId = 0u, .targetKind = AttrKind::DataType, .name = "数据表", .value = "users"});
+        attrs.Add({.targetId = kFldId, .ownerId = kUserDt, .targetKind = AttrKind::Member, .name = "字段号", .value = "1"});
+        attrs.Add({.targetId = kFldId, .ownerId = kUserDt, .targetKind = AttrKind::Member, .name = "主键", .value = "真"});
+        attrs.Add({.targetId = kFldName, .ownerId = kUserDt, .targetKind = AttrKind::Member, .name = "字段号", .value = "2"});
+        attrs.Add({.targetId = kFldName, .ownerId = kUserDt, .targetKind = AttrKind::Member, .name = "JSON名", .value = "user_name"});
+        attrs.Add({.targetId = kFldName, .ownerId = kUserDt, .targetKind = AttrKind::Member, .name = "空值省略", .value = "真"});
+
+        for (bool x64 : {false, true}) {
+            const auto ep = Emit(m, libs, {mainId}, x64, &attrs);
+            const auto& ir = ep.llvmModule;
+
+            // v2 %EasyStructDesc / %EasyFieldDesc / %EasyAttrKv 类型与数据定义
+            const u32 ptrBytes  = x64 ? 8u : 4u;
+            const u32 descSize  = 5u * ptrBytes + 32u;
+            const u32 fieldSize = 4u * ptrBytes + 24u;
+            const u32 sargSize  = 2u * ptrBytes + 16u;
+            CHECK(Has(ir, "%EasyAttrKv = type { ptr, ptr }"));
+            CHECK(Has(ir, "%EasyStructArg = type { ptr, ptr, i32, i32, i32, i32 }"));
+            CHECK(Has(ir, "%EasyFieldDesc = type { ptr, ptr, ptr, i32, i32, i32, i8, i8, i16, ptr, i32, i32 }"));
+            CHECK(Has(ir, "%EasyStructDesc = type { ptr, ptr, ptr, ptr, i32, i32, i32, i32, i32, i32, ptr, i32, i32 }"));
+
+            // v2 ABI 版本 (i32 2)、descSize、dt attr_count (i32 1) 与 field_size 均匹配
+            const std::string descTail = std::format(
+                ", i32 {}, i32 {}, i32 {}, i32 {}, i32 2, i32 0, ptr @.easy_rattrs_",
+                reflect::kReflectAbiVersion, descSize, static_cast<easyc::i32>(kUserDt), 4u + ptrBytes);
+            CHECK(Has(ir, "@easy_struct_desc_410D0001 = private constant %EasyStructDesc {"));
+            CHECK(Has(ir, descTail));
+            CHECK(Has(ir, std::format(", i32 1, i32 {} }}, align {}", fieldSize, ptrBytes)));
+
+            // 自定义 .属性 KV 常量表包含 数据表/users、字段号/1、主键/真
+            CHECK(Has(ir, "[1 x %EasyAttrKv]"));
+            CHECK(Has(ir, "[2 x %EasyAttrKv]"));
+            CHECK(Has(ir, "[3 x %EasyAttrKv]"));
+            CHECK(Has(ir, LlvmUtf8Literal("数据表")));
+            CHECK(Has(ir, LlvmUtf8Literal("users")));
+            CHECK(Has(ir, LlvmUtf8Literal("字段号")));
+            CHECK(Has(ir, LlvmUtf8Literal("1")));
+            CHECK(Has(ir, LlvmUtf8Literal("主键")));
+            CHECK(Has(ir, LlvmUtf8Literal("真")));
+            CHECK(Has(ir, LlvmUtf8Literal("user_name")));
+
+            // ReceiveStructDesc 栈封包 %EasyStructArg：引用 @easy_struct_desc_410D0001 及 4 种 flags (0/2/1/3)
+            const auto mainFn = FnBody(ir, "@easy_method_04010001(");
+            CHECK(Has(mainFn, "= alloca %EasyStructArg, align "));
+            CHECK(Has(mainFn, "store ptr @easy_struct_desc_410D0001, ptr "));
+            CHECK(Has(mainFn, std::format("store i32 {}, ptr ", reflect::kReflectAbiVersion)));
+            CHECK(Has(mainFn, std::format("store i32 {}, ptr ", sargSize)));
+            CHECK(Has(mainFn, std::format("store i32 {}, ptr ", static_cast<easyc::i32>(kUserDt))));
+            CHECK(Has(mainFn, "store i32 0, ptr ")); // 值传单结构: StructArgFlags::None
+            CHECK(Has(mainFn, "store i32 2, ptr ")); // 值传数组: StructArgFlags::IsArray
+            CHECK(Has(mainFn, "store i32 1, ptr ")); // 参考单结构: StructArgFlags::ByRef
+            CHECK(Has(mainFn, "store i32 3, ptr ")); // 参考数组: StructArgFlags::ByRef | IsArray
+            // ByRef 直接传入变量槽位地址 %v0 / %v1，而非先 load ptr
+            CHECK(Has(mainFn, "store ptr %v0, ptr "));
+            CHECK(Has(mainFn, "store ptr %v1, ptr "));
+            CHECK(Has(mainFn, x64 ? "ptrtoint ptr %sarg" : "ptrtoint ptr %sarg"));
+            CHECK(Has(mainFn, x64 ? " to i64" : " to i32"));
+            CHECK(Has(mainFn, "call void @easy_dyn_call_lib_cmd(i32 1, i32 0,"));
+            CHECK(Has(mainFn, "call void @easy_dyn_call_lib_cmd(i32 1, i32 2,"));
+            CHECK(Has(mainFn, "call void @easy_dyn_call_lib_cmd(i32 1, i32 3,"));
+        }
+
+        // 不接受数组的 ReceiveVar | ReceiveStructDesc 参数传入数组必须报错
+        auto mBadArr = env.makeBaseModel();
+        AddDataType(mBadArr, kUserDt, "UserRow", {MakeVar(kFldId, "id", abi::sdt_int)});
+        mBadArr.handlers[0].localVariables = {MakeVar(kVarArr, "users", kUserDt, 0, 2)};
+        SetStatements(mBadArr.handlers[0], {
+            CallStmt(2u, 1u, {VarRef(kVarArr)}),
+            CallStmt(1u, 0u, {NumArg(0)}),
+        });
+        bool rejectedArr = false;
+        try {
+            (void)Emit(mBadArr, libs, {mBadArr.handlers[0].id});
+        } catch (const std::exception& e) {
+            rejectedArr = Has(e.what(), "不接受数组");
+        }
+        CHECK(rejectedArr);
+    }
+
+    // 3. 通用声明式属性槽号自动收集与启动期挂钩（auto_attr_hooks.inc）
+    {
+        auto m = env.makeBaseModel();
+        const u32 mainId = m.handlers[0].id;
+        SetStatements(m.handlers[0], {CallStmt(1u, 0u, {NumArg(0)})});
+
+        constexpr u32 kSvcAsm  = 0x09010002u;
+        constexpr u32 kReqDt   = 0x410E0001u;
+        constexpr u32 kReqFld  = 0x350E0001u;
+        constexpr u32 kRpcSub  = 0x04010020u;
+        constexpr u32 kRpcArg0 = 0x250E0001u;
+
+        auto& svcAsm = m.assemblies.emplace_back();
+        svcAsm.id = kSvcAsm;
+        svcAsm.name = "用户服务程序集";
+
+        AddDataType(m, kReqDt, "UserReq", {MakeVar(kReqFld, "uid", abi::sdt_int)});
+        auto& rpcH = AddHandler(m, kRpcSub, kSvcAsm, "获取用户", abi::sdt_text, 0u, {
+            MakeVar(kRpcArg0, "req", kReqDt),
+        });
+        SetStatements(rpcH, {CallStmt(1u, 0u, {TextArg("ok")})});
+
+        eobjparse::sections::ExtendedAttributes attrs;
+        attrs.present = true;
+        attrs.Add({.targetId = kSvcAsm, .ownerId = 0u, .targetKind = AttrKind::Assembly, .name = "gRPC服务", .value = "demo.UserService"});
+        attrs.Add({.targetId = kRpcSub, .ownerId = 0u, .targetKind = AttrKind::Handler, .name = "gRPC方法", .value = "/demo.UserService/GetUser"});
+        attrs.Add({.targetId = kRpcArg0, .ownerId = kRpcSub, .targetKind = AttrKind::Param, .name = "必填", .value = "真"});
+        attrs.Add({.targetId = kReqDt, .ownerId = 0u, .targetKind = AttrKind::DataType, .name = "数据表", .value = "users"});
+
+        std::vector<easyc::project::LibraryAttrSchema> schemas = {
+            {
+                "gRPC方法", "grpc_method", "", "",
+                attrs_ns::Raw(attrs_ns::TargetMask::Handler),
+                static_cast<u8>(attrs_ns::ValueKind::String),
+                0u,
+                1, // hookCmdSlot = 1
+                attrs_ns::Raw(attrs_ns::HookFlags::StartupRegister | attrs_ns::HookFlags::CollectStruct | attrs_ns::HookFlags::PassOwnerAttrs),
+                1u, // libraryIndex = 1
+            },
+            {
+                "数据表", "table", "", "",
+                attrs_ns::Raw(attrs_ns::TargetMask::DataType),
+                static_cast<u8>(attrs_ns::ValueKind::String),
+                0u,
+                1, // hookCmdSlot = 1
+                attrs_ns::Raw(attrs_ns::HookFlags::StartupRegister | attrs_ns::HookFlags::CollectStruct),
+                1u, // libraryIndex = 1
+            },
+            {
+                "越界钩子", "bad_slot_hook", "", "",
+                attrs_ns::Raw(attrs_ns::TargetMask::Handler),
+                static_cast<u8>(attrs_ns::ValueKind::String),
+                0u,
+                999, // 超出 mockLib.m_nCmdCount(4)，应产生告警并安全跳过
+                attrs_ns::Raw(attrs_ns::HookFlags::StartupRegister),
+                1u,
+            },
+        };
+
+        for (bool x64 : {false, true}) {
+            eobjparse::sections::SystemInfo sys;
+            sys.target = eobjparse::sections::CompileTarget::WindowsConsole;
+            sys.charset = easyc::text::Charset::Utf8;
+            eobjparse::sections::UserInfo uinfo;
+            easyc::projection::Input in;
+            in.program = &m;
+            in.systemInfo = &sys;
+            in.userInfo = &uinfo;
+            in.extendedAttributes = &attrs;
+            in.libraryAttrSchemas = schemas;
+            in.runtimeCharset = easyc::text::Charset::Utf8;
+            in.settings.rawByRefPassing = 0;
+
+            easyc::codegen::EncodedProgram ep;
+            ep.kind = sys.target;
+            ep.ids = {mainId}; // 仅放主入口，验证 collectAutoAttrHooks 自动拉入 kRpcSub
+            easyc::codegen::EmitLlvmProgram(m, in, libs, false, ep, false, x64, x64,
+                                            easyc::codegen::LinkMode::Dynamic,
+                                            easyc::codegen::SourceDebug::Disabled, nullptr, false);
+            const auto& ir = ep.llvmModule;
+            const u32 ptrBytes = x64 ? 8u : 4u;
+            const u32 regSize  = 10u * ptrBytes + 40u;
+
+            // 类型定义
+            CHECK(Has(ir, "%EasyAttrHookParam = type { ptr, ptr, ptr, i32, i32 }"));
+            CHECK(Has(ir, "%EasyAttrHookReg = type { ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, "
+                          "i32, i32, i32, i32, i32, i32, i32, i32, i32, i32 }"));
+
+            // 通用调用 Thunk 签名与体
+            CHECK(Has(ir, "define internal i32 @easy_attr_hook_thunk_04010020(i32 %argc, ptr %args, ptr %out_ret, ptr %out_err)"));
+            const auto thunkBody = FnBody(ir, "@easy_attr_hook_thunk_04010020(");
+            CHECK(Has(thunkBody, "icmp eq i32 %argc, 1"));
+            CHECK(Has(thunkBody, "@easy_method_04010020("));
+            CHECK(Has(thunkBody, "ret i32 0"));
+
+            // Handler 与 DataType 的注册描述符、参数表及属主属性（@gRPC服务）
+            CHECK(Has(ir, "@.easy_hk_params_0 = private constant [1 x %EasyAttrHookParam]"));
+            CHECK(Has(ir, "ptr @easy_struct_desc_410E0001"));
+            CHECK(Has(ir, "@.easy_hk_reg_0 = private constant %EasyAttrHookReg {"));
+            CHECK(Has(ir, "ptr @easy_attr_hook_thunk_04010020, ptr null, i32 1, i32 " + std::to_string(regSize) + ", i32 1, i32 8,"));
+            CHECK(Has(ir, "@.easy_hk_reg_1 = private constant %EasyAttrHookReg {"));
+            CHECK(Has(ir, "ptr @easy_struct_desc_410E0001, ptr null, ptr null, i32 1, i32 " + std::to_string(regSize) + ", i32 2, i32 0,"));
+            CHECK(Has(ir, LlvmUtf8Literal("gRPC服务")));
+            CHECK(Has(ir, LlvmUtf8Literal("demo.UserService")));
+            CHECK(Has(ir, LlvmUtf8Literal("gRPC方法")));
+            CHECK(Has(ir, LlvmUtf8Literal("/demo.UserService/GetUser")));
+            CHECK(Has(ir, LlvmUtf8Literal("数据表")));
+            CHECK(Has(ir, LlvmUtf8Literal("users")));
+
+            // 启动注册函数 @easy_register_attr_hooks() 调用支持库 1 槽位 1
+            const auto regFn = FnBody(ir, "@easy_register_attr_hooks(");
+            CHECK(!regFn.empty());
+            CHECK(Has(regFn, "ptr @.easy_hk_reg_0"));
+            CHECK(Has(regFn, "ptr @.easy_hk_reg_1"));
+            CHECK(Has(regFn, "call void @easy_dyn_call_lib_cmd(i32 1, i32 1, ptr %rret, i32 1, ptr %rbuf)"));
+            CHECK(ep.usedLibraries.contains(1u));
+            CHECK(ep.usedCommands.contains({1u, 1u}));
+
+            // 主启动入口 @EStartup() 调用 @easy_register_attr_hooks()
+            const auto startupFn = FnBody(ir, "@EStartup(");
+            CHECK(Has(startupFn, "call void @easy_register_attr_hooks()"));
+
+            // 越界槽位产生告警并跳过
+            CHECK(std::ranges::any_of(ep.warnings, [](const std::string& w) { return Has(w, "999"); }));
+        }
+
+        // 静态链接模式下通过 GetCmdFuncNames 直接调用静态符号 @"mock_register_attr_hook"
+        {
+            eobjparse::sections::SystemInfo sys;
+            sys.target = eobjparse::sections::CompileTarget::WindowsConsole;
+            sys.charset = easyc::text::Charset::Utf8;
+            eobjparse::sections::UserInfo uinfo;
+            easyc::projection::Input in;
+            in.program = &m;
+            in.systemInfo = &sys;
+            in.userInfo = &uinfo;
+            in.extendedAttributes = &attrs;
+            in.libraryAttrSchemas = schemas;
+            in.runtimeCharset = easyc::text::Charset::Utf8;
+            in.settings.rawByRefPassing = 0;
+
+            easyc::codegen::EncodedProgram epStatic;
+            epStatic.kind = sys.target;
+            epStatic.ids = {mainId};
+            easyc::codegen::EmitLlvmProgram(m, in, libs, false, epStatic, false, false, false,
+                                            easyc::codegen::LinkMode::Static,
+                                            easyc::codegen::SourceDebug::Disabled, nullptr, false);
+            const auto regStatic = FnBody(epStatic.llvmModule, "@easy_register_attr_hooks(");
+            CHECK(Has(regStatic, "call void @\"mock_register_attr_hook\"(ptr %rret, i32 1, ptr %rbuf)"));
+            CHECK(Has(epStatic.llvmModule, "declare void @\"mock_register_attr_hook\"(ptr, i32, ptr)"));
+            CHECK(Has(FnBody(epStatic.llvmModule, "@EStartup("), "call void @easy_register_attr_hooks()"));
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2481,6 +2807,7 @@ int main() {
         TestBatchRealWorldCompatibilityFixes();
         TestStructPackLayoutReadWriteMemAndVarAddr();
         TestCallingConventionAndStaticArchiveIr();
+        TestReflectV2ReceiveStructDescAndAutoAttrHooks();
     } catch (const std::exception& e) {
         std::cerr << "UNCAUGHT EXCEPTION: " << e.what() << '\n';
         return 1;

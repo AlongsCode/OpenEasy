@@ -162,6 +162,73 @@
                     throw Incomplete{};
                 continue;
             }
+            // 通用静态反射传参（ArgState::ReceiveStructDesc）：向任意第三方支持库传递 %EasyStructArg*
+            if (abi::HasFlag(arg.m_dwState, abi::ArgState::ReceiveStructDesc)) {
+                const bool wantsByRef = abi::HasFlag(
+                    arg.m_dwState,
+                    abi::ArgState::ReceiveVar | abi::ArgState::ReceiveVarArray |
+                    abi::ArgState::ReceiveVarOrArray | abi::ArgState::ReceiveVarOrOther);
+                const bool allowsArray = abi::HasFlag(
+                    arg.m_dwState,
+                    abi::ArgState::ReceiveArrayData | abi::ArgState::ReceiveVarArray |
+                    abi::ArgState::ReceiveVarOrArray | abi::ArgState::ReceiveAllType);
+                u32 structType = 0u;
+                string dataPtr;
+                u32 sflags = 0u;
+                if (args[i].kind == Argument::Kind::Variable && !units.contains(args[i].id) &&
+                    !unitProperty(args[i]) && !splitJsonSubscript(args[i])) {
+                    auto slot = address(args[i]);
+                    if (edk::ids::KindByte(slot.type) != 0x41u) {
+                        throw std::runtime_error("支持库反射参数必须传入自定义数据类型或自定义数据类型数组。");
+                    }
+                    if (slot.isArray() && !allowsArray) {
+                        throw std::runtime_error("该支持库反射参数不接受数组变量，请传入单个自定义数据类型变量。");
+                    }
+                    structType = slot.type;
+                    if (slot.isArray()) sflags |= edk::reflect::Raw(edk::reflect::StructArgFlags::IsArray);
+                    if (wantsByRef) {
+                        sflags |= edk::reflect::Raw(edk::reflect::StructArgFlags::ByRef);
+                        dataPtr = slot.ptr;
+                    } else {
+                        dataPtr = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                    }
+                } else {
+                    if (abi::HasFlag(arg.m_dwState, abi::ArgState::ReceiveVar | abi::ArgState::ReceiveVarArray |
+                                                    abi::ArgState::ReceiveVarOrArray)) {
+                        throw std::runtime_error("该支持库反射参数需要传入自定义数据类型变量（参考传参）。");
+                    }
+                    auto v = expr(args[i]);
+                    if (edk::ids::KindByte(v.type) != 0x41u) {
+                        throw std::runtime_error("支持库反射参数必须传入自定义数据类型。");
+                    }
+                    structType = v.type;
+                    dataPtr = v.ir;
+                }
+                records.require(structType);
+                const string descGlobal = records.requireStructDesc(structType);
+                const u32 structArgSize = 2u * target.pointerBytes() + 16u;
+                const string sarg = "%" + fresh("sarg");
+                entry << "  " << sarg << " = alloca %EasyStructArg, align " << stackAlign() << "\n";
+                auto f0 = w.value("getelementptr %EasyStructArg, ptr " + sarg + ", i32 0, i32 0");
+                w.line("store ptr " + descGlobal + ", ptr " + f0 + ", align 1");
+                auto f1 = w.value("getelementptr %EasyStructArg, ptr " + sarg + ", i32 0, i32 1");
+                w.line("store ptr " + dataPtr + ", ptr " + f1 + ", align 1");
+                auto f2 = w.value("getelementptr %EasyStructArg, ptr " + sarg + ", i32 0, i32 2");
+                w.line("store i32 " + to_string(edk::reflect::kReflectAbiVersion) + ", ptr " + f2 + ", align 1");
+                auto f3 = w.value("getelementptr %EasyStructArg, ptr " + sarg + ", i32 0, i32 3");
+                w.line("store i32 " + to_string(structArgSize) + ", ptr " + f3 + ", align 1");
+                auto f4 = w.value("getelementptr %EasyStructArg, ptr " + sarg + ", i32 0, i32 4");
+                w.line("store i32 " + to_string(static_cast<i32>(structType)) + ", ptr " + f4 + ", align 1");
+                auto f5 = w.value("getelementptr %EasyStructArg, ptr " + sarg + ", i32 0, i32 5");
+                w.line("store i32 " + to_string(static_cast<i32>(sflags)) + ", ptr " + f5 + ", align 1");
+                const char *ptrIntTy = target.is64Bit() ? "i64" : "i32";
+                const u32 ptrTag = target.is64Bit() ? abi::sdt_uint64 : abi::sdt_uint32;
+                auto iv = w.value("ptrtoint ptr " + sarg + " to " + ptrIntTy);
+                w.line("store " + string(ptrIntTy) + " " + iv + ", ptr " + p + ", align 1");
+                auto tag = w.value("getelementptr %MDATA_INF, ptr " + p + ", i32 0, i32 1");
+                w.line("store i32 " + to_string(static_cast<int>(ptrTag)) + ", ptr " + tag + ", align 1");
+                continue;
+            }
             // Fixed 5.9, 41E3FC and 42660D: repeated field/value pairs in the database
             // replacement command also accept a statement in each value position.
             const bool statement = isStatementArgument(i);

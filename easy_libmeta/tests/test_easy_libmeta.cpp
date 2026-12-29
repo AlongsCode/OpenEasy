@@ -447,6 +447,126 @@ void test_template_conditionals() {
     CHECK(lm::render_insert_template(item, {{"a", "false"}, {"b", "1"}}) == "HEAD=defX\n\nA_OFF\nTAIL");
 }
 
+// hook_cmd_slot 与 hook_flags 序列化/反序列化无损往返及默认值（-1 / 0）回归
+void test_attr_schema_hook_slot_roundtrip() {
+    namespace attrs = edk::attrs;
+    const std::uint32_t grpc_flags =
+        attrs::Raw(attrs::HookFlags::StartupRegister | attrs::HookFlags::AllowAsync | attrs::HookFlags::PassOwnerAttrs);
+
+    // 1. JSON 解析（扁平 + 分组，含显式槽号 243、边界槽号 0、以及未指定字段）-> 写回 -> 再解析
+    const std::string src_json = R"json({
+      "schema_version": 2,
+      "format_version": 20260101,
+      "guid": "aabbccddeeff00112233445566778899",
+      "name": "测试挂钩支持库",
+      "file_stem": "hookdemo",
+      "attr_schemas": [
+        {
+          "name": "gRPC方法",
+          "alias": "grpc_method",
+          "group": "gRPC",
+          "doc": "绑定 gRPC 方法",
+          "default_value": "",
+          "enum_options": "",
+          "namespace": "gRPC扩展",
+          "target_mask": 4,
+          "value_kind": 2,
+          "origin": 1,
+          "flags": 2,
+          "hook_cmd_slot": 243,
+          "hook_flags": 19
+        },
+        {
+          "name": "零号槽属性",
+          "alias": "slot_zero",
+          "namespace": "gRPC扩展",
+          "target_mask": 128,
+          "value_kind": 2,
+          "hook_cmd_slot": 0
+        },
+        {
+          "name": "普通标记",
+          "alias": "plain_tag",
+          "namespace": "gRPC扩展",
+          "target_mask": 1,
+          "value_kind": 2
+        },
+        {
+          "namespace": "ORM扩展",
+          "items": [
+            {
+              "name": "数据表",
+              "alias": "table",
+              "target_mask": 128,
+              "value_kind": 2,
+              "hook_cmd_slot": 12,
+              "hook_flags": 9
+            },
+            {
+              "name": "主键",
+              "alias": "pk",
+              "target_mask": 256,
+              "value_kind": 1
+            }
+          ]
+        }
+      ],
+      "commands": [],
+      "types": [],
+      "constants": []
+    })json";
+
+    lm::LibraryMeta parsed;
+    std::string err;
+    CHECK(lm::parse_library_meta_json(src_json, parsed, &err));
+    CHECK(parsed.attr_schemas.size() == 5u);
+
+    CHECK(parsed.attr_schemas[0].name == "gRPC方法");
+    CHECK(parsed.attr_schemas[0].hook_cmd_slot == 243);
+    CHECK(parsed.attr_schemas[0].hook_flags == grpc_flags);
+
+    CHECK(parsed.attr_schemas[1].name == "零号槽属性");
+    CHECK(parsed.attr_schemas[1].hook_cmd_slot == 0);
+    CHECK(parsed.attr_schemas[1].hook_flags == 0u);
+
+    CHECK(parsed.attr_schemas[2].name == "普通标记");
+    CHECK(parsed.attr_schemas[2].hook_cmd_slot == -1);
+    CHECK(parsed.attr_schemas[2].hook_flags == 0u);
+
+    CHECK(parsed.attr_schemas[3].name == "数据表");
+    CHECK(parsed.attr_schemas[3].namespace_name == "ORM扩展");
+    CHECK(parsed.attr_schemas[3].hook_cmd_slot == 12);
+    CHECK(parsed.attr_schemas[3].hook_flags == attrs::Raw(attrs::HookFlags::StartupRegister | attrs::HookFlags::CollectStruct));
+
+    CHECK(parsed.attr_schemas[4].name == "主键");
+    CHECK(parsed.attr_schemas[4].hook_cmd_slot == -1);
+    CHECK(parsed.attr_schemas[4].hook_flags == 0u);
+
+    // 写回（pretty 与 compact）并重新解析，验证完全无损往返
+    for (bool pretty : {true, false}) {
+        const std::string written = lm::write_library_meta_json(parsed, pretty);
+        CHECK(!written.empty());
+        CHECK(written.find("\"hook_cmd_slot\"") != std::string::npos);
+        CHECK(written.find("\"hook_flags\"") != std::string::npos);
+
+        lm::LibraryMeta reparsed;
+        CHECK(lm::parse_library_meta_json(written, reparsed, &err));
+        CHECK(reparsed.attr_schemas == parsed.attr_schemas);
+        CHECK(reparsed.attr_schemas[0].hook_cmd_slot == 243 && reparsed.attr_schemas[0].hook_flags == grpc_flags);
+        CHECK(reparsed.attr_schemas[1].hook_cmd_slot == 0 && reparsed.attr_schemas[1].hook_flags == 0u);
+        CHECK(reparsed.attr_schemas[2].hook_cmd_slot == -1 && reparsed.attr_schemas[2].hook_flags == 0u);
+        CHECK(reparsed.attr_schemas[3].hook_cmd_slot == 12 && reparsed.attr_schemas[3].hook_flags == 9u);
+        CHECK(reparsed.attr_schemas[4].hook_cmd_slot == -1 && reparsed.attr_schemas[4].hook_flags == 0u);
+    }
+
+    // 2. 非法类型拒绝
+    lm::LibraryMeta bad;
+    CHECK(!lm::parse_library_meta_json(
+        R"({"schema_version": 2, "attr_schemas": [{"name": "x", "hook_cmd_slot": "not_int"}]})", bad, &err));
+    CHECK(!lm::parse_library_meta_json(
+        R"({"schema_version": 2, "attr_schemas": [{"name": "x", "hook_flags": -1}]})", bad, &err));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -477,6 +597,7 @@ int main(int argc, char** argv) {
     test_jsonc_variants_and_errors();
     test_catalog_scan_and_shared_guid();
     test_template_conditionals();
+    test_attr_schema_hook_slot_roundtrip();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "[easy_libmeta_tests] FAIL (%d/%d)\n", g_failures, g_checks);

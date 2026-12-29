@@ -64,10 +64,12 @@ struct AttrSchemaMeta {
     std::string   default_value;
     std::string   enum_options;
     std::string   namespace_name; // JSON key: "namespace"
-    std::uint32_t target_mask = 0u;
-    std::uint8_t  value_kind  = 0u;
-    std::uint8_t  origin      = static_cast<std::uint8_t>(edk::attrs::Origin::LibraryExtension);
-    std::uint16_t flags       = 0u;
+    std::uint32_t target_mask   = 0u;
+    std::uint8_t  value_kind    = 0u;
+    std::uint8_t  origin        = static_cast<std::uint8_t>(edk::attrs::Origin::LibraryExtension);
+    std::uint16_t flags         = 0u;
+    std::int32_t  hook_cmd_slot = edk::attrs::kNoHookCmdSlot;
+    std::uint32_t hook_flags    = 0u;
 
     [[nodiscard]] edk::attrs::AttrSchemaView as_view() const noexcept {
         return edk::attrs::AttrSchemaView{

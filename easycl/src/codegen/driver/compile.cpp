@@ -85,7 +85,11 @@ edk::bytes asset(int id) {
 }
 
 struct ModuleCloser {
-    void operator()(HINSTANCE__ *module) const { FreeLibrary(module); }
+    void operator()(HINSTANCE__ *module) const {
+        // 不在 CLI 退出/异常展开时卸载已加载的 .fne：部分闭源第三方库（如 e2ee.fne）在 DllMain
+        // 注册了 VEH/回调但未在 DLL_PROCESS_DETACH 注销，FreeLibrary 后再抛 C++ 异常会触发 0xC0000005。
+        (void)module;
+    }
 };
 struct LibrarySession {
     struct SlotSpec {
@@ -392,15 +396,18 @@ struct LibrarySession {
                 return addr >= base && (base + mbi.RegionSize - addr) >= bytes;
             };
             const auto *tbl = reinterpret_cast<const edk::attrs::attr_schema_table *>(rawAddr);
-            if (!isReadableRange(tbl, sizeof(edk::attrs::attr_schema_table)))
+            if (!isReadableRange(tbl, edk::attrs::kAttrSchemaTableV1Size))
                 continue;
-            if (tbl->abi_version != edk::attrs::kAttrSchemaAbiVersion ||
-                tbl->struct_size < sizeof(edk::attrs::attr_schema_table) ||
-                !tbl->items || tbl->count == 0 || tbl->count > 1024u ||
-                !isReadableRange(tbl->items, static_cast<std::size_t>(tbl->count) * sizeof(edk::attrs::attr_schema_item)))
+            if (tbl->abi_version != edk::attrs::kAttrSchemaAbiVersionV1 &&
+                !isReadableRange(tbl, sizeof(edk::attrs::attr_schema_table)))
+                continue;
+            if (!edk::attrs::is_valid_attr_schema_table(tbl, 1024u) ||
+                !tbl->items || tbl->count == 0 ||
+                !isReadableRange(tbl->items,
+                                 static_cast<std::size_t>(tbl->count) * edk::attrs::attr_schema_item_stride(*tbl)))
                 continue;
             for (std::uint32_t j = 0; j < tbl->count; ++j) {
-                const auto &it = tbl->items[j];
+                const auto it = edk::attrs::read_attr_schema_item_at(*tbl, j);
                 out.push_back(project::LibraryAttrSchema{
                     it.name_utf8 ? it.name_utf8 : "",
                     it.alias_utf8 ? it.alias_utf8 : "",
@@ -409,6 +416,9 @@ struct LibrarySession {
                     it.target_mask,
                     it.value_kind,
                     it.flags,
+                    it.hook_cmd_slot,
+                    it.hook_flags,
+                    static_cast<u32>(i),
                 });
             }
         }

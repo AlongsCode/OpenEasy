@@ -46,17 +46,19 @@ struct Palette {
 };
 
 Palette palette(const Control &control) {
-    switch (control.back_color) {
-    case 2: return {RGB(0x40, 0x9e, 0xff), RGB(0xff, 0xff, 0xff), RGB(0x40, 0x9e, 0xff)};
-    case 3: return {RGB(0x90, 0x93, 0x99), RGB(0xff, 0xff, 0xff), RGB(0x90, 0x93, 0x99)};
-    case 4: return {RGB(0xe6, 0xa2, 0x3c), RGB(0xff, 0xff, 0xff), RGB(0xe6, 0xa2, 0x3c)};
-    case 5: return {RGB(0xf5, 0x6c, 0x6c), RGB(0xff, 0xff, 0xff), RGB(0xf5, 0x6c, 0x6c)};
-    case 6: return {RGB(0xf5, 0xf7, 0xfa), RGB(0xa8, 0xab, 0xb1), RGB(0xe4, 0xe7, 0xed)};
-    case 7: return {CLR_NONE, RGB(0x40, 0x9e, 0xff), CLR_NONE};
-    case 8: return {static_cast<COLORREF>(GetSysColor(COLOR_BTNFACE)),
-                    static_cast<COLORREF>(GetSysColor(COLOR_BTNTEXT)),
-                    static_cast<COLORREF>(GetSysColor(COLOR_3DSHADOW)), true};
-    default: break;
+    if (control.kind == ControlKind::Button) {
+        switch (control.back_color) {
+        case 2: return {RGB(0x40, 0x9e, 0xff), RGB(0xff, 0xff, 0xff), RGB(0x40, 0x9e, 0xff)};
+        case 3: return {RGB(0x90, 0x93, 0x99), RGB(0xff, 0xff, 0xff), RGB(0x90, 0x93, 0x99)};
+        case 4: return {RGB(0xe6, 0xa2, 0x3c), RGB(0xff, 0xff, 0xff), RGB(0xe6, 0xa2, 0x3c)};
+        case 5: return {RGB(0xf5, 0x6c, 0x6c), RGB(0xff, 0xff, 0xff), RGB(0xf5, 0x6c, 0x6c)};
+        case 6: return {RGB(0xf5, 0xf7, 0xfa), RGB(0xa8, 0xab, 0xb1), RGB(0xe4, 0xe7, 0xed)};
+        case 7: return {CLR_NONE, RGB(0x40, 0x9e, 0xff), CLR_NONE};
+        case 8: return {static_cast<COLORREF>(GetSysColor(COLOR_BTNFACE)),
+                        static_cast<COLORREF>(GetSysColor(COLOR_BTNTEXT)),
+                        static_cast<COLORREF>(GetSysColor(COLOR_3DSHADOW)), true};
+        default: break;
+        }
     }
     const COLORREF back = auto_color(control.back_color)
                               ? RGB(0xff, 0xff, 0xff)
@@ -80,7 +82,8 @@ std::wstring caption(const Control &control) {
 
 int preferred_width(HDC dc, const Control &control, int available) {
     switch (control.kind) {
-    case ControlKind::Progress: return std::max(available, min_control);
+    case ControlKind::Progress:
+        return available < 0 ? std::max(80, text_extent(dc, control.text) + 24) : std::max(available, min_control);
     case ControlKind::Check:
     case ControlKind::Radio: return std::max(min_control, 18 + text_extent(dc, control.text));
     case ControlKind::Switch: return std::max(min_control, 32 + text_extent(dc, caption(control)));
@@ -125,11 +128,15 @@ void draw_caption_center(HDC dc, RECT box, std::wstring_view text, COLORREF colo
 }
 
 void draw_check_mark(HDC dc, RECT box, COLORREF color) {
-    HPEN pen = CreatePen(PS_SOLID, 2, color);
+    const int w = static_cast<int>(box.right - box.left);
+    const int h = static_cast<int>(box.bottom - box.top);
+    if (w <= 4 || h <= 4)
+        return;
+    HPEN pen = CreatePen(PS_SOLID, w <= 10 ? 1 : 2, color);
     HGDIOBJ old = SelectObject(dc, pen);
-    MoveToEx(dc, box.left + 3, box.top + 6, nullptr);
-    LineTo(dc, box.left + 5, box.top + 9);
-    LineTo(dc, box.left + 10, box.top + 3);
+    MoveToEx(dc, box.left + (w * 23) / 100, box.top + (h * 46) / 100, nullptr);
+    LineTo(dc, box.left + (w * 42) / 100, box.top + (h * 69) / 100);
+    LineTo(dc, box.left + (w * 77) / 100, box.top + (h * 27) / 100);
     SelectObject(dc, old);
     DeleteObject(pen);
 }
@@ -219,10 +226,11 @@ void draw_control(HDC dc, const Control &control, RECT box, unsigned flags = 0) 
             auto old_pen = SelectObject(dc, pen);
             Ellipse(dc, marker.left, marker.top, marker.right, marker.bottom);
             if (control.checked) {
-                HBRUSH dot = CreateSolidBrush(control.checked ? icon_checked : RGB(0xff, 0xff, 0xff));
-                SelectObject(dc, dot);
+                HBRUSH dot = CreateSolidBrush(icon_checked);
+                HGDIOBJ prev_brush = SelectObject(dc, dot);
                 const int pad = std::max(2, size / 3);
                 Ellipse(dc, marker.left + pad, marker.top + pad, marker.right - pad, marker.bottom - pad);
+                SelectObject(dc, prev_brush);
                 DeleteObject(dot);
             }
             SelectObject(dc, old_pen);
@@ -282,7 +290,8 @@ void draw_control(HDC dc, const Control &control, RECT box, unsigned flags = 0) 
     }
 }
 
-// 与支持库中的自定义数据类型成员顺序保持一致，供「置组件」直接按结构读取。
+// 与支持库中的自定义数据类型成员顺序及 easycl 紧凑记录布局 <{...}> 保持一致，供「置组件」读取。
+#pragma pack(push, 1)
 struct ButtonNode {
     const char *text;
     int id, width, height, text_color, back_color, border_color;
@@ -302,6 +311,41 @@ struct ProgressNode {
     const char *text;
     int position, minimum, maximum, text_color, back_color, foreground, border_color;
 };
+#pragma pack(pop)
+static_assert(sizeof(ButtonNode) == sizeof(const char *) + 6 * sizeof(int));
+static_assert(offsetof(ButtonNode, id) == sizeof(const char *));
+static_assert(sizeof(CheckNode) == sizeof(const char *) + 7 * sizeof(int) + sizeof(abi::bool_t));
+static_assert(offsetof(CheckNode, checked) == sizeof(const char *) + 7 * sizeof(int));
+static_assert(sizeof(SwitchNode) == 2 * sizeof(const char *) + 6 * sizeof(int) + sizeof(abi::bool_t));
+static_assert(offsetof(SwitchNode, checked) == 2 * sizeof(const char *) + 6 * sizeof(int));
+static_assert(sizeof(ProgressNode) == sizeof(const char *) + 7 * sizeof(int));
+static_assert(offsetof(ProgressNode, border_color) == sizeof(const char *) + 6 * sizeof(int));
+
+struct AcquiredDC {
+    HWND owner{};
+    HDC dc{};
+    bool owned{};
+    AcquiredDC(HWND window, HDC existing) : dc(existing) {
+        if (!dc) {
+            if (window) {
+                dc = GetDC(window);
+                if (dc)
+                    owner = window;
+            }
+            if (!dc) {
+                dc = GetDC(nullptr);
+                owner = nullptr;
+            }
+            owned = dc != nullptr;
+        }
+    }
+    ~AcquiredDC() {
+        if (owned && dc)
+            ReleaseDC(owner, dc);
+    }
+    AcquiredDC(const AcquiredDC &) = delete;
+    AcquiredDC &operator=(const AcquiredDC &) = delete;
+};
 
 std::wstring node_text(const char *text) {
     return text ? edk::os::to_wide(text) : std::wstring{};
@@ -309,24 +353,32 @@ std::wstring node_text(const char *text) {
 
 } // namespace
 
-std::vector<RECT> Grid::control_rects(Position p, HDC dc) {
+std::vector<RECT> Grid::control_rects(Position p, HDC dc, const RECT *override_bounds) {
     std::vector<RECT> result;
     if (!valid(p))
         return result;
+    const auto merged = merge_range(p);
+    p = merged.first;
     const auto &list = read_cell(p).controls;
     if (list.empty())
         return result;
-    HDC own = nullptr;
-    if (!dc) {
-        own = GetDC(window);
-        if (!own)
-            own = GetDC(nullptr);
-        dc = own;
-    }
+    AcquiredDC guard(window, dc);
+    if (!guard.dc)
+        return result;
     const auto spec = cell_font(p);
     HFONT font = CreateFontIndirectW(&spec);
-    HGDIOBJ old = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
-    const RECT bounds = cell_rect(p);
+    HGDIOBJ old = SelectObject(guard.dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+    RECT bounds{};
+    if (override_bounds) {
+        bounds = *override_bounds;
+    } else {
+        bounds = cell_rect(merged.first);
+        if (merged.first != merged.last) {
+            const RECT end = cell_rect(merged.last);
+            bounds.right = end.right;
+            bounds.bottom = end.bottom;
+        }
+    }
     const int inner_top = static_cast<int>(bounds.top) + control_inset;
     const int inner_bottom = std::max(inner_top, static_cast<int>(bounds.bottom) - control_inset);
     const int height_limit = inner_bottom - inner_top;
@@ -334,7 +386,7 @@ std::vector<RECT> Grid::control_rects(Position p, HDC dc) {
     for (const auto &control : list) {
         const int left_space = std::max(0, static_cast<int>(bounds.right) - control_inset - x);
         int width = control.width > 0 ? std::min(control.width, left_space)
-                                      : std::min(preferred_width(dc, control, left_space), left_space);
+                                      : std::min(preferred_width(guard.dc, control, left_space), left_space);
         width = std::max(0, width);
         int height = control.height > 0 ? std::min(control.height, height_limit)
                                         : std::min(height_limit, control.kind == ControlKind::Progress ? 16 : 20);
@@ -343,16 +395,17 @@ std::vector<RECT> Grid::control_rects(Position p, HDC dc) {
         result.push_back(box);
         x += width + control_gap;
     }
-    SelectObject(dc, old);
+    SelectObject(guard.dc, old);
     if (font)
         DeleteObject(font);
-    if (own)
-        ReleaseDC(window, own);
     return result;
 }
 
 int Grid::control_hit(Position p, POINT point) {
-    if (!valid(p) || read_cell(p).controls.empty())
+    if (!valid(p))
+        return -1;
+    p = merge_range(p).first;
+    if (read_cell(p).controls.empty())
         return -1;
     const auto boxes = control_rects(p);
     const auto &list = read_cell(p).controls;
@@ -365,11 +418,11 @@ int Grid::control_hit(Position p, POINT point) {
     return -1;
 }
 
-void Grid::paint_controls(HDC dc, Position p, RECT) {
+void Grid::paint_controls(HDC dc, Position p, RECT box) {
     const auto &list = read_cell(p).controls;
     if (list.empty())
         return;
-    const auto boxes = control_rects(p, dc);
+    const auto boxes = control_rects(p, dc, &box);
     const int saved = SaveDC(dc);
     const auto spec = cell_font(p);
     HFONT font = CreateFontIndirectW(&spec);
@@ -402,11 +455,22 @@ unsigned Grid::control_decor(Position p, int index) const {
     return flags;
 }
 
-bool Grid::set_control(Position p, const abi::mdata_inf &source) {
+bool Grid::set_control(Position p, const abi::mdata_inf &source, abi::data_type_t receiver_type, bool replace) {
     if (!valid(p) || !source.m_pCompoundData)
         return false;
-    // 数据类型的低 16 位为“类型索引 + 1”，依次对应表格按钮…表格进度条。
-    const int index = static_cast<int>(source.m_dtDataType & 0xffff) - 1;
+    // 拒绝系统内置类型 (0x80000000)、用户自定义类型 (0x40000000) 及数组/参考标志 (0x20000000)。
+    const abi::data_type_t dt = source.m_dtDataType;
+    if (dt == 0u || (dt & 0xE0000000u) != 0u)
+        return false;
+    // 校验支持库槽位号与接收者（高级表格）一致，防止其他支持库同名编号结构体误强转。
+    if (receiver_type != 0u && (receiver_type & 0xE0000000u) == 0u) {
+        const unsigned expected_lib = receiver_type >> 16;
+        const unsigned actual_lib = dt >> 16;
+        if (expected_lib != 0u && actual_lib != expected_lib)
+            return false;
+    }
+    // 数据类型的低 16 位为“类型索引 + 1”，依次对应表格按钮(2)…表格进度条(6)。
+    const int index = static_cast<int>(dt & 0xffffu) - 1;
     Control control;
     switch (index) {
     case 2: {
@@ -466,7 +530,10 @@ bool Grid::set_control(Position p, const abi::mdata_inf &source) {
     }
     default: return false;
     }
-    cell(p).controls.push_back(std::move(control));
+    auto &list = cell(p).controls;
+    if (replace)
+        list.clear();
+    list.push_back(std::move(control));
     redraw();
     return true;
 }
@@ -523,86 +590,106 @@ int Grid::progress(Position p) const {
 }
 
 void Grid::autosize_row(int row) {
-    if (row == -1) {
-        for (int current = 0; current < rows(); ++current)
-            autosize_row(current);
+    const int begin_row = row == -1 ? 0 : row;
+    const int end_row = row == -1 ? rows() : row + 1;
+    if (begin_row < 0 || end_row > rows() || begin_row >= end_row)
         return;
-    }
-    if (row < 0 || row >= rows())
+    AcquiredDC guard(window, nullptr);
+    if (!guard.dc)
         return;
-    HDC dc = GetDC(window);
-    if (!dc)
-        dc = GetDC(nullptr);
-    int best{};
-    for (int col = 0; col < cols(); ++col) {
-        const auto &cell = read_cell({row, col});
-        if (!cell.controls.empty()) {
-            for (const auto &control : cell.controls)
-                best = std::max(best, control.height > 0 ? control.height : 20);
-            continue;
+    bool changed = false;
+    for (int current = begin_row; current < end_row; ++current) {
+        int best{};
+        for (int col = 0; col < cols(); ++col) {
+            const auto &cell = read_cell({current, col});
+            if (!cell.controls.empty()) {
+                for (const auto &control : cell.controls) {
+                    const int h = control.height > 0 ? control.height
+                                                     : (control.kind == ControlKind::Progress ? 16 : 20);
+                    best = std::max(best, h + 2 * control_inset);
+                }
+                continue;
+            }
+            if (cell.text.empty())
+                continue;
+            const auto spec = cell.font.value_or(default_font);
+            HFONT font = CreateFontIndirectW(&spec);
+            HGDIOBJ old = SelectObject(guard.dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+            RECT calc{0, 0, std::max(1, widths[col] - 2 * control_inset - 6), 0};
+            DrawTextW(guard.dc, cell.text.data(), static_cast<int>(cell.text.size()), &calc,
+                      DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+            SelectObject(guard.dc, old);
+            if (font)
+                DeleteObject(font);
+            best = std::max(best, static_cast<int>(calc.bottom - calc.top) + 2 * control_inset + 2);
         }
-        if (cell.text.empty())
-            continue;
-        const auto spec = cell.font.value_or(default_font);
-        HFONT font = CreateFontIndirectW(&spec);
-        HGDIOBJ old = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
-        RECT calc{0, 0, std::max(1, widths[col] - 2 * control_inset - 6), 0};
-        DrawTextW(dc, cell.text.data(), static_cast<int>(cell.text.size()), &calc,
-                  DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-        SelectObject(dc, old);
-        if (font)
-            DeleteObject(font);
-        best = std::max(best, static_cast<int>(calc.bottom - calc.top) + 2 * control_inset + 2);
+        if (best > 0) {
+            heights[current] = std::min(best, 0xffff);
+            changed = true;
+        }
     }
-    ReleaseDC(window, dc);
-    if (best > 0)
-        set_extent(row, best, false);
+    if (changed) {
+        scrollbar();
+        redraw();
+    }
 }
 
 void Grid::autosize_col(int col, bool ignore_header) {
-    if (col == -1) {
-        for (int current = 0; current < cols(); ++current)
-            autosize_col(current, ignore_header);
+    const int begin_col = col == -1 ? 0 : col;
+    const int end_col = col == -1 ? cols() : col + 1;
+    if (begin_col < 0 || end_col > cols() || begin_col >= end_col)
         return;
-    }
-    if (col < 0 || col >= cols())
+    AcquiredDC guard(window, nullptr);
+    if (!guard.dc)
         return;
-    HDC dc = GetDC(window);
-    if (!dc)
-        dc = GetDC(nullptr);
-    int best{};
     const int first = ignore_header ? fixed_rows() : 0;
-    for (int row = first; row < rows(); ++row) {
-        const auto &cell = read_cell({row, col});
-        if (!cell.controls.empty()) {
+    bool changed = false;
+    for (int current = begin_col; current < end_col; ++current) {
+        int best{};
+        for (int row = first; row < rows(); ++row) {
+            const auto &cell = read_cell({row, current});
+            if (!cell.controls.empty()) {
+                const auto spec = cell.font.value_or(default_font);
+                HFONT font = CreateFontIndirectW(&spec);
+                HGDIOBJ old = SelectObject(guard.dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+                int total = 2 * control_inset;
+                for (std::size_t i = 0; i < cell.controls.size(); ++i) {
+                    const auto &control = cell.controls[i];
+                    const int width = control.width > 0 ? control.width : preferred_width(guard.dc, control, -1);
+                    total += width;
+                    if (i + 1 < cell.controls.size())
+                        total += control_gap;
+                }
+                SelectObject(guard.dc, old);
+                if (font)
+                    DeleteObject(font);
+                best = std::max(best, total);
+                continue;
+            }
+            if (cell.text.empty())
+                continue;
             const auto spec = cell.font.value_or(default_font);
             HFONT font = CreateFontIndirectW(&spec);
-            HGDIOBJ old = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
-            for (const auto &control : cell.controls) {
-                const int width = control.width > 0 ? control.width : preferred_width(dc, control, 0xffff);
-                best = std::max(best, width + control_gap);
-            }
-            SelectObject(dc, old);
+            HGDIOBJ old = SelectObject(guard.dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
+            RECT calc{0, 0, 0, 0};
+            DrawTextW(guard.dc, cell.text.data(), static_cast<int>(cell.text.size()), &calc,
+                      DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(guard.dc, old);
             if (font)
                 DeleteObject(font);
-            continue;
+            best = std::max(best, static_cast<int>(calc.right - calc.left) + 2 * control_inset + 6);
         }
-        if (cell.text.empty())
-            continue;
-        const auto spec = cell.font.value_or(default_font);
-        HFONT font = CreateFontIndirectW(&spec);
-        HGDIOBJ old = SelectObject(dc, font ? font : GetStockObject(DEFAULT_GUI_FONT));
-        RECT calc{0, 0, 0, 0};
-        DrawTextW(dc, cell.text.data(), static_cast<int>(cell.text.size()), &calc,
-                  DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(dc, old);
-        if (font)
-            DeleteObject(font);
-        best = std::max(best, static_cast<int>(calc.right - calc.left) + 2 * control_inset + 6);
+        if (best > 0) {
+            if (current < static_cast<int>(auto_widths.size()))
+                auto_widths[current] = false;
+            widths[current] = std::min(best, 0xffff);
+            changed = true;
+        }
     }
-    ReleaseDC(window, dc);
-    if (best > 0)
-        set_extent(col, best, true);
+    if (changed) {
+        scrollbar();
+        redraw();
+    }
 }
 
 void Grid::adjust_header_widths() {

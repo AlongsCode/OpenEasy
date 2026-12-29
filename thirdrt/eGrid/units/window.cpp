@@ -49,15 +49,46 @@ void draw_color(HDC dc, RECT rect, COLORREF color) {
     FillRect(dc, &rect, reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
 }
 
-std::wstring format_date(std::wstring_view format, SYSTEMTIME date) {
-    std::tm tm{};
-    tm.tm_year = date.wYear - 1900;
-    tm.tm_mon = date.wMonth - 1;
-    tm.tm_mday = date.wDay;
-    wchar_t output[128]{};
-    const std::wstring pattern(format.empty() ? L"%Y-%m-%d" : format);
-    wcsftime(output, std::size(output), pattern.c_str(), &tm);
-    return output;
+std::wstring dtp_format_from_strftime(std::wstring_view pattern) {
+    if (pattern.empty())
+        return {};
+    std::wstring out;
+    std::wstring literal;
+    auto flush_literal = [&] {
+        if (literal.empty())
+            return;
+        out.push_back(L'\'');
+        for (wchar_t ch : literal) {
+            if (ch == L'\'')
+                out += L"''";
+            else
+                out.push_back(ch);
+        }
+        out.push_back(L'\'');
+        literal.clear();
+    };
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        if (pattern[i] == L'%' && i + 1 < pattern.size()) {
+            const wchar_t spec = pattern[++i];
+            switch (spec) {
+            case L'Y': flush_literal(); out += L"yyyy"; break;
+            case L'y': flush_literal(); out += L"yy"; break;
+            case L'm': flush_literal(); out += L"MM"; break;
+            case L'd': flush_literal(); out += L"dd"; break;
+            case L'H': flush_literal(); out += L"HH"; break;
+            case L'M': flush_literal(); out += L"mm"; break;
+            case L'S': flush_literal(); out += L"ss"; break;
+            case L'B': flush_literal(); out += L"MMMM"; break;
+            case L'b': flush_literal(); out += L"MMM"; break;
+            case L'%': literal.push_back(L'%'); break;
+            default: literal.push_back(L'%'); literal.push_back(spec); break;
+            }
+        } else {
+            literal.push_back(pattern[i]);
+        }
+    }
+    flush_literal();
+    return out;
 }
 
 int scroll_position(HWND window, int bar, WPARAM wp, int current, int page) {
@@ -86,43 +117,6 @@ constexpr UINT k_msg_finish_edit = WM_APP + 0x47;
 constexpr UINT_PTR k_flash_timer_id = 0x45475246u; // 'EGRF'
 
 // 双缓冲：整帧先画到内存位图再贴回，消除滚动/重绘时的闪烁。
-// 滚动条几何：轨道范围、滑块长度与滑块当前起点，用于自行处理滑块拖动。
-struct BarMetrics {
-    int begin{};
-    int extent{};
-    int thumb{};
-    int thumb_pos{};
-    int count{};
-    int page{};
-    int minimum{};
-    int position{};
-    bool ok{};
-};
-
-bool bar_metrics(HWND window, bool horizontal, BarMetrics &out) {
-    SCROLLINFO info{sizeof(info), SIF_ALL};
-    if (!GetScrollInfo(window, horizontal ? SB_HORZ : SB_VERT, &info) || info.nMax < info.nMin)
-        return false;
-    RECT client{};
-    GetClientRect(window, &client);
-    const int arrow = GetSystemMetrics(horizontal ? SM_CXHSCROLL : SM_CYHSCROLL);
-    out.begin = arrow;
-    out.extent = (horizontal ? client.right : client.bottom) - arrow * 2;
-    if (out.extent <= 0)
-        return false;
-    out.minimum = info.nMin;
-    out.position = info.nPos;
-    out.count = info.nMax - info.nMin + 1;
-    out.page = static_cast<int>(info.nPage ? info.nPage : 1);
-    out.thumb = std::max(arrow, out.extent * out.page / out.count);
-    out.ok = out.thumb < out.extent && out.count > out.page;
-    out.thumb_pos = out.begin;
-    if (out.ok)
-        out.thumb_pos += (out.extent - out.thumb) * (info.nPos - info.nMin) / (out.count - out.page);
-    return true;
-}
-
-
 void paint_buffered(Grid &grid, HDC target, RECT rect) {
     const int width = static_cast<int>(rect.right - rect.left);
     const int height = static_cast<int>(rect.bottom - rect.top);
@@ -281,141 +275,6 @@ void Grid::stop_flash() {
     redraw();
 }
 
-Grid::ScrollGeom Grid::scroll_geometry(bool horizontal) {
-    ScrollGeom geom{};
-    RECT client{};
-    GetClientRect(window, &client);
-    const int thickness = std::max(8, GetSystemMetrics(SM_CXVSCROLL));
-    // 是否显示滚动条直接按内容尺寸判断，不依赖 SCROLLINFO/样式状态，避免宿主环境下状态不同步。
-    const auto needs_bar = [this, &client, thickness](bool bar_horizontal) {
-        const auto &sizes = bar_horizontal ? widths : heights;
-        const int fixed = bar_horizontal ? fixed_cols() : fixed_rows();
-        if (static_cast<int>(sizes.size()) <= fixed + 1)
-            return false;
-        int sum = 0;
-        for (int size : sizes)
-            sum += size;
-        const int extent = (bar_horizontal ? client.right - client.left : client.bottom - client.top) - thickness;
-        return sum > extent;
-    };
-    const bool bar_horizontal = needs_bar(true);
-    const bool bar_vertical = needs_bar(false);
-    if (!(horizontal ? bar_horizontal : bar_vertical))
-        return geom;
-    const auto &sizes = horizontal ? widths : heights;
-    geom.total = static_cast<int>(sizes.size());
-    geom.first = horizontal ? fixed_cols() : fixed_rows();
-    geom.pos = horizontal ? first_visible.col : first_visible.row;
-    const int right = client.right - (bar_vertical ? thickness : 0);
-    const int bottom = client.bottom - (bar_horizontal ? thickness : 0);
-    if (horizontal) {
-        geom.begin = RECT{client.left, client.bottom - thickness, client.left + thickness, client.bottom};
-        geom.end = RECT{right - thickness, client.bottom - thickness, right, client.bottom};
-        geom.track = RECT{client.left + thickness, client.bottom - thickness, right - thickness, client.bottom};
-    } else {
-        geom.begin = RECT{client.right - thickness, client.top, client.right, client.top + thickness};
-        geom.end = RECT{client.right - thickness, bottom - thickness, client.right, bottom};
-        geom.track = RECT{client.right - thickness, client.top + thickness, client.right, bottom - thickness};
-    }
-    const int extent = horizontal ? right - client.left : bottom - client.top;
-    int fixed_size = 0;
-    for (int index = 0; index < geom.first; ++index)
-        fixed_size += sizes[index];
-    const int scroll_extent = std::max(1, extent - fixed_size);
-    int visible = 0;
-    int used = 0;
-    for (int index = geom.first; index < geom.total; ++index) {
-        used += sizes[index];
-        ++visible;
-        if (used > scroll_extent)
-            break;
-    }
-    geom.page = std::max(1, visible);
-    const int span = horizontal ? geom.track.right - geom.track.left : geom.track.bottom - geom.track.top;
-    if (span <= 0)
-        return ScrollGeom{};
-    int thumb = static_cast<int>(static_cast<long long>(span) * geom.page / std::max(1, geom.total));
-    thumb = std::clamp(thumb, thickness, span);
-    const int span_range = span - thumb;
-    const int steps = std::max(1, geom.total - geom.page);
-    int offset = static_cast<int>(static_cast<long long>(span_range) * (geom.pos - geom.first) / steps);
-    offset = std::clamp(offset, 0, span_range);
-    if (horizontal)
-        geom.thumb = RECT{geom.track.left + offset, geom.track.top, geom.track.left + offset + thumb, geom.track.bottom};
-    else
-        geom.thumb = RECT{geom.track.left, geom.track.top + offset, geom.track.right, geom.track.top + offset + thumb};
-    geom.ok = true;
-    return geom;
-}
-
-int Grid::scroll_part_at(POINT point, bool &horizontal) {
-    for (int i = 0; i < 2; ++i) {
-        const bool bar_horizontal = i == 0;
-        const auto geom = scroll_geometry(bar_horizontal);
-        if (!geom.ok)
-            continue;
-        const auto inside = [&point](const RECT &r) {
-            return point.x >= r.left && point.x < r.right && point.y >= r.top && point.y < r.bottom;
-        };
-        if (inside(geom.begin)) {
-            horizontal = bar_horizontal;
-            return 1;
-        }
-        if (inside(geom.end)) {
-            horizontal = bar_horizontal;
-            return 4;
-        }
-        if (inside(geom.thumb)) {
-            horizontal = bar_horizontal;
-            return 3;
-        }
-        if (inside(geom.track)) {
-            horizontal = bar_horizontal;
-            return 2;
-        }
-    }
-    return 0;
-}
-
-void Grid::paint_scrollbars(HDC dc, RECT client) {
-    // 直接用系统 UxTheme 绘制滚动条各部分，外观与原生滚动条保持一致。
-    struct ThemeApi {
-        HANDLE theme{};
-        HRESULT(WINAPI *draw)(HANDLE, HDC, int, int, const RECT *, const RECT *){};
-    };
-    static const ThemeApi api = [] {
-        ThemeApi value{};
-        auto module = LoadLibraryW(L"uxtheme.dll");
-        if (!module)
-            return value;
-        using OpenFn = HANDLE(WINAPI *)(HWND, LPCWSTR);
-        auto open = reinterpret_cast<OpenFn>(GetProcAddress(module, "OpenThemeData"));
-        value.draw = reinterpret_cast<decltype(value.draw)>(GetProcAddress(module, "DrawThemeBackground"));
-        if (open)
-            value.theme = open(GetDesktopWindow(), L"SCROLLBAR");
-        return value;
-    }();
-    for (int i = 0; i < 2; ++i) {
-        const bool horizontal = i == 0;
-        const auto geom = scroll_geometry(horizontal);
-        if (!geom.ok)
-            continue;
-        const auto paint_part = [&](int part, int state, const RECT &rect) {
-            if (api.theme && api.draw && SUCCEEDED(api.draw(api.theme, dc, part, state, &rect, nullptr)))
-                return;
-            HBRUSH brush = CreateSolidBrush(RGB(0xf0, 0xf0, 0xf0));
-            FillRect(dc, &rect, brush);
-            DeleteObject(brush);
-        };
-        const int track_part = horizontal ? 4 : 6;   // SBP_LOWERTRACKHORZ / SBP_LOWERTRACKVERT
-        const int thumb_part = horizontal ? 2 : 3;   // SBP_THUMBBTNHORZ / SBP_THUMBBTNVERT
-        paint_part(track_part, 1, geom.track);       // SCRBS_NORMAL
-        paint_part(thumb_part, 1, geom.thumb);
-        paint_part(1, horizontal ? 9 : 1, geom.begin);   // ABS_LEFTNORMAL / ABS_UPNORMAL
-        paint_part(1, horizontal ? 13 : 5, geom.end);    // ABS_RIGHTNORMAL / ABS_DOWNNORMAL
-    }
-}
-
 RECT Grid::cell_rect(Position p, bool) {
     const int left = axis_offset(widths, p.col, fixed_cols(), first_visible.col);
     const int top = axis_offset(heights, p.row, fixed_rows(), first_visible.row);
@@ -443,7 +302,7 @@ void Grid::ensure_visible(Position p) {
     scrollbar();
 }
 
-void Grid::scrollbar(bool keep_position) {
+void Grid::scrollbar() {
     if (!window || updating_scrollbar)
         return;
     struct ScrollbarGuard {
@@ -551,21 +410,17 @@ void Grid::scrollbar(bool keep_position) {
     }
     const RECT viewport{0, 0, std::max<LONG>(0, client.right - (need_vertical ? cx_vscroll : 0)),
                          std::max<LONG>(0, client.bottom - (need_horizontal ? cy_hscroll : 0))};
-    auto setup = [this, &viewport, old_style, keep_position](const std::vector<int> &axis, int bar, DWORD bit,
-                                                             int fixed, bool need, int &position, bool &visible_out,
-                                                             int &max_origin_out) {
+    auto setup = [this, &viewport, old_style](const std::vector<int> &axis, int bar, DWORD bit, int fixed, bool need,
+                                              int &position, bool &visible_out, int &max_origin_out) {
         const int total = static_cast<int>(axis.size());
         const int last = std::max(fixed, total - 1);
         if (!need || total <= fixed + 1) {
             position = fixed;
             visible_out = false;
             max_origin_out = fixed;
-            if (bar == SB_HORZ) {
-                hscroll_page_visible = 0;
-                hscroll_total = total;
-            } else {
-                vscroll_page_visible = 0;
-                vscroll_total = total;
+            if (old_style & bit) {
+                SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, fixed, fixed, 1, fixed};
+                SetScrollInfo(window, bar, &info, TRUE);
             }
             return;
         }
@@ -582,36 +437,25 @@ void Grid::scrollbar(bool keep_position) {
         position = std::clamp(position, fixed, max_origin);
         visible_out = true;
         max_origin_out = max_origin;
-        if (bar == SB_HORZ) {
-            hscroll_page_visible = page;
-            hscroll_total = total;
-        } else {
-            vscroll_page_visible = page;
-            vscroll_total = total;
-        }
+        SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, fixed, last, static_cast<UINT>(page), position};
+        SetScrollInfo(window, bar, &info, TRUE);
     };
     setup(widths, SB_HORZ, WS_HSCROLL, f_cols, need_horizontal, first_visible.col, hscroll_visible, hscroll_max_origin);
     setup(heights, SB_VERT, WS_VSCROLL, f_rows, need_vertical, first_visible.row, vscroll_visible, vscroll_max_origin);
-    scroll_bar_thickness = GetSystemMetrics(SM_CXVSCROLL);
-    content_width = static_cast<int>(viewport.right);
-    content_height = static_cast<int>(viewport.bottom);
-    // 系统滚动条在本宿主里收不到点击/拖动消息，因此不挂 WS_VSCROLL/WS_HSCROLL，改为自绘。
+    // Apply final visibility in case Win32 retained a stale style bit; the
+    // FRAMECHANGED size notification re-enters WM_SIZE, so our per-Grid guard
+    // suppresses that nested call while committing the final geometry.
     const auto current_style = GetWindowLongPtrW(window, GWL_STYLE);
-    if (current_style & (WS_VSCROLL | WS_HSCROLL)) {
-        SetWindowLongPtrW(window, GWL_STYLE, current_style & ~(WS_VSCROLL | WS_HSCROLL));
+    const auto style = (current_style & ~(WS_VSCROLL | WS_HSCROLL)) |
+                       (need_vertical ? WS_VSCROLL : 0) | (need_horizontal ? WS_HSCROLL : 0);
+    if (style != current_style) {
+        SetWindowLongPtrW(window, GWL_STYLE, style);
         SetWindowPos(window, nullptr, 0, 0, 0, 0,
                      SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
 void Grid::paint(HDC dc, RECT viewport, bool printing) {
-    const RECT client = viewport;
-    if (!printing) {
-        if (content_width > 0 && viewport.right > content_width)
-            viewport.right = content_width;
-        if (content_height > 0 && viewport.bottom > content_height)
-            viewport.bottom = content_height;
-    }
     const int saved = SaveDC(dc);
     IntersectClipRect(dc, viewport.left, viewport.top, viewport.right, viewport.bottom);
     draw_color(dc, viewport, native_color(num(ClientBackColor), COLOR_WINDOW));
@@ -746,8 +590,6 @@ void Grid::paint(HDC dc, RECT viewport, bool printing) {
         }
     }
     RestoreDC(dc, saved);
-    if (!printing)
-        paint_scrollbars(dc, client);
 }
 
 void Grid::begin_edit(wchar_t initial) {
@@ -778,12 +620,22 @@ void Grid::begin_edit(wchar_t initial) {
     rect.bottom = end.bottom;
     const bool combo = kind == CellType::List || kind == CellType::EditList;
     const bool date = kind == CellType::Date;
+    const std::wstring_view date_pattern = date ? std::wstring_view(columns[p.col].date) : std::wstring_view{};
+    const bool date_has_time = date && (date_pattern.find(L"%H") != std::wstring_view::npos ||
+                                        date_pattern.find(L"%M") != std::wstring_view::npos ||
+                                        date_pattern.find(L"%S") != std::wstring_view::npos);
+    const bool date_time_only = date_has_time && date_pattern.find(L"%Y") == std::wstring_view::npos &&
+                                date_pattern.find(L"%y") == std::wstring_view::npos &&
+                                date_pattern.find(L"%m") == std::wstring_view::npos &&
+                                date_pattern.find(L"%d") == std::wstring_view::npos &&
+                                date_pattern.find(L"%B") == std::wstring_view::npos &&
+                                date_pattern.find(L"%b") == std::wstring_view::npos;
     LPCWSTR cls = combo ? WC_COMBOBOXW : date ? DATETIMEPICK_CLASSW : WC_EDITW;
     DWORD flags = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
     if (combo)
         flags |= WS_VSCROLL | (kind == CellType::List ? CBS_DROPDOWN : CBS_DROPDOWNLIST);
     else if (date)
-        flags |= DTS_SHORTDATEFORMAT;
+        flags |= date_time_only ? (DTS_TIMEFORMAT | DTS_UPDOWN) : DTS_SHORTDATEFORMAT;
     else
         flags |= ES_AUTOHSCROLL | (read_cell(p).password ? ES_PASSWORD : 0);
     auto text = initial ? std::wstring(1, initial) : read_cell(p).text;
@@ -811,25 +663,54 @@ void Grid::begin_edit(wchar_t initial) {
         if (GetComboBoxInfo(child, &info) && info.hwndItem && info.hwndItem != child)
             SetWindowSubclass(info.hwndItem, &edit_keyboard, 1, reinterpret_cast<DWORD_PTR>(this));
     } else if (date) {
+        if (date_has_time) {
+            const std::wstring dtp_fmt = dtp_format_from_strftime(date_pattern);
+            if (!dtp_fmt.empty())
+                SendMessageW(child, DTM_SETFORMATW, 0, reinterpret_cast<LPARAM>(dtp_fmt.c_str()));
+        }
         SYSTEMTIME existing{};
-        unsigned year{}, month{}, day{};
-        if (swscanf_s(text.c_str(), L"%u%*ls", &year) == 1 && year >= 1000 && year <= 9999) {
+        GetLocalTime(&existing);
+        bool parsed = false;
+        unsigned year{}, month{}, day{}, hour{}, minute{}, second{};
+        if (date_time_only) {
+            const int n = swscanf_s(text.c_str(), L"%u:%u:%u", &hour, &minute, &second);
+            if (n >= 2 && hour <= 23 && minute <= 59 && second <= 59) {
+                existing.wHour = static_cast<WORD>(hour);
+                existing.wMinute = static_cast<WORD>(minute);
+                existing.wSecond = n >= 3 ? static_cast<WORD>(second) : 0;
+                parsed = true;
+            }
+        } else if (swscanf_s(text.c_str(), L"%u%*ls", &year) == 1 && year >= 1601 && year <= 9999) {
             std::wstring_view view(text);
             auto first = view.find_first_of(L"-/.");
-            if (first != view.npos && swscanf_s(text.c_str() + first + 1, L"%u%*[-/.]%u", &month, &day) == 2) {
+            if (first != view.npos && swscanf_s(text.c_str() + first + 1, L"%u%*[-/.]%u", &month, &day) == 2 &&
+                month >= 1 && month <= 12 && day >= 1 && day <= 31) {
                 existing.wYear = static_cast<WORD>(year);
                 existing.wMonth = static_cast<WORD>(month);
                 existing.wDay = static_cast<WORD>(day);
-                SendMessageW(child, DTM_SETSYSTEMTIME, GDT_VALID, reinterpret_cast<LPARAM>(&existing));
+                existing.wHour = 0;
+                existing.wMinute = 0;
+                existing.wSecond = 0;
+                if (auto space = view.find(L' ', first + 1); space != view.npos) {
+                    const int n = swscanf_s(text.c_str() + space + 1, L"%u:%u:%u", &hour, &minute, &second);
+                    if (n >= 2 && hour <= 23 && minute <= 59 && second <= 59) {
+                        existing.wHour = static_cast<WORD>(hour);
+                        existing.wMinute = static_cast<WORD>(minute);
+                        existing.wSecond = n >= 3 ? static_cast<WORD>(second) : 0;
+                    }
+                }
+                parsed = true;
             }
         }
+        if (parsed)
+            SendMessageW(child, DTM_SETSYSTEMTIME, GDT_VALID, reinterpret_cast<LPARAM>(&existing));
     } else
         SendMessageW(child, EM_SETSEL, initial ? 1 : 0, -1);
     SetFocus(child);
     if (combo && initial && kind == CellType::List)
         SendMessageW(child, CB_SETEDITSEL, 0, MAKELPARAM(1, 1));
-    // 列表型单元格进入编辑即展开列表，与原版「单击下拉」一致。
-    if (kind == CellType::List)
+    // 列表型 / 不可编辑列表型单元格点击进入编辑即展开下拉，键盘直接键入字符时不强弹。
+    if (combo && initial == 0)
         SendMessageW(child, CB_SHOWDROPDOWN, TRUE, 0);
 }
 void Grid::end_edit(bool save) {
@@ -842,7 +723,7 @@ void Grid::end_edit(bool save) {
         if (type(position) == CellType::Date) {
             SYSTEMTIME current{};
             if (SendMessageW(child, DTM_GETSYSTEMTIME, 0, reinterpret_cast<LPARAM>(&current)) == GDT_VALID)
-                text = format_date(columns[position.col].date, current);
+                text = format_time(columns[position.col].date, current);
         } else
             text = window_text(child);
     }
@@ -940,6 +821,18 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
     case WM_NCDESTROY:
         end_edit(false);
+        stop_flash();
+        tracking_mouse = false;
+        hot_control = {-1, -1};
+        hot_control_index = -1;
+        pressed_control = {-1, -1};
+        pressed_control_index = -1;
+        return {};
+    case WM_NCHITTEST:
+        // STATIC 窗口类的默认 StaticWndProc 在非客户区滚动条上仍返回 HTCLIENT，导致原生滚动条无法点击/拖动；
+        // 运行期交由 DefWindowProcW 正确返回 HTVSCROLL / HTHSCROLL / HTCLIENT。
+        if (!id.design)
+            return DefWindowProcW(window, msg, wp, lp);
         return {};
     case k_msg_finish_edit: {
         if (!editor)
@@ -1018,6 +911,10 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (pressed_control_index >= 0)
             set_pressed_control({-1, -1}, -1);
         return {};
+    case WM_MOUSELEAVE:
+        tracking_mouse = false;
+        set_hot_control({-1, -1}, -1);
+        return 0;
     case WM_MOUSEWHEEL:
     case WM_HSCROLL:
     case WM_VSCROLL: {
@@ -1026,17 +923,25 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         bool horizontal = msg == WM_HSCROLL || (wheel && (LOWORD(wp) & MK_SHIFT));
         if (wheel && horizontal && hscroll_max_origin <= fixed_cols())
             horizontal = false;
-        const WORD code = msg == WM_MOUSEWHEEL ? 0 : LOWORD(wp);
-        if (msg != WM_MOUSEWHEEL && code == SB_ENDSCROLL)
+        WORD code = 0;
+        if (wheel) {
+            const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            code = delta < 0 ? static_cast<WORD>(horizontal ? SB_LINERIGHT : SB_LINEDOWN)
+                             : static_cast<WORD>(horizontal ? SB_LINELEFT : SB_LINEUP);
+        } else {
+            code = LOWORD(wp);
+        }
+        if (!wheel && code == SB_ENDSCROLL)
             return 0;
         const int bar = horizontal ? SB_HORZ : SB_VERT;
         int &axis = horizontal ? first_visible.col : first_visible.row;
+        const int fixed_begin = horizontal ? fixed_cols() : fixed_rows();
         const int old_pos = axis;
         const int old_max = horizontal ? hscroll_max_origin : vscroll_max_origin;
 
         int index = old_pos;
         bool downward_intent = false;
-        if (msg == WM_MOUSEWHEEL) {
+        if (wheel) {
             const int delta = GET_WHEEL_DELTA_WPARAM(wp);
             int step = (delta / WHEEL_DELTA) * 3;
             if (step == 0 && delta != 0)
@@ -1054,11 +959,15 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
 
         if (old_pos != index)
             end_edit(true);
-        axis = index;
-        // 拖动滚动条滑块时不能重设 SCROLLINFO，否则系统会打断拖动（表现为“拖不动”）。
-        const bool dragging = msg != WM_MOUSEWHEEL && code == SB_THUMBTRACK;
-        if (!dragging)
+        const bool dragging = !wheel && code == SB_THUMBTRACK;
+        if (dragging) {
+            axis = std::clamp(index, fixed_begin, std::max(fixed_begin, old_max));
+            SCROLLINFO pos_info{sizeof(pos_info), SIF_POS, 0, 0, 0, axis};
+            SetScrollInfo(window, bar, &pos_info, TRUE);
+        } else {
+            axis = index;
             scrollbar();
+        }
         redraw();
 
         const int new_pos = axis;
@@ -1086,32 +995,6 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         end_edit(true);
         SetFocus(window);
-        bool bar_horizontal = false;
-        const int part = scroll_part_at(point, bar_horizontal);
-        if (part) {
-            const auto geom = scroll_geometry(bar_horizontal);
-            int &axis = bar_horizontal ? first_visible.col : first_visible.row;
-            const int page_step = std::max(1, geom.page - 1);
-            if (part == 1) {
-                axis -= 1;
-            } else if (part == 4) {
-                axis += 1;
-            } else if (part == 2) {
-                const int coordinate = bar_horizontal ? point.x : point.y;
-                const int thumb_begin = bar_horizontal ? geom.thumb.left : geom.thumb.top;
-                axis += coordinate < thumb_begin ? -page_step : page_step;
-            } else {
-                scroll_drag_active = true;
-                scroll_drag_horizontal = bar_horizontal;
-                scroll_drag_offset = bar_horizontal ? point.x - geom.thumb.left : point.y - geom.thumb.top;
-                SetCapture(window);
-                return 0;
-            }
-            end_edit(true);
-            scrollbar(true);
-            redraw();
-            return 0;
-        }
         const auto p = hit(point);
         if (!valid(p))
             return 0;
@@ -1133,12 +1016,13 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
                 set_caret({p.row < fixed_rows() ? fixed_rows() : p.row,
                            p.col < fixed_cols() ? fixed_cols() : p.col});
         } else {
-            const int control_index = control_hit(p, point);
+            const auto anchor = merge_range(p).first;
+            const int control_index = control_hit(anchor, point);
             if (control_index >= 0) {
                 // 组件点击同样移动光标，否则随后的「被单击」事件会带着上一个单元格的行列号。
-                set_caret(p);
+                set_caret(anchor);
                 // 按下只记录状态并画按下态，真正的切换与事件在松开时触发（和标准按钮一致）。
-                set_pressed_control(p, control_index);
+                set_pressed_control(anchor, control_index);
                 SetCapture(window);
                 return 0;
             }
@@ -1151,32 +1035,6 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSEMOVE:
-        if (scroll_drag_active) {
-            const POINT drag{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            const auto geom = scroll_geometry(scroll_drag_horizontal);
-            if (geom.ok) {
-                const int span = scroll_drag_horizontal ? geom.track.right - geom.track.left
-                                                        : geom.track.bottom - geom.track.top;
-                const int thumb = scroll_drag_horizontal ? geom.thumb.right - geom.thumb.left
-                                                         : geom.thumb.bottom - geom.thumb.top;
-                const int track_span = span - thumb;
-                if (track_span > 0) {
-                    const int coordinate = scroll_drag_horizontal ? drag.x : drag.y;
-                    const int origin = scroll_drag_horizontal ? geom.track.left : geom.track.top;
-                    const int offset = std::clamp(coordinate - origin - scroll_drag_offset, 0, track_span);
-                    const int steps = std::max(1, geom.total - geom.page);
-                    const int position = geom.first + offset * steps / track_span;
-                    auto &axis = scroll_drag_horizontal ? first_visible.col : first_visible.row;
-                    if (axis != position) {
-                        end_edit(true);
-                        axis = position;
-                        scrollbar(true);
-                        redraw();
-                    }
-                }
-            }
-            return 0;
-        }
         if (GetCapture() == window && (wp & MK_LBUTTON)) {
             POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             if (resizing) {
@@ -1195,22 +1053,20 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         {
-            // 悬停高亮：鼠标移到单元格内组件上时给出可点击的视觉反馈。
+            // 悬停高亮：鼠标移到单元格内组件上时给出可点击的视觉反馈，并订阅 TME_LEAVE 以便离窗清除。
             const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             const auto p = hit(point);
-            const int index = valid(p) ? control_hit(p, point) : -1;
-            set_hot_control(index >= 0 ? p : Position{-1, -1}, index);
+            const auto anchor = valid(p) ? merge_range(p).first : Position{-1, -1};
+            const int index = valid(anchor) ? control_hit(anchor, point) : -1;
+            set_hot_control(index >= 0 ? anchor : Position{-1, -1}, index);
+            if (index >= 0 && !tracking_mouse) {
+                TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, window, 0};
+                if (TrackMouseEvent(&tme))
+                    tracking_mouse = true;
+            }
         }
         return {};
     case WM_LBUTTONUP: {
-        if (scroll_drag_active) {
-            scroll_drag_active = false;
-            if (GetCapture() == window)
-                ReleaseCapture();
-            scrollbar(true);
-            redraw();
-            return 0;
-        }
         if (pressed_control_index >= 0) {
             const Position pressed = pressed_control;
             const int index = pressed_control_index;
@@ -1219,20 +1075,19 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
             if (GetCapture() == window)
                 ReleaseCapture();
             const auto target = hit(point);
-            const bool inside = valid(target) && target == pressed && control_hit(pressed, point) == index;
+            const auto target_anchor = valid(target) ? merge_range(target).first : Position{-1, -1};
+            const bool inside = valid(target_anchor) && target_anchor == pressed && control_hit(pressed, point) == index;
             if (inside && valid(pressed) && index >= 0 &&
                 index < static_cast<int>(read_cell(pressed).controls.size())) {
                 auto &list = cell(pressed).controls;
                 auto &control = list[static_cast<std::size_t>(index)];
                 const int control_id = control.id;
-                if (control.kind == ControlKind::Progress) {
-                    // 进度条没有选中状态，仅触发事件。
-                } else if (control.kind == ControlKind::Radio) {
+                if (control.kind == ControlKind::Radio) {
                     for (auto &item : list)
                         if (item.kind == ControlKind::Radio)
                             item.checked = false;
                     control.checked = true;
-                } else {
+                } else if (control.kind == ControlKind::Check || control.kind == ControlKind::Switch) {
                     control.checked = !control.checked;
                 }
                 start_flash(pressed, index);
@@ -1250,8 +1105,8 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         auto p = hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
-        if (valid(p) && caret == p && editable(p) &&
-            (type(p) == CellType::Check || type(p) == CellType::List))
+        if (valid(p) && caret == merge_range(p).first && editable(caret) &&
+            (type(caret) == CellType::Check || type(caret) == CellType::List || type(caret) == CellType::EditList))
             begin_edit();
         fire(Clicked, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
         return 0;

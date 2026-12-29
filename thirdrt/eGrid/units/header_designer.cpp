@@ -26,27 +26,33 @@ constexpr COLORREF palette_primary_pressed = RGB(0x3a, 0x55, 0xd8);
 
 HFONT make_ui_font(int points, bool bold) {
     HDC screen = GetDC(nullptr);
-    const int height = -MulDiv(points, GetDeviceCaps(screen, LOGPIXELSY), 72);
-    ReleaseDC(nullptr, screen);
+    const int dpi = screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96;
+    if (screen)
+        ReleaseDC(nullptr, screen);
+    const int height = -MulDiv(points, dpi, 72);
     return CreateFontW(height, 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                        L"Microsoft YaHei UI");
 }
 
-HFONT ui_font() {
-    static HFONT font = make_ui_font(9, false);
-    return font;
-}
-
 struct Designer {
     Grid *grid{};
+    HWND owner{};
     HWND window{}, list{}, rows_edit{}, cols_edit{}, width_edit{}, auto_check{};
+    HFONT font{};
+    HBRUSH card_brush{};
     std::vector<std::wstring> titles;
     std::vector<std::wstring> row_titles;
     std::vector<int> widths;
     std::vector<bool> autos;
     bool syncing{};
     bool committed{};
+    ~Designer() {
+        if (font)
+            DeleteObject(font);
+        if (card_brush)
+            DeleteObject(card_brush);
+    }
 };
 
 struct Selection {
@@ -152,17 +158,27 @@ void update_selected_width(Designer &d, bool auto_width) {
 
 bool commit(Designer &d) {
     auto *grid = d.grid;
-    if (!grid)
+    if (!grid || !IsWindow(grid->window))
         return false;
     const int fixed_rows = std::clamp(number_of(d.rows_edit, grid->num(HeadRowCount)), 0, grid->rows());
     const int fixed_cols = std::clamp(number_of(d.cols_edit, grid->num(HeadColCount)), 0, grid->cols());
     grid->num(HeadRowCount) = fixed_rows;
     grid->num(HeadColCount) = fixed_cols;
+    grid->widths.resize(static_cast<std::size_t>(grid->cols()), std::max(0, grid->num(ColWidth)));
+    grid->auto_widths.resize(static_cast<std::size_t>(grid->cols()), false);
     grid->header_columns.resize(d.titles.size());
     for (std::size_t col = 0; col < d.titles.size(); ++col) {
+        const bool is_auto = col < d.autos.size() && d.autos[col];
+        const int col_width = col < d.widths.size() ? std::clamp(d.widths[col], 0, 0xffff)
+                                                    : std::max(0, grid->num(ColWidth));
         auto &column = grid->header_columns[col];
         column.title = d.titles[col];
-        column.width = col < d.autos.size() && d.autos[col] ? -1 : d.widths[col];
+        column.width = is_auto ? -1 : col_width;
+        if (col < grid->widths.size()) {
+            grid->auto_widths[col] = is_auto;
+            if (!is_auto)
+                grid->widths[col] = col_width;
+        }
     }
     grid->header_rows = d.row_titles;
     grid->write_header();
@@ -171,9 +187,17 @@ bool commit(Designer &d) {
     return true;
 }
 
+void close_designer(Designer &d, HWND window) {
+    if (d.owner && IsWindow(d.owner)) {
+        EnableWindow(d.owner, TRUE);
+        SetActiveWindow(d.owner);
+    }
+    DestroyWindow(window);
+}
+
 void create_controls(Designer &d) {
     const auto instance = GetModuleHandleW(nullptr);
-    const auto font = ui_font();
+    const auto font = d.font;
     auto create = [&](LPCWSTR cls, LPCWSTR text, DWORD style, int x, int y, int width, int height, int id) {
         auto child = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height, d.window,
                                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
@@ -220,19 +244,25 @@ LRESULT CALLBACK designer_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) 
     if (message == WM_NCCREATE) {
         auto state = static_cast<CREATESTRUCTW *>(reinterpret_cast<void *>(lp))->lpCreateParams;
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
-        return TRUE;
+        return DefWindowProcW(window, message, wp, lp);
     }
     auto *d = reinterpret_cast<Designer *>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!d)
         return DefWindowProcW(window, message, wp, lp);
     if (message == WM_CREATE) {
         d->window = window;
+        d->font = make_ui_font(9, false);
+        d->card_brush = CreateSolidBrush(palette_card);
         create_controls(*d);
         return 0;
     }
     if (message == WM_CLOSE) {
-        DestroyWindow(window);
+        close_designer(*d, window);
         return 0;
+    }
+    if (message == WM_NCDESTROY) {
+        PostThreadMessageW(GetCurrentThreadId(), WM_NULL, 0, 0);
+        return DefWindowProcW(window, message, wp, lp);
     }
     if (message == WM_ERASEBKGND) {
         RECT client{};
@@ -262,18 +292,12 @@ LRESULT CALLBACK designer_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) 
         EndPaint(window, &ps);
         return 0;
     }
-    if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN) {
-        auto dc = reinterpret_cast<HDC>(wp);
-        SetTextColor(dc, palette_text);
-        SetBkMode(dc, TRANSPARENT);
-        return reinterpret_cast<LRESULT>(GetStockObject(HOLLOW_BRUSH));
-    }
-    if (message == WM_CTLCOLOREDIT) {
+    if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN || message == WM_CTLCOLOREDIT) {
         auto dc = reinterpret_cast<HDC>(wp);
         SetTextColor(dc, palette_text);
         SetBkColor(dc, palette_card);
-        static HBRUSH edit_brush = CreateSolidBrush(palette_card);
-        return reinterpret_cast<LRESULT>(edit_brush);
+        SetBkMode(dc, OPAQUE);
+        return reinterpret_cast<LRESULT>(d->card_brush ? d->card_brush : GetStockObject(WHITE_BRUSH));
     }
     if (message == WM_DRAWITEM) {
         auto *item = reinterpret_cast<DRAWITEMSTRUCT *>(lp);
@@ -300,7 +324,7 @@ LRESULT CALLBACK designer_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) 
         GetWindowTextW(item->hwndItem, caption, static_cast<int>(std::size(caption)));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, text);
-        HGDIOBJ old_font = SelectObject(dc, ui_font());
+        HGDIOBJ old_font = SelectObject(dc, d->font ? d->font : GetStockObject(DEFAULT_GUI_FONT));
         RECT label = box;
         if (pressed)
             OffsetRect(&label, 0, 1);
@@ -318,11 +342,11 @@ LRESULT CALLBACK designer_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) 
         const int code = HIWORD(wp);
         if (id == IDOK) {
             if (commit(*d))
-                DestroyWindow(window);
+                close_designer(*d, window);
             return 0;
         }
         if (id == IDCANCEL) {
-            DestroyWindow(window);
+            close_designer(*d, window);
             return 0;
         }
         if (id == id_width && code == EN_CHANGE) {
@@ -406,6 +430,7 @@ bool design_header(Grid &grid, bool &modified) {
                                                               : grid.read_cell({row, 0}).text;
 
     const HWND owner = GetAncestor(grid.window, GA_ROOT);
+    state.owner = owner;
     // 设计期由 IDE 触发时前台窗口就是 IDE 主窗口，以它的中心为准；运行期则用表格所属的顶层窗口。
     HWND anchor_window = owner;
     if (HWND foreground = GetForegroundWindow()) {
@@ -457,27 +482,34 @@ bool design_header(Grid &grid, bool &modified) {
     ShowWindow(window, SW_SHOW);
     UpdateWindow(window);
     SetForegroundWindow(window);
-    if (owner)
+    if (owner && IsWindow(owner))
         EnableWindow(owner, FALSE);
-    MSG msg;
+    MSG msg{};
     BOOL status = TRUE;
-    while (IsWindow(window) && (status = GetMessageW(&msg, nullptr, 0, 0)) > 0)
+    while (IsWindow(window) && (status = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        if (!IsWindow(window))
+            break;
         if (!IsDialogMessageW(window, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+    if (owner && IsWindow(owner)) {
+        EnableWindow(owner, TRUE);
+        SetActiveWindow(owner);
+    }
     if (IsWindow(window))
         DestroyWindow(window);
-    if (owner)
-        EnableWindow(owner, TRUE);
+    if (status == 0)
+        PostQuitMessage(static_cast<int>(msg.wParam));
     modified = state.committed;
     return true;
 }
 
 } // namespace
 
-abi::bool_t EDK_WINAPI customize(abi::hunit_t handle, int, abi::bool_t *changed, void *) {
-    if (!changed)
+abi::bool_t EDK_WINAPI customize(abi::hunit_t handle, int property, abi::bool_t *changed, void *) {
+    if (!changed || property != HeaderData)
         return FALSE;
     *changed = FALSE;
     auto unit = find(window_of(handle));

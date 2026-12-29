@@ -222,9 +222,27 @@ bool Grid::save_binary(edk::bytes &data) {
     for (int index = 0; index < record_types; ++index)
         info.property_counts[index] = static_cast<int>(properties[index].size());
 
+    bool has_controls = false;
+    for (const auto &[p, cell] : cells) {
+        if (!cell.controls.empty()) {
+            has_controls = true;
+            break;
+        }
+    }
+    std::vector<std::pair<int, std::string>> long_dates;
+    for (int index = 0; index < cols(); ++index) {
+        const auto &column = columns[index];
+        if (!is_column_record(column) || column.date.empty())
+            continue;
+        auto encoded = edk::os::from_wide(column.date);
+        if (encoded.size() > sizeof(ColumnRecord::date))
+            long_dates.emplace_back(index, std::move(encoded));
+    }
+    const std::uint32_t save_version = (has_controls || !long_dates.empty()) ? file_version : 6u;
+
     edk::bytes payload;
     edk::archive_writer out(payload);
-    write_record(out, Header{signature, file_version, {0, 0}});
+    write_record(out, Header{signature, save_version, {0, 0}});
     write_record(out, info);
     write_records(out, heights);
     write_records(out, widths);
@@ -262,7 +280,16 @@ bool Grid::save_binary(edk::bytes &data) {
         write_records(out, list);
     write_records(out, formulas);
     write_records(out, sums);
-    write_controls(out, cells);
+    if (save_version >= 7u) {
+        write_controls(out, cells);
+        if (!long_dates.empty()) {
+            out << static_cast<int>(long_dates.size());
+            for (const auto &[col_idx, encoded] : long_dates) {
+                out << col_idx << static_cast<int>(encoded.size());
+                out.write_raw(edk::bytes_view(reinterpret_cast<const abi::byte_t *>(encoded.data()), encoded.size()));
+            }
+        }
+    }
 
     data = std::move(payload);
     return true;
@@ -420,9 +447,32 @@ bool Grid::load_binary(edk::bytes_view payload) {
             if (valid_position(entry.position) && !list.empty())
                 disk_cells[entry.position].controls = std::move(list);
         }
+        // 可选尾段：完整日期时间格式串（避免 ColumnRecord::date[12] 截断 14/17 字节格式）。
+        if (in.remaining() >= sizeof(int)) {
+            int ext_dates{};
+            if (!read_record(in, ext_dates) || ext_dates < 0 || ext_dates > info.columns)
+                return false;
+            for (int i = 0; i < ext_dates; ++i) {
+                int col_idx{}, len{};
+                if (!read_record(in, col_idx) || !read_record(in, len) || len < 0 ||
+                    static_cast<std::size_t>(len) > in.remaining())
+                    return false;
+                const auto raw = in.read_raw(static_cast<std::size_t>(len));
+                if (col_idx >= 0 && col_idx < info.columns)
+                    disk_columns[col_idx].date =
+                        decoded({reinterpret_cast<const char *>(raw.data()), raw.size()});
+            }
+        }
     }
 
     end_edit(false);
+    stop_flash();
+    hot_control = {-1, -1};
+    hot_control_index = -1;
+    pressed_control = {-1, -1};
+    pressed_control_index = -1;
+    header_columns.clear();
+    header_rows.clear();
     heights = std::move(row_sizes);
     widths = std::move(col_sizes);
     auto_widths.assign(widths.size(), false);

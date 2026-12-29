@@ -14,8 +14,12 @@ void implement(abi::mdata_inf* result, int argc, abi::mdata_inf* args) {
         cell.text.clear();
         cell.image.clear();
         cell.drawable.reset();
+        cell.controls.clear();
         cell.checked = false;
     });
+    grid->stop_flash();
+    grid->set_hot_control({-1, -1}, -1);
+    grid->set_pressed_control({-1, -1}, -1);
     grid->recalculate();
     grid->redraw();
 }

@@ -165,41 +165,17 @@ struct Grid : Unit {
     void select(Range area);
     Range selected() const;
     void ensure_visible(Position p);
-    void scrollbar(bool keep_position = false);
+    void scrollbar();
     void set_hot_control(Position p, int index);
     void set_pressed_control(Position p, int index);
     void start_flash(Position p, int index);
     void stop_flash();
     unsigned control_decor(Position p, int index) const;
-    void scroll_from_point(bool horizontal, int coordinate);
-    // 自绘滚动条（宿主窗口过程不转发非客户区消息，系统滚动条无法拖动/点击）。
-    int scroll_bar_thickness{};
-    int content_width{};
-    int content_height{};
-    int hscroll_page_visible{};
-    int vscroll_page_visible{};
-    int hscroll_total{};
-    int vscroll_total{};
-    bool scroll_drag_thumb{};
-    struct ScrollGeom {
-        RECT begin{};
-        RECT end{};
-        RECT track{};
-        RECT thumb{};
-        int total{};
-        int page{};
-        int first{};
-        int pos{};
-        bool ok{};
-    };
-    ScrollGeom scroll_geometry(bool horizontal);
-    int scroll_part_at(POINT point, bool &horizontal);
-    void paint_scrollbars(HDC dc, RECT client);
     void paint(HDC dc, RECT viewport, bool print = false);
     void paint_controls(HDC dc, Position p, RECT box);
-    std::vector<RECT> control_rects(Position p, HDC dc = nullptr);
+    std::vector<RECT> control_rects(Position p, HDC dc = nullptr, const RECT *override_bounds = nullptr);
     int control_hit(Position p, POINT where);
-    bool set_control(Position p, const abi::mdata_inf &source);
+    bool set_control(Position p, const abi::mdata_inf &source, abi::data_type_t receiver_type = 0, bool replace = false);
     bool set_control_checked(Position p, int index, bool checked);
     bool control_checked(Position p, int index) const;
     bool set_progress(Position p, int value);
@@ -211,7 +187,7 @@ struct Grid : Unit {
     void begin_edit(wchar_t initial = 0);
     void end_edit(bool save);
     void clipboard(int action);
-    bool set_data(Position, CellType, const abi::mdata_inf &);
+    bool set_data(Position, CellType, const abi::mdata_inf &, abi::data_type_t receiver_type = 0);
     void get_data(Position, abi::mdata_inf &);
     bool set_type(int col, CellType type);
     void write_text(Position p, std::wstring value);
@@ -275,10 +251,7 @@ struct Grid : Unit {
     int flash_control_index{-1};
     int flash_phase{};
     bool flash_running{};
-    // 自行实现的滚动条滑块拖动（宿主窗口过程不转发非客户区滚动条消息）。
-    bool scroll_drag_active{};
-    bool scroll_drag_horizontal{};
-    int scroll_drag_offset{};
+    bool tracking_mouse{};
     ~Grid() override;
 };
 

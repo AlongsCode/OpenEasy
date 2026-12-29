@@ -10,7 +10,7 @@ void implement(abi::mdata_inf* result, int argc, abi::mdata_inf* args) {
     const auto grid = a.unit<Grid>();
     if (!grid || !result)
         return;
-    result->m_bool = a.has(3) && grid->set_control(position(a), a.data[3]);
+    result->m_bool = a.has(3) && grid->set_control(position(a), a.data[3], a.data[0].m_dtDataType);
 }
 } // namespace
 

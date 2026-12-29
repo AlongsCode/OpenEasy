@@ -113,7 +113,7 @@ void Grid::apply_header() {
         auto_widths.assign(cols(), false);
         for (int col = 0; col < limit; ++col) {
             const auto &hc = header_columns[col];
-            if (rows() > 0 && !hc.title.empty())
+            if (rows() > 0)
                 cell({0, col}).text = hc.title;
             if (hc.width < 0)
                 auto_widths[col] = true;
@@ -122,9 +122,13 @@ void Grid::apply_header() {
         }
     }
     const int rows_limit = std::min(rows(), static_cast<int>(header_rows.size()));
-    for (int row = 0; row < rows_limit; ++row)
-        if (!header_rows[row].empty())
+    if (cols() > 0) {
+        for (int row = 0; row < rows_limit; ++row) {
+            if (row == 0 && header_rows[row].empty())
+                continue;
             cell({row, 0}).text = header_rows[row];
+        }
+    }
 }
 
 void Grid::write_header() {
@@ -388,7 +392,7 @@ bool Grid::change_band(bool horizontal, bool insert, int index, std::wstring lab
         }
         const Position p = horizontal ? Position{0, index} : Position{index, 0};
         if (valid(p) && !label.empty())
-            cell(p).text = std::move(label);
+            cell(p).text = label;
     } else {
         axis.erase(axis.begin() + index);
         if (horizontal) {
@@ -423,6 +427,11 @@ bool Grid::change_band(bool horizontal, bool insert, int index, std::wstring lab
 }
 void Grid::clear(bool keep_header) {
     end_edit(false);
+    stop_flash();
+    hot_control = {-1, -1};
+    hot_control_index = -1;
+    pressed_control = {-1, -1};
+    pressed_control_index = -1;
     if (keep_header) {
         std::erase_if(cells, [this](const auto &item) { return !fixed(item.first); });
     } else {
@@ -498,25 +507,26 @@ void set_image(Cell &cell, edk::bytes image) {
     cell.image = std::move(image);
     cell.drawable = cell.image.empty() ? nullptr : std::make_shared<ImageState>(cell.image);
 }
-bool Grid::set_data(Position p, CellType destination, const abi::mdata_inf &source) {
+bool Grid::set_data(Position p, CellType destination, const abi::mdata_inf &source, abi::data_type_t receiver_type) {
     if (!valid(p))
         return false;
     auto target = type(p);
     if (destination == CellType::Control && source.m_dtDataType != abi::sdt_null) {
-        // 「置数据」以组件型赋值时替换单元格内的组件，「置组件」则追加。
-        cell(p).controls.clear();
-        return set_control(p, source);
+        // 「置数据」以组件型赋值时先校验并解析成功，再替换单元格内的组件；「置组件」则追加。
+        return set_control(p, source, receiver_type, true);
     }
     if (destination == CellType::Check && target == CellType::Check && source.m_dtDataType == abi::sdt_bool) {
         cell(p).checked = !!source.m_bool;
         redraw();
         return true;
     }
-    if (target == CellType::WideText && source.m_dtDataType == abi::sdt_bin) {
+    if ((target == CellType::WideText || destination == CellType::WideText) && source.m_dtDataType == abi::sdt_bin) {
         const auto payload = edk::bin_to_span(source.m_pBin);
         std::wstring text(payload.size() / sizeof(wchar_t), L'\0');
         if (!text.empty())
             std::memcpy(text.data(), payload.data(), text.size() * sizeof(wchar_t));
+        while (!text.empty() && text.back() == L'\0')
+            text.pop_back();
         write_text(p, std::move(text));
         return true;
     }
@@ -625,31 +635,60 @@ void Grid::recalculate() {
 }
 
 std::wstring format_time(std::wstring_view pattern, const SYSTEMTIME &value) {
-    std::tm tm{};
-    tm.tm_year = value.wYear - 1900;
-    tm.tm_mon = value.wMonth - 1;
-    tm.tm_mday = value.wDay;
-    tm.tm_hour = value.wHour;
-    tm.tm_min = value.wMinute;
-    tm.tm_sec = value.wSecond;
-    const std::wstring text(pattern.empty() ? L"%Y-%m-%d" : pattern);
-    wchar_t output[128]{};
-    wcsftime(output, std::size(output), text.c_str(), &tm);
-    return output;
+    if (value.wYear < 1601 || value.wYear > 9999 || value.wMonth < 1 || value.wMonth > 12 ||
+        value.wDay < 1 || value.wDay > 31 || value.wHour > 23 || value.wMinute > 59 || value.wSecond > 59)
+        return {};
+    static constexpr const wchar_t *kFullMonths[12] = {
+        L"January", L"February", L"March", L"April", L"May", L"June",
+        L"July", L"August", L"September", L"October", L"November", L"December",
+    };
+    static constexpr const wchar_t *kShortMonths[12] = {
+        L"Jan", L"Feb", L"Mar", L"Apr", L"May", L"Jun",
+        L"Jul", L"Aug", L"Sep", L"Oct", L"Nov", L"Dec",
+    };
+    const std::wstring_view fmt = pattern.empty() ? std::wstring_view(L"%Y-%m-%d") : pattern;
+    std::wstring out;
+    out.reserve(fmt.size() + 16);
+    for (std::size_t i = 0; i < fmt.size(); ++i) {
+        if (fmt[i] != L'%' || i + 1 >= fmt.size()) {
+            out.push_back(fmt[i]);
+            continue;
+        }
+        switch (fmt[++i]) {
+        case L'%': out.push_back(L'%'); break;
+        case L'Y': out += std::format(L"{:04}", value.wYear); break;
+        case L'y': out += std::format(L"{:02}", value.wYear % 100); break;
+        case L'm': out += std::format(L"{:02}", value.wMonth); break;
+        case L'd': out += std::format(L"{:02}", value.wDay); break;
+        case L'H': out += std::format(L"{:02}", value.wHour); break;
+        case L'M': out += std::format(L"{:02}", value.wMinute); break;
+        case L'S': out += std::format(L"{:02}", value.wSecond); break;
+        case L'B': out += kFullMonths[value.wMonth - 1]; break;
+        case L'b': out += kShortMonths[value.wMonth - 1]; break;
+        default:
+            out.push_back(L'%');
+            out.push_back(fmt[i]);
+            break;
+        }
+    }
+    return out;
 }
 
 SYSTEMTIME ole_date(double value) {
-    // OLE 自动化日期以 1899-12-30 为零点，先折算为 1601-01-01 起的 FILETIME。
+    // OLE 自动化日期以 1899-12-30 为零点；负日期的小数部分仍表示当天正向时间，先折算为 1601-01-01 起的 FILETIME。
     SYSTEMTIME result{};
     if (!std::isfinite(value) || value < -657434.0 || value > 2958465.0)
         return result;
-    const double shifted = value + 109205.0;
-    if (shifted < 0)
+    const double whole = std::trunc(value);
+    const double frac = std::abs(value - whole);
+    const double shifted = whole + frac + 109205.0;
+    if (shifted < 0.0)
         return result;
     ULARGE_INTEGER stamp{};
     stamp.QuadPart = static_cast<ULONGLONG>(std::llround(shifted * 864000000000.0));
     const FILETIME file{stamp.LowPart, stamp.HighPart};
-    FileTimeToSystemTime(&file, &result);
+    if (!FileTimeToSystemTime(&file, &result))
+        return SYSTEMTIME{};
     return result;
 }
 

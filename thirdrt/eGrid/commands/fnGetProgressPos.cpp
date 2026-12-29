@@ -35,10 +35,10 @@ const abi::arg_info arguments[] = {
     },
     {
         .m_szName = "位置",
-        .m_szExplain = "返回进度条的现行位置，不能小于最小位置、不能大于最大位置",
+        .m_szExplain = "可空；如提供整数变量则同时写回进度条的现行位置",
         .m_dtType = abi::sdt_int,
         .m_nDefault = 0,
-        .m_dwState = abi::ArgState::ReceiveVar,
+        .m_dwState = abi::ArgState::ReceiveVar | abi::ArgState::DefaultValueEmpty,
     },
 };
 

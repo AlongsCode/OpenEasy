@@ -32,7 +32,8 @@ constexpr abi::lib_info library = {
     .m_szEmail = "service@dywt.com.cn",
     .m_szHomePage = "http://www.eyuyan.com",
     .m_szOther = "祝您一帆风顺，心想事成！",
-    .m_nDataTypeCount = 7,
+    // 类型槽位 0..6 为表格与内嵌组件，7..9 保留以对齐原版 3.0 槽位布局，10 为表格滚动条。
+    .m_nDataTypeCount = 11,
     .m_nCategoryCount = 0,
     .m_szzCategory = nullptr,
     .m_nCmdCount = 88,

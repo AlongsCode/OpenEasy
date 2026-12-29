@@ -1389,6 +1389,7 @@ void rescan_support_library_directory(IdeApp& app, const std::string& dir_utf8);
 void refresh_offline_meta_catalog(IdeApp& app);
 void rebuild_insert_menu(IdeApp& app);
 void rebuild_tools_menu(IdeApp& app);
+void run_plugin_tool_cmd(IdeApp& app, const core::IdePluginToolEntry& entry);
 void stop_plugin_tool_host(IdeApp& app);
 bool sync_project_library_directory(IdeApp& app, const std::string& project_path_utf8, bool force_rescan = true);
 bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::string& error);

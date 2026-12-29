@@ -1270,8 +1270,9 @@ std::unique_ptr<DialogSession> open_plugin_insert_template_dialog(
         show_ide_toast(app, "当前处于只读或安全查看模式，无法插入代码模板。", 1);
         return nullptr;
     }
+    const auto expected_target = core::detect_insert_template_target(entry.item);
     const auto& asms = app.project_doc.raw.program.assemblies;
-    if (asms.empty()) {
+    if (expected_target == core::PluginInsertTargetKind::Assembly && asms.empty()) {
         show_ide_toast(app, "当前工程尚未包含程序集，请先新建一个程序集。", 1);
         return nullptr;
     }
@@ -1289,9 +1290,10 @@ std::unique_ptr<DialogSession> open_plugin_insert_template_dialog(
         (void)sync_all_code_editors_to_doc(app, CodeSync::Changes);
         core::CodeCommitResult cres;
         std::string rendered;
+        core::PluginInsertTargetKind actual_target = core::PluginInsertTargetKind::Assembly;
         const bool ok = core::apply_insert_template_to_project(
             app.project_doc.raw, target_asm, app.sdk_meta, entry.item, values, cres,
-            &rendered, core::StatementPolicy::PreservePending);
+            &rendered, core::StatementPolicy::PreservePending, &actual_target);
         if (!ok) {
             const std::string detail = !cres.diagnostics.empty()
                 ? cres.diagnostics.front().message
@@ -1303,16 +1305,45 @@ std::unique_ptr<DialogSession> open_plugin_insert_template_dialog(
         }
 
         app.project_doc.dirty = true;
-        const std::string asm_key = (target_asm == 0u)
-            ? std::string("code:main")
-            : ("code:asm:" + std::to_string(target_asm));
-        const std::string updated_src = ec::core::format_assembly_source(
-            app.project_doc.raw, target_asm, &app.sdk_meta);
+        std::string tab_key;
+        std::string updated_src;
+        int32_t open_asm_index = -1;
+        switch (actual_target) {
+        case core::PluginInsertTargetKind::DataTypes:
+            tab_key = "code:datatypes";
+            updated_src = ec::core::format_datatypes_source(app.project_doc.raw, &app.sdk_meta);
+            break;
+        case core::PluginInsertTargetKind::Constants:
+            tab_key = "code:constants";
+            updated_src = ec::core::format_constants_source(
+                app.project_doc.raw, edk::ids::ResourceKind::Constant);
+            break;
+        case core::PluginInsertTargetKind::Globals:
+            tab_key = "code:globals";
+            updated_src = ec::core::format_globals_source(app.project_doc.raw, &app.sdk_meta);
+            break;
+        case core::PluginInsertTargetKind::DllCommands:
+            tab_key = "code:dll";
+            updated_src = ec::core::format_dll_commands_source(app.project_doc.raw, &app.sdk_meta);
+            break;
+        case core::PluginInsertTargetKind::Assembly:
+        default:
+            tab_key = (target_asm == 0u)
+                ? std::string("code:main")
+                : ("code:asm:" + std::to_string(target_asm));
+            updated_src = ec::core::format_assembly_source(
+                app.project_doc.raw, target_asm, &app.sdk_meta);
+            open_asm_index = static_cast<int32_t>(target_asm);
+            break;
+        }
 
         bool refreshed_open = false;
         for (size_t i = 0; i < app.doc_list.size(); ++i) {
             auto& tab = app.doc_list[i];
-            if ((tab.key == asm_key || tab.asm_index == static_cast<int32_t>(target_asm)) && tab.editor) {
+            const bool match = (tab.key == tab_key) ||
+                (actual_target == core::PluginInsertTargetKind::Assembly &&
+                 tab.asm_index == static_cast<int32_t>(target_asm));
+            if (match && tab.editor) {
                 int32_t err_ln = 0;
                 algui_code_editor_load_source(tab.editor, updated_src.c_str(), &err_ln);
                 tab.dirty = false;
@@ -1324,10 +1355,11 @@ std::unique_ptr<DialogSession> open_plugin_insert_template_dialog(
             }
         }
         if (!refreshed_open) {
-            open_doc_by_key(app, asm_key, static_cast<int32_t>(target_asm));
+            open_doc_by_key(app, tab_key, open_asm_index);
         }
 
         populate_program_tree(app);
+        refresh_all_code_editor_syntax_words(app);
         refresh_locate_toolbar(app);
         sync_status_and_title(app, ("已插入模板：" + entry.item.label).c_str());
         log_out(app, ALG_CONSOLE_INFO,

@@ -1101,8 +1101,14 @@ void launch_plugin_tool_exec(IdeApp& app,
     }
     std::weak_ptr<IdeApp::PluginToolHostState> weak_host = app.plugin_tool_host;
     const std::string tool_label = entry.tool.label;
+    const bool has_write_project = std::any_of(
+        entry.tool.permissions.begin(), entry.tool.permissions.end(),
+        [](const std::string& p) { return core::ascii_iequal(core::trim_ascii_sv(p), "writeProject"); });
+    const std::string launched_project_path = project_file_path;
+    const std::string out_dir_note = plan.out_dir;
 
-    std::thread([weak_host, plan = std::move(plan), tool_label]() mutable {
+    std::thread([weak_host, plan = std::move(plan), tool_label, has_write_project,
+                 launched_project_path, out_dir_note]() mutable {
         std::vector<const char*> argv;
         argv.reserve(plan.args.size() + 1u);
         for (const auto& a : plan.args) argv.push_back(a.c_str());
@@ -1133,26 +1139,53 @@ void launch_plugin_tool_exec(IdeApp& app,
             &exit_code);
 
         const std::string exe_path = plan.exe_path;
-        post_plugin_tool_ui(weak_host, [tool_label, exe_path, started, exit_code](IdeApp& a) {
-            if (started == 0) {
-                log_out(a, ALG_CONSOLE_ERROR,
-                        "[支持库插件] " + tool_label + " 启动失败: " + exe_path);
-                show_ide_toast(a, tool_label + " 启动失败", 2);
-            } else if (exit_code == 0) {
-                log_out(a, ALG_CONSOLE_INFO,
-                        "[支持库插件] " + tool_label + " 执行完成 (退出码 0)");
-                show_ide_toast(a, tool_label + " 执行成功", 1);
-            } else {
-                log_out(a, ALG_CONSOLE_ERROR,
-                        "[支持库插件] " + tool_label + " 执行失败 (退出码 " +
-                            std::to_string(exit_code) + ")");
-                show_ide_toast(a,
-                               tool_label + " 执行失败 (退出码 " + std::to_string(exit_code) + ")",
-                               2);
-            }
-        });
+        post_plugin_tool_ui(
+            weak_host,
+            [tool_label, exe_path, started, exit_code, has_write_project,
+             launched_project_path, out_dir_note](IdeApp& a) {
+                if (started == 0) {
+                    log_out(a, ALG_CONSOLE_ERROR,
+                            "[支持库插件] " + tool_label + " 启动失败: " + exe_path);
+                    show_ide_toast(a, tool_label + " 启动失败", 2);
+                } else if (exit_code == 0) {
+                    std::string done_msg = "[支持库插件] " + tool_label + " 执行完成 (退出码 0)";
+                    if (!out_dir_note.empty()) {
+                        done_msg += "，输出目录: " + out_dir_note;
+                    }
+                    log_out(a, ALG_CONSOLE_INFO, done_msg);
+
+                    const bool same_eproj = has_write_project &&
+                        a.has_loaded_project &&
+                        a.project_doc.project_format == core::ProjectFormat::EzDir &&
+                        !a.project_doc.path_utf8.empty() &&
+                        a.project_doc.path_utf8 == launched_project_path;
+                    if (same_eproj) {
+                        if (!a.project_doc.dirty) {
+                            log_out(a, ALG_CONSOLE_INFO,
+                                    "[支持库插件] 检测到 .eproj 工程目录已写入新文件，正在自动刷新工程...");
+                            request_open_eproject(a, a.project_doc.path_utf8, /*prompt_trust=*/false);
+                            show_ide_toast(a, tool_label + " 执行成功，已刷新工程", 1);
+                        } else {
+                            log_out(a, ALG_CONSOLE_INFO,
+                                    "[支持库插件] 当前工程存在未保存改动，请保存后重新打开以加载新生成的文件。");
+                            show_ide_toast(a, tool_label + " 执行成功（保存后重开工程即可载入新文件）", 1);
+                        }
+                    } else {
+                        show_ide_toast(a, tool_label + " 执行成功", 1);
+                    }
+                } else {
+                    log_out(a, ALG_CONSOLE_ERROR,
+                            "[支持库插件] " + tool_label + " 执行失败 (退出码 " +
+                                std::to_string(exit_code) + ")");
+                    show_ide_toast(a,
+                                   tool_label + " 执行失败 (退出码 " + std::to_string(exit_code) + ")",
+                                   2);
+                }
+            });
     }).detach();
 }
+
+} // namespace
 
 void run_plugin_tool_cmd(IdeApp& app, const core::IdePluginToolEntry& entry) {
     const std::string ext_trim = core::trim_ascii_str(entry.tool.ext);
@@ -1188,8 +1221,6 @@ void run_plugin_tool_cmd(IdeApp& app, const core::IdePluginToolEntry& entry) {
     }
     launch_plugin_tool_exec(app, entry, {});
 }
-
-} // namespace
 
 
 void rebuild_tools_menu(IdeApp& app) {

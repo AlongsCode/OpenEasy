@@ -4,6 +4,7 @@
 #include "ide_text_utils.hpp"
 #include "../ec_core/ec_formatter.h"
 
+#include <easy_lang/ez_project.hpp>
 #include <eobjparse/library_identity.hpp>
 
 #include <algorithm>
@@ -257,7 +258,67 @@ std::string resolve_library_display_name(std::string_view stem_lower,
     return std::string(stem_lower);
 }
 
+bool starts_with_tpl_directive(std::string_view line, std::string_view directive) noexcept {
+    if (!line.starts_with(directive)) return false;
+    if (line.size() == directive.size()) return true;
+    const unsigned char next = static_cast<unsigned char>(line[directive.size()]);
+    return next <= 0x20u || next == ',';
+}
+
+bool ends_with_ascii_ci(std::string_view text, std::string_view suffix) noexcept {
+    if (text.size() < suffix.size()) return false;
+    return ascii_iequal(text.substr(text.size() - suffix.size()), suffix);
+}
+
+std::string append_template_block(std::string base, std::string_view rendered) {
+    if (!base.empty() && base.back() != '\n') {
+        base.push_back('\n');
+    }
+    base.push_back('\n');
+    base.append(rendered);
+    if (!base.empty() && base.back() != '\n') {
+        base.push_back('\n');
+    }
+    return base;
+}
+
 } // namespace
+
+PluginInsertTargetKind detect_insert_template_target_from_source(std::string_view source_utf8) noexcept {
+    size_t pos = 0;
+    while (pos < source_utf8.size()) {
+        size_t nl = source_utf8.find('\n', pos);
+        if (nl == std::string_view::npos) nl = source_utf8.size();
+        std::string_view line = trim_ascii_sv(source_utf8.substr(pos, nl - pos));
+        pos = (nl < source_utf8.size()) ? (nl + 1) : source_utf8.size();
+        if (line.empty() || line.front() == '\'') continue;
+        if (starts_with_tpl_directive(line, ".版本") || starts_with_tpl_directive(line, ".支持库")) {
+            continue;
+        }
+        if (starts_with_tpl_directive(line, ".数据类型")) return PluginInsertTargetKind::DataTypes;
+        if (starts_with_tpl_directive(line, ".常量")) return PluginInsertTargetKind::Constants;
+        if (starts_with_tpl_directive(line, ".全局变量")) return PluginInsertTargetKind::Globals;
+        if (starts_with_tpl_directive(line, ".DLL命令")) return PluginInsertTargetKind::DllCommands;
+        return PluginInsertTargetKind::Assembly;
+    }
+    return PluginInsertTargetKind::Assembly;
+}
+
+PluginInsertTargetKind detect_insert_template_target(const easy_libmeta::IdeInsertItem& item) noexcept {
+    for (const auto& raw_line : item.template_lines) {
+        const std::string_view line = trim_ascii_sv(raw_line);
+        if (line.empty() || line.front() == '\'') continue;
+        if (starts_with_tpl_directive(line, ".版本") || starts_with_tpl_directive(line, ".支持库")) {
+            continue;
+        }
+        if (starts_with_tpl_directive(line, ".数据类型")) return PluginInsertTargetKind::DataTypes;
+        if (starts_with_tpl_directive(line, ".常量")) return PluginInsertTargetKind::Constants;
+        if (starts_with_tpl_directive(line, ".全局变量")) return PluginInsertTargetKind::Globals;
+        if (starts_with_tpl_directive(line, ".DLL命令")) return PluginInsertTargetKind::DllCommands;
+        return PluginInsertTargetKind::Assembly;
+    }
+    return PluginInsertTargetKind::Assembly;
+}
 
 easy_libmeta::IdeInsertItem make_builtin_internet_route_item() {
     easy_libmeta::IdeInsertItem item;
@@ -386,14 +447,10 @@ bool apply_insert_template_to_project(
     const std::map<std::string, std::string>& values,
     CodeCommitResult& out_result,
     std::string* out_rendered,
-    StatementPolicy policy) {
+    StatementPolicy policy,
+    PluginInsertTargetKind* out_target) {
     out_result = CodeCommitResult{};
     out_result.ok = false;
-
-    if (asm_index >= proj.program.assemblies.size()) {
-        out_result.diagnostics.push_back({1, "IDE001", "程序集索引越界", {}});
-        return false;
-    }
 
     const std::string rendered = easy_libmeta::render_insert_template(item, values);
     if (out_rendered) *out_rendered = rendered;
@@ -402,24 +459,55 @@ bool apply_insert_template_to_project(
         return false;
     }
 
-    std::string combined = ec::core::format_assembly_source(proj, asm_index, &sdk);
-    if (!combined.empty() && combined.back() != '\n') {
-        combined.push_back('\n');
-    }
-    combined.push_back('\n');
-    combined += rendered;
-    if (!combined.empty() && combined.back() != '\n') {
-        combined.push_back('\n');
-    }
+    const PluginInsertTargetKind target = detect_insert_template_target_from_source(rendered);
+    if (out_target) *out_target = target;
 
-    const bool committed = commit_assembly_source(proj, asm_index, combined, sdk, out_result, policy);
-    return committed && out_result.ok;
+    switch (target) {
+    case PluginInsertTargetKind::DataTypes: {
+        const std::string combined = append_template_block(
+            ec::core::format_datatypes_source(proj, &sdk), rendered);
+        const bool committed = commit_datatypes_source(proj, combined, sdk, out_result);
+        return committed && out_result.ok;
+    }
+    case PluginInsertTargetKind::Constants: {
+        const std::string combined = append_template_block(
+            ec::core::format_constants_source(proj, edk::ids::ResourceKind::Constant), rendered);
+        const bool committed = commit_constants_source(
+            proj, edk::ids::ResourceKind::Constant, combined, out_result, &sdk);
+        return committed && out_result.ok;
+    }
+    case PluginInsertTargetKind::Globals: {
+        const std::string combined = append_template_block(
+            ec::core::format_globals_source(proj, &sdk), rendered);
+        const bool committed = commit_globals_source(proj, combined, sdk, out_result);
+        return committed && out_result.ok;
+    }
+    case PluginInsertTargetKind::DllCommands: {
+        const std::string combined = append_template_block(
+            ec::core::format_dll_commands_source(proj, &sdk), rendered);
+        const bool committed = commit_dll_commands_source(proj, combined, sdk, out_result);
+        return committed && out_result.ok;
+    }
+    case PluginInsertTargetKind::Assembly:
+    default: {
+        if (asm_index >= proj.program.assemblies.size()) {
+            out_result.diagnostics.push_back({1, "IDE001", "程序集索引越界", {}});
+            return false;
+        }
+        const std::string combined = append_template_block(
+            ec::core::format_assembly_source(proj, asm_index, &sdk), rendered);
+        const bool committed = commit_assembly_source(proj, asm_index, combined, sdk, out_result, policy);
+        return committed && out_result.ok;
+    }
+    }
 }
 
 std::vector<IdePluginToolGroup> collect_enabled_tool_contributions(
     const easy_libmeta::LibraryMetaCatalog& catalog,
     const std::vector<std::string>& enabled_lib_stems,
-    const SdkMetadataIndex* sdk) {
+    const SdkMetadataIndex* sdk,
+    std::string_view location_filter) {
+    const std::string want_loc = trim_ascii_str(location_filter);
     const auto ordered_enabled = dedup_enabled_stems(enabled_lib_stems);
     std::vector<IdePluginToolGroup> groups;
     for (const std::string& stem : ordered_enabled) {
@@ -432,6 +520,12 @@ std::vector<IdePluginToolGroup> collect_enabled_tool_contributions(
         for (const auto& tool : meta->ide_contributes.tools) {
             if (trim_ascii_sv(tool.id).empty() || trim_ascii_sv(tool.label).empty()) {
                 continue;
+            }
+            if (!want_loc.empty()) {
+                const std::string tool_loc = trim_ascii_str(tool.location);
+                if (!tool_loc.empty() && !ascii_iequal(tool_loc, want_loc)) {
+                    continue;
+                }
             }
             IdePluginToolEntry entry;
             entry.lib_stem = stem;
@@ -630,9 +724,56 @@ bool resolve_plugin_tool_exec_plan(
 
     const std::string project_dir_utf8 = project_dir.empty() ? std::string{} : fs_path_to_utf8(project_dir);
     const std::string lib_dir_utf8 = lib_dir_path.empty() ? std::string{} : fs_path_to_utf8(lib_dir_path);
-    const std::string out_dir_utf8 = project_dir_utf8;
+
+    // 计算 {{outDir}}：
+    // 1. 若打开的是有效 .eproj 工程，优先解析 manifest.effective_source_dir()（默认 src/），确保生成的
+    //    .type.ez / .const.ez / _service.ez 落入 scan_ez_project_dir 扫描的源码目录；
+    // 2. 若工程目录存在但未解析到 manifest，若为 .eproj 目录且存在 src/ 子目录则优先 src/，否则用 projectDir；
+    // 3. 若工程尚未保存（projectDir 为空），回退到 inputFile 所在父目录，避免空路径或污染支持库目录。
+    fs::path out_dir_path;
+    if (!project_dir.empty()) {
+        out_dir_path = project_dir;
+        const bool is_eproj_proj = ends_with_ascii_ci(project_file_utf8, ".eproj");
+        bool resolved_from_manifest = false;
+        if (is_eproj_proj) {
+            easy_lang::EzManifest manifest;
+            if (easy_lang::load_ez_manifest_file(utf8_to_fs_path(project_file_utf8), manifest)) {
+                const std::string src_rel = manifest.effective_source_dir();
+                const fs::path src_rel_p = utf8_to_fs_path(src_rel);
+                if (!src_rel.empty() &&
+                    !has_disallowed_absolute_or_root_prefix(src_rel, src_rel_p) &&
+                    !has_parent_traversal_segment(src_rel, src_rel_p)) {
+                    const fs::path src_cand = (project_dir / src_rel_p).lexically_normal();
+                    std::error_code src_ec;
+                    if (is_path_strictly_within_root(project_dir, src_cand) &&
+                        fs::is_directory(src_cand, src_ec) && !src_ec) {
+                        out_dir_path = src_cand;
+                        resolved_from_manifest = true;
+                    }
+                }
+            }
+        }
+        if (!resolved_from_manifest) {
+            std::error_code dir_ec;
+            const bool is_dir_proj = fs::is_directory(utf8_to_fs_path(project_file_utf8), dir_ec) && !dir_ec;
+            if (is_eproj_proj || is_dir_proj) {
+                std::error_code src_ec;
+                const fs::path src_cand = project_dir / "src";
+                if (fs::is_directory(src_cand, src_ec) && !src_ec) {
+                    out_dir_path = src_cand.lexically_normal();
+                }
+            }
+        }
+    } else if (!trim_ascii_sv(input_file_path).empty()) {
+        const fs::path input_p = utf8_to_fs_path(trim_ascii_str(input_file_path));
+        if (input_p.has_parent_path()) {
+            out_dir_path = input_p.parent_path().lexically_normal();
+        }
+    }
+    const std::string out_dir_utf8 = out_dir_path.empty() ? std::string{} : fs_path_to_utf8(out_dir_path);
 
     out_plan.exe_path = fs_path_to_utf8(matched_exe);
+    out_plan.out_dir = out_dir_utf8;
     out_plan.args.reserve(raw_args.size());
     for (const auto& tok : raw_args) {
         out_plan.args.push_back(expand_tool_placeholders(

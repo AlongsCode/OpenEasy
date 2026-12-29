@@ -1,5 +1,6 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
+#include "ide_core/ide_plugin_contributes.hpp"
 #include <eobjparse/universal_controls.hpp>
 #include <platform/ec_platform.h>
 
@@ -2865,6 +2866,31 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
     ctx_menu_add(app, -1, "打开常量表", "", 0, [&app]() { open_doc_by_key(app, "code:constants"); });
     ctx_menu_add(app, -1, "打开自定义数据类型", "", 0, [&app]() { open_doc_by_key(app, "code:datatypes"); });
     ctx_menu_add(app, -1, "打开动态库命令表", "", 0, [&app]() { open_doc_by_key(app, "code:dll"); });
+
+    // 支持库 Tier-2 插件工具（location == "projectTree" 或通用），挂载到程序树右键菜单
+    {
+        const auto enabled_stems = core::collect_enabled_library_stems(
+            app.sdk_meta, app.has_loaded_project ? &app.project_doc.raw : nullptr);
+        const auto tool_groups = core::collect_enabled_tool_contributions(
+            app.meta_catalog, enabled_stems, &app.sdk_meta, "projectTree");
+        if (!tool_groups.empty()) {
+            algui_menu_add_separator(m, -1);
+            const int32_t plugins_sub = algui_menu_add_item(
+                m, -1, "支持库插件", ALGUI_MENU_ITEM_SUB);
+            if (plugins_sub >= 0) {
+                for (const auto& grp : tool_groups) {
+                    const int32_t lib_sub = algui_menu_add_item(
+                        m, plugins_sub, grp.lib_display_name.c_str(), ALGUI_MENU_ITEM_SUB);
+                    if (lib_sub < 0) continue;
+                    for (const auto& entry : grp.tools) {
+                        ctx_menu_add(app, lib_sub, entry.tool.label.c_str(), "", 0, [&app, entry]() {
+                            run_plugin_tool_cmd(app, entry);
+                        });
+                    }
+                }
+            }
+        }
+    }
 
     algui_menu_add_separator(m, -1);
 

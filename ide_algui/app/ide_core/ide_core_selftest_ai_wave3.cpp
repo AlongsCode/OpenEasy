@@ -1211,7 +1211,7 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             plan.args[8] == "--tag" && plan.args[9] == "hello world" &&
             plan.args[10] == "--note" && plan.args[11] == "a b";
 
-        // 无工程时 projectDir/outDir 回退空串，cwd 回退 libDir
+        // 无工程时：有 inputFile 则 outDir 回退到 inputFile 所在父目录，无 inputFile 时回退空串；cwd 回退 libDir
         IdePluginToolExecPlan no_proj_plan;
         std::string no_proj_err;
         const bool ok_no_proj = resolve_plugin_tool_exec_plan(
@@ -1224,10 +1224,45 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             no_proj_err);
         const bool no_proj_ok = ok_no_proj &&
             no_proj_plan.cwd == expect_lib_dir &&
+            no_proj_plan.out_dir == expect_proj_dir &&
             no_proj_plan.args.size() == 12 &&
-            no_proj_plan.args[3].empty() && no_proj_plan.args[7].empty();
-        req(args_ok && no_proj_ok,
-            "resolve_plugin_tool_exec_plan 解析相对可执行文件、展开占位符、引号参数分词与空工程 cwd 回退");
+            no_proj_plan.args[3].empty() && no_proj_plan.args[7] == expect_proj_dir;
+
+        IdePluginToolExecPlan no_proj_no_input_plan;
+        std::string no_proj_no_input_err;
+        const bool ok_no_proj_no_input = resolve_plugin_tool_exec_plan(
+            tg_proto[0].tools[0],
+            fs_path_to_utf8(app_dir),
+            fs_path_to_utf8(lib_root),
+            "",
+            "",
+            no_proj_no_input_plan,
+            no_proj_no_input_err);
+        const bool no_proj_no_input_ok = ok_no_proj_no_input &&
+            no_proj_no_input_plan.out_dir.empty() &&
+            no_proj_no_input_plan.args.size() == 12 &&
+            no_proj_no_input_plan.args[7].empty();
+
+        // 若 .eproj 工程包含 src/ 目录，outDir 应自动定位到 src/，使生成文件被工程扫描器直接识别
+        const fs::path eproj_src_dir = proj_dir / "src";
+        fs::create_directories(eproj_src_dir, ec);
+        IdePluginToolExecPlan eproj_src_plan;
+        std::string eproj_src_err;
+        const bool ok_eproj_src = resolve_plugin_tool_exec_plan(
+            tg_proto[0].tools[0],
+            fs_path_to_utf8(app_dir),
+            fs_path_to_utf8(lib_root),
+            fs_path_to_utf8(fake_eproj),
+            fs_path_to_utf8(fake_proto),
+            eproj_src_plan,
+            eproj_src_err);
+        const std::string expect_eproj_src_dir = fs_path_to_utf8(eproj_src_dir.lexically_normal());
+        const bool eproj_src_ok = ok_eproj_src &&
+            eproj_src_plan.out_dir == expect_eproj_src_dir &&
+            eproj_src_plan.args.size() == 12 &&
+            eproj_src_plan.args[7] == expect_eproj_src_dir;
+        req(args_ok && no_proj_ok && no_proj_no_input_ok && eproj_src_ok,
+            "resolve_plugin_tool_exec_plan 解析相对可执行文件、展开占位符、.eproj src/ 与空工程 outDir/cwd 回退");
 
         // 7c) resolve_plugin_tool_exec_plan 拒绝路径穿越、绝对路径与缺少 executable
         IdePluginToolEntry bad_trav = tg_proto[0].tools[0];
@@ -1321,6 +1356,172 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             hres.active && hres.title == "@自动路由" &&
             hres.meta_line.find("启动期自动注册 (槽位 #92)") != std::string::npos,
             "SdkAttrSchemaMeta(hook_cmd_slot=92) 在 ide_completion 与 ide_hover_tip 输出槽位自动注册提示");
+
+        // 7f) 支持库 .数据类型 模板分流（eproto / esql）与 location 过滤验证
+        easy_libmeta::LibraryMetaCatalog loc_cat;
+        {
+            easy_libmeta::LibraryMeta lm1;
+            lm1.guid = "{aaaa1111-2222-3333-4444-555566667777}";
+            lm1.file_stem = "eproto_loc";
+            lm1.name = "Protobuf支持库";
+            easy_libmeta::IdeToolContribution lt1;
+            lt1.id = "eproto.compileProto";
+            lt1.label = "编译 .proto...";
+            lt1.location = "projectTree";
+            lt1.executable["default"] = "tools/eproto-gen.exe";
+            lm1.ide_contributes.tools.push_back(lt1);
+            (void)loc_cat.add_library(lm1);
+
+            easy_libmeta::LibraryMeta lm2;
+            lm2.guid = "{bbbb1111-2222-3333-4444-555566667777}";
+            lm2.file_stem = "tools_only_loc";
+            lm2.name = "工具菜单库";
+            easy_libmeta::IdeToolContribution lt2;
+            lt2.id = "tools.only";
+            lt2.label = "仅工具菜单";
+            lt2.location = "toolsMenu";
+            lt2.executable["default"] = "tools/t.exe";
+            lm2.ide_contributes.tools.push_back(lt2);
+            (void)loc_cat.add_library(lm2);
+
+            easy_libmeta::LibraryMeta lm3;
+            lm3.guid = "{cccc1111-2222-3333-4444-555566667777}";
+            lm3.file_stem = "any_loc";
+            lm3.name = "通用工具库";
+            easy_libmeta::IdeToolContribution lt3;
+            lt3.id = "any.tool";
+            lt3.label = "通用工具";
+            lt3.executable["default"] = "tools/a.exe";
+            lm3.ide_contributes.tools.push_back(lt3);
+            (void)loc_cat.add_library(lm3);
+        }
+        const auto tg_tree_only = collect_enabled_tool_contributions(
+            loc_cat, {"eproto_loc", "tools_only_loc", "any_loc"}, nullptr, "projectTree");
+        const auto tg_tools_only = collect_enabled_tool_contributions(
+            loc_cat, {"eproto_loc", "tools_only_loc", "any_loc"}, nullptr, "toolsMenu");
+        req(tg_tree_only.size() == 2 && tg_tree_only[0].lib_stem == "eproto_loc" && tg_tree_only[1].lib_stem == "any_loc" &&
+            tg_tools_only.size() == 2 && tg_tools_only[0].lib_stem == "tools_only_loc" && tg_tools_only[1].lib_stem == "any_loc",
+            "collect_enabled_tool_contributions 按 location_filter 精确区分 projectTree、toolsMenu 与通用工具");
+
+        eobjparse::Project dt_proj;
+        dt_proj.systemInfo.charset = eobjparse::text::Charset::Utf8;
+        dt_proj.program.allocatedId = 0x100u;
+
+        SdkMetadataIndex dt_sdk;
+        easy_libmeta::LibraryMeta pb_meta;
+        pb_meta.guid = "{e7f4a219-8c3d-4b6e-a105-92f834c6d701}";
+        pb_meta.file_stem = "eproto";
+        pb_meta.name = "Protobuf支持库";
+        {
+            easy_libmeta::AttrSchemaMeta a_pkg;
+            a_pkg.name = "PB包名";
+            a_pkg.target_mask = edk::attrs::Raw(edk::attrs::TargetMask::DataType);
+            a_pkg.value_kind = static_cast<uint8_t>(edk::attrs::ValueKind::String);
+            a_pkg.origin = static_cast<uint8_t>(edk::attrs::Origin::LibraryExtension);
+            pb_meta.attr_schemas.push_back(a_pkg);
+
+            easy_libmeta::AttrSchemaMeta a_tag;
+            a_tag.name = "字段号";
+            a_tag.target_mask = edk::attrs::Raw(edk::attrs::TargetMask::Member);
+            a_tag.value_kind = static_cast<uint8_t>(edk::attrs::ValueKind::Int);
+            a_tag.origin = static_cast<uint8_t>(edk::attrs::Origin::LibraryExtension);
+            a_tag.flags = edk::attrs::Raw(edk::attrs::SchemaFlags::Required) |
+                          edk::attrs::Raw(edk::attrs::SchemaFlags::Positive);
+            pb_meta.attr_schemas.push_back(a_tag);
+        }
+        inject_library_meta_into_sdk(dt_sdk, 1, pb_meta, eobjparse::text::Charset::Utf8, "x64");
+
+        easy_libmeta::IdeInsertItem pb_tpl;
+        pb_tpl.id = "eproto.newMessage";
+        pb_tpl.label = "插入 Protobuf 数据类型...";
+        pb_tpl.fields = {
+            easy_libmeta::IdeInsertField{"name", "消息名称", "text", "用户消息", {}},
+            easy_libmeta::IdeInsertField{"package", "PB 包名", "text", "demo.v1", {}},
+        };
+        pb_tpl.template_lines = {
+            ".数据类型 {{name}}, 公开, Protobuf 消息",
+            "{{#if package}}    .属性 @PB包名, \"{{package}}\"{{/if}}",
+            "    .成员 编号, 长整数型, , , 字段 1",
+            "        .属性 @字段号, 1",
+            "    .成员 名称, 文本型, , , 字段 2",
+            "        .属性 @字段号, 2",
+        };
+        req(detect_insert_template_target(pb_tpl) == PluginInsertTargetKind::DataTypes,
+            "detect_insert_template_target 识别 .数据类型 模板");
+
+        CodeCommitResult dt_commit;
+        PluginInsertTargetKind actual_dt_target = PluginInsertTargetKind::Assembly;
+        const bool pb_ok = apply_insert_template_to_project(
+            dt_proj, 0, dt_sdk, pb_tpl,
+            {{"name", "订单消息"}, {"package", "shop.v1"}},
+            dt_commit, nullptr, StatementPolicy::PreservePending, &actual_dt_target);
+        bool has_pkg_attr = false;
+        int tag_attr_count = 0;
+        for (const auto& ea : dt_proj.extendedAttributes.entries) {
+            if (ea.name == "PB包名" && ea.value.find("shop.v1") != std::string::npos) has_pkg_attr = true;
+            if (ea.name == "字段号") ++tag_attr_count;
+        }
+        req(pb_ok && actual_dt_target == PluginInsertTargetKind::DataTypes &&
+            dt_proj.program.dataTypes.size() == 1 &&
+            dt_proj.program.dataTypes[0].name == "订单消息" &&
+            dt_proj.program.dataTypes[0].memberList.size() == 2 &&
+            has_pkg_attr && tag_attr_count == 2,
+            "apply_insert_template_to_project 将 eproto .数据类型 模板分流写入 dataTypes 与扩展属性");
+
+        // 再追加一次 .数据类型 模板（模拟 esql.newEntity），验证保留既有数据类型并正常追加第二个
+        easy_libmeta::LibraryMeta esql_meta;
+        esql_meta.guid = "{c9a3f762-4e1b-4d85-a729-1f0b63e8c403}";
+        esql_meta.file_stem = "esql";
+        esql_meta.name = "统一数据库支持库";
+        auto add_sql_attr = [&](const char* nm, edk::attrs::TargetMask tm, edk::attrs::ValueKind vk) {
+            easy_libmeta::AttrSchemaMeta a;
+            a.name = nm;
+            a.target_mask = edk::attrs::Raw(tm);
+            a.value_kind = static_cast<uint8_t>(vk);
+            a.origin = static_cast<uint8_t>(edk::attrs::Origin::LibraryExtension);
+            esql_meta.attr_schemas.push_back(std::move(a));
+        };
+        add_sql_attr("数据表", edk::attrs::TargetMask::DataType, edk::attrs::ValueKind::String);
+        add_sql_attr("主键", edk::attrs::TargetMask::Member, edk::attrs::ValueKind::Bool);
+        add_sql_attr("自增", edk::attrs::TargetMask::Member, edk::attrs::ValueKind::Bool);
+        add_sql_attr("列名", edk::attrs::TargetMask::Member, edk::attrs::ValueKind::String);
+        add_sql_attr("非空", edk::attrs::TargetMask::Member, edk::attrs::ValueKind::Bool);
+        inject_library_meta_into_sdk(dt_sdk, 2, esql_meta, eobjparse::text::Charset::Utf8, "x64");
+
+        easy_libmeta::IdeInsertItem sql_tpl;
+        sql_tpl.id = "esql.newEntity";
+        sql_tpl.label = "插入数据表实体...";
+        sql_tpl.fields = {
+            easy_libmeta::IdeInsertField{"name", "实体类型名", "text", "用户实体", {}},
+            easy_libmeta::IdeInsertField{"table", "数据表名", "text", "users", {}},
+        };
+        sql_tpl.template_lines = {
+            ".数据类型 {{name}}, 公开, 数据库表实体",
+            "    .属性 @数据表, \"{{table}}\"",
+            "    .成员 编号, 长整数型, , , 自增主键",
+            "        .属性 @主键, 真",
+            "        .属性 @自增, 真",
+            "        .属性 @列名, \"id\"",
+            "    .成员 名称, 文本型, , , 名称",
+            "        .属性 @非空, 真",
+            "        .属性 @列名, \"name\"",
+        };
+        CodeCommitResult sql_commit;
+        PluginInsertTargetKind actual_sql_target = PluginInsertTargetKind::Assembly;
+        const bool sql_ok = apply_insert_template_to_project(
+            dt_proj, 0, dt_sdk, sql_tpl,
+            {{"name", "用户实体"}, {"table", "users"}},
+            sql_commit, nullptr, StatementPolicy::PreservePending, &actual_sql_target);
+        bool has_table_attr = false;
+        for (const auto& ea : dt_proj.extendedAttributes.entries) {
+            if (ea.name == "数据表" && ea.value.find("users") != std::string::npos) has_table_attr = true;
+        }
+        req(sql_ok && actual_sql_target == PluginInsertTargetKind::DataTypes &&
+            dt_proj.program.dataTypes.size() == 2 &&
+            dt_proj.program.dataTypes[0].name == "订单消息" &&
+            dt_proj.program.dataTypes[1].name == "用户实体" &&
+            has_table_attr,
+            "apply_insert_template_to_project 追加 esql .数据类型 实体模板并保留既有自定义数据类型");
     }
 }
 

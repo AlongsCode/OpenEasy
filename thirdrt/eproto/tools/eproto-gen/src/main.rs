@@ -69,7 +69,9 @@ fn parse_cli_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Option<CliA
                 let v = args
                     .get(i)
                     .ok_or_else(|| "参数 --out-dir 缺少输出目录".to_string())?;
-                out_dir = Some(PathBuf::from(v));
+                if !v.trim().is_empty() {
+                    out_dir = Some(PathBuf::from(v));
+                }
             }
             "--format" | "-f" => {
                 i += 1;

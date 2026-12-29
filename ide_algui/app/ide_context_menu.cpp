@@ -1,5 +1,6 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
+#include "ide_core/ide_plugin_contributes.hpp"
 #include <eobjparse/universal_controls.hpp>
 #include <platform/ec_platform.h>
 
@@ -963,6 +964,14 @@ std::string format_hover_tip_as_hint_doc(const core::HoverTipResult& res) {
 
 bool show_context_help_at_cell(IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t caret_b, bool activate_tab) {
     if (!ce || row < 0) return false;
+    algui_code_active_param_info active_param{};
+    active_param.struct_size = sizeof(active_param);
+    const bool in_expanded_param =
+        (algui_code_editor_active_param_info(ce, &active_param) != 0 &&
+         active_param.row == row &&
+         active_param.param_index >= 0 &&
+         active_param.callee_utf8[0] != '\0' &&
+         active_param.is_key == 0);
     const char* raw_text = nullptr;
     if (caret_b < 0) caret_b = algui_code_editor_active_caret_byte(ce);
     {
@@ -1001,6 +1010,94 @@ bool show_context_help_at_cell(IdeApp& app, alg_widget ce, int32_t row, int32_t 
     std::vector<std::string_view> extra_views;
     detect_live_editor_context(ce, row, col, app.project_doc.raw, ed_asm, ctx);
     collect_live_extra_sources(app, ce, extra_storage, extra_views);
+
+    // 处于展开参数行时（对齐原版易语言）：底部提示栏立即展示所属调用文档并置顶高亮当前形参
+    if (in_expanded_param && dk == ALGUI_CODE_DECL_NONE) {
+        const std::string callee(active_param.callee_utf8);
+        std::string cur_param_line = "第 " + std::to_string(active_param.param_index + 1) + " 个参数";
+        if (active_param.meta.name_utf8[0] != '\0') {
+            cur_param_line += " “";
+            cur_param_line += active_param.meta.name_utf8;
+            cur_param_line += "”";
+        }
+        if (active_param.meta.type_utf8[0] != '\0' || active_param.meta.flags_utf8[0] != '\0') {
+            cur_param_line += "（";
+            cur_param_line += active_param.meta.type_utf8;
+            if (active_param.meta.type_utf8[0] != '\0' && active_param.meta.flags_utf8[0] != '\0') {
+                cur_param_line += "，";
+            }
+            cur_param_line += active_param.meta.flags_utf8;
+            cur_param_line += "）";
+        }
+        if (active_param.meta.remark_utf8[0] != '\0') {
+            cur_param_line += "：";
+            cur_param_line += active_param.meta.remark_utf8;
+        }
+        auto emit_param_doc = [&](std::string body_text, core::HintTableDoc tbl) {
+            std::string full_text = "    ▶ 当前参数：" + cur_param_line + "\n";
+            if (!body_text.empty()) full_text += body_text;
+            core::HintSeg banner;
+            banner.weights = {0.16f, 0.84f};
+            banner.col_roles = {core::kHintRoleCmd, core::kHintRoleParam};
+            core::HintRow r;
+            r.kind = 3;
+            r.cells.push_back({"当前参数", 1, core::kHintRoleCmd});
+            r.cells.push_back({cur_param_line, 1, core::kHintRoleParam});
+            banner.rows.push_back(std::move(r));
+            tbl.segs.insert(tbl.segs.begin(), std::move(banner));
+            app.dock_status_visible = true;
+            show_ide_hint_doc(app, full_text, std::move(tbl), activate_tab);
+        };
+
+        core::HoverTipRequest preq;
+        preq.project = app.has_loaded_project ? &app.project_doc.raw : nullptr;
+        preq.assembly = ed_asm;
+        preq.sdk = &app.sdk_meta;
+        preq.handler = ctx.handler;
+        preq.live_active_source = ctx.live_active_source;
+        preq.live_active_sub = ctx.live_active_sub;
+        preq.live_extra_sources = extra_views;
+        preq.decl_kind = core::HoverDeclKind::None;
+        preq.column = 0;
+        preq.line_utf8 = callee + " ()";
+        preq.hover_byte = callee.empty() ? 0u : callee.size() - 1u;
+        core::HoverTipResult pres = core::resolve_ide_hover_tip(preq);
+
+        if (pres.active && pres.title.find('.') != std::string::npos) {
+            const size_t dot = pres.title.rfind('.');
+            const std::string_view owner_sv(pres.title.data(), dot);
+            const std::string_view mem_sv(pres.title.data() + dot + 1, pres.title.size() - dot - 1);
+            const core::SdkTypeMeta* owner_tm = app.sdk_meta.find_type_by_name(owner_sv);
+            if (!owner_tm) {
+                const std::string_view tag = "所属类型: ";
+                if (const size_t pos = pres.meta_line.find(tag); pos != std::string::npos) {
+                    std::string_view tname = std::string_view(pres.meta_line).substr(pos + tag.size());
+                    if (const size_t sep = tname.find(" · "); sep != std::string_view::npos) {
+                        tname = tname.substr(0, sep);
+                    }
+                    owner_tm = app.sdk_meta.find_type_by_name(tname);
+                }
+            }
+            if (owner_tm) {
+                if (const auto* mc = app.sdk_meta.find_method(owner_tm->type_id, mem_sv)) {
+                    emit_param_doc(core::format_lib_command_hint(*mc, app.sdk_meta, owner_tm->name),
+                                   core::build_lib_command_table(*mc, app.sdk_meta, owner_tm->name));
+                    return true;
+                }
+            }
+        }
+        if (const auto* cmd = app.sdk_meta.find_global_command(callee, active_project_target_os(app))) {
+            emit_param_doc(core::format_lib_command_hint(*cmd, app.sdk_meta),
+                           core::build_lib_command_table(*cmd, app.sdk_meta));
+            return true;
+        }
+        if (pres.active) {
+            emit_param_doc(format_hover_tip_as_hint_doc(pres), pres.table_doc);
+            return true;
+        }
+        emit_param_doc("    所属调用：" + callee + "\n", {});
+        return true;
+    }
 
     core::HoverTipRequest hreq;
     hreq.project = app.has_loaded_project ? &app.project_doc.raw : nullptr;
@@ -2865,6 +2962,31 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
     ctx_menu_add(app, -1, "打开常量表", "", 0, [&app]() { open_doc_by_key(app, "code:constants"); });
     ctx_menu_add(app, -1, "打开自定义数据类型", "", 0, [&app]() { open_doc_by_key(app, "code:datatypes"); });
     ctx_menu_add(app, -1, "打开动态库命令表", "", 0, [&app]() { open_doc_by_key(app, "code:dll"); });
+
+    // 支持库 Tier-2 插件工具（location == "projectTree" 或通用），挂载到程序树右键菜单
+    {
+        const auto enabled_stems = core::collect_enabled_library_stems(
+            app.sdk_meta, app.has_loaded_project ? &app.project_doc.raw : nullptr);
+        const auto tool_groups = core::collect_enabled_tool_contributions(
+            app.meta_catalog, enabled_stems, &app.sdk_meta, "projectTree");
+        if (!tool_groups.empty()) {
+            algui_menu_add_separator(m, -1);
+            const int32_t plugins_sub = algui_menu_add_item(
+                m, -1, "支持库插件", ALGUI_MENU_ITEM_SUB);
+            if (plugins_sub >= 0) {
+                for (const auto& grp : tool_groups) {
+                    const int32_t lib_sub = algui_menu_add_item(
+                        m, plugins_sub, grp.lib_display_name.c_str(), ALGUI_MENU_ITEM_SUB);
+                    if (lib_sub < 0) continue;
+                    for (const auto& entry : grp.tools) {
+                        ctx_menu_add(app, lib_sub, entry.tool.label.c_str(), "", 0, [&app, entry]() {
+                            run_plugin_tool_cmd(app, entry);
+                        });
+                    }
+                }
+            }
+        }
+    }
 
     algui_menu_add_separator(m, -1);
 

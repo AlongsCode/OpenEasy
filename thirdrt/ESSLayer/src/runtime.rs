@@ -13,17 +13,8 @@ use edk::abi::*;
 // 全局懒加载 Tokio 多线程异步运行时
 // ============================================================================
 
-static TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-
 pub fn tokio_handle() -> &'static tokio::runtime::Handle {
-    TOKIO_RT
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_name("esslayer-tokio")
-                .build()
-                .expect("failed to initialize ESSLayer tokio runtime")
-        })
+    edk::tokio_rt::init_idempotent("esslayer-tokio", edk::tokio_rt::RuntimeProfile::ClientPool)
         .handle()
 }
 

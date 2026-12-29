@@ -1,4 +1,4 @@
-//! 互联网支持库（internet）v3.0 的 10 个核心数据类型定义（全部采用 `SDT_INT_PTR` 隐藏成员）。
+//! 互联网支持库（internet）v3.1 的 15 个核心数据类型定义（全部采用 `SDT_INT_PTR` 隐藏成员）。
 //! 类型 0..=4（1-based ID 1..=5）所有成员命令槽位自 25 起连续排布（0..=24 保留原版 internet.fne 全局命令槽位）。
 
 use edk::abi::*;
@@ -50,6 +50,12 @@ static FTP_CLIENT_CMDS: [i32; 23] = [
 static FTP_SERVER_CMDS: [i32; 14] = [
     280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293,
 ];
+static GRPC_SERVER_CMDS: [i32; 10] = [
+    294, 295, 296, 297, 298, 299, 300, 301, 302, 303,
+];
+static GRPC_CLIENT_CMDS: [i32; 16] = [
+    304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319,
+];
 
 static HANDLE_ELEMENT: [LibDataTypeElement; 1] = [edk::edk_struct_field!(
     "内部句柄指针",
@@ -63,7 +69,7 @@ static HANDLE_ELEMENT: [LibDataTypeElement; 1] = [edk::edk_struct_field!(
 const OS_BOTH: DataTypeState =
     DataTypeState(DataTypeState::OS_WIN.raw() | DataTypeState::OS_LINUX.raw());
 
-pub static TYPES: [LibDataTypeInfo; 13] = [
+pub static TYPES: [LibDataTypeInfo; 15] = [
     LibDataTypeInfo {
         name: edk::cstr!("HTTP服务器"),
         eg_name: edk::cstr!("HttpServer"),
@@ -262,6 +268,38 @@ pub static TYPES: [LibDataTypeInfo; 13] = [
         explain: edk::cstr!("跨平台轻量嵌入式异步 FTP 服务器：支持根目录沙箱防穿越、多账号独立目录与读写权限、匿名开关、被动外网 IP 配置及高并发多客户端连接。"),
         cmd_count: FTP_SERVER_CMDS.len() as i32,
         cmds_index: FTP_SERVER_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("gRPC服务器"),
+        eg_name: edk::cstr!("GrpcServer"),
+        explain: edk::cstr!("基于 Hyper 1.x 原生 HTTP/2（h2c 与 TLS ALPN h2）的跨平台 gRPC 服务端：支持 @gRPC服务 / @gRPC方法 启动期免注册自动挂载、ReflectStructDesc v2 零样板 Protobuf 结构体自动编解码、@异步 协程与 @可错误 标准 grpc-status/grpc-message Trailers 映射。"),
+        cmd_count: GRPC_SERVER_CMDS.len() as i32,
+        cmds_index: GRPC_SERVER_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("gRPC客户端"),
+        eg_name: edk::cstr!("GrpcClient"),
+        explain: edk::cstr!("基于 Hyper 1.x HTTP/2 连接复用的跨平台 gRPC 客户端：支持 http:// (h2c) 与 https:// (TLS h2)、自定义 Metadata 请求头、同步/异步字节集一元调用（@异步 + @可错误）以及零样板结构体直调（调用结构）。"),
+        cmd_count: GRPC_CLIENT_CMDS.len() as i32,
+        cmds_index: GRPC_CLIENT_CMDS.as_ptr(),
         state: OS_BOTH,
         unit_bmp_id: 0,
         event_count: 0,

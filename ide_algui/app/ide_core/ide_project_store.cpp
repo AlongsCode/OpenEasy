@@ -3571,7 +3571,8 @@ std::string project_target_change_error(const eobjparse::Project& raw,
 bool create_new_project(ProjectTemplateKind kind,
                         const std::string& project_name_utf8,
                         const CoreLibraryMeta& core_meta,
-                        IdeProjectDoc& out_doc) {
+                        IdeProjectDoc& out_doc,
+                        uint32_t entry_preference) {
     IdeProjectDoc doc;
     doc.project_format = ProjectFormat::EzDir;
     auto& raw = doc.raw;
@@ -3655,7 +3656,25 @@ bool create_new_project(ProjectTemplateKind kind,
         return h;
     };
 
-    if (kind == ProjectTemplateKind::WinForm) {
+    if (kind == ProjectTemplateKind::WinForm && entry_preference == 2u) {
+        // 对齐原版易语言「系统配置 -> 基本 -> 通过名称为“_启动子程序”的子程序启动」：
+        // 新建 Windows 窗口程序时创建「程序集1」与「_启动子程序 (整数型)」，不预先生成「_启动窗口」；
+        // 保留 WindowsForm 目标与 win32 支持库，后续可随时插入窗口并由载入()调入。
+        constexpr uint32_t kAsmId = 0x09010000u;
+        constexpr uint32_t kMainId = 0x04010001u;
+
+        eobjparse::sections::Assembly a;
+        a.id = kAsmId;
+        a.name = "程序集1";
+        a.members.push_back(kMainId);
+
+        auto main_h = make_empty_handler(
+            kMainId, kAsmId, 0u, edk::abi::Raw(edk::abi::SystemDataType::Int), "_启动子程序");
+        main_h.remark = "本子程序在程序启动后最先执行";
+        raw.program.handlers.push_back(std::move(main_h));
+        raw.program.assemblies.push_back(std::move(a));
+        raw.program.mainMethod = 0u;
+    } else if (kind == ProjectTemplateKind::WinForm) {
         constexpr uint32_t kFormId = 0x52010001u;
         constexpr uint32_t kRootUnitId = 0x06010000u;
 

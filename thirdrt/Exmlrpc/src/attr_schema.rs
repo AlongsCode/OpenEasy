@@ -7,7 +7,7 @@ use core::ptr;
 
 use edk::abi::{
     attr_origin, attr_schema_flags, attr_target_mask, attr_value_kind, AttrSchemaItem,
-    AttrSchemaTable, ATTR_SCHEMA_ABI_VERSION,
+    AttrSchemaTable, ATTR_SCHEMA_ABI_VERSION, NO_HOOK_CMD_SLOT,
 };
 
 const fn cstr(s: &'static [u8]) -> *const c_char {
@@ -28,6 +28,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 4] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::NONE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("RPC方法\0".as_bytes()),
@@ -40,6 +42,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 4] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("RPC中间件\0".as_bytes()),
@@ -52,6 +56,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 4] = [
         value_kind: attr_value_kind::STRING,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
     AttrSchemaItem {
         name_utf8: cstr("RPC事件\0".as_bytes()),
@@ -64,6 +70,8 @@ static ATTR_ITEMS: [AttrSchemaItem; 4] = [
         value_kind: attr_value_kind::ENUM,
         origin: attr_origin::LIBRARY_EXTENSION,
         flags: attr_schema_flags::REPEATABLE,
+        hook_cmd_slot: NO_HOOK_CMD_SLOT,
+        hook_flags: 0,
     },
 ];
 
@@ -73,6 +81,8 @@ static ATTR_TABLE: AttrSchemaTable = AttrSchemaTable {
     namespace_utf8: cstr("远程服务支持库\0".as_bytes()),
     count: ATTR_ITEMS.len() as u32,
     items: ATTR_ITEMS.as_ptr(),
+    item_size: core::mem::size_of::<AttrSchemaItem>() as u32,
+    reserved: 0,
 };
 
 pub fn attr_schema_table() -> *const AttrSchemaTable {

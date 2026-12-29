@@ -44,21 +44,28 @@ inline bool is_event_table_v2(const edk::abi::lib_data_type_info& type) noexcept
 }
 
 inline std::string decode_double_nul_list(const char* raw, edk::abi::lang lang, int32_t fixed_count = -1) {
-    if (!raw) return {};
+    if (!raw || safe_readable_bytes(raw) < 2u) return {};
     const UINT cp = fne_codec::codepage_of_lang(lang);
     std::string out;
     const char* p = raw;
     if (fixed_count >= 0) {
         for (int32_t i = 0; i < fixed_count; ++i) {
-            if (!*p) break;
-            const std::size_t len = std::strlen(p);
+            const std::size_t rem = safe_readable_bytes(p);
+            if (rem == 0u || !*p) break;
+            const auto* nul = static_cast<const char*>(std::memchr(p, '\0', rem));
+            if (!nul) break;
+            const std::size_t len = static_cast<std::size_t>(nul - p);
             out.append(fne_codec::decode_cp_to_utf8(std::string_view(p, len), cp));
             out.push_back('\0');
             p += len + 1u;
         }
     } else {
-        while (*p) {
-            const std::size_t len = std::strlen(p);
+        while (true) {
+            const std::size_t rem = safe_readable_bytes(p);
+            if (rem == 0u || !*p) break;
+            const auto* nul = static_cast<const char*>(std::memchr(p, '\0', rem));
+            if (!nul) break;
+            const std::size_t len = static_cast<std::size_t>(nul - p);
             out.append(fne_codec::decode_cp_to_utf8(std::string_view(p, len), cp));
             out.push_back('\0');
             p += len + 1u;
@@ -66,6 +73,26 @@ inline std::string decode_double_nul_list(const char* raw, edk::abi::lang lang, 
     }
     out.push_back('\0');
     return out;
+}
+
+inline bool safe_cstr_ptr(const char* raw) noexcept {
+    if (!raw) return true;
+    const std::size_t rem = safe_readable_bytes(raw);
+    if (rem == 0u) return false;
+    return std::memchr(raw, '\0', rem) != nullptr;
+}
+
+inline bool safe_arg_table_valid(const edk::abi::arg_info* args, int32_t count) noexcept {
+    if (!args || count <= 0) return true;
+    if (count > 256) return false;
+    const std::size_t need = static_cast<std::size_t>(count) * sizeof(edk::abi::arg_info);
+    if (safe_readable_bytes(args) < need) return false;
+    for (int32_t i = 0; i < count; ++i) {
+        if (!safe_cstr_ptr(args[i].m_szName) || !safe_cstr_ptr(args[i].m_szExplain)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 class Utf8LibMirror {
@@ -101,7 +128,10 @@ public:
             dc.m_szEgName  = copy_cstr(sc.m_szEgName);
             dc.m_szExplain = copy_cstr(sc.m_szExplain);
 
-            const int32_t arg_count = (sc.m_pBeginArgInfo && sc.m_nArgCount > 0) ? sc.m_nArgCount : 0;
+            const int32_t arg_count = (sc.m_pBeginArgInfo && sc.m_nArgCount > 0 &&
+                                       safe_arg_table_valid(sc.m_pBeginArgInfo, sc.m_nArgCount))
+                                      ? sc.m_nArgCount : 0;
+            dc.m_nArgCount = arg_count;
             if (arg_count > 0) {
                 auto& dst_args = cmd_args_.emplace_back(static_cast<std::size_t>(arg_count));
                 for (int32_t a = 0; a < arg_count; ++a) {
@@ -274,7 +304,12 @@ private:
 
     const char* copy_cstr(const char* raw) {
         if (!raw) return nullptr;
-        return store_string(fne_codec::decode_cp_to_utf8(std::string_view(raw), cp_));
+        const std::size_t readable = safe_readable_bytes(raw);
+        if (readable == 0u) return nullptr;
+        const auto* nul = static_cast<const char*>(std::memchr(raw, '\0', readable));
+        if (!nul) return nullptr;
+        return store_string(fne_codec::decode_cp_to_utf8(
+            std::string_view(raw, static_cast<std::size_t>(nul - raw)), cp_));
     }
 
     std::intptr_t copy_text_default(std::intptr_t raw_default) {

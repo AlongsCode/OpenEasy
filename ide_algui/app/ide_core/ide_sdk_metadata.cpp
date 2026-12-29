@@ -511,14 +511,13 @@ void SdkMetadataIndex::add_library_metadata(uint16_t lib_slot,
         const auto ret = info->m_pfnNotify(edk::abi::NotifyLib::NasGetAttrSchema, 0, 0);
         if (ret != 0 && ret != edk::abi::Raw(edk::abi::NotifyResult::Err)) {
             const auto* tbl = reinterpret_cast<const edk::attrs::attr_schema_table*>(static_cast<uintptr_t>(ret));
-            if (tbl && tbl->abi_version == edk::attrs::kAttrSchemaAbiVersion &&
-                tbl->struct_size >= sizeof(edk::attrs::attr_schema_table) &&
-                tbl->items && tbl->count > 0 && tbl->count <= 512u) {
+            if (tbl && edk::attrs::is_valid_attr_schema_table(tbl, 512u) &&
+                tbl->items && tbl->count > 0) {
                 const std::string ns = (tbl->namespace_utf8 && tbl->namespace_utf8[0])
                     ? std::string(tbl->namespace_utf8)
                     : (lib_infos_.count(lib_slot) ? lib_infos_[lib_slot].name : std::string("扩展支持库"));
                 for (uint32_t i = 0; i < tbl->count; ++i) {
-                    const auto& it = tbl->items[i];
+                    const auto it = edk::attrs::read_attr_schema_item_at(*tbl, i);
                     if (!it.name_utf8 || !it.name_utf8[0]) continue;
                     SdkAttrSchemaMeta sm = make_sdk_attr_schema(it, lib_slot, ns);
                     sm.origin = static_cast<uint8_t>(edk::attrs::Origin::LibraryExtension);
@@ -610,6 +609,84 @@ void SdkMetadataIndex::replace_library_metadata(uint16_t lib_slot,
     }
     live_slots_[lib_slot] = true;
     maybe_rebuild_lookup_tables(rebuild_now);
+}
+
+bool SdkMetadataIndex::copy_library_slot(const SdkMetadataIndex& src,
+                                         uint16_t src_slot,
+                                         uint16_t dst_slot,
+                                         bool rebuild_now) {
+    const SdkLibraryInfo* src_info = src.find_library_info(src_slot);
+    if (!src_info && !src.has_live_lib_info(src_slot)) return false;
+
+    const auto remap_type_id = [src_slot, dst_slot](uint32_t dt) noexcept -> uint32_t {
+        if (src_slot == dst_slot || dt == 0u) return dt;
+        const uint32_t base = dt & ~0x20000000u;
+        if (edk::ids::IsLibraryDataType(base) &&
+            (base >> 16u) == static_cast<uint32_t>(src_slot) + 1u) {
+            return (dt & 0x2000FFFFu) | (static_cast<uint32_t>(dst_slot + 1u) << 16u);
+        }
+        return dt;
+    };
+
+    std::vector<SdkCommandMeta> copied_cmds;
+    for (const auto& c : src.commands_) {
+        if (c.library_slot != src_slot) continue;
+        SdkCommandMeta m = c;
+        m.library_slot = dst_slot;
+        m.return_type = remap_type_id(m.return_type);
+        for (auto& a : m.args) {
+            a.type = remap_type_id(a.type);
+        }
+        copied_cmds.push_back(std::move(m));
+    }
+
+    std::vector<SdkTypeMeta> copied_types;
+    for (const auto& t : src.types_) {
+        if (t.library_slot != src_slot) continue;
+        SdkTypeMeta tm = t;
+        tm.library_slot = dst_slot;
+        tm.type_id = remap_type_id(tm.type_id);
+        for (auto& pm : tm.properties) {
+            pm.owner_type = tm.type_id;
+            pm.value_type = remap_type_id(pm.value_type);
+        }
+        for (auto& em : tm.events) {
+            em.return_type = remap_type_id(em.return_type);
+            for (auto& ea : em.args) {
+                ea.type = remap_type_id(ea.type);
+            }
+        }
+        copied_types.push_back(std::move(tm));
+    }
+
+    std::vector<SdkConstMeta> copied_consts;
+    for (const auto& c : src.consts_) {
+        if (c.library_slot != src_slot) continue;
+        SdkConstMeta cm = c;
+        cm.library_slot = dst_slot;
+        if (src_slot != dst_slot) {
+            cm.encoded_id = (cm.encoded_id & 0xFFFF0000u) | static_cast<uint32_t>(dst_slot + 1u);
+        }
+        copied_consts.push_back(std::move(cm));
+    }
+
+    std::vector<SdkAttrSchemaMeta> copied_attrs;
+    for (const auto& a : src.attr_schemas_) {
+        if (a.origin != static_cast<uint8_t>(edk::attrs::Origin::LibraryExtension) ||
+            a.library_slot != src_slot) {
+            continue;
+        }
+        SdkAttrSchemaMeta sm = a;
+        sm.library_slot = dst_slot;
+        copied_attrs.push_back(std::move(sm));
+    }
+
+    SdkLibraryInfo copied_info = src_info ? *src_info : SdkLibraryInfo{};
+    copied_info.slot = dst_slot;
+    replace_library_metadata(dst_slot, std::move(copied_cmds), std::move(copied_types),
+                             std::move(copied_consts), std::move(copied_info),
+                             std::move(copied_attrs), std::nullopt, rebuild_now);
+    return true;
 }
 
 void SdkMetadataIndex::remove_library_metadata(uint16_t lib_slot, bool rebuild_now) {

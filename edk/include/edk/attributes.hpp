@@ -5,15 +5,46 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 
+namespace edk::abi {
+struct mdata_inf;
+}
+namespace edk::reflect {
+struct attr_kv;
+struct struct_desc;
+}
+
 namespace edk::attrs {
 
-inline constexpr std::uint32_t kAttrSchemaAbiVersion = 1u;
+inline constexpr std::uint32_t kAttrSchemaAbiVersionV1 = 1u;
+inline constexpr std::uint32_t kAttrSchemaAbiVersion   = 2u;
+inline constexpr std::int32_t  kNoHookCmdSlot          = -1;
+
+// 声明式属性启动期挂钩标志位（v2，由支持库在 attr_schema_item::hook_flags 中声明）
+enum class HookFlags : std::uint32_t {
+    None            = 0u,
+    StartupRegister = 1u << 0, // 启动期自动调用本库 hook_cmd_slot 槽位完成免注册挂载
+    AllowAsync      = 1u << 1, // 支持挂载到 @异步 子程序
+    AllowFallible   = 1u << 2, // 支持挂载到 @可错误 子程序
+    CollectStruct   = 1u << 3, // 参数/返回值或目标为自定义数据类型时附带 ReflectStructDesc
+    PassOwnerAttrs  = 1u << 4, // 透传所属程序集/类模块的扩展属性（如 @gRPC服务）
+};
+
+[[nodiscard]] constexpr std::uint32_t Raw(HookFlags f) noexcept {
+    return static_cast<std::uint32_t>(f);
+}
+[[nodiscard]] constexpr HookFlags operator|(HookFlags a, HookFlags b) noexcept {
+    return static_cast<HookFlags>(Raw(a) | Raw(b));
+}
+[[nodiscard]] constexpr bool HasHookFlag(std::uint32_t flags, HookFlags bit) noexcept {
+    return (flags & Raw(bit)) != 0u;
+}
 
 // 属性允许挂载的声明目标位掩码
 enum class TargetMask : std::uint32_t {
@@ -81,8 +112,9 @@ enum class SchemaFlags : std::uint16_t {
     return (flags & Raw(bit)) != 0u;
 }
 
-// C-ABI 单条属性 Schema 定义（全部字符串均为 UTF-8）
+// C-ABI 单条属性 Schema 定义（全部字符串均为 UTF-8；v2 字段追加在末尾，保持 v1 前缀兼容）
 struct attr_schema_item {
+    // ---- v1 fields (6 * ptr + 8) ----
     const char* name_utf8;          // 规范中文名（不含 '@'），如 "JSON名"
     const char* alias_utf8;         // 可选英文别名（不含 '@'，可为 nullptr 或 ""），如 "json_name"
     const char* group_utf8;         // 分组名，如 "JSON 映射"、"语言特性"、"数据校验"
@@ -93,16 +125,149 @@ struct attr_schema_item {
     std::uint8_t  value_kind;       // ValueKind
     std::uint8_t  origin;           // Origin
     std::uint16_t flags;            // SchemaFlags
+    // ---- v2 fields (+ 8 = 6 * ptr + 16) ----
+    std::int32_t  hook_cmd_slot = kNoHookCmdSlot; // -1=无启动期注册槽位；>=0=归属支持库命令槽号
+    std::uint32_t hook_flags    = 0u;             // HookFlags 位掩码
 };
 
-// C-ABI 属性 Schema 表（由 NotifyLib::NasGetAttrSchema 返回）
+inline constexpr std::size_t kAttrSchemaItemV1Size = 6u * sizeof(void*) + 8u;
+static_assert(sizeof(attr_schema_item) == 6u * sizeof(void*) + 16u,
+              "edk::attrs::attr_schema_item must have zero implicit padding");
+
+// C-ABI 属性 Schema 表（由 NotifyLib::NasGetAttrSchema 返回；兼容 v1 与 v2）
 struct attr_schema_table {
-    std::uint32_t abi_version;      // 固定为 kAttrSchemaAbiVersion (1)
+    std::uint32_t abi_version;      // kAttrSchemaAbiVersion (2)，读取器同时兼容 v1 (1)
     std::uint32_t struct_size;      // sizeof(attr_schema_table)
     const char*   namespace_utf8;   // 命名空间 / 归属库名，如 "系统内置" / "网络服务"
     std::uint32_t count;
     const attr_schema_item* items;
+    // ---- v2 fields ----
+    std::uint32_t item_size = static_cast<std::uint32_t>(sizeof(attr_schema_item));
+    std::uint32_t reserved  = 0u;
 };
+
+inline constexpr std::size_t kAttrSchemaTableV1Size = offsetof(attr_schema_table, item_size);
+static_assert(sizeof(attr_schema_table) == kAttrSchemaTableV1Size + 8u,
+              "edk::attrs::attr_schema_table v2 extension layout mismatch");
+
+// 兼容 v1/v2 的安全属性表校验与单条读取助手
+[[nodiscard]] inline bool is_valid_attr_schema_table(const attr_schema_table* tbl,
+                                                     std::uint32_t max_count = 4096u) noexcept {
+    if (!tbl) return false;
+    if (tbl->count > max_count) return false;
+    if (tbl->count > 0u && !tbl->items) return false;
+    if (tbl->abi_version == kAttrSchemaAbiVersionV1) {
+        return tbl->struct_size >= kAttrSchemaTableV1Size;
+    }
+    if (tbl->abi_version >= kAttrSchemaAbiVersion) {
+        return tbl->struct_size >= sizeof(attr_schema_table) &&
+               tbl->item_size >= kAttrSchemaItemV1Size;
+    }
+    return false;
+}
+
+[[nodiscard]] inline std::size_t attr_schema_item_stride(const attr_schema_table& tbl) noexcept {
+    if (tbl.abi_version >= kAttrSchemaAbiVersion &&
+        tbl.struct_size >= sizeof(attr_schema_table) &&
+        tbl.item_size >= kAttrSchemaItemV1Size) {
+        return tbl.item_size;
+    }
+    return kAttrSchemaItemV1Size;
+}
+
+[[nodiscard]] inline attr_schema_item read_attr_schema_item_at(const attr_schema_table& tbl,
+                                                               std::uint32_t idx) noexcept {
+    attr_schema_item out{};
+    out.hook_cmd_slot = kNoHookCmdSlot;
+    out.hook_flags = 0u;
+    if (!tbl.items || idx >= tbl.count) return out;
+    const std::size_t stride = attr_schema_item_stride(tbl);
+    const auto* base = reinterpret_cast<const unsigned char*>(tbl.items) + static_cast<std::size_t>(idx) * stride;
+    const auto* v1 = reinterpret_cast<const attr_schema_item*>(base);
+    out.name_utf8 = v1->name_utf8;
+    out.alias_utf8 = v1->alias_utf8;
+    out.group_utf8 = v1->group_utf8;
+    out.doc_utf8 = v1->doc_utf8;
+    out.default_value_utf8 = v1->default_value_utf8;
+    out.enum_options_utf8 = v1->enum_options_utf8;
+    out.target_mask = v1->target_mask;
+    out.value_kind = v1->value_kind;
+    out.origin = v1->origin;
+    out.flags = v1->flags;
+    if (tbl.abi_version >= kAttrSchemaAbiVersion && stride >= sizeof(attr_schema_item)) {
+        out.hook_cmd_slot = v1->hook_cmd_slot;
+        out.hook_flags = v1->hook_flags;
+    }
+    return out;
+}
+
+// ============================================================================
+// 通用声明式属性启动期挂钩 C-ABI（当 attr_schema_item::hook_cmd_slot >= 0 时由 easycl 调用）
+// ============================================================================
+
+inline constexpr std::uint32_t kAttrHookAbiVersion = 1u;
+
+enum class AttrHookTargetKind : std::uint32_t {
+    Handler  = 1u, // 子程序 / 类方法
+    DataType = 2u, // 自定义数据类型
+    Assembly = 3u, // 程序集 / 窗口程序集
+    Class    = 4u, // 类模块
+};
+
+enum class AttrHookRegFlags : std::uint32_t {
+    None        = 0u,
+    IsAsync     = 1u << 0, // 目标子程序标记了 @异步
+    IsFallible  = 1u << 1, // 目标子程序标记了 @可错误
+    IsClassItem = 1u << 2, // 目标属于类模块
+    HasReturn   = 1u << 3, // 目标子程序有非空返回值
+};
+
+// 通用子程序调用 Thunk（由 easycl 为每个挂钩子程序生成，支持标量/文本/字节集/JSON/自定义结构/@异步/@可错误）
+// 返回值：0=成功，1=@可错误 返回错误并写入 out_err，-1=参数个数/类型不匹配
+using attr_hook_invoke_fn = std::int32_t (*)(
+    std::int32_t               argc,
+    const edk::abi::mdata_inf* args,
+    edk::abi::mdata_inf*       out_ret,
+    void*                      out_err);
+
+// 挂钩子程序参数描述（指针前置，x86=20B / x64=32B，无隐式填充）
+struct attr_hook_param_desc {
+    const char*                      name_utf8;
+    const edk::reflect::struct_desc* struct_desc; // 自定义数据类型描述表（非结构体为 nullptr）
+    const edk::reflect::attr_kv*     attrs;       // 参数上的扩展属性（可为 nullptr）
+    std::uint32_t                    type_id;     // SDT_* 或 0x41xxxxxx
+    std::uint32_t                    attr_count;
+};
+
+static_assert(sizeof(attr_hook_param_desc) == 3u * sizeof(void*) + 8u,
+              "edk::attrs::attr_hook_param_desc must have zero implicit padding");
+
+// 传给支持库 hook_cmd_slot 的注册载荷（arg[0] = ptrtoint 指针；指针前置，x86=80B / x64=120B）
+struct attr_hook_registration {
+    const char*                      attr_name_utf8;   // 触发本钩子的属性规范名
+    const char*                      attr_value_utf8;  // 触发本钩子的属性值
+    const char*                      owner_name_utf8;  // 所属程序集/类名
+    const char*                      target_name_utf8; // 目标子程序/数据类型/程序集名
+    const edk::reflect::attr_kv*     owner_attrs;      // 所属程序集/类的全部扩展属性
+    const edk::reflect::attr_kv*     target_attrs;     // 目标自身的全部扩展属性
+    const attr_hook_param_desc*      params;           // Handler 参数表（非 Handler 为 nullptr）
+    const edk::reflect::struct_desc* target_struct;    // DataType 自身或 Handler 返回值的 ReflectStructDesc
+    attr_hook_invoke_fn              invoke_thunk;     // Handler 通用调用 Thunk（非 Handler 为 nullptr）
+    const void*                      reserved_ptr;     // 预留置 nullptr
+    std::uint32_t                    abi_version;      // kAttrHookAbiVersion (1)
+    std::uint32_t                    struct_size;      // sizeof(attr_hook_registration)
+    std::uint32_t                    target_kind;      // AttrHookTargetKind
+    std::uint32_t                    reg_flags;        // AttrHookRegFlags
+    std::uint32_t                    target_id;        // Handler / DataType / Assembly ID
+    std::uint32_t                    owner_attr_count;
+    std::uint32_t                    target_attr_count;
+    std::uint32_t                    param_count;
+    std::uint32_t                    return_type;      // Handler 返回类型 ID（void 为 0）
+    std::uint32_t                    reserved_u32;     // 置 0
+};
+
+static_assert(sizeof(attr_hook_registration) == 10u * sizeof(void*) + 40u,
+              "edk::attrs::attr_hook_registration must have zero implicit padding");
 
 // 系统内置扩展属性表（JSON 映射属性作为一等系统内置属性内置于此）。
 [[nodiscard]] inline std::span<const attr_schema_item> builtin_attr_schemas() noexcept {

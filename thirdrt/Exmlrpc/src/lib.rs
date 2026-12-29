@@ -108,7 +108,17 @@ mod abi_tests {
             assert_eq!((*ctx_type.element_begin).data_type, SDT_INT_PTR);
 
             let schema = &*crate::attr_schema::attr_schema_table();
+            assert_eq!(schema.abi_version, ATTR_SCHEMA_ABI_VERSION);
+            assert_eq!(schema.struct_size, core::mem::size_of::<AttrSchemaTable>() as u32);
+            assert_eq!(schema.item_size, core::mem::size_of::<AttrSchemaItem>() as u32);
+            assert_eq!(schema.reserved, 0);
             assert_eq!(schema.count, 4);
+            let items = core::slice::from_raw_parts(schema.items, schema.count as usize);
+            for item in items {
+                assert!(!item.name_utf8.is_null());
+                assert_eq!(item.hook_cmd_slot, NO_HOOK_CMD_SLOT);
+                assert_eq!(item.hook_flags, 0);
+            }
         }
 
         // 2. 通过 EDK 原始 ABI 完整走一遍 CreateServer -> Start -> CreateClient -> Connect -> SendSynRequestText -> GetAllClient -> Release
@@ -237,11 +247,20 @@ mod abi_tests {
         edk::host::set_notify_sys(Some(mock_notify_sys));
         crate::rpc_dispatch::clear_declarative_registries();
 
-        // 验证 NAS_GET_ATTR_SCHEMA 回调返回 4 个属性
+        // 验证 NAS_GET_ATTR_SCHEMA 回调返回 4 个属性（v2 ABI）
         let ret_ptr = crate::exmlrpc_on_notify(NotifyLib::NAS_GET_ATTR_SCHEMA, 0, 0);
         assert!(ret_ptr != 0 && ret_ptr != notify_result::ERR);
         let tbl = unsafe { &*(ret_ptr as *const AttrSchemaTable) };
+        assert_eq!(tbl.abi_version, ATTR_SCHEMA_ABI_VERSION);
+        assert_eq!(tbl.struct_size, core::mem::size_of::<AttrSchemaTable>() as u32);
+        assert_eq!(tbl.item_size, core::mem::size_of::<AttrSchemaItem>() as u32);
+        assert_eq!(tbl.reserved, 0);
         assert_eq!(tbl.count, 4);
+
+        // 验证 tokio_handle() 单例幂等
+        let h1 = crate::runtime::tokio_handle();
+        let h2 = crate::runtime::tokio_handle();
+        assert!(core::ptr::eq(h1, h2));
 
         // 验证前缀匹配规则
         assert!(crate::rpc_dispatch::rpc_middleware_matches("", "user.get"));

@@ -1,4 +1,4 @@
-//! 命令注册表（0..=293，槽位 0..=24 对齐原版 internet.fne，25..=293 为扩展类，92 为路由桥接）。
+//! 命令注册表（0..=320，槽位 0..=24 对齐原版 internet.fne，25..=293 为 v3.0 扩展类，92 为路由桥接，294..=320 为 v3.1 原生 HTTP/2 gRPC 扩展与自动挂载钩子）。
 
 #[macro_export]
 macro_rules! define_arc_lifecycle {
@@ -88,6 +88,9 @@ pub mod cron_sched;
 pub mod crypto;
 pub mod ftp_client;
 pub mod ftp_server;
+pub mod grpc_client;
+pub mod grpc_hook;
+pub mod grpc_server;
 pub mod html_parser;
 pub mod http_client;
 pub mod http_request;
@@ -98,7 +101,10 @@ pub mod smtp_client;
 pub mod ws_client;
 pub mod ws_server;
 
-pub const COMMANDS: [edk::CmdEntry; 294] = [
+/// `_gRPC钩子注册` 命令在 `COMMANDS` 表中的固定槽位号（供 `attr_schema.rs` 的 `@gRPC方法` `hook_cmd_slot` 引用）。
+pub const GRPC_HOOK_CMD_SLOT: i32 = 320;
+
+pub const COMMANDS: [edk::CmdEntry; 321] = [
     // ---- 原版 internet.fne 兼容区：槽位 0..=24（严禁移动顺序）----
     fn_connect_smtp_server::CMD,
     fn_disconnect_smtp_server::CMD,
@@ -398,4 +404,34 @@ pub const COMMANDS: [edk::CmdEntry; 294] = [
     ftp_server::get_port::CMD,
     ftp_server::get_online_count::CMD,
     ftp_server::get_last_error::CMD,
+    // ---- v3.1 原生 HTTP/2 gRPC 服务器 (294..=303) ----
+    grpc_server::ctor::CMD,
+    grpc_server::dtor::CMD,
+    grpc_server::copy::CMD,
+    grpc_server::start::CMD,
+    grpc_server::stop::CMD,
+    grpc_server::is_running::CMD,
+    grpc_server::get_port::CMD,
+    grpc_server::get_method_count::CMD,
+    grpc_server::get_methods_json::CMD,
+    grpc_server::get_last_error::CMD,
+    // ---- v3.1 原生 HTTP/2 gRPC 客户端 (304..=319) ----
+    grpc_client::ctor::CMD,
+    grpc_client::dtor::CMD,
+    grpc_client::copy::CMD,
+    grpc_client::connect::CMD,
+    grpc_client::set_header::CMD,
+    grpc_client::clear_headers::CMD,
+    grpc_client::set_timeout::CMD,
+    grpc_client::set_insecure_tls::CMD,
+    grpc_client::call_bytes::CMD,
+    grpc_client::async_call_bytes::CMD,
+    grpc_client::call_struct::CMD,
+    grpc_client::get_last_status::CMD,
+    grpc_client::get_last_message::CMD,
+    grpc_client::get_response_metadata_json::CMD,
+    grpc_client::get_last_error::CMD,
+    grpc_client::close::CMD,
+    // ---- v3.1 声明式 @gRPC方法 启动期自动注册钩子槽位 (320) ----
+    grpc_hook::CMD,
 ];

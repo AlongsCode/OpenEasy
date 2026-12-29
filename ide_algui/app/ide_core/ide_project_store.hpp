@@ -432,10 +432,12 @@ bool load_project_from_file(const std::string& path_utf8,
                             LoadProjectInfo* out_info = nullptr);
 
 // 构造可被 easycl 直接编译的标准空白工程（Windows 窗口/控制台/DLL/模块、Linux 控制台/模块）
+// entry_preference: 仅对 Windows 窗口程序生效（1 = 通过“_启动窗口”启动，2 = 通过“_启动子程序”启动）
 bool create_new_project(ProjectTemplateKind kind,
                         const std::string& project_name_utf8,
                         const CoreLibraryMeta& core_meta,
-                        IdeProjectDoc& out_doc);
+                        IdeProjectDoc& out_doc,
+                        uint32_t entry_preference = 1u);
 
 // 将设计器活体窗体（位置、尺寸、锁定态、新增组件、ITF_GET_ALL_PROPERTY_DATA 属性流）同步回 eobjparse::Project
 bool sync_form_units_to_project(IdeProjectDoc& doc,

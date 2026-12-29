@@ -206,6 +206,8 @@ struct SdkAttrSchemaMeta {
     uint8_t     value_kind = 0;
     uint8_t     origin = 0;
     uint16_t    flags = 0;
+    int32_t     hook_cmd_slot = edk::attrs::kNoHookCmdSlot;
+    uint32_t    hook_flags = 0;
 };
 
 inline SdkAttrSchemaMeta make_sdk_attr_schema(const edk::attrs::attr_schema_item& item,
@@ -224,6 +226,8 @@ inline SdkAttrSchemaMeta make_sdk_attr_schema(const edk::attrs::attr_schema_item
     sm.value_kind     = item.value_kind;
     sm.origin         = item.origin;
     sm.flags          = item.flags;
+    sm.hook_cmd_slot  = item.hook_cmd_slot;
+    sm.hook_flags     = item.hook_flags;
     return sm;
 }
 
@@ -297,6 +301,12 @@ public:
                                   std::vector<SdkAttrSchemaMeta> attr_schemas = {},
                                   std::optional<edk::platform::TableSnapshot> platform_table = std::nullopt,
                                   bool rebuild_now = true);
+
+    // 从另一 SdkMetadataIndex 拷贝单个已加载支持库槽位到 dst_slot（重映射库内类型/常量槽号）
+    bool copy_library_slot(const SdkMetadataIndex& src,
+                           uint16_t src_slot,
+                           uint16_t dst_slot,
+                           bool rebuild_now = true);
 
     // 移除单个非核心支持库槽位或清空全部扩展支持库（slot >= 1）
     void remove_library_metadata(uint16_t lib_slot, bool rebuild_now = true);

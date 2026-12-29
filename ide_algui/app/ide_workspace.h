@@ -1121,14 +1121,49 @@ struct IntelliSenseOverlay {
     }
 };
 
-//  3b) VS 2026 / MFC TipWnd 风格实时参数签名提示浮层（Signature Help Overlay）
-//      固定锚定在光标正上方，支持活动参数高亮/方括号强调，与下方 IntelliSense 零重叠
+//  3b) VS 2026 风格实时参数签名提示浮层（Signature Help Overlay）
+//      默认显示在当前语句行下方，不遮挡上方代码；当下方有补全浮窗时优先停靠在其右侧，零重叠
+
+inline std::vector<std::string> wrap_hover_text_lines(alg_window win, alg_widget widget,
+                                                      std::string_view text,
+                                                      float max_w, size_t max_lines);
+
+inline std::string format_signature_help_desc(const core::SignatureHelpResult& sig, bool& out_warn) {
+    out_warn = false;
+    const int32_t nparams = static_cast<int32_t>(sig.params.size());
+    const int32_t eff_active = (sig.variadic && nparams > 0)
+        ? std::min(sig.active_param, nparams - 1) : sig.active_param;
+    std::string desc;
+    if (nparams == 0) {
+        desc = "无参数调用";
+    } else if (eff_active >= 0 && eff_active < nparams) {
+        const auto& ap = sig.params[static_cast<size_t>(eff_active)];
+        desc = "参数 " + std::to_string(sig.active_param + 1) + "/" + std::to_string(nparams) +
+               " · " + ap.name;
+        if (!ap.type_name.empty()) desc += " (" + ap.type_name + ")";
+        if (!ap.flags.empty()) desc += " [" + ap.flags + "]";
+        if (!ap.remark.empty()) desc += " — " + ap.remark;
+    } else {
+        desc = "当前为第 " + std::to_string(sig.active_param + 1) +
+               " 个实参（声明共 " + std::to_string(nparams) + " 个参数）";
+        out_warn = true;
+    }
+    if (!sig.english.empty()) {
+        desc += "   · " + sig.english;
+    }
+    if (!sig.kind_tag.empty()) {
+        desc += "   [" + sig.kind_tag + "]";
+    }
+    return desc;
+}
 
 inline constexpr uint32_t kSignatureTipMagic = 0x53494754u; // "SIGT"
 
 struct SignatureTipState {
     uint32_t                  magic = 0;
     core::SignatureHelpResult sig;
+    std::vector<std::string>  desc_lines;
+    bool                      desc_warn = false;
     bool                      light_theme = false;
     alg_spring                fade{};
     alg_spring                pill_x{};
@@ -1330,34 +1365,25 @@ inline int32_t ALG_CALL signature_tip_proc(alg_widget self, int32_t event,
     if (sig.variadic) draw_seg(", ...", muted, 400);
     draw_seg(")", muted, 400);
 
-    // 第 2 行：当前活动参数说明 + 来源标签
+    // 第 2 行起：当前活动参数说明 + 来源标签（自动软换行，避免右侧截断半个字符）
     const float y2 = b.y + 30.0f;
-    const float h2 = 19.0f;
-    std::string desc;
-    alg_color desc_fg = muted;
-    if (nparams == 0) {
-        desc = "无参数调用";
-    } else if (eff_active >= 0 && eff_active < nparams) {
-        const auto& ap = sig.params[static_cast<size_t>(eff_active)];
-        desc = "参数 " + std::to_string(sig.active_param + 1) + "/" + std::to_string(nparams) +
-               " · " + ap.name;
-        if (!ap.type_name.empty()) desc += " (" + ap.type_name + ")";
-        if (!ap.flags.empty()) desc += " [" + ap.flags + "]";
-        if (!ap.remark.empty()) desc += " — " + ap.remark;
+    const float line_h2 = 17.5f;
+    const alg_color desc_fg = st->desc_warn ? warn_fg : muted;
+    if (!st->desc_lines.empty()) {
+        float dy = y2;
+        for (const auto& dl : st->desc_lines) {
+            const alg_rect r2{inner.x, dy, inner.w, line_h2};
+            alg_canvas_draw_text_sized(cv, self, dl.c_str(), &r2, desc_fg,
+                                       ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 11.0f);
+            dy += line_h2;
+        }
     } else {
-        desc = "当前为第 " + std::to_string(sig.active_param + 1) +
-               " 个实参（声明共 " + std::to_string(nparams) + " 个参数）";
-        desc_fg = warn_fg;
+        bool fallback_warn = false;
+        const std::string desc = format_signature_help_desc(sig, fallback_warn);
+        const alg_rect r2{inner.x, y2, inner.w, line_h2};
+        alg_canvas_draw_text_sized(cv, self, desc.c_str(), &r2, fallback_warn ? warn_fg : muted,
+                                   ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 11.0f);
     }
-    if (!sig.english.empty()) {
-        desc += "   · " + sig.english;
-    }
-    if (!sig.kind_tag.empty()) {
-        desc += "   [" + sig.kind_tag + "]";
-    }
-    const alg_rect r2{inner.x, y2, inner.w, h2};
-    alg_canvas_draw_text_sized(cv, self, desc.c_str(), &r2, desc_fg,
-                               ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE, 11.0f);
 
     alg_canvas_pop_clip(cv);
     if (use_fade_layer) alg_canvas_pop_layer(cv);
@@ -1408,6 +1434,10 @@ struct SignatureHelpOverlay {
 
     bool is_visible() const {
         return widget != 0 && alg_widget_is_visible(widget) != 0 && state.active;
+    }
+
+    alg_rect bounds() const {
+        return widget ? alg_widget_get_bounds(widget) : alg_rect{};
     }
 
     const core::SignatureHelpResult& current() const { return state; }
@@ -1477,37 +1507,98 @@ struct SignatureHelpOverlay {
             caret = {eb.x + 120.0f, eb.y + 136.0f, 1.0f, 18.0f};
         }
 
-        // 估算完整签名文本宽度，确保常见签名零截断
+        // 估算签名行与说明行所需宽度（说明行自动 1~2 行软换行，既不截断半字又不遮挡上方代码）
         size_t approx_chars = state.callee_name.size() + state.return_type.size() + 12;
         for (const auto& p : state.params) {
             approx_chars += p.name.size() + p.type_name.size() + p.flags.size() + 6;
         }
+        bool desc_warn = false;
+        const std::string desc_full = format_signature_help_desc(state, desc_warn);
+        const float sig_line_w = static_cast<float>(approx_chars) * 6.8f + 72.0f;
+        const float desc_one_w = alg_window_measure_text(win, widget, desc_full.c_str(), 0.0f).w * 0.94f + 36.0f;
         const alg_size ws = alg_window_client_size(win);
-        const float max_w = std::max(360.0f, std::min(700.0f, ws.w - 24.0f));
-        const float pw = std::clamp(static_cast<float>(approx_chars) * 6.8f + 72.0f, 360.0f, max_w);
-        const float ph = 54.0f;
+        const float top_limit = 36.0f;
+        const float bot_limit = std::max(top_limit + 60.0f, ws.h - 28.0f);
+        const float max_w = std::max(340.0f, std::min(680.0f, ws.w - 24.0f));
+        float pw = std::clamp(std::max(sig_line_w, std::min(desc_one_w, 560.0f)), 340.0f, max_w);
 
+        auto layout_for_width = [&](float w, std::vector<std::string>& out_lines) -> float {
+            const float inner_w = std::max(120.0f, w - 24.0f);
+            out_lines = wrap_hover_text_lines(win, widget, desc_full, inner_w, 2);
+            if (out_lines.empty()) out_lines.push_back(desc_full);
+            return 34.0f + static_cast<float>(out_lines.size()) * 17.5f + 6.0f;
+        };
+
+        std::vector<std::string> wrapped_desc;
+        float ph = layout_for_width(pw, wrapped_desc);
+
+        // 对齐 VS / VS Code：
+        // 1) 无补全浮窗时优先放在当前行正下方，绝不遮挡上方已写代码；仅底部空间不足时翻转到上方。
+        // 2) 下方存在补全浮窗时，优先停靠在补全浮窗右侧（必要时温和收窄并换行）或左侧，其次才翻到上方。
         float px = std::clamp(caret.x - 16.0f, 8.0f, std::max(8.0f, ws.w - pw - 10.0f));
-        // 默认锚定在光标正上方，与下方 IntelliSense 弹窗天然零重叠；若 IntelliSense 因贴底翻到上方则避让其上沿
-        float py = caret.y - ph - 6.0f;
-        if (is_overlay && is_overlay->is_visible()) {
+        float py = caret.y + caret.h + 4.0f;
+        const bool has_is = (is_overlay && is_overlay->is_visible());
+        if (has_is) {
             const alg_rect ib = is_overlay->bounds();
-            if (py < ib.y + ib.h && py + ph > ib.y) {
-                if (ib.y - ph - 4.0f >= 36.0f) {
-                    py = ib.y - ph - 4.0f;
+            const bool is_below_caret = (ib.y >= caret.y + caret.h - 4.0f);
+            const float right_x = ib.x + ib.w + 6.0f;
+            const float avail_right = ws.w - 8.0f - right_x;
+            const float avail_left = ib.x - 14.0f;
+            if (is_below_caret) {
+                if (avail_right >= 300.0f) {
+                    const float side_w = std::min(pw, avail_right);
+                    if (side_w < pw) {
+                        pw = side_w;
+                        ph = layout_for_width(pw, wrapped_desc);
+                    }
+                    px = right_x;
+                    py = std::clamp(ib.y, top_limit, std::max(top_limit, bot_limit - ph));
+                } else if (avail_left >= 300.0f) {
+                    const float side_w = std::min(pw, avail_left);
+                    if (side_w < pw) {
+                        pw = side_w;
+                        ph = layout_for_width(pw, wrapped_desc);
+                    }
+                    px = std::max(8.0f, ib.x - pw - 6.0f);
+                    py = std::clamp(ib.y, top_limit, std::max(top_limit, bot_limit - ph));
+                } else if (caret.y - ph - 6.0f >= top_limit) {
+                    py = caret.y - ph - 6.0f;
                 } else {
-                    py = std::min(ws.h - ph - 28.0f, ib.y + ib.h + 4.0f);
+                    py = std::min(bot_limit - ph, ib.y + ib.h + 4.0f);
+                }
+            } else {
+                // 补全浮窗因贴底已翻到光标上方：优先把签名放光标下方；若下方也不足则放补全右侧/左侧
+                if (py + ph > bot_limit) {
+                    if (avail_right >= 300.0f) {
+                        const float side_w = std::min(pw, avail_right);
+                        if (side_w < pw) {
+                            pw = side_w;
+                            ph = layout_for_width(pw, wrapped_desc);
+                        }
+                        px = right_x;
+                        py = std::clamp(ib.y + ib.h - ph, top_limit, std::max(top_limit, bot_limit - ph));
+                    } else if (avail_left >= 300.0f) {
+                        const float side_w = std::min(pw, avail_left);
+                        if (side_w < pw) {
+                            pw = side_w;
+                            ph = layout_for_width(pw, wrapped_desc);
+                        }
+                        px = std::max(8.0f, ib.x - pw - 6.0f);
+                        py = std::clamp(ib.y + ib.h - ph, top_limit, std::max(top_limit, bot_limit - ph));
+                    } else if (ib.y - ph - 4.0f >= top_limit) {
+                        py = ib.y - ph - 4.0f;
+                    }
                 }
             }
+        } else if (py + ph > bot_limit && caret.y - ph - 6.0f >= top_limit) {
+            py = caret.y - ph - 6.0f;
         }
-        if (py < 36.0f) {
-            py = caret.y + caret.h + 4.0f;
-            if (is_overlay && is_overlay->is_visible()) {
-                const alg_rect ib = is_overlay->bounds();
-                if (py < ib.y + ib.h && py + ph > ib.y) {
-                    py = std::min(ws.h - ph - 28.0f, ib.y + ib.h + 4.0f);
-                }
-            }
+        px = std::clamp(px, 8.0f, std::max(8.0f, ws.w - pw - 8.0f));
+        py = std::clamp(py, top_limit, std::max(top_limit, bot_limit - ph));
+
+        if (auto* st = static_cast<SignatureTipState*>(alg_widget_user_data(widget))) {
+            st->desc_lines = std::move(wrapped_desc);
+            st->desc_warn = desc_warn;
         }
 
         if (was_visible) invalidate_overlay_shadow_on_parent(widget);

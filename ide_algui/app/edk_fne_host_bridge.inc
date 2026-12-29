@@ -1478,6 +1478,17 @@ bool EdkFneHost::populate_library_metadata(uint16_t slot, core::SdkMetadataIndex
             }
         }
     }
+    // 6. Extension Attribute Schema Hook Metadata (optional trailing block for backward compatibility)
+    if (rd.ok() && rd.remaining() >= 4u) {
+        const uint32_t hook_n = rd.u32();
+        if (rd.ok() && hook_n == attr_schemas.size() &&
+            rd.remaining() >= static_cast<size_t>(hook_n) * 8u) {
+            for (uint32_t i = 0; i < hook_n && rd.ok(); ++i) {
+                attr_schemas[i].hook_cmd_slot = rd.i32();
+                attr_schemas[i].hook_flags = rd.u32();
+            }
+        }
+    }
     if (!rd.ok()) return false;
     sdk_meta.replace_library_metadata(slot, std::move(cmds), std::move(types), std::move(consts),
                                       std::move(lib_info), std::move(attr_schemas), std::move(platform_table));

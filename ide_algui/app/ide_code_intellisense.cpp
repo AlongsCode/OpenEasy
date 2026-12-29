@@ -351,10 +351,19 @@ void refresh_editor_overlays(IdeApp& app,
                              bool show_all_on_cell_entry) {
     if (app.debug_readonly) return;
     if (!app.window || !ed) return;
+    algui_code_active_param_info active_param{};
+    active_param.struct_size = sizeof(active_param);
+    const bool in_expanded_param =
+        (algui_code_editor_active_param_info(ed, &active_param) != 0 &&
+         active_param.row == row &&
+         active_param.param_index >= 0 &&
+         active_param.callee_utf8[0] != '\0' &&
+         active_param.is_key == 0 &&
+         active_param.editing != 0);
     const bool may_need_sig = (draft.find('(') != std::string_view::npos ||
                                draft.find("（") != std::string_view::npos);
     const bool need_intellisense = update_intellisense && (manual_trigger || app.general_settings.auto_complete);
-    if (!need_intellisense && !may_need_sig) {
+    if (!need_intellisense && !may_need_sig && !in_expanded_param) {
         if (update_intellisense) app.intellisense.hide();
         app.sig_help.hide();
         return;
@@ -416,6 +425,14 @@ void refresh_editor_overlays(IdeApp& app,
                                       force_anchor_fallback, extra_views, caret_byte, &app.intellisense);
     } else {
         app.sig_help.hide();
+    }
+    if (in_expanded_param && !app.sig_help.is_visible()) {
+        std::string syn = std::string(active_param.callee_utf8) + "(";
+        for (int32_t pi = 0; pi < active_param.param_index; ++pi) syn += ", ";
+        app.sig_help.update_for_draft(app.window, ed, app.project_doc.raw, app.active_assembly(),
+                                      &app.sdk_meta, row, 0, syn, app.light_theme,
+                                      force_anchor_fallback, extra_views,
+                                      static_cast<int32_t>(syn.size()), &app.intellisense);
     }
     if (app.intellisense.is_visible() || app.sig_help.is_visible()) {
         app.hover_tip.hide();

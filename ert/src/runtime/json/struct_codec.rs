@@ -6,11 +6,11 @@
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::size_of;
 use core::ptr;
-use core::slice;
 
 use edk::abi::{
     reflect_field_flag, reflect_type, Bool, JsonHandle, JsonKind, ReflectFieldDesc,
-    ReflectStructDesc, REFLECT_ABI_VERSION,
+    ReflectStructDesc, REFLECT_ABI_VERSION, REFLECT_ABI_VERSION_V1, REFLECT_FIELD_DESC_V1_SIZE,
+    REFLECT_STRUCT_DESC_V1_SIZE,
 };
 
 use super::{
@@ -40,15 +40,19 @@ unsafe fn field_json_key<'a>(f: &ReflectFieldDesc) -> &'a str {
 }
 
 #[inline]
-unsafe fn validate_desc(desc: *const ReflectStructDesc) -> Option<&'static ReflectStructDesc> {
+unsafe fn validate_desc(
+    desc: *const ReflectStructDesc,
+) -> Option<(&'static ReflectStructDesc, usize)> {
     if desc.is_null() {
         set_last_error("结构体描述表指针为空");
         return None;
     }
     let d = &*desc;
-    if d.abi_version != REFLECT_ABI_VERSION
-        || (d.struct_size as usize) < size_of::<ReflectStructDesc>()
-    {
+    let is_v2 = d.abi_version >= REFLECT_ABI_VERSION
+        && (d.struct_size as usize) >= size_of::<ReflectStructDesc>();
+    let is_v1 = d.abi_version == REFLECT_ABI_VERSION_V1
+        && (d.struct_size as usize) >= REFLECT_STRUCT_DESC_V1_SIZE;
+    if !is_v1 && !is_v2 {
         set_last_error("结构体描述表 ABI 版本不兼容");
         return None;
     }
@@ -56,7 +60,18 @@ unsafe fn validate_desc(desc: *const ReflectStructDesc) -> Option<&'static Refle
         set_last_error("结构体描述表成员数组指针为空");
         return None;
     }
-    Some(d)
+    let stride = if is_v2 && (d.field_size as usize) >= REFLECT_FIELD_DESC_V1_SIZE {
+        d.field_size as usize
+    } else {
+        REFLECT_FIELD_DESC_V1_SIZE
+    };
+    Some((d, stride))
+}
+
+#[inline]
+unsafe fn field_at<'a>(desc: &'a ReflectStructDesc, stride: usize, idx: usize) -> &'a ReflectFieldDesc {
+    let base = (desc.fields as *const u8).add(idx * stride);
+    &*(base as *const ReflectFieldDesc)
 }
 
 unsafe fn alloc_host_text(s: &str) -> *mut c_char {
@@ -323,24 +338,21 @@ unsafe fn struct_to_node_inner(
         set_last_error("结构体序列化嵌套层数超过上限");
         return None;
     }
-    let desc = validate_desc(desc_ptr)?;
+    let (desc, field_stride) = validate_desc(desc_ptr)?;
     if struct_ptr.is_null() {
         return Some(NodePtr::new_null());
     }
 
     let base = struct_ptr as *const u8;
-    let fields = if desc.field_count == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(desc.fields, desc.field_count as usize)
-    };
+    let field_count = desc.field_count as usize;
 
     let mut obj = Box::new(JsonNode::new_null());
     obj.kind = JsonKind::OBJECT;
-    obj.obj_entries.reserve(fields.len());
-    obj.obj_index.reserve(fields.len());
+    obj.obj_entries.reserve(field_count);
+    obj.obj_index.reserve(field_count);
 
-    for f in fields {
+    for fi in 0..field_count {
+        let f = field_at(desc, field_stride, fi);
         if (f.flags & reflect_field_flag::IGNORE_JSON) != 0 {
             continue;
         }
@@ -899,7 +911,7 @@ unsafe fn node_to_struct_inner(
         set_last_error("结构体反序列化嵌套层数超过上限");
         return false;
     }
-    let Some(desc) = validate_desc(desc_ptr) else {
+    let Some((desc, field_stride)) = validate_desc(desc_ptr) else {
         return false;
     };
     if struct_ptr.is_null() {
@@ -912,13 +924,10 @@ unsafe fn node_to_struct_inner(
     }
 
     let base = struct_ptr as *mut u8;
-    let fields = if desc.field_count == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(desc.fields, desc.field_count as usize)
-    };
+    let field_count = desc.field_count as usize;
 
-    for f in fields {
+    for fi in 0..field_count {
+        let f = field_at(desc, field_stride, fi);
         if (f.flags & (reflect_field_flag::IGNORE_JSON | reflect_field_flag::READ_ONLY)) != 0 {
             continue;
         }
@@ -1240,6 +1249,9 @@ mod tests {
                 type_kind: reflect_type::TEXT,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
             ReflectFieldDesc {
                 name_utf8: c"邮编".as_ptr(),
@@ -1251,6 +1263,9 @@ mod tests {
                 type_kind: reflect_type::INT,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
         ];
         let addr_desc = ReflectStructDesc {
@@ -1264,6 +1279,9 @@ mod tests {
             byte_size: size_of::<TestAddr>() as u32,
             field_count: addr_fields.len() as u32,
             flags: 0,
+            attrs: ptr::null(),
+            attr_count: 0,
+            field_size: size_of::<ReflectFieldDesc>() as u32,
         };
         let user_fields = [
             ReflectFieldDesc {
@@ -1276,6 +1294,9 @@ mod tests {
                 type_kind: reflect_type::TEXT,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
             ReflectFieldDesc {
                 name_utf8: c"密码".as_ptr(),
@@ -1287,6 +1308,9 @@ mod tests {
                 type_kind: reflect_type::TEXT,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
             ReflectFieldDesc {
                 name_utf8: c"昵称".as_ptr(),
@@ -1298,6 +1322,9 @@ mod tests {
                 type_kind: reflect_type::TEXT,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
             ReflectFieldDesc {
                 name_utf8: c"年龄".as_ptr(),
@@ -1309,6 +1336,9 @@ mod tests {
                 type_kind: reflect_type::INT,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
             ReflectFieldDesc {
                 name_utf8: c"等级".as_ptr(),
@@ -1320,6 +1350,9 @@ mod tests {
                 type_kind: reflect_type::BYTE,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
             ReflectFieldDesc {
                 name_utf8: c"启用".as_ptr(),
@@ -1331,6 +1364,9 @@ mod tests {
                 type_kind: reflect_type::BOOL,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
             ReflectFieldDesc {
                 name_utf8: c"地址".as_ptr(),
@@ -1342,6 +1378,9 @@ mod tests {
                 type_kind: reflect_type::STRUCT,
                 array_dims: 0,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
             ReflectFieldDesc {
                 name_utf8: c"分数".as_ptr(),
@@ -1353,6 +1392,9 @@ mod tests {
                 type_kind: reflect_type::INT,
                 array_dims: 1,
                 reserved: 0,
+                attrs: ptr::null(),
+                attr_count: 0,
+                reserved2: 0,
             },
         ];
         let user_desc = ReflectStructDesc {
@@ -1366,6 +1408,9 @@ mod tests {
             byte_size: size_of::<TestUser>() as u32,
             field_count: user_fields.len() as u32,
             flags: 0,
+            attrs: ptr::null(),
+            attr_count: 0,
+            field_size: size_of::<ReflectFieldDesc>() as u32,
         };
 
         unsafe {

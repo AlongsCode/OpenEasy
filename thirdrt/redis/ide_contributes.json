@@ -1,0 +1,79 @@
+{
+  "attrBadges": [
+    {
+      "attr": "订阅频道",
+      "badge": "SUB",
+      "color": "#EF4444"
+    },
+    {
+      "attr": "Redis前缀",
+      "badge": "RDS",
+      "color": "#DC2626"
+    }
+  ],
+  "insertItems": [
+    {
+      "id": "redis.newSubscribeHandler",
+      "label": "插入频道订阅子程序...",
+      "submenu": "Redis支持库",
+      "fields": [
+        {
+          "key": "name",
+          "label": "子程序名",
+          "kind": "text",
+          "default_value": "处理频道消息",
+          "enum_options": []
+        },
+        {
+          "key": "channel",
+          "label": "订阅频道/模式",
+          "kind": "text",
+          "default_value": "events:*",
+          "enum_options": []
+        },
+        {
+          "key": "async",
+          "label": "异步子程序",
+          "kind": "bool",
+          "default_value": "真",
+          "enum_options": []
+        }
+      ],
+      "template_lines": [
+        ".子程序 {{name}}, , 公开, Redis 频道订阅处理",
+        ".属性 @订阅频道, \"{{channel}}\"",
+        "{{#if async}}.属性 @异步, 真{{/if}}",
+        ".参数 频道, 文本型",
+        ".参数 消息, 文本型",
+        "' 在此编写订阅消息处理代码"
+      ]
+    },
+    {
+      "id": "redis.newCacheEntity",
+      "label": "插入缓存数据类型...",
+      "submenu": "Redis支持库",
+      "fields": [
+        {
+          "key": "name",
+          "label": "数据类型名",
+          "kind": "text",
+          "default_value": "用户缓存",
+          "enum_options": []
+        },
+        {
+          "key": "prefix",
+          "label": "Redis 键前缀",
+          "kind": "text",
+          "default_value": "user:",
+          "enum_options": []
+        }
+      ],
+      "template_lines": [
+        ".数据类型 {{name}}, 公开, Redis 缓存结构",
+        "{{#if prefix}}    .属性 @Redis前缀, \"{{prefix}}\"{{/if}}",
+        "    .成员 编号, 长整数型, , , 唯一标识",
+        "    .成员 名称, 文本型, , , 名称"
+      ]
+    }
+  ]
+}

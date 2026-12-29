@@ -1169,6 +1169,67 @@ Result run_unit_tests() {
                 proj.program.dataTypes.front().memberList[1].name.empty(),
                 "剥名 .ec 仅应持久化被引用的无名结构成员合成名");
         }
+        // 12. 导出/格式化同名冲突自动补 :: 限定（如 用户子程序 全部关闭 与 ert::全部关闭 撞名）
+        {
+            Project cproj;
+            cproj.hasSystemInfo = true;
+            cproj.systemInfo.charset = eobjparse::text::Charset::Utf8;
+            cproj.systemInfo.target = sec::CompileTarget::WindowsForm;
+            cproj.systemInfo.fileType = sec::FileType::Source;
+            cproj.hasProgram = true;
+            cproj.program.libraries = {{.guid = edk::abi::kErtLibraryGuid, .wellFormed = true, .file = "ert"}};
+
+            core::SdkMetadataIndex csdk;
+            const u16 win_os = edk::abi::cmd_os(edk::abi::os_win);
+            core::SdkCommandMeta sdk_close;
+            sdk_close.library_slot = 0u;
+            sdk_close.command_id = 311u;
+            sdk_close.state = win_os;
+            sdk_close.category = 8;
+            sdk_close.name = "全部关闭";
+            sdk_close.english = "CloseAll";
+            core::SdkCommandMeta sdk_unique;
+            sdk_unique.library_slot = 0u;
+            sdk_unique.command_id = 312u;
+            sdk_unique.state = win_os;
+            sdk_unique.category = 8;
+            sdk_unique.name = "唯一库命令";
+            sdk_unique.english = "UniqueSdkCmd";
+            csdk.replace_library_metadata(
+                0u, {sdk_close, sdk_unique}, {}, {},
+                {.slot = 0u, .file_stem = "ert", .name = "Easy Runtime", .guid = edk::abi::kErtLibraryGuid,
+                 .state = static_cast<u32>(win_os) << 16});
+
+            cproj.program.assemblies.push_back({.id = 0x09000001u, .name = "系统常规程序集", .members = {0x04000001u, 0x04000002u}});
+            cproj.program.assemblies.push_back({.id = 0x19000002u, .owner = 0x52000001u, .name = "窗口程序集1", .members = {0x04000003u}});
+            cproj.program.assemblies.push_back({.id = 0x49000003u, .name = "工具类", .members = {0x04000004u}});
+
+            cproj.program.handlers.push_back({.id = 0x04000001u, .assembly = 0x09000001u, .flags = 8u, .name = "全部关闭"});
+            cproj.program.handlers.push_back({.id = 0x04000002u, .assembly = 0x09000001u, .flags = 8u, .name = "普通子程序"});
+            cproj.program.handlers.push_back({.id = 0x04000004u, .assembly = 0x49000003u, .flags = 8u, .name = "全部关闭"});
+
+            auto& caller = cproj.program.handlers.emplace_back(
+                sec::Handler{.id = 0x04000003u, .assembly = 0x19000002u, .name = "_全部关闭_被选择"});
+            auto s1 = make_call_stmt(0x04000001u, eobjparse::program::CallLibrary::kUserSubprogram, {});
+            auto s2 = make_call_stmt(311u, 0u, {});
+            auto s3 = make_call_stmt(0x04000002u, eobjparse::program::CallLibrary::kUserSubprogram, {});
+            auto s4 = make_call_stmt(312u, 0u, {});
+            caller.code.statements.insert(caller.code.statements.end(), s1.begin(), s1.end());
+            caller.code.statements.insert(caller.code.statements.end(), s2.begin(), s2.end());
+            caller.code.statements.insert(caller.code.statements.end(), s3.begin(), s3.end());
+            caller.code.statements.insert(caller.code.statements.end(), s4.begin(), s4.end());
+
+            const std::string formatted = ec::core::format_assembly_source(cproj, 1u, &csdk);
+            REQ(formatted.contains("系统常规程序集::全部关闭 ()"), "与库命令撞名的用户子程序未补程序集限定前缀");
+            REQ(formatted.contains("ert::全部关闭 ()"), "与用户子程序撞名的库命令未补支持库限定前缀");
+            REQ(formatted.contains("\n普通子程序 ()") && !formatted.contains("系统常规程序集::普通子程序"),
+                "无冲突的用户子程序不应冗余加前缀");
+            REQ(formatted.contains("\n唯一库命令 ()") && !formatted.contains("ert::唯一库命令"),
+                "无冲突的库命令不应冗余加前缀");
+            core::CodeCommitResult cr;
+            REQ(core::commit_assembly_source(cproj, 1u, formatted, csdk, cr) && cr.ok,
+                "格式化后的冲突消歧源码应能通过 IDE 语句编译回写");
+        }
     }
     return {};
 }

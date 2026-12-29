@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <edk/abi.hpp>
+#include <edk/attributes.hpp>
 #include "easyc/program/model.hpp"
 #include "easyc/types.hpp"
 
@@ -102,6 +103,9 @@ struct LibraryAttrSchema {
     u32 targetMask = 0;
     u8 valueKind = 0;
     u16 flags = 0;
+    i32 hookCmdSlot = edk::attrs::kNoHookCmdSlot;
+    u32 hookFlags = 0;
+    u32 libraryIndex = 0xFFFFFFFFu;
 };
 
 // 成员事件接收 EVENT_NOTIFY2 适配器地址，普通子程序地址仍须满足原生导出签名。

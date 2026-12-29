@@ -1,0 +1,53 @@
+{
+  "attrBadges": [
+    {
+      "attr": "数据表",
+      "badge": "SQL",
+      "color": "#0EA5E9"
+    },
+    {
+      "attr": "主键",
+      "badge": "PK",
+      "color": "#F59E0B"
+    },
+    {
+      "attr": "列名",
+      "badge": "COL",
+      "color": "#10B981"
+    }
+  ],
+  "insertItems": [
+    {
+      "id": "esql.newEntity",
+      "label": "插入数据表实体...",
+      "submenu": "统一数据库支持库",
+      "fields": [
+        {
+          "key": "name",
+          "label": "实体类型名",
+          "kind": "text",
+          "default_value": "用户实体",
+          "enum_options": []
+        },
+        {
+          "key": "table",
+          "label": "数据表名",
+          "kind": "text",
+          "default_value": "users",
+          "enum_options": []
+        }
+      ],
+      "template_lines": [
+        ".数据类型 {{name}}, 公开, 数据库表实体",
+        "    .属性 @数据表, \"{{table}}\"",
+        "    .成员 编号, 长整数型, , , 自增主键",
+        "        .属性 @主键, 真",
+        "        .属性 @自增, 真",
+        "        .属性 @列名, \"id\"",
+        "    .成员 名称, 文本型, , , 名称",
+        "        .属性 @非空, 真",
+        "        .属性 @列名, \"name\""
+      ]
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "tools": [
+    {
+      "id": "eproto.compileProto",
+      "label": "编译 .proto 为易语言数据类型...",
+      "location": "projectTree",
+      "ext": ".proto",
+      "executable": {
+        "win-x64": "tools/eproto-gen.exe",
+        "linux-x64": "tools/eproto-gen"
+      },
+      "command": "--input \"{{inputFile}}\" --out-dir \"{{outDir}}\" --format ez",
+      "permissions": [
+        "readProject",
+        "writeProject"
+      ]
+    }
+  ],
+  "attrBadges": [
+    {
+      "attr": "PB包名",
+      "badge": "PB",
+      "color": "#3B82F6"
+    },
+    {
+      "attr": "字段号",
+      "badge": "TAG",
+      "color": "#6366F1"
+    }
+  ],
+  "insertItems": [
+    {
+      "id": "eproto.newMessage",
+      "label": "插入 Protobuf 数据类型...",
+      "submenu": "Protobuf支持库",
+      "fields": [
+        {
+          "key": "name",
+          "label": "消息名称",
+          "kind": "text",
+          "default_value": "用户消息",
+          "enum_options": []
+        },
+        {
+          "key": "package",
+          "label": "PB 包名",
+          "kind": "text",
+          "default_value": "demo.v1",
+          "enum_options": []
+        }
+      ],
+      "template_lines": [
+        ".数据类型 {{name}}, 公开, Protobuf 消息",
+        "{{#if package}}    .属性 @PB包名, \"{{package}}\"{{/if}}",
+        "    .成员 编号, 长整数型, , , 字段 1",
+        "        .属性 @字段号, 1",
+        "    .成员 名称, 文本型, , , 字段 2",
+        "        .属性 @字段号, 2"
+      ]
+    }
+  ]
+}

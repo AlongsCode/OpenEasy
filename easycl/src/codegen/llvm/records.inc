@@ -553,20 +553,43 @@ struct RecordEmitter : IrTypes {
         std::ostringstream out;
         const u32 ptrBytes = target.pointerBytes();
         const char *ptrAlign = target.is64Bit() ? "8" : "4";
-        const u32 descSize = 4u * ptrBytes + 24u;
-        out << "%EasyFieldDesc = type { ptr, ptr, ptr, i32, i32, i32, i8, i8, i16 }\n"
-               "%EasyStructDesc = type { ptr, ptr, ptr, ptr, i32, i32, i32, i32, i32, i32 }\n";
+        const u32 fieldSize = 4u * ptrBytes + 24u;
+        const u32 descSize  = 5u * ptrBytes + 32u;
+        out << "%EasyFieldDesc = type { ptr, ptr, ptr, i32, i32, i32, i8, i8, i16, ptr, i32, i32 }\n"
+               "%EasyStructDesc = type { ptr, ptr, ptr, ptr, i32, i32, i32, i32, i32, i32, ptr, i32, i32 }\n";
         size_t strIdx = 0;
+        size_t attrArrIdx = 0;
         auto emitUtf8Str = [&](std::string_view utf8) -> string {
             const string sym = std::format("@.easy_rstr_{}", strIdx++);
             out << sym << " = private unnamed_addr constant [" << (utf8.size() + 1)
                 << " x i8] c\"" << llvmBytes(utf8) << "\\00\", align 1\n";
             return sym;
         };
+        auto emitAttrKvArray = [&](u32 targetId, u32 ownerId) -> std::pair<string, u32> {
+            if (!input.extendedAttributes) return {"null", 0u};
+            const auto found = input.extendedAttributes->FindForTarget(targetId, ownerId);
+            if (found.empty()) return {"null", 0u};
+            std::vector<string> kvEntries;
+            kvEntries.reserve(found.size());
+            for (const auto *ea : found) {
+                if (!ea || ea->name.empty()) continue;
+                const string kSym = emitUtf8Str(ea->name);
+                const string vSym = emitUtf8Str(ea->value);
+                kvEntries.push_back(std::format("%EasyAttrKv {{ ptr {}, ptr {} }}", kSym, vSym));
+            }
+            if (kvEntries.empty()) return {"null", 0u};
+            const string arrSym = std::format("@.easy_rattrs_{}", attrArrIdx++);
+            out << arrSym << " = private constant [" << kvEntries.size() << " x %EasyAttrKv] [\n";
+            for (size_t i = 0; i < kvEntries.size(); ++i)
+                out << (i ? ",\n  " : "  ") << kvEntries[i];
+            out << "\n], align " << ptrAlign << "\n";
+            return {arrSym, static_cast<u32>(kvEntries.size())};
+        };
         for (u32 id : structDescOrder) {
             const auto dtIt = std::ranges::find(model.dataTypes, id, &program::DataType::id);
             const string dtName = (dtIt != model.dataTypes.end()) ? dtIt->name : std::format("Struct_{:08X}", id);
             const string dtNameSym = emitUtf8Str(dtName);
+            const auto [dtAttrsSym, dtAttrsCnt] = emitAttrKvArray(id, 0u);
             const auto &lay = layout(id);
             const auto &fields = lay.fields;
 
@@ -599,6 +622,7 @@ struct RecordEmitter : IrTypes {
                         }
                     }
                 }
+                const auto [fAttrsSym, fAttrsCnt] = emitAttrKvArray(f.id, id);
 
                 const string fNameSym = emitUtf8Str(f.name);
                 const string jNameSym = (jsonName == f.name) ? fNameSym : emitUtf8Str(jsonName);
@@ -608,10 +632,11 @@ struct RecordEmitter : IrTypes {
                 const u8 dims = f.dimensions;
 
                 fieldEntries.push_back(std::format(
-                    "%EasyFieldDesc {{ ptr {}, ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, i8 {}, i8 {}, i16 0 }}",
+                    "%EasyFieldDesc {{ ptr {}, ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, i8 {}, i8 {}, i16 0, ptr {}, i32 {}, i32 0 }}",
                     fNameSym, jNameSym, subDescSym,
                     static_cast<i32>(curOffset), static_cast<i32>(elemBytes), static_cast<i32>(fflags),
-                    static_cast<unsigned>(kind), static_cast<unsigned>(dims)));
+                    static_cast<unsigned>(kind), static_cast<unsigned>(dims),
+                    fAttrsSym, fAttrsCnt));
                 curOffset += slotBytes;
             }
             const u32 byteSize = curOffset == 0u ? 4u : curOffset;
@@ -633,7 +658,11 @@ struct RecordEmitter : IrTypes {
                 << ", i32 " << static_cast<i32>(id)
                 << ", i32 " << byteSize
                 << ", i32 " << fieldEntries.size()
-                << ", i32 0 }, align " << ptrAlign << "\n";
+                << ", i32 0"
+                << ", ptr " << dtAttrsSym
+                << ", i32 " << dtAttrsCnt
+                << ", i32 " << fieldSize
+                << " }, align " << ptrAlign << "\n";
         }
         return out.str();
     }

@@ -6,6 +6,13 @@ license.workspace = true
 authors.workspace = true
 description = "Rust SDK for building Easy Language support libraries (.fne and _static.lib) on x86 and x64."
 
+[features]
+default = []
+tokio-rt = ["dep:tokio"]
+rustls-ring = ["dep:rustls"]
+
 [dependencies]
 edk-abi = { path = "../edk-abi" }
 edk-macros = { path = "../edk-macros" }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }

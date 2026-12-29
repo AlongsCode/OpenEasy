@@ -25,27 +25,11 @@ use tokio::sync::{mpsc, oneshot};
 // ============================================================================
 
 pub fn tokio_rt() -> &'static tokio::runtime::Runtime {
-    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .worker_threads(
-                std::thread::available_parallelism()
-                    .map(|n| n.get().clamp(2, 16))
-                    .unwrap_or(4),
-            )
-            .thread_name("enet-tokio")
-            .build()
-            .expect("enet: create tokio multi-thread runtime")
-    })
+    edk::tokio_rt::init_idempotent("enet-tokio", edk::tokio_rt::RuntimeProfile::IoServer)
 }
 
 pub fn ensure_rustls_provider() {
-    static INIT: OnceLock<()> = OnceLock::new();
-    INIT.get_or_init(|| {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
+    edk::tokio_rt::ensure_rustls_ring_provider();
 }
 
 // ============================================================================

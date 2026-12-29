@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+exclude = ["tools/eproto-gen"]
+
+[package]
+name = "eproto"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "eproto"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = []
+static-lib = []
+
+[dependencies]
+edk = { path = "../../edk/rust/crates/edk" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

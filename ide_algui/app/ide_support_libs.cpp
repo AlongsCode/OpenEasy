@@ -186,9 +186,12 @@ void ensure_libraries_trusted(IdeApp& app, const std::string& context_title,
         return;
     }
     const alg_window owner = owner_win ? owner_win : app.window;
+    // 注意：切勿在同一次函数调用实参列表里同时传 untrusted 和 [items = std::move(untrusted)]，
+    // MSVC 按从右到左求值实参会导致弹窗收到被掏空的空列表（显示“检测到 0 个”）。
+    auto items_for_cb = untrusted;
     open_lib_trust_confirm_dialog(
         app.engine, owner, context_title, untrusted, allow_safe_view,
-        [&app, items = std::move(untrusted), cb = std::move(on_decision)](int decision) mutable {
+        [&app, items = std::move(items_for_cb), cb = std::move(on_decision)](int decision) mutable {
             if (decision == 2) {
                 grant_libraries_trust(app, items, /*persist=*/true);
                 log_out(app, ALG_CONSOLE_INFO,
@@ -728,6 +731,7 @@ void refresh_offline_meta_catalog(IdeApp& app) {
     }
     g_meta_catalog_cache = MetaCatalogScanCache{&app, lib_dir, proj_dir, had_proj_meta};
     rebuild_insert_menu(app);
+    rebuild_tools_menu(app);
 }
 
 
@@ -781,6 +785,7 @@ bool change_support_lib_directory(IdeApp& app, const std::string& new_dir_utf8,
     rebuild_toolbox(app);
     refresh_all_code_editor_syntax_words(app);
     rebuild_insert_menu(app);
+    rebuild_tools_menu(app);
     out_msg = "已切换支持库目录至: " + new_dir_utf8 + "（扫描到 " +
               std::to_string(app.fne_host.scanned_libraries().size()) + " 个支持库）";
     log_out(app, ALG_CONSOLE_INFO, out_msg);
@@ -1141,6 +1146,7 @@ bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>
         rebuild_toolbox(app);
         refresh_all_code_editor_syntax_words(app);
         rebuild_insert_menu(app);
+        rebuild_tools_menu(app);
         if (!app.fne_host.live_units().empty()) {
             if (app.selected_live_unit >= app.fne_host.live_units().size()) {
                 app.selected_live_unit = 0;
@@ -1181,6 +1187,7 @@ void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, 
         rebuild_toolbox(app);
         refresh_all_code_editor_syntax_words(app);
         rebuild_insert_menu(app);
+        rebuild_tools_menu(app);
         return;
     }
 
@@ -1342,6 +1349,7 @@ void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, 
     rebuild_toolbox(app);
     refresh_all_code_editor_syntax_words(app);
     rebuild_insert_menu(app);
+    rebuild_tools_menu(app);
 }
 
 
@@ -1562,6 +1570,7 @@ bool reload_library_slot_after_install(
     rebuild_toolbox(app);
     refresh_all_code_editor_syntax_words(app);
     rebuild_insert_menu(app);
+    rebuild_tools_menu(app);
     if (!app.fne_host.live_units().empty()) {
         if (app.selected_live_unit >= app.fne_host.live_units().size()) {
             app.selected_live_unit = 0;

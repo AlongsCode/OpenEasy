@@ -372,6 +372,8 @@ struct IdeApp {
     alg_widget module_quick_btn = 0;
     std::shared_ptr<void> module_quick_state;
     alg_widget theme_switch =  0;
+    alg_widget theme_worm =  0;
+    std::string last_builtin_dark_scheme;
     alg_widget statusbar =  0;
 
     // Dock 槽
@@ -576,6 +578,7 @@ struct IdeApp {
     alg_widget                 build_menu = 0;
     int32_t                    build_menu_epk_id = -1;
     int32_t                    build_menu_android_id = -1;
+    alg_widget                 tools_menu = 0;
     std::unordered_map<int32_t, std::function<void()>> prog_menu_actions;
     std::unordered_map<alg_widget, std::unordered_map<int32_t, std::function<void()>>> top_menu_actions;
     std::vector<std::pair<alg_widget, int32_t>> edit_menu_items;
@@ -699,6 +702,10 @@ struct IdeApp {
     struct DesktopBuildWorker;
     std::shared_ptr<DesktopBuildWorker>            desktop_build_worker;
 
+    // 后台支持库 Tier-2 插件工具异步执行宿主生命周期守卫
+    struct PluginToolHostState;
+    std::shared_ptr<PluginToolHostState>           plugin_tool_host;
+
     // 鼠标手势跟踪状态（右键拖拽 >=36px 执行导航/标签/切换动作，不影响普通右键菜单）
     alg_timer                                      gesture_timer = 0;
     core::MouseGestureRecognizer                   gesture_recognizer;
@@ -740,6 +747,8 @@ struct IdeApp {
     int32_t                           last_code_tab_index = 1;
     int32_t                           last_caret_row = -1;
     int32_t                           last_caret_col = -1;
+    int32_t                           last_caret_param_idx = -1;
+    std::string                       last_caret_param_callee;
     bool                              skip_next_caret_overlay = false;
     core::IdeNavHistory               nav_history;
     alg_spring                        err_search_w{};
@@ -1307,6 +1316,44 @@ void select_doc_tab(IdeApp& app, int32_t tab_idx);
 void reveal_and_select_doc_tab(IdeApp& app, int32_t tab_idx);
 void apply_ide_theme(IdeApp& app);
 void toggle_ide_theme(IdeApp& app);
+
+struct ThemeWormSlot {
+    std::string id;          // "__dark__", "__light__", "custom:<name>", or "__more__"
+    std::string label;       // 标题栏紧凑显示文本（如 "暗" / "亮" / 方案短名 / "+2▾"）
+    std::string full_name;   // 完整方案名（用于提示与调试）
+    alg_color   accent_a{};  // 蠕虫胶囊渐变起色
+    alg_color   accent_b{};  // 蠕虫胶囊渐变终色
+    alg_color   swatch{};    // 自定义方案特征点色
+    bool        is_custom = false;
+    bool        is_more = false;
+    bool        has_backdrop = false;
+    bool        has_gif = false;
+};
+
+struct ThemeWormSwitcherState {
+    uint32_t                   magic = 0;
+    IdeApp*                    app = nullptr;
+    std::vector<ThemeWormSlot> slots;
+    int32_t                    active_idx = 0;
+    int32_t                    hover_idx = -1;
+    int32_t                    pressed_idx = -1;
+    alg_spring                 lead{};
+    alg_spring                 tail{};
+    alg_color                  from_a{};
+    alg_color                  from_b{};
+    alg_color                  to_a{};
+    alg_color                  to_b{};
+    float                      color_t = 1.0f;
+    float                      shimmer_timer = 0.0f;
+    float                      shimmer_phase = 0.0f;
+    bool                       springs_ready = false;
+};
+
+int32_t ALG_CALL theme_worm_proc(alg_widget self, int32_t event, const alg_widget_event_info* info, void*);
+void activate_ide_theme_choice(IdeApp& app, const std::string& choice_id, bool persist = true);
+void sync_title_theme_switcher(IdeApp& app);
+void open_title_theme_menu(IdeApp& app, alg_widget anchor);
+void refresh_welcome_winform_desc(IdeApp& app);
 // 预览只更新当前代码页，不改工程、编辑器配置或其他标签页。
 class CodeAppearancePreview {
 public:
@@ -1383,6 +1430,9 @@ bool change_support_lib_directory(IdeApp& app, const std::string& new_dir_utf8, 
 void rescan_support_library_directory(IdeApp& app, const std::string& dir_utf8);
 void refresh_offline_meta_catalog(IdeApp& app);
 void rebuild_insert_menu(IdeApp& app);
+void rebuild_tools_menu(IdeApp& app);
+void run_plugin_tool_cmd(IdeApp& app, const core::IdePluginToolEntry& entry);
+void stop_plugin_tool_host(IdeApp& app);
 bool sync_project_library_directory(IdeApp& app, const std::string& project_path_utf8, bool force_rescan = true);
 bool ensure_project_ui_provider(IdeApp& app, std::string_view provider, std::string& error);
 bool apply_support_library_selection(IdeApp& app, const std::vector<std::string>& selected_stems, bool persist_settings, bool sync_project, std::string* out_summary = nullptr, bool persist_cache = true);

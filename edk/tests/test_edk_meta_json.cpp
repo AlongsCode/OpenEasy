@@ -447,11 +447,174 @@ static void test_minimal_and_malformed_notify() {
            bad_root.at("commands").at(0).at("symbol").as_str().empty());
 }
 
+// v2 hook_cmd_slot/hook_flags 导出与手工构造的 v1 紧缩步长 attr_schema_table 向后兼容测试
+static void test_attr_schema_v1_v2_and_hooks() {
+    namespace attrs = edk::attrs;
+
+    // 1. v2 attr_schema_item（含 hook_cmd_slot = 243 与 hook_flags）导出 lib.meta.json
+    const std::uint32_t expected_hook_flags =
+        attrs::Raw(attrs::HookFlags::StartupRegister | attrs::HookFlags::AllowAsync);
+    static const attrs::attr_schema_item kV2Items[2] = {
+        {
+            "gRPC方法", "grpc_method", "RPC服务", "声明式 gRPC 方法",
+            "/svc/Method", nullptr,
+            attrs::Raw(attrs::TargetMask::Handler),
+            static_cast<std::uint8_t>(attrs::ValueKind::RoutePath),
+            static_cast<std::uint8_t>(attrs::Origin::LibraryExtension),
+            attrs::Raw(attrs::SchemaFlags::Required),
+            243,
+            attrs::Raw(attrs::HookFlags::StartupRegister | attrs::HookFlags::AllowAsync),
+        },
+        {
+            "普通元数据", "plain_meta", "RPC服务", "无启动期挂钩槽位",
+            "", nullptr,
+            attrs::Raw(attrs::TargetMask::Assembly),
+            static_cast<std::uint8_t>(attrs::ValueKind::String),
+            static_cast<std::uint8_t>(attrs::Origin::LibraryExtension),
+            attrs::Raw(attrs::SchemaFlags::None),
+        },
+    };
+    static const attrs::attr_schema_table kV2Table = {
+        attrs::kAttrSchemaAbiVersion,
+        static_cast<std::uint32_t>(sizeof(attrs::attr_schema_table)),
+        "gRPC扩展",
+        2u,
+        kV2Items,
+        static_cast<std::uint32_t>(sizeof(attrs::attr_schema_item)),
+        0u,
+    };
+
+    assert(attrs::is_valid_attr_schema_table(&kV2Table));
+    assert(attrs::attr_schema_item_stride(kV2Table) == sizeof(attrs::attr_schema_item));
+    const auto r0 = attrs::read_attr_schema_item_at(kV2Table, 0u);
+    assert(std::string_view(r0.name_utf8) == "gRPC方法");
+    assert(r0.hook_cmd_slot == 243 && r0.hook_flags == expected_hook_flags);
+    const auto r1 = attrs::read_attr_schema_item_at(kV2Table, 1u);
+    assert(std::string_view(r1.name_utf8) == "普通元数据");
+    assert(r1.hook_cmd_slot == attrs::kNoHookCmdSlot && r1.hook_flags == 0u);
+
+    auto notify_v2 = [](abi::NotifyLib msg, abi::notify_param_t, abi::notify_param_t) -> abi::notify_ret_t {
+        if (msg == abi::NotifyLib::NasGetAttrSchema) return abi::NotifyPtr(&kV2Table);
+        return abi::nr_err;
+    };
+    abi::lib_info lib_v2{};
+    lib_v2.m_dwLibFormatVer = abi::lib_format_ver;
+    lib_v2.m_szGuid = "11223344556677889900aabbccddeeff";
+    lib_v2.m_szName = "gRPC库";
+    lib_v2.m_nLanguage = abi::lang::utf8;
+    lib_v2.m_pfnNotify = notify_v2;
+
+    const std::string json_v2 = meta::export_library_meta_json(lib_v2);
+    assert(json_v2.find("\"hook_cmd_slot\": 243") != std::string::npos);
+    assert(json_v2.find("\"hook_flags\"") != std::string::npos);
+    const JsonVal root_v2 = parse_json_strict(json_v2);
+    const auto& jattrs_v2 = root_v2.at("attr_schemas").as_arr();
+    assert(jattrs_v2.size() == 2u);
+    assert(jattrs_v2[0].at("name").as_str() == "gRPC方法");
+    assert(jattrs_v2[0].at("hook_cmd_slot").as_i64() == 243);
+    assert(jattrs_v2[0].at("hook_flags").as_u64() == expected_hook_flags);
+    assert(!jattrs_v2[1].has("hook_cmd_slot") && !jattrs_v2[1].has("hook_flags"));
+
+    // 2. 手工构造 v1 attr_schema_table（abi_version = 1, struct_size = kAttrSchemaTableV1Size, 紧缩 v1 stride 数组）
+    struct LegacyAttrSchemaItemV1 {
+        const char*   name_utf8;
+        const char*   alias_utf8;
+        const char*   group_utf8;
+        const char*   doc_utf8;
+        const char*   default_value_utf8;
+        const char*   enum_options_utf8;
+        std::uint32_t target_mask;
+        std::uint8_t  value_kind;
+        std::uint8_t  origin;
+        std::uint16_t flags;
+    };
+    struct LegacyAttrSchemaTableV1 {
+        std::uint32_t                 abi_version;
+        std::uint32_t                 struct_size;
+        const char*                   namespace_utf8;
+        std::uint32_t                 count;
+        const LegacyAttrSchemaItemV1* items;
+    };
+    static_assert(sizeof(LegacyAttrSchemaItemV1) == attrs::kAttrSchemaItemV1Size);
+    static_assert(sizeof(LegacyAttrSchemaTableV1) == attrs::kAttrSchemaTableV1Size);
+
+    static const LegacyAttrSchemaItemV1 kV1Items[2] = {
+        {
+            "旧版路由", "legacy_route", "旧版网络", "v1 第一项",
+            "/v1", nullptr,
+            attrs::Raw(attrs::TargetMask::Handler),
+            static_cast<std::uint8_t>(attrs::ValueKind::RoutePath),
+            static_cast<std::uint8_t>(attrs::Origin::LibraryExtension),
+            attrs::Raw(attrs::SchemaFlags::Repeatable),
+        },
+        {
+            "旧版方法", "legacy_method", "旧版网络", "v1 第二项（验证紧缩 stride）",
+            "GET", "GET|POST",
+            attrs::Raw(attrs::TargetMask::Handler | attrs::TargetMask::DataType),
+            static_cast<std::uint8_t>(attrs::ValueKind::Enum),
+            static_cast<std::uint8_t>(attrs::Origin::LibraryExtension),
+            attrs::Raw(attrs::SchemaFlags::Required),
+        },
+    };
+    static const LegacyAttrSchemaTableV1 kV1Table = {
+        attrs::kAttrSchemaAbiVersionV1,
+        static_cast<std::uint32_t>(attrs::kAttrSchemaTableV1Size),
+        "旧版支持库",
+        2u,
+        kV1Items,
+    };
+
+    const auto* v1_as_tbl = reinterpret_cast<const attrs::attr_schema_table*>(&kV1Table);
+    assert(attrs::is_valid_attr_schema_table(v1_as_tbl));
+    assert(attrs::attr_schema_item_stride(*v1_as_tbl) == attrs::kAttrSchemaItemV1Size);
+
+    const auto v1_it0 = attrs::read_attr_schema_item_at(*v1_as_tbl, 0u);
+    assert(std::string_view(v1_it0.name_utf8) == "旧版路由");
+    assert(std::string_view(v1_it0.alias_utf8) == "legacy_route");
+    assert(v1_it0.target_mask == attrs::Raw(attrs::TargetMask::Handler));
+    assert(v1_it0.value_kind == static_cast<std::uint8_t>(attrs::ValueKind::RoutePath));
+    assert(v1_it0.flags == attrs::Raw(attrs::SchemaFlags::Repeatable));
+    assert(v1_it0.hook_cmd_slot == -1 && v1_it0.hook_flags == 0u);
+
+    const auto v1_it1 = attrs::read_attr_schema_item_at(*v1_as_tbl, 1u);
+    assert(std::string_view(v1_it1.name_utf8) == "旧版方法");
+    assert(std::string_view(v1_it1.alias_utf8) == "legacy_method");
+    assert(std::string_view(v1_it1.enum_options_utf8) == "GET|POST");
+    assert(v1_it1.target_mask == attrs::Raw(attrs::TargetMask::Handler | attrs::TargetMask::DataType));
+    assert(v1_it1.flags == attrs::Raw(attrs::SchemaFlags::Required));
+    assert(v1_it1.hook_cmd_slot == -1 && v1_it1.hook_flags == 0u);
+
+    // 通过 export_library_meta_json 导出 v1 表，同样可按紧缩步长正确序列化
+    auto notify_v1 = [](abi::NotifyLib msg, abi::notify_param_t, abi::notify_param_t) -> abi::notify_ret_t {
+        if (msg == abi::NotifyLib::NasGetAttrSchema) return abi::NotifyPtr(&kV1Table);
+        return abi::nr_err;
+    };
+    abi::lib_info lib_v1{};
+    lib_v1.m_dwLibFormatVer = abi::lib_format_ver;
+    lib_v1.m_szGuid = "ffeeddccbbaa00998877665544332211";
+    lib_v1.m_szName = "旧版库";
+    lib_v1.m_nLanguage = abi::lang::utf8;
+    lib_v1.m_pfnNotify = notify_v1;
+    const JsonVal root_v1 = parse_json_strict(meta::export_library_meta_json(lib_v1));
+    const auto& jattrs_v1 = root_v1.at("attr_schemas").as_arr();
+    assert(jattrs_v1.size() == 2u);
+    assert(jattrs_v1[0].at("name").as_str() == "旧版路由" && !jattrs_v1[0].has("hook_cmd_slot"));
+    assert(jattrs_v1[1].at("name").as_str() == "旧版方法" &&
+           jattrs_v1[1].at("enum_options").as_str() == "GET|POST" &&
+           !jattrs_v1[1].has("hook_cmd_slot"));
+
+    // 非法 v2 表（item_size 小于 v1 下限）必须被拒绝
+    attrs::attr_schema_table bad_v2 = kV2Table;
+    bad_v2.item_size = static_cast<std::uint32_t>(attrs::kAttrSchemaItemV1Size - 1u);
+    assert(!attrs::is_valid_attr_schema_table(&bad_v2));
+}
+
 } // namespace
 
 int main() {
     test_full_library_export();
     test_minimal_and_malformed_notify();
+    test_attr_schema_v1_v2_and_hooks();
     std::puts("[test_edk_meta_json] PASS");
     return 0;
 }

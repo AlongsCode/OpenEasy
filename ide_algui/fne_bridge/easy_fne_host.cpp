@@ -293,6 +293,7 @@ const abi::lib_data_type_info* core_type_for(uint32_t data_type) {
 // 之后所有 RPC 全部失败、属性表停留在上一个对象。探测失败时改走基础几何占位模式。
 static bool seh_touch_cstr(const char* s) {
     if (!s) return true;
+    if (reinterpret_cast<uintptr_t>(s) < 0x10000u) return false;
     __try {
         for (int n = 0; n < 65536; ++n) {
             if (s[n] == '\0') return true;
@@ -305,6 +306,7 @@ static bool seh_touch_cstr(const char* s) {
 
 static bool seh_touch_zz(const char* s) {
     if (!s) return true;
+    if (reinterpret_cast<uintptr_t>(s) < 0x10000u) return false;
     __try {
         int n = 0;
         while (n < 262144) {
@@ -321,7 +323,7 @@ static bool seh_touch_zz(const char* s) {
 
 static bool seh_touch_bytes(const void* p, size_t n) {
     if (!p || n == 0) return true;
-    if (n > 64u * 1024u * 1024u) return false;
+    if (reinterpret_cast<uintptr_t>(p) < 0x10000u || n > 64u * 1024u * 1024u) return false;
     __try {
         const auto* b = static_cast<const volatile uint8_t*>(p);
         for (size_t off = 0; off < n; off += 4096) {
@@ -332,6 +334,20 @@ static bool seh_touch_bytes(const void* p, size_t n) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+static bool seh_probe_arg_table(const abi::arg_info* args, int32_t count) {
+    if (!args || count <= 0) return true;
+    if (count > 256 || !seh_touch_bytes(args, static_cast<size_t>(count) * sizeof(abi::arg_info))) {
+        return false;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        const auto& a = args[i];
+        if (!seh_touch_cstr(a.m_szName) || !seh_touch_cstr(a.m_szExplain)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool seh_probe_property_table(const abi::lib_data_type_info* dt) {
@@ -609,11 +625,15 @@ static std::optional<edk::platform::TableSnapshot> query_platform_table_safe(con
 void write_lib_summary(WireWriter& w, const abi::lib_info* info, const std::string& file_name,
                        const std::string& path_utf8, uint32_t slot, bool cwnd_ok) {
     const abi::lang lang = info ? static_cast<abi::lang>(info->m_nLanguage) : abi::lang::gbk;
+    auto safe_dec = [&](const char* s) -> std::string {
+        if (!s || !seh_touch_cstr(s)) return {};
+        return decode_lib_str(s, lang);
+    };
     w.str(file_name);
     w.str(path_utf8);
-    w.str(info ? decode_lib_str(info->m_szName, lang) : std::string{});
-    w.str(info ? decode_lib_str(info->m_szGuid, lang) : std::string{});
-    w.str(info ? decode_lib_str(info->m_szExplain, lang) : std::string{});
+    w.str(info ? safe_dec(info->m_szName) : std::string{});
+    w.str(info ? safe_dec(info->m_szGuid) : std::string{});
+    w.str(info ? safe_dec(info->m_szExplain) : std::string{});
     w.i32(info ? info->m_nMajorVersion : 0);
     w.i32(info ? info->m_nMinorVersion : 0);
     w.u32(static_cast<uint32_t>(lang));
@@ -624,10 +644,10 @@ void write_lib_summary(WireWriter& w, const abi::lib_info* info, const std::stri
 
     // Categories (m_szzCategory double-NUL list)
     std::vector<std::string> cats;
-    if (info && info->m_szzCategory) {
+    if (info && info->m_szzCategory && seh_touch_zz(info->m_szzCategory)) {
         const char* p = info->m_szzCategory;
         while (*p) {
-            cats.push_back(decode_lib_str(p, lang));
+            cats.push_back(safe_dec(p));
             p += std::strlen(p) + 1;
         }
     }
@@ -639,7 +659,8 @@ void write_lib_summary(WireWriter& w, const abi::lib_info* info, const std::stri
         uint32_t dt; std::string name, en, exp; bool cont, win; int32_t pc, ec; uint8_t extra_flags;
     };
     std::vector<Wu> units;
-    if (info && info->m_pDataType && info->m_nDataTypeCount > 0) {
+    if (info && info->m_pDataType && info->m_nDataTypeCount > 0 &&
+        seh_touch_bytes(info->m_pDataType, static_cast<size_t>(info->m_nDataTypeCount) * sizeof(abi::lib_data_type_info))) {
         for (int32_t i = 0; i < info->m_nDataTypeCount; ++i) {
             const auto& dt = info->m_pDataType[i];
             if (!abi::HasFlag(dt.m_dwState, abi::DataTypeState::WindowUnit)) continue;
@@ -651,9 +672,9 @@ void write_lib_summary(WireWriter& w, const abi::lib_info* info, const std::stri
             if (abi::HasFlag(dt.m_dwState, abi::DataTypeState::TabUnit)) extra_fl |= 0x02u;
             units.push_back(Wu{
                 code,
-                decode_lib_str(dt.m_szName, lang),
-                decode_lib_str(dt.m_szEgName, lang),
-                decode_lib_str(dt.m_szExplain, lang),
+                safe_dec(dt.m_szName),
+                safe_dec(dt.m_szEgName),
+                safe_dec(dt.m_szExplain),
                 abi::HasFlag(dt.m_dwState, abi::DataTypeState::Container),
                 is_win,
                 dt.m_nPropertyCount,
@@ -5060,6 +5081,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 const auto lib_lang = slot_ptr->language;
                 const auto proj_cs = (proj_cs_raw == 1u) ? eobjparse::text::Charset::Utf8 : eobjparse::text::Charset::Gbk;
                 auto dec = [&](const char* s) -> std::string {
+                    if (!s || !seh_touch_cstr(s)) return {};
                     return decode_lib_str(s, lib_lang);
                 };
                 auto qualify = [&](uint32_t dt) -> uint32_t {
@@ -5103,7 +5125,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 rep.str(dec(info->m_szHomePage));
                 rep.str(dec(info->m_szOther));
                 std::vector<std::string> cats;
-                if (info->m_szzCategory) {
+                if (info->m_szzCategory && seh_touch_zz(info->m_szzCategory)) {
                     const char* p = info->m_szzCategory;
                     while (*p) {
                         cats.push_back(dec(p));
@@ -5114,15 +5136,23 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 for (const auto& c : cats) rep.str(c);
 
                 // 1. Commands
-                const int32_t cmd_n = (info->m_pBeginCmdInfo && info->m_nCmdCount > 0) ? info->m_nCmdCount : 0;
+                const int32_t cmd_n = (info->m_pBeginCmdInfo && info->m_nCmdCount > 0 &&
+                                       seh_touch_bytes(info->m_pBeginCmdInfo,
+                                                       static_cast<size_t>(info->m_nCmdCount) * sizeof(abi::cmd_info)))
+                                      ? info->m_nCmdCount : 0;
                 rep.u32(static_cast<uint32_t>(cmd_n));
                 for (int32_t k = 0; k < cmd_n; ++k) {
                     const auto& e = info->m_pBeginCmdInfo[k];
+                    // 部分第三方库（如 e2ee.fne 的隐藏命令 #576）将非 ARG_INFO 数组填进 m_pBeginArgInfo；
+                    // 通过 SEH 探测跳过坏参数表，避免导出 SDK 元数据时打崩 32 位沙盒。
+                    const int32_t an = (e.m_pBeginArgInfo && e.m_nArgCount > 0 &&
+                                        seh_probe_arg_table(e.m_pBeginArgInfo, e.m_nArgCount))
+                                       ? e.m_nArgCount : 0;
                     rep.u32(static_cast<uint32_t>(k));
                     rep.u16(abi::Raw(e.m_wState));
                     rep.u16(e.m_wReserved);
                     rep.u32(qualify(e.m_dtRetValType));
-                    rep.i32(e.m_nArgCount);
+                    rep.i32(an);
                     rep.i32(static_cast<int32_t>(e.m_shtCategory));
                     rep.i32(static_cast<int32_t>(e.m_shtUserLevel));
                     rep.b(e.m_shtCategory == -1 ||
@@ -5130,7 +5160,6 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     rep.str(dec(e.m_szName));
                     rep.str(dec(e.m_szEgName));
                     rep.str(dec(e.m_szExplain));
-                    const int32_t an = (e.m_pBeginArgInfo && e.m_nArgCount > 0) ? e.m_nArgCount : 0;
                     rep.u32(static_cast<uint32_t>(an));
                     for (int32_t n = 0; n < an; ++n) {
                         const auto& arg = e.m_pBeginArgInfo[n];
@@ -5148,14 +5177,16 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                                 push_u16_b(def_tok, arg.m_nDefault ? 0xFFFFu : 0x0000u);
                             } else if (arg.m_dtType == abi::sdt_text && arg.m_nDefault != 0) {
                                 const char* raw_s = reinterpret_cast<const char*>(static_cast<intptr_t>(arg.m_nDefault));
-                                const std::string u8 = dec(raw_s);
-                                const std::string enc = eobjparse::text::EncodeFromUtf8(u8, proj_cs);
-                                def_tok.push_back(0x1Au);
-                                push_u32_b(def_tok, static_cast<uint32_t>(enc.size() + 1u));
-                                def_tok.insert(def_tok.end(),
-                                               reinterpret_cast<const uint8_t*>(enc.data()),
-                                               reinterpret_cast<const uint8_t*>(enc.data() + enc.size()));
-                                def_tok.push_back(0u);
+                                if (seh_touch_cstr(raw_s)) {
+                                    const std::string u8 = dec(raw_s);
+                                    const std::string enc = eobjparse::text::EncodeFromUtf8(u8, proj_cs);
+                                    def_tok.push_back(0x1Au);
+                                    push_u32_b(def_tok, static_cast<uint32_t>(enc.size() + 1u));
+                                    def_tok.insert(def_tok.end(),
+                                                   reinterpret_cast<const uint8_t*>(enc.data()),
+                                                   reinterpret_cast<const uint8_t*>(enc.data() + enc.size()));
+                                    def_tok.push_back(0u);
+                                }
                             }
                         }
                         rep.blob(def_tok.data(), def_tok.size());
@@ -5164,8 +5195,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
 
                 // 2. Types + Properties/Elements + Events + Methods
                 auto decode_ary_spec_b = [](const uint8_t* spec) -> std::string {
-                    if (!spec || spec[0] == 0 || spec[0] > 200) return {};
+                    if (!spec || !seh_touch_bytes(spec, 1u) || spec[0] == 0 || spec[0] > 200) return {};
                     const int dims = spec[0];
+                    if (!seh_touch_bytes(spec, 1u + static_cast<size_t>(dims) * sizeof(int32_t))) return {};
                     std::string out;
                     for (int i = 0; i < dims; ++i) {
                         int32_t d = 0;
@@ -5176,7 +5208,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     }
                     return out;
                 };
-                const int32_t type_n = (info->m_pDataType && info->m_nDataTypeCount > 0) ? info->m_nDataTypeCount : 0;
+                const int32_t type_n = (info->m_pDataType && info->m_nDataTypeCount > 0 &&
+                                        seh_touch_bytes(info->m_pDataType,
+                                                        static_cast<size_t>(info->m_nDataTypeCount) * sizeof(abi::lib_data_type_info)))
+                                       ? info->m_nDataTypeCount : 0;
                 rep.u32(static_cast<uint32_t>(type_n));
                 for (int32_t ti = 0; ti < type_n; ++ti) {
                     const auto& dt = info->m_pDataType[ti];
@@ -5201,7 +5236,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         std::vector<std::string> picks;
                     };
                     std::vector<Pm> props;
-                    if (dt.m_pPropertyBegin && dt.m_nPropertyCount > 0) {
+                    if (dt.m_pPropertyBegin && dt.m_nPropertyCount > 0 && seh_probe_property_table(&dt)) {
                         for (int32_t i = 0; i < dt.m_nPropertyCount; ++i) {
                             const auto& pr = dt.m_pPropertyBegin[i];
                             if (abi::HasFlag(pr.m_wState, abi::PropertyState::Hidden) || !pr.m_szName) continue;
@@ -5214,7 +5249,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                             pm.nm = dec(pr.m_szName);
                             pm.en = dec(pr.m_szEgName);
                             pm.ex = dec(pr.m_szExplain);
-                            if (pr.m_szzPickStr && pr.m_szzPickStr[0] != '\0' &&
+                            if (pr.m_szzPickStr && seh_touch_zz(pr.m_szzPickStr) && pr.m_szzPickStr[0] != '\0' &&
                                 (pr.m_shtType == abi::PropertyKind::PickSpecInt ||
                                  pr.m_shtType == abi::PropertyKind::PickInt ||
                                  pr.m_shtType == abi::PropertyKind::PickText ||
@@ -5229,10 +5264,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         }
                     }
                     if (dt.m_pElementBegin && dt.m_nElementCount > 0 &&
-                        !abi::HasFlag(dt.m_dwState, abi::DataTypeState::NoElementTable)) {
+                        !abi::HasFlag(dt.m_dwState, abi::DataTypeState::NoElementTable) &&
+                        seh_touch_bytes(dt.m_pElementBegin,
+                                        static_cast<size_t>(dt.m_nElementCount) * sizeof(abi::lib_data_type_element))) {
                         for (int32_t i = 0; i < dt.m_nElementCount; ++i) {
                             const auto& el = dt.m_pElementBegin[i];
-                            if (abi::HasFlag(el.m_dwState, abi::ElementState::Hidden) || !el.m_szName) continue;
+                            if (abi::HasFlag(el.m_dwState, abi::ElementState::Hidden) || !el.m_szName || !seh_touch_cstr(el.m_szName)) continue;
                             Pm pm;
                             pm.mid = static_cast<uint32_t>(i + 1);
                             pm.vt = qualify(el.m_dtType);
@@ -5331,7 +5368,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     }
 
                     std::vector<uint32_t> mids;
-                    if (dt.m_pnCmdsIndex && dt.m_nCmdCount > 0) {
+                    if (dt.m_pnCmdsIndex && dt.m_nCmdCount > 0 &&
+                        seh_touch_bytes(dt.m_pnCmdsIndex, static_cast<size_t>(dt.m_nCmdCount) * sizeof(int32_t))) {
                         for (int32_t k = 0; k < dt.m_nCmdCount; ++k) {
                             if (dt.m_pnCmdsIndex[k] >= 0) mids.push_back(static_cast<uint32_t>(dt.m_pnCmdsIndex[k]));
                         }
@@ -5341,7 +5379,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 }
 
                 // 3. Constants
-                const int32_t const_n = (info->m_pLibConst && info->m_nLibConstCount > 0) ? info->m_nLibConstCount : 0;
+                const int32_t const_n = (info->m_pLibConst && info->m_nLibConstCount > 0 &&
+                                         seh_touch_bytes(info->m_pLibConst,
+                                                         static_cast<size_t>(info->m_nLibConstCount) * sizeof(abi::lib_const_info)))
+                                        ? info->m_nLibConstCount : 0;
                 rep.u32(static_cast<uint32_t>(const_n));
                 for (int32_t n = 0; n < const_n; ++n) {
                     const auto& lc = info->m_pLibConst[n];
@@ -5364,6 +5405,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     uint8_t value_kind = 0;
                     uint8_t origin = static_cast<uint8_t>(edk::attrs::Origin::LibraryExtension);
                     uint16_t flags = 0;
+                    int32_t hook_cmd_slot = edk::attrs::kNoHookCmdSlot;
+                    uint32_t hook_flags = 0;
                 };
                 std::vector<WireAttrSchema> attr_schemas;
                 if (info->m_pfnNotify) {
@@ -5377,15 +5420,19 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         }
                     };
                     const auto* tbl = query_attr_table();
-                    if (tbl && tbl->abi_version == edk::attrs::kAttrSchemaAbiVersion &&
-                        tbl->struct_size >= sizeof(edk::attrs::attr_schema_table) &&
-                        tbl->items && tbl->count > 0 && tbl->count <= 512u) {
+                    if (tbl && is_readable_mem_range(tbl, edk::attrs::kAttrSchemaTableV1Size) &&
+                        (tbl->abi_version == edk::attrs::kAttrSchemaAbiVersionV1 ||
+                         is_readable_mem_range(tbl, sizeof(edk::attrs::attr_schema_table))) &&
+                        edk::attrs::is_valid_attr_schema_table(tbl, 512u) &&
+                        tbl->items && tbl->count > 0 &&
+                        is_readable_mem_range(tbl->items,
+                                              static_cast<size_t>(tbl->count) * edk::attrs::attr_schema_item_stride(*tbl))) {
                         const std::string ns = (tbl->namespace_utf8 && tbl->namespace_utf8[0])
                             ? std::string(tbl->namespace_utf8)
                             : dec(info->m_szName);
                         attr_schemas.reserve(tbl->count);
                         for (uint32_t ai = 0; ai < tbl->count; ++ai) {
-                            const auto& it = tbl->items[ai];
+                            const auto it = edk::attrs::read_attr_schema_item_at(*tbl, ai);
                             if (!it.name_utf8 || !it.name_utf8[0]) continue;
                             WireAttrSchema ws;
                             ws.name = it.name_utf8;
@@ -5399,6 +5446,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                             ws.value_kind = it.value_kind;
                             ws.origin = static_cast<uint8_t>(edk::attrs::Origin::LibraryExtension);
                             ws.flags = it.flags;
+                            ws.hook_cmd_slot = it.hook_cmd_slot;
+                            ws.hook_flags = it.hook_flags;
                             attr_schemas.push_back(std::move(ws));
                         }
                     }
@@ -5434,6 +5483,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     }
                 } else {
                     rep.u8(0u);
+                }
+
+                // 6. Extension Attribute Schema Hook Metadata (optional trailing block for backward compatibility)
+                rep.u32(static_cast<uint32_t>(attr_schemas.size()));
+                for (const auto& ws : attr_schemas) {
+                    rep.i32(ws.hook_cmd_slot);
+                    rep.u32(ws.hook_flags);
                 }
 
                 send_reply(pipe, hdr.op, hdr.seq, 0, elapsed_us(), rep.data(), rep.size());

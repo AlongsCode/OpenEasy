@@ -316,6 +316,54 @@ bool paint_round_button(RoundCache *&cache, HWND window, HDC target, int w, int 
     BitBlt(target, 0, 0, w, h, cache->dc, 0, 0, SRCCOPY);
     return true;
 }
+
+void fill_solid_rect(HDC dc, int x, int y, int w, int h, COLORREF color) {
+    if (w <= 0 || h <= 0)
+        return;
+    RECT rc{x, y, x + w, y + h};
+    SetBkColor(dc, color);
+    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &rc, nullptr, 0, nullptr);
+}
+
+void draw_3d_rect(HDC dc, const RECT &r, COLORREF top_left, COLORREF bottom_right) {
+    const int w = r.right - r.left;
+    const int h = r.bottom - r.top;
+    if (w <= 0 || h <= 0)
+        return;
+    fill_solid_rect(dc, r.left, r.top, w - 1, 1, top_left);
+    fill_solid_rect(dc, r.left, r.top, 1, h - 1, top_left);
+    fill_solid_rect(dc, r.right - 1, r.top, 1, h, bottom_right);
+    fill_solid_rect(dc, r.left, r.bottom - 1, w, 1, bottom_right);
+}
+
+bool draw_xp_button_bg(HWND window, HDC dc, const RECT &r, bool enabled, bool pressed, bool hot, bool def_btn) {
+    using OpenThemeFn = HANDLE(WINAPI *)(HWND, LPCWSTR);
+    using CloseThemeFn = HRESULT(WINAPI *)(HANDLE);
+    using DrawBgFn = HRESULT(WINAPI *)(HANDLE, HDC, int, int, LPCRECT, LPCRECT);
+    static HMODULE mod = LoadLibraryW(L"uxtheme.dll");
+    static auto open_fn = mod ? reinterpret_cast<OpenThemeFn>(GetProcAddress(mod, "OpenThemeData")) : nullptr;
+    static auto close_fn = mod ? reinterpret_cast<CloseThemeFn>(GetProcAddress(mod, "CloseThemeData")) : nullptr;
+    static auto draw_fn = mod ? reinterpret_cast<DrawBgFn>(GetProcAddress(mod, "DrawThemeBackground")) : nullptr;
+    if (!open_fn || !close_fn || !draw_fn)
+        return false;
+    HANDLE theme = open_fn(window, L"BUTTON");
+    if (!theme)
+        return false;
+    constexpr int bp_pushbutton = 1;
+    constexpr int pbs_normal = 1;
+    constexpr int pbs_hot = 2;
+    constexpr int pbs_pressed = 3;
+    constexpr int pbs_disabled = 4;
+    constexpr int pbs_defaulted = 5;
+    const int state = !enabled  ? pbs_disabled
+                      : pressed ? pbs_pressed
+                      : hot     ? pbs_hot
+                      : def_btn ? pbs_defaulted
+                                : pbs_normal;
+    const HRESULT hr = draw_fn(theme, dc, bp_pushbutton, state, &r, nullptr);
+    close_fn(theme);
+    return SUCCEEDED(hr);
+}
 } // namespace
 
 void SuperBtn::after_change(int p) {
@@ -372,12 +420,14 @@ Reply SuperBtn::parent(UINT msg, WPARAM w, LPARAM) {
     }
     return {};
 }
-Reply SuperBtn::message(UINT msg, WPARAM w, LPARAM) {
+Reply SuperBtn::message(UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_NCDESTROY) {
         auto *cache = static_cast<RoundCache *>(paint_cache);
         round_cache_release(cache);
         paint_cache = cache;
     }
+    if (msg == WM_ERASEBKGND)
+        return 1;
     if (msg == WM_SIZE) {
         update_region();
         return {};
@@ -387,12 +437,44 @@ Reply SuperBtn::message(UINT msg, WPARAM w, LPARAM) {
         return {};
     }
     if (msg == WM_MOUSEMOVE) {
-        TRACKMOUSEEVENT e{sizeof e, TME_LEAVE, window, 0};
-        TrackMouseEvent(&e);
-        InvalidateRect(window, nullptr, FALSE);
+        if (!hovered) {
+            hovered = true;
+            TRACKMOUSEEVENT e{sizeof e, TME_LEAVE, window, 0};
+            TrackMouseEvent(&e);
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return {};
     }
-    if (msg == WM_MOUSELEAVE)
-        InvalidateRect(window, nullptr, FALSE);
+    if (msg == WM_MOUSELEAVE) {
+        if (hovered) {
+            hovered = false;
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return {};
+    }
+    switch (msg) {
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+    case WM_ENABLE:
+    case WM_CAPTURECHANGED:
+    case BM_SETSTATE:
+    case BM_SETCHECK: {
+        if (msg == WM_ENABLE && !w)
+            hovered = false;
+        const LRESULT res = DefSubclassProc(window, msg, w, l);
+        if (IsWindow(window)) {
+            InvalidateRect(window, nullptr, FALSE);
+            if (IsWindowVisible(window))
+                UpdateWindow(window);
+        }
+        return res;
+    }
+    default:
+        break;
+    }
     const bool is_print = (msg == WM_PRINTCLIENT);
     if (msg != WM_PAINT && !is_print)
         return {};
@@ -400,23 +482,29 @@ Reply SuperBtn::message(UINT msg, WPARAM w, LPARAM) {
     HDC dc = is_print ? reinterpret_cast<HDC>(w) : BeginPaint(window, &ps);
     if (!dc)
         return 0;
-    RECT r{};
-    GetClientRect(window, &r);
-    POINT pt{};
-    if (!is_print) {
-        GetCursorPos(&pt);
-        ScreenToClient(window, &pt);
-    }
-    bool hot = !is_print && PtInRect(&r, pt), focus = !is_print && GetFocus() == window, enabled = IsWindowEnabled(window);
-    bool pressed = (SendMessageW(window, BM_GETSTATE, 0, 0) & BST_PUSHED) || num(Checked);
-    int fg = num(DefaultColor) ? GetSysColor(enabled ? COLOR_BTNTEXT : COLOR_GRAYTEXT)
-                               : num(hot     ? FgColorIn
-                                     : focus ? FgColorFocus
-                                             : FgColorOut);
-    int bg = num(DefaultColor) ? GetSysColor(COLOR_BTNFACE)
-                               : num(hot     ? BkColorIn
-                                     : focus ? BkColorFocus
-                                             : BkColorOut);
+    const int saved_dc = SaveDC(dc);
+    RECT client_rc{};
+    GetClientRect(window, &client_rc);
+    RECT r = client_rc;
+    const bool enabled = IsWindowEnabled(window) != FALSE;
+    const bool hot = !is_print && enabled && hovered;
+    const bool focus = !is_print && GetFocus() == window;
+    const bool pressed = ((SendMessageW(window, BM_GETSTATE, 0, 0) & BST_PUSHED) != 0) ||
+                         (num(CheckBox) && num(Checked));
+    const int btn_style = num(BtnStyle); // 0=平面风格, 1=立体风格, 2=XP风格
+    const bool is_flat = (btn_style == 0);
+    const bool is_3d = (btn_style == 1);
+    const bool is_xp = (btn_style == 2);
+    const bool is_default = (num(DefaultStyle) == 1 && !num(CheckBox));
+    const int fg = num(DefaultColor) ? GetSysColor(enabled ? COLOR_BTNTEXT : COLOR_GRAYTEXT)
+                                     : (!enabled ? GetSysColor(COLOR_GRAYTEXT)
+                                                 : num(hot     ? FgColorIn
+                                                       : focus ? FgColorFocus
+                                                               : FgColorOut));
+    const int bg = num(DefaultColor) ? GetSysColor(COLOR_BTNFACE)
+                                     : num(hot     ? BkColorIn
+                                           : focus ? BkColorFocus
+                                                   : BkColorOut);
     const int box_w = r.right - r.left;
     const int box_h = r.bottom - r.top;
     const int radius = std::clamp<int>(num(CornerRadius), 0, std::min(box_w, box_h) / 2);
@@ -425,16 +513,43 @@ Reply SuperBtn::message(UINT msg, WPARAM w, LPARAM) {
     bool painted = false;
     if (radius > 0 && box_w > 2 && box_h > 2 && gdip_ready()) {
         auto *cache = static_cast<RoundCache *>(paint_cache);
+        const bool draw_round_border = is_3d || (num(DrawBorder) != 0 && (!is_flat || hot || pressed));
         painted = paint_round_button(cache, window, dc, box_w, box_h, radius, face, border_clr,
-                                     num(DrawBorder) != 0, pressed && enabled);
+                                     draw_round_border, pressed && enabled);
         paint_cache = cache;
     }
     if (!painted) {
-        SetDCBrushColor(dc, face);
-        FillRect(dc, &r, (HBRUSH)GetStockObject(DC_BRUSH));
-        if (num(DrawBorder))
+        fill_solid_rect(dc, r.left, r.top, box_w, box_h, face);
+        if (is_flat) {
+            if (num(DrawBorder) && (hot || pressed)) {
+                draw_3d_rect(dc, r, GetSysColor(pressed ? COLOR_BTNSHADOW : COLOR_BTNHILIGHT),
+                             GetSysColor(pressed ? COLOR_BTNHILIGHT : COLOR_BTNSHADOW));
+                InflateRect(&r, -1, -1);
+            }
+        } else if (is_3d) {
+            if (is_default) {
+                draw_3d_rect(dc, r, GetSysColor(COLOR_WINDOWFRAME), GetSysColor(COLOR_WINDOWFRAME));
+                InflateRect(&r, -1, -1);
+            }
             DrawEdge(dc, &r, pressed ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT | BF_ADJUST);
+        } else if (is_xp) {
+            if (num(DrawBorder) || hot || pressed) {
+                const bool themed =
+                    num(DefaultColor) != 0 && draw_xp_button_bg(window, dc, r, enabled, pressed, hot, is_default);
+                if (!themed) {
+                    const COLORREF xp_border = !enabled           ? GetSysColor(COLOR_GRAYTEXT)
+                                               : (hot || pressed) ? RGB(0, 120, 215)
+                                                                  : RGB(0, 60, 116);
+                    draw_3d_rect(dc, r, xp_border, xp_border);
+                }
+                InflateRect(&r, -2, -2);
+            }
+        } else if (num(DrawBorder)) {
+            DrawEdge(dc, &r, pressed ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT | BF_ADJUST);
+        }
     }
+    if (pressed && enabled)
+        OffsetRect(&r, num(PressStyle) == 0 ? 1 : 0, 1);
     int p = !enabled && !blob(PicDisabled).empty() ? PicDisabled : hot && !blob(PicIn).empty() ? PicIn : PicOut;
     Image img(blob(p));
     auto label = edk::os::to_wide(str(Caption));
@@ -456,8 +571,14 @@ Reply SuperBtn::message(UINT msg, WPARAM w, LPARAM) {
             r.top += h;
     }
     DrawTextW(dc, label.c_str(), -1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
-    if (focus && num(DrawFocus))
-        DrawFocusRect(dc, &r);
+    if (focus && (is_3d || num(DrawFocus))) {
+        RECT focus_rc = client_rc;
+        InflateRect(&focus_rc, -3, -3);
+        if (focus_rc.right > focus_rc.left && focus_rc.bottom > focus_rc.top)
+            DrawFocusRect(dc, &focus_rc);
+    }
+    if (saved_dc)
+        RestoreDC(dc, saved_dc);
     if (!is_print)
         EndPaint(window, &ps);
     return 0;

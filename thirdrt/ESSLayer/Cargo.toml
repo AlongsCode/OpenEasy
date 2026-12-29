@@ -16,7 +16,7 @@ default = []
 static-lib = []
 
 [dependencies]
-edk = { path = "../../edk/rust/crates/edk" }
+edk = { path = "../../edk/rust/crates/edk", features = ["tokio-rt"] }
 md-5 = "0.10"
 num-bigint-dig = "0.8"
 rand = "0.8"

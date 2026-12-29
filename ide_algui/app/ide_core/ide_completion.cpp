@@ -752,7 +752,10 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
                     if (!m) return;
                 }
                 const std::string hint = format_attr_value_kind_hint(a, false);
-                const std::string type_tag = hint.empty() ? std::string{} : ("[" + hint + "] ");
+                std::string type_tag = hint.empty() ? std::string{} : ("[" + hint + "] ");
+                if (a.hook_cmd_slot >= 0) {
+                    type_tag += "[自动注册·槽位#" + std::to_string(a.hook_cmd_slot) + "] ";
+                }
                 CompletionCandidate c;
                 c.label = a.name;
                 c.insert_text = a.name;

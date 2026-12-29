@@ -2,6 +2,7 @@
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
 #include "ide_core/ide_lib_hint_table.hpp"
+#include "ide_core/ide_text_utils.hpp"
 #include "ide_universal_designer.hpp"
 #include <cstring>
 #include <cstdio>
@@ -982,6 +983,350 @@ void rebuild_insert_menu(IdeApp& app) {
 }
 
 
+struct IdeApp::PluginToolHostState {
+    std::mutex mtx;
+    bool       alive = true;
+    IdeApp*    app = nullptr;
+    alg_engine engine = 0;
+};
+
+void stop_plugin_tool_host(IdeApp& app) {
+    if (!app.plugin_tool_host) return;
+    std::lock_guard<std::mutex> lk(app.plugin_tool_host->mtx);
+    app.plugin_tool_host->alive = false;
+    app.plugin_tool_host->app = nullptr;
+    app.plugin_tool_host->engine = 0;
+}
+
+namespace {
+
+std::string build_plugin_tool_file_filter(std::string_view raw_ext, std::string& out_default_ext) {
+    out_default_ext.clear();
+    std::string ext = core::trim_ascii_str(raw_ext);
+    while (!ext.empty() && (ext.front() == '*' || ext.front() == '.')) {
+        ext.erase(ext.begin());
+    }
+    if (ext.empty()) {
+        return "所有文件 (*.*)|*.*";
+    }
+    std::string lower_ext = core::to_lower_ascii(ext);
+    out_default_ext = lower_ext;
+    std::string label_prefix = lower_ext;
+    if (!label_prefix.empty() &&
+        label_prefix.front() >= 'a' && label_prefix.front() <= 'z') {
+        label_prefix.front() = static_cast<char>(label_prefix.front() - 'a' + 'A');
+    }
+    return label_prefix + " 文件 (*." + lower_ext + ")|*." + lower_ext + "|所有文件 (*.*)|*.*";
+}
+
+void post_plugin_tool_ui(const std::weak_ptr<IdeApp::PluginToolHostState>& weak_host,
+                         std::function<void(IdeApp&)> task) {
+    if (!task) return;
+    auto h = weak_host.lock();
+    if (!h) return;
+    std::lock_guard<std::mutex> lk(h->mtx);
+    if (!h->alive || !h->engine) return;
+
+    struct Payload {
+        std::weak_ptr<IdeApp::PluginToolHostState> host;
+        std::function<void(IdeApp&)>               fn;
+    };
+    auto* payload = new Payload{weak_host, std::move(task)};
+    auto exec = [](void* u) {
+        auto* pl = static_cast<Payload*>(u);
+        auto locked = pl->host.lock();
+        if (!locked) return;
+        IdeApp* app_ptr = nullptr;
+        {
+            std::lock_guard<std::mutex> lk2(locked->mtx);
+            if (!locked->alive || !locked->app) return;
+            app_ptr = locked->app;
+        }
+        defer_ui_task(*app_ptr, [weak = pl->host, fn = std::move(pl->fn)]() mutable {
+            auto locked2 = weak.lock();
+            if (!locked2) return;
+            IdeApp* a2 = nullptr;
+            {
+                std::lock_guard<std::mutex> lk3(locked2->mtx);
+                if (!locked2->alive || !locked2->app) return;
+                a2 = locked2->app;
+            }
+            if (fn) fn(*a2);
+        });
+    };
+    auto release = [](void* u) { delete static_cast<Payload*>(u); };
+    if (!alg_engine_post_ex(h->engine, exec, payload, release)) {
+        delete payload;
+    }
+}
+
+void launch_plugin_tool_exec(IdeApp& app,
+                             const core::IdePluginToolEntry& entry,
+                             const std::string& input_file_path) {
+    const std::string app_root_dir = ec::platform::executable_dir();
+    const std::string support_lib_dir = app.fne_host.lib_dir_utf8();
+    const std::string project_file_path = app.has_loaded_project ? app.project_doc.path_utf8 : std::string{};
+
+    core::IdePluginToolExecPlan plan;
+    std::string err;
+    if (!core::resolve_plugin_tool_exec_plan(
+            entry, app_root_dir, support_lib_dir, project_file_path, input_file_path, plan, err)) {
+        log_out(app, ALG_CONSOLE_ERROR,
+                "[支持库插件] " + entry.tool.label + " 解析失败: " + err);
+        show_ide_toast(app, err, 2);
+        return;
+    }
+
+    std::string cmd_summary = plan.exe_path;
+    for (const auto& a : plan.args) {
+        cmd_summary += ' ';
+        if (a.find(' ') != std::string::npos || a.find('\t') != std::string::npos) {
+            cmd_summary += '"' + a + '"';
+        } else {
+            cmd_summary += a;
+        }
+    }
+    log_out(app, ALG_CONSOLE_INFO,
+            "[支持库插件] 启动 " + entry.lib_display_name + " / " + entry.tool.label +
+                ": " + cmd_summary);
+
+    if (!app.plugin_tool_host) {
+        app.plugin_tool_host = std::make_shared<IdeApp::PluginToolHostState>();
+    }
+    {
+        std::lock_guard<std::mutex> lk(app.plugin_tool_host->mtx);
+        app.plugin_tool_host->alive = true;
+        app.plugin_tool_host->app = &app;
+        app.plugin_tool_host->engine = app.engine;
+    }
+    std::weak_ptr<IdeApp::PluginToolHostState> weak_host = app.plugin_tool_host;
+    const std::string tool_label = entry.tool.label;
+    const bool has_write_project = std::any_of(
+        entry.tool.permissions.begin(), entry.tool.permissions.end(),
+        [](const std::string& p) { return core::ascii_iequal(core::trim_ascii_sv(p), "writeProject"); });
+    const std::string launched_project_path = project_file_path;
+    const std::string out_dir_note = plan.out_dir;
+
+    std::thread([weak_host, plan = std::move(plan), tool_label, has_write_project,
+                 launched_project_path, out_dir_note]() mutable {
+        std::vector<const char*> argv;
+        argv.reserve(plan.args.size() + 1u);
+        for (const auto& a : plan.args) argv.push_back(a.c_str());
+        argv.push_back(nullptr);
+
+        struct LineCtx {
+            std::weak_ptr<IdeApp::PluginToolHostState> host;
+            std::string                                label;
+        } line_ctx{weak_host, tool_label};
+
+        ec_process_line_fn on_line = [](const char* line_utf8, void* user) {
+            auto* ctx = static_cast<LineCtx*>(user);
+            if (!ctx || !line_utf8) return;
+            std::string line(line_utf8);
+            const std::string lbl = ctx->label;
+            post_plugin_tool_ui(ctx->host, [lbl, line = std::move(line)](IdeApp& a) {
+                log_out(a, ALG_CONSOLE_INFO, "[" + lbl + "] " + line);
+            });
+        };
+
+        int32_t exit_code = -1;
+        const int32_t started = ec_process_run_capture(
+            plan.exe_path.c_str(),
+            argv.data(),
+            plan.cwd.empty() ? nullptr : plan.cwd.c_str(),
+            on_line,
+            &line_ctx,
+            &exit_code);
+
+        const std::string exe_path = plan.exe_path;
+        post_plugin_tool_ui(
+            weak_host,
+            [tool_label, exe_path, started, exit_code, has_write_project,
+             launched_project_path, out_dir_note](IdeApp& a) {
+                if (started == 0) {
+                    log_out(a, ALG_CONSOLE_ERROR,
+                            "[支持库插件] " + tool_label + " 启动失败: " + exe_path);
+                    show_ide_toast(a, tool_label + " 启动失败", 2);
+                } else if (exit_code == 0) {
+                    std::string done_msg = "[支持库插件] " + tool_label + " 执行完成 (退出码 0)";
+                    if (!out_dir_note.empty()) {
+                        done_msg += "，输出目录: " + out_dir_note;
+                    }
+                    log_out(a, ALG_CONSOLE_INFO, done_msg);
+
+                    const bool same_eproj = has_write_project &&
+                        a.has_loaded_project &&
+                        a.project_doc.project_format == core::ProjectFormat::EzDir &&
+                        !a.project_doc.path_utf8.empty() &&
+                        a.project_doc.path_utf8 == launched_project_path;
+                    if (same_eproj) {
+                        if (!a.project_doc.dirty) {
+                            log_out(a, ALG_CONSOLE_INFO,
+                                    "[支持库插件] 检测到 .eproj 工程目录已写入新文件，正在自动刷新工程...");
+                            request_open_eproject(a, a.project_doc.path_utf8, /*prompt_trust=*/false);
+                            show_ide_toast(a, tool_label + " 执行成功，已刷新工程", 1);
+                        } else {
+                            log_out(a, ALG_CONSOLE_INFO,
+                                    "[支持库插件] 当前工程存在未保存改动，请保存后重新打开以加载新生成的文件。");
+                            show_ide_toast(a, tool_label + " 执行成功（保存后重开工程即可载入新文件）", 1);
+                        }
+                    } else {
+                        show_ide_toast(a, tool_label + " 执行成功", 1);
+                    }
+                } else {
+                    log_out(a, ALG_CONSOLE_ERROR,
+                            "[支持库插件] " + tool_label + " 执行失败 (退出码 " +
+                                std::to_string(exit_code) + ")");
+                    show_ide_toast(a,
+                                   tool_label + " 执行失败 (退出码 " + std::to_string(exit_code) + ")",
+                                   2);
+                }
+            });
+    }).detach();
+}
+
+} // namespace
+
+void run_plugin_tool_cmd(IdeApp& app, const core::IdePluginToolEntry& entry) {
+    const std::string ext_trim = core::trim_ascii_str(entry.tool.ext);
+    if (!ext_trim.empty()) {
+        std::string default_ext;
+        const std::string filter = build_plugin_tool_file_filter(ext_trim, default_ext);
+        const std::string dlg_title = "选择输入文件 - " + entry.tool.label;
+        std::string initial_dir;
+        if (app.has_loaded_project && !app.project_doc.path_utf8.empty()) {
+            const auto p = core::utf8_to_fs_path(app.project_doc.path_utf8);
+            std::error_code ec;
+            if (std::filesystem::is_directory(p, ec) && !ec) {
+                initial_dir = core::fs_path_to_utf8(p);
+            } else if (p.has_parent_path()) {
+                initial_dir = core::fs_path_to_utf8(p.parent_path());
+            }
+        }
+        (void)open_ide_file_dialog(
+            app,
+            ALGUI_FILE_DLG_OPEN,
+            dlg_title.c_str(),
+            filter.c_str(),
+            [&app, entry](const std::string& chosen) {
+                if (chosen.empty()) return;
+                launch_plugin_tool_exec(app, entry, chosen);
+            },
+            true,
+            0,
+            nullptr,
+            default_ext.empty() ? nullptr : default_ext.c_str(),
+            initial_dir.empty() ? nullptr : initial_dir.c_str());
+        return;
+    }
+    launch_plugin_tool_exec(app, entry, {});
+}
+
+
+void rebuild_tools_menu(IdeApp& app) {
+    alg_widget m_tools = app.tools_menu;
+    if (!m_tools) return;
+    algui_menu_close(m_tools);
+    algui_menu_clear(m_tools);
+    app.top_menu_actions[m_tools].clear();
+    std::erase_if(app.edit_menu_items, [&](const auto& p) { return p.first == m_tools; });
+
+    auto add_top_item = [&](int32_t parent_id, const char* text, const char* shortcut,
+                            int32_t flags, std::function<void()> fn) -> int32_t {
+        const int32_t id = algui_menu_add_item(m_tools, parent_id, text, flags);
+        if (id >= 0 && shortcut && shortcut[0]) {
+            algui_menu_set_item_shortcut(m_tools, id, shortcut);
+        }
+        if (id >= 0 && (flags & ALGUI_MENU_ITEM_DISABLED) == 0 && fn) {
+            app.top_menu_actions[m_tools][id] = std::move(fn);
+        }
+        return id;
+    };
+    auto add_edit_item = [&](int32_t parent_id, const char* text, const char* shortcut,
+                             int32_t flags, std::function<void()> fn) -> int32_t {
+        const int32_t id = add_top_item(parent_id, text, shortcut, flags, std::move(fn));
+        if (id >= 0 && !(flags & ALGUI_MENU_ITEM_DISABLED)) {
+            app.edit_menu_items.emplace_back(m_tools, id);
+            if (app.debug_readonly) algui_menu_set_item_flags(m_tools, id, flags | ALGUI_MENU_ITEM_DISABLED);
+        }
+        return id;
+    };
+
+    add_edit_item(-1, "M.菜单编辑器...", "Ctrl+E", 0, [&app]() { open_menu_editor_dialog(app, true); });
+    add_edit_item(-1, "L.支持库配置...", "", 0, [&app]() { open_lib_config_dialog(app, true); });
+    add_top_item(-1, "支持库包管理...", "", 0, [&app]() { open_pkg_manager_dialog(app, true); });
+    add_top_item(-1, "安装新支持库...", "", 0, [&app]() { open_install_lib_dialog(app, true); });
+    add_top_item(-1, "O.系统配置...", "", 0, [&app]() { open_sys_config_dialog(app, true); });
+    add_top_item(-1, "AI 模型设置...", "", 0, [&app]() { (void)open_ai_settings_dialog(app, true); });
+#ifdef _WIN32
+    add_top_item(-1, "支持库与模块检查器 (EasyLibView)…", "", 0, [&app]() {
+        const auto root = ec::platform::executable_dir();
+        const auto viewer = root + "\\EasyLibView.exe";
+        auto* proc = root.empty() ? nullptr : ec_process_spawn(viewer.c_str(), nullptr, root.c_str(), 0);
+        if (proc) ec_process_close(proc);
+        else show_ide_toast(app, "无法启动支持库与模块检查器，请检查安装目录中的 EasyLibView.exe。", 2);
+    });
+    add_top_item(-1, "注册文件关联 (.eproj / .e / .ez / .fne / .ec)", "", 0, [&app]() {
+        const auto root = ec::platform::executable_dir();
+        const auto viewer = root + "\\EasyLibView.exe";
+        const char* argv[] = {"--register-all", nullptr};
+        auto* proc = root.empty() ? nullptr : ec_process_spawn(viewer.c_str(), argv, root.c_str(), 0);
+        if (proc) {
+            ec_process_close(proc);
+            show_ide_toast(app, "已注册文件关联 (.eproj / .e / .ez / .fne / .ec)", 1);
+        } else {
+            show_ide_toast(app, "注册文件关联失败，请检查安装目录中的 EasyLibView.exe。", 2);
+        }
+    });
+    add_top_item(-1, "工具链管理器…", "", 0, [&app]() {
+        if (!launch_toolchain_manager(app)) {
+            show_ide_toast(app, "无法启动工具链管理器，请检查安装目录中的 tools\\easy_toolchain.exe。", 2);
+        }
+    });
+#endif
+    algui_menu_add_separator(m_tools, -1);
+    add_edit_item(-1, "易模块管理...", "", 0, [&app]() { open_module_manager_dialog(app, true); });
+    add_edit_item(-1, "一键更新全部模块引用", "", 0, [&app]() { reload_all_project_modules_cmd(app); });
+    add_edit_item(-1, "缺失模块重定位...", "", 0, [&app]() { open_missing_module_dialog(app, true); });
+    add_top_item(-1, "F.在模块及支持库中查找...", "Ctrl+Shift+F", 0, [&app]() { open_lib_module_search_dialog(app, true); });
+    algui_menu_add_separator(m_tools, -1);
+    add_top_item(-1, "组件模板收藏箱...", "", 0, [&app]() { (void)open_widget_preset_box_dialog(app, true); });
+    add_top_item(-1, "屏幕吸管取色...", "Ctrl+Alt+C", 0, [&app]() { (void)open_screen_color_picker_dialog(app, true); });
+    add_top_item(-1, "切换右键鼠标手势开关", "", 0, [&app]() {
+        app.general_settings.mouse_gestures_enabled = !app.general_settings.mouse_gestures_enabled;
+        (void)core::save_ide_general_settings(app.general_settings);
+        sync_mouse_gesture_timer(app);
+        show_ide_toast(app, app.general_settings.mouse_gestures_enabled
+            ? "已启用右键拖拽鼠标手势（←后退 / →前进 / ↓→关闭标签 / ↑切设计代码 / ↓运行）"
+            : "已关闭右键鼠标手势");
+    });
+    add_top_item(-1, "字体选择...", "", 0, [&app]() { open_ide_font_dialog(app, true); });
+
+    // 支持库 Tier-2 工具插件菜单项（按当前启用支持库过滤）
+    const auto enabled_stems = core::collect_enabled_library_stems(
+        app.sdk_meta, app.has_loaded_project ? &app.project_doc.raw : nullptr);
+    const auto tool_groups = core::collect_enabled_tool_contributions(
+        app.meta_catalog, enabled_stems, &app.sdk_meta);
+    if (!tool_groups.empty()) {
+        algui_menu_add_separator(m_tools, -1);
+        const int32_t plugins_sub = algui_menu_add_item(
+            m_tools, -1, "支持库插件", ALGUI_MENU_ITEM_SUB);
+        if (plugins_sub >= 0) {
+            for (const auto& grp : tool_groups) {
+                const int32_t lib_sub = algui_menu_add_item(
+                    m_tools, plugins_sub, grp.lib_display_name.c_str(), ALGUI_MENU_ITEM_SUB);
+                if (lib_sub < 0) continue;
+                for (const auto& entry : grp.tools) {
+                    add_top_item(lib_sub, entry.tool.label.c_str(), "", 0, [&app, entry]() {
+                        run_plugin_tool_cmd(app, entry);
+                    });
+                }
+            }
+        }
+    }
+}
+
+
 void setup_title_menu(IdeApp& app) {
     auto slot = alg_window_title_custom_slot(app.window, 560.0f);
     if (!slot) return;
@@ -1337,55 +1682,8 @@ void setup_title_menu(IdeApp& app) {
     // TODO: 原版「COM 类型库/OCX -> 支持库」封装工具还没做
     auto m_tools = make_popup_menu(app);
     bind_top_menu_dispatch(m_tools);
-    add_edit_item(m_tools, -1, "M.菜单编辑器...", "Ctrl+E", 0, [&app]() { open_menu_editor_dialog(app, true); });
-    add_edit_item(m_tools, -1, "L.支持库配置...", "", 0, [&app]() { open_lib_config_dialog(app, true); });
-    add_top_item(m_tools, -1, "支持库包管理...", "", 0, [&app]() { open_pkg_manager_dialog(app, true); });
-    add_top_item(m_tools, -1, "安装新支持库...", "", 0, [&app]() { open_install_lib_dialog(app, true); });
-    add_top_item(m_tools, -1, "O.系统配置...", "", 0, [&app]() { open_sys_config_dialog(app, true); });
-    add_top_item(m_tools, -1, "AI 模型设置...", "", 0, [&app]() { (void)open_ai_settings_dialog(app, true); });
-#ifdef _WIN32
-    add_top_item(m_tools, -1, "支持库与模块检查器 (EasyLibView)…", "", 0, [&app]() {
-        const auto root = ec::platform::executable_dir();
-        const auto viewer = root + "\\EasyLibView.exe";
-        auto* proc = root.empty() ? nullptr : ec_process_spawn(viewer.c_str(), nullptr, root.c_str(), 0);
-        if (proc) ec_process_close(proc);
-        else show_ide_toast(app, "无法启动支持库与模块检查器，请检查安装目录中的 EasyLibView.exe。", 2);
-    });
-    add_top_item(m_tools, -1, "注册文件关联 (.eproj / .e / .ez / .fne / .ec)", "", 0, [&app]() {
-        const auto root = ec::platform::executable_dir();
-        const auto viewer = root + "\\EasyLibView.exe";
-        const char* argv[] = {"--register-all", nullptr};
-        auto* proc = root.empty() ? nullptr : ec_process_spawn(viewer.c_str(), argv, root.c_str(), 0);
-        if (proc) {
-            ec_process_close(proc);
-            show_ide_toast(app, "已注册文件关联 (.eproj / .e / .ez / .fne / .ec)", 1);
-        } else {
-            show_ide_toast(app, "注册文件关联失败，请检查安装目录中的 EasyLibView.exe。", 2);
-        }
-    });
-    add_top_item(m_tools, -1, "工具链管理器…", "", 0, [&app]() {
-        if (!launch_toolchain_manager(app)) {
-            show_ide_toast(app, "无法启动工具链管理器，请检查安装目录中的 tools\\easy_toolchain.exe。", 2);
-        }
-    });
-#endif
-    algui_menu_add_separator(m_tools, -1);
-    add_edit_item(m_tools, -1, "易模块管理...", "", 0, [&app]() { open_module_manager_dialog(app, true); });
-    add_edit_item(m_tools, -1, "一键更新全部模块引用", "", 0, [&app]() { reload_all_project_modules_cmd(app); });
-    add_edit_item(m_tools, -1, "缺失模块重定位...", "", 0, [&app]() { open_missing_module_dialog(app, true); });
-    add_top_item(m_tools, -1, "F.在模块及支持库中查找...", "Ctrl+Shift+F", 0, [&app]() { open_lib_module_search_dialog(app, true); });
-    algui_menu_add_separator(m_tools, -1);
-    add_top_item(m_tools, -1, "组件模板收藏箱...", "", 0, [&app]() { (void)open_widget_preset_box_dialog(app, true); });
-    add_top_item(m_tools, -1, "屏幕吸管取色...", "Ctrl+Alt+C", 0, [&app]() { (void)open_screen_color_picker_dialog(app, true); });
-    add_top_item(m_tools, -1, "切换右键鼠标手势开关", "", 0, [&app]() {
-        app.general_settings.mouse_gestures_enabled = !app.general_settings.mouse_gestures_enabled;
-        (void)core::save_ide_general_settings(app.general_settings);
-        sync_mouse_gesture_timer(app);
-        show_ide_toast(app, app.general_settings.mouse_gestures_enabled
-            ? "已启用右键拖拽鼠标手势（←后退 / →前进 / ↓→关闭标签 / ↑切设计代码 / ↓运行）"
-            : "已关闭右键鼠标手势");
-    });
-    add_top_item(m_tools, -1, "字体选择...", "", 0, [&app]() { open_ide_font_dialog(app, true); });
+    app.tools_menu = m_tools;
+    rebuild_tools_menu(app);
 
     // W.窗口
     auto m_win = make_popup_menu(app);
@@ -1442,7 +1740,9 @@ void setup_title_menu(IdeApp& app) {
         }
     }
 
-    // 标题栏右上角（最小化按钮左侧）：日夜主题快速切换开关
+    // 标题栏右上角（最小化按钮左侧）：
+    // 仅有暗/亮两套主题时使用 Motion180 #000 日夜开关；
+    // 一旦保存了自定义配色（可选主题 > 2），自动升级为 Motion180 #030 蠕虫分段多主题切换器。
     if (auto title_bar = alg_window_title_part(app.window, ALG_TITLE_BAR)) {
         alg_widget_set_style_number(title_bar, "title-right-reserve", 64.0f, ALG_STYLE_ANY_STATE);
         const alg_rect init_rc{0.0f, 0.0f, 48.0f, 22.0f};
@@ -1451,6 +1751,7 @@ void setup_title_menu(IdeApp& app) {
             alg_widget_set_focusable(app.theme_switch, 0);
             algui_switch_set_variant(app.theme_switch, ALGUI_SWITCH_DAY_NIGHT);
             algui_switch_snap_on(app.theme_switch, app.light_theme ? 0 : 1);
+            algui_tooltip_attach(app.theme_switch, "切换暗色 / 亮色主题（保存自定义配色方案后将自动升级为多主题切换条）");
             alg_widget_on_click(app.theme_switch, [](alg_widget w, void* u) {
                 auto& a = *static_cast<IdeApp*>(u);
                 const bool want_light = (algui_switch_is_on(w) == 0);
@@ -1459,12 +1760,577 @@ void setup_title_menu(IdeApp& app) {
                 }
             }, &app);
         }
+        const alg_rect worm_init_rc{0.0f, 0.0f, 168.0f, 22.0f};
+        app.theme_worm = alg_widget_create_ex(title_bar, "easycore.theme_worm", &worm_init_rc);
+        if (app.theme_worm) {
+            alg_widget_set_focusable(app.theme_worm, 0);
+            alg_widget_set_visible(app.theme_worm, 0);
+            if (auto* st = static_cast<ThemeWormSwitcherState*>(alg_widget_user_data(app.theme_worm))) {
+                st->app = &app;
+            }
+            algui_tooltip_attach(app.theme_worm, "点击切换主题/自定义配色与动态背景，右键打开全部方案菜单");
+        }
+        sync_title_theme_switcher(app);
     }
+}
+
+namespace {
+
+constexpr uint32_t kThemeWormMagic = 0x5457524Du; // "TWRM"
+
+bool is_gif_backdrop_path(std::string_view p) {
+    if (p.size() < 4) return false;
+    auto lc = [](unsigned char c) {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+    };
+    const size_t n = p.size();
+    return p[n - 4] == '.' && lc(static_cast<unsigned char>(p[n - 3])) == 'g' &&
+           lc(static_cast<unsigned char>(p[n - 2])) == 'i' &&
+           lc(static_cast<unsigned char>(p[n - 1])) == 'f';
+}
+
+alg_color worm_lerp_color(alg_color a, alg_color b, float t) {
+    const float u = std::clamp(t, 0.0f, 1.0f);
+    auto ch = [u](uint8_t x, uint8_t y) -> uint8_t {
+        return static_cast<uint8_t>(std::clamp(
+            std::lround(static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * u),
+            0L, 255L));
+    };
+    return {ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b), ch(a.a, b.a)};
+}
+
+alg_color worm_with_alpha(alg_color c, uint8_t a) {
+    c.a = a;
+    return c;
+}
+
+std::string compact_theme_label(const std::string& utf8, int max_cols = 6) {
+    if (utf8.empty()) return "自定";
+    int cols = 0;
+    size_t i = 0;
+    while (i < utf8.size()) {
+        const unsigned char ch = static_cast<unsigned char>(utf8[i]);
+        size_t len = 1;
+        int w = 1;
+        if ((ch & 0xE0u) == 0xC0u) { len = 2; w = 2; }
+        else if ((ch & 0xF0u) == 0xE0u) { len = 3; w = 2; }
+        else if ((ch & 0xF8u) == 0xF0u) { len = 4; w = 2; }
+        if (i + len > utf8.size()) len = utf8.size() - i;
+        if (cols + w > max_cols) {
+            // 超宽时保留前缀并追加省略号
+            int pcols = 0;
+            size_t pi = 0;
+            const int budget = std::max(2, max_cols - 1);
+            while (pi < utf8.size()) {
+                const unsigned char pc = static_cast<unsigned char>(utf8[pi]);
+                size_t plen = 1;
+                int pw = 1;
+                if ((pc & 0xE0u) == 0xC0u) { plen = 2; pw = 2; }
+                else if ((pc & 0xF0u) == 0xE0u) { plen = 3; pw = 2; }
+                else if ((pc & 0xF8u) == 0xF0u) { plen = 4; pw = 2; }
+                if (pi + plen > utf8.size()) plen = utf8.size() - pi;
+                if (pcols + pw > budget) break;
+                pcols += pw;
+                pi += plen;
+            }
+            return utf8.substr(0, pi) + "…";
+        }
+        cols += w;
+        i += len;
+    }
+    return utf8;
+}
+
+alg_color clamp_pill_color_for_white_text(alg_color c) {
+    c.a = 255;
+    const float lum = 0.299f * c.r + 0.587f * c.g + 0.114f * c.b;
+    if (lum > 158.0f) {
+        const float s = 148.0f / lum;
+        c.r = static_cast<uint8_t>(std::clamp(std::lround(c.r * s), 0L, 255L));
+        c.g = static_cast<uint8_t>(std::clamp(std::lround(c.g * s), 0L, 255L));
+        c.b = static_cast<uint8_t>(std::clamp(std::lround(c.b * s), 0L, 255L));
+    } else if (lum < 52.0f) {
+        c = worm_lerp_color(c, {99, 102, 241, 255}, 0.42f);
+    }
+    return c;
+}
+
+void derive_profile_worm_colors(const core::IdeCodeProfile& prof,
+                                alg_color& out_a, alg_color& out_b, alg_color& out_swatch) {
+    const bool prof_light = (prof.base == "classic_light");
+    core::IdeCodeColorScheme base_preset = core::preset_ide_code_colors(
+        prof.base.empty() ? (prof_light ? "classic_light" : "classic_dark") : prof.base,
+        prof_light);
+    auto pick_col = [](const std::string& primary, const std::string& fallback, alg_color def) -> alg_color {
+        uint8_t r = 0, g = 0, b = 0, a = 255;
+        if (!primary.empty() && core::parse_ide_hex_color(primary, r, g, b, a)) return {r, g, b, 255};
+        if (!fallback.empty() && core::parse_ide_hex_color(fallback, r, g, b, a)) return {r, g, b, 255};
+        return def;
+    };
+    const alg_color kw = pick_col(prof.colors.keyword, base_preset.keyword, {56, 189, 248, 255});
+    const alg_color fn = pick_col(prof.colors.function, base_preset.function, {129, 140, 248, 255});
+    const alg_color bg = pick_col(prof.colors.background, base_preset.background,
+                                  prof_light ? alg_color{245, 245, 248, 255} : alg_color{34, 34, 42, 255});
+    out_a = clamp_pill_color_for_white_text(kw);
+    out_b = clamp_pill_color_for_white_text(fn);
+    const int diff = std::abs(static_cast<int>(out_a.r) - static_cast<int>(out_b.r)) +
+                     std::abs(static_cast<int>(out_a.g) - static_cast<int>(out_b.g)) +
+                     std::abs(static_cast<int>(out_a.b) - static_cast<int>(out_b.b));
+    if (diff < 45) {
+        out_b = clamp_pill_color_for_white_text(worm_lerp_color(out_a, {99, 102, 241, 255}, 0.55f));
+    }
+    // 特征点：如果背景色与纯黑/纯白有明显色彩倾向则展示主强调色，便于一眼区分多套自定义方案
+    const int bg_sat = std::max({bg.r, bg.g, bg.b}) - std::min({bg.r, bg.g, bg.b});
+    out_swatch = (bg_sat >= 28) ? bg : out_a;
+}
+
+int32_t theme_worm_hit_slot(const ThemeWormSwitcherState& st, float local_x, float w) {
+    const int32_t n = static_cast<int32_t>(st.slots.size());
+    if (n <= 0 || w <= 4.0f) return -1;
+    const float pad = 2.0f;
+    const float inner_w = std::max(1.0f, w - pad * 2.0f);
+    const float rel = local_x - pad;
+    if (rel < 0.0f || rel > inner_w) return -1;
+    return std::clamp(static_cast<int32_t>(rel / (inner_w / static_cast<float>(n))), 0, n - 1);
+}
+
+float theme_worm_preferred_width(const ThemeWormSwitcherState& st) {
+    const int32_t n = static_cast<int32_t>(st.slots.size());
+    if (n <= 0) return 48.0f;
+    const float seg_w = (n <= 3) ? 54.0f : 50.0f;
+    return seg_w * static_cast<float>(n) + 4.0f;
+}
+
+} // namespace
+
+int32_t ALG_CALL theme_worm_proc(alg_widget self, int32_t event,
+                                 const alg_widget_event_info* info, void*) {
+    void* raw = alg_widget_user_data(self);
+    if (!raw) return 0;
+    if (event == ALG_WE_INIT) {
+        auto* st = new (raw) ThemeWormSwitcherState();
+        st->magic = kThemeWormMagic;
+        // Motion180 #030 蠕虫分段：快头慢尾双弹簧，切换时胶囊产生弹性蠕动拉伸与收束
+        alg_spring_init(&st->lead, 0.0f, 0.18f, 0.72f);
+        alg_spring_init(&st->tail, 0.0f, 0.36f, 0.78f);
+        st->from_a = {99, 102, 241, 255};
+        st->from_b = {56, 189, 248, 255};
+        st->to_a = st->from_a;
+        st->to_b = st->from_b;
+        return 1;
+    }
+    auto* st = static_cast<ThemeWormSwitcherState*>(raw);
+    if (event == ALG_WE_DESTROY) {
+        st->~ThemeWormSwitcherState();
+        return 0;
+    }
+    if (st->magic != kThemeWormMagic || !st->app) return 0;
+
+    if (event == ALG_WE_POINTER_LEAVE) {
+        if (st->hover_idx != -1 || st->pressed_idx != -1) {
+            st->hover_idx = -1;
+            st->pressed_idx = -1;
+            alg_widget_invalidate(self);
+        }
+        return 1;
+    }
+
+    if (event == ALG_WE_POINTER_MOVE && info) {
+        const alg_rect b = alg_widget_get_bounds(self);
+        const int32_t hit = theme_worm_hit_slot(*st, info->x, b.w);
+        if (hit != st->hover_idx) {
+            st->hover_idx = hit;
+            if (hit >= 0 && static_cast<size_t>(hit) < st->slots.size()) {
+                const auto& sl = st->slots[static_cast<size_t>(hit)];
+                std::string tip = sl.full_name;
+                if (sl.has_gif) tip += "（含动态 GIF 背景）";
+                else if (sl.has_backdrop) tip += "（含自定义背景图）";
+                if (!sl.is_more) tip += " · 右键可查看全部方案";
+                algui_tooltip_attach(self, tip.c_str());
+            }
+            alg_widget_invalidate(self);
+        }
+        return 1;
+    }
+
+    if (event == ALG_WE_POINTER_DOWN && info) {
+        const alg_rect b = alg_widget_get_bounds(self);
+        st->pressed_idx = theme_worm_hit_slot(*st, info->x, b.w);
+        alg_widget_invalidate(self);
+        return st->pressed_idx >= 0 ? 1 : 0;
+    }
+
+    if (event == ALG_WE_POINTER_UP && info) {
+        const alg_rect b = alg_widget_get_bounds(self);
+        const int32_t hit = theme_worm_hit_slot(*st, info->x, b.w);
+        const int32_t pressed = st->pressed_idx;
+        st->pressed_idx = -1;
+        alg_widget_invalidate(self);
+        if (hit >= 0 && hit == pressed && static_cast<size_t>(hit) < st->slots.size()) {
+            const ThemeWormSlot sl = st->slots[static_cast<size_t>(hit)];
+            if (sl.is_more) {
+                open_title_theme_menu(*st->app, self);
+            } else {
+                activate_ide_theme_choice(*st->app, sl.id, true);
+            }
+        }
+        return 1;
+    }
+
+    if (event == ALG_WE_POINTER_DOWN_RIGHT) {
+        st->pressed_idx = -1;
+        open_title_theme_menu(*st->app, self);
+        return 1;
+    }
+
+    if (event == ALG_WE_TICK) {
+        const float dt_ms = info ? std::clamp(info->delta, 0.0f, 64.0f) : 16.0f;
+        const int32_t m1 = alg_spring_step(&st->lead, dt_ms);
+        const int32_t m2 = alg_spring_step(&st->tail, dt_ms);
+        if (st->color_t < 1.0f) {
+            st->color_t = std::min(1.0f, st->color_t + dt_ms / 220.0f);
+        }
+        if (st->shimmer_timer > 0.0f) {
+            st->shimmer_timer = std::max(0.0f, st->shimmer_timer - dt_ms * 0.001f);
+            st->shimmer_phase += dt_ms * 0.0075f;
+        }
+        alg_widget_invalidate(self);
+        return (m1 != 0 || m2 != 0 || st->color_t < 1.0f || st->shimmer_timer > 0.0f) ? 1 : 0;
+    }
+
+    if (event != ALG_WE_PAINT || !info || !info->canvas) return 0;
+
+    const int32_t n = static_cast<int32_t>(st->slots.size());
+    if (n <= 0) return 1;
+    alg_canvas* cv = info->canvas;
+    const alg_rect b = alg_widget_get_bounds(self);
+    const bool lt = st->app->light_theme;
+    const float pad = 2.0f;
+    const float r_track = b.h * 0.5f;
+
+    // 1) 胶囊轨道底色与细腻边框
+    const alg_color track_bg = lt ? alg_color{226, 227, 236, 255} : alg_color{25, 26, 33, 255};
+    const alg_color track_bd = lt ? alg_color{184, 188, 202, 255} : alg_color{66, 69, 82, 255};
+    alg_canvas_fill_round_rect(cv, &b, r_track, track_bg);
+    alg_canvas_stroke_round_rect(cv, &b, r_track, track_bd, 1.0f);
+
+    const float seg_w = std::max(1.0f, (b.w - pad * 2.0f) / static_cast<float>(n));
+
+    // 2) 悬停槽轻反馈（非当前选中槽）
+    if (st->hover_idx >= 0 && st->hover_idx < n && st->hover_idx != st->active_idx) {
+        const alg_rect hr{b.x + pad + static_cast<float>(st->hover_idx) * seg_w + 0.5f,
+                          b.y + pad, std::max(2.0f, seg_w - 1.0f), std::max(2.0f, b.h - pad * 2.0f)};
+        const alg_color hv = lt ? alg_color{210, 212, 225, 195} : alg_color{50, 53, 66, 200};
+        alg_canvas_fill_round_rect(cv, &hr, hr.h * 0.5f, hv);
+    }
+
+    // 3) Motion180 #030 蠕虫胶囊：快头慢尾双弹簧拉伸 + 纵向弹性微收束
+    const float max_pos = static_cast<float>(std::max(0, n - 1));
+    const float lo = std::clamp(std::min(st->lead.value, st->tail.value), -0.10f, max_pos + 0.10f);
+    const float hi = std::clamp(std::max(st->lead.value, st->tail.value), -0.10f, max_pos + 0.10f);
+    const float stretch = std::clamp(hi - lo, 0.0f, 2.0f);
+    const float py = pad + std::min(stretch, 1.5f) * 1.15f;
+    const alg_rect pill{b.x + pad + lo * seg_w,
+                        b.y + py,
+                        std::max(seg_w, (hi - lo + 1.0f) * seg_w),
+                        std::max(4.0f, b.h - py * 2.0f)};
+    const alg_color col_a = worm_lerp_color(st->from_a, st->to_a, st->color_t);
+    const alg_color col_b = worm_lerp_color(st->from_b, st->to_b, st->color_t);
+    alg_canvas_draw_round_rect_shadow(cv, &pill, pill.h * 0.5f, 0.0f, 1.5f, 4.5f, 0.0f,
+                                      worm_with_alpha(col_a, lt ? 84u : 112u));
+    alg_canvas_fill_round_rect_gradient(cv, &pill, pill.h * 0.5f, col_a, col_b, 1);
+
+    // 4) 各分段文本、色点与动态 GIF 背景标识点
+    const float mid_pos = (lo + hi) * 0.5f;
+    const alg_color inactive_ink = lt ? alg_color{78, 82, 98, 255} : alg_color{172, 176, 192, 255};
+    const alg_color active_ink{255, 255, 255, 255};
+    for (int32_t i = 0; i < n; ++i) {
+        const auto& sl = st->slots[static_cast<size_t>(i)];
+        const float active = sl.is_more
+            ? 0.0f
+            : std::clamp(1.0f - std::fabs(mid_pos - static_cast<float>(i)) * 1.35f, 0.0f, 1.0f);
+        const float sx = b.x + pad + static_cast<float>(i) * seg_w;
+        alg_rect tr{sx, b.y, seg_w, b.h};
+        if (sl.is_custom && seg_w >= 40.0f) {
+            // 自定义配色左侧绘制小色点，便于多套配色快速辨识
+            const float dot_d = 5.0f;
+            const alg_rect dot_r{sx + 5.0f, b.y + (b.h - dot_d) * 0.5f, dot_d, dot_d};
+            const alg_color dot_col = (active > 0.55f)
+                ? worm_lerp_color(sl.swatch, {255, 255, 255, 255}, 0.55f)
+                : sl.swatch;
+            alg_canvas_fill_round_rect(cv, &dot_r, dot_d * 0.5f, dot_col);
+            alg_canvas_stroke_round_rect(cv, &dot_r, dot_d * 0.5f,
+                                         active > 0.55f ? alg_color{255, 255, 255, 210}
+                                                        : (lt ? alg_color{120, 125, 142, 180}
+                                                              : alg_color{220, 224, 240, 130}),
+                                         0.8f);
+            tr.x += 8.0f;
+            tr.w = std::max(8.0f, tr.w - 9.0f);
+        }
+        alg_canvas_draw_text_sized(cv, self, sl.label.c_str(), &tr,
+                                   worm_lerp_color(inactive_ink, active_ink, active),
+                                   ALG_ALIGN_CENTER, ALG_VALIGN_MIDDLE, 10.5f);
+        if (sl.has_gif) {
+            // 动态 GIF 背景在右上角绘一枚呼吸微光小点
+            const float pulse = (st->shimmer_timer > 0.0f && i == st->active_idx)
+                ? (0.55f + 0.45f * std::sin(st->shimmer_phase))
+                : 0.85f;
+            const float gp = 3.5f;
+            const alg_rect gr{sx + seg_w - gp - 3.5f, b.y + 3.5f, gp, gp};
+            const uint8_t ga = static_cast<uint8_t>(std::clamp(std::lround(255.0f * pulse), 90L, 255L));
+            alg_canvas_fill_round_rect(cv, &gr, gp * 0.5f,
+                                       active > 0.5f ? alg_color{254, 240, 138, ga}
+                                                     : alg_color{56, 189, 248, ga});
+        }
+    }
+    return 1;
+}
+
+void activate_ide_theme_choice(IdeApp& app, const std::string& choice_id, bool persist) {
+    // 离开非亮色的内置暗色方案时记住它，切回「暗」时自动恢复（如海洋深蓝 / VS 2026 暗色）
+    if (!app.editor_settings.active_profile() &&
+        !app.editor_settings.color_scheme.empty() &&
+        app.editor_settings.color_scheme != "classic_light" &&
+        core::is_ide_code_scheme(app.editor_settings.color_scheme)) {
+        app.last_builtin_dark_scheme = app.editor_settings.color_scheme;
+    }
+
+    std::string log_msg;
+    if (choice_id == "__dark__") {
+        const std::string dark_id =
+            (!app.last_builtin_dark_scheme.empty() &&
+             app.last_builtin_dark_scheme != "classic_light" &&
+             core::is_ide_code_scheme(app.last_builtin_dark_scheme))
+                ? app.last_builtin_dark_scheme
+                : std::string("classic_dark");
+        app.editor_settings.color_scheme = dark_id;
+        app.light_theme = false;
+        log_msg = "已切换至暗色主题（全部面板、代码配色与背景同步生效）";
+    } else if (choice_id == "__light__") {
+        app.editor_settings.color_scheme = "classic_light";
+        app.light_theme = true;
+        log_msg = "已切换至亮色主题（全部面板、代码配色与背景同步生效）";
+    } else if (choice_id.rfind("builtin:", 0) == 0) {
+        const std::string bid = choice_id.substr(8);
+        if (!core::is_ide_code_scheme(bid)) return;
+        app.editor_settings.color_scheme = bid;
+        if (bid != "classic_light") app.last_builtin_dark_scheme = bid;
+        app.light_theme = (bid == "classic_light");
+        log_msg = "已切换至内置配色方案：" + bid;
+    } else if (choice_id.rfind("custom:", 0) == 0) {
+        const std::string pname = choice_id.substr(7);
+        const core::IdeCodeProfile* found = nullptr;
+        for (const auto& p : app.editor_settings.profiles) {
+            if (p.name == pname) {
+                found = &p;
+                break;
+            }
+        }
+        if (!found) return;
+        app.editor_settings.color_scheme = choice_id;
+        app.light_theme = (found->base == "classic_light");
+        log_msg = "已切换至自定义配色方案：" + found->name;
+        if (is_gif_backdrop_path(found->backdrop.path)) log_msg += "（含动态 GIF 背景）";
+        else if (!found->backdrop.path.empty()) log_msg += "（含自定义背景图）";
+    } else {
+        return;
+    }
+
+    app.general_settings.light_theme = app.light_theme;
+    app.general_settings.light_theme_explicit = true;
+    apply_ide_theme(app);
+    if (persist && !app.suppress_mru_persist) {
+        (void)core::save_ide_editor_settings(app.editor_settings);
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
+    if (!log_msg.empty()) log_out(app, ALG_CONSOLE_INFO, log_msg);
+}
+
+void open_title_theme_menu(IdeApp& app, alg_widget anchor) {
+    alg_widget m = prepare_context_menu(app);
+    if (!m) return;
+
+    const auto* active_prof = app.editor_settings.active_profile();
+    const std::string eff_builtin = active_prof
+        ? std::string()
+        : (app.editor_settings.color_scheme.empty()
+               ? (app.light_theme ? std::string("classic_light") : std::string("classic_dark"))
+               : app.editor_settings.color_scheme);
+
+    struct BuiltinMenuEntry {
+        const char* id;
+        const char* label;
+        const char* tone;
+    };
+    static constexpr BuiltinMenuEntry kBuiltins[] = {
+        {"classic_dark",  "经典暗色（默认）", "暗底"},
+        {"classic_light", "易语言经典浅灰",   "亮底"},
+        {"high_contrast", "高对比度深炭黑",   "暗底"},
+        {"ocean_blue",    "海洋深蓝",         "暗底"},
+        {"vs2026_dark",   "VS 2026 暗色",     "暗底"},
+    };
+    for (const auto& bi : kBuiltins) {
+        const std::string cid = std::string("builtin:") + bi.id;
+        const int32_t id = ctx_menu_add(app, -1, bi.label, bi.tone, ALGUI_MENU_ITEM_CHECK, [&app, cid]() {
+            activate_ide_theme_choice(app, cid, true);
+        });
+        if (id >= 0) algui_menu_set_item_check(m, id, (!active_prof && eff_builtin == bi.id) ? 1 : 0);
+    }
+
+    if (!app.editor_settings.profiles.empty()) {
+        algui_menu_add_separator(m, -1);
+        for (const auto& p : app.editor_settings.profiles) {
+            std::string lbl = p.name;
+            if (is_gif_backdrop_path(p.backdrop.path)) lbl += "  [动态GIF]";
+            else if (!p.backdrop.path.empty()) lbl += "  [背景图]";
+            const char* tone = (p.base == "classic_light") ? "亮底" : "暗底";
+            const std::string cid = "custom:" + p.name;
+            const int32_t id = ctx_menu_add(app, -1, lbl.c_str(), tone, ALGUI_MENU_ITEM_CHECK, [&app, cid]() {
+                activate_ide_theme_choice(app, cid, true);
+            });
+            if (id >= 0) algui_menu_set_item_check(m, id, (active_prof && active_prof->name == p.name) ? 1 : 0);
+        }
+    }
+
+    algui_menu_add_separator(m, -1);
+    ctx_menu_add(app, -1, "自定义配色与动态背景图...", "", 0, [&app]() {
+        (void)open_dialog_by_name(app, "sys_config_colors", true);
+    });
+
+    const alg_rect ab = anchor ? alg_widget_get_bounds(anchor) : alg_rect{0, 0, 0, 0};
+    const float px = std::max(8.0f, ab.x);
+    const float py = ab.y + ab.h + 4.0f;
+    (void)algui_menu_popup(m, px, py);
+}
+
+void layout_title_theme_switch(IdeApp& app);
+
+void sync_title_theme_switcher(IdeApp& app) {
+    if (!app.theme_worm) {
+        layout_title_theme_switch(app);
+        return;
+    }
+    auto* st = static_cast<ThemeWormSwitcherState*>(alg_widget_user_data(app.theme_worm));
+    if (!st || st->magic != kThemeWormMagic) {
+        layout_title_theme_switch(app);
+        return;
+    }
+    st->app = &app;
+
+    const auto& profiles = app.editor_settings.profiles;
+    if (profiles.empty()) {
+        // 仅有暗/亮两套主题时保留经典 Motion180 #000 日夜切换开关
+        st->slots.clear();
+        st->springs_ready = false;
+        layout_title_theme_switch(app);
+        return;
+    }
+
+    const auto* active_prof = app.editor_settings.active_profile();
+    std::vector<ThemeWormSlot> next_slots;
+    next_slots.reserve(4);
+
+    // 槽 0：暗色
+    {
+        ThemeWormSlot s;
+        s.id = "__dark__";
+        s.label = "暗";
+        s.full_name = "暗色主题";
+        s.accent_a = {99, 102, 241, 255};
+        s.accent_b = {59, 130, 246, 255};
+        s.swatch = {129, 140, 248, 255};
+        s.has_backdrop = !app.editor_settings.backdrop_dark.path.empty();
+        s.has_gif = is_gif_backdrop_path(app.editor_settings.backdrop_dark.path);
+        next_slots.push_back(std::move(s));
+    }
+    // 槽 1：亮色
+    {
+        ThemeWormSlot s;
+        s.id = "__light__";
+        s.label = "亮";
+        s.full_name = "亮色主题";
+        s.accent_a = {245, 158, 11, 255};
+        s.accent_b = {14, 165, 233, 255};
+        s.swatch = {251, 191, 36, 255};
+        s.has_backdrop = !app.editor_settings.backdrop_light.path.empty();
+        s.has_gif = is_gif_backdrop_path(app.editor_settings.backdrop_light.path);
+        next_slots.push_back(std::move(s));
+    }
+
+    auto make_custom_slot = [](const core::IdeCodeProfile& p) -> ThemeWormSlot {
+        ThemeWormSlot s;
+        s.id = "custom:" + p.name;
+        s.label = compact_theme_label(p.name, 5);
+        s.full_name = "自定义方案：" + p.name;
+        derive_profile_worm_colors(p, s.accent_a, s.accent_b, s.swatch);
+        s.is_custom = true;
+        s.has_backdrop = !p.backdrop.path.empty();
+        s.has_gif = is_gif_backdrop_path(p.backdrop.path);
+        return s;
+    };
+
+    if (profiles.size() <= 2) {
+        // 3 项或 4 项主题直接全部平铺在蠕虫分段条里
+        for (const auto& p : profiles) next_slots.push_back(make_custom_slot(p));
+    } else {
+        // >= 3 套自定义配色（总计 >= 5）：展示 暗 | 亮 | 当前(或首个)自定义 | +N▾
+        const core::IdeCodeProfile& featured = active_prof ? *active_prof : profiles.front();
+        next_slots.push_back(make_custom_slot(featured));
+        ThemeWormSlot more;
+        more.id = "__more__";
+        more.label = "+" + std::to_string(profiles.size() - 1) + "▾";
+        more.full_name = "展开全部 " + std::to_string(profiles.size()) + " 套自定义方案与内置配色";
+        more.accent_a = {99, 102, 241, 255};
+        more.accent_b = {56, 189, 248, 255};
+        more.is_more = true;
+        next_slots.push_back(std::move(more));
+    }
+
+    int32_t target_idx = app.light_theme ? 1 : 0;
+    if (active_prof) {
+        const std::string want = "custom:" + active_prof->name;
+        for (int32_t i = 0; i < static_cast<int32_t>(next_slots.size()); ++i) {
+            if (next_slots[static_cast<size_t>(i)].id == want) {
+                target_idx = i;
+                break;
+            }
+        }
+    }
+
+    const bool changed_slot = (!st->springs_ready) || (target_idx != st->active_idx) ||
+                              (st->slots.size() != next_slots.size());
+    st->slots = std::move(next_slots);
+    st->active_idx = std::clamp(target_idx, 0, static_cast<int32_t>(st->slots.size()) - 1);
+    const auto& cur_slot = st->slots[static_cast<size_t>(st->active_idx)];
+
+    if (!st->springs_ready) {
+        alg_spring_snap(&st->lead, static_cast<float>(st->active_idx));
+        alg_spring_snap(&st->tail, static_cast<float>(st->active_idx));
+        st->from_a = st->to_a = cur_slot.accent_a;
+        st->from_b = st->to_b = cur_slot.accent_b;
+        st->color_t = 1.0f;
+        st->shimmer_timer = cur_slot.has_gif ? 1.5f : 0.0f;
+        st->springs_ready = true;
+        if (st->shimmer_timer > 0.0f) alg_widget_request_frame(app.theme_worm, 0.0f);
+    } else if (changed_slot || st->to_a.r != cur_slot.accent_a.r ||
+               st->to_a.g != cur_slot.accent_a.g || st->to_a.b != cur_slot.accent_a.b) {
+        st->from_a = worm_lerp_color(st->from_a, st->to_a, st->color_t);
+        st->from_b = worm_lerp_color(st->from_b, st->to_b, st->color_t);
+        st->to_a = cur_slot.accent_a;
+        st->to_b = cur_slot.accent_b;
+        st->color_t = 0.0f;
+        st->shimmer_timer = cur_slot.has_gif ? 1.5f : 0.0f;
+        alg_spring_set_target(&st->lead, static_cast<float>(st->active_idx));
+        alg_spring_set_target(&st->tail, static_cast<float>(st->active_idx));
+        alg_widget_request_frame(app.theme_worm, 0.0f);
+    }
+    alg_widget_invalidate(app.theme_worm);
+    layout_title_theme_switch(app);
 }
 
 
 void layout_title_theme_switch(IdeApp& app) {
-    if (!app.theme_switch || !app.window) return;
+    if ((!app.theme_switch && !app.theme_worm) || !app.window) return;
     auto title_bar = alg_window_title_part(app.window, ALG_TITLE_BAR);
     auto min_btn = alg_window_title_part(app.window, ALG_TITLE_MINIMIZE);
     if (!title_bar || !min_btn) return;
@@ -1472,8 +2338,6 @@ void layout_title_theme_switch(IdeApp& app) {
     const alg_rect min_b = alg_widget_get_bounds(min_btn);
     constexpr float kSwW = 48.0f;
     constexpr float kSwH = 22.0f;
-    const float sx = min_b.x - kSwW - 10.0f;
-    const float sy = bar_b.y + (bar_b.h - kSwH) * 0.5f;
     float left_limit = 36.0f;
     if (app.module_quick_btn && alg_widget_is_visible(app.module_quick_btn)) {
         const alg_rect mq = alg_widget_get_bounds(app.module_quick_btn);
@@ -1482,12 +2346,38 @@ void layout_title_theme_switch(IdeApp& app) {
         const alg_rect mb = alg_widget_get_bounds(app.menu_bar);
         left_limit = mb.x + mb.w + 8.0f;
     }
-    const bool show = (sx >= left_limit);
-    alg_widget_set_visible(app.theme_switch, show ? 1 : 0);
-    if (show) {
-        const alg_rect rc{sx, sy, kSwW, kSwH};
-        alg_widget_set_bounds(app.theme_switch, &rc);
+
+    const bool want_worm = app.theme_worm != 0 && !app.editor_settings.profiles.empty();
+    float worm_w = 166.0f;
+    if (want_worm) {
+        if (auto* st = static_cast<ThemeWormSwitcherState*>(alg_widget_user_data(app.theme_worm))) {
+            if (st->magic == kThemeWormMagic && !st->slots.empty()) {
+                worm_w = theme_worm_preferred_width(*st);
+            }
+        }
     }
+    const float worm_sx = min_b.x - worm_w - 10.0f;
+    const bool show_worm = want_worm && (worm_sx >= left_limit);
+    const float sw_sx = min_b.x - kSwW - 10.0f;
+    const bool show_sw = (!show_worm) && (app.theme_switch != 0) && (sw_sx >= left_limit);
+    const float sy = bar_b.y + (bar_b.h - kSwH) * 0.5f;
+
+    if (app.theme_worm) {
+        alg_widget_set_visible(app.theme_worm, show_worm ? 1 : 0);
+        if (show_worm) {
+            const alg_rect rc{worm_sx, sy, worm_w, kSwH};
+            alg_widget_set_bounds(app.theme_worm, &rc);
+        }
+    }
+    if (app.theme_switch) {
+        alg_widget_set_visible(app.theme_switch, show_sw ? 1 : 0);
+        if (show_sw) {
+            const alg_rect rc{sw_sx, sy, kSwW, kSwH};
+            alg_widget_set_bounds(app.theme_switch, &rc);
+        }
+    }
+    const float reserve = show_worm ? (worm_w + 16.0f) : (show_sw ? (kSwW + 16.0f) : 16.0f);
+    alg_widget_set_style_number(title_bar, "title-right-reserve", reserve, ALG_STYLE_ANY_STATE);
 }
 
 
@@ -2363,6 +3253,24 @@ static constexpr WelcomeTplItem kWelcomeTpls[] = {
      CompIcon::FormFile, core::ProjectTemplateKind::UniversalApp},
 };
 
+static const char* welcome_tpl_desc_text(const IdeApp& app, const WelcomeTplItem& item) {
+    if (item.kind == core::ProjectTemplateKind::WinForm &&
+        app.general_settings.effective_entry_preference() == 2u) {
+        return "按当前系统配置以“_启动子程序”入口创建 Windows 窗口程序（可随时插入新窗口，.exe）。";
+    }
+    return item.desc;
+}
+
+void refresh_welcome_winform_desc(IdeApp& app) {
+    if (!app.welcome_tpl || !app.welcome_tpl_desc) return;
+    const int32_t row = algui_list_view_selected(app.welcome_tpl);
+    if (row >= 0 && row < static_cast<int32_t>(app.welcome_tpl_visible.size())) {
+        alg_widget_set_text(
+            app.welcome_tpl_desc,
+            welcome_tpl_desc_text(app, kWelcomeTpls[app.welcome_tpl_visible[static_cast<size_t>(row)]]));
+    }
+}
+
 static void refresh_welcome_tpl_list(IdeApp& app, int32_t cat_id) {
     if (!app.welcome_tpl) return;
     app.welcome_tpl_visible.clear();
@@ -2376,7 +3284,8 @@ static void refresh_welcome_tpl_list(IdeApp& app, int32_t cat_id) {
     if (!app.welcome_tpl_visible.empty()) {
         algui_list_view_set_selected(app.welcome_tpl, 0);
         if (app.welcome_tpl_desc) {
-            alg_widget_set_text(app.welcome_tpl_desc, kWelcomeTpls[app.welcome_tpl_visible[0]].desc);
+            alg_widget_set_text(app.welcome_tpl_desc,
+                                welcome_tpl_desc_text(app, kWelcomeTpls[app.welcome_tpl_visible[0]]));
         }
     } else if (app.welcome_tpl_desc) {
         alg_widget_set_text(app.welcome_tpl_desc, "请选择一个程序模板以创建新工程。");
@@ -2749,7 +3658,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 auto& a = *static_cast<IdeApp*>(u);
                 if (a.welcome_tpl_desc && row >= 0 &&
                     row < static_cast<int32_t>(a.welcome_tpl_visible.size())) {
-                    alg_widget_set_text(a.welcome_tpl_desc, kWelcomeTpls[a.welcome_tpl_visible[static_cast<size_t>(row)]].desc);
+                    alg_widget_set_text(
+                        a.welcome_tpl_desc,
+                        welcome_tpl_desc_text(a, kWelcomeTpls[a.welcome_tpl_visible[static_cast<size_t>(row)]]));
                 }
             }, &app);
             algui_list_view_on_activate(app.welcome_tpl, [](alg_widget, int32_t, void* u) {

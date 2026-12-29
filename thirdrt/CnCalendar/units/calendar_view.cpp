@@ -21,7 +21,8 @@ constexpr COLORREF weekend_text_color = RGB(0, 255, 255);
 constexpr COLORREF cell_bg_color = RGB(255, 250, 192);
 constexpr COLORREF outside_bg_color = RGB(212, 216, 215);
 constexpr COLORREF selected_bg_color = RGB(143, 234, 122);
-constexpr COLORREF hovered_bg_color = RGB(204, 232, 255);
+constexpr COLORREF hovered_bg_color = bar_bg_color;
+constexpr COLORREF hovered_text_color = RGB(255, 255, 255);
 constexpr COLORREF lunar_text_color = RGB(255, 0, 0);
 constexpr COLORREF selected_lunar_text_color = RGB(0, 0, 255);
 constexpr COLORREF solar_text_color = RGB(0, 0, 0);
@@ -225,22 +226,39 @@ Reply CalendarControl::calendar_message(HWND host, UINT msg, WPARAM w, LPARAM l)
                 TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, host, 0};
                 TrackMouseEvent(&track);
                 hovered_ = next;
-                InvalidateRect(host, nullptr, FALSE);
+                if (!month_view())
+                    InvalidateRect(host, nullptr, FALSE);
                 if (hit)
                     send_event(1, hit->lunar);
             }
         }
         return 0;
     case WM_MOUSELEAVE:
-        hovered_.reset();
-        InvalidateRect(host, nullptr, FALSE);
+        if (hovered_) {
+            hovered_.reset();
+            if (!month_view())
+                InvalidateRect(host, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+        if (ready && !id.design && IsWindowEnabled(host)) {
+            if (month_view())
+                SetFocus(host);
+            const auto hit = hit_date(host, l);
+            pressed_day_ = hit ? std::optional(hit->day) : std::nullopt;
+        }
         return 0;
     case WM_LBUTTONUP:
         if (ready && !id.design && IsWindowEnabled(host)) {
-            if (auto hit = hit_date(host, l); hit && set_date(hit->day))
+            const auto down = std::exchange(pressed_day_, std::nullopt);
+            if (auto hit = hit_date(host, l); hit && down == hit->day && set_date(hit->day))
                 PostMessageW(window, dispatch_event, 0, 0);
         }
         return 0;
+    case WM_CANCELMODE:
+    case WM_CAPTURECHANGED:
+        pressed_day_.reset();
+        break;
     case WM_RBUTTONUP:
         if (ready && !id.design && month_view() && IsWindowEnabled(host)) {
             if (auto hit = hit_date(host, l))
@@ -331,7 +349,7 @@ void CalendarControl::paint_calendar(HWND host, HDC target) {
         fill_solid(dc, top_bar, header_bg_color);
         const RECT title_rect{174, 0, std::max<LONG>(174, bounds.right - 6), header_bottom};
         SetTextColor(dc, header_text_color);
-        const auto status = hovered_
+        const auto status = (!month_view() && hovered_)
             ? format_date(ole_date(*hovered_, 23, 59, 59), edk::os::to_wide(saved_.format))
             : caption;
         draw_text(dc, status, title_rect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -352,7 +370,7 @@ void CalendarControl::paint_calendar(HWND host, HDC target) {
         const auto& cell = cells[index];
         const RECT rect = cell_rect(grid, index);
         const bool chosen = cell.day == date_;
-        const bool hovered = !chosen && hovered_ == cell.day;
+        const bool hovered = !month_view() && !chosen && hovered_ == cell.day;
         const COLORREF bg = chosen ? selected_bg_color
             : hovered ? hovered_bg_color
             : cell.current_month ? cell_bg_color
@@ -381,12 +399,12 @@ void CalendarControl::paint_calendar(HWND host, HDC target) {
         const RECT inner{rect.left + 1, rect.top + 1, rect.right, rect.bottom};
         if (inner.bottom - inner.top >= 22) {
             const LONG split = inner.top + (inner.bottom - inner.top + 1) / 2;
-            SetTextColor(dc, chosen ? selected_lunar_text_color : lunar_text_color);
+            SetTextColor(dc, hovered ? hovered_text_color : chosen ? selected_lunar_text_color : lunar_text_color);
             draw_text(dc, lunar_text, {inner.left, inner.top, inner.right, split}, center | DT_END_ELLIPSIS);
-            SetTextColor(dc, solar_text_color);
+            SetTextColor(dc, hovered ? hovered_text_color : solar_text_color);
             draw_text(dc, solar_text, {inner.left, split, inner.right, inner.bottom}, center);
         } else {
-            SetTextColor(dc, chosen ? selected_lunar_text_color : solar_text_color);
+            SetTextColor(dc, hovered ? hovered_text_color : chosen ? selected_lunar_text_color : solar_text_color);
             draw_text(dc, solar_view() ? solar_text : lunar_text, inner, center);
         }
     }

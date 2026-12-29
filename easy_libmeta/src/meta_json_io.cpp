@@ -352,6 +352,16 @@ bool parse_attr_schema_item(yyjson_val* obj, std::string_view default_ns, AttrSc
     if (!read_opt_unsigned(obj, "value_kind", out.value_kind, err, ctx)) return false;
     if (!read_opt_unsigned(obj, "origin", out.origin, err, ctx)) return false;
     if (!read_opt_unsigned(obj, "flags", out.flags, err, ctx)) return false;
+    if (yyjson_val* slot_v = yyjson_obj_get(obj, "hook_cmd_slot"); slot_v && !yyjson_is_null(slot_v)) {
+        std::int64_t slot_val = 0;
+        if (!read_i64_val(slot_v, slot_val) ||
+            slot_val < static_cast<std::int64_t>((std::numeric_limits<std::int32_t>::min)()) ||
+            slot_val > static_cast<std::int64_t>((std::numeric_limits<std::int32_t>::max)())) {
+            return fail(err, std::string(ctx) + ".hook_cmd_slot must be an int32");
+        }
+        out.hook_cmd_slot = static_cast<std::int32_t>(slot_val);
+    }
+    if (!read_opt_unsigned(obj, "hook_flags", out.hook_flags, err, ctx)) return false;
     return true;
 }
 
@@ -1288,6 +1298,12 @@ std::string write_library_meta_json(const LibraryMeta& meta, bool pretty) {
             yyjson_mut_obj_add_uint(d, ao, "value_kind", a.value_kind);
             yyjson_mut_obj_add_uint(d, ao, "origin", a.origin);
             yyjson_mut_obj_add_uint(d, ao, "flags", a.flags);
+            if (a.hook_cmd_slot >= 0) {
+                yyjson_mut_obj_add_sint(d, ao, "hook_cmd_slot", static_cast<std::int64_t>(a.hook_cmd_slot));
+            }
+            if (a.hook_flags != 0u) {
+                yyjson_mut_obj_add_uint(d, ao, "hook_flags", a.hook_flags);
+            }
             yyjson_mut_arr_append(attrs, ao);
         }
         yyjson_mut_obj_add_val(d, root, "attr_schemas", attrs);

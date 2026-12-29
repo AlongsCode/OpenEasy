@@ -65,7 +65,10 @@ struct LibraryMetadata {
             const u32 result = cmd.m_dtRetValType;
             if (auto type = relocate(result); type != result)
                 edit().cmds[i].m_dtRetValType = type;
-            if (!cmd.m_pBeginArgInfo) continue;
+            if (!cmd.m_pBeginArgInfo || cmd.m_nArgCount <= 0 || cmd.m_nArgCount > 256 ||
+                cmd.is_hidden() || cmd.is_error()) {
+                continue;
+            }
             for (int j = 0; j < cmd.m_nArgCount; ++j) {
                 const u32 arg = cmd.m_pBeginArgInfo[j].m_dtType;
                 if (auto type = relocate(arg); type != arg)

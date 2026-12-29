@@ -61,7 +61,7 @@ mod tests {
                 "ERT command slot {slot} ({name}) is missing OS_LINUX"
             );
         }
-        assert_eq!(named, 427, "ERT named command count");
+        assert_eq!(named, 431, "ERT named command count");
 
         // ERT must not declare Windows UI/shell import libraries.
         // (advapi32.lib is retained strictly for Rust std RtlGenRandom & mimalloc-sys.)

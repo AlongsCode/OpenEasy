@@ -577,8 +577,8 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             pics[0].data == pic.data && pics[0].remark == "更新" &&
             pics[1].data == rawbin.data &&
             snds.size() == 1 && snds[0].data == snd.data && snds[0].remark == "新备注" &&
-            rsrc.find(".图片资源 应用图标, <图片 " + std::to_string(pic.data.size()) + " 字节>") != std::string::npos &&
-            rsrc.find(".声音资源 按键音, <声音 " + std::to_string(snd.data.size()) + " 字节>") != std::string::npos;
+            rsrc.find(".图片资源 应用图标, " + std::to_string(pic.data.size())) != std::string::npos &&
+            rsrc.find(".声音资源 按键音, " + std::to_string(snd.data.size())) != std::string::npos;
         {
             std::string renamed_src = rsrc;
             const size_t pos = renamed_src.find("按键音");

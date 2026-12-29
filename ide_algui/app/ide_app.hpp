@@ -1511,6 +1511,7 @@ std::string next_unique_decl_name(std::string_view src, const char* prefix);
 void insert_global_var_cmd(IdeApp& app);
 void insert_constant_cmd(IdeApp& app);
 void insert_long_text_constant_cmd(IdeApp& app);
+void insert_binary_resource_cmd(IdeApp& app, edk::ids::ResourceKind kind, int32_t after_row = -1);
 void insert_datatype_cmd(IdeApp& app);
 void insert_dll_cmd(IdeApp& app);
 void insert_current_unit_cmd(IdeApp& app);
@@ -1694,6 +1695,7 @@ std::unique_ptr<DialogSession> open_inline_decl_dialog(
     std::function<void(DialogSession&, const char*, const char*)> on_command,
     bool show = true);
 std::unique_ptr<DialogSession> open_batch_import_resources_dialog(IdeApp& app, bool show = true);
+std::unique_ptr<DialogSession> open_resource_dialog(IdeApp& app, bool show, bool* out_zero_diag, uint32_t edit_res_id, bool start_batch);
 std::unique_ptr<DialogSession> open_global_replace_dialog(IdeApp& app, bool show = true);
 bool maybe_create_rolling_backup(IdeApp& app, std::string_view reason_tag);
 std::unique_ptr<DialogSession> open_backup_history_dialog(IdeApp& app, bool show = true);

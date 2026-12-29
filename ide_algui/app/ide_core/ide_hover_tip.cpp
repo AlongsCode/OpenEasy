@@ -664,7 +664,7 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
         if (c.name != name_no_hash) continue;
         out.active = true;
         out.kind = CompletionKind::Constant;
-        out.kind_tag = c.res_kind == 1u ? "图片资源" : (c.res_kind == 2u ? "声音资源" : "工程常量");
+        out.kind_tag = (c.res_kind == 1u || c.res_kind == 2u) ? "资源文件" : "工程常量";
         out.title = "#" + c.name;
         const bool live_long_text = (c.res_kind == 0u) && is_constant_length_placeholder(c.value);
         if (!live_long_text && !c.value.empty()) out.signature = "= " + c.value;
@@ -699,9 +699,9 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
             const bool is_pic = (c.kind == edk::ids::ResourceKind::Picture);
             const bool is_snd = (c.kind == edk::ids::ResourceKind::Sound);
             if (!mod_name.empty()) {
-                out.kind_tag = is_pic ? "模块图片资源" : (is_snd ? "模块声音资源" : "模块常量");
+                out.kind_tag = (is_pic || is_snd) ? "模块资源文件" : "模块常量";
             } else {
-                out.kind_tag = is_pic ? "图片资源" : (is_snd ? "声音资源" : "工程常量");
+                out.kind_tag = (is_pic || is_snd) ? "资源文件" : "工程常量";
             }
             out.title = "#" + c.name;
             const std::string val = ec::core::format_constant_display(c);
@@ -1736,7 +1736,7 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 if (build_constant_hover_tip(creq, live, c0, out)) return true;
                 out.active = true;
                 out.kind = CompletionKind::Constant;
-                out.kind_tag = req.decl_kind == HoverDeclKind::Resource ? "工程资源" : "工程常量";
+                out.kind_tag = req.decl_kind == HoverDeclKind::Resource ? "资源文件" : "工程常量";
                 out.title = "#" + std::string(c0);
                 const bool decl_long_text = is_constant_length_placeholder(c1);
                 if (!decl_long_text && !c1.empty()) out.signature = "= " + std::string(c1);
@@ -1756,13 +1756,21 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
             if (col == 1 && !c1.empty()) {
                 out.active = true;
                 out.kind = CompletionKind::Constant;
-                out.kind_tag = req.decl_kind == HoverDeclKind::Resource ? "资源内容" : "常量值";
+                out.kind_tag = req.decl_kind == HoverDeclKind::Resource ? "资源文件" : "常量值";
                 out.title = c0.empty() ? (req.decl_kind == HoverDeclKind::Resource ? "资源" : "常量")
                                        : ("#" + std::string(c0));
                 if (req.decl_kind == HoverDeclKind::Resource) {
                     out.signature = "= " + std::string(c1);
                     out.meta_line = "二进制资源  ·  双击或按 Enter 打开资源属性（可预览/替换/导出）";
                     out.description = std::string(c3);
+                    UserConstInfo ci;
+                    ci.name = std::string(c0);
+                    ci.type_name = "字节集";
+                    ci.value = std::string(c1);
+                    ci.remark = std::string(tail_remark(3));
+                    ci.tag = "资源文件";
+                    ci.is_public = !c2.empty() && c2 != "—";
+                    out.table_doc = build_user_constant_table(ci);
                     return true;
                 }
                 size_t value_len = 0;

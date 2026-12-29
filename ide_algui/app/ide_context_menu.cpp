@@ -2039,7 +2039,7 @@ int32_t show_code_editor_context_menu(IdeApp& app, alg_widget ce, const algui_co
             [&app]() { insert_long_text_constant_cmd(app); });
         ctx_menu_add(app, -1, "N.新常量", "Ctrl+N", edit_flags,
             [&app]() { insert_current_unit_cmd(app); });
-        ctx_menu_add(app, -1, "批量导入资源...", "", edit_flags,
+        ctx_menu_add(app, -1, "导入资源...", "", edit_flags,
             [&app]() { (void)open_batch_import_resources_dialog(app, true); });
         algui_menu_add_separator(m, -1);
         ctx_menu_add(app, -1, "U.撤消", "Ctrl+Z", edit_flags, [ce]() { (void)algui_code_editor_undo(ce); });
@@ -2063,9 +2063,7 @@ int32_t show_code_editor_context_menu(IdeApp& app, alg_widget ce, const algui_co
             ctx_menu_add(app, -1, "编辑/替换资源...", "", edit_flags,
                 [&app, row_res_id]() { (void)open_image_res_prop_dialog(app, true, nullptr, row_res_id); });
         }
-        ctx_menu_add(app, -1, "插入资源...", "Ctrl+N", edit_flags,
-            [&app]() { (void)open_image_res_prop_dialog(app, true); });
-        ctx_menu_add(app, -1, "批量导入资源...", "", edit_flags,
+        ctx_menu_add(app, -1, "导入资源...", "", edit_flags,
             [&app]() { (void)open_batch_import_resources_dialog(app, true); });
         algui_menu_add_separator(m, -1);
         ctx_menu_add(app, -1, "U.撤消", "Ctrl+Z", edit_flags, [ce]() { (void)algui_code_editor_undo(ce); });
@@ -2725,7 +2723,7 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
                 if (is_pic) open_image_res_prop_dialog(app, true, nullptr, rid);
                 else open_sound_res_prop_dialog(app, true, nullptr, rid);
             });
-            ctx_menu_add(app, -1, "批量导入资源...", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
+            ctx_menu_add(app, -1, "导入资源...", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
                 [&app]() { (void)open_batch_import_resources_dialog(app, true); });
             ctx_menu_add(app, -1, "删除资源", "Del", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
                 [&app, rid, lbl]() { delete_binary_resource_cmd(app, rid, lbl); });
@@ -2858,7 +2856,7 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
     ctx_menu_add(app, -1, "插入新类模块", "", 0, [&app]() { insert_assembly_cmd(app, true); });
     ctx_menu_add(app, -1, "插入新子程序", "Ctrl+N", 0, [&app]() { insert_subprogram_cmd(app); });
     ctx_menu_add(app, -1, "插入新全局变量", "Ctrl+G", 0, [&app]() { insert_global_var_cmd(app); });
-    ctx_menu_add(app, -1, "批量导入资源...", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
+    ctx_menu_add(app, -1, "导入资源...", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
         [&app]() { (void)open_batch_import_resources_dialog(app, true); });
 
     algui_menu_add_separator(m, -1);

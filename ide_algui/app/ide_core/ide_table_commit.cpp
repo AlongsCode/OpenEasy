@@ -635,6 +635,19 @@ bool parse_resource_directive(std::string_view line,
 
 bool parse_resource_placeholder_bytes(std::string_view val, size_t& out_bytes) {
     val = trim_ascii_sv(val);
+    if (!val.empty() && val.front() != '<') {
+        // 新格式：资源表内容列只显示字节数
+        std::string_view num = val;
+        static constexpr std::string_view kSuffix = "字节";
+        if (num.ends_with(kSuffix)) num.remove_suffix(kSuffix.size());
+        num = trim_ascii_sv(num);
+        if (num.empty()) return false;
+        size_t n = 0u;
+        const auto res = std::from_chars(num.data(), num.data() + num.size(), n, 10);
+        if (res.ec != std::errc{} || res.ptr != num.data() + num.size()) return false;
+        out_bytes = n;
+        return true;
+    }
     if (val.size() < 6u || val.front() != '<' || val.back() != '>') return false;
     std::string_view inner = trim_ascii_sv(val.substr(1u, val.size() - 2u));
     static constexpr std::string_view kPrefixes[] = {"图片", "声音", "二进制", "资源"};

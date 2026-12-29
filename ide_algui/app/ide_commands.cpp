@@ -5,6 +5,8 @@
 namespace easycore_ide {
 
 void reload_open_constants_tab(IdeApp& app);
+void reload_open_resources_tab(IdeApp& app);
+uint32_t resolve_resource_id_at_row(IdeApp& app, alg_widget ed, int32_t row);
 
 
 // ---- 原版易语言 / MFC & VS 2026 IDE 级快捷键命令实现 --------------------------
@@ -141,6 +143,76 @@ void insert_long_text_constant_cmd(IdeApp& app) {
 }
 
 
+void insert_binary_resource_cmd(IdeApp& app, edk::ids::ResourceKind kind, int32_t after_row) {
+    if (app.debug_readonly || app.safe_view_only) return;
+    if (kind != edk::ids::ResourceKind::Picture && kind != edk::ids::ResourceKind::Sound) return;
+    open_doc_by_key(app, "code:resources");
+    if (!ensure_project_doc_ready(app)) return;
+    uint32_t anchor_id = 0u;
+    if (after_row >= 0) {
+        if (alg_widget ed = app.active_code_editor()) {
+            anchor_id = resolve_resource_id_at_row(app, ed, after_row);
+        }
+    }
+    (void)sync_all_code_editors_to_doc(app);
+    auto& raw_proj = app.project_doc.raw;
+    const bool is_sound = (kind == edk::ids::ResourceKind::Sound);
+    const std::string rname = core::generate_unique_res_name(raw_proj, kind, "资源_");
+    uint32_t max_serial = raw_proj.program.allocatedId;
+    for (const auto& existing_c : raw_proj.resource.constants) {
+        const uint32_t low = existing_c.id & 0x00FFFFFFu;
+        if (low >= max_serial) max_serial = low + 1u;
+    }
+    if (max_serial == 0u) max_serial = 1u;
+    eobjparse::sections::ResourceConstant rc;
+    const uint32_t hi = is_sound ? ((3u << 28u) | edk::ids::kKindResource)
+                                 : ((2u << 28u) | edk::ids::kKindResource);
+    rc.id = edk::ids::SetLow24(hi, max_serial);
+    raw_proj.program.allocatedId = max_serial + 1u;
+    rc.kind = kind;
+    rc.type = 0;
+    rc.hidden = false;
+    rc.name = rname;
+    rc.decodedValue = eobjparse::sections::ConstantValue{};
+    rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
+    rc.decodedValue.binary.clear();
+    rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw_proj.Charset());
+    rc.rawBody.clear();
+    rc.complete = true;
+    bool inserted_after_anchor = false;
+    if (anchor_id != 0u) {
+        auto& vec = raw_proj.resource.constants;
+        for (auto it = vec.begin(); it != vec.end(); ++it) {
+            if (it->id == anchor_id) {
+                vec.insert(std::next(it), std::move(rc));
+                inserted_after_anchor = true;
+                break;
+            }
+        }
+    }
+    if (!inserted_after_anchor) raw_proj.resource.constants.push_back(std::move(rc));
+    raw_proj.resource.rawConstantCollection.clear();
+    raw_proj.resource.present = true;
+    app.project_doc.dirty = true;
+    populate_program_tree(app);
+    reload_open_resources_tab(app);
+    if (alg_widget ed = app.active_code_editor()) {
+        const int32_t rc_n = algui_code_editor_row_count(ed);
+        for (int32_t r = rc_n - 1; r >= 0; --r) {
+            if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_RESOURCE) continue;
+            const char* n0 = algui_code_editor_cell_text(ed, r, 0);
+            if (n0 && core::trim_ascii_sv(n0) == rname) {
+                algui_code_editor_scroll_to_row(ed, r);
+                algui_code_editor_focus_cell(ed, r, 1, 0);
+                break;
+            }
+        }
+    }
+    const std::string msg = std::string("已新建资源「") + rname + "」(双击内容导入/编辑)";
+    log_out(app, ALG_CONSOLE_INFO, msg);
+    sync_status_and_title(app, msg.c_str());
+}
+
 void insert_datatype_cmd(IdeApp& app) {
     if (app.debug_readonly) return;
     open_doc_by_key(app, "code:datatypes");
@@ -196,7 +268,7 @@ void insert_current_unit_cmd(IdeApp& app) {
         return;
     }
     if (key == "code:resources") {
-        (void)open_image_res_prop_dialog(app, true);
+        insert_binary_resource_cmd(app, edk::ids::ResourceKind::Picture);
         return;
     }
     if (key == "code:dll") {

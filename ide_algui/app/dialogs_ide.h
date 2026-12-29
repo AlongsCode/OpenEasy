@@ -35,6 +35,15 @@ std::unique_ptr<DialogSession> open_ide_file_dialog(
     const char* initial_dir = nullptr,
     const char* initial_file = nullptr);
 
+std::unique_ptr<DialogSession> open_ide_file_dialog_multi(
+    IdeApp& app, int32_t mode, const char* title, const char* filters,
+    std::function<void(const std::vector<std::string>&)> on_accept = nullptr, bool show = true,
+    alg_window custom_owner = 0,
+    std::function<void()> on_cancel = nullptr,
+    const char* default_ext = nullptr,
+    const char* initial_dir = nullptr,
+    const char* initial_file = nullptr);
+
 std::unique_ptr<DialogSession> open_ide_find_replace_dialog(
     IdeApp& app, bool replace_mode, bool show = true);
 

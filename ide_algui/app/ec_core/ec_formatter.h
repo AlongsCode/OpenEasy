@@ -63,7 +63,12 @@ inline std::string format_ole_date_val(double serial) {
 
 inline size_t binary_payload_size(const eobjparse::sections::ResourceConstant& c) noexcept {
     if (c.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Binary) {
-        return c.decodedValue.binary.size();
+        const size_t n = c.decodedValue.binary.size();
+        if (n == 4u && c.decodedValue.binary[0] == 0u && c.decodedValue.binary[1] == 0u &&
+            c.decodedValue.binary[2] == 0u && c.decodedValue.binary[3] == 0u) {
+            return 0u;
+        }
+        return n;
     }
     const uint8_t* p = c.rawValue.data();
     const size_t n = c.rawValue.size();
@@ -74,6 +79,7 @@ inline size_t binary_payload_size(const eobjparse::sections::ResourceConstant& c
             (static_cast<uint32_t>(p[2]) << 16u) |
             (static_cast<uint32_t>(p[3]) << 24u);
         if (declared == n - 4u) return n - 4u;
+        if (n == 4u && p[0] == 0u && p[1] == 0u && p[2] == 0u && p[3] == 0u) return 0u;
     }
     return n;
 }
@@ -899,7 +905,7 @@ inline std::string format_resources_source(const eobjparse::Project& proj) {
             continue;
         }
         const char* dir = (c.kind == edk::ids::ResourceKind::Sound) ? ".声音资源 " : ".图片资源 ";
-        out += dir + clean_field(c.name) + ", " + format_constant_display(c);
+        out += dir + clean_field(c.name) + ", " + std::to_string(binary_payload_size(c));
         out += ", ";
         if (eobjparse::sections::IsConstantPublic(c.type)) out += "公开";
         if (!c.remark.empty()) out += ", " + clean_field(c.remark);

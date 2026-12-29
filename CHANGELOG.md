@@ -4,6 +4,17 @@
 
 ---
 
+## Beta 0.2.10 (2026-12-29)
+
+1. 第三方闭源 `.fne` 支持库全链路兼容与崩溃防护（实测打通 `e2ee.fne` 工程迁移、载入与编译）：
+   - **沙盒元数据导出与探测容错（`easy_fne_host` / `sdkprobe`）**：对含损坏参数表指针的隐藏命令（如 `e2ee.fne` 第 576 号命令）增加低地址拦截与 SEH / `VirtualQuery` 防护，避免 32 位桥接沙盒崩溃并拖垮后续支持库；
+   - **修复信任确认弹窗空列表（`EasyLens`）**：修复 MSVC 实参从右到左求值导致未信任库弹窗显示“检测到 0 个”且列表空白的问题；
+   - **无 `lib.meta.json` 第三方库自动元数据回退（`easy_migrate` / `easycl` / `EasyLens`）**：迁移旧 `.e` 到 e26 时自动通过沙盒读取第三方 `.fne` 名称与类型，彻底消除 `类型_2000*` / `*_命令*` 占位符；易镜冷打开 `.eproj` 前先走信任确认并预载元数据，避免第三方类型回退 `整数型`（`W2005`）；`easycl` 加载 `.eproj` 时同步探测 `.fne` 类型表；
+   - **规避第三方库卸载残留 VEH 崩溃（`easycl`）**：对短生命周期 CLI 内已探测/加载的 `.fne` 保持驻留不提前 `FreeLibrary`，解决闭源库 `DllMain` 泄漏 VEH 导致 `CompilationError` 抛出时触发 `0xC0000005` 的问题。
+2. EDK 结构体反射/属性钩子、IDE 插件贡献与新增官方扩展库（`edk` / `easycl` / `EasyLens` / `thirdrt`）：
+   - **EDK 与编译器升级**：新增 `ReceiveStructDesc` 反射参数 ABI、支持库属性 `hook_cmd_slot` 自动注册代码生成，以及 IDE 插件工具菜单与属性徽章贡献机制；
+   - **新增与升级官方支持库**：新增 `eproto`（Protobuf 编解码与 `eproto-gen` 生成器）、`esql`（多方言 SQL 与 ORM）、`redis`（RESP 客户端与发布订阅）三套跨平台支持库；`internet` 新增 gRPC 服务端/客户端支持，同步更新 `ert`、`ESSLayer` 与 `Exmlrpc`。
+
 ## Beta 0.2.9 (2026-12-29)
 
 1. 窗体设计器新增原版 Z 序层次调整命令 **`T.到最顶层`（`Ctrl+T`）** 与 **`B.到最底层`**（`EasyLens` / `easy_fne_host`）：

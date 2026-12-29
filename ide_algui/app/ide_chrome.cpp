@@ -3833,6 +3833,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 }
                 return 1;
             }
+            if (node.node_kind == TreeNodeKind::DataType && node.data_type_index >= 0) {
+                (void)focus_datatype_decl(a, node.data_type_index);
+                return 1;
+            }
             if (node.doc_key == "dialog:module_manager") {
                 open_module_manager_dialog(a, true);
                 return 1;

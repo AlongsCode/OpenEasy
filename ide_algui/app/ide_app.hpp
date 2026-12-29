@@ -103,6 +103,7 @@ enum class TreeNodeKind : uint8_t {
     ModuleRef,
     Folder,
     ModuleSymbol,
+    DataType,
 };
 
 struct TreeNode {
@@ -129,6 +130,7 @@ struct TreeNode {
     uint32_t     hint_id = 0;         // 命令编号 / 数据类型编号
     std::string  hint_name;           // 属性 / 事件 / 常量名
     std::string  hint_owner;          // 方法所属数据类型名
+    int32_t      data_type_index = -1; // 自定义数据类型在 raw.program.dataTypes 中的下标
 };
 
 struct TreeModelData {
@@ -1622,6 +1624,7 @@ void open_project_folder_cmd(IdeApp& app);
 void refresh_welcome_recent_list(IdeApp& app);
 void exit_empty_workspace(IdeApp& app);
 void enter_empty_workspace(IdeApp& app, const char* status_msg = nullptr);
+bool focus_datatype_decl(IdeApp& app, int32_t data_type_index);
 void close_current_project_cmd(IdeApp& app);
 bool rename_selected_prog_tree_item_cmd(IdeApp& app);
 bool delete_selected_prog_tree_item_cmd(IdeApp& app);

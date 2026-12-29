@@ -1014,9 +1014,17 @@ void populate_program_tree(IdeApp& app) {
         for (const auto& dt : raw.program.dataTypes) {
             if (!(dt.flags & 0x02u)) ++visible_dt_count;
         }
-        app.prog_model.add(r_data,
+        const int32_t r_dt = app.prog_model.add(r_data,
             ("自定义数据类型 (" + std::to_string(visible_dt_count) + ")").c_str(),
             CompIcon::ProgDataType, -1, "code:datatypes");
+        for (size_t di = 0; di < raw.program.dataTypes.size(); ++di) {
+            const auto& dt = raw.program.dataTypes[di];
+            if (dt.flags & 0x02u) continue; // 隐藏数据类型与「自定义数据类型 (N)」计数口径一致
+            const int32_t dt_node = app.prog_model.add(
+                r_dt, dt.name.c_str(), CompIcon::ProgDataType, -1, "code:datatypes");
+            app.prog_model.nodes[static_cast<size_t>(dt_node)].node_kind = TreeNodeKind::DataType;
+            app.prog_model.nodes[static_cast<size_t>(dt_node)].data_type_index = static_cast<int32_t>(di);
+        }
         size_t visible_dll_count = 0;
         for (const auto& d : raw.program.dllCommands) {
             if (!(d.flags & 0x04u)) ++visible_dll_count;

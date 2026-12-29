@@ -652,7 +652,7 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
         auto plan = plan_batch_resource_import(cdoc.raw, {fs_path_to_utf8(rdir)}, "素材_", false);
         BatchResourceImportSummary bsum{};
         const bool imp_ok = plan.size() == 4 && execute_batch_resource_import(cdoc.raw, plan, bsum) &&
-            bsum.pictures_added == 1 && bsum.sounds_added == 1 && bsum.constants_added == 2;
+            bsum.pictures_added == 4 && bsum.sounds_added == 0 && bsum.constants_added == 0;
 
         GlobalReplaceQuery rq{"用户名", "账号名", false, true};
         auto rhits = collect_global_replace_hits(cdoc.raw, sdk, rq);

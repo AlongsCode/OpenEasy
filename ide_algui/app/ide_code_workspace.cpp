@@ -2000,9 +2000,21 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                         else if (tab->key == "code:datatypes") insert_datatype_cmd(a);
                         else if (tab->key == "code:globals") insert_global_var_cmd(a);
                         else if (tab->key == "code:constants") insert_constant_cmd(a);
-                        else if (tab->key == "code:resources") (void)open_image_res_prop_dialog(a, true);
+                        else if (tab->key == "code:resources") insert_binary_resource_cmd(a, edk::ids::ResourceKind::Picture);
                         return 1;
                     }
+                }
+            }
+        }
+        // 资源表：选中某行按 Enter -> 在该行下方插入新资源（Ctrl+N 仍在末尾追加）
+        if (key == ALG_KEY_ENTER && !shift && !ctrl && !alt && !a.debug_readonly && !a.safe_view_only) {
+            if (const DocTabInfo* tab2 = find_doc_tab_for_editor(a, ed);
+                tab2 && tab2->kind == DocTabInfo::Kind::Code && tab2->key == "code:resources") {
+                int32_t ar = -1, ac = -1;
+                if (algui_code_editor_active_cell(ed, &ar, &ac) && ar >= 0 &&
+                    algui_code_editor_row_decl_kind(ed, ar) == ALGUI_CODE_DECL_RESOURCE) {
+                    insert_binary_resource_cmd(a, edk::ids::ResourceKind::Picture, ar);
+                    return 1;
                 }
             }
         }
@@ -2089,11 +2101,11 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         if (dk == ALGUI_CODE_DECL_CONSTANT) {
             if (core::is_constant_length_placeholder(sv)) {
                 if (trigger == 1 || trigger == 2) {
-                    (void)open_enhanced_constant_editor_dialog(a, ed, row, true);
+                    (void)open_long_text_constant_dialog(a, ed, row, true);
                 }
                 return 1;
             }
-            // 对齐原版易语言：任意常量值格双击均弹出多行文本/导入文本编辑器；单击仍允许快速单行内联编辑
+            // 对齐原版易语言：普通常量值格双击弹出多行文本/导入文本编辑器；单击仍允许快速单行内联编辑
             if (trigger == 1) {
                 (void)open_enhanced_constant_editor_dialog(a, ed, row, true);
                 return 1;

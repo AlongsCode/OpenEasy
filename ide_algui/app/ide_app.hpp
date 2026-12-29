@@ -1517,6 +1517,8 @@ bool append_decl_row_in_editor(IdeApp& app, alg_widget ed, const std::string& de
 std::string next_unique_decl_name(std::string_view src, const char* prefix);
 void insert_global_var_cmd(IdeApp& app);
 void insert_constant_cmd(IdeApp& app);
+void insert_long_text_constant_cmd(IdeApp& app);
+void insert_binary_resource_cmd(IdeApp& app, edk::ids::ResourceKind kind, int32_t after_row = -1);
 void insert_datatype_cmd(IdeApp& app);
 void insert_dll_cmd(IdeApp& app);
 void insert_current_unit_cmd(IdeApp& app);
@@ -1700,6 +1702,7 @@ std::unique_ptr<DialogSession> open_inline_decl_dialog(
     std::function<void(DialogSession&, const char*, const char*)> on_command,
     bool show = true);
 std::unique_ptr<DialogSession> open_batch_import_resources_dialog(IdeApp& app, bool show = true);
+std::unique_ptr<DialogSession> open_resource_dialog(IdeApp& app, bool show, bool* out_zero_diag, uint32_t edit_res_id, bool start_batch);
 std::unique_ptr<DialogSession> open_global_replace_dialog(IdeApp& app, bool show = true);
 bool maybe_create_rolling_backup(IdeApp& app, std::string_view reason_tag);
 std::unique_ptr<DialogSession> open_backup_history_dialog(IdeApp& app, bool show = true);
@@ -1708,6 +1711,7 @@ std::unique_ptr<DialogSession> open_widget_preset_box_dialog(IdeApp& app, bool s
 bool try_jump_param_slot_in_editor(IdeApp& app, alg_widget ed, bool backwards);
 std::unique_ptr<DialogSession> open_screen_color_picker_dialog(IdeApp& app, bool show = true);
 std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app, alg_widget ce, int32_t row, bool show = true);
+std::unique_ptr<DialogSession> open_long_text_constant_dialog(IdeApp& app, alg_widget ce, int32_t row, bool show = true);
 void sync_mouse_gesture_timer(IdeApp& app);
 void stop_mouse_gesture_timer(IdeApp& app);
 void execute_mouse_gesture_action(IdeApp& app, const core::MouseGestureResult& res);

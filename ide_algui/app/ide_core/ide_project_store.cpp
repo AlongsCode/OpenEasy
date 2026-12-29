@@ -3120,6 +3120,21 @@ const char* detect_binary_resource_format(const uint8_t* data,
         (size >= 2u && data[0] == 0xFFu && (data[1] & 0xE0u) == 0xE0u)) {
         return "MP3";
     }
+    if (size >= 12u && std::memcmp(data, "FORM", 4u) == 0 &&
+        (std::memcmp(data + 8u, "AIFF", 4u) == 0 || std::memcmp(data + 8u, "AIFC", 4u) == 0)) {
+        return "AIFF";
+    }
+    if (size >= 12u && std::memcmp(data + 4u, "ftyp", 4u) == 0) {
+        return "M4A";
+    }
+    if (size >= 16u && data[0] == 0x30u && data[1] == 0x26u && data[2] == 0xB2u &&
+        data[3] == 0x75u && data[4] == 0x8Eu && data[5] == 0x66u && data[6] == 0xCFu &&
+        data[7] == 0x11u) {
+        return "WMA";
+    }
+    if (size >= 2u && data[0] == 0xFFu && (data[1] & 0xF6u) == 0xF0u) {
+        return "AAC";
+    }
     if (size >= 4u && data[0] == 'P' && data[1] == 'K' && data[2] == 0x03u && data[3] == 0x04u) {
         return "ZIP";
     }

@@ -184,6 +184,23 @@ std::string sanitize_and_normalize(std::string_view utf8) {
     return out;
 }
 
+// 拥有右值时原地规范化，省掉一份整文件副本。
+std::string sanitize_and_normalize(std::string&& utf8) {
+    size_t w = 0;
+    for (size_t i = 0; i < utf8.size(); ++i) {
+        const char ch = utf8[i];
+        if (ch == '\0') continue;
+        if (ch == '\r') {
+            if (i + 1 < utf8.size() && utf8[i + 1] == '\n') ++i;
+            utf8[w++] = '\n';
+        } else {
+            utf8[w++] = ch;
+        }
+    }
+    utf8.resize(w);
+    return std::move(utf8);
+}
+
 #ifdef _WIN32
 bool try_decode_win32_codepage(UINT cp, DWORD flags, std::string_view raw, std::string& out_utf8) {
     if (raw.empty()) {
@@ -292,31 +309,76 @@ std::string decode_imported_text_file(std::string_view raw, std::string* out_enc
     std::string decoded;
     if (try_decode_win32_codepage(936u, MB_ERR_INVALID_CHARS, raw, decoded)) {
         set_enc("GBK");
-        return sanitize_and_normalize(decoded);
+        return sanitize_and_normalize(std::move(decoded));
     }
     if (try_decode_win32_codepage(54936u, MB_ERR_INVALID_CHARS, raw, decoded)) {
         set_enc("GB18030");
-        return sanitize_and_normalize(decoded);
+        return sanitize_and_normalize(std::move(decoded));
     }
     if (try_decode_win32_codepage(950u, MB_ERR_INVALID_CHARS, raw, decoded)) {
         set_enc("Big5");
-        return sanitize_and_normalize(decoded);
+        return sanitize_and_normalize(std::move(decoded));
     }
     if (try_decode_win32_codepage(932u, MB_ERR_INVALID_CHARS, raw, decoded)) {
         set_enc("Shift-JIS");
-        return sanitize_and_normalize(decoded);
+        return sanitize_and_normalize(std::move(decoded));
     }
     if (try_decode_win32_codepage(54936u, 0u, raw, decoded)) {
         set_enc("GB18030");
-        return sanitize_and_normalize(decoded);
+        return sanitize_and_normalize(std::move(decoded));
     }
     if (try_decode_win32_codepage(936u, 0u, raw, decoded)) {
         set_enc("GBK");
-        return sanitize_and_normalize(decoded);
+        return sanitize_and_normalize(std::move(decoded));
     }
 #endif
     set_enc("GBK");
     return sanitize_and_normalize(eobjparse::text::GbkToUtf8(raw));
 }
+
+std::string decode_imported_text_file_owned(std::string raw, std::string* out_encoding) {
+    auto set_enc = [&](const char* name) {
+        if (out_encoding != nullptr) *out_encoding = name;
+    };
+    if (raw.empty()) {
+        set_enc("UTF-8");
+        return raw;
+    }
+    auto normalize_prefix_in_place = [](std::string& s, size_t off) {
+        size_t w = 0;
+        for (size_t i = off; i < s.size(); ++i) {
+            const char ch = s[i];
+            if (ch == '\0') continue;
+            if (ch == '\r') {
+                if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
+                s[w++] = '\n';
+            } else {
+                s[w++] = ch;
+            }
+        }
+        s.resize(w);
+    };
+    const bool utf8_bom = raw.size() >= 3u &&
+        static_cast<unsigned char>(raw[0]) == 0xEFu &&
+        static_cast<unsigned char>(raw[1]) == 0xBBu &&
+        static_cast<unsigned char>(raw[2]) == 0xBFu;
+    if (utf8_bom) {
+        const std::string_view body(raw.data() + 3, raw.size() - 3);
+        if (is_valid_utf8_bytes(body, false)) {
+            normalize_prefix_in_place(raw, 3);
+            set_enc("UTF-8 BOM");
+            return raw;
+        }
+    } else if (is_valid_utf8_bytes(raw, true)) {
+        normalize_prefix_in_place(raw, 0);
+        set_enc("UTF-8");
+        return raw;
+    }
+    std::string enc;
+    std::string decoded = decode_imported_text_file(raw, &enc);
+    if (out_encoding != nullptr) *out_encoding = enc;
+    return decoded;
+}
+
 
 } // namespace easycore_ide::core

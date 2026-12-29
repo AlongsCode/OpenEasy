@@ -956,8 +956,7 @@ void rebuild_insert_menu(IdeApp& app) {
     add_edit_item(-1, "D.自定义数据类型", "", 0, [&app]() { insert_datatype_cmd(app); });
     add_edit_item(-1, "L.动态库命令", "", 0, [&app]() { insert_dll_cmd(app); });
     algui_menu_add_separator(m_insert, -1);
-    add_edit_item(-1, "插入资源...", "", 0, [&app]() { open_image_res_prop_dialog(app, true); });
-    add_edit_item(-1, "批量导入资源...", "", 0, [&app]() { (void)open_batch_import_resources_dialog(app, true); });
+    add_edit_item(-1, "导入资源...", "", 0, [&app]() { (void)open_batch_import_resources_dialog(app, true); });
     add_top_item(-1, "长文本输入...", "", 0, [&app]() { open_long_text_dialog(app, true); });
     algui_menu_add_separator(m_insert, -1);
     add_top_item(-1, "新建文件夹...", "", 0, [&app]() { create_folder_cmd(app, 0, 0); });

@@ -700,6 +700,8 @@ R"CSS(
     padding-x: 8px;
     padding-y: 6px;
     font-size: 12px;
+    scrollbar-width: 10px;
+    scrollbar-color: var(--scroll-thumb);
 }
 .dlg-memo:focus {
     border-color: var(--border-focus);

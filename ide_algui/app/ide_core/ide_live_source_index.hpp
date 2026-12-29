@@ -23,6 +23,7 @@ struct LiveConstDecl {
     std::string value;
     std::string remark;
     uint8_t     res_kind = 0; // 0=常量, 1=图片资源, 2=声音资源
+    bool        is_public = false;
 };
 
 struct LiveSubDecl {

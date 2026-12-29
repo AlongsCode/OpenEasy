@@ -1,4 +1,9 @@
 #include "ide_selftest_common.hpp"
+#include "ide_core/ide_text_utils.hpp"
+
+namespace easycore_ide {
+void reload_open_constants_tab(IdeApp& app);
+}
 
 namespace easycore_ide::selftest_detail {
 
@@ -329,14 +334,14 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
             const bool readback_ok = find_prop(2u, "内容", pc) &&
                                      pc.value_utf8.find("第一行") != std::string::npos &&
                                      pc.value_utf8.find("第三行") != std::string::npos &&
-                                     pc.value_utf8.find('\n') != std::string::npos;
+                                     pc.value_utf8.find(10) != std::string::npos;
             char disp_buf[512]{};
             const int32_t content_r2 = find_row("内容");
             if (content_r2 >= 0) {
                 algui_prop_grid_get_value(app.prop_grid, content_r2, disp_buf, static_cast<int32_t>(sizeof(disp_buf)));
             }
             const std::string disp_str(disp_buf);
-            const bool single_line_disp = disp_str.find('\n') == std::string::npos &&
+            const bool single_line_disp = disp_str.find(10) == std::string::npos &&
                                           disp_str.find('\r') == std::string::npos &&
                                           disp_str.find("第一行") != std::string::npos;
             const bool norm_ok = normalize_prop_text_newlines("a\nb", true) == "a\r\nb" &&
@@ -443,6 +448,88 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
         req(rf.w > 100.0f && std::fabs(rf.w - rc.w) <= 1.0f && create_idx > 0 && !is_active_tab_form(app),
             "设计/代码页左侧停靠宽度一致与顶部事件下拉跳转");
 #endif
+    }
+
+    // 长文本常量：右键新建空表行，双击常量值打开长文本导入/显示对话框并写回
+    {
+        const int32_t prev_sel = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
+        const bool prev_dirty = app.project_doc.dirty;
+        open_doc_by_key(app, "code:constants");
+        alg_widget ced = app.active_code_editor();
+        auto& proj = app.project_doc.raw;
+        const size_t before_cnt = proj.resource.constants.size();
+        insert_long_text_constant_cmd(app);
+        bool created = false, row_ok = false, dialog_ok = false;
+        std::string new_name;
+        if (proj.resource.constants.size() == before_cnt + 1 && ced) {
+            const auto& created_c = proj.resource.constants.back();
+            new_name = created_c.name;
+            created = (created_c.type & eobjparse::sections::kConstantLongTextFlag) != 0u &&
+                      created_c.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Text &&
+                      created_c.decodedValue.text.empty();
+            int32_t row = -1;
+            const int32_t rn = algui_code_editor_row_count(ced);
+            for (int32_t r = rn - 1; r >= 0; --r) {
+                const char* n0 = algui_code_editor_cell_text(ced, r, 0);
+                const char* n1 = algui_code_editor_cell_text(ced, r, 1);
+                if (n0 && std::string_view(core::trim_ascii_sv(n0)) == new_name &&
+                    n1 && std::string_view(core::trim_ascii_sv(n1)) == "<文本长度: 0>") { row = r; break; }
+            }
+            row_ok = row >= 0;
+            if (row >= 0) {
+                auto dlg = open_long_text_constant_dialog(app, ced, row, false);
+                if (dlg && dlg->find("lt_memo") && dlg->on_command) {
+                    const char* init_txt = alg_widget_get_text(dlg->find("lt_memo"));
+                    const bool init_empty = init_txt && init_txt[0] == 0;
+                    alg_widget_set_text(dlg->find("lt_memo"), "长文本测试内容");
+                    dlg->on_command(*dlg, "ok", "");
+                    bool found = false;
+                    for (const auto& c : proj.resource.constants) {
+                        if (c.name == new_name) {
+                            found = (c.type & eobjparse::sections::kConstantLongTextFlag) != 0u &&
+                                    c.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Text &&
+                                    c.decodedValue.text == "长文本测试内容";
+                            break;
+                        }
+                    }
+                    dialog_ok = init_empty && found;
+                }
+            }
+        }
+        if (proj.resource.constants.size() > before_cnt) {
+            proj.resource.constants.resize(before_cnt);
+            proj.resource.rawConstantCollection.clear();
+            populate_program_tree(app);
+            reload_open_constants_tab(app);
+        }
+        app.project_doc.dirty = prev_dirty;
+        if (prev_sel >= 0) select_doc_tab(app, prev_sel);
+        req(created && row_ok && dialog_ok,
+            "长文本常量：新建空行与双击值列长文本对话框写回");
+    }
+
+    // 长文本查看框滑块条：加宽样式、悬停变手型指针
+    {
+        std::string many_lines;
+        for (int i = 0; i < 200; ++i) {
+            many_lines += "第" + std::to_string(i) + "行 长文本滚动条测试内容\n";
+        }
+        auto sess = open_long_text_dialog(app, false, nullptr, many_lines);
+        alg_widget memo = sess ? sess->find("lt_memo") : 0;
+        bool bar_ok = sess && sess->win && memo != 0;
+        if (bar_ok) {
+            alg_window_inject_tick(sess->win, 16.0f);
+            alg_rect cr{};
+            (void)algui_edit_box_caret_rect(memo, &cr);   // force layout so scrollbar exists
+            alg_window_inject_tick(sess->win, 16.0f);
+            const float sbw = alg_widget_style_number(memo, "scrollbar-width", 0.0f,
+                                                      ALG_STYLE_ANY_STATE);
+            const alg_rect mb = alg_widget_get_bounds(memo);
+            const int32_t cur_bar = alg_window_cursor_at(sess->win, mb.x + mb.w - 14.0f,
+                                                         mb.y + mb.h * 0.5f);
+            bar_ok = sbw >= 9.0f && cur_bar == ALG_CURSOR_HAND;
+        }
+        req(bar_ok, "长文本查看框滑块条加宽且悬停变手型指针");
     }
 }
 

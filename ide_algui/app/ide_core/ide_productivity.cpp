@@ -1,6 +1,7 @@
 #include "ide_core/ide_productivity.hpp"
 
 #include "ide_core/ide_settings.hpp"
+#include "ide_core/ide_project_store.hpp"
 #include "ec_core/ec_formatter.h"
 
 #include <yyjson.h>
@@ -135,18 +136,74 @@ std::string sanitize_resource_ident(std::string_view raw_stem, std::string_view 
 BatchResourceKind classify_resource_ext(std::string_view ext_lower) {
     if (ext_lower == ".png" || ext_lower == ".jpg" || ext_lower == ".jpeg" ||
         ext_lower == ".bmp" || ext_lower == ".gif" || ext_lower == ".ico" ||
-        ext_lower == ".cur" || ext_lower == ".svg" || ext_lower == ".webp") {
+        ext_lower == ".cur" || ext_lower == ".svg" || ext_lower == ".webp" ||
+        ext_lower == ".tif" || ext_lower == ".tiff" || ext_lower == ".avif" ||
+        ext_lower == ".heic" || ext_lower == ".heif" || ext_lower == ".jfif" ||
+        ext_lower == ".apng") {
         return BatchResourceKind::Picture;
     }
     if (ext_lower == ".wav" || ext_lower == ".mp3" || ext_lower == ".ogg" ||
-        ext_lower == ".mid" || ext_lower == ".midi" || ext_lower == ".flac") {
+        ext_lower == ".mid" || ext_lower == ".midi" || ext_lower == ".flac" ||
+        ext_lower == ".m4a" || ext_lower == ".m4r" || ext_lower == ".aac" ||
+        ext_lower == ".opus" || ext_lower == ".aiff" || ext_lower == ".aif" ||
+        ext_lower == ".wma" || ext_lower == ".amr" || ext_lower == ".ape" ||
+        ext_lower == ".wv" || ext_lower == ".oga" || ext_lower == ".mka") {
         return BatchResourceKind::Sound;
     }
-    if (ext_lower == ".txt" || ext_lower == ".json" || ext_lower == ".css" ||
-        ext_lower == ".xml" || ext_lower == ".ini" || ext_lower == ".csv" ||
-        ext_lower == ".html" || ext_lower == ".md" || ext_lower == ".sql") {
+    if (ext_lower == ".txt" || ext_lower == ".json" || ext_lower == ".jsonc" ||
+        ext_lower == ".css" || ext_lower == ".scss" || ext_lower == ".less" ||
+        ext_lower == ".xml" || ext_lower == ".ini" || ext_lower == ".cfg" ||
+        ext_lower == ".conf" || ext_lower == ".csv" || ext_lower == ".html" ||
+        ext_lower == ".htm" || ext_lower == ".md" || ext_lower == ".sql" ||
+        ext_lower == ".yaml" || ext_lower == ".yml" || ext_lower == ".toml" ||
+        ext_lower == ".log" || ext_lower == ".ps1" || ext_lower == ".psm1" ||
+        ext_lower == ".psd1" || ext_lower == ".bat" || ext_lower == ".cmd" ||
+        ext_lower == ".py" || ext_lower == ".js" || ext_lower == ".ts" ||
+        ext_lower == ".tsx" || ext_lower == ".jsx" || ext_lower == ".c" ||
+        ext_lower == ".h" || ext_lower == ".cpp" || ext_lower == ".cc" ||
+        ext_lower == ".cxx" || ext_lower == ".hpp" || ext_lower == ".hh" ||
+        ext_lower == ".cs" || ext_lower == ".java" || ext_lower == ".kt" ||
+        ext_lower == ".go" || ext_lower == ".rs" || ext_lower == ".php" ||
+        ext_lower == ".rb" || ext_lower == ".sh" || ext_lower == ".bash" ||
+        ext_lower == ".lua" || ext_lower == ".pl" || ext_lower == ".r" ||
+        ext_lower == ".vb" || ext_lower == ".vbs" || ext_lower == ".asm" ||
+        ext_lower == ".vue" || ext_lower == ".svelte") {
         return BatchResourceKind::TextConstant;
     }
+    return BatchResourceKind::BinaryConstant;
+}
+
+// 未知扩展名时按内容嗅探：图片/音频魔数优先，其次判断是否为可读文本；其余视为未知二进制，不默认当图片导入。
+BatchResourceKind classify_resource_file_content(const fs::path& file_path) {
+    std::ifstream ifs(file_path, std::ios::binary);
+    if (!ifs) return BatchResourceKind::BinaryConstant;
+    char buf[4096]{};
+    ifs.read(buf, sizeof(buf));
+    const std::streamsize got = ifs.gcount();
+    if (got <= 0) return BatchResourceKind::TextConstant;
+    const size_t n = static_cast<size_t>(got);
+    const char* fmt = detect_binary_resource_format(reinterpret_cast<const uint8_t*>(buf), n,
+                                                    edk::ids::ResourceKind::Picture);
+    if (fmt) {
+        const std::string_view f(fmt);
+        if (f == "PNG" || f == "JPEG" || f == "BMP" || f == "GIF" || f == "ICO" ||
+            f == "CUR" || f == "WEBP" || f == "TIFF") {
+            return BatchResourceKind::Picture;
+        }
+        if (f == "WAV" || f == "MIDI" || f == "OGG" || f == "FLAC" || f == "MP3" ||
+            f == "M4A" || f == "AIFF" || f == "WMA" || f == "AAC") {
+            return BatchResourceKind::Sound;
+        }
+    }
+    // 文本判定：前 4KB 无 NUL，且可打印字符/空白占比高（UTF-8/GBK 脚本、配置等）。
+    size_t printable = 0;
+    bool has_nul = false;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(buf[i]);
+        if (c == 0u) { has_nul = true; break; }
+        if (c == '\t' || c == '\n' || c == '\r' || c >= 0x20u) ++printable;
+    }
+    if (!has_nul && printable * 100u >= n * 85u) return BatchResourceKind::TextConstant;
     return BatchResourceKind::BinaryConstant;
 }
 
@@ -402,10 +459,7 @@ std::vector<BatchResourcePlanItem> plan_batch_resource_import(
     const std::vector<std::string>& paths_or_dirs_utf8,
     std::string_view name_prefix_utf8,
     bool recursive) {
-    std::unordered_set<std::string> used_names;
-    for (const auto& c : proj.resource.constants) {
-        if (!c.name.empty()) used_names.insert(c.name);
-    }
+    std::unordered_set<std::string> batch_used_names;
 
     std::vector<fs::path> files;
     std::error_code ec;
@@ -432,27 +486,28 @@ std::vector<BatchResourcePlanItem> plan_batch_resource_import(
     plan.reserve(files.size());
     for (const auto& f : files) {
         const std::string ext = to_lower_ascii(fs_path_to_utf8(f.extension()));
-        // 跳过源码、临时备份和隐藏配置文件
-        if (ext == ".e" || ext == ".ec" || ext == ".bak" || ext == ".tmp" || ext == ".exe" || ext == ".dll") {
-            continue;
-        }
+        (void)ext;
+        // 不做任何格式/类型限制：任何文件（含 .e/.ec）都按原始字节集导入为资源文件
         const std::string stem = fs_path_to_utf8(f.stem());
         std::string candidate = sanitize_resource_ident(stem, name_prefix_utf8);
-        if (used_names.count(candidate) > 0) {
+        // 与工程中已有资源同名时不追加 _序号，导入时覆盖更新原资源；
+        // 仅同一批次内出现同名文件时才加序号区分。
+        if (batch_used_names.count(candidate) > 0) {
             for (int n = 2; n < 10000; ++n) {
                 std::string numbered = candidate + "_" + std::to_string(n);
-                if (used_names.count(numbered) == 0) {
+                if (batch_used_names.count(numbered) == 0) {
                     candidate = std::move(numbered);
                     break;
                 }
             }
         }
-        used_names.insert(candidate);
+        batch_used_names.insert(candidate);
 
         BatchResourcePlanItem item;
         item.source_path_utf8 = fs_path_to_utf8(f);
         item.resource_name = std::move(candidate);
-        item.kind = classify_resource_ext(ext);
+        // IDE 只负责存字节集，不判断文件类型：统一按资源文件（0x28 字节集）保存
+        item.kind = BatchResourceKind::Picture;
         item.size_bytes = fs::file_size(f, ec);
         if (ec) item.size_bytes = 0;
         item.selected = true;
@@ -475,13 +530,17 @@ bool execute_batch_resource_import(
             out_summary.errors.push_back(io_err);
             continue;
         }
-        const std::string file_note = "批量导入自 " + fs_path_to_utf8(utf8_to_fs_path(item.source_path_utf8).filename());
+        const std::string file_note = "批量导入：" + fs_path_to_utf8(utf8_to_fs_path(item.source_path_utf8));
 
         constexpr size_t kMaxBatchTextConstBytes = 8u * 1024u * 1024u;
+        if (item.kind == BatchResourceKind::BinaryConstant) {
+            ++out_summary.failed;
+            out_summary.errors.push_back("不支持的文件类型（已跳过）：" + item.resource_name);
+            continue;
+        }
         const bool store_as_binary =
             item.kind == BatchResourceKind::Picture ||
             item.kind == BatchResourceKind::Sound ||
-            item.kind == BatchResourceKind::BinaryConstant ||
             data.size() > kMaxBatchTextConstBytes;
 
         if (store_as_binary) {
@@ -490,6 +549,16 @@ bool execute_batch_resource_import(
             bin.kind = (item.kind == BatchResourceKind::Sound)
                            ? edk::ids::ResourceKind::Sound
                            : edk::ids::ResourceKind::Picture;
+            // 同名资源已存在时按更新处理（覆盖内容/备注，不新增也不改名）
+            bin.id = 0u;
+            for (const auto& c : proj.resource.constants) {
+                if (!c.hidden && c.name == item.resource_name &&
+                    (c.kind == edk::ids::ResourceKind::Picture ||
+                     c.kind == edk::ids::ResourceKind::Sound)) {
+                    bin.id = c.id;
+                    break;
+                }
+            }
             bin.name = item.resource_name;
             bin.remark = file_note;
             bin.is_public = false;

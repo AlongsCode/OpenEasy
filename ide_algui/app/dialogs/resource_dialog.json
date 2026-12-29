@@ -1,0 +1,317 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            {
+              "type": "button",
+              "id": "rd_add_files",
+              "class": "dlg-btn-primary",
+              "text": "添加文件（可多选）(&A)...",
+              "command": "pick_file",
+              "style": {
+                "width": "164px"
+              }
+            },
+            {
+              "type": "button",
+              "id": "rd_pick_dir",
+              "class": "dlg-btn",
+              "text": "选择文件夹(&D)...",
+              "command": "pick_dir",
+              "style": {
+                "width": "118px"
+              }
+            },
+            {
+              "type": "box"
+            },
+            {
+              "type": "label",
+              "class": "dlg-label",
+              "text": "前缀：",
+              "style": {
+                "width": "38px"
+              }
+            },
+            {
+              "type": "edit_box",
+              "id": "br_prefix",
+              "class": "dlg-edit",
+              "placeholder": "可选，如 图标_",
+              "style": {
+                "width": "112px"
+              }
+            },
+            {
+              "type": "check_box",
+              "id": "br_recursive",
+              "text": "递归",
+              "style": {
+                "width": "52px"
+              }
+            },
+            {
+              "type": "button",
+              "id": "br_scan",
+              "class": "dlg-btn",
+              "text": "重新扫描",
+              "command": "rescan",
+              "style": {
+                "width": "76px"
+              }
+            },
+            {
+              "type": "button",
+              "id": "rd_remove",
+              "class": "dlg-btn",
+              "text": "移除(&R)",
+              "command": "remove_item",
+              "style": {
+                "width": "70px"
+              }
+            }
+          ]
+        },
+        {
+          "type": "row",
+          "style": {
+            "flex": "1",
+            "gap": "12px"
+          },
+          "children": [
+            {
+              "type": "column",
+              "style": {
+                "flex": "1",
+                "min-width": "200px"
+              },
+              "children": [
+                {
+                  "type": "list_view",
+                  "id": "rd_list",
+                  "class": "dlg-list",
+                  "style": {
+                    "flex": "1",
+                    "scrollbar-width": "8",
+                    "scrollbar-mode": "1"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "column",
+              "style": {
+                "width": "284px",
+                "gap": "6px"
+              },
+              "children": [
+                {
+                  "type": "row",
+                  "class": "dlg-row",
+                  "children": [
+                    {
+                      "type": "label",
+                      "class": "dlg-label",
+                      "text": "名称：",
+                      "style": {
+                        "width": "40px"
+                      }
+                    },
+                    {
+                      "type": "edit_box",
+                      "id": "rd_name",
+                      "class": "dlg-edit",
+                      "placeholder": "资源名称",
+                      "style": {
+                        "flex": "1"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "image_view",
+                  "id": "rd_preview",
+                  "class": "dlg-img",
+                  "style": {
+                    "height": "168px"
+                  }
+                },
+                {
+                  "type": "row",
+                  "class": "dlg-row",
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "rd_play",
+                      "class": "dlg-btn",
+                      "text": "演播(&P)",
+                      "command": "play",
+                      "style": {
+                        "width": "70px"
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "rd_stop",
+                      "class": "dlg-btn",
+                      "text": "停止(&S)",
+                      "command": "stop",
+                      "style": {
+                        "width": "70px"
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "rd_group",
+                      "class": "dlg-btn",
+                      "text": "图片组设置(&L)...",
+                      "command": "open_group",
+                      "style": {
+                        "flex": "1"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "class": "dlg-row",
+                  "children": [
+                    {
+                      "type": "button",
+                      "id": "rd_export",
+                      "class": "dlg-btn",
+                      "text": "输出到文件(&T)...",
+                      "command": "export_img",
+                      "style": {
+                        "flex": "1"
+                      }
+                    },
+                    {
+                      "type": "button",
+                      "id": "rd_clear",
+                      "class": "dlg-btn",
+                      "text": "清空/移除(&E)",
+                      "command": "clear_img",
+                      "style": {
+                        "flex": "1"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "column",
+                  "class": "dlg-card",
+                  "style": {
+                    "gap": "2px"
+                  },
+                  "children": [
+                    {
+                      "type": "label",
+                      "id": "rd_type",
+                      "class": "dlg-label",
+                      "text": "当前类型：-"
+                    },
+                    {
+                      "type": "label",
+                      "id": "rd_bytes",
+                      "class": "dlg-label",
+                      "text": "数据尺寸：0 字节"
+                    },
+                    {
+                      "type": "label",
+                      "id": "rd_dim",
+                      "class": "dlg-label",
+                      "text": "附加信息：-"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "style": {
+            "height": "64px",
+            "gap": "6px"
+          },
+          "children": [
+            {
+              "type": "row",
+              "class": "dlg-row",
+              "children": [
+                {
+                  "type": "label",
+                  "id": "rd_summary",
+                  "class": "dlg-hint",
+                  "text": "点击「添加文件（可多选）」或「选择文件夹」开始；选 1 个=插入，选多个=批量导入",
+                  "style": {
+                    "flex": "1"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "class": "dlg-footer-split",
+              "children": [
+                {
+                  "type": "box",
+                  "style": {
+                    "flex": "1"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "rd_check_all",
+                  "class": "dlg-btn",
+                  "text": "全选",
+                  "command": "check_all",
+                  "style": {
+                    "width": "54px"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "rd_uncheck_all",
+                  "class": "dlg-btn",
+                  "text": "全不选",
+                  "command": "uncheck_all",
+                  "style": {
+                    "width": "62px"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "rd_confirm",
+                  "class": "dlg-btn-primary",
+                  "text": "插入(&A)",
+                  "command": "ok",
+                  "style": {
+                    "width": "118px"
+                  }
+                },
+                {
+                  "type": "button",
+                  "id": "rd_cancel",
+                  "class": "dlg-btn",
+                  "text": "取消(&C)",
+                  "command": "cancel",
+                  "style": {
+                    "width": "74px"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -283,190 +283,7 @@ void generate_class_accessors_cmd(IdeApp& app, size_t asm_index, const std::stri
 //  3) 批量导入资源对话框
 
 std::unique_ptr<DialogSession> open_batch_import_resources_dialog(IdeApp& app, bool show) {
-    if (!ensure_project_doc_ready(app)) return nullptr;
-
-    static constexpr const char* kJson = R"json({
-  "children": [
-    {
-      "type": "column",
-      "class": "dlg-root",
-      "children": [
-        {
-          "type": "row",
-          "class": "dlg-row",
-          "children": [
-            { "type": "label", "class": "dlg-label", "text": "来源路径：", "style": { "width": "72px" } },
-            { "type": "edit_box", "id": "br_path", "class": "dlg-edit", "placeholder": "选择单个文件或整个资源目录...", "style": { "flex": "1" } },
-            { "type": "button", "id": "br_pick_dir", "class": "dlg-btn", "text": "选择目录...", "command": "pick_dir", "style": { "width": "88px" } },
-            { "type": "button", "id": "br_pick_file", "class": "dlg-btn", "text": "添加文件...", "command": "pick_file", "style": { "width": "88px" } }
-          ]
-        },
-        {
-          "type": "row",
-          "class": "dlg-row",
-          "children": [
-            { "type": "label", "class": "dlg-label", "text": "名称前缀：", "style": { "width": "72px" } },
-            { "type": "edit_box", "id": "br_prefix", "class": "dlg-edit", "placeholder": "可选，如 图标_", "style": { "width": "160px" } },
-            { "type": "check_box", "id": "br_recursive", "class": "dlg-check", "text": "递归扫描子目录" },
-            { "type": "box", "style": { "flex": "1" } },
-            { "type": "button", "id": "br_scan", "class": "dlg-btn", "text": "重新扫描", "command": "rescan", "style": { "width": "80px" } }
-          ]
-        },
-        { "type": "list_view", "id": "br_list", "class": "dlg-list", "style": { "flex": "1" } },
-        { "type": "box", "class": "dlg-sep" },
-        {
-          "type": "row",
-          "class": "dlg-footer-split",
-          "children": [
-            { "type": "label", "id": "br_summary", "class": "dlg-hint", "text": "请选择文件或目录，系统将自动识别图片 / 声音 / 文本与字节集常量", "style": { "flex": "1" } },
-            { "type": "button", "class": "dlg-btn", "text": "全选", "command": "check_all", "style": { "width": "58px" } },
-            { "type": "button", "class": "dlg-btn", "text": "全不选", "command": "uncheck_all", "style": { "width": "66px" } },
-            { "type": "button", "class": "dlg-btn-primary", "text": "批量导入", "command": "ok", "style": { "width": "86px" } },
-            { "type": "button", "class": "dlg-btn", "text": "取消", "command": "cancel", "style": { "width": "68px" } }
-          ]
-        }
-      ]
-    }
-  ]
-})json";
-
-    struct State {
-        IdeApp* app = nullptr;
-        std::shared_ptr<bool> alive = std::make_shared<bool>(true);
-        alg_widget path_edit = 0;
-        alg_widget prefix_edit = 0;
-        alg_widget recursive_chk = 0;
-        alg_widget summary_lbl = 0;
-        CheckedListModel model;
-        std::vector<std::string> source_paths;
-        std::vector<core::BatchResourcePlanItem> plan;
-
-        static const char* kind_label(core::BatchResourceKind k) {
-            switch (k) {
-                case core::BatchResourceKind::Picture: return "图片资源";
-                case core::BatchResourceKind::Sound: return "声音资源";
-                case core::BatchResourceKind::TextConstant: return "文本常量";
-                default: return "字节集常量";
-            }
-        }
-
-        void rebuild() {
-            if (!app) return;
-            const std::string prefix = prefix_edit ? alg_widget_get_text(prefix_edit) : "";
-            const bool rec = recursive_chk && algui_check_box_is_checked(recursive_chk) != 0;
-            plan = core::plan_batch_resource_import(app->project_doc.raw, source_paths, prefix, rec);
-            model.all_items.clear();
-            model.all_items.reserve(plan.size());
-            for (const auto& p : plan) {
-                CheckedListItem it;
-                it.checked = p.selected;
-                it.col1 = p.resource_name;
-                it.col2 = kind_label(p.kind);
-                it.col3 = format_size_human(p.size_bytes);
-                it.col4 = p.source_path_utf8;
-                model.all_items.push_back(std::move(it));
-            }
-            model.rebuild_filter("");
-            sync_summary();
-        }
-
-        void sync_summary() {
-            if (!summary_lbl) return;
-            const std::string s = "待导入 " + std::to_string(model.checked_count()) + " / " +
-                                  std::to_string(model.all_items.size()) + " 项（自动避开工程重名）";
-            alg_widget_set_text(summary_lbl, s.c_str());
-        }
-    };
-    auto* st = new State{&app};
-
-    return open_inline_decl_dialog(
-        app, "批量导入资源（图片 / 声音 / 常量）", 740, 480, true, kJson,
-        [st](DialogSession& sess) {
-            st->path_edit = sess.find("br_path");
-            st->prefix_edit = sess.find("br_prefix");
-            st->recursive_chk = sess.find("br_recursive");
-            st->summary_lbl = sess.find("br_summary");
-            st->model.on_changed = [st]() { st->sync_summary(); };
-            if (alg_widget lv = sess.find("br_list")) {
-                alg_list_column cols[5]{
-                    {"导入", 44.0f, 40.0f, ALG_ALIGN_CENTER, 0, ALG_LIST_CELL_CHECKBOX},
-                    {"资源名", 168.0f, 100.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
-                    {"自动分类", 88.0f, 70.0f, ALG_ALIGN_CENTER, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
-                    {"大小", 82.0f, 64.0f, ALG_ALIGN_RIGHT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
-                    {"源文件路径", 0.0f, 150.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
-                };
-                st->model.bind(lv, cols, 5);
-            }
-            sess.cleanup = [st] {
-                if (st->alive) *st->alive = false;
-                st->model.unbind();
-                delete st;
-            };
-        },
-        [st](DialogSession& sess, const char* cmd, const char*) {
-            if (std::strcmp(cmd, "pick_dir") == 0 && st->app) {
-                auto alive = st->alive;
-                open_ide_file_dialog(
-                    *st->app, ALGUI_FILE_DLG_FOLDER, "选择要批量导入的资源文件夹", nullptr,
-                    [st, alive](const std::string& p) {
-                        if (!alive || !*alive || p.empty()) return;
-                        st->source_paths = {p};
-                        if (st->path_edit) alg_widget_set_text(st->path_edit, p.c_str());
-                        st->rebuild();
-                    },
-                    true, sess.win);
-            } else if (std::strcmp(cmd, "pick_file") == 0 && st->app) {
-                auto alive = st->alive;
-                open_ide_file_dialog(
-                    *st->app, ALGUI_FILE_DLG_OPEN, "添加待导入资源文件",
-                    "所有文件 (*.*)|*.*|常见资源 (*.png;*.jpg;*.bmp;*.ico;*.svg;*.wav;*.mp3;*.json;*.txt)|*.png;*.jpg;*.bmp;*.ico;*.svg;*.wav;*.mp3;*.json;*.txt",
-                    [st, alive](const std::string& p) {
-                        if (!alive || !*alive || p.empty()) return;
-                        if (std::find(st->source_paths.begin(), st->source_paths.end(), p) == st->source_paths.end()) {
-                            st->source_paths.push_back(p);
-                        }
-                        if (st->path_edit) alg_widget_set_text(st->path_edit, p.c_str());
-                        st->rebuild();
-                    },
-                    true, sess.win, nullptr, "*");
-            } else if (std::strcmp(cmd, "rescan") == 0) {
-                if (st->path_edit) {
-                    const std::string manual = alg_widget_get_text(st->path_edit);
-                    if (!manual.empty() && st->source_paths.empty()) st->source_paths.push_back(manual);
-                }
-                st->rebuild();
-            } else if (std::strcmp(cmd, "check_all") == 0 || std::strcmp(cmd, "uncheck_all") == 0) {
-                const bool on = (std::strcmp(cmd, "check_all") == 0);
-                for (auto& it : st->model.all_items) it.checked = on;
-                if (st->model.list) algui_list_view_notify(st->model.list, 0, static_cast<int32_t>(st->model.visible_idx.size()));
-                st->sync_summary();
-            } else if (std::strcmp(cmd, "ok") == 0 && st->app) {
-                for (size_t i = 0; i < st->plan.size() && i < st->model.all_items.size(); ++i) {
-                    st->plan[i].selected = st->model.all_items[i].checked;
-                }
-                core::BatchResourceImportSummary sum;
-                const bool any = core::execute_batch_resource_import(st->app->project_doc.raw, st->plan, sum);
-                if (any) {
-                    st->app->project_doc.dirty = true;
-                    populate_program_tree(*st->app);
-                    reload_open_constants_tab(*st->app);
-                    reload_open_resources_tab(*st->app);
-                    const std::string msg = "批量导入资源完成：图片 " + std::to_string(sum.pictures_added) +
-                                            " 项，声音 " + std::to_string(sum.sounds_added) +
-                                            " 项，常量 " + std::to_string(sum.constants_added) + " 项" +
-                                            (sum.failed > 0 ? ("，跳过 " + std::to_string(sum.failed) + " 项") : "");
-                    log_out(*st->app, ALG_CONSOLE_INFO, msg);
-                    sync_status_and_title(*st->app, msg.c_str());
-                    show_ide_toast(*st->app, msg);
-                    sess.request_close();
-                } else {
-                    show_ide_toast(*st->app, "请先选择至少一个有效的资源文件", 2);
-                }
-            } else if (std::strcmp(cmd, "cancel") == 0) {
-                sess.request_close();
-            }
-        },
-        show);
+    return open_resource_dialog(app, show, nullptr, 0u, true);
 }
 
 //  4) 整体搜索替换对话框（Ctrl+Shift+H）
@@ -1419,18 +1236,37 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
                     "文本文件 (*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv)|*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv|所有文件 (*.*)|*.*",
                     [st, alive](const std::string& p) {
                         if (!alive || !*alive || p.empty() || !st->editor) return;
-                        std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary);
+                        std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary | std::ios::ate);
                         if (!ifs) {
                             st->sync_stats("无法打开文件：" + p);
                             return;
                         }
-                        std::ostringstream oss;
-                        oss << ifs.rdbuf();
-                        std::string detected_enc;
-                        const std::string content = core::decode_imported_text_file(oss.str(), &detected_enc);
-                        alg_widget_set_text(st->editor, content.c_str());
-                        st->was_long_text = true;
-                        st->sync_stats("已导入文本文件 (" + detected_enc + ")");
+                        const std::streamoff sz = ifs.tellg();
+                        if (sz < 0) {
+                            st->sync_stats("无法读取文件大小：" + p);
+                            return;
+                        }
+                        ifs.seekg(0, std::ios::beg);
+                        try {
+                            std::string raw(static_cast<size_t>(sz), '\0');
+                            if (sz > 0) {
+                                if (!ifs.read(raw.data(), sz)) {
+                                    st->sync_stats("读取文件失败：" + p);
+                                    return;
+                                }
+                                raw.resize(static_cast<size_t>(ifs.gcount()));
+                            }
+                            std::string detected_enc;
+                            std::string content = core::decode_imported_text_file_owned(std::move(raw), &detected_enc);
+                            alg_widget_set_text(st->editor, content.c_str());
+                            std::string().swap(content);
+                            st->was_long_text = true;
+                            st->sync_stats("已导入文本文件 (" + detected_enc + ")");
+                        } catch (const std::bad_alloc&) {
+                            st->sync_stats("内存不足，无法导入该文本文件");
+                        } catch (const std::length_error&) {
+                            st->sync_stats("文本过长，无法导入该文本文件");
+                        }
                     },
                     true, sess.win);
             } else if (std::strcmp(cmd, "json_pretty") == 0 || std::strcmp(cmd, "json_minify") == 0 ||
@@ -1556,6 +1392,116 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
             }
         },
         show);
+}
+
+
+//  9b) 长文本常量：导入/显示长文本对话框（双击常量值列触发，写回原常量并保留长文本标记）
+
+std::unique_ptr<DialogSession> open_long_text_constant_dialog(
+    IdeApp& app, alg_widget ce, int32_t row, bool show) {
+    if (!ce || row < 0) return nullptr;
+    if (app.has_loaded_project && !app.debug_readonly && !app.safe_view_only) {
+        for (const auto& d : app.doc_list) {
+            if (d.kind == DocTabInfo::Kind::Code && d.key == "code:constants" &&
+                d.editor == ce && d.dirty) {
+                (void)sync_all_code_editors_to_doc(app);
+                break;
+            }
+        }
+    }
+    const char* cname_raw = algui_code_editor_cell_text(ce, row, 0);
+    const std::string const_name = cname_raw ? std::string(core::trim_ascii_sv(cname_raw)) : std::string{};
+    std::string init_val;
+    bool found_const = false;
+    using CVK = eobjparse::sections::ConstantValue::Kind;
+    if (!const_name.empty()) {
+        for (const auto& c : app.project_doc.raw.resource.constants) {
+            if (!c.hidden && c.kind == edk::ids::ResourceKind::Constant && c.name == const_name) {
+                found_const = true;
+                if (c.decodedValue.kind == CVK::Text) {
+                    init_val = ec::core::strip_nul(c.decodedValue.text);
+                }
+                break;
+            }
+        }
+    }
+    if (!found_const) {
+        const char* cval_raw = algui_code_editor_cell_text(ce, row, 1);
+        std::string_view sv = cval_raw ? core::trim_ascii_sv(cval_raw) : std::string_view{};
+        if (!core::is_constant_length_placeholder(sv) && sv.size() >= 2 &&
+            sv.front() == '"' && sv.back() == '"') {
+            init_val = std::string(sv.substr(1, sv.size() - 2));
+        }
+    }
+    return open_long_text_dialog(
+        app, show, nullptr, init_val,
+        [&app, const_name](const std::string& new_val) {
+            if (app.debug_readonly || app.safe_view_only) return;
+            const std::string cname = const_name;
+            auto find_idx = [&](const eobjparse::Project& proj) -> int64_t {
+                if (cname.empty()) return -1;
+                for (size_t i = 0; i < proj.resource.constants.size(); ++i) {
+                    const auto& c = proj.resource.constants[i];
+                    if (!c.hidden && c.kind == edk::ids::ResourceKind::Constant && c.name == cname) {
+                        return static_cast<int64_t>(i);
+                    }
+                }
+                return -1;
+            };
+            auto& raw = app.project_doc.raw;
+            int64_t idx = find_idx(raw);
+            if (idx < 0 && !cname.empty()) {
+                (void)sync_all_code_editors_to_doc(app);
+                idx = find_idx(raw);
+            }
+            if (idx < 0) {
+                show_ide_toast(app, "未找到常量 #" + cname, 2);
+                return;
+            }
+            auto apply_to = [&](eobjparse::sections::ResourceConstant& c) {
+                c.type |= eobjparse::sections::kConstantLongTextFlag;
+                c.decodedValue.kind = CVK::Text;
+                c.decodedValue.text = new_val;
+                c.decodedValue.textHasNul = true;
+                c.decodedValue.textLengthZero = false;
+                c.rawBody.clear();
+                c.rawValue = eobjparse::sections::EncodeConstantValue(c.decodedValue, raw.Charset());
+                c.complete = true;
+            };
+            if (raw.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp &&
+                !raw.resource.forms.empty()) {
+                eobjparse::Project staged;
+                staged.program.allocatedId = raw.program.allocatedId;
+                staged.resource.forms = raw.resource.forms;
+                staged.resource.constants = raw.resource.constants;
+                apply_to(staged.resource.constants[static_cast<size_t>(idx)]);
+                for (size_t fi = 0; fi < staged.resource.forms.size(); ++fi) {
+                    const auto& f = staged.resource.forms[fi];
+                    if (!eobjparse::universal::style(staged.resource, f) ||
+                        !core::sync_universal_form(staged, fi, app.sdk_meta)) {
+                        show_ide_toast(app, "校验失败：" + f.name + " 的布局或样式无效", 2);
+                        log_out(app, ALG_CONSOLE_WARN,
+                                "长文本常量 #" + cname + " 写回被拒绝：窗体 " + f.name + " 布局或样式无效");
+                        return;
+                    }
+                }
+                raw.program.allocatedId = staged.program.allocatedId;
+                raw.resource.forms = std::move(staged.resource.forms);
+                raw.resource.constants = std::move(staged.resource.constants);
+                raw.resource.rawConstantCollection.clear();
+                app.project_doc.dirty = true;
+                reload_open_constants_tab(app);
+                universal::sync(app);
+            } else {
+                apply_to(raw.resource.constants[static_cast<size_t>(idx)]);
+                raw.resource.rawConstantCollection.clear();
+                app.project_doc.dirty = true;
+                populate_program_tree(app);
+                reload_open_constants_tab(app);
+            }
+            show_ide_toast(app, "已写回长文本常量 #" + cname + "（" + std::to_string(new_val.size()) + " 字节）");
+        },
+        "请输入长文本常量");
 }
 
 //  10) 鼠标手势指令（代码/工作区右键拖拽 >=36px，不干扰常规右键菜单）

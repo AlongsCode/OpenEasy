@@ -46,6 +46,8 @@ struct UserConstInfo {
     std::string remark;
     std::string tag; // 工程常量 / 工程资源
     bool is_public = false;
+    bool is_long_text = false; // 长文本常量：提示表格不绘制「值」列
+    std::string length_text; // 长文本长度（常量值列提示显示「长度」列）
 };
 
 struct UserTypeMember {
@@ -139,8 +141,11 @@ inline HintTableDoc build_user_var_table(const UserVarInfo& v) {
 
 inline HintTableDoc build_user_constant_table(const UserConstInfo& c) {
     HintTableDoc doc;
+    const bool long_text = c.is_long_text;
     std::string type = c.type_name;
-    if (type.empty()) {
+    if (long_text) {
+        type = "文本型";
+    } else if (type.empty()) {
         const std::string v = c.value;
         const bool quoted = v.size() >= 2 && ((v.starts_with("“") && v.find("”") != std::string::npos) ||
                                               (v.front() == '"' && v.back() == '"'));
@@ -160,11 +165,21 @@ inline HintTableDoc build_user_constant_table(const UserConstInfo& c) {
         roles.push_back(vrole);
         weights.push_back(w);
     };
-    push_col("常量名", c.name.empty() ? "—" : c.name, kHintRoleCmd, 0.16f);
-    push_col("类型", type.empty() ? "—" : type, kHintRoleType, 0.12f);
-    push_col("值", c.value.empty() ? "—" : c.value, kHintRoleText, 0.24f);
-    if (c.is_public) push_col("公开", "√", kHintRoleVar, 0.08f);
-    push_col("备注", c.remark.empty() ? "—" : c.remark, kHintRoleNote, 0.34f);
+    const bool has_len = !c.length_text.empty();
+    if (long_text) {
+        push_col("常量名", c.name.empty() ? "—" : c.name, kHintRoleCmd, has_len ? 0.18f : 0.22f);
+        push_col("类型", type.empty() ? "—" : type, kHintRoleType, has_len ? 0.12f : 0.14f);
+        if (has_len) push_col("长度", c.length_text, kHintRoleText, 0.20f);
+        push_col("公开", c.is_public ? "√" : "—", kHintRoleVar, has_len ? 0.10f : 0.12f);
+        push_col("备注", c.remark.empty() ? "—" : c.remark, kHintRoleNote, has_len ? 0.40f : 0.52f);
+    } else {
+        push_col("常量名", c.name.empty() ? "—" : c.name, kHintRoleCmd, has_len ? 0.12f : 0.16f);
+        push_col("类型", type.empty() ? "—" : type, kHintRoleType, has_len ? 0.10f : 0.12f);
+        push_col("值", c.value.empty() ? "—" : c.value, kHintRoleText, has_len ? 0.26f : 0.28f);
+        if (has_len) push_col("长度", c.length_text, kHintRoleText, 0.14f);
+        push_col("公开", c.is_public ? "√" : "—", kHintRoleVar, has_len ? 0.08f : 0.10f);
+        push_col("备注", c.remark.empty() ? "—" : c.remark, kHintRoleNote, has_len ? 0.30f : 0.34f);
+    }
 
     doc.fixed_cols = static_cast<int>(head_cells.size()) - 1;
     const std::vector<float> colw = weights;

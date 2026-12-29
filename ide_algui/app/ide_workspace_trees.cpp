@@ -1683,8 +1683,17 @@ bool build_prog_module_node_doc(const IdeApp& app, const TreeNode& nd, core::Hin
                 ci.remark = c.remark;
                 ci.tag = "模块公开常量 · " + mod_name;
                 ci.is_public = true;
+                ci.is_long_text = (c.kind == edk::ids::ResourceKind::Constant) &&
+                    ((c.type & eobjparse::sections::kConstantLongTextFlag) != 0u);
+                if (ci.is_long_text) {
+                    size_t len_bytes = 0;
+                    if (core::is_constant_length_placeholder(ci.value, &len_bytes)) {
+                        ci.length_text = std::to_string(len_bytes) + " 字节";
+                    }
+                }
                 if (c.kind == edk::ids::ResourceKind::Picture) ci.type_name = "图片资源";
                 else if (c.kind == edk::ids::ResourceKind::Sound) ci.type_name = "声音资源";
+                else if (ci.is_long_text) ci.type_name = "文本型";
                 *out = core::build_user_constant_table(ci);
                 return !out->empty();
             }

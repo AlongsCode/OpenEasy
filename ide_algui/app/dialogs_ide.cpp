@@ -137,7 +137,9 @@ static bool run_win32_native_file_dialog(
     const std::string& init_dir,
     const char* initial_file,
     std::string& out_path_utf8,
-    bool& out_accepted) {
+    bool& out_accepted,
+    std::vector<std::string>* out_multi = nullptr,
+    bool allow_multi = false) {
     out_path_utf8.clear();
     out_accepted = false;
 
@@ -161,6 +163,7 @@ static bool run_win32_native_file_dialog(
         opts |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
         if (mode == ALGUI_FILE_DLG_OPEN) {
             opts |= FOS_FILEMUSTEXIST;
+            if (allow_multi) opts |= FOS_ALLOWMULTISELECT;
         } else if (mode == ALGUI_FILE_DLG_SAVE) {
             opts |= FOS_OVERWRITEPROMPT;
         } else if (mode == ALGUI_FILE_DLG_FOLDER) {
@@ -240,15 +243,46 @@ static bool run_win32_native_file_dialog(
     HWND owner_hwnd = owner_win ? static_cast<HWND>(alg_window_native_handle(owner_win)) : nullptr;
     hr = dlg->Show(owner_hwnd);
     if (SUCCEEDED(hr)) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dlg->GetResult(&item)) && item) {
-            PWSTR psz = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
-                out_path_utf8 = wide_to_utf8_dlg(psz);
-                out_accepted = !out_path_utf8.empty();
-                ::CoTaskMemFree(psz);
+        if (allow_multi && out_multi) {
+            out_multi->clear();
+            IFileOpenDialog* fop = nullptr;
+            if (SUCCEEDED(dlg->QueryInterface(IID_PPV_ARGS(&fop))) && fop) {
+                IShellItemArray* arr = nullptr;
+                if (SUCCEEDED(fop->GetResults(&arr)) && arr) {
+                    DWORD count = 0;
+                    if (SUCCEEDED(arr->GetCount(&count))) {
+                        for (DWORD i = 0; i < count; ++i) {
+                            IShellItem* it = nullptr;
+                            if (SUCCEEDED(arr->GetItemAt(i, &it)) && it) {
+                                PWSTR psz = nullptr;
+                                if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                                    std::string p = wide_to_utf8_dlg(psz);
+                                    if (!p.empty()) out_multi->push_back(std::move(p));
+                                    ::CoTaskMemFree(psz);
+                                }
+                                it->Release();
+                            }
+                        }
+                    }
+                    arr->Release();
+                }
+                fop->Release();
             }
-            item->Release();
+            if (!out_multi->empty()) {
+                out_path_utf8 = out_multi->front();
+                out_accepted = true;
+            }
+        } else {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+                PWSTR psz = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                    out_path_utf8 = wide_to_utf8_dlg(psz);
+                    out_accepted = !out_path_utf8.empty();
+                    ::CoTaskMemFree(psz);
+                }
+                item->Release();
+            }
         }
     }
 
@@ -388,6 +422,151 @@ std::unique_ptr<DialogSession> open_ide_file_dialog(
     }
     return sess;
 }
+
+std::unique_ptr<DialogSession> open_ide_file_dialog_multi(
+    IdeApp& app, int32_t mode, const char* title, const char* filters,
+    std::function<void(const std::vector<std::string>&)> on_accept, bool show,
+    alg_window custom_owner,
+    std::function<void()> on_cancel,
+    const char* default_ext,
+    const char* initial_dir,
+    const char* initial_file) {
+    const std::string init_dir = resolve_ide_file_dialog_dir(app, mode, initial_dir);
+#ifdef _WIN32
+    // Windows 下交互模式统一使用系统原生现代文件/目录对话框（完整支持新建文件夹、快速访问、搜索与覆写提示）；
+    // Linux 及无头自检（show == false）继续沿用 AlGUI 内置文件对话框。
+    if (show) {
+        std::string chosen;
+        bool accepted = false;
+        std::vector<std::string> chosen_multi;
+        if (run_win32_native_file_dialog(custom_owner ? custom_owner : app.window, mode, title, filters,
+                                         default_ext, init_dir, initial_file, chosen, accepted,
+                                         &chosen_multi, true)) {
+            if (accepted && !chosen_multi.empty()) {
+                remember_ide_file_dialog_dir(app, mode, chosen_multi.front());
+                if (on_accept) {
+                    defer_ui_task(app, [cb = std::move(on_accept), chosen_multi]() mutable { cb(chosen_multi); });
+                } else {
+                    log_out(app, ALG_CONSOLE_INFO,
+                            std::string(mode == ALGUI_FILE_DLG_SAVE ? "另存为: " : "打开文件: ") + chosen_multi.front());
+                }
+            } else if (on_cancel) {
+                defer_ui_task(app, [cb = std::move(on_cancel)]() mutable { cb(); });
+            }
+            return nullptr;
+        }
+    }
+#endif
+    uint32_t flags = (mode == ALGUI_FILE_DLG_OPEN)   ? ALG_OFN_FILEMUSTEXIST
+                   : (mode == ALGUI_FILE_DLG_SAVE)   ? ALG_OFN_OVERWRITEPROMPT
+                                                     : ALG_OFN_PATHMUSTEXIST;
+    if (mode == ALGUI_FILE_DLG_OPEN) flags |= ALG_OFN_ALLOWMULTISELECT;
+    int32_t dw = 680, dh = 460;
+    algui_file_dialog_measure(flags, &dw, &dh);
+    auto sess = create_modal_dialog_shell(app.engine, custom_owner ? custom_owner : app.window,
+                                          title ? title : (mode == ALGUI_FILE_DLG_SAVE ? "另存为" : "打开程序"),
+                                          dw, dh, /*resizable=*/true);
+    if (!sess) return nullptr;
+
+    struct Ctx {
+        IdeApp* app = nullptr;
+        DialogSession* sess = nullptr;
+        int32_t mode = 0;
+        std::function<void(const std::vector<std::string>&)> on_accept;
+        std::function<void()> on_cancel;
+    };
+    auto* ctx = new Ctx{&app, sess.get(), mode, std::move(on_accept), std::move(on_cancel)};
+    sess->cleanup = [ctx] { delete ctx; };
+
+    alg_widget root = alg_window_root(sess->win);
+    alg_file_dialog_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.mode = mode;
+    desc.flags = flags;
+    desc.title_utf8 = title;
+    desc.initial_dir_utf8 = init_dir.empty() ? nullptr : init_dir.c_str();
+    desc.initial_file_utf8 = (initial_file && initial_file[0]) ? initial_file : nullptr;
+    desc.filters_utf8 = filters ? filters : "易语言源码 (*.e;*.ec)|*.e;*.ec|所有文件 (*.*)|*.*";
+    desc.default_ext_utf8 = default_ext;
+    desc.view_mode = -1;
+
+    alg_widget fd = algui_file_dialog_create(
+        root, &desc,
+        [](alg_widget fd_w, const alg_file_dialog_result* res, void* u) {
+            auto* c = static_cast<Ctx*>(u);
+            if (!c) return;
+            const bool accepted = (res && res->accepted);
+            std::vector<std::string> chosen;
+            if (accepted) {
+                const int32_t cnt = fd_w ? algui_file_dialog_selected_count(fd_w) : 0;
+                for (int32_t i = 0; i < cnt; ++i) {
+                    char buf[1024]{};
+                    if (algui_file_dialog_selected_path(fd_w, i, buf, sizeof(buf)) > 0 && buf[0]) {
+                        chosen.emplace_back(buf);
+                    }
+                }
+                if (chosen.empty() && res->path_utf8[0] != '\0') chosen.emplace_back(res->path_utf8);
+            }
+            auto accept_cb = c->on_accept;
+            auto cancel_cb = c->on_cancel;
+            IdeApp* a = c->app;
+            const int32_t m = c->mode;
+            if (c->sess) c->sess->request_close();
+            if (accepted && !chosen.empty()) {
+                if (a) remember_ide_file_dialog_dir(*a, m, chosen.front());
+                if (accept_cb) {
+                    accept_cb(chosen);
+                } else if (a) {
+                    log_out(*a, ALG_CONSOLE_INFO,
+                            std::string(m == ALGUI_FILE_DLG_SAVE ? "另存为: " : "打开文件: ") + chosen.front());
+                }
+            } else if (cancel_cb) {
+                cancel_cb();
+            }
+        },
+        ctx);
+    if (!fd) return nullptr;
+
+    // 显式注入 Open-EasyCore 暗色 / 亮色主题（file_dialog_ctl 需要显式设 bg/fg/border）
+    const bool lt = active_light_theme();
+    alg_widget_set_style_color_all(fd, ALG_STYLE_BACKGROUND, lt ? alg_color{243, 243, 247, 255} : alg_color{32, 32, 32, 255});
+    alg_widget_set_style_color_all(fd, ALG_STYLE_TEXT_COLOR, lt ? alg_color{30, 30, 36, 255} : alg_color{228, 228, 228, 255});
+    alg_widget_set_style_color_all(fd, ALG_STYLE_BORDER_COLOR, lt ? alg_color{210, 210, 218, 255} : alg_color{58, 58, 58, 255});
+    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FILD_SURFACE, lt ? alg_color{255, 255, 255, 255} : alg_color{42, 42, 42, 255});
+    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FILD_BUTTON_BG, lt ? alg_color{255, 255, 255, 255} : alg_color{50, 50, 50, 255});
+    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FILD_ACCENT, lt ? alg_color{99, 82, 220, 255} : alg_color{113, 96, 232, 255});
+    for (int p : {ALGUI_FILE_DLG_PART_LOCATION, ALGUI_FILE_DLG_PART_FILTER}) {
+        if (auto cmb = algui_file_dialog_part(fd, p)) {
+            alg_widget_set_style_color_all(cmb, ALGUI_STYLE_COMBO_ARROW,
+                                           lt ? alg_color{90, 90, 102, 255} : alg_color{176, 176, 176, 255});
+        }
+    }
+    if (auto ed = algui_file_dialog_part(fd, ALGUI_FILE_DLG_PART_FILENAME)) {
+        alg_widget_set_style_color_all(ed, ALGUI_STYLE_CARET_COLOR,
+                                       lt ? alg_color{83, 66, 204, 255} : alg_color{145, 132, 238, 255});
+        alg_widget_set_style_color_all(ed, ALGUI_STYLE_SELECTION_COLOR,
+                                       lt ? alg_color{228, 223, 249, 255} : alg_color{59, 51, 96, 255});
+    }
+
+    const alg_rect rb = alg_widget_get_bounds(root);
+    alg_widget_set_bounds(fd, &rb);
+    alg_window_on_resize(
+        sess->win,
+        [](alg_window, float w, float h, void* u) {
+            if (auto dlg = alg_widget_from_user(u)) {
+                const alg_rect r{0.0f, 0.0f, w, h};
+                alg_widget_set_bounds(dlg, &r);
+            }
+        },
+        alg_widget_to_user(fd));
+
+    if (show) {
+        finalize_and_show_dialog(std::move(sess), true);
+        return nullptr;
+    }
+    return sess;
+}
+
 
 std::unique_ptr<DialogSession> open_ide_find_replace_dialog(IdeApp& app, bool replace_mode,
                                                                    bool show) {

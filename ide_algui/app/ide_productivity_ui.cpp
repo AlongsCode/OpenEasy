@@ -303,7 +303,7 @@ std::unique_ptr<DialogSession> open_global_replace_dialog(IdeApp& app, bool show
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "查找内容：", "style": { "width": "72px" } },
-            { "type": "edit_box", "id": "gr_find", "class": "dlg-edit", "placeholder": "输入要查找的标识符或文本...", "style": { "flex": "1" } },
+            { "type": "edit_box", "id": "gr_find", "class": "dlg-input", "style": { "flex": "1", "placeholder": "输入要查找的标识符或文本..." } },
             { "type": "label", "class": "dlg-label", "text": "范围：", "style": { "width": "44px" } },
             { "type": "combo_box", "id": "gr_scope", "class": "dlg-combo", "items": ["全部程序集", "仅窗口程序集", "仅普通/类程序集"], "selected": 0, "style": { "width": "136px" } }
           ]
@@ -313,9 +313,9 @@ std::unique_ptr<DialogSession> open_global_replace_dialog(IdeApp& app, bool show
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "替换为：", "style": { "width": "72px" } },
-            { "type": "edit_box", "id": "gr_replace", "class": "dlg-edit", "placeholder": "输入替换后的新文本（可留空）", "style": { "flex": "1" } },
-            { "type": "check_box", "id": "gr_case", "class": "dlg-check", "text": "区分大小写" },
-            { "type": "check_box", "id": "gr_word", "class": "dlg-check", "text": "全词匹配" },
+            { "type": "edit_box", "id": "gr_replace", "class": "dlg-input", "style": { "flex": "1", "placeholder": "输入替换后的新文本（可留空）" } },
+            { "type": "check_box", "id": "gr_case", "class": "dlg-check", "text": "区分大小写", "style": { "width": "92px" } },
+            { "type": "check_box", "id": "gr_word", "class": "dlg-check", "text": "全词匹配", "style": { "width": "78px" } },
             { "type": "button", "id": "gr_preview", "class": "dlg-btn", "text": "预览匹配", "command": "preview", "style": { "width": "84px" } }
           ]
         },
@@ -679,7 +679,7 @@ std::unique_ptr<DialogSession> open_save_widget_preset_dialog(IdeApp& app, bool 
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "模板名称：", "style": { "width": "76px" } },
-            { "type": "edit_box", "id": "wp_name", "class": "dlg-edit", "style": { "flex": "1" } }
+            { "type": "edit_box", "id": "wp_name", "class": "dlg-input", "style": { "flex": "1" } }
           ]
         },
         {
@@ -687,7 +687,7 @@ std::unique_ptr<DialogSession> open_save_widget_preset_dialog(IdeApp& app, bool 
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "所属分类：", "style": { "width": "76px" } },
-            { "type": "edit_box", "id": "wp_cat", "class": "dlg-edit", "style": { "flex": "1" } }
+            { "type": "edit_box", "id": "wp_cat", "class": "dlg-input", "style": { "flex": "1" } }
           ]
         },
         { "type": "label", "id": "wp_meta", "class": "dlg-hint", "text": "" },
@@ -771,7 +771,7 @@ std::unique_ptr<DialogSession> open_widget_preset_box_dialog(IdeApp& app, bool s
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "筛选模板：", "style": { "width": "72px" } },
-            { "type": "edit_box", "id": "wb_filter", "class": "dlg-edit", "placeholder": "按名称、分类或组件类型筛选...", "style": { "flex": "1" } },
+            { "type": "edit_box", "id": "wb_filter", "class": "dlg-input", "style": { "flex": "1", "placeholder": "按名称、分类或组件类型筛选..." } },
             { "type": "button", "class": "dlg-btn", "text": "收藏当前选中组件", "command": "capture_cur", "style": { "width": "128px" } }
           ]
         },

@@ -80,9 +80,11 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         IdeEditorSettings custom = load_ide_editor_settings(cfg_u8);
         const bool def_ok = custom.font_family == default_ide_code_font_family() &&
                             custom.font_size == default_ide_code_font_size() &&
-                            custom.param_expand_style == 0 && custom.scroll_beyond_last_line;
+                            custom.param_expand_style == 0 && custom.show_argument_names &&
+                            custom.scroll_beyond_last_line;
         custom.font_family = "Microsoft YaHei UI"; custom.font_size = 15;
         custom.show_line_numbers = false; custom.scroll_beyond_last_line = false;
+        custom.show_argument_names = false;
         custom.code_header_position = 1;
         custom.param_expand_style = 1;
         std::string serr;
@@ -93,10 +95,12 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         ifs.close();
         req(def_ok && saved && round.font_family == "Microsoft YaHei UI" && round.font_size == 15 &&
                 !round.show_line_numbers && !round.scroll_beyond_last_line &&
+                !round.show_argument_names &&
                 custom.code_header_position == 1 && round.code_header_position == 1 &&
                 round.param_expand_style == 1 &&
                 raw.contains("\"codeHeaderPosition\": 1") &&
                 raw.contains("\"paramExpandStyle\": 1") &&
+                raw.contains("\"showExpandedArgNames\": false") &&
                 raw.contains("\"noiseLevel\": 5") && raw.contains("\"gridWidth\": 12"),
             "编辑器配置往返并保留未知节");
 

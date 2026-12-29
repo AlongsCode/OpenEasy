@@ -239,7 +239,7 @@
                               "style": { "height": "24px", "gap": "12px" },
                               "children": [
                                 { "type": "check_box", "id": "sc_arg_lines", "class": "dlg-check", "checked": true, "text": "展开参数显示连接线与格线", "style": { "flex": "1" } },
-                                { "type": "check_box", "id": "sc_arg_names", "class": "dlg-check", "checked": false, "text": "展开参数与行尾显示参数名提示", "style": { "flex": "1" } }
+                                { "type": "check_box", "id": "sc_arg_names", "class": "dlg-check", "checked": true, "text": "展开参数时显示参数名提示（※参数名：）", "style": { "flex": "1" } }
                               ]
                             },
                             {

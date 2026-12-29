@@ -669,7 +669,8 @@ R"CSS(
     background-color: var(--accent-pressed);
 }
 
-.dlg-input {
+.dlg-input,
+.dlg-edit {
     height: 26px;
     background-color: var(--bg-input);
     border-color: var(--border);
@@ -682,10 +683,12 @@ R"CSS(
     padding-x: 8px;
     font-size: 12px;
 }
-.dlg-input:hover {
+.dlg-input:hover,
+.dlg-edit:hover {
     border-color: var(--border-hover);
 }
-.dlg-input:focus {
+.dlg-input:focus,
+.dlg-edit:focus {
     border-color: var(--border-focus);
 }
 

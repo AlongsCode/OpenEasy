@@ -42,10 +42,10 @@
             {
               "type": "edit_box",
               "id": "br_prefix",
-              "class": "dlg-edit",
-              "placeholder": "可选，如 图标_",
+              "class": "dlg-input",
               "style": {
-                "width": "112px"
+                "width": "112px",
+                "placeholder": "可选，如 图标_"
               }
             },
             {
@@ -126,10 +126,10 @@
                     {
                       "type": "edit_box",
                       "id": "rd_name",
-                      "class": "dlg-edit",
-                      "placeholder": "资源名称",
+                      "class": "dlg-input",
                       "style": {
-                        "flex": "1"
+                        "flex": "1",
+                        "placeholder": "资源名称"
                       }
                     }
                   ]

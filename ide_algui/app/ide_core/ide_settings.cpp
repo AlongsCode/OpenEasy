@@ -426,7 +426,10 @@ IdeEditorSettings load_ide_editor_settings(const std::string& path_override_utf8
         read_bool(ed, "dottedBranchLines", out.dotted_branch_lines);
         read_bool(ed, "showBlockLines", out.show_block_lines);
         read_bool(ed, "showArgumentLines", out.show_argument_lines);
-        read_bool(ed, "showArgumentNames", out.show_argument_names);
+        // 旧版 showArgumentNames 曾同时控制未展开语句行尾药丸且默认 false；
+        // 对齐原版易语言（默认展开显示 ※参数名：）后改用 showExpandedArgNames 持久化，
+        // 老配置无该键时自动平滑升级为默认 true。
+        read_bool(ed, "showExpandedArgNames", out.show_argument_names);
         read_bool(ed, "showLineNumbers", out.show_line_numbers);
         read_bool(ed, "showCodeGrid", out.show_code_grid);
         read_bool(ed, "scrollBeyondLastLine", out.scroll_beyond_last_line);
@@ -520,7 +523,7 @@ bool save_ide_editor_settings(const IdeEditorSettings& raw_settings,
     put_or_replace_bool(mdoc.get(), ed, "dottedBranchLines", s.dotted_branch_lines);
     put_or_replace_bool(mdoc.get(), ed, "showBlockLines", s.show_block_lines);
     put_or_replace_bool(mdoc.get(), ed, "showArgumentLines", s.show_argument_lines);
-    put_or_replace_bool(mdoc.get(), ed, "showArgumentNames", s.show_argument_names);
+    put_or_replace_bool(mdoc.get(), ed, "showExpandedArgNames", s.show_argument_names);
     put_or_replace_bool(mdoc.get(), ed, "showLineNumbers", s.show_line_numbers);
     put_or_replace_bool(mdoc.get(), ed, "showCodeGrid", s.show_code_grid);
     put_or_replace_bool(mdoc.get(), ed, "scrollBeyondLastLine", s.scroll_beyond_last_line);

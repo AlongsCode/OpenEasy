@@ -127,7 +127,7 @@ struct IdeEditorSettings {
     bool               dotted_branch_lines = true;
     bool               show_block_lines = true;
     bool               show_argument_lines = true;
-    bool               show_argument_names = false;
+    bool               show_argument_names = true;
     bool               show_line_numbers = true;
     bool               show_code_grid = false;
     bool               scroll_beyond_last_line = true;

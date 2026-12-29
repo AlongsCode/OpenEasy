@@ -379,6 +379,42 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
                            app.project_doc.raw.editFilter.groups.empty();
         req(f_ops && f_rt && f_del, "程序树文件夹过滤器 EditFilter 嵌套/移动/往返/删除提升");
 
+        // 大尺寸设计窗体（>1280x960）保存重开不被截断 + 整体搜寻替换对话框输入框与复选框排版无塌陷重叠
+        {
+            create_new_project_in_workspace(app, core::ProjectTemplateKind::WinForm, "宽窗保真自检");
+            app.form_w = 1640;
+            app.form_h = 1040;
+            sync_native_form(app);
+            const std::string wide_e = core::fs_path_to_utf8(dir / "wide_form.e");
+            core::IdeProjectDoc wrel;
+            std::string werr;
+            const bool w_saved = save_current_project(app, false, wide_e) &&
+                                 core::load_project_from_file(wide_e, "", wrel, werr);
+            bool w_reloaded = false;
+            if (w_saved) {
+                install_project_doc(app, std::move(wrel), true, true);
+                w_reloaded = (app.form_w == 1640 && app.form_h == 1040);
+            }
+            auto gr = open_global_replace_dialog(app, false);
+            bool gr_ok = false;
+            if (gr && gr->win) {
+                alg_window_render_to_png(gr->win, nullptr, 0, 0);
+                const alg_rect bf = alg_widget_get_bounds(gr->find("gr_find"));
+                const alg_rect br = alg_widget_get_bounds(gr->find("gr_replace"));
+                const alg_rect bc = alg_widget_get_bounds(gr->find("gr_case"));
+                const alg_rect bw = alg_widget_get_bounds(gr->find("gr_word"));
+                const alg_rect bp = alg_widget_get_bounds(gr->find("gr_preview"));
+                gr_ok = bf.w >= 200.0f && bf.h >= 20.0f &&
+                        br.w >= 200.0f && br.h >= 20.0f &&
+                        bc.w >= 80.0f && bw.w >= 70.0f &&
+                        bc.x + bc.w <= bw.x + 1.0f &&
+                        bw.x + bw.w <= bp.x + 1.0f;
+            }
+            gr.reset();
+            req(w_saved && w_reloaded && gr_ok,
+                "大尺寸设计窗体(>1280x960)保存重开不回弹截断，整体搜寻替换输入框与复选框正常展开无重叠");
+        }
+
         // 空工作区、LinuxConsole 无幽灵窗体、目标平台切换刷新支持库树、快速编译工具条与关闭回空工作区
         enter_empty_workspace(app);
         const bool empty_ok = app.empty_workspace && alg_widget_is_visible(app.welcome_panel) != 0 &&

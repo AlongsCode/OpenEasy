@@ -15,19 +15,32 @@ namespace easycore_ide {
 void show_ide_hint(IdeApp& app, const std::string& hint_utf8,
                    bool activate_tab, bool update_status) {
     if (hint_utf8.empty()) return;
-    app.hint_raw_text = hint_utf8;
+    std::string normalized;
+    if (hint_utf8.find('\r') != std::string::npos) {
+        normalized.reserve(hint_utf8.size());
+        for (size_t i = 0; i < hint_utf8.size(); ++i) {
+            if (hint_utf8[i] == '\r') {
+                if (i + 1 < hint_utf8.size() && hint_utf8[i + 1] == '\n') continue;
+                normalized.push_back('\n');
+            } else {
+                normalized.push_back(hint_utf8[i]);
+            }
+        }
+    }
+    const std::string& clean_hint = normalized.empty() ? hint_utf8 : normalized;
+    app.hint_raw_text = clean_hint;
     app.hint_doc = core::HintTableDoc{}; // 纯文本提示走解析兜底；结构化文档由 show_ide_hint_doc 附带
     if (app.hint_memo) {
-        alg_widget_set_text(app.hint_memo, hint_utf8.c_str());
+        alg_widget_set_text(app.hint_memo, clean_hint.c_str());
     }
-    if (app.hint_table_view) hint_table_set_source(app, hint_utf8);
+    if (app.hint_table_view) hint_table_set_source(app, clean_hint);
     if (activate_tab && app.dock && app.slot_hint) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_hint, true).select(app.slot_hint);
     }
     if (!update_status) return;
     // 同步提取首行摘要至底部状态栏
     std::string first_line;
-    for (const auto& line : core::split_lines_crlf(hint_utf8, /*strip_bom=*/false)) {
+    for (const auto& line : core::split_lines_crlf(clean_hint, /*strip_bom=*/false)) {
         const std::string_view sv = core::trim_ascii_sv(line);
         if (!sv.empty()) {
             first_line = std::string(sv);

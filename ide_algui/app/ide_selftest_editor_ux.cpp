@@ -52,7 +52,25 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
                                    got_pc && app.sig_help.bounds().y >= p_caret.y + p_caret.h;
             const bool hint_param_ok = show_context_help_at_cell(app, app.code_editor, msg_r, 0, 0, false) &&
                                        app.hint_raw_text.find("当前参数") != std::string::npos &&
-                                       app.hint_raw_text.find("按钮") != std::string::npos;
+                                       app.hint_raw_text.find("按钮") != std::string::npos &&
+                                       app.hint_raw_text.find('\r') == std::string::npos;
+            if (const std::string dump_dir = ec::platform::env_get("EASY_IDE_DUMP_PARAM_DIR"); !dump_dir.empty()) {
+                const bool prev_light = app.light_theme;
+                alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
+                // 先滚到底部让全部 4 个展开参数都进入视口，再聚焦第 2 个参数（按钮）
+                algui_code_editor_focus_param_cell(app.code_editor, msg_r, 3, 1);
+                algui_code_editor_focus_param_cell(app.code_editor, msg_r, 1, 1);
+                app.sig_help.hide();
+                show_context_help_at_cell(app, app.code_editor, msg_r, 0, 0, true);
+                app.light_theme = false;
+                apply_ide_theme(app);
+                alg_window_render_to_png(app.window, (dump_dir + "/mfc_param_dark.png").c_str(), 0, 0);
+                app.light_theme = true;
+                apply_ide_theme(app);
+                alg_window_render_to_png(app.window, (dump_dir + "/mfc_param_light.png").c_str(), 0, 0);
+                app.light_theme = prev_light;
+                apply_ide_theme(app);
+            }
             const bool new_ux_ok = msg_pc >= 3 && vis_simple == vis0 + msg_pc &&
                                    vis_smart == vis0 + msg_pc + 1 && vis_back == vis_simple &&
                                    ap_ok && sig_below && hint_param_ok;

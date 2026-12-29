@@ -1460,7 +1460,7 @@ std::unique_ptr<DialogSession> open_git_accounts_dialog(IdeApp& app, bool show) 
           "type": "row",
           "class": "dlg-row",
           "children": [
-            { "type": "edit_box", "id": "ga_gitee_tok", "class": "dlg-edit", "placeholder": "粘贴 Gitee 私人令牌（勾选 projects / user_info）", "style": { "flex": "1" } },
+            { "type": "edit_box", "id": "ga_gitee_tok", "class": "dlg-input", "style": { "flex": "1", "placeholder": "粘贴 Gitee 私人令牌（勾选 projects / user_info）" } },
             { "type": "button", "class": "dlg-btn", "text": "获取令牌", "command": "open_gitee_tok", "style": { "width": "76px" } },
             { "type": "button", "class": "dlg-btn-primary", "text": "验证登录", "command": "login_gitee", "style": { "width": "76px" } },
             { "type": "button", "class": "dlg-btn", "text": "退出", "command": "logout_gitee", "style": { "width": "54px" } }
@@ -1473,7 +1473,7 @@ std::unique_ptr<DialogSession> open_git_accounts_dialog(IdeApp& app, bool show) 
           "type": "row",
           "class": "dlg-row",
           "children": [
-            { "type": "edit_box", "id": "ga_gh_tok", "class": "dlg-edit", "placeholder": "粘贴 GitHub Personal Access Token (repo, read:user)", "style": { "flex": "1" } },
+            { "type": "edit_box", "id": "ga_gh_tok", "class": "dlg-input", "style": { "flex": "1", "placeholder": "粘贴 GitHub Personal Access Token (repo, read:user)" } },
             { "type": "button", "class": "dlg-btn", "text": "获取令牌", "command": "open_gh_tok", "style": { "width": "76px" } },
             { "type": "button", "class": "dlg-btn-primary", "text": "验证登录", "command": "login_gh", "style": { "width": "76px" } },
             { "type": "button", "class": "dlg-btn", "text": "退出", "command": "logout_gh", "style": { "width": "54px" } }
@@ -1486,9 +1486,9 @@ std::unique_ptr<DialogSession> open_git_accounts_dialog(IdeApp& app, bool show) 
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "名称：", "style": { "width": "46px" } },
-            { "type": "edit_box", "id": "ga_name", "class": "dlg-edit", "placeholder": "例如 Along", "style": { "flex": "1" } },
+            { "type": "edit_box", "id": "ga_name", "class": "dlg-input", "style": { "flex": "1", "placeholder": "例如 Along" } },
             { "type": "label", "class": "dlg-label", "text": "邮箱：", "style": { "width": "46px" } },
-            { "type": "edit_box", "id": "ga_email", "class": "dlg-edit", "placeholder": "例如 dev@example.com", "style": { "flex": "1" } },
+            { "type": "edit_box", "id": "ga_email", "class": "dlg-input", "style": { "flex": "1", "placeholder": "例如 dev@example.com" } },
             { "type": "button", "class": "dlg-btn", "text": "保存身份", "command": "save_id", "style": { "width": "76px" } }
           ]
         },
@@ -1657,7 +1657,7 @@ std::unique_ptr<DialogSession> open_git_publish_dialog(IdeApp& app, bool show) {
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "仓库名称：", "style": { "width": "76px" } },
-            { "type": "edit_box", "id": "gp_name", "class": "dlg-edit", "placeholder": "例如 MyEasyApp", "style": { "flex": "1" } }
+            { "type": "edit_box", "id": "gp_name", "class": "dlg-input", "style": { "flex": "1", "placeholder": "例如 MyEasyApp" } }
           ]
         },
         {
@@ -1665,7 +1665,7 @@ std::unique_ptr<DialogSession> open_git_publish_dialog(IdeApp& app, bool show) {
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "仓库简介：", "style": { "width": "76px" } },
-            { "type": "edit_box", "id": "gp_desc", "class": "dlg-edit", "placeholder": "使用易镜 (OpenEasy) 开发的工程", "style": { "flex": "1" } }
+            { "type": "edit_box", "id": "gp_desc", "class": "dlg-input", "style": { "flex": "1", "placeholder": "使用易镜 (OpenEasy) 开发的工程" } }
           ]
         },
         { "type": "check_box", "id": "gp_priv", "class": "dlg-check", "checked": true, "text": "创建为私有仓库（仅自己可见）" },
@@ -1858,7 +1858,7 @@ std::unique_ptr<DialogSession> open_git_clone_dialog(IdeApp& app, bool show) {
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "云端仓库：", "style": { "width": "72px" } },
-            { "type": "edit_box", "id": "gc_filter", "class": "dlg-edit", "placeholder": "筛选我的 GitHub / Gitee 仓库...", "style": { "flex": "1" } },
+            { "type": "edit_box", "id": "gc_filter", "class": "dlg-input", "style": { "flex": "1", "placeholder": "筛选我的 GitHub / Gitee 仓库..." } },
             { "type": "button", "class": "dlg-btn", "text": "刷新列表", "command": "reload_repos", "style": { "width": "74px" } },
             { "type": "button", "class": "dlg-btn", "text": "账号…", "command": "accounts", "style": { "width": "60px" } }
           ]
@@ -1869,7 +1869,7 @@ std::unique_ptr<DialogSession> open_git_clone_dialog(IdeApp& app, bool show) {
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "仓库地址：", "style": { "width": "72px" } },
-            { "type": "edit_box", "id": "gc_url", "class": "dlg-edit", "placeholder": "https://gitee.com/user/repo.git 或 https://github.com/user/repo.git", "style": { "flex": "1" } }
+            { "type": "edit_box", "id": "gc_url", "class": "dlg-input", "style": { "flex": "1" } }
           ]
         },
         {
@@ -1877,7 +1877,7 @@ std::unique_ptr<DialogSession> open_git_clone_dialog(IdeApp& app, bool show) {
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "本地目录：", "style": { "width": "72px" } },
-            { "type": "edit_box", "id": "gc_dir", "class": "dlg-edit", "placeholder": "选择存放克隆工程的本地目录", "style": { "flex": "1" } },
+            { "type": "edit_box", "id": "gc_dir", "class": "dlg-input", "style": { "flex": "1", "placeholder": "选择存放克隆工程的本地目录" } },
             { "type": "button", "class": "dlg-btn", "text": "浏览…", "command": "browse", "style": { "width": "66px" } }
           ]
         },
@@ -1979,6 +1979,9 @@ std::unique_ptr<DialogSession> open_git_clone_dialog(IdeApp& app, bool show) {
             st->ed_filter = sess.find("gc_filter");
             st->lv = sess.find("gc_list");
             st->ed_url = sess.find("gc_url");
+            if (st->ed_url) {
+                algui_edit_box_set_placeholder(st->ed_url, "https://gitee.com/user/repo.git 或 https://github.com/user/repo.git");
+            }
             st->ed_dir = sess.find("gc_dir");
             st->lbl_msg = sess.find("gc_msg");
             if (st->lv) {

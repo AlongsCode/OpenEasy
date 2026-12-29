@@ -1,7 +1,10 @@
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
+#include "ide_core/ide_text_utils.hpp"
 
 namespace easycore_ide {
+
+void reload_open_constants_tab(IdeApp& app);
 
 
 // ---- 原版易语言 / MFC & VS 2026 IDE 级快捷键命令实现 --------------------------
@@ -84,6 +87,57 @@ void insert_constant_cmd(IdeApp& app) {
         log_out(app, ALG_CONSOLE_INFO, "已插入新常量: " + nm);
         sync_status_and_title(app, ("已插入新常量: " + nm).c_str());
     }
+}
+
+
+void insert_long_text_constant_cmd(IdeApp& app) {
+    if (app.debug_readonly) return;
+    open_doc_by_key(app, "code:constants");
+    if (!ensure_project_doc_ready(app)) return;
+    (void)sync_all_code_editors_to_doc(app);
+    auto& raw_proj = app.project_doc.raw;
+    const std::string cname = core::generate_unique_res_name(
+        raw_proj, edk::ids::ResourceKind::Constant, "常量");
+    uint32_t max_serial = raw_proj.program.allocatedId;
+    for (const auto& existing_c : raw_proj.resource.constants) {
+        const uint32_t low = existing_c.id & 0x00FFFFFFu;
+        if (low >= max_serial) max_serial = low + 1u;
+    }
+    if (max_serial == 0u) max_serial = 1u;
+    eobjparse::sections::ResourceConstant rc;
+    rc.id = edk::ids::SetLow24((1u << 28u) | edk::ids::kKindResource, max_serial);
+    raw_proj.program.allocatedId = max_serial + 1u;
+    rc.kind = edk::ids::ResourceKind::Constant;
+    rc.type = eobjparse::sections::kConstantLongTextFlag;
+    rc.hidden = false;
+    rc.name = cname;
+    rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Text;
+    rc.decodedValue.text.clear();
+    rc.decodedValue.textHasNul = true;
+    rc.decodedValue.textLengthZero = false;
+    rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw_proj.Charset());
+    rc.complete = true;
+    raw_proj.resource.constants.push_back(std::move(rc));
+    raw_proj.resource.rawConstantCollection.clear();
+    raw_proj.resource.present = true;
+    app.project_doc.dirty = true;
+    populate_program_tree(app);
+    reload_open_constants_tab(app);
+    if (alg_widget ed = app.active_code_editor()) {
+        const int32_t rc_n = algui_code_editor_row_count(ed);
+        for (int32_t r = rc_n - 1; r >= 0; --r) {
+            if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_CONSTANT) continue;
+            const char* n0 = algui_code_editor_cell_text(ed, r, 0);
+            if (n0 && core::trim_ascii_sv(n0) == cname) {
+                algui_code_editor_scroll_to_row(ed, r);
+                algui_code_editor_focus_cell(ed, r, 1, 0);
+                break;
+            }
+        }
+    }
+    const std::string msg = "已新建长文本常量「" + cname + "」(双击常量值编辑文本)";
+    log_out(app, ALG_CONSOLE_INFO, msg);
+    sync_status_and_title(app, msg.c_str());
 }
 
 

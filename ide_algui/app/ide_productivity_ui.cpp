@@ -1419,18 +1419,37 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
                     "文本文件 (*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv)|*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv|所有文件 (*.*)|*.*",
                     [st, alive](const std::string& p) {
                         if (!alive || !*alive || p.empty() || !st->editor) return;
-                        std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary);
+                        std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary | std::ios::ate);
                         if (!ifs) {
                             st->sync_stats("无法打开文件：" + p);
                             return;
                         }
-                        std::ostringstream oss;
-                        oss << ifs.rdbuf();
-                        std::string detected_enc;
-                        const std::string content = core::decode_imported_text_file(oss.str(), &detected_enc);
-                        alg_widget_set_text(st->editor, content.c_str());
-                        st->was_long_text = true;
-                        st->sync_stats("已导入文本文件 (" + detected_enc + ")");
+                        const std::streamoff sz = ifs.tellg();
+                        if (sz < 0) {
+                            st->sync_stats("无法读取文件大小：" + p);
+                            return;
+                        }
+                        ifs.seekg(0, std::ios::beg);
+                        try {
+                            std::string raw(static_cast<size_t>(sz), '\0');
+                            if (sz > 0) {
+                                if (!ifs.read(raw.data(), sz)) {
+                                    st->sync_stats("读取文件失败：" + p);
+                                    return;
+                                }
+                                raw.resize(static_cast<size_t>(ifs.gcount()));
+                            }
+                            std::string detected_enc;
+                            std::string content = core::decode_imported_text_file_owned(std::move(raw), &detected_enc);
+                            alg_widget_set_text(st->editor, content.c_str());
+                            std::string().swap(content);
+                            st->was_long_text = true;
+                            st->sync_stats("已导入文本文件 (" + detected_enc + ")");
+                        } catch (const std::bad_alloc&) {
+                            st->sync_stats("内存不足，无法导入该文本文件");
+                        } catch (const std::length_error&) {
+                            st->sync_stats("文本过长，无法导入该文本文件");
+                        }
                     },
                     true, sess.win);
             } else if (std::strcmp(cmd, "json_pretty") == 0 || std::strcmp(cmd, "json_minify") == 0 ||
@@ -1556,6 +1575,116 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
             }
         },
         show);
+}
+
+
+//  9b) 长文本常量：导入/显示长文本对话框（双击常量值列触发，写回原常量并保留长文本标记）
+
+std::unique_ptr<DialogSession> open_long_text_constant_dialog(
+    IdeApp& app, alg_widget ce, int32_t row, bool show) {
+    if (!ce || row < 0) return nullptr;
+    if (app.has_loaded_project && !app.debug_readonly && !app.safe_view_only) {
+        for (const auto& d : app.doc_list) {
+            if (d.kind == DocTabInfo::Kind::Code && d.key == "code:constants" &&
+                d.editor == ce && d.dirty) {
+                (void)sync_all_code_editors_to_doc(app);
+                break;
+            }
+        }
+    }
+    const char* cname_raw = algui_code_editor_cell_text(ce, row, 0);
+    const std::string const_name = cname_raw ? std::string(core::trim_ascii_sv(cname_raw)) : std::string{};
+    std::string init_val;
+    bool found_const = false;
+    using CVK = eobjparse::sections::ConstantValue::Kind;
+    if (!const_name.empty()) {
+        for (const auto& c : app.project_doc.raw.resource.constants) {
+            if (!c.hidden && c.kind == edk::ids::ResourceKind::Constant && c.name == const_name) {
+                found_const = true;
+                if (c.decodedValue.kind == CVK::Text) {
+                    init_val = ec::core::strip_nul(c.decodedValue.text);
+                }
+                break;
+            }
+        }
+    }
+    if (!found_const) {
+        const char* cval_raw = algui_code_editor_cell_text(ce, row, 1);
+        std::string_view sv = cval_raw ? core::trim_ascii_sv(cval_raw) : std::string_view{};
+        if (!core::is_constant_length_placeholder(sv) && sv.size() >= 2 &&
+            sv.front() == '"' && sv.back() == '"') {
+            init_val = std::string(sv.substr(1, sv.size() - 2));
+        }
+    }
+    return open_long_text_dialog(
+        app, show, nullptr, init_val,
+        [&app, const_name](const std::string& new_val) {
+            if (app.debug_readonly || app.safe_view_only) return;
+            const std::string cname = const_name;
+            auto find_idx = [&](const eobjparse::Project& proj) -> int64_t {
+                if (cname.empty()) return -1;
+                for (size_t i = 0; i < proj.resource.constants.size(); ++i) {
+                    const auto& c = proj.resource.constants[i];
+                    if (!c.hidden && c.kind == edk::ids::ResourceKind::Constant && c.name == cname) {
+                        return static_cast<int64_t>(i);
+                    }
+                }
+                return -1;
+            };
+            auto& raw = app.project_doc.raw;
+            int64_t idx = find_idx(raw);
+            if (idx < 0 && !cname.empty()) {
+                (void)sync_all_code_editors_to_doc(app);
+                idx = find_idx(raw);
+            }
+            if (idx < 0) {
+                show_ide_toast(app, "未找到常量 #" + cname, 2);
+                return;
+            }
+            auto apply_to = [&](eobjparse::sections::ResourceConstant& c) {
+                c.type |= eobjparse::sections::kConstantLongTextFlag;
+                c.decodedValue.kind = CVK::Text;
+                c.decodedValue.text = new_val;
+                c.decodedValue.textHasNul = true;
+                c.decodedValue.textLengthZero = false;
+                c.rawBody.clear();
+                c.rawValue = eobjparse::sections::EncodeConstantValue(c.decodedValue, raw.Charset());
+                c.complete = true;
+            };
+            if (raw.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp &&
+                !raw.resource.forms.empty()) {
+                eobjparse::Project staged;
+                staged.program.allocatedId = raw.program.allocatedId;
+                staged.resource.forms = raw.resource.forms;
+                staged.resource.constants = raw.resource.constants;
+                apply_to(staged.resource.constants[static_cast<size_t>(idx)]);
+                for (size_t fi = 0; fi < staged.resource.forms.size(); ++fi) {
+                    const auto& f = staged.resource.forms[fi];
+                    if (!eobjparse::universal::style(staged.resource, f) ||
+                        !core::sync_universal_form(staged, fi, app.sdk_meta)) {
+                        show_ide_toast(app, "校验失败：" + f.name + " 的布局或样式无效", 2);
+                        log_out(app, ALG_CONSOLE_WARN,
+                                "长文本常量 #" + cname + " 写回被拒绝：窗体 " + f.name + " 布局或样式无效");
+                        return;
+                    }
+                }
+                raw.program.allocatedId = staged.program.allocatedId;
+                raw.resource.forms = std::move(staged.resource.forms);
+                raw.resource.constants = std::move(staged.resource.constants);
+                raw.resource.rawConstantCollection.clear();
+                app.project_doc.dirty = true;
+                reload_open_constants_tab(app);
+                universal::sync(app);
+            } else {
+                apply_to(raw.resource.constants[static_cast<size_t>(idx)]);
+                raw.resource.rawConstantCollection.clear();
+                app.project_doc.dirty = true;
+                populate_program_tree(app);
+                reload_open_constants_tab(app);
+            }
+            show_ide_toast(app, "已写回长文本常量 #" + cname + "（" + std::to_string(new_val.size()) + " 字节）");
+        },
+        "请输入长文本常量");
 }
 
 //  10) 鼠标手势指令（代码/工作区右键拖拽 >=36px，不干扰常规右键菜单）

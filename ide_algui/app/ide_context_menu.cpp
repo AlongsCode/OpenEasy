@@ -2036,7 +2036,7 @@ int32_t show_code_editor_context_menu(IdeApp& app, alg_widget ce, const algui_co
         ctx_menu_add(app, -1, "增强编辑常量 (多行 / 导入文本 / JSON)...", "", edit_flags,
             [&app, ce, row = info.row]() { (void)open_enhanced_constant_editor_dialog(app, ce, row, true); });
         ctx_menu_add(app, -1, "X.新长文本常量...", "", edit_flags,
-            [&app]() { open_long_text_dialog(app, true); });
+            [&app]() { insert_long_text_constant_cmd(app); });
         ctx_menu_add(app, -1, "N.新常量", "Ctrl+N", edit_flags,
             [&app]() { insert_current_unit_cmd(app); });
         ctx_menu_add(app, -1, "批量导入资源...", "", edit_flags,
@@ -3309,19 +3309,6 @@ void add_edit_box_standard_menu_items(
                                  algui_edit_box_focus(ed);
                              }
                          });
-    if (include_copy_all) {
-        add_window_menu_item(menu, actions, "复制全部", "",
-                             (!password && has_text) ? 0 : ALGUI_MENU_ITEM_DISABLED,
-                             [ed]() {
-                                 if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
-                                     if (alg_window w = alg_widget_window(ed)) {
-                                         const char* t = alg_widget_get_text(ed);
-                                         (void)alg_clipboard_set_text(w, t ? t : "");
-                                     }
-                                     algui_edit_box_focus(ed);
-                                 }
-                             });
-    }
     add_window_menu_item(menu, actions, "粘贴", "Ctrl+V",
                          (!readonly && has_clip) ? 0 : ALGUI_MENU_ITEM_DISABLED,
                          [ed]() {
@@ -3348,6 +3335,19 @@ void add_edit_box_standard_menu_items(
                                  algui_edit_box_focus(ed);
                              }
                          });
+    if (include_copy_all) {
+        add_window_menu_item(menu, actions, "复制全部", "",
+                             (!password && has_text) ? 0 : ALGUI_MENU_ITEM_DISABLED,
+                             [ed]() {
+                                 if (alg_widget_kind_of(ed) == ALG_WIDGET_EDIT_BOX) {
+                                     if (alg_window w = alg_widget_window(ed)) {
+                                         const char* t = alg_widget_get_text(ed);
+                                         (void)alg_clipboard_set_text(w, t ? t : "");
+                                     }
+                                     algui_edit_box_focus(ed);
+                                 }
+                             });
+    }
 }
 
 struct PropRowCtxInfo {
@@ -3426,6 +3426,13 @@ int32_t show_edit_box_context_menu(IdeApp& app, alg_widget edit_box, float wx, f
         }
     }
 
+    // 文本框右键菜单：更宽、条目更高、去掉空图标槽，快捷键统一右对齐
+    alg_widget_set_font_size(m, 13.0f);
+    alg_widget_set_style_number(m, ALGUI_STYLE_MENU_WIDTH, 176.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(m, ALGUI_STYLE_MENU_ITEM_H, 27.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(m, ALGUI_STYLE_MENU_SEP_H, 9.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(m, ALGUI_STYLE_MENU_LEFT_W, 10.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(m, ALGUI_STYLE_MENU_PAD, 6.0f, ALG_STYLE_ANY_STATE);
     add_edit_box_standard_menu_items(m, *actions, edit_box, /*include_copy_all=*/true);
     return algui_menu_popup(m, wx, wy);
 }

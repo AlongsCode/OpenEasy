@@ -18,6 +18,7 @@
           "class": "dlg-footer-split",
           "children": [
             { "type": "button", "class": "dlg-btn", "text": "导入文本(&I)...", "command": "import_txt", "style": { "width": "116px" } },
+            { "type": "button", "class": "dlg-btn", "text": "清空(&L)", "command": "clear_txt", "style": { "width": "84px" } },
             { "type": "box", "style": { "flex": "1" } },
             { "type": "button", "class": "dlg-btn-primary", "text": "确认(&O)", "command": "ok", "style": { "width": "84px" } },
             { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }

@@ -326,5 +326,7 @@ inline std::string normalize_text_to_lf(std::string_view s) {
 // 支持 UTF-8 / UTF-8 BOM / UTF-16 LE & BE（含与不含 BOM）/ UTF-32 LE & BE BOM /
 // GBK / GB18030 / Big5 / Shift-JIS。out_encoding 可选输出识别到的编码名。
 std::string decode_imported_text_file(std::string_view raw, std::string* out_encoding = nullptr);
+/// 导入文本框用：拥有 raw 时走零拷贝快速路径（UTF-8/UTF-8 BOM 原地规范化），大文件更快更省内存。
+std::string decode_imported_text_file_owned(std::string raw, std::string* out_encoding = nullptr);
 
 } // namespace easycore_ide::core

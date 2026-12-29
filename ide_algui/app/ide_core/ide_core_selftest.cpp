@@ -44,6 +44,18 @@ int main(int argc, char** argv) {
             dec_ok = dec_ok && decode_imported_text_file("", &enc).empty() && enc == "UTF-8";
             dec_ok = dec_ok && decode_imported_text_file("第一行\r\n第二行\r第三行", &enc) == "第一行\n第二行\n第三行" &&
                      enc == "UTF-8";
+            {
+                std::string enc2;
+                dec_ok = dec_ok && decode_imported_text_file_owned("", &enc2).empty() &&
+                         enc2 == "UTF-8";
+                dec_ok = dec_ok && decode_imported_text_file_owned("第一行\r\n第二行\r第三行", &enc2) ==
+                                      "第一行\n第二行\n第三行" &&
+                         enc2 == "UTF-8";
+                dec_ok = dec_ok && decode_imported_text_file_owned(
+                                      std::string("\xEF\xBB\xBF", 3) + "易镜常量\r\nOK", &enc2) ==
+                                      "易镜常量\nOK" &&
+                         enc2 == "UTF-8 BOM";
+            }
             // 2) UTF-8 BOM
             const std::string utf8_bom = std::string("\xEF\xBB\xBF", 3) + "易镜常量\r\nOK";
             dec_ok = dec_ok && decode_imported_text_file(utf8_bom, &enc) == "易镜常量\nOK" && enc == "UTF-8 BOM";

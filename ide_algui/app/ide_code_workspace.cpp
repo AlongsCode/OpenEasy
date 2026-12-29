@@ -2089,11 +2089,11 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         if (dk == ALGUI_CODE_DECL_CONSTANT) {
             if (core::is_constant_length_placeholder(sv)) {
                 if (trigger == 1 || trigger == 2) {
-                    (void)open_enhanced_constant_editor_dialog(a, ed, row, true);
+                    (void)open_long_text_constant_dialog(a, ed, row, true);
                 }
                 return 1;
             }
-            // 对齐原版易语言：任意常量值格双击均弹出多行文本/导入文本编辑器；单击仍允许快速单行内联编辑
+            // 对齐原版易语言：普通常量值格双击弹出多行文本/导入文本编辑器；单击仍允许快速单行内联编辑
             if (trigger == 1) {
                 (void)open_enhanced_constant_editor_dialog(a, ed, row, true);
                 return 1;

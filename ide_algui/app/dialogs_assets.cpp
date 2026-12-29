@@ -3,6 +3,7 @@
 #include "ide_core/ide_text_utils.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1102,9 +1103,35 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
         DialogSession* sess = nullptr;
         alg_widget memo = 0;
         alg_widget info = 0;
+        alg_widget prompt = 0;
+        std::string prompt_base_text;
+        alg_color prompt_base_color{0, 0, 0, 0};
+        float prompt_base_weight = 400.0f;
         std::function<void(const std::string&)> on_confirm;
         std::shared_ptr<bool> alive = std::make_shared<bool>(true);
         std::string last_encoding;
+
+        void reset_import_status() const {
+            if (!prompt) return;
+            alg_widget_set_text(prompt, prompt_base_text.c_str());
+            alg_widget_set_style_color_all(prompt, ALG_STYLE_TEXT_COLOR, prompt_base_color);
+            alg_widget_set_style_number(prompt, "font-weight", prompt_base_weight,
+                                        ALG_STYLE_ANY_STATE);
+        }
+
+        void show_import_result(bool ok, const std::string& detail = {}) const {
+            if (!prompt) return;
+            if (ok) {
+                alg_widget_set_text(prompt, ("导入成功 · 用时 " + detail).c_str());
+                alg_widget_set_style_color_all(prompt, ALG_STYLE_TEXT_COLOR,
+                                               alg_color{74, 222, 128, 255});
+            } else {
+                alg_widget_set_text(prompt, ("导入失败：" + detail).c_str());
+                alg_widget_set_style_color_all(prompt, ALG_STYLE_TEXT_COLOR,
+                                               alg_color{255, 107, 107, 255});
+            }
+            alg_widget_set_style_number(prompt, "font-weight", 700.0f, ALG_STYLE_ANY_STATE);
+        }
 
         void sync_info() const {
             if (!info || !memo) return;
@@ -1178,7 +1205,9 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
     const std::string dlg_title = !title_override_utf8.empty()
         ? title_override_utf8
         : (prop_mode ? std::string("请输入文本:") : std::string("请输入长文本常量"));
-    auto st = std::make_shared<State>(State{&app, nullptr, 0, 0, std::move(on_confirm)});
+    auto st = std::make_shared<State>(State{&app, nullptr, 0, 0, 0, std::string{},
+                                            alg_color{0, 0, 0, 0}, 400.0f,
+                                            std::move(on_confirm)});
     const std::string init_lf = core::normalize_text_to_lf(initial_text_utf8);
 
     return open_json_dialog(
@@ -1187,10 +1216,20 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
             st->sess = &sess;
             st->memo = sess.find("lt_memo");
             st->info = sess.find("lt_info");
+            st->prompt = sess.find("lt_prompt");
             if (!prompt_override_utf8.empty()) {
                 if (alg_widget lbl = sess.find("lt_prompt")) {
                     alg_widget_set_text(lbl, prompt_override_utf8.c_str());
                 }
+            }
+            if (st->prompt) {
+                const char* base_txt = alg_widget_get_text(st->prompt);
+                st->prompt_base_text = base_txt ? base_txt : "";
+                st->prompt_base_color = alg_widget_style_color(
+                    st->prompt, ALG_STYLE_TEXT_COLOR, alg_color{226, 230, 242, 255},
+                    ALG_STYLE_ANY_STATE);
+                st->prompt_base_weight = alg_widget_style_number(
+                    st->prompt, "font-weight", 400.0f, ALG_STYLE_ANY_STATE);
             }
             if (st->memo) {
                 if (prop_mode || !init_lf.empty()) {
@@ -1233,39 +1272,91 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
                 open_ide_file_dialog(
                     *st->app, ALGUI_FILE_DLG_OPEN, "导入文本文件",
                     "文本文件 (*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv)|*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv|所有文件 (*.*)|*.*",
-                    [st, alive](const std::string& p) {
+                    [st, alive, owner_win = sess.win](const std::string& p) {
                         if (!alive || !*alive || p.empty() || !st->memo) return;
-                        constexpr std::streamoff kMaxLongTextBytes = 8ll * 1024ll * 1024ll;
+                        auto do_import = [st, alive, p]() {
+                        if (!alive || !*alive || !st->memo) return;
+                        const auto import_t0 = std::chrono::steady_clock::now();
+                        auto elapsed_ms_text = [&]() -> std::string {
+                            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - import_t0).count();
+                            if (us < 1000) return "<1 ms";
+                            return std::to_string((us + 500) / 1000) + " ms";
+                        };
                         std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary | std::ios::ate);
                         if (!ifs) {
+                            st->show_import_result(false, "无法打开所选文件");
                             show_ide_toast(*st->app, "无法打开文本文件: " + p, 2);
                             return;
                         }
                         const std::streamoff sz = ifs.tellg();
-                        if (sz < 0 || sz > kMaxLongTextBytes) {
-                            const std::string err = "文本文件超过 8 MB 编辑框上限，超大文件请改用「插入资源」以字节集方式导入";
-                            log_out(*st->app, ALG_CONSOLE_WARN, err + ": " + p);
-                            show_ide_toast(*st->app, err, 2);
+                        if (sz < 0) {
+                            st->show_import_result(false, "无法读取文件大小");
+                            show_ide_toast(*st->app, "无法读取文本文件大小: " + p, 2);
                             return;
                         }
                         ifs.seekg(0, std::ios::beg);
                         try {
                             std::string raw(static_cast<size_t>(sz), '\0');
-                            if (sz > 0) ifs.read(raw.data(), sz);
+                            if (sz > 0) {
+                                if (!ifs.read(raw.data(), sz)) {
+                                    st->show_import_result(false, "读取文本文件失败");
+                                    show_ide_toast(*st->app, "读取文本文件失败: " + p, 2);
+                                    return;
+                                }
+                                raw.resize(static_cast<size_t>(ifs.gcount()));
+                            }
                             std::string detected_enc;
-                            const std::string content = core::decode_imported_text_file(raw, &detected_enc);
+                            std::string content = core::decode_imported_text_file_owned(std::move(raw), &detected_enc);
                             st->last_encoding = detected_enc;
+                            const size_t imported_bytes = content.size();
                             alg_widget_set_text(st->memo, content.c_str());
+                            std::string().swap(content);
                             st->sync_info();
+                            st->show_import_result(true, elapsed_ms_text());
                             log_out(*st->app, ALG_CONSOLE_INFO,
-                                    "已导入文本文件 [" + detected_enc + "] (" + std::to_string(content.size()) + " 字节): " + p);
+                                    "已导入文本文件 [" + detected_enc + "] (" + std::to_string(imported_bytes) + " 字节): " + p);
                         } catch (const std::bad_alloc&) {
+                            st->show_import_result(false, "内存不足");
                             const std::string err = "内存不足，无法导入该文本文件";
                             log_out(*st->app, ALG_CONSOLE_ERROR, err + ": " + p);
                             show_ide_toast(*st->app, err, 2);
+                        } catch (const std::length_error&) {
+                            st->show_import_result(false, "文本过长");
+                            const std::string err = "文本过长，无法导入该文本文件";
+                            log_out(*st->app, ALG_CONSOLE_ERROR, err + ": " + p);
+                            show_ide_toast(*st->app, err, 2);
                         }
+                        };
+                        std::error_code size_ec;
+                        const auto fsz = std::filesystem::file_size(core::utf8_to_fs_path(p), size_ec);
+                        constexpr uintmax_t kWarnImportBytes = 100ull * 1024ull * 1024ull;
+                        if (!size_ec && fsz > kWarnImportBytes) {
+                            const double mb = static_cast<double>(fsz) / (1024.0 * 1024.0);
+                            char msg_buf[256];
+                            std::snprintf(msg_buf, sizeof(msg_buf),
+                                "所选文本约 %.1f MB，超过 100 MB。\n导入后可能占用 1 GB 以上内存，是否继续导入？",
+                                mb);
+                            open_ide_message_dialog(
+                                *st->app, "导入大文本确认", "文件超过 100 MB", msg_buf, nullptr,
+                                ALG_MDLG_BUTTON_YES | ALG_MDLG_BUTTON_NO, nullptr,
+                                [do_import, alive](int32_t btn, bool) {
+                                    if (btn == ALG_MDLG_BUTTON_YES && alive && *alive) do_import();
+                                },
+                                true, 0, owner_win);
+                            return;
+                        }
+                        do_import();
                     },
                     true, sess.win);
+            } else if (std::strcmp(cmd, "clear_txt") == 0) {
+                if (st->memo) {
+                    alg_widget_set_text(st->memo, "");
+                    st->last_encoding.clear();
+                    st->sync_info();
+                    st->reset_import_status();
+                    log_out(*st->app, ALG_CONSOLE_INFO, "已清空长文本内容");
+                }
             } else if (std::strcmp(cmd, "ok") == 0) {
                 st->commit_and_close();
             } else if (std::strcmp(cmd, "cancel") == 0) {

@@ -10,12 +10,22 @@ void implement([[maybe_unused]] abi::mdata_inf* result, int argc, abi::mdata_inf
     const auto grid = a.unit<Grid>();
     if (!grid)
         return;
-    grid->clear();
+    grid->clear(a.has(1) && a.data[1].m_bool);
 }
 } // namespace
 
 #ifndef __E_STATIC_LIB
 namespace {
+const abi::arg_info arguments[] = {
+    {
+        .m_szName = "保留表头",
+        .m_szExplain = "为真时保留表头行与表头列的单元格内容。",
+        .m_dtType = abi::sdt_bool,
+        .m_nDefault = 0,
+        .m_dwState = abi::ArgState::HasDefaultValue,
+    },
+};
+
 constexpr abi::cmd_info command{
     .m_szName = "清空数据",
     .m_szEgName = "ClearData",
@@ -25,6 +35,8 @@ constexpr abi::cmd_info command{
     .m_dtRetValType = abi::sdt_null,
     .m_wReserved = 0,
     .m_shtUserLevel = abi::level::simple,
+    .m_nArgCount = static_cast<std::int32_t>(std::size(arguments)),
+    .m_pBeginArgInfo = arguments,
 };
 } // namespace
 #endif

@@ -13,6 +13,7 @@ void implement(abi::mdata_inf* result, int argc, abi::mdata_inf* args) {
     constexpr std::wstring_view formats[] = {
         L"%Y年%m月%d日", L"%Y-%m-%d", L"%Y/%m/%d", L"%Y.%m.%d",
         L"%B %d, %Y", L"%m-%d-%Y", L"%d-%b-%Y", L"%m-%d-%y",
+        L"%Y-%m-%d %H:%M", L"%Y-%m-%d %H:%M:%S", L"%H:%M", L"%H:%M:%S",
     };
     const int col = a.integer(1), choice = a.integer(2);
     if (valid_col(*grid, col) && choice >= 1 && choice <= static_cast<int>(std::size(formats)) && grid->column(col).type == CellType::Date) {
@@ -35,7 +36,7 @@ const abi::arg_info arguments[] = {
     },
     {
         .m_szName = "日期格式",
-        .m_szExplain = "日期格式的类型，值为以下常量值之一: 1、#表格常量.长日期格式； 2、#表格常量.短日期格式1； 3、#表格常量.短日期格式2； 4、#表格常量.短日期格式3、5、#表格常量.美式格式1；  6、#表格常量.美式格式2；   7、#表格常量.美式格式3；   8、#表格常量.美式格式4。",
+        .m_szExplain = "日期格式的类型，值为以下常量值之一: 1、#表格常量.长日期格式； 2、#表格常量.短日期格式1； 3、#表格常量.短日期格式2； 4、#表格常量.短日期格式3、5、#表格常量.美式格式1；  6、#表格常量.美式格式2；   7、#表格常量.美式格式3；   8、#表格常量.美式格式4； 9、#表格常量.日期时间格式1； 10、#表格常量.日期时间格式2； 11、#表格常量.时间格式1； 12、#表格常量.时间格式2。",
         .m_dtType = abi::sdt_int,
         .m_nDefault = 0,
         .m_dwState = abi::ArgState::None,

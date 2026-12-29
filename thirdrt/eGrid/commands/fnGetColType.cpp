@@ -30,7 +30,7 @@ const abi::arg_info arguments[] = {
 constexpr abi::cmd_info command{
     .m_szName = "取列类型",
     .m_szEgName = "GetColType",
-    .m_szExplain = "取得指定单元列的数据类型。返回值为以下常量值之一: 0、失败； 1、#表格常量.文本型； 2、#表格常量.数值型； 3、#表格常量.日期型； 4、#表格常量.列表型； 5、#表格常量.选择型； 6、#表格常量.图片型； 7、#表格常量.货币型；8、#表格常量.不可编辑列表型。",
+    .m_szExplain = "取得指定单元列的数据类型。返回值为以下常量值之一: 0、失败； 1、#表格常量.文本型； 2、#表格常量.数值型； 3、#表格常量.日期型； 4、#表格常量.列表型； 5、#表格常量.选择型； 6、#表格常量.图片型； 7、#表格常量.货币型；8、#表格常量.不可编辑列表型；9、#表格常量.组件型；10、#表格常量.宽文本型。",
     .m_shtCategory = -1,
     .m_wState = abi::CommandState::None,
     .m_dtRetValType = abi::sdt_int,

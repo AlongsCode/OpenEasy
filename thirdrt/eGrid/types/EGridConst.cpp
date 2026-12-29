@@ -49,6 +49,20 @@ constexpr std::array elements{
     edk::enum_item("页眉", "HeaderHeight", 5, nullptr),
     edk::enum_item("页脚", "FooterHeight", 6, nullptr),
     edk::enum_item("表头与表格间隔", "Space", 7, nullptr),
+    edk::enum_item("组件型", "Control", 9, "单元格可以放置按钮、选择框、进度条等组件"),
+    edk::enum_item("宽文本型", "WideText", 10, "单元格可以显示宽文本Unicode"),
+    edk::enum_item("默认按钮", "DefaultButton", 1, nullptr),
+    edk::enum_item("原始按钮", "PrimaryButton", 2, nullptr),
+    edk::enum_item("百搭按钮", "NormalButton", 3, nullptr),
+    edk::enum_item("暖色按钮", "WarmButton", 4, nullptr),
+    edk::enum_item("警告按钮", "DangerButton", 5, nullptr),
+    edk::enum_item("禁用按钮", "DisabledButton", 6, "只是颜色风格使用了禁用那种，并未禁止鼠标点击"),
+    edk::enum_item("链接按钮", "LinkButton", 7, "超级链接样式，无按钮背景"),
+    edk::enum_item("系统按钮", "SystemButton", 8, "Windows系统主题默认的按钮样式"),
+    edk::enum_item("日期时间格式1", "DateTimeFormat1", 9, "yyyy-MM-dd HH:mm"),
+    edk::enum_item("日期时间格式2", "DateTimeFormat2", 10, "yyyy-MM-dd HH:mm:ss"),
+    edk::enum_item("时间格式1", "TimeFormat1", 11, "HH:mm，仅时间部分"),
+    edk::enum_item("时间格式2", "TimeFormat2", 12, "HH:mm:ss，仅时间部分"),
 };
 
 } // namespace

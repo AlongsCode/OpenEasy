@@ -4,7 +4,7 @@
 namespace {
 
 // 原库成员命令的编号顺序。
-constexpr std::int32_t methods[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 43, 44, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71};
+constexpr std::int32_t methods[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 43, 44, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 80, 81, 82, 78, 79, 83, 84, 85, 86, 87};
 
 constexpr abi::unit_property properties[] = {
     { .m_szName = "左边", .m_szEgName = "left",
@@ -174,14 +174,22 @@ constexpr abi::event_arg_info2 event10Arguments[] = {
       .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
     { .m_szName = "列号", .m_szExplain = "",
       .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
+    { .m_szName = "按钮索引", .m_szExplain = "被点击按钮在单元格内的索引，从0开始。",
+      .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
+    { .m_szName = "按钮ID", .m_szExplain = "被点击按钮的按钮ID。",
+      .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
 };
 
 constexpr abi::event_arg_info2 event11Arguments[] = {
+    { .m_szName = "代码", .m_szExplain = "滚动条通知代码，即SB_*常量值。",
+      .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
     { .m_szName = "位置", .m_szExplain = "当前横向滚动条位置。",
       .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
 };
 
 constexpr abi::event_arg_info2 event12Arguments[] = {
+    { .m_szName = "代码", .m_szExplain = "滚动条通知代码，即SB_*常量值。",
+      .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
     { .m_szName = "位置", .m_szExplain = "当前纵向滚动条位置。",
       .m_dwState = abi::EventArgState::None, .m_dtDataType = abi::sdt_int },
 };
@@ -218,7 +226,7 @@ constexpr abi::event_info2 events[] = {
       .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 2,
       .m_pEventArgInfo = event9Arguments, .m_dtRetDataType = abi::sdt_bool },
     { .m_szName = "按钮被点击", .m_szExplain = "当单元格内的按钮被点击时产生本事件。",
-      .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 2,
+      .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 4,
       .m_pEventArgInfo = event10Arguments, .m_dtRetDataType = abi::sdt_null },
     { .m_szName = "横向滚动条被改变", .m_szExplain = "当横向滚动条位置发生改变时产生本事件。",
       .m_dwState = abi::EventState::OsWindows | abi::EventState::Version2, .m_nArgCount = 1,
@@ -235,7 +243,7 @@ constexpr abi::lib_data_type_info dataType{
     .m_szName = "高级表格",
     .m_szEgName = "EGrid",
     .m_szExplain = "提供对表格操作的支持",
-    .m_nCmdCount = 72,
+    .m_nCmdCount = 88,
     .m_pnCmdsIndex = methods,
     .m_dwState = abi::DataTypeState::WindowUnit,
     .m_dwUnitBmpID = 3000u,

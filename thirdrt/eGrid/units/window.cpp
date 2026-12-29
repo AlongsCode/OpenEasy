@@ -83,6 +83,70 @@ int scroll_position(HWND window, int bar, WPARAM wp, int current, int page) {
 
 constexpr UINT_PTR k_keydown_tracker_id = 0x45475244u; // 'EGRD'
 constexpr UINT k_msg_finish_edit = WM_APP + 0x47;
+constexpr UINT_PTR k_flash_timer_id = 0x45475246u; // 'EGRF'
+
+// 双缓冲：整帧先画到内存位图再贴回，消除滚动/重绘时的闪烁。
+// 滚动条几何：轨道范围、滑块长度与滑块当前起点，用于自行处理滑块拖动。
+struct BarMetrics {
+    int begin{};
+    int extent{};
+    int thumb{};
+    int thumb_pos{};
+    int count{};
+    int page{};
+    int minimum{};
+    int position{};
+    bool ok{};
+};
+
+bool bar_metrics(HWND window, bool horizontal, BarMetrics &out) {
+    SCROLLINFO info{sizeof(info), SIF_ALL};
+    if (!GetScrollInfo(window, horizontal ? SB_HORZ : SB_VERT, &info) || info.nMax < info.nMin)
+        return false;
+    RECT client{};
+    GetClientRect(window, &client);
+    const int arrow = GetSystemMetrics(horizontal ? SM_CXHSCROLL : SM_CYHSCROLL);
+    out.begin = arrow;
+    out.extent = (horizontal ? client.right : client.bottom) - arrow * 2;
+    if (out.extent <= 0)
+        return false;
+    out.minimum = info.nMin;
+    out.position = info.nPos;
+    out.count = info.nMax - info.nMin + 1;
+    out.page = static_cast<int>(info.nPage ? info.nPage : 1);
+    out.thumb = std::max(arrow, out.extent * out.page / out.count);
+    out.ok = out.thumb < out.extent && out.count > out.page;
+    out.thumb_pos = out.begin;
+    if (out.ok)
+        out.thumb_pos += (out.extent - out.thumb) * (info.nPos - info.nMin) / (out.count - out.page);
+    return true;
+}
+
+
+void paint_buffered(Grid &grid, HDC target, RECT rect) {
+    const int width = static_cast<int>(rect.right - rect.left);
+    const int height = static_cast<int>(rect.bottom - rect.top);
+    if (width <= 0 || height <= 0 || !target) {
+        grid.paint(target, rect);
+        return;
+    }
+    HDC memory = CreateCompatibleDC(target);
+    HBITMAP bitmap = memory ? CreateCompatibleBitmap(target, width, height) : nullptr;
+    if (!memory || !bitmap) {
+        grid.paint(target, rect);
+        if (bitmap)
+            DeleteObject(bitmap);
+        if (memory)
+            DeleteDC(memory);
+        return;
+    }
+    HGDIOBJ previous = SelectObject(memory, bitmap);
+    grid.paint(memory, rect);
+    BitBlt(target, rect.left, rect.top, width, height, memory, 0, 0, SRCCOPY);
+    SelectObject(memory, previous);
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+}
 
 LRESULT CALLBACK keydown_tracker(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR key, DWORD_PTR) {
     if (message == WM_NCDESTROY) {
@@ -180,6 +244,178 @@ std::wstring window_text(HWND window) {
 }
 
 void Grid::redraw() { InvalidateRect(window, nullptr, FALSE); }
+
+void Grid::set_hot_control(Position p, int index) {
+    if (hot_control == p && hot_control_index == index)
+        return;
+    hot_control = p;
+    hot_control_index = index;
+    redraw();
+}
+
+void Grid::set_pressed_control(Position p, int index) {
+    if (pressed_control == p && pressed_control_index == index)
+        return;
+    pressed_control = p;
+    pressed_control_index = index;
+    redraw();
+}
+
+void Grid::start_flash(Position p, int index) {
+    flash_control = p;
+    flash_control_index = index;
+    flash_phase = 0;
+    flash_running = true;
+    if (window)
+        SetTimer(window, k_flash_timer_id, 40, nullptr);
+    redraw();
+}
+
+void Grid::stop_flash() {
+    flash_running = false;
+    flash_control = {-1, -1};
+    flash_control_index = -1;
+    flash_phase = 0;
+    if (window)
+        KillTimer(window, k_flash_timer_id);
+    redraw();
+}
+
+Grid::ScrollGeom Grid::scroll_geometry(bool horizontal) {
+    ScrollGeom geom{};
+    RECT client{};
+    GetClientRect(window, &client);
+    const int thickness = std::max(8, GetSystemMetrics(SM_CXVSCROLL));
+    // 是否显示滚动条直接按内容尺寸判断，不依赖 SCROLLINFO/样式状态，避免宿主环境下状态不同步。
+    const auto needs_bar = [this, &client, thickness](bool bar_horizontal) {
+        const auto &sizes = bar_horizontal ? widths : heights;
+        const int fixed = bar_horizontal ? fixed_cols() : fixed_rows();
+        if (static_cast<int>(sizes.size()) <= fixed + 1)
+            return false;
+        int sum = 0;
+        for (int size : sizes)
+            sum += size;
+        const int extent = (bar_horizontal ? client.right - client.left : client.bottom - client.top) - thickness;
+        return sum > extent;
+    };
+    const bool bar_horizontal = needs_bar(true);
+    const bool bar_vertical = needs_bar(false);
+    if (!(horizontal ? bar_horizontal : bar_vertical))
+        return geom;
+    const auto &sizes = horizontal ? widths : heights;
+    geom.total = static_cast<int>(sizes.size());
+    geom.first = horizontal ? fixed_cols() : fixed_rows();
+    geom.pos = horizontal ? first_visible.col : first_visible.row;
+    const int right = client.right - (bar_vertical ? thickness : 0);
+    const int bottom = client.bottom - (bar_horizontal ? thickness : 0);
+    if (horizontal) {
+        geom.begin = RECT{client.left, client.bottom - thickness, client.left + thickness, client.bottom};
+        geom.end = RECT{right - thickness, client.bottom - thickness, right, client.bottom};
+        geom.track = RECT{client.left + thickness, client.bottom - thickness, right - thickness, client.bottom};
+    } else {
+        geom.begin = RECT{client.right - thickness, client.top, client.right, client.top + thickness};
+        geom.end = RECT{client.right - thickness, bottom - thickness, client.right, bottom};
+        geom.track = RECT{client.right - thickness, client.top + thickness, client.right, bottom - thickness};
+    }
+    const int extent = horizontal ? right - client.left : bottom - client.top;
+    int fixed_size = 0;
+    for (int index = 0; index < geom.first; ++index)
+        fixed_size += sizes[index];
+    const int scroll_extent = std::max(1, extent - fixed_size);
+    int visible = 0;
+    int used = 0;
+    for (int index = geom.first; index < geom.total; ++index) {
+        used += sizes[index];
+        ++visible;
+        if (used > scroll_extent)
+            break;
+    }
+    geom.page = std::max(1, visible);
+    const int span = horizontal ? geom.track.right - geom.track.left : geom.track.bottom - geom.track.top;
+    if (span <= 0)
+        return ScrollGeom{};
+    int thumb = static_cast<int>(static_cast<long long>(span) * geom.page / std::max(1, geom.total));
+    thumb = std::clamp(thumb, thickness, span);
+    const int span_range = span - thumb;
+    const int steps = std::max(1, geom.total - geom.page);
+    int offset = static_cast<int>(static_cast<long long>(span_range) * (geom.pos - geom.first) / steps);
+    offset = std::clamp(offset, 0, span_range);
+    if (horizontal)
+        geom.thumb = RECT{geom.track.left + offset, geom.track.top, geom.track.left + offset + thumb, geom.track.bottom};
+    else
+        geom.thumb = RECT{geom.track.left, geom.track.top + offset, geom.track.right, geom.track.top + offset + thumb};
+    geom.ok = true;
+    return geom;
+}
+
+int Grid::scroll_part_at(POINT point, bool &horizontal) {
+    for (int i = 0; i < 2; ++i) {
+        const bool bar_horizontal = i == 0;
+        const auto geom = scroll_geometry(bar_horizontal);
+        if (!geom.ok)
+            continue;
+        const auto inside = [&point](const RECT &r) {
+            return point.x >= r.left && point.x < r.right && point.y >= r.top && point.y < r.bottom;
+        };
+        if (inside(geom.begin)) {
+            horizontal = bar_horizontal;
+            return 1;
+        }
+        if (inside(geom.end)) {
+            horizontal = bar_horizontal;
+            return 4;
+        }
+        if (inside(geom.thumb)) {
+            horizontal = bar_horizontal;
+            return 3;
+        }
+        if (inside(geom.track)) {
+            horizontal = bar_horizontal;
+            return 2;
+        }
+    }
+    return 0;
+}
+
+void Grid::paint_scrollbars(HDC dc, RECT client) {
+    // 直接用系统 UxTheme 绘制滚动条各部分，外观与原生滚动条保持一致。
+    struct ThemeApi {
+        HANDLE theme{};
+        HRESULT(WINAPI *draw)(HANDLE, HDC, int, int, const RECT *, const RECT *){};
+    };
+    static const ThemeApi api = [] {
+        ThemeApi value{};
+        auto module = LoadLibraryW(L"uxtheme.dll");
+        if (!module)
+            return value;
+        using OpenFn = HANDLE(WINAPI *)(HWND, LPCWSTR);
+        auto open = reinterpret_cast<OpenFn>(GetProcAddress(module, "OpenThemeData"));
+        value.draw = reinterpret_cast<decltype(value.draw)>(GetProcAddress(module, "DrawThemeBackground"));
+        if (open)
+            value.theme = open(GetDesktopWindow(), L"SCROLLBAR");
+        return value;
+    }();
+    for (int i = 0; i < 2; ++i) {
+        const bool horizontal = i == 0;
+        const auto geom = scroll_geometry(horizontal);
+        if (!geom.ok)
+            continue;
+        const auto paint_part = [&](int part, int state, const RECT &rect) {
+            if (api.theme && api.draw && SUCCEEDED(api.draw(api.theme, dc, part, state, &rect, nullptr)))
+                return;
+            HBRUSH brush = CreateSolidBrush(RGB(0xf0, 0xf0, 0xf0));
+            FillRect(dc, &rect, brush);
+            DeleteObject(brush);
+        };
+        const int track_part = horizontal ? 4 : 6;   // SBP_LOWERTRACKHORZ / SBP_LOWERTRACKVERT
+        const int thumb_part = horizontal ? 2 : 3;   // SBP_THUMBBTNHORZ / SBP_THUMBBTNVERT
+        paint_part(track_part, 1, geom.track);       // SCRBS_NORMAL
+        paint_part(thumb_part, 1, geom.thumb);
+        paint_part(1, horizontal ? 9 : 1, geom.begin);   // ABS_LEFTNORMAL / ABS_UPNORMAL
+        paint_part(1, horizontal ? 13 : 5, geom.end);    // ABS_RIGHTNORMAL / ABS_DOWNNORMAL
+    }
+}
+
 RECT Grid::cell_rect(Position p, bool) {
     const int left = axis_offset(widths, p.col, fixed_cols(), first_visible.col);
     const int top = axis_offset(heights, p.row, fixed_rows(), first_visible.row);
@@ -207,7 +443,7 @@ void Grid::ensure_visible(Position p) {
     scrollbar();
 }
 
-void Grid::scrollbar() {
+void Grid::scrollbar(bool keep_position) {
     if (!window || updating_scrollbar)
         return;
     struct ScrollbarGuard {
@@ -315,17 +551,21 @@ void Grid::scrollbar() {
     }
     const RECT viewport{0, 0, std::max<LONG>(0, client.right - (need_vertical ? cx_vscroll : 0)),
                          std::max<LONG>(0, client.bottom - (need_horizontal ? cy_hscroll : 0))};
-    auto setup = [this, &viewport, old_style](const std::vector<int> &axis, int bar, DWORD bit, int fixed, bool need,
-                                              int &position, bool &visible_out, int &max_origin_out) {
+    auto setup = [this, &viewport, old_style, keep_position](const std::vector<int> &axis, int bar, DWORD bit,
+                                                             int fixed, bool need, int &position, bool &visible_out,
+                                                             int &max_origin_out) {
         const int total = static_cast<int>(axis.size());
         const int last = std::max(fixed, total - 1);
         if (!need || total <= fixed + 1) {
             position = fixed;
             visible_out = false;
             max_origin_out = fixed;
-            if (old_style & bit) {
-                SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, fixed, fixed, 1, fixed};
-                SetScrollInfo(window, bar, &info, TRUE);
+            if (bar == SB_HORZ) {
+                hscroll_page_visible = 0;
+                hscroll_total = total;
+            } else {
+                vscroll_page_visible = 0;
+                vscroll_total = total;
             }
             return;
         }
@@ -342,25 +582,36 @@ void Grid::scrollbar() {
         position = std::clamp(position, fixed, max_origin);
         visible_out = true;
         max_origin_out = max_origin;
-        SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, fixed, last, static_cast<UINT>(page), position};
-        SetScrollInfo(window, bar, &info, TRUE);
+        if (bar == SB_HORZ) {
+            hscroll_page_visible = page;
+            hscroll_total = total;
+        } else {
+            vscroll_page_visible = page;
+            vscroll_total = total;
+        }
     };
     setup(widths, SB_HORZ, WS_HSCROLL, f_cols, need_horizontal, first_visible.col, hscroll_visible, hscroll_max_origin);
     setup(heights, SB_VERT, WS_VSCROLL, f_rows, need_vertical, first_visible.row, vscroll_visible, vscroll_max_origin);
-    // Apply final visibility in case Win32 retained a stale style bit; the
-    // FRAMECHANGED size notification re-enters WM_SIZE, so our per-Grid guard
-    // suppresses that nested call while committing the final geometry.
+    scroll_bar_thickness = GetSystemMetrics(SM_CXVSCROLL);
+    content_width = static_cast<int>(viewport.right);
+    content_height = static_cast<int>(viewport.bottom);
+    // 系统滚动条在本宿主里收不到点击/拖动消息，因此不挂 WS_VSCROLL/WS_HSCROLL，改为自绘。
     const auto current_style = GetWindowLongPtrW(window, GWL_STYLE);
-    const auto style = (current_style & ~(WS_VSCROLL | WS_HSCROLL)) |
-                       (need_vertical ? WS_VSCROLL : 0) | (need_horizontal ? WS_HSCROLL : 0);
-    if (style != current_style) {
-        SetWindowLongPtrW(window, GWL_STYLE, style);
+    if (current_style & (WS_VSCROLL | WS_HSCROLL)) {
+        SetWindowLongPtrW(window, GWL_STYLE, current_style & ~(WS_VSCROLL | WS_HSCROLL));
         SetWindowPos(window, nullptr, 0, 0, 0, 0,
                      SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
 void Grid::paint(HDC dc, RECT viewport, bool printing) {
+    const RECT client = viewport;
+    if (!printing) {
+        if (content_width > 0 && viewport.right > content_width)
+            viewport.right = content_width;
+        if (content_height > 0 && viewport.bottom > content_height)
+            viewport.bottom = content_height;
+    }
     const int saved = SaveDC(dc);
     IntersectClipRect(dc, viewport.left, viewport.top, viewport.right, viewport.bottom);
     draw_color(dc, viewport, native_color(num(ClientBackColor), COLOR_WINDOW));
@@ -428,7 +679,9 @@ void Grid::paint(HDC dc, RECT viewport, bool printing) {
             body.right -= 3;
             SetTextColor(dc, native_color(foreground, COLOR_WINDOWTEXT));
             const auto kind = type(anchor);
-            if (kind == CellType::Check) {
+            if (!value.controls.empty()) {
+                paint_controls(dc, anchor, rect);
+            } else if (kind == CellType::Check) {
                 const int y = rect.top + (rect.bottom - rect.top - 13) / 2;
                 RECT check{body.left, y, body.left + 13, y + 13};
                 DrawFrameControl(dc, &check, DFC_BUTTON, DFCS_BUTTONCHECK | (value.checked ? DFCS_CHECKED : 0));
@@ -493,6 +746,8 @@ void Grid::paint(HDC dc, RECT viewport, bool printing) {
         }
     }
     RestoreDC(dc, saved);
+    if (!printing)
+        paint_scrollbars(dc, client);
 }
 
 void Grid::begin_edit(wchar_t initial) {
@@ -573,6 +828,9 @@ void Grid::begin_edit(wchar_t initial) {
     SetFocus(child);
     if (combo && initial && kind == CellType::List)
         SendMessageW(child, CB_SETEDITSEL, 0, MAKELPARAM(1, 1));
+    // 列表型单元格进入编辑即展开列表，与原版「单击下拉」一致。
+    if (kind == CellType::List)
+        SendMessageW(child, CB_SHOWDROPDOWN, TRUE, 0);
 }
 void Grid::end_edit(bool save) {
     auto child = std::exchange(editor, nullptr);
@@ -718,16 +976,29 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         auto dc = BeginPaint(window, &ps);
         RECT rect{};
         GetClientRect(window, &rect);
-        paint(dc, rect);
+        paint_buffered(*this, dc, rect);
         EndPaint(window, &ps);
         return 0;
     }
     case WM_PRINTCLIENT: {
         RECT rect{};
         GetClientRect(window, &rect);
-        paint(reinterpret_cast<HDC>(wp), rect);
+        paint_buffered(*this, reinterpret_cast<HDC>(wp), rect);
         return 0;
     }
+    case WM_TIMER:
+        if (wp == k_flash_timer_id) {
+            if (!flash_running) {
+                KillTimer(window, k_flash_timer_id);
+                return 0;
+            }
+            if (++flash_phase >= 6)
+                stop_flash();
+            else
+                redraw();
+            return 0;
+        }
+        return {};
     case WM_SIZE:
         scrollbar();
         redraw();
@@ -739,12 +1010,22 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KILLFOCUS:
         if (!editor)
             fire(-8);
+        if (pressed_control_index >= 0)
+            set_pressed_control({-1, -1}, -1);
         redraw();
+        return {};
+    case WM_CAPTURECHANGED:
+        if (pressed_control_index >= 0)
+            set_pressed_control({-1, -1}, -1);
         return {};
     case WM_MOUSEWHEEL:
     case WM_HSCROLL:
     case WM_VSCROLL: {
-        const bool horizontal = msg == WM_HSCROLL;
+        const bool wheel = msg == WM_MOUSEWHEEL;
+        // Shift + 滚轮用于横向滚动；没有横向可滚空间时仍按纵向处理。
+        bool horizontal = msg == WM_HSCROLL || (wheel && (LOWORD(wp) & MK_SHIFT));
+        if (wheel && horizontal && hscroll_max_origin <= fixed_cols())
+            horizontal = false;
         const WORD code = msg == WM_MOUSEWHEEL ? 0 : LOWORD(wp);
         if (msg != WM_MOUSEWHEEL && code == SB_ENDSCROLL)
             return 0;
@@ -774,7 +1055,10 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         if (old_pos != index)
             end_edit(true);
         axis = index;
-        scrollbar();
+        // 拖动滚动条滑块时不能重设 SCROLLINFO，否则系统会打断拖动（表现为“拖不动”）。
+        const bool dragging = msg != WM_MOUSEWHEEL && code == SB_THUMBTRACK;
+        if (!dragging)
+            scrollbar();
         redraw();
 
         const int new_pos = axis;
@@ -783,7 +1067,7 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         const bool moved = (new_pos != old_pos);
 
         if (moved) {
-            fire(horizontal ? HScrollChanged : VScrollChanged, {new_pos});
+            fire(horizontal ? HScrollChanged : VScrollChanged, {static_cast<int>(code), new_pos});
             if (!IsWindow(window))
                 return 0;
         }
@@ -802,6 +1086,32 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         end_edit(true);
         SetFocus(window);
+        bool bar_horizontal = false;
+        const int part = scroll_part_at(point, bar_horizontal);
+        if (part) {
+            const auto geom = scroll_geometry(bar_horizontal);
+            int &axis = bar_horizontal ? first_visible.col : first_visible.row;
+            const int page_step = std::max(1, geom.page - 1);
+            if (part == 1) {
+                axis -= 1;
+            } else if (part == 4) {
+                axis += 1;
+            } else if (part == 2) {
+                const int coordinate = bar_horizontal ? point.x : point.y;
+                const int thumb_begin = bar_horizontal ? geom.thumb.left : geom.thumb.top;
+                axis += coordinate < thumb_begin ? -page_step : page_step;
+            } else {
+                scroll_drag_active = true;
+                scroll_drag_horizontal = bar_horizontal;
+                scroll_drag_offset = bar_horizontal ? point.x - geom.thumb.left : point.y - geom.thumb.top;
+                SetCapture(window);
+                return 0;
+            }
+            end_edit(true);
+            scrollbar(true);
+            redraw();
+            return 0;
+        }
         const auto p = hit(point);
         if (!valid(p))
             return 0;
@@ -823,6 +1133,15 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
                 set_caret({p.row < fixed_rows() ? fixed_rows() : p.row,
                            p.col < fixed_cols() ? fixed_cols() : p.col});
         } else {
+            const int control_index = control_hit(p, point);
+            if (control_index >= 0) {
+                // 组件点击同样移动光标，否则随后的「被单击」事件会带着上一个单元格的行列号。
+                set_caret(p);
+                // 按下只记录状态并画按下态，真正的切换与事件在松开时触发（和标准按钮一致）。
+                set_pressed_control(p, control_index);
+                SetCapture(window);
+                return 0;
+            }
             set_caret(p);
             if (msg == WM_LBUTTONDBLCLK)
                 begin_edit();
@@ -832,6 +1151,32 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSEMOVE:
+        if (scroll_drag_active) {
+            const POINT drag{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            const auto geom = scroll_geometry(scroll_drag_horizontal);
+            if (geom.ok) {
+                const int span = scroll_drag_horizontal ? geom.track.right - geom.track.left
+                                                        : geom.track.bottom - geom.track.top;
+                const int thumb = scroll_drag_horizontal ? geom.thumb.right - geom.thumb.left
+                                                         : geom.thumb.bottom - geom.thumb.top;
+                const int track_span = span - thumb;
+                if (track_span > 0) {
+                    const int coordinate = scroll_drag_horizontal ? drag.x : drag.y;
+                    const int origin = scroll_drag_horizontal ? geom.track.left : geom.track.top;
+                    const int offset = std::clamp(coordinate - origin - scroll_drag_offset, 0, track_span);
+                    const int steps = std::max(1, geom.total - geom.page);
+                    const int position = geom.first + offset * steps / track_span;
+                    auto &axis = scroll_drag_horizontal ? first_visible.col : first_visible.row;
+                    if (axis != position) {
+                        end_edit(true);
+                        axis = position;
+                        scrollbar(true);
+                        redraw();
+                    }
+                }
+            }
+            return 0;
+        }
         if (GetCapture() == window && (wp & MK_LBUTTON)) {
             POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             if (resizing) {
@@ -849,8 +1194,55 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        {
+            // 悬停高亮：鼠标移到单元格内组件上时给出可点击的视觉反馈。
+            const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            const auto p = hit(point);
+            const int index = valid(p) ? control_hit(p, point) : -1;
+            set_hot_control(index >= 0 ? p : Position{-1, -1}, index);
+        }
         return {};
     case WM_LBUTTONUP: {
+        if (scroll_drag_active) {
+            scroll_drag_active = false;
+            if (GetCapture() == window)
+                ReleaseCapture();
+            scrollbar(true);
+            redraw();
+            return 0;
+        }
+        if (pressed_control_index >= 0) {
+            const Position pressed = pressed_control;
+            const int index = pressed_control_index;
+            const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            set_pressed_control({-1, -1}, -1);
+            if (GetCapture() == window)
+                ReleaseCapture();
+            const auto target = hit(point);
+            const bool inside = valid(target) && target == pressed && control_hit(pressed, point) == index;
+            if (inside && valid(pressed) && index >= 0 &&
+                index < static_cast<int>(read_cell(pressed).controls.size())) {
+                auto &list = cell(pressed).controls;
+                auto &control = list[static_cast<std::size_t>(index)];
+                const int control_id = control.id;
+                if (control.kind == ControlKind::Progress) {
+                    // 进度条没有选中状态，仅触发事件。
+                } else if (control.kind == ControlKind::Radio) {
+                    for (auto &item : list)
+                        if (item.kind == ControlKind::Radio)
+                            item.checked = false;
+                    control.checked = true;
+                } else {
+                    control.checked = !control.checked;
+                }
+                start_flash(pressed, index);
+                fire(ButtonClicked, {pressed.row, pressed.col, index, control_id});
+                if (!IsWindow(window))
+                    return 0;
+            }
+            redraw();
+            return 0;
+        }
         if (GetCapture() == window)
             ReleaseCapture();
         if (std::exchange(resizing, false)) {
@@ -858,7 +1250,8 @@ Reply Grid::message(UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         auto p = hit({GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
-        if (valid(p) && caret == p && editable(p) && type(p) == CellType::Check)
+        if (valid(p) && caret == p && editable(p) &&
+            (type(p) == CellType::Check || type(p) == CellType::List))
             begin_edit();
         fire(Clicked, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
         return 0;

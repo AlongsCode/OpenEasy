@@ -11,7 +11,7 @@ void implement(abi::mdata_inf* result, int argc, abi::mdata_inf* args) {
     if (!grid || !result)
         return;
     int value = a.integer(2);
-    result->m_bool = value >= 1 && value <= 8 && grid->set_type(a.integer(1), static_cast<CellType>(value));
+    result->m_bool = value >= 1 && value <= 10 && grid->set_type(a.integer(1), static_cast<CellType>(value));
 }
 } // namespace
 
@@ -27,7 +27,7 @@ const abi::arg_info arguments[] = {
     },
     {
         .m_szName = "单元格类型",
-        .m_szExplain = "单元格的数据输入类型，值为以下常量值之一: 1、#表格常量.文本型； 2、#表格常量.数值型； 3、#表格常量.日期型；4、#表格常量.列表型； 5、#表格常量.选择型； 6、#表格常量.图片型；7、#表格常量.货币型；8、#表格常量.不可编辑列表型。",
+        .m_szExplain = "单元格的数据输入类型，值为以下常量值之一: 1、#表格常量.文本型； 2、#表格常量.数值型； 3、#表格常量.日期型；4、#表格常量.列表型； 5、#表格常量.选择型； 6、#表格常量.图片型；7、#表格常量.货币型；8、#表格常量.不可编辑列表型；9、#表格常量.组件型；10、#表格常量.宽文本型。",
         .m_dtType = abi::sdt_int,
         .m_nDefault = 0,
         .m_dwState = abi::ArgState::None,

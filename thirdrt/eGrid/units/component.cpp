@@ -21,6 +21,8 @@ abi::bool_t EDK_WINAPI wants_key(abi::hunit_t unit, std::uint16_t key) {
 abi::pfn_interface_t EDK_WINAPI support_components::EGridControl::GetInterface(abi::InterfaceId interface_id) {
     if (interface_id == abi::InterfaceId::IsNeedThisKey)
         return reinterpret_cast<abi::pfn_interface_t>(&wants_key);
+    if (interface_id == abi::InterfaceId::DlgInitCustomizeData)
+        return reinterpret_cast<abi::pfn_interface_t>(&egrid::customize);
     if (interface_id == abi::InterfaceId::LangCnv || interface_id == abi::InterfaceId::PropertyUpdateUi)
         return nullptr;
     return egrid::interface_for(interface_id, &eGrid_EGrid_CreateUnit, nullptr);

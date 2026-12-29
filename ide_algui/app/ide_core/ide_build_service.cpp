@@ -131,6 +131,16 @@ void resolve_diagnostic_location(const IdeProjectDoc& doc,
             d.file = "全局变量表";
             if (d.item_index >= 0) d.line = d.item_index + 1;
             return;
+        case BuildDiagTargetKind::DataType:
+            d.file = "自定义数据类型";
+            for (const auto& dt : prog.dataTypes) {
+                if (dt.id == d.owner_id && !dt.name.empty()) {
+                    d.file = "自定义数据类型 › " + dt.name;
+                    break;
+                }
+            }
+            if (d.line <= 0) d.line = 1;
+            return;
         case BuildDiagTargetKind::DataTypeMember:
             d.file = "自定义数据类型";
             for (const auto& dt : prog.dataTypes) {
@@ -233,6 +243,10 @@ bool parse_structured_tag_utf8(std::string& text,
         } else if (std::sscanf(tag.c_str(), "@global:%d", &idx) == 1) {
             d.target_kind = BuildDiagTargetKind::GlobalVariable;
             d.item_index = idx;
+            matched_decl = true;
+        } else if (tag.ends_with(" @datatype") && std::sscanf(tag.c_str(), "0x%x @datatype", &id) == 1) {
+            d.target_kind = BuildDiagTargetKind::DataType;
+            d.owner_id = id;
             matched_decl = true;
         } else if (tag.ends_with(" @sub") && std::sscanf(tag.c_str(), "0x%x @sub", &id) == 1) {
             d.target_kind = BuildDiagTargetKind::Subroutine;

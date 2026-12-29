@@ -936,11 +936,11 @@ void refresh_open_code_tabs_from_project(IdeApp& app) {
             src = ec::core::format_assembly_source(
                 app.project_doc.raw, static_cast<size_t>(tab.asm_index), &app.sdk_meta);
         } else if (tab.key == "code:globals") {
-            src = ec::core::format_globals_source(app.project_doc.raw);
+            src = ec::core::format_globals_source(app.project_doc.raw, &app.sdk_meta);
         } else if (tab.key == "code:datatypes") {
-            src = ec::core::format_datatypes_source(app.project_doc.raw);
+            src = ec::core::format_datatypes_source(app.project_doc.raw, &app.sdk_meta);
         } else if (tab.key == "code:dll") {
-            src = ec::core::format_dll_commands_source(app.project_doc.raw);
+            src = ec::core::format_dll_commands_source(app.project_doc.raw, &app.sdk_meta);
         } else if (tab.key == "code:constants") {
             src = ec::core::format_constants_source(app.project_doc.raw, edk::ids::ResourceKind::Constant);
         } else {

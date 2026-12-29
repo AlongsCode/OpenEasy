@@ -311,6 +311,60 @@ void test_multifile_project_and_isolation() {
     const auto bad_skel = parse_ez_declarations(bad_m, {{"src/bad.global.ez", EzFileKind::Globals, ".版本 2\n.全局变量 X, 不存在\n"}});
     CHECK(!bad_skel.ok && !bad_skel.diagnostics.empty() && bad_skel.diagnostics[0].code == "E2001");
 
+    // 跨文件重名 .数据类型（E2003）、重复 .成员（E2004）与空名 .数据类型不穿透成员到前一结构
+    {
+        const auto dup_dt = parse_ez_declarations(bad_m, {
+            {"src/a.type.ez", EzFileKind::DataTypes, ".版本 2\n.数据类型 重复结构, 公开\n    .成员 编号, 整数型\n"},
+            {"src/proto_gen/b.type.ez", EzFileKind::DataTypes, ".版本 2\n.数据类型 重复结构, 公开\n    .成员 名称, 文本型\n"},
+        });
+        CHECK(!dup_dt.ok && !dup_dt.diagnostics.empty() && dup_dt.diagnostics[0].code == "E2003" &&
+              dup_dt.project.program.dataTypes.size() == 1 && dup_dt.project.program.dataTypes[0].memberList.size() == 1);
+
+        const auto dup_mem = parse_ez_declarations(bad_m, {
+            {"src/m.type.ez", EzFileKind::DataTypes, ".版本 2\n.数据类型 账单\n    .成员 金额, 整数型\n    .成员 金额, 双精度小数型\n"},
+        });
+        CHECK(!dup_mem.ok && !dup_mem.diagnostics.empty() && dup_mem.diagnostics[0].code == "E2004" &&
+              dup_mem.project.program.dataTypes.size() == 1 && dup_mem.project.program.dataTypes[0].memberList.size() == 1);
+
+        const auto empty_dt = parse_ez_declarations(bad_m, {
+            {"src/e.type.ez", EzFileKind::DataTypes,
+             ".版本 2\n.数据类型 正常结构\n    .成员 甲, 整数型\n.数据类型 \n    .成员 孤立成员, 文本型\n"},
+        });
+        CHECK(empty_dt.project.program.dataTypes.size() == 1 &&
+              empty_dt.project.program.dataTypes[0].memberList.size() == 1 &&
+              empty_dt.project.program.dataTypes[0].memberList[0].name == "甲");
+    }
+
+    // load_ez_project_for_compile 同样拦截重名 .数据类型 并记录 DataType 声明位置
+    {
+        const auto dt_root = std::filesystem::temp_directory_path() / "easy_lang_dt_bugfix_test";
+        std::filesystem::remove_all(dt_root, ec);
+        write_file_utf8(dt_root / "dt.eproj",
+                        R"({"standard":"e26","name":"DtTest","target":"WinConsole","entry":{"subprogram":"_启动子程序"},"libraries":["ert"]})");
+        write_file_utf8(dt_root / "src" / "main.ez", ".版本 2\n.程序集 启动\n.子程序 _启动子程序, 整数型, 公开\n    返回 (0)\n");
+        write_file_utf8(dt_root / "src" / "proto_gen" / "user.type.ez",
+                        ".版本 2\n.数据类型 用户模型, 公开\n    .成员 编号, 整数型\n");
+        EzCompileLoadResult ok_res;
+        EzCompileLoadOptions copts;
+        copts.require_manifest = true;
+        CHECK(load_ez_project_for_compile(dt_root / "dt.eproj", ok_res, copts) && ok_res.ok);
+        bool found_dt_loc = false;
+        for (const auto& dl : ok_res.decl_locations) {
+            if (dl.kind == EzDeclLocation::Kind::DataType && dl.location.file == "src/proto_gen/user.type.ez") {
+                found_dt_loc = true;
+                break;
+            }
+        }
+        CHECK(found_dt_loc);
+
+        write_file_utf8(dt_root / "src" / "types.type.ez",
+                        ".版本 2\n.数据类型 用户模型, 公开\n    .成员 冲突, 文本型\n");
+        EzCompileLoadResult dup_res;
+        CHECK(!load_ez_project_for_compile(dt_root / "dt.eproj", dup_res, copts) && !dup_res.ok &&
+              !dup_res.diagnostics.empty() && dup_res.diagnostics[0].code == "E2003");
+        std::filesystem::remove_all(dt_root, ec);
+    }
+
     // 2. 同目录多 .eproj 隔离（alpha.src vs beta.src 与无关兄弟目录）
     const auto alpha_eproj = shared_root / "alpha.eproj";
     const auto beta_eproj = shared_root / "beta.eproj";

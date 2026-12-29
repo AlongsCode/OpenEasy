@@ -4152,6 +4152,7 @@ bool save_project_to_file(IdeProjectDoc& doc,
     doc.raw.systemInfo.charset = target_charset;
     doc.raw.wasEncrypted = should_encrypt;
     doc.legacy_condition_remarks.clear();
+    doc.project_format = ProjectFormat::BinaryE;
     doc.path_utf8 = path_utf8;
     doc.file_sha256 = ec::platform::sha256_hex(
         {reinterpret_cast<const char*>(payload.data()), payload.size()});

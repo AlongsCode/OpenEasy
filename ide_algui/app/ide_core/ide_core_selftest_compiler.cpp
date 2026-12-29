@@ -133,6 +133,7 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
             {"!!! 警告：局部变量“x”与程序集变量重名 (0x04010006 @local:1)", 1, "D1008", BuildDiagTargetKind::LocalVariable, 0x04010006u, 1, 0},
             {"警告(D1008): 遮蔽全局变量 (0x01010001 @asmvar:0)", 1, "D1008", BuildDiagTargetKind::AssemblyVariable, 0x01010001u, 0, 0},
             {"警告(D1007): 全局变量未指定类型 (@global:3)", 1, "D1007", BuildDiagTargetKind::GlobalVariable, 0u, 3, 0},
+            {"错误(10013): 自定义数据类型“空结构”无成员变量 (0x05010002 @datatype)", 0, "10013", BuildDiagTargetKind::DataType, 0x05010002u, -1, 0},
             {"警告(D1007): 成员未指定类型 (0x05010002 @member:0)", 1, "D1007", BuildDiagTargetKind::DataTypeMember, 0x05010002u, 0, 0},
             {"警告(D1007): DLL 参数未指定类型 (0x08010003 @dllparam:1)", 1, "D1007", BuildDiagTargetKind::DllParameter, 0x08010003u, 1, 0},
             {"!!! 警告：隐式整数窄化 (子程序 导出函数，0x04010006 +0x0)", 1, "ECW", BuildDiagTargetKind::Statement, 0x04010006u, -1, 0},
@@ -143,6 +144,7 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
             BuildDiagnostic d; std::string clean;
             const bool p = parse_easycl_diagnostic_line(c.line, ddoc, d, clean);
             const uint32_t actual_id = (c.tk == BuildDiagTargetKind::AssemblyVariable ||
+                                        c.tk == BuildDiagTargetKind::DataType ||
                                         c.tk == BuildDiagTargetKind::DataTypeMember ||
                                         c.tk == BuildDiagTargetKind::DllParameter) ? d.owner_id : d.handler_id;
             if (!p || d.kind != c.kind || d.code != c.code || d.target_kind != c.tk ||

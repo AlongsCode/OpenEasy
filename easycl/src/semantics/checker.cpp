@@ -2704,33 +2704,82 @@ void CheckStatements(const ProgramModel& model, const Handler& handler, const Sc
 }
 
 void CheckArrayDeclaration(std::span<const u32> bounds, bool recordMember,
-                           const std::string& where, CheckResult& result) {
+                           const std::string& where, CheckResult& result,
+                           DiagnosticTargetKind targetKind = DiagnosticTargetKind::None,
+                           u32 ownerId = 0, u32 itemId = 0, i32 itemIndex = -1) {
     if (!std::ranges::contains(bounds, 0u))
         return;
+    Diagnostic diag;
     if (bounds.size() > 1)
-        result.diagnostics.push_back(Error("3", where, "数组定义文本中缺少某维的定义。"));
+        diag = Error("3", where, "数组定义文本中缺少某维的定义。");
     else if (recordMember)
-        result.diagnostics.push_back(Warning("10019", where,
-            "原版兼容性：自定义数据类型中数组成员的成员数目不能为 0 。"));
+        diag = Warning("10019", where,
+            "原版兼容性：自定义数据类型中数组成员的成员数目不能为 0 。");
+    else
+        return;
+    diag.targetKind = targetKind;
+    diag.ownerId = ownerId;
+    diag.itemId = itemId;
+    diag.itemIndex = itemIndex;
+    result.diagnostics.push_back(std::move(diag));
 }
 
-void CheckRecordDeclarations(const ProgramModel& model, const eobjparse::sections::ModuleRecords* modules,
+void CheckRecordDeclarations(const ProgramModel& model, eobjparse::text::Charset charset,
+                             const eobjparse::sections::ModuleRecords* modules,
                              CheckResult& result) {
     std::unordered_map<u32, std::vector<u32>> dependencies;
+    std::unordered_set<std::string> seenDataTypeNames;
     for (const auto& type : model.dataTypes) {
         if (modules && eobjparse::sections::ModuleCoversId(*modules, type.id))
             continue;
+        const bool isHiddenStub = (type.flags & 0x02u) != 0u;
         const auto name = std::string(type.name.c_str());
+        if (!isHiddenStub && !name.empty() && !seenDataTypeNames.insert(name).second) {
+            auto diag = Error("D1002", "自定义数据类型 " + Quote(name),
+                "重复定义自定义数据类型“" + name + "”。");
+            diag.targetKind = DiagnosticTargetKind::DataType;
+            diag.ownerId = type.id;
+            diag.itemId = type.id;
+            result.diagnostics.push_back(std::move(diag));
+        }
         if (type.memberCount == 0) {
-            result.diagnostics.push_back(Error("10013", "自定义数据类型 " + Quote(name),
-                "自定义数据类型“" + name + "”无成员变量。"));
+            auto diag = Error("10013", "自定义数据类型 " + Quote(name),
+                "自定义数据类型“" + name + "”无成员变量。");
+            diag.targetKind = DiagnosticTargetKind::DataType;
+            diag.ownerId = type.id;
+            diag.itemId = type.id;
+            result.diagnostics.push_back(std::move(diag));
             continue;
+        }
+        if (!isHiddenStub) {
+            std::vector<eobjparse::sections::Variable> decodedMembers;
+            const auto* memberVars = &type.memberList;
+            if (memberVars->empty() && !type.membersRaw.empty()) {
+                decodedMembers = eobjparse::sections::DecodeVariables(
+                    type.memberCount, {type.membersRaw.data(), type.membersRaw.size()}, charset);
+                memberVars = &decodedMembers;
+            }
+            std::unordered_set<std::string> seenMemberNames;
+            for (std::size_t mi = 0; mi < memberVars->size(); ++mi) {
+                const auto& m = (*memberVars)[mi];
+                if (m.name.empty()) continue;
+                if (!seenMemberNames.insert(m.name).second) {
+                    auto diag = Error("D1002", "自定义数据类型 " + Quote(name) + " › 成员 " + Quote(m.name),
+                        "自定义数据类型“" + name + "”内存在重复成员名“" + m.name + "”。");
+                    diag.targetKind = DiagnosticTargetKind::DataTypeMember;
+                    diag.ownerId = type.id;
+                    diag.itemId = m.id;
+                    diag.itemIndex = static_cast<i32>(mi);
+                    result.diagnostics.push_back(std::move(diag));
+                }
+            }
         }
         const auto members = program::ReadDeclarations(type.membersRaw, type.memberCount, "记录成员");
         if (!members)
             continue;
         auto& types = dependencies[type.id];
-        for (const auto& member : *members) {
+        for (std::size_t mi = 0; mi < members->size(); ++mi) {
+            const auto& member = (*members)[mi];
             if (member.body.size() < 7)
                 continue;
             types.push_back(ReadU32At(member.body, 0));
@@ -2742,7 +2791,8 @@ void CheckRecordDeclarations(const ProgramModel& model, const eobjparse::section
             for (std::size_t index = 0; index < rank; ++index)
                 bounds.push_back(ReadU32At(member.body, 7 + index * sizeof(u32)));
             CheckArrayDeclaration(bounds, true,
-                "自定义数据类型 " + Quote(name) + " › 成员 " + HexId(member.id), result);
+                "自定义数据类型 " + Quote(name) + " › 成员 " + HexId(member.id), result,
+                DiagnosticTargetKind::DataTypeMember, type.id, member.id, static_cast<i32>(mi));
         }
     }
 
@@ -2777,8 +2827,12 @@ void CheckRecordDeclarations(const ProgramModel& model, const eobjparse::section
         if (!containsCycle(containsCycle, type.id))
             continue;
         const auto name = std::string(type.name.c_str());
-        result.diagnostics.push_back(Error("10017", "自定义数据类型 " + Quote(name),
-            "自定义数据类型“" + name + "”被递归嵌套定义。"));
+        auto diag = Error("10017", "自定义数据类型 " + Quote(name),
+            "自定义数据类型“" + name + "”被递归嵌套定义。");
+        diag.targetKind = DiagnosticTargetKind::DataType;
+        diag.ownerId = type.id;
+        diag.itemId = type.id;
+        result.diagnostics.push_back(std::move(diag));
     }
     for (const auto& assembly : model.assemblies) {
         if (!assembly.IsClass() || !containsCycle(containsCycle, assembly.id))
@@ -3828,7 +3882,7 @@ std::vector<Diagnostic> CheckExtendedAttributes(
         const std::string dtLabel = "自定义数据类型 " + Quote(dt.name);
         topTargets.emplace(dt.id, TargetInfo{
             edk::attrs::TargetMask::DataType,
-            dtLabel, nullptr, nullptr, DiagnosticTargetKind::None, 0, dt.id, dt.id, -1});
+            dtLabel, nullptr, nullptr, DiagnosticTargetKind::DataType, 0, dt.id, dt.id, -1});
         const auto members = eobjparse::sections::DecodeVariables(
             dt.memberCount, {dt.membersRaw.data(), dt.membersRaw.size()}, charset);
         for (std::size_t i = 0; i < members.size(); ++i) {
@@ -4680,7 +4734,7 @@ CheckResult CheckProgram(const ProgramModel& model, text::Charset charset,
     }
     const auto dllRecords = CheckDllDeclarations(model, findLibraryTypeState, result);
     result.assemblies = model.assemblies.size();
-    CheckRecordDeclarations(model, modules, result);
+    CheckRecordDeclarations(model, charset, modules, result);
     CheckClassSignatures(model, modules, result);
 
     Scope global;

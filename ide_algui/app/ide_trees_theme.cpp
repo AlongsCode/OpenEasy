@@ -385,14 +385,38 @@ int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab,
                 }
                 return diag.line > 0 ? std::clamp<int32_t>(diag.line - 1, 0, rc - 1) : 0;
             }
+            case TK::DataType:
             case TK::DataTypeMember: {
                 if (tab.key != "code:datatypes") return -1;
                 std::string dt_name;
+                int32_t dt_visible_ordinal = -1;
+                int32_t visible_seen = 0;
                 for (const auto& dt : prog.dataTypes) {
-                    if (dt.id == diag.owner_id) { dt_name = dt.name; break; }
+                    if (dt.flags & 0x02u) continue;
+                    if (dt.id == diag.owner_id) {
+                        dt_name = dt.name;
+                        dt_visible_ordinal = visible_seen;
+                        break;
+                    }
+                    ++visible_seen;
                 }
                 int32_t dt_row = -1;
-                if (!dt_name.empty()) {
+                if (dt_visible_ordinal >= 0) {
+                    int32_t seen_rows = 0;
+                    for (int32_t r = 0; r < rc; ++r) {
+                        if (algui_code_editor_row_decl_kind(ce, r) == ALGUI_CODE_DECL_DATA_TYPE) {
+                            if (seen_rows == dt_visible_ordinal) {
+                                const char* nm = algui_code_editor_cell_text(ce, r, 0);
+                                if (dt_name.empty() || (nm && dt_name == nm)) {
+                                    dt_row = r;
+                                }
+                                break;
+                            }
+                            ++seen_rows;
+                        }
+                    }
+                }
+                if (dt_row < 0 && !dt_name.empty()) {
                     for (int32_t r = 0; r < rc; ++r) {
                         if (algui_code_editor_row_decl_kind(ce, r) == ALGUI_CODE_DECL_DATA_TYPE) {
                             const char* nm = algui_code_editor_cell_text(ce, r, 0);
@@ -401,6 +425,7 @@ int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab,
                     }
                 }
                 if (dt_row >= 0) {
+                    if (diag.target_kind == TK::DataType) return dt_row;
                     return find_nth_in_section(dt_row, ALGUI_CODE_DECL_DATA_TYPE,
                                                ALGUI_CODE_DECL_MEMBER, diag.item_index);
                 }

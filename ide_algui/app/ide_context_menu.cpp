@@ -1376,7 +1376,7 @@ bool jump_to_error_diag(IdeApp& app, size_t visible_row, bool focus_editor) {
             app.nav_history.push_before_jump(origin);
             open_doc_by_key(app, "code:globals");
             jumped = finish_jump_on_active_tab();
-        } else if (diag.target_kind == TK::DataTypeMember) {
+        } else if (diag.target_kind == TK::DataType || diag.target_kind == TK::DataTypeMember) {
             app.nav_history.push_before_jump(origin);
             open_doc_by_key(app, "code:datatypes");
             jumped = finish_jump_on_active_tab();

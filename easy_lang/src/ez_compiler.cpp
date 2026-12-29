@@ -2794,8 +2794,17 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                 file_assemblies[sidx].push_back({cur_asm_idx, ln.line_no});
                 out.assembly_rel_paths[a.id] = rel;
                 if (a.IsClass()) {
-                    user_type_ids[a.name] = a.id;
-                    class_ids[a.name] = a.id;
+                    if (const auto dup_it = user_type_ids.find(a.name); dup_it != user_type_ids.end()) {
+                        std::string msg = "重复定义类或与已有数据类型重名: \"" + a.name + "\"";
+                        if (const auto prev = smap.find_symbol(dup_it->second); prev && prev->valid()) {
+                            msg += "（首次定义于 " + prev->file + ":" + std::to_string(prev->line) + "）";
+                        }
+                        out.ok = false;
+                        out.diagnostics.push_back(EzDiagnostic{loc, "E2003", std::move(msg), true});
+                    } else {
+                        user_type_ids[a.name] = a.id;
+                        class_ids[a.name] = a.id;
+                    }
                 }
                 smap.add_symbol(a.id, loc);
                 smap.add_declaration("assembly:" + a.name, loc);
@@ -2861,6 +2870,15 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
             if (starts_with_directive(t, ".数据类型")) {
                 const auto f = split_decl_columns(t.substr(std::string_view(".数据类型").size()), 3);
                 if (f.empty() || f[0].empty()) continue;
+                if (const auto dup_it = user_type_ids.find(f[0]); dup_it != user_type_ids.end()) {
+                    std::string msg = "重复定义自定义数据类型或与已有类重名: \"" + f[0] + "\"";
+                    if (const auto prev = smap.find_symbol(dup_it->second); prev && prev->valid()) {
+                        msg += "（首次定义于 " + prev->file + ":" + std::to_string(prev->line) + "）";
+                    }
+                    out.ok = false;
+                    out.diagnostics.push_back(EzDiagnostic{loc, "E2003", std::move(msg), true});
+                    continue;
+                }
                 eobjparse::sections::DataType dt;
                 dt.id = alloc_id(edk::ids::kKindDataType);
                 dt.name = f[0];
@@ -2871,6 +2889,8 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                 user_type_ids[dt.name] = dt.id;
                 smap.add_symbol(dt.id, loc);
                 smap.add_declaration("datatype:" + dt.name, loc);
+                out.decl_locations.push_back(EzDeclLocation{
+                    EzDeclLocation::Kind::DataType, 0u, dt.id, 0u, loc});
                 proj.program.dataTypes.push_back(std::move(dt));
                 continue;
             }
@@ -3475,6 +3495,11 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                     last_attr_target = proj.program.dataTypes[cur_dt_idx].id;
                     last_attr_owner = 0;
                     last_attr_kind = eobjparse::sections::AttrTargetKind::DataType;
+                } else {
+                    cur_dt_idx = std::string::npos;
+                    last_attr_target = 0;
+                    last_attr_owner = 0;
+                    last_attr_kind = eobjparse::sections::AttrTargetKind::Unknown;
                 }
                 continue;
             }
@@ -3483,6 +3508,22 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                 const auto f = split_decl_columns(t.substr(std::string_view(".成员").size()), 5);
                 if (f.empty() || f[0].empty()) continue;
                 auto& dt = proj.program.dataTypes[cur_dt_idx];
+                const bool dup_member = std::any_of(
+                    dt.memberList.begin(), dt.memberList.end(),
+                    [&](const auto& existing_m) { return existing_m.name == f[0]; });
+                if (dup_member) {
+                    out.ok = false;
+                    out.diagnostics.push_back(EzDiagnostic{
+                        loc,
+                        "E2004",
+                        "自定义数据类型\"" + dt.name + "\"内存在重复成员名: \"" + f[0] + "\"",
+                        true,
+                    });
+                    last_attr_target = 0;
+                    last_attr_owner = 0;
+                    last_attr_kind = eobjparse::sections::AttrTargetKind::Unknown;
+                    continue;
+                }
                 eobjparse::sections::Variable m;
                 m.decoded = true;
                 m.id = alloc_id(edk::ids::kScopeMember | edk::ids::kKindVariable);

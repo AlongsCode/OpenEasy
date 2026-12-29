@@ -4147,9 +4147,13 @@ static void log_build_line(IdeApp& app, const std::string& line) {
 }
 
 static void finish_project_build(IdeApp& app, core::BuildResult& res) {
-    // easycl 的语句序号不含声明区。错误列表与编辑器跳转使用同一个可见行号。
+    // easycl 的语句序号不含声明区，数据类型成员序号也不等同于可见行号；统一重映射为编辑器行号。
     for (auto& diag : res.diagnostics) {
-        if (diag.target_kind != core::BuildDiagTargetKind::Statement || !diag.handler_id) continue;
+        const bool is_stmt = (diag.target_kind == core::BuildDiagTargetKind::Statement && diag.handler_id != 0);
+        const bool is_dt = ((diag.target_kind == core::BuildDiagTargetKind::DataType ||
+                             diag.target_kind == core::BuildDiagTargetKind::DataTypeMember) &&
+                            diag.owner_id != 0);
+        if (!is_stmt && !is_dt) continue;
         for (const auto& tab : app.doc_list) {
             if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) continue;
             const int32_t row = resolve_diagnostic_editor_row(app, tab, diag);

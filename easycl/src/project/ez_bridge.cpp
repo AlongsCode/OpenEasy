@@ -122,6 +122,7 @@ DiagnosticTargetKind ToTargetKind(easy_lang::EzDeclLocation::Kind k) noexcept {
         case K::GlobalVariable:   return DiagnosticTargetKind::GlobalVariable;
         case K::DataTypeMember:   return DiagnosticTargetKind::DataTypeMember;
         case K::DllParameter:     return DiagnosticTargetKind::DllParameter;
+        case K::DataType:         return DiagnosticTargetKind::DataType;
     }
     return DiagnosticTargetKind::None;
 }

@@ -61,6 +61,7 @@ struct EzDeclLocation {
         GlobalVariable,
         DataTypeMember,
         DllParameter,
+        DataType,
     };
 
     Kind kind = Kind::Subroutine;

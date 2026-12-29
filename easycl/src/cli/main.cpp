@@ -1062,7 +1062,8 @@ int CommandCheck(CommandLine line) {
     }
 
     // ERT 是必需的运行时，其他支持库的可用性按实际引用判断。
-    auto libraries = InspectSupportLibrariesOf(loaded->model, line.source, &line);
+    const std::string& projectOrigin = line.SourceOrigin();
+    auto libraries = InspectSupportLibrariesOf(loaded->model, projectOrigin, &line);
     PrintSupportLibraries(libraries, line.verbose);
     if (!RequireRuntime(libraries))
         return 1;
@@ -1092,7 +1093,7 @@ int CommandCheck(CommandLine line) {
     std::optional<easyc::project::ModuleLoadResult> loadedModules;
     bool missingModule = false;
     if (line.mergeModules) {
-        merged = LoadMergedProgram(*loaded, line.source, password, resourceModel,
+        merged = LoadMergedProgram(*loaded, projectOrigin, password, resourceModel,
             systemInfo && systemInfo->target == eobjparse::sections::CompileTarget::UniversalApp ? nullptr : &conditions,
             &extAttrs, line.modulePasswords);
         if (!merged)
@@ -1102,7 +1103,7 @@ int CommandCheck(CommandLine line) {
         extAttrs = std::move(merged->project.extendedAttributes);
     } else {
         const auto projectDirectory =
-            std::filesystem::path(easyc::text::Utf8ToWide(line.source)).parent_path();
+            std::filesystem::path(easyc::text::Utf8ToWide(projectOrigin)).parent_path();
         static const eobjparse::sections::ModuleRecords kNoModules;
         loadedModules = easyc::project::LoadModules(moduleRecords ? *moduleRecords : kNoModules,
                                                     projectDirectory, charset, line.password, line.modulePasswords);
@@ -1137,7 +1138,7 @@ int CommandCheck(CommandLine line) {
         }
     }
     if (merged) {
-        libraries = InspectSupportLibrariesOf(model, line.source, &line);
+        libraries = InspectSupportLibrariesOf(model, projectOrigin, &line);
         if (!RequireRuntime(libraries))
             return 1;
         easyc::project::RemapHostPackageNames(*packages, loaded->model, model);
@@ -1152,7 +1153,7 @@ int CommandCheck(CommandLine line) {
     const auto user = eobjparse::sections::ReadUserInfo(archive, charset);
     easyc::projection::Input input;
     input.program = &model;
-    input.sourcePath = AbsoluteSourcePath(line.source);
+    input.sourcePath = AbsoluteSourcePath(projectOrigin);
     input.savedNames = saved;
     input.resource = checkedResource;
     input.systemInfo = systemInfo ? &*systemInfo : nullptr;

@@ -31,6 +31,7 @@ enum class DiagnosticTargetKind : std::uint8_t {
     DataTypeMember,   // ownerId (dataType) + itemIndex (0-based)
     DllParameter,     // ownerId (dllCommand) + itemIndex (0-based)
     Statement,        // handlerId + statementOffset
+    DataType,         // ownerId (dataType)
 };
 
 struct Diagnostic {

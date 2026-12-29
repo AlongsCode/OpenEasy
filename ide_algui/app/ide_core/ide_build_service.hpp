@@ -75,6 +75,7 @@ enum class BuildDiagTargetKind : uint8_t {
     GlobalVariable = 6,   // item_index
     DataTypeMember = 7,   // owner_id (dataType) + item_index
     DllParameter = 8,     // owner_id (dllCommand) + item_index
+    DataType = 9,         // owner_id (dataType)
 };
 
 struct BuildDiagnostic {

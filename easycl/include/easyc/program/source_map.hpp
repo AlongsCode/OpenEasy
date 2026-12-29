@@ -184,6 +184,14 @@ struct SourceMap {
                 return loc->format();
         }
         return std::format("(@global:{})", diagnostic.itemIndex);
+    case DiagnosticTargetKind::DataType:
+        if (!diagnostic.ownerId) return {};
+        if (sourceMap) {
+            if (const auto* loc = sourceMap->findDeclaration(
+                    DiagnosticTargetKind::DataType, 0u, diagnostic.ownerId, 0u))
+                return loc->format();
+        }
+        return std::format("(0x{:08X} @datatype)", diagnostic.ownerId);
     case DiagnosticTargetKind::DataTypeMember:
         if (!diagnostic.ownerId || diagnostic.itemIndex < 0) return {};
         if (sourceMap) {

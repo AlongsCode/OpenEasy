@@ -1664,6 +1664,64 @@ void TestDeadLoopCheckToggle() {
     }
 }
 
+void TestDataTypeDiagnosticsAndDuplicates() {
+    auto f = MakeFixture({});
+    // 1) 空结构体 (10013) + 重名结构体 (D1002) + 重名成员 (D1002) 均携带精准结构化定位
+    easyc::program::DataType dtEmpty{};
+    dtEmpty.id = 0x41010001u;
+    dtEmpty.name = "空结构";
+    dtEmpty.memberCount = 0;
+
+    easyc::program::DataType dtDup1{};
+    dtDup1.id = 0x41010002u;
+    dtDup1.name = "账单";
+    dtDup1.memberCount = 2;
+    easyc::program::Variable m1{};
+    m1.id = 0x15010001u; m1.name = "金额"; m1.type = kIntType; m1.decoded = true;
+    easyc::program::Variable m2{};
+    m2.id = 0x15010002u; m2.name = "金额"; m2.type = kIntType; m2.decoded = true;
+    dtDup1.memberList = {m1, m2};
+
+    easyc::program::DataType dtDup2{};
+    dtDup2.id = 0x41010003u;
+    dtDup2.name = "账单";
+    dtDup2.memberCount = 1;
+    easyc::program::Variable m3{};
+    m3.id = 0x15010003u; m3.name = "编号"; m3.type = kIntType; m3.decoded = true;
+    dtDup2.memberList = {m3};
+
+    // 隐藏易模块桩不误报重名
+    easyc::program::DataType dtHiddenStub{};
+    dtHiddenStub.id = 0x41010004u;
+    dtHiddenStub.name = "账单";
+    dtHiddenStub.flags = 0x02u;
+    dtHiddenStub.memberCount = 1;
+    dtHiddenStub.memberList = {m3};
+
+    f.model.dataTypes = {dtEmpty, dtDup1, dtDup2, dtHiddenStub};
+    const auto res = easyc::semantics::CheckProgram(f.model, easyc::text::Charset::Utf8);
+    CHECK(!res.ok());
+    bool got10013 = false;
+    bool gotDupType = false;
+    bool gotDupMember = false;
+    int dupTypeCount = 0;
+    for (const auto& d : res.diagnostics) {
+        if (d.code == "10013" && d.targetKind == easyc::DiagnosticTargetKind::DataType &&
+            d.ownerId == dtEmpty.id) {
+            got10013 = true;
+        }
+        if (d.code == "D1002" && d.targetKind == easyc::DiagnosticTargetKind::DataType) {
+            ++dupTypeCount;
+            if (d.ownerId == dtDup2.id) gotDupType = true;
+        }
+        if (d.code == "D1002" && d.targetKind == easyc::DiagnosticTargetKind::DataTypeMember &&
+            d.ownerId == dtDup1.id && d.itemIndex == 1) {
+            gotDupMember = true;
+        }
+    }
+    CHECK(got10013 && gotDupType && dupTypeCount == 1 && gotDupMember);
+}
+
 }  // namespace
 
 int main() {
@@ -1678,6 +1736,7 @@ int main() {
     TestExtendedAttributeSchemaValidation();
     TestHandlerBoundaryEncodingGate();
     TestDeadLoopCheckToggle();
+    TestDataTypeDiagnosticsAndDuplicates();
 
     std::cout << (g_failures == 0 ? "PASS" : "FAIL") << ": " << (g_checks - g_failures) << '/'
               << g_checks << " checks\n";

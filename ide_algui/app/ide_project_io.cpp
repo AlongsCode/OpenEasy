@@ -737,8 +737,8 @@ void insert_new_form_cmd(IdeApp& app, bool page) {
     } else if (form_idx == 0 && !app.project_doc.raw.resource.forms.empty()) {
         const auto& f0 = app.project_doc.raw.resource.forms.front();
         app.form_title = form_name;
-        app.form_w = !f0.units.empty() ? std::clamp(f0.units.front().width > 0 ? f0.units.front().width : 380, 140, 1280) : 380;
-        app.form_h = !f0.units.empty() ? std::clamp(f0.units.front().height > 0 ? f0.units.front().height : 250, 100, 960) : 250;
+        app.form_w = !f0.units.empty() ? std::clamp(f0.units.front().width > 0 ? f0.units.front().width : 380, 140, 4096) : 380;
+        app.form_h = !f0.units.empty() ? std::clamp(f0.units.front().height > 0 ? f0.units.front().height : 250, 100, 4096) : 250;
         set_form0_tab_visible(app, true);
     }
     populate_program_tree(app);
@@ -1032,8 +1032,8 @@ bool apply_delete_form(IdeApp& app, size_t form_idx, std::string* out_err) {
         const auto& f0 = raw.resource.forms.front();
         app.form_title = f0.name.empty() ? "_启动窗口" : f0.name;
         if (!f0.units.empty()) {
-            app.form_w = std::clamp(f0.units.front().width > 0 ? f0.units.front().width : 380, 140, 1280);
-            app.form_h = std::clamp(f0.units.front().height > 0 ? f0.units.front().height : 250, 100, 960);
+            app.form_w = std::clamp(f0.units.front().width > 0 ? f0.units.front().width : 380, 140, 4096);
+            app.form_h = std::clamp(f0.units.front().height > 0 ? f0.units.front().height : 250, 100, 4096);
         } else {
             app.form_w = 380;
             app.form_h = 250;
@@ -1828,8 +1828,8 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
         const std::string form_name = f0.name.empty() ? "_启动窗口" : f0.name;
         app.form_title = form_name;
         if (!f0.units.empty()) {
-            app.form_w = std::clamp(f0.units.front().width > 0 ? f0.units.front().width : 380, 140, 1280);
-            app.form_h = std::clamp(f0.units.front().height > 0 ? f0.units.front().height : 250, 100, 960);
+            app.form_w = std::clamp(f0.units.front().width > 0 ? f0.units.front().width : 380, 140, 4096);
+            app.form_h = std::clamp(f0.units.front().height > 0 ? f0.units.front().height : 250, 100, 4096);
         } else {
             app.form_w = 380;
             app.form_h = 250;

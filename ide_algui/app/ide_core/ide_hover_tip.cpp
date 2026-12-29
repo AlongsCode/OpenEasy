@@ -734,7 +734,7 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
                 ci.value = saved_long_text ? std::string{} : val;
                 ci.remark = c.remark;
                 ci.tag = out.kind_tag;
-                ci.is_public = eobjparse::sections::IsConstantPublic(c.type);
+                ci.is_public = !mod_name.empty() || eobjparse::sections::IsConstantPublic(c.type);
                 ci.is_long_text = saved_long_text;
                 if (is_pic || is_snd) ci.type_name = "字节集";
                 else if (saved_long_text) ci.type_name = "文本型";
@@ -1794,16 +1794,64 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                     ci.type_name = "文本型";
                     ci.remark = std::string(tail_remark(3));
                     ci.tag = out.kind_tag;
+                    ci.is_public = !c2.empty() && c2 != "—";
                     ci.is_long_text = true;
                     ci.length_text = len_text;
                     out.table_doc = build_user_constant_table(ci);
                     return true;
                 }
-                out.signature = "= " + std::string(c1);
-                if (req.decl_kind == HoverDeclKind::Constant) {
-                    out.meta_line = "双击打开多行文本编辑器（支持导入文本/JSON 格式化）";
+                // 普通常量值：同样绘制结构化表格（含值/长度/公开/备注）
+                const eobjparse::sections::ResourceConstant* rc_match = nullptr;
+                if (req.project && !c0.empty()) {
+                    for (const auto& rc : req.project->resource.constants) {
+                        if (!rc.hidden && rc.kind == edk::ids::ResourceKind::Constant &&
+                            rc.name == c0) {
+                            rc_match = &rc;
+                            break;
+                        }
+                    }
                 }
+                UserConstInfo ci;
+                ci.name = std::string(c0);
+                ci.value = std::string(c1);
+                ci.remark = std::string(tail_remark(3));
+                ci.tag = out.kind_tag;
+                ci.is_public = rc_match ? eobjparse::sections::IsConstantPublic(rc_match->type)
+                                        : (!c2.empty() && c2 != "—");
+                std::string normal_len_text;
+                if (rc_match) {
+                    using Kind = eobjparse::sections::ConstantValue::Kind;
+                    switch (rc_match->decodedValue.kind) {
+                        case Kind::Number:   ci.type_name = "数值型"; break;
+                        case Kind::Boolean:  ci.type_name = "逻辑型"; break;
+                        case Kind::DateTime: ci.type_name = "日期时间型"; break;
+                        case Kind::Text:
+                            ci.type_name = "文本型";
+                            normal_len_text = std::to_string(rc_match->decodedValue.text.size()) + " 字节";
+                            break;
+                        default: break;
+                    }
+                }
+                if (normal_len_text.empty()) {
+                    std::string_view raw_val(c1);
+                    const bool quoted = raw_val.size() >= 2 &&
+                        ((raw_val.starts_with("“") && raw_val.find("”") != std::string_view::npos) ||
+                         (raw_val.front() == '"' && raw_val.back() == '"'));
+                    if (quoted) {
+                        if (raw_val.front() == '"') raw_val = raw_val.substr(1, raw_val.size() - 2);
+                        else {
+                            raw_val.remove_prefix(3); // “ 3 bytes
+                            raw_val.remove_suffix(3); // ” 3 bytes
+                        }
+                        ci.type_name = "文本型";
+                        normal_len_text = std::to_string(raw_val.size()) + " 字节";
+                    }
+                }
+                ci.length_text = normal_len_text;
+                out.signature.clear();
+                out.meta_line.clear();
                 out.description = std::string(c3);
+                out.table_doc = build_user_constant_table(ci);
                 return true;
             }
             if (col == 2) return show_flag_guide(c2, "公开");

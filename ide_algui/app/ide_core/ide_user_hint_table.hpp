@@ -165,20 +165,21 @@ inline HintTableDoc build_user_constant_table(const UserConstInfo& c) {
         roles.push_back(vrole);
         weights.push_back(w);
     };
-    const bool has_len = long_text && !c.length_text.empty();
-    push_col("常量名", c.name.empty() ? "—" : c.name, kHintRoleCmd,
-             long_text ? (has_len ? 0.18f : 0.22f) : 0.16f);
-    push_col("类型", type.empty() ? "—" : type, kHintRoleType,
-             long_text ? (has_len ? 0.12f : 0.14f) : 0.12f);
+    const bool has_len = !c.length_text.empty();
     if (long_text) {
+        push_col("常量名", c.name.empty() ? "—" : c.name, kHintRoleCmd, has_len ? 0.18f : 0.22f);
+        push_col("类型", type.empty() ? "—" : type, kHintRoleType, has_len ? 0.12f : 0.14f);
         if (has_len) push_col("长度", c.length_text, kHintRoleText, 0.20f);
+        push_col("公开", c.is_public ? "√" : "—", kHintRoleVar, has_len ? 0.10f : 0.12f);
+        push_col("备注", c.remark.empty() ? "—" : c.remark, kHintRoleNote, has_len ? 0.40f : 0.52f);
     } else {
-        push_col("值", c.value.empty() ? "—" : c.value, kHintRoleText, 0.28f);
+        push_col("常量名", c.name.empty() ? "—" : c.name, kHintRoleCmd, has_len ? 0.12f : 0.16f);
+        push_col("类型", type.empty() ? "—" : type, kHintRoleType, has_len ? 0.10f : 0.12f);
+        push_col("值", c.value.empty() ? "—" : c.value, kHintRoleText, has_len ? 0.26f : 0.28f);
+        if (has_len) push_col("长度", c.length_text, kHintRoleText, 0.14f);
+        push_col("公开", c.is_public ? "√" : "—", kHintRoleVar, has_len ? 0.08f : 0.10f);
+        push_col("备注", c.remark.empty() ? "—" : c.remark, kHintRoleNote, has_len ? 0.30f : 0.34f);
     }
-    push_col("公开", c.is_public ? "√" : "—", kHintRoleVar,
-             long_text ? (has_len ? 0.10f : 0.12f) : 0.10f);
-    push_col("备注", c.remark.empty() ? "—" : c.remark, kHintRoleNote,
-             long_text ? (has_len ? 0.40f : 0.52f) : 0.34f);
 
     doc.fixed_cols = static_cast<int>(head_cells.size()) - 1;
     const std::vector<float> colw = weights;

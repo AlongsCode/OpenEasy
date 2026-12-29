@@ -1420,6 +1420,16 @@ std::unique_ptr<DialogSession> open_long_text_constant_dialog(
                 found_const = true;
                 if (c.decodedValue.kind == CVK::Text) {
                     init_val = ec::core::strip_nul(c.decodedValue.text);
+                    // 旧版文本常量导入曾把 GBK 原文直接当 UTF-8 保存，打开时自动按原编码修复显示
+                    if (!init_val.empty()) {
+                        std::string enc;
+                        std::string fixed = core::decode_imported_text_file(init_val, &enc);
+                        if (enc != "UTF-8" && enc != "UTF-8 BOM" && !fixed.empty()) {
+                            log_out(app, ALG_CONSOLE_INFO,
+                                    "已自动修复常量 #" + const_name + " 的文本编码（" + enc + " → UTF-8）");
+                            init_val = std::move(fixed);
+                        }
+                    }
                 }
                 break;
             }

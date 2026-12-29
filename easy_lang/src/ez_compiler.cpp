@@ -10,6 +10,7 @@
 #include "eobjparse/program/statement.hpp"
 #include "eobjparse/program/token.hpp"
 #include "eobjparse/universal_controls.hpp"
+#include "eobjparse/text.hpp"
 
 #include <yyjson.h>
 
@@ -50,6 +51,32 @@ std::string to_lower_ascii(std::string_view s) {
         if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
     }
     return out;
+}
+
+bool is_valid_utf8_text(std::string_view s) noexcept {
+    size_t i = 0;
+    const size_t n = s.size();
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80u) { ++i; continue; }
+        size_t need = 0;
+        uint32_t cp = 0;
+        if ((c & 0xE0u) == 0xC0u) { need = 1; cp = c & 0x1Fu; }
+        else if ((c & 0xF0u) == 0xE0u) { need = 2; cp = c & 0x0Fu; }
+        else if ((c & 0xF8u) == 0xF0u) { need = 3; cp = c & 0x07u; }
+        else return false;
+        if (i + need >= n) return false;
+        for (size_t k = 1; k <= need; ++k) {
+            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0u) != 0x80u) return false;
+            cp = (cp << 6) | (cc & 0x3Fu);
+        }
+        if ((need == 1 && cp < 0x80u) || (need == 2 && cp < 0x800u) ||
+            (need == 3 && cp < 0x10000u) || cp > 0x10FFFFu ||
+            (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
+        i += need + 1;
+    }
+    return true;
 }
 
 std::string_view trim_sv(std::string_view s) noexcept {
@@ -3010,7 +3037,13 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
                             } else {
                                 std::string loaded_txt;
                                 if (read_text_file(root_dir / utf8_to_fs_path(asset_rel), loaded_txt, &aerr)) {
-                                    rc.decodedValue.text = std::string(strip_bom(loaded_txt));
+                                    std::string_view sv = strip_bom(loaded_txt);
+                                    if (!is_valid_utf8_text(sv)) {
+                                        // 兼容旧版导入写出的 GBK 文本常量资产：按 GBK 转回 UTF-8 再使用
+                                        rc.decodedValue.text = eobjparse::text::GbkToUtf8(sv);
+                                    } else {
+                                        rc.decodedValue.text = std::string(sv);
+                                    }
                                     rc.type |= eobjparse::sections::kConstantLongTextFlag;
                                 } else {
                                     if (opts.strict_assets) out.ok = false;

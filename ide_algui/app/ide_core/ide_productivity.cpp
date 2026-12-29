@@ -23,6 +23,7 @@
 #include <unordered_set>
 
 namespace easycore_ide::core {
+std::string decode_imported_text_file_owned(std::string raw, std::string* out_encoding = nullptr);
 
 namespace fs = std::filesystem;
 
@@ -613,13 +614,9 @@ bool execute_batch_resource_import(
             rc.name = item.resource_name;
             rc.remark = file_note;
             rc.complete = true;
-            std::string text(reinterpret_cast<const char*>(data.data()), data.size());
-            if (text.size() >= 3 &&
-                static_cast<unsigned char>(text[0]) == 0xEF &&
-                static_cast<unsigned char>(text[1]) == 0xBB &&
-                static_cast<unsigned char>(text[2]) == 0xBF) {
-                text.erase(0, 3);
-            }
+            std::string raw_text(reinterpret_cast<const char*>(data.data()), data.size());
+            // 文本常量导入统一解码为 UTF-8（自动识别 UTF-8/16/32/GBK/GB18030 等），避免把 GBK 字节直接当 UTF-8 显示成乱码
+            std::string text = decode_imported_text_file_owned(std::move(raw_text), nullptr);
             if (text.size() > 200u ||
                 text.find('\n') != std::string::npos ||
                 text.find('\r') != std::string::npos) {

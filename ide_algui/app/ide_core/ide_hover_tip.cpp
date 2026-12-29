@@ -666,18 +666,21 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
         out.kind = CompletionKind::Constant;
         out.kind_tag = c.res_kind == 1u ? "图片资源" : (c.res_kind == 2u ? "声音资源" : "工程常量");
         out.title = "#" + c.name;
-        if (!c.value.empty()) out.signature = "= " + c.value;
+        const bool live_long_text = (c.res_kind == 0u) && is_constant_length_placeholder(c.value);
+        if (!live_long_text && !c.value.empty()) out.signature = "= " + c.value;
         out.description = c.remark.empty()
             ? (c.res_kind == 1u ? "工程内嵌图片资源，运行时以字节集形式读取。"
                                 : (c.res_kind == 2u ? "工程内嵌声音资源，运行时以字节集形式读取。"
-                                                    : "当前工程中定义的常量。"))
+                                                    : (live_long_text ? "" : "当前工程中定义的常量。")))
             : c.remark;
         {
             UserConstInfo ci;
             ci.name = c.name;
-            ci.value = c.value;
+            ci.value = live_long_text ? std::string{} : c.value;
             ci.remark = c.remark;
             ci.tag = out.kind_tag;
+            ci.is_public = c.is_public;
+            ci.is_long_text = live_long_text;
             if (c.res_kind == 1u || c.res_kind == 2u) ci.type_name = "字节集";
             out.table_doc = build_user_constant_table(ci);
         }
@@ -702,7 +705,11 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
             }
             out.title = "#" + c.name;
             const std::string val = ec::core::format_constant_display(c);
-            if (!val.empty()) out.signature = "= " + val;
+            const bool saved_long_text =
+                (c.kind == edk::ids::ResourceKind::Constant) &&
+                ((c.type & eobjparse::sections::kConstantLongTextFlag) != 0u ||
+                 constant_text_uses_length_placeholder(c.decodedValue.text));
+            if (!saved_long_text && !val.empty()) out.signature = "= " + val;
             std::string mod_meta = !mod_name.empty() ? ("所属易模块: " + std::string(mod_name)) : std::string{};
             if (is_pic || is_snd) {
                 out.return_type = "字节集";
@@ -724,11 +731,13 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
             {
                 UserConstInfo ci;
                 ci.name = c.name;
-                ci.value = val;
+                ci.value = saved_long_text ? std::string{} : val;
                 ci.remark = c.remark;
                 ci.tag = out.kind_tag;
-                ci.is_public = (c.type & 0x02u) != 0;
+                ci.is_public = eobjparse::sections::IsConstantPublic(c.type);
+                ci.is_long_text = saved_long_text;
                 if (is_pic || is_snd) ci.type_name = "字节集";
+                else if (saved_long_text) ci.type_name = "文本型";
                 else if (!out.return_type.empty()) {
                     if (out.return_type == "双精度小数型" || out.return_type == "整数型") ci.type_name = "数值型";
                     else ci.type_name = out.return_type;
@@ -1729,14 +1738,16 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 out.kind = CompletionKind::Constant;
                 out.kind_tag = req.decl_kind == HoverDeclKind::Resource ? "工程资源" : "工程常量";
                 out.title = "#" + std::string(c0);
-                if (!c1.empty()) out.signature = "= " + std::string(c1);
+                const bool decl_long_text = is_constant_length_placeholder(c1);
+                if (!decl_long_text && !c1.empty()) out.signature = "= " + std::string(c1);
                 out.description = std::string(c3);
                 {
                     UserConstInfo ci;
                     ci.name = std::string(c0);
-                    ci.value = std::string(c1);
+                    ci.value = decl_long_text ? std::string{} : std::string(c1);
                     ci.tag = out.kind_tag;
-                    ci.is_public = !c2.empty();
+                    ci.is_public = !c2.empty() && c2 != "—";
+                    ci.is_long_text = decl_long_text;
                     ci.remark = std::string(tail_remark(3));
                     out.table_doc = build_user_constant_table(ci);
                 }
@@ -1748,55 +1759,47 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                 out.kind_tag = req.decl_kind == HoverDeclKind::Resource ? "资源内容" : "常量值";
                 out.title = c0.empty() ? (req.decl_kind == HoverDeclKind::Resource ? "资源" : "常量")
                                        : ("#" + std::string(c0));
-                out.signature = "= " + std::string(c1);
                 if (req.decl_kind == HoverDeclKind::Resource) {
+                    out.signature = "= " + std::string(c1);
                     out.meta_line = "二进制资源  ·  双击或按 Enter 打开资源属性（可预览/替换/导出）";
                     out.description = std::string(c3);
                     return true;
                 }
-                if (req.decl_kind == HoverDeclKind::Constant &&
-                    is_constant_length_placeholder(c1) && req.project && !c0.empty()) {
+                size_t value_len = 0;
+                const bool value_long_text = is_constant_length_placeholder(c1, &value_len);
+                const std::string len_text =
+                    value_long_text ? (std::to_string(value_len) + " 字节") : std::string{};
+                if (value_long_text && req.project && !c0.empty()) {
                     for (const auto& rc : req.project->resource.constants) {
                         if (!rc.hidden && rc.kind == edk::ids::ResourceKind::Constant &&
-                            rc.name == c0 &&
-                            rc.decodedValue.kind == eobjparse::sections::ConstantValue::Kind::Text) {
-                            const size_t nul = rc.decodedValue.text.find('\0');
-                            const std::string_view full = nul == std::string::npos
-                                ? std::string_view(rc.decodedValue.text)
-                                : std::string_view(rc.decodedValue.text).substr(0, nul);
-                            int lines = 1;
-                            for (char ch : full) if (ch == '\n') ++lines;
-                            std::string preview;
-                            preview.reserve(200);
-                            int shown_lines = 0;
-                            size_t i = 0;
-                            while (i < full.size() && preview.size() < 180u && shown_lines < 4) {
-                                const char ch = full[i];
-                                if (ch == '\r') { ++i; continue; }
-                                if (ch == '\n') {
-                                    ++shown_lines;
-                                    if (shown_lines < 4) preview.push_back('\n');
-                                    ++i;
-                                    continue;
-                                }
-                                preview.push_back(ch);
-                                ++i;
-                            }
-                            while (!preview.empty() && (static_cast<unsigned char>(preview.back()) & 0xC0u) == 0x80u) {
-                                preview.pop_back();
-                            }
-                            if (i < full.size()) preview += "…";
-                            out.meta_line = "长文本常量  ·  " + std::to_string(full.size()) + " 字节  ·  " +
-                                            std::to_string(lines) + " 行  ·  双击或按 Enter 打开多行/JSON编辑器";
-                            out.description = preview;
-                            if (!c3.empty()) {
-                                if (!out.description.empty()) out.description += "\n\n";
-                                out.description += "备注：" + std::string(c3);
-                            }
+                            rc.name == c0) {
+                            out.description = std::string(c3);
+                            UserConstInfo ci;
+                            ci.name = rc.name;
+                            ci.type_name = "文本型";
+                            ci.remark = rc.remark;
+                            ci.tag = out.kind_tag;
+                            ci.is_public = eobjparse::sections::IsConstantPublic(rc.type);
+                            ci.is_long_text = true;
+                            ci.length_text = len_text;
+                            out.table_doc = build_user_constant_table(ci);
                             return true;
                         }
                     }
                 }
+                if (value_long_text) {
+                    out.description = std::string(c3);
+                    UserConstInfo ci;
+                    ci.name = std::string(c0);
+                    ci.type_name = "文本型";
+                    ci.remark = std::string(tail_remark(3));
+                    ci.tag = out.kind_tag;
+                    ci.is_long_text = true;
+                    ci.length_text = len_text;
+                    out.table_doc = build_user_constant_table(ci);
+                    return true;
+                }
+                out.signature = "= " + std::string(c1);
                 if (req.decl_kind == HoverDeclKind::Constant) {
                     out.meta_line = "双击打开多行文本编辑器（支持导入文本/JSON 格式化）";
                 }

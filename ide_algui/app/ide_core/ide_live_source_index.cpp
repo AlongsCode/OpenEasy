@@ -220,11 +220,13 @@ void parse_source_into_live(std::string_view src,
             const uint8_t rk = ln.starts_with(".图片资源") ? 1u : (ln.starts_with(".声音资源") ? 2u : 0u);
             const auto f = split_live_decl_fields(rest, 4, true);
             if (!f.empty() && !f[0].empty()) {
+                const bool is_pub = f.size() > 2 && f[2].find("公开") != std::string::npos;
                 idx.constants.push_back(LiveConstDecl{
                     f[0],
                     f.size() > 1 ? f[1] : std::string{},
                     f.size() > 3 ? f[3] : std::string{},
-                    rk
+                    rk,
+                    is_pub
                 });
             }
         } else if (starts_with_decl_kw(ln, ".数据类型", rest)) {

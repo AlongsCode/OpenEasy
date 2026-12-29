@@ -1512,7 +1512,9 @@ void offer_legacy_ec_migration(IdeApp& app, std::vector<size_t> mod_indices, alg
 std::string lookup_ide_module_password(const IdeApp& app, std::string_view ec_path_utf8, std::string_view mod_name_utf8 = {});
 void save_ide_module_password(IdeApp& app, std::string_view ec_path_utf8, std::string_view password_utf8);
 void clear_ide_module_password(IdeApp& app, std::string_view ec_path_utf8);
-void reference_ec_module_interactive(IdeApp& app, const std::string& ec_path, alg_window owner = 0, std::function<void(bool)> on_done = {}, const std::string& explicit_password = {}, int attempt = 0);
+void reference_ec_module_interactive(IdeApp& app, const std::string& ec_path, alg_window owner = 0, std::function<void(bool)> on_done = {}, const std::string& explicit_password = {}, int attempt = 0, bool defer_legacy_migration = false);
+void reference_ec_modules_interactive(IdeApp& app, const std::vector<std::string>& ec_paths, alg_window owner = 0, std::function<void(bool)> on_done = {});
+void pick_and_reference_ec_modules(IdeApp& app, alg_window owner = 0);
 void style_title_module_quick_button(IdeApp& app);
 bool module_quick_dropdown_is_open(const IdeApp& app);
 void close_module_quick_dropdown(IdeApp& app);

@@ -915,7 +915,8 @@ void reference_ec_module_interactive(IdeApp& app,
                                      alg_window owner,
                                      std::function<void(bool)> on_done,
                                      const std::string& explicit_password,
-                                     int attempt) {
+                                     int attempt,
+                                     bool defer_legacy_migration) {
     if (app.debug_readonly) {
         show_ide_toast(app, "调试只读状态下不能修改模块引用。", 1);
         if (on_done) on_done(false);
@@ -955,18 +956,18 @@ void reference_ec_module_interactive(IdeApp& app,
         if (!sum.password_hint.empty()) prompt += "\n提示：" + sum.password_hint;
         open_password_input_dialog(
             app, true, nullptr, "【" + disp + "】" + prompt,
-            [&app, ec_path, owner, on_done, attempt](const std::string& input_pw, bool ok) {
+            [&app, ec_path, owner, on_done, attempt, defer_legacy_migration](const std::string& input_pw, bool ok) {
                 if (!ok || input_pw.empty()) {
                     if (on_done) on_done(false);
                     return;
                 }
-                reference_ec_module_interactive(app, ec_path, owner, on_done, input_pw, attempt + 1);
+                reference_ec_module_interactive(app, ec_path, owner, on_done, input_pw, attempt + 1, defer_legacy_migration);
             },
             owner ? owner : app.window);
         return;
     }
 
-    auto commit_add = [&app, ec_path, pw, disp, on_done, is_legacy = sum.is_legacy_unencrypted(), owner]() {
+    auto commit_add = [&app, ec_path, pw, disp, on_done, is_legacy = sum.is_legacy_unencrypted(), owner, defer_legacy_migration]() {
         std::string add_err;
         if (!core::add_module_reference(app.project_doc.raw, ec_path, pw, add_err)) {
             const std::string msg = "引用易模块失败: " + add_err;
@@ -983,7 +984,7 @@ void reference_ec_module_interactive(IdeApp& app,
         log_out(app, ALG_CONSOLE_INFO, ok_msg + " (" + ec_path + ")");
         sync_status_and_title(app, ok_msg.c_str());
         show_ide_toast(app, ok_msg);
-        if (is_legacy && !app.project_doc.raw.moduleRecords.modules.empty()) {
+        if (!defer_legacy_migration && is_legacy && !app.project_doc.raw.moduleRecords.modules.empty()) {
             const size_t new_idx = app.project_doc.raw.moduleRecords.modules.size() - 1u;
             offer_legacy_ec_migration(app, {new_idx}, owner ? owner : app.window, [on_done]() {
                 if (on_done) on_done(true);
@@ -1021,6 +1022,83 @@ void reference_ec_module_interactive(IdeApp& app,
     }
 
     commit_add();
+}
+
+void reference_ec_modules_interactive(IdeApp& app,
+                                      const std::vector<std::string>& ec_paths,
+                                      alg_window owner,
+                                      std::function<void(bool)> on_done) {
+    if (ec_paths.empty()) {
+        if (on_done) on_done(false);
+        return;
+    }
+    if (app.debug_readonly) {
+        show_ide_toast(app, "调试只读状态下不能修改模块引用。", 1);
+        if (on_done) on_done(false);
+        return;
+    }
+    if (!app.has_loaded_project) {
+        show_ide_toast(app, "请先打开或新建一个工程，再引用易模块。", 1);
+        if (on_done) on_done(false);
+        return;
+    }
+
+    struct BatchState {
+        IdeApp* app = nullptr;
+        std::vector<std::string> paths;
+        alg_window owner = 0;
+        std::function<void(bool)> on_done;
+        std::function<void()> next;
+        size_t index = 0;
+        bool any_ok = false;
+        std::vector<size_t> added_indices;
+    };
+    auto st = std::make_shared<BatchState>();
+    st->app = &app;
+    st->paths = ec_paths;
+    st->owner = owner;
+    st->on_done = std::move(on_done);
+    st->next = [st]() {
+        if (st->index >= st->paths.size()) {
+            if (!st->added_indices.empty()) {
+                offer_legacy_ec_migration(*st->app, st->added_indices, st->owner, {});
+            }
+            if (st->on_done) st->on_done(st->any_ok);
+            return;
+        }
+        const std::string path = st->paths[st->index++];
+        const size_t before = st->app->project_doc.raw.moduleRecords.modules.size();
+        reference_ec_module_interactive(
+            *st->app, path, st->owner,
+            [st, before](bool ok) {
+                if (ok) st->any_ok = true;
+                const size_t after = st->app->project_doc.raw.moduleRecords.modules.size();
+                for (size_t i = before; i < after; ++i) st->added_indices.push_back(i);
+                st->next();
+            },
+            {}, 0, /*defer_legacy_migration=*/true);
+    };
+    st->next();
+}
+
+void pick_and_reference_ec_modules(IdeApp& app, alg_window owner) {
+    if (app.debug_readonly) {
+        show_ide_toast(app, "调试只读状态下不能修改模块引用。", 1);
+        return;
+    }
+    if (!app.has_loaded_project) {
+        show_ide_toast(app, "请先打开或新建一个工程，再引用易模块。", 1);
+        return;
+    }
+    const std::string init_dir = resolve_default_ecom_dir_utf8();
+    open_ide_file_dialog_multi(
+        app, ALGUI_FILE_DLG_OPEN, "添加模块引用（可多选）",
+        "易语言模块 (*.ec)|*.ec|所有文件 (*.*)|*.*",
+        [&app, owner](const std::vector<std::string>& paths) {
+            reference_ec_modules_interactive(app, paths, owner);
+        },
+        true, owner ? owner : app.window, {}, nullptr,
+        init_dir.empty() ? nullptr : init_dir.c_str());
 }
 
 void style_title_module_quick_button(IdeApp& app) {

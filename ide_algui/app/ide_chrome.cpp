@@ -3838,8 +3838,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 return 1;
             }
             if (node.doc_key == "dialog:module_manager") {
-                open_module_manager_dialog(a, true);
-                return 1;
+                // 模块引用表双击才弹出系统多选模块对话框，单击仅选中
+                return 0;
             }
             if (!node.doc_key.empty()) { open_doc_by_key(a, node.doc_key, node.asm_index); return 1; }
             if (node.doc_tab >= 0) { select_doc_tab(a, node.doc_tab); return 1; }
@@ -3857,6 +3857,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 }
                 if (node.node_kind == TreeNodeKind::SoundResource && node.res_id != 0u) {
                     open_sound_res_prop_dialog(a, true, nullptr, node.res_id);
+                    return 1;
+                }
+                if (node.doc_key == "dialog:module_manager") {
+                    pick_and_reference_ec_modules(a, a.window);
                     return 1;
                 }
             }

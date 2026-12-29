@@ -2881,12 +2881,7 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
                     });
                 algui_menu_add_separator(m, -1);
                 ctx_menu_add(app, -1, "添加模块引用...", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
-                    [&app]() {
-                        open_ide_file_dialog(
-                            app, ALGUI_FILE_DLG_OPEN, "添加模块引用", "易语言模块 (*.ec)|*.ec|所有文件|*.*",
-                            [&app](const std::string& p) { reference_ec_module_interactive(app, p); },
-                            true);
-                    });
+                    [&app]() { pick_and_reference_ec_modules(app); });
                 ctx_menu_add(app, -1, "删除此模块引用", "Del", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
                     [&app, mi, mod_disp]() {
                         if (app.safe_view_only || app.debug_readonly || !app.has_loaded_project) return;
@@ -2914,12 +2909,7 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
                     [&app, mi]() { reload_project_module_cmd(app, mi); });
             } else {
                 ctx_menu_add(app, -1, "添加模块引用...", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
-                    [&app]() {
-                        open_ide_file_dialog(
-                            app, ALGUI_FILE_DLG_OPEN, "添加模块引用", "易语言模块 (*.ec)|*.ec|所有文件|*.*",
-                            [&app](const std::string& p) { reference_ec_module_interactive(app, p); },
-                            true);
-                    });
+                    [&app]() { pick_and_reference_ec_modules(app); });
             }
             ctx_menu_add(app, -1, "一键更新全部模块引用", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
                 [&app]() { reload_all_project_modules_cmd(app); });

@@ -734,13 +734,27 @@ IdeApp::EcStatusCacheEntry probe_ec_module_status_cached(IdeApp& app,
     return entry;
 }
 
+std::string prog_tree_node_state_key(const TreeNode& node) {
+    if (node.node_kind == TreeNodeKind::Folder && node.folder_index != 0u) {
+        return "folder:" + std::to_string(node.folder_index);
+    }
+    if (!node.doc_key.empty()) return "doc:" + node.doc_key;
+    return "label:" + node.label;
+}
+
 void populate_program_tree(IdeApp& app) {
     refresh_module_symbols(app);
     app.prog_model.nodes.clear();
     auto rebind_prog_tree = [&]() {
         if (!app.prog_tree) return;
         app.prog_tree_binding = true;
-        bind_tree_model(app.prog_tree, app.prog_model, app);
+        bind_tree_model(app.prog_tree, app.prog_model, app, /*expand_all=*/false);
+        for (size_t i = 0; i < app.prog_model.nodes.size(); ++i) {
+            const auto& node = app.prog_model.nodes[i];
+            if (!node.kids.empty() && app.prog_tree_expanded.count(prog_tree_node_state_key(node)) != 0u) {
+                algui_tree_expand(app.prog_tree, static_cast<int32_t>(i), 1);
+            }
+        }
         app.prog_tree_binding = false;
     };
     if (app.empty_workspace) {

@@ -2544,6 +2544,7 @@ alg_widget open_or_focus_code_tab(IdeApp& app, const std::string& key, const std
     apply_build_diagnostics_to_editor(app, app.doc_list.back());
     sync_docs_empty_view(app);
     select_doc_tab(app, static_cast<int32_t>(app.doc_list.size() - 1));
+    persist_ide_workspace_state(app);
     if (is_assembly_code_tab(app, ce.handle())) {
         (void)revalidate_code_tab(app, app.doc_list.back());
         rebuild_error_list(app);
@@ -2604,6 +2605,7 @@ void open_or_focus_form_tab(IdeApp& app, size_t form_idx) {
     app.doc_list.push_back(std::move(info));
     sync_docs_empty_view(app);
     select_doc_tab(app, static_cast<int32_t>(app.doc_list.size() - 1));
+    persist_ide_workspace_state(app);
 }
 
 int32_t sync_code_main_tab_from_project(IdeApp& app) {

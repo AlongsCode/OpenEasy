@@ -948,6 +948,7 @@ void reveal_and_select_doc_tab(IdeApp& app, int32_t tab_idx) {
     set_doc_tab_hidden(app, tab_idx, false);
     sync_docs_empty_view(app);
     select_doc_tab(app, tab_idx);
+    persist_ide_workspace_state(app);
 }
 
 

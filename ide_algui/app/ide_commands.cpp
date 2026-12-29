@@ -1728,6 +1728,7 @@ void finalize_after_doc_tab_close(IdeApp& app, const std::string& status_msg) {
         refresh_locate_toolbar(app);
     }
     sync_status_and_title(app, status_msg.c_str());
+    persist_ide_workspace_state(app);
 }
 
 
@@ -2080,6 +2081,8 @@ void exit_empty_workspace(IdeApp& app) {
 
 
 void enter_empty_workspace(IdeApp& app, const char* status_msg) {
+    persist_ide_workspace_state(app);
+    app.prog_tree_expanded.clear();
     reset_ai_panel_for_project_change(app);
     app.intellisense.hide();
     app.sig_help.hide();

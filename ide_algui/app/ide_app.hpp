@@ -600,6 +600,10 @@ struct IdeApp {
     TreeModelData               prog_model;
     TreeModelData               lib_model;
     bool                        prog_tree_binding = false;
+    // 仅本次会话有效的程序树展开状态（不写入工程文件；每次打开工程清空，默认全收缩）
+    std::unordered_set<std::string> prog_tree_expanded;
+    // 恢复上次工作区页签期间禁止回写，避免半恢复状态覆盖 workspace.json
+    bool                        restoring_workspace_tabs = false;
 
     // 实时联动状态
     bool light_theme = false;
@@ -1297,6 +1301,9 @@ int32_t ALG_CALL tm_child_at(void* u, int32_t parent, int32_t idx);
 void defer_ui_task(IdeApp& app, std::function<void()> fn);
 int32_t ALG_CALL debug_ticker_proc(alg_widget self, int32_t ev, const alg_widget_event_info* info, void*);
 void bind_tree_model(alg_widget tree_w, TreeModelData& data, const IdeApp& app, bool expand_all = true);
+std::string prog_tree_node_state_key(const TreeNode& node);
+void persist_ide_workspace_state(IdeApp& app);
+void restore_ide_workspace_tabs(IdeApp& app, const easy_lang::EzWorkspaceState& ws);
 bool diag_file_matches_doc_title(const std::string& diag_file, const std::string& doc_title);
 int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab, const core::BuildDiagnostic& diag);
 void apply_build_diagnostics_to_editor(const IdeApp& app, const DocTabInfo& tab);

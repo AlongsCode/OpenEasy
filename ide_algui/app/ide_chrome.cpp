@@ -3574,6 +3574,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         auto& a = *static_cast<IdeApp*>(u);
         sync_context_for_active_tab(a, idx);
         sync_ide_find_bar_for_active_tab(a);
+        persist_ide_workspace_state(a);
     }, &app);
     algui_tab_on_closing(app.doc_tabs, [](alg_widget, int32_t idx, void* u) -> int32_t {
         // 统一交由 close_doc_tab_at 处理：附加页销毁，主设计窗/主代码页软隐藏且随时可从程序树重开
@@ -3587,6 +3588,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         auto moved = std::move(a.doc_list[static_cast<size_t>(from_idx)]);
         a.doc_list.erase(a.doc_list.begin() + from_idx);
         a.doc_list.insert(a.doc_list.begin() + to_idx, std::move(moved));
+        persist_ide_workspace_state(a);
     }, &app);
     algui_tab_on_context(app.doc_tabs, [](alg_widget tw, int32_t idx, float lx, float ly, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
@@ -3860,14 +3862,10 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             auto& a = *static_cast<IdeApp*>(u);
             if (a.prog_tree_binding || !a.has_loaded_project) return;
             if (id < 0 || static_cast<size_t>(id) >= a.prog_model.nodes.size()) return;
-            const auto& nd = a.prog_model.nodes[static_cast<size_t>(id)];
-            if (nd.node_kind != TreeNodeKind::Folder || nd.folder_index == 0u) return;
-            for (auto& g : a.project_doc.raw.editFilter.groups) {
-                if (g.index == nd.folder_index) {
-                    g.SetExpanded(expanded != 0);
-                    break;
-                }
-            }
+            const std::string key = prog_tree_node_state_key(a.prog_model.nodes[static_cast<size_t>(id)]);
+            if (expanded != 0) a.prog_tree_expanded.insert(key);
+            else a.prog_tree_expanded.erase(key);
+            // 不写回工程 editFilter 的展开位：展开状态只在本次会话保留，重新打开工程默认全收缩。
         }, &app);
         algui_tree_on_context_menu(app.prog_tree, [](alg_widget, int32_t id, float x, float y, void* u) -> int32_t {
             return show_prog_tree_context_menu(*static_cast<IdeApp*>(u), id, x, y);

@@ -25,7 +25,7 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
     parser.custom_help("[command] [source.e|file.eproj|ez_dir] [options]");
     parser.positional_help("");
     parser.add_options()
-        ("command", "命令：compile / check / export-ez / dump / info / version",
+        ("command", "命令：compile / check / doctor / export-ez / dump / info / version",
          cxxopts::value<std::string>()->default_value(""))
         ("source", "源文件（.e）、e26 工程清单（.eproj）或 e26 工程目录", cxxopts::value<std::string>()->default_value(""))
         ("dest", "导出目标路径（export-ez：.eproj 文件或目录）", cxxopts::value<std::string>()->default_value(""))
@@ -37,6 +37,7 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
         ("debug", "生成 IDE 调试载体和同名 .debug.bin 源码映射", Bool())
         ("source-debug", "启用源码调试（Linux 无参数，Android 需 IDE 提供的会话令牌）", sourceDebug)
         ("static", "使用静态链接（默认 x86）", Bool())
+        ("static-lib", "编译为静态库归档（Windows 输出 .lib，Linux/Android 输出 .a，仅导出公开子程序）", Bool())
         ("toolchain", "支持库、静态库与链接配置的安装根目录", cxxopts::value<std::string>()->default_value(""))
         ("icon", "覆盖工程图标的 ICO 文件", cxxopts::value<std::string>()->default_value(""))
         ("manifest", "指定 EXE 清单文件", cxxopts::value<std::string>()->default_value(""))
@@ -78,6 +79,8 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
         ("no-check-byref", "关闭传址检查", Bool())
         ("bounds-check", "数组边界检查（默认开）", Bool(true))
         ("no-bounds-check", "关闭数组边界检查", Bool())
+        ("check-dead-loop", "死循环检查（默认开）", Bool(true))
+        ("no-check-dead-loop", "关闭死循环检查", Bool())
         ("strict-archive", "校验不通过时拒绝（默认）", Bool(true))
         ("lenient-archive", "校验不通过时仅告警", Bool())
         ("h,help", "显示帮助", Bool());
@@ -118,6 +121,8 @@ Command ToCommand(const std::string& text) {
         return Command::Search;
     if (text == "export-ez")
         return Command::ExportEz;
+    if (text == "doctor")
+        return Command::Doctor;
     if (text == "version")
         return Command::Version;
     return Command::None;
@@ -157,6 +162,9 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     line.output = parsed["output"].as<std::string>();
     line.debug = parsed["debug"].as<bool>();
     line.staticLink = parsed["static"].as<bool>();
+    line.staticLib = parsed["static-lib"].as<bool>();
+    if (line.staticLib)
+        line.staticLink = true;
     line.targetX64 = parsed["x64"].as<bool>();
     line.targetLinuxX64 = parsed["linux-x64"].as<bool>();
     line.targetAndroidArm64 = parsed["android-arm64"].as<bool>();
@@ -203,10 +211,10 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     line.command = ToCommand(line.commandText);
     if (line.command == Command::None)
         return std::unexpected(MakeError("C0002", "未知命令：" + line.commandText +
-                                                       "（可用：compile / export-ez / outline / source / search / "
+                                                       "（可用：compile / doctor / export-ez / outline / source / search / "
                                                        "dump / check / info / ast / refs / "
                                                        "scan / reach / merge / version）"));
-    if (line.command != Command::Version && line.source.empty())
+    if (line.command != Command::Version && line.command != Command::Doctor && line.source.empty())
         return std::unexpected(MakeError("C0003", "命令 " + line.commandText + " 需要源文件（.e）、.eproj 清单或 e26 工程目录"));
     if (line.command == Command::ExportEz) {
         if (!destPositional.empty() && !line.output.empty())
@@ -259,6 +267,9 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
             return std::unexpected(MakeError("C0001", "Android --source-debug 需要 32 个小写十六进制字符"));
     }
     const int androidTargetCount = int(line.targetAndroidArm64) + int(line.targetAndroidArmv7a) + int(line.targetAndroidX64);
+    if (line.staticLib && (!targetAware || line.debug || line.sourceDebugToken.has_value() ||
+                           line.checkX64 || line.emitX64Ir))
+        return std::unexpected(MakeError("C0005", "--static-lib 仅用于静态编译目标（不可与 --debug / --source-debug / --check-x64 / --emit-x64-ir 同时使用）"));
     if (line.Android() && (!targetAware || line.targetX64 || line.targetLinuxX64 ||
                            androidTargetCount > 1 || line.checkX64 || line.emitX64Ir ||
                            line.debug || !line.icon.empty() || !line.manifest.empty()))
@@ -276,8 +287,8 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
         return std::unexpected(MakeError("C0005", "--source-origin 用于 compile/check 和非空工程路径"));
     if (line.staticLink && !targetAware)
         return std::unexpected(MakeError("C0005", "--static 用于 compile/check/reach"));
-    if (!line.toolchain.empty() && !targetAware && line.command != Command::ExportEz)
-        return std::unexpected(MakeError("C0005", "--toolchain 用于 compile/check/reach/export-ez"));
+    if (!line.toolchain.empty() && !targetAware && line.command != Command::ExportEz && line.command != Command::Doctor)
+        return std::unexpected(MakeError("C0005", "--toolchain 用于 compile/check/reach/export-ez/doctor"));
     if (line.command == Command::Compile && line.output.empty())
         return std::unexpected(MakeError("C0003", "compile 需要 -o 指定输出文件"));
     if (line.command != Command::Compile && line.command != Command::ExportEz && !line.output.empty())
@@ -307,6 +318,8 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
         parsed["check-byref"].as<bool>() && !parsed["no-check-byref"].as<bool>();
     line.options.boundsCheck =
         parsed["bounds-check"].as<bool>() && !parsed["no-bounds-check"].as<bool>();
+    line.options.checkDeadLoop =
+        parsed["check-dead-loop"].as<bool>() && !parsed["no-check-dead-loop"].as<bool>();
     line.options.strictArchive =
         parsed["strict-archive"].as<bool>() && !parsed["lenient-archive"].as<bool>();
     return line;

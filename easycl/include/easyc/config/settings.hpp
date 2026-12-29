@@ -38,12 +38,14 @@ struct CompilerSettings {
     bool dllStackCheck = true;
     bool checkByRef = true;
     bool boundsCheck = true;
+    bool checkDeadLoop = true;
     bool saveBackup = true;
 
     bool operator==(const CompilerSettings& other) const {
         return entryPreference == other.entryPreference && noiseLevel == other.noiseLevel &&
                dllStackCheck == other.dllStackCheck && checkByRef == other.checkByRef &&
-               boundsCheck == other.boundsCheck && saveBackup == other.saveBackup;
+               boundsCheck == other.boundsCheck && checkDeadLoop == other.checkDeadLoop &&
+               saveBackup == other.saveBackup;
     }
     bool operator!=(const CompilerSettings& other) const { return !(*this == other); }
 };

@@ -15,6 +15,10 @@ edk::bytes LinkStatic(const EncodedProgram &g, const Libraries &libs,
                         const config::TargetSpec &spec,
                         const edk::bytes &icon, const edk::bytes &manifest);
 
+edk::bytes LinkStaticArchive(const EncodedProgram &g,
+                               const config::CommandLine &line,
+                               const config::TargetSpec &spec);
+
 edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
                          const config::TargetSpec &spec,
                          const edk::bytes &icon, const edk::bytes &manifest,

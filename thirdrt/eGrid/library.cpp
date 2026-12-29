@@ -9,8 +9,8 @@ namespace {
 constexpr abi::lib_info library = {
     .m_dwLibFormatVer = abi::lib_format_ver,
     .m_szGuid = "0B4337DA651B4b619ACF61334A7E8B47",
-    .m_nMajorVersion = 2,
-    .m_nMinorVersion = 11,
+    .m_nMajorVersion = 3,
+    .m_nMinorVersion = 0,
     .m_nBuildNumber = 0,
     .m_nRqSysMajorVer = 6,
     .m_nRqSysMinorVer = 0,

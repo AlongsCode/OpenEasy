@@ -13,6 +13,7 @@
 #include "eobjparse/sections/resource.hpp"
 #include "eobjparse/sections/system_info.hpp"
 #include <edk/abi.hpp>
+#include <edk/attributes.hpp>
 #include <edk/bytes.hpp>
 #include <edk/runtime_identity.hpp>
 #include <algorithm>
@@ -2143,6 +2144,324 @@ void TestStructPackLayoutReadWriteMemAndVarAddr() {
     }
 }
 
+// @调用约定 (C调用/系统调用) + 跨平台调用子程序/取子程序地址 + StaticLibrary 静态归档 IR 回归
+void TestCallingConventionAndStaticArchiveIr() {
+    using AttrKind = eobjparse::sections::AttrTargetKind;
+    using easyc::config::LinkMode;
+    using easyc::config::OutputKind;
+    using easyc::config::SourceDebug;
+    using easyc::config::TargetArch;
+    using easyc::config::TargetOs;
+    using easyc::config::TargetSpec;
+
+    SyntheticEnv env;
+
+    // 1. Win32 x86: C调用子程序无 x86_stdcallcc，默认/系统调用带 x86_stdcallcc；
+    //    直接调用、调用子程序(&cdecl_sub) 及 @调用约定=C调用 的 DLL 命令均匹配调用约定，DLL 导出正确填充 exportCdecl
+    {
+        auto m = env.makeBaseModel();
+        const u32 asmId = m.assemblies[0].id;
+        const u32 mainId = m.handlers[0].id;
+        constexpr u32 kCdeclId = 0x04010011u, kStdId = 0x04010012u, kDllCdeclId = 0x0A010001u, kDllStdId = 0x0A010002u;
+        AddHandler(m, kCdeclId, asmId, "mylib_Add", abi::sdt_int, 8u, {
+            MakeVar(0x250C0001u, "a", abi::sdt_int),
+            MakeVar(0x250C0002u, "b", abi::sdt_int),
+        });
+        SetStatements(m.handlers.back(), {CallStmt(1u, 0u, {VarRef(0x250C0001u)})});
+
+        AddHandler(m, kStdId, asmId, "GetNewInf", abi::sdt_int, 8u, {
+            MakeVar(0x250C0003u, "x", abi::sdt_int),
+        });
+        SetStatements(m.handlers.back(), {CallStmt(1u, 0u, {VarRef(0x250C0003u)})});
+
+        AddDll(m, kDllCdeclId, "c_ext", abi::sdt_int, {{0x250C0011u, abi::sdt_int, 0}});
+        AddDll(m, kDllStdId, "std_ext", abi::sdt_int, {{0x250C0012u, abi::sdt_int, 0}});
+
+        constexpr u32 kRes = 0x250C0020u, kAddr = 0x250C0021u;
+        m.handlers[0].localVariables = {
+            MakeVar(kRes, "res", abi::sdt_int),
+            MakeVar(kAddr, "addr", abi::sdt_ptr),
+        };
+        const edk::bytes absent{Tb(Tok::EmptyArgument)};
+        SetStatements(m.handlers[0], {
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kCdeclId, 0xFFFEu, {NumArg(1), NumArg(2)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kStdId, 0xFFFEu, {NumArg(3)})}),
+            CallStmt(692u, 0u, {SubPtrArg(kCdeclId), absent, VarRef(kRes), NumArg(4), NumArg(5)}),
+            CallStmt(0u, 0u, {VarRef(kAddr), CallExpr(691u, 0u, {SubPtrArg(kCdeclId)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kDllCdeclId, 0xFFFDu, {NumArg(7)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kDllStdId, 0xFFFDu, {NumArg(8)})}),
+            CallStmt(1u, 0u, {VarRef(kRes)}),
+        });
+
+        eobjparse::sections::ExtendedAttributes attrs;
+        attrs.present = true;
+        attrs.Add({.targetId = kCdeclId, .targetKind = AttrKind::Handler, .name = "调用约定", .value = "C调用"});
+        attrs.Add({.targetId = kStdId, .targetKind = AttrKind::Handler, .name = "calling_convention", .value = "系统调用"});
+        attrs.Add({.targetId = kDllCdeclId, .targetKind = AttrKind::DllCommand, .name = "cc", .value = "cdecl"});
+        attrs.Add({.targetId = kDllStdId, .targetKind = AttrKind::DllCommand, .name = "调用约定", .value = "stdcall"});
+
+        const auto ep = Emit(m, env.libs(), {mainId, kCdeclId, kStdId}, false, &attrs, false, false,
+                             eobjparse::sections::CompileTarget::WindowsDll);
+        const auto& ir = ep.llvmModule;
+        CHECK(Has(ir, "define i32 @easy_method_04010011(i32 %arg621543425, i32 %arg621543426)"));
+        CHECK(Has(ir, "define x86_stdcallcc i32 @easy_method_04010012(i32 %arg621543427)"));
+        const auto mainFn = FnBody(ir, "@easy_method_04010001(");
+        CHECK(Has(mainFn, "call i32 @easy_method_04010011(i32 1, i32 2)"));
+        CHECK(Has(mainFn, "call x86_stdcallcc i32 @easy_method_04010012(i32 3)"));
+        CHECK(Has(mainFn, "call i32 @easy_method_04010011(i32 4, i32 5)"));
+        CHECK(Has(mainFn, "ptrtoint ptr @easy_method_04010011 to i32"));
+        CHECK(Has(mainFn, "call i32 %v"));            // cdecl DLL call
+        CHECK(Has(mainFn, "call x86_stdcallcc i32 %v")); // stdcall DLL call
+        // WindowsDll 动态导出按名字排序：GetNewInf(stdcall), mylib_Add(cdecl)
+        CHECK(ep.exportNames.size() == 2u && ep.exportCdecl.size() == 2u && ep.exportCallingConventions.size() == 2u);
+        for (size_t i = 0; i < ep.exportNames.size(); ++i) {
+            if (ep.exportNames[i] == "mylib_Add") {
+                CHECK(ep.exportCdecl[i]);
+                CHECK(ep.exportCallingConventions[i] == static_cast<u8>(edk::attrs::CallingConvention::Cdecl));
+            }
+            if (ep.exportNames[i] == "GetNewInf") {
+                CHECK(!ep.exportCdecl[i]);
+                CHECK(ep.exportCallingConventions[i] == static_cast<u8>(edk::attrs::CallingConvention::Stdcall));
+            }
+        }
+    }
+
+    // 1.5 Win32 x86 & Win64: 快速调用 (fastcall + inreg)、对象调用 (thiscall)、向量调用 (vectorcall + inreg/Win64 @@N)
+    {
+        auto m = env.makeBaseModel();
+        const u32 asmId = m.assemblies[0].id;
+        const u32 mainId = m.handlers[0].id;
+        constexpr u32 kFastId = 0x04010031u, kThisId = 0x04010032u, kVecId = 0x04010033u;
+        constexpr u32 kDllFastId = 0x0A010031u, kDllThisId = 0x0A010032u, kDllVecId = 0x0A010033u;
+
+        AddHandler(m, kFastId, asmId, "mylib_Fast", abi::sdt_int, 8u, {
+            MakeVar(0x250C0301u, "a", abi::sdt_int),
+            MakeVar(0x250C0302u, "b", abi::sdt_int),
+            MakeVar(0x250C0303u, "c", abi::sdt_int),
+        });
+        SetStatements(m.handlers.back(), {CallStmt(1u, 0u, {VarRef(0x250C0301u)})});
+
+        AddHandler(m, kThisId, asmId, "mylib_This", abi::sdt_int, 8u, {
+            MakeVar(0x250C0304u, "self", abi::sdt_int),
+            MakeVar(0x250C0305u, "v", abi::sdt_int),
+        });
+        SetStatements(m.handlers.back(), {CallStmt(1u, 0u, {VarRef(0x250C0305u)})});
+
+        AddHandler(m, kVecId, asmId, "mylib_Vec", abi::sdt_int, 8u, {
+            MakeVar(0x250C0306u, "a", abi::sdt_int),
+            MakeVar(0x250C0307u, "d", abi::sdt_double),
+        });
+        SetStatements(m.handlers.back(), {CallStmt(1u, 0u, {VarRef(0x250C0306u)})});
+
+        AddDll(m, kDllFastId, "dll_fast", abi::sdt_int,
+               {{0x250C0311u, abi::sdt_int, 0}, {0x250C0312u, abi::sdt_int, 0}, {0x250C0313u, abi::sdt_int, 0}});
+        m.dllCommands.back().api = "@dll_fast@12";
+        AddDll(m, kDllThisId, "dll_this", abi::sdt_int,
+               {{0x250C0314u, abi::sdt_int, 0}, {0x250C0315u, abi::sdt_int, 0}});
+        AddDll(m, kDllVecId, "dll_vec", abi::sdt_int,
+               {{0x250C0316u, abi::sdt_int, 0}, {0x250C0317u, abi::sdt_double, 0}});
+
+        constexpr u32 kRes = 0x250C0320u;
+        m.handlers[0].localVariables.push_back(MakeVar(kRes, "r", abi::sdt_int));
+        SetStatements(m.handlers[0], {
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kFastId, 0xFFFEu, {NumArg(1), NumArg(2), NumArg(3)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kThisId, 0xFFFEu, {NumArg(4), NumArg(5)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kVecId, 0xFFFEu, {NumArg(6), NumArg(7.5)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kDllFastId, 0xFFFDu, {NumArg(1), NumArg(2), NumArg(3)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kDllThisId, 0xFFFDu, {NumArg(4), NumArg(5)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kDllVecId, 0xFFFDu, {NumArg(6), NumArg(7.5)})}),
+            CallStmt(1u, 0u, {VarRef(kRes)}),
+        });
+
+        eobjparse::sections::ExtendedAttributes attrs;
+        attrs.present = true;
+        attrs.Add({.targetId = kFastId, .targetKind = AttrKind::Handler, .name = "调用约定", .value = "快速调用"});
+        attrs.Add({.targetId = kThisId, .targetKind = AttrKind::Handler, .name = "调用约定", .value = "对象调用"});
+        attrs.Add({.targetId = kVecId, .targetKind = AttrKind::Handler, .name = "调用约定", .value = "向量调用"});
+        attrs.Add({.targetId = kDllFastId, .targetKind = AttrKind::DllCommand, .name = "cc", .value = "fastcall"});
+        attrs.Add({.targetId = kDllThisId, .targetKind = AttrKind::DllCommand, .name = "cc", .value = "thiscall"});
+        attrs.Add({.targetId = kDllVecId, .targetKind = AttrKind::DllCommand, .name = "cc", .value = "vectorcall"});
+
+        const auto ep32 = Emit(m, env.libs(), {mainId, kFastId, kThisId, kVecId}, false, &attrs, false, false,
+                               eobjparse::sections::CompileTarget::WindowsDll);
+        CHECK(Has(ep32.llvmModule, "define x86_fastcallcc i32 @easy_method_04010031(i32 inreg %arg621544193, i32 inreg %arg621544194, i32 %arg621544195)"));
+        CHECK(Has(ep32.llvmModule, "define x86_thiscallcc i32 @easy_method_04010032(i32 %arg621544196, i32 %arg621544197)"));
+        CHECK(Has(ep32.llvmModule, "define x86_vectorcallcc i32 @easy_method_04010033(i32 inreg %arg621544198, double inreg %arg621544199)"));
+        const auto main32 = FnBody(ep32.llvmModule, "@easy_method_04010001(");
+        CHECK(Has(main32, "call x86_fastcallcc i32 @easy_method_04010031(i32 inreg 1, i32 inreg 2, i32 3)"));
+        CHECK(Has(main32, "call x86_thiscallcc i32 @easy_method_04010032(i32 4, i32 5)"));
+        CHECK(Has(main32, "call x86_vectorcallcc i32 @easy_method_04010033(i32 inreg 6, double inreg "));
+        CHECK(Has(main32, "call x86_fastcallcc i32 %v"));
+        CHECK(Has(main32, "call x86_thiscallcc i32 %v"));
+        CHECK(Has(main32, "call x86_vectorcallcc i32 %v"));
+        // 显式 @调用约定=快速调用 时不得剥离 MSVC 修饰名前导 @
+        CHECK(Has(ep32.llvmModule, "c\"@dll_fast@12\\00\""));
+        for (size_t i = 0; i < ep32.exportNames.size(); ++i) {
+            if (ep32.exportNames[i] == "mylib_Fast") {
+                CHECK(ep32.exportCallingConventions[i] == static_cast<u8>(edk::attrs::CallingConvention::Fastcall));
+                CHECK(ep32.exportBytes[i] == 12u);
+            }
+            if (ep32.exportNames[i] == "mylib_This") {
+                CHECK(ep32.exportCallingConventions[i] == static_cast<u8>(edk::attrs::CallingConvention::Thiscall));
+            }
+            if (ep32.exportNames[i] == "mylib_Vec") {
+                CHECK(ep32.exportCallingConventions[i] == static_cast<u8>(edk::attrs::CallingConvention::Vectorcall));
+                CHECK(ep32.exportBytes[i] == 12u);
+            }
+        }
+
+        // Win64: fastcall/thiscall 退化为 Win64 标准 C ABI；vectorcall 保留 x86_vectorcallcc 且 @@N 按 8B/槽计数
+        const auto ep64 = Emit(m, env.libs(), {mainId, kFastId, kThisId, kVecId}, true, &attrs, false, false,
+                               eobjparse::sections::CompileTarget::WindowsDll);
+        CHECK(Has(ep64.llvmModule, "define i32 @easy_method_04010031(i32 %arg621544193, i32 %arg621544194, i32 %arg621544195)"));
+        CHECK(Has(ep64.llvmModule, "define i32 @easy_method_04010032(i32 %arg621544196, i32 %arg621544197)"));
+        CHECK(Has(ep64.llvmModule, "define x86_vectorcallcc i32 @easy_method_04010033(i32 %arg621544198, double %arg621544199)"));
+        for (size_t i = 0; i < ep64.exportNames.size(); ++i) {
+            if (ep64.exportNames[i] == "mylib_Vec") {
+                CHECK(ep64.exportCallingConventions[i] == static_cast<u8>(edk::attrs::CallingConvention::Vectorcall));
+                CHECK(ep64.exportBytes[i] == 16u);
+            }
+        }
+
+        // Linux x64: 所有调用约定均退化为平台标准 C ABI（无 x86_*cc）
+        const auto epLin = Emit(m, env.libs(), {mainId, kFastId, kThisId, kVecId}, true, &attrs, false, true,
+                                eobjparse::sections::CompileTarget::LinuxConsole);
+        CHECK(Has(epLin.llvmModule, "define i32 @easy_method_04010031(i32 %arg621544193, i32 %arg621544194, i32 %arg621544195)"));
+        CHECK(Has(epLin.llvmModule, "define i32 @easy_method_04010032(i32 %arg621544196, i32 %arg621544197)"));
+        CHECK(Has(epLin.llvmModule, "define i32 @easy_method_04010033(i32 %arg621544198, double %arg621544199)"));
+    }
+
+    // 2. OutputKind::StaticLibrary 跨平台 IR 清洁度（Win32/Win64/Linux x64/Android ARM64）：
+    //    直接公开导出真实 C 符号名，辅助函数与 @easy_code_base 全 internal，无 @EStartup / @__eapp_info / @com_LoadLibrary
+    {
+        auto m = env.makeBaseModel();
+        m.mainMethod = 0; // 静态库不要求 _启动子程序
+        m.handlers.clear();
+        const u32 asmId = m.assemblies[0].id;
+        m.assemblies[0].members.clear();
+        constexpr u32 kAddId = 0x04010021u, kInfId = 0x04010022u, kHelperId = 0x04010023u;
+        const edk::bytes absent{Tb(Tok::EmptyArgument)};
+
+        AddHandler(m, kHelperId, asmId, "internal_helper", abi::sdt_int, 0u, {
+            MakeVar(0x250C0101u, "v", abi::sdt_int),
+        });
+        SetStatements(m.handlers.back(), {CallStmt(1u, 0u, {VarRef(0x250C0101u)})});
+
+        AddHandler(m, kAddId, asmId, "mylib_Add", abi::sdt_int, 8u, {
+            MakeVar(0x250C0102u, "a", abi::sdt_int),
+        }, {
+            MakeVar(0x250C0103u, "r", abi::sdt_int),
+            MakeVar(0x250C0104u, "p", abi::sdt_ptr),
+        });
+        SetStatements(m.handlers.back(), {
+            CallStmt(0u, 0u, {VarRef(0x250C0104u), CallExpr(691u, 0u, {SubPtrArg(kHelperId)})}),
+            CallStmt(692u, 0u, {VarRef(0x250C0104u), absent, VarRef(0x250C0103u), VarRef(0x250C0102u)}),
+            CallStmt(1u, 0u, {VarRef(0x250C0103u)}),
+        });
+
+        AddHandler(m, kInfId, asmId, "GetNewInf", abi::sdt_int, 8u, {});
+        SetStatements(m.handlers.back(), {CallStmt(1u, 0u, {NumArg(42)})});
+
+        eobjparse::sections::ExtendedAttributes attrs;
+        attrs.present = true;
+        attrs.Add({.targetId = kAddId, .targetKind = AttrKind::Handler, .name = "调用约定", .value = "C调用"});
+        attrs.Add({.targetId = kInfId, .targetKind = AttrKind::Handler, .name = "调用约定", .value = "系统调用"});
+
+        const std::vector<TargetSpec> specs = {
+            TargetSpec{TargetOs::Windows, TargetArch::X86, LinkMode::Static, SourceDebug::Disabled, OutputKind::StaticLibrary},
+            TargetSpec{TargetOs::Windows, TargetArch::X64, LinkMode::Static, SourceDebug::Disabled, OutputKind::StaticLibrary},
+            TargetSpec{TargetOs::Linux,   TargetArch::X64, LinkMode::Static, SourceDebug::Disabled, OutputKind::StaticLibrary},
+            TargetSpec{TargetOs::Android, TargetArch::Arm64, LinkMode::Static, SourceDebug::Disabled, OutputKind::StaticLibrary},
+        };
+        for (const auto& spec : specs) {
+            eobjparse::sections::SystemInfo sys;
+            sys.target = eobjparse::sections::CompileTarget::WindowsDll;
+            sys.charset = easyc::text::Charset::Utf8;
+            eobjparse::sections::UserInfo uinfo;
+            easyc::projection::Input in;
+            in.program = &m;
+            in.systemInfo = &sys;
+            in.userInfo = &uinfo;
+            in.extendedAttributes = &attrs;
+            in.runtimeCharset = easyc::text::Charset::Utf8;
+            in.settings.rawByRefPassing = 0;
+
+            easyc::codegen::EncodedProgram ep;
+            ep.ids = {kAddId, kInfId, kHelperId};
+            easyc::codegen::EmitLlvmProgram(m, in, env.libs(), false, ep, spec, false, nullptr);
+            const auto& ir = ep.llvmModule;
+            CHECK(Has(ir, "define internal void @easy_code_base()"));
+            CHECK(Has(ir, "define internal ") && Has(ir, "@easy_method_04010023("));
+            CHECK(Has(ir, "define i32 @\"mylib_Add\"("));
+            if (spec.usesX86Stdcall()) {
+                CHECK(Has(ir, "define x86_stdcallcc i32 @\"GetNewInf\"()"));
+            } else {
+                CHECK(Has(ir, "define i32 @\"GetNewInf\"()"));
+                CHECK(!Has(ir, "define x86_stdcallcc") && !Has(ir, "define internal x86_stdcallcc") &&
+                      !Has(ir, "call x86_stdcallcc"));
+            }
+            CHECK(!Has(ir, "@EStartup(") && !Has(ir, "@__eapp_info") &&
+                  !Has(ir, "@com_LoadLibrary") && !Has(ir, "@easy_dyn_ensure_started"));
+            CHECK(Has(ir, spec.is64Bit() ? "ptrtoint ptr @easy_method_04010023 to i64"
+                                         : "ptrtoint ptr @easy_method_04010023 to i32"));
+        }
+    }
+
+    // 3. @静态调用（static_link）与 .lib / .a / 无后缀跨平台静态库调用 IR 生成：
+    //    - 无后缀 + @静态调用=真：自动静态声明（LLVM 自动按调用约定与架构修饰），入 staticLibraryLists，不走运行期解析
+    //    - .a / .lib 后缀自动静态链接；旧式 _raw_cdecl / _raw_std@8 保留 \x01 原样 COFF 修饰
+    //    - @静态调用=假 强制走运行期动态解析
+    {
+        auto m = env.makeBaseModel();
+        const u32 mainId = m.handlers[0].id;
+        constexpr u32 kBareStatic = 0x0A010041u;
+        constexpr u32 kArchiveA   = 0x0A010042u;
+        constexpr u32 kLegacyCoff = 0x0A010043u;
+        constexpr u32 kForceDyn   = 0x0A010044u;
+        AddDll(m, kBareStatic, "BareAdd", abi::sdt_int,
+               {{0x250C0401u, abi::sdt_int, 0}, {0x250C0402u, abi::sdt_int, 0}}, "mymath");
+        m.dllCommands.back().api = "mylib_Add";
+        AddDll(m, kArchiveA, "ElfSub", abi::sdt_int,
+               {{0x250C0403u, abi::sdt_int, 0}}, "libextra.a");
+        m.dllCommands.back().api = "extra_sub";
+        AddDll(m, kLegacyCoff, "OldCoff", abi::sdt_int,
+               {{0x250C0404u, abi::sdt_int, 0}}, "legacy.lib");
+        m.dllCommands.back().api = "_old_fn@4";
+        AddDll(m, kForceDyn, "DynWeird", abi::sdt_int, {}, "weird.lib");
+        m.dllCommands.back().api = "dyn_fn";
+
+        constexpr u32 kRes = 0x250C0420u;
+        m.handlers[0].localVariables.push_back(MakeVar(kRes, "r", abi::sdt_int));
+        SetStatements(m.handlers[0], {
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kBareStatic, 0xFFFDu, {NumArg(1), NumArg(2)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kArchiveA, 0xFFFDu, {NumArg(3)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kLegacyCoff, 0xFFFDu, {NumArg(4)})}),
+            CallStmt(0u, 0u, {VarRef(kRes), CallExpr(kForceDyn, 0xFFFDu, {})}),
+            CallStmt(1u, 0u, {VarRef(kRes)}),
+        });
+
+        eobjparse::sections::ExtendedAttributes attrs;
+        attrs.present = true;
+        attrs.Add({.targetId = kBareStatic, .targetKind = AttrKind::DllCommand, .name = "静态调用", .value = "真"});
+        attrs.Add({.targetId = kBareStatic, .targetKind = AttrKind::DllCommand, .name = "调用约定", .value = "C调用"});
+        attrs.Add({.targetId = kForceDyn,   .targetKind = AttrKind::DllCommand, .name = "static_link", .value = "假"});
+
+        const auto ep32 = Emit(m, env.libs(), {mainId}, false, &attrs);
+        CHECK(Has(ep32.llvmModule, "declare i32 @\"mylib_Add\"(i32, i32)"));
+        CHECK(Has(ep32.llvmModule, "declare x86_stdcallcc i32 @\"extra_sub\"(i32)"));
+        CHECK(Has(ep32.llvmModule, "declare x86_stdcallcc i32 @\"\\01_old_fn@4\"(i32)"));
+        CHECK(ep32.staticLibraryLists.size() == 3u);
+        CHECK(ep32.dllIds.size() == 1u && ep32.dllIds[0] == kForceDyn);
+
+        const auto epLin = Emit(m, env.libs(), {mainId}, true, &attrs, false, true,
+                                eobjparse::sections::CompileTarget::LinuxConsole);
+        CHECK(Has(epLin.llvmModule, "declare i32 @\"mylib_Add\"(i32, i32)"));
+        CHECK(Has(epLin.llvmModule, "declare i32 @\"extra_sub\"(i32)"));
+        CHECK(epLin.staticLibraryLists.size() == 3u);
+        CHECK(epLin.dllIds.size() == 1u && epLin.dllIds[0] == kForceDyn);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2161,6 +2480,7 @@ int main() {
         TestFlagsWarningsTargetSpecsAndDebugInfo();
         TestBatchRealWorldCompatibilityFixes();
         TestStructPackLayoutReadWriteMemAndVarAddr();
+        TestCallingConventionAndStaticArchiveIr();
     } catch (const std::exception& e) {
         std::cerr << "UNCAUGHT EXCEPTION: " << e.what() << '\n';
         return 1;

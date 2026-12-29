@@ -9,8 +9,29 @@ namespace {
 
 constexpr int year_combo = 1019, month_combo = 1020;
 constexpr int first_combo_year = 1902, last_combo_year = 2047;
-constexpr int header_height = 26, weekday_height = 24, footer_height = 23;
+constexpr int header_height = 30, weekday_height = 20, footer_height = 20;
 constexpr UINT dispatch_event = WM_APP + 1;
+
+// 原版农历日期支持库（CnCalendar）的配色方案。
+constexpr COLORREF header_bg_color = RGB(134, 138, 183);
+constexpr COLORREF header_text_color = RGB(255, 255, 255);
+constexpr COLORREF bar_bg_color = RGB(41, 109, 180);
+constexpr COLORREF weekday_text_color = RGB(255, 255, 255);
+constexpr COLORREF weekend_text_color = RGB(0, 255, 255);
+constexpr COLORREF cell_bg_color = RGB(255, 250, 192);
+constexpr COLORREF outside_bg_color = RGB(212, 216, 215);
+constexpr COLORREF selected_bg_color = RGB(143, 234, 122);
+constexpr COLORREF hovered_bg_color = RGB(204, 232, 255);
+constexpr COLORREF lunar_text_color = RGB(255, 0, 0);
+constexpr COLORREF selected_lunar_text_color = RGB(0, 0, 255);
+constexpr COLORREF solar_text_color = RGB(0, 0, 0);
+constexpr COLORREF border_color = RGB(0, 0, 255);
+constexpr COLORREF footer_text_color = RGB(255, 255, 255);
+
+constexpr std::wstring_view solar_month_names[] = {
+    L"一月", L"二月", L"三月", L"四月", L"五月", L"六月",
+    L"七月", L"八月", L"九月", L"十月", L"十一月", L"十二月",
+};
 
 RECT client(HWND hwnd) {
     RECT rect{};
@@ -19,20 +40,40 @@ RECT client(HWND hwnd) {
 }
 
 RECT grid_rect(RECT rect, bool header) {
-    rect.top += weekday_height + (header ? header_height : 0);
+    rect.top = std::min<LONG>(rect.bottom, rect.top + weekday_height + (header ? header_height : 0));
     rect.bottom = std::max(rect.top, rect.bottom - footer_height);
     return rect;
 }
 
+LONG column_x(RECT grid, int column) {
+    const LONG span = std::max<LONG>(0, grid.right - grid.left - 1);
+    return grid.left + span * column / 7;
+}
+
+LONG row_y(RECT grid, int row) {
+    const LONG span = std::max<LONG>(0, grid.bottom - grid.top);
+    return grid.top + span * row / 6;
+}
+
 RECT cell_rect(RECT grid, int index) {
     const int row = index / 7, column = index % 7;
-    const LONG width = grid.right - grid.left, height = grid.bottom - grid.top;
-    return {grid.left + width * column / 7, grid.top + height * row / 6,
-        grid.left + width * (column + 1) / 7, grid.top + height * (row + 1) / 6};
+    return {column_x(grid, column), row_y(grid, row), column_x(grid, column + 1), row_y(grid, row + 1)};
+}
+
+void fill_solid(HDC dc, RECT rect, COLORREF color) {
+    if (rect.right <= rect.left || rect.bottom <= rect.top)
+        return;
+    SetBkColor(dc, color);
+    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &rect, nullptr, 0, nullptr);
+}
+
+void draw_line(HDC dc, LONG x1, LONG y1, LONG x2, LONG y2) {
+    MoveToEx(dc, x1, y1, nullptr);
+    LineTo(dc, x2, y2);
 }
 
 void draw_text(HDC dc, std::wstring_view text, RECT rect, UINT flags) {
-    if (!text.empty())
+    if (!text.empty() && rect.right > rect.left && rect.bottom > rect.top)
         DrawTextW(dc, text.data(), static_cast<int>(text.size()), &rect, flags | DT_NOPREFIX);
 }
 
@@ -64,7 +105,7 @@ int combo_value(HWND combo) {
 void CalendarControl::create_header(HWND host) {
     const auto make_combo = [host](int id, int left, int width) {
         HWND combo = CreateWindowExW(0, WC_COMBOBOXW, L"", WS_TABSTOP | WS_CHILD | WS_VSCROLL | CBS_DROPDOWNLIST,
-            left, 2, width, 250, host, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+            left, 4, width, 250, host, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
             GetModuleHandleW(nullptr), nullptr);
         if (!combo)
             throw std::runtime_error("无法创建农历年月选择框");
@@ -72,7 +113,7 @@ void CalendarControl::create_header(HWND host) {
         return combo;
     };
     years_ = make_combo(year_combo, 4, 101);
-    months_ = make_combo(month_combo, 109, 72);
+    months_ = make_combo(month_combo, 109, 60);
     listed_year_ = 0;
     update_header();
 }
@@ -97,7 +138,7 @@ void CalendarControl::update_header() {
         SendMessageW(months_, CB_RESETCONTENT, 0, 0);
         const auto leap = solar ? 0 : leap_month(year);
         for (int current = 1; current <= 12; ++current) {
-            add_combo(months_, solar ? std::to_wstring(current) + L"月" : lunar_month_text(current, false), current);
+            add_combo(months_, solar ? std::wstring{solar_month_names[current - 1]} : lunar_month_text(current, false), current);
             if (current == leap)
                 add_combo(months_, lunar_month_text(current, true), -current);
         }
@@ -166,6 +207,7 @@ std::optional<CalendarControl::Cell> CalendarControl::hit_date(HWND host, LPARAM
 Reply CalendarControl::calendar_message(HWND host, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
     case WM_PAINT: paint_calendar(host); return 0;
+    case WM_PRINTCLIENT: paint_calendar(host, reinterpret_cast<HDC>(w)); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_SIZE: InvalidateRect(host, nullptr, FALSE); return 0;
     case WM_COMMAND:
@@ -229,81 +271,162 @@ Reply CalendarControl::calendar_message(HWND host, UINT msg, WPARAM w, LPARAM l)
     return {};
 }
 
-void CalendarControl::paint_date_box() {
+void CalendarControl::paint_date_box(HDC target) {
     const auto text = date_caption();
     PAINTSTRUCT paint{};
-    HDC dc = BeginPaint(window, &paint);
+    HDC dc = target ? target : BeginPaint(window, &paint);
+    if (!dc)
+        return;
+    const int saved_dc = SaveDC(dc);
     RECT bounds = client(window);
     FillRect(dc, &bounds, GetSysColorBrush(COLOR_WINDOW));
     bounds.left += 3;
     bounds.right = std::max(bounds.left, bounds.right - 24);
-    auto old_font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, GetSysColor(IsWindowEnabled(window) ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
     draw_text(dc, text, bounds, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    SelectObject(dc, old_font);
-    EndPaint(window, &paint);
+    if (saved_dc)
+        RestoreDC(dc, saved_dc);
+    if (!target)
+        EndPaint(window, &paint);
 }
 
-void CalendarControl::paint_calendar(HWND host) {
-    constexpr std::wstring_view weekdays[] = {L"一", L"二", L"三", L"四", L"五", L"六", L"日"};
+void CalendarControl::paint_calendar(HWND host, HDC target) {
+    constexpr std::wstring_view long_weekdays[] = {
+        L"星期一", L"星期二", L"星期三", L"星期四", L"星期五", L"星期六", L"星期日",
+    };
+    constexpr std::wstring_view short_weekdays[] = {L"一", L"二", L"三", L"四", L"五", L"六", L"日"};
+
+    RECT bounds = client(host);
+    PAINTSTRUCT paint{};
+    HDC screen = target ? target : BeginPaint(host, &paint);
+    if (!screen)
+        return;
+    if (bounds.right <= 0 || bounds.bottom <= 0) {
+        if (!target)
+            EndPaint(host, &paint);
+        return;
+    }
+
     const auto cells = month_cells();
     const auto caption = date_caption();
-    RECT bounds = client(host);
     const bool header = !month_view() || saved_.show_header;
+    const LONG header_bottom = header ? std::min<LONG>(header_height, bounds.bottom) : 0;
     RECT grid = grid_rect(bounds, header);
-    PAINTSTRUCT paint{};
-    HDC screen = BeginPaint(host, &paint);
-    HDC buffer = CreateCompatibleDC(screen);
+
+    HDC buffer = target ? nullptr : CreateCompatibleDC(screen);
     HBITMAP bitmap = buffer ? CreateCompatibleBitmap(screen, bounds.right, bounds.bottom) : nullptr;
     HGDIOBJ old_bitmap = bitmap ? SelectObject(buffer, bitmap) : nullptr;
     HDC dc = old_bitmap ? buffer : screen;
-    FillRect(dc, &bounds, GetSysColorBrush(COLOR_WINDOW));
-    auto old_font = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+    const int saved_dc = SaveDC(dc);
+
+    fill_solid(dc, bounds, outside_bg_color);
+    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
     SetBkMode(dc, TRANSPARENT);
     constexpr auto center = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
 
-    const RECT heading{0, header ? header_height : 0, bounds.right, grid.top};
-    FillRect(dc, &heading, GetSysColorBrush(COLOR_BTNFACE));
-    SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
-    for (int column = 0; column < 7; ++column) {
-        const auto cell = cell_rect(grid, column);
-        draw_text(dc, weekdays[column], {cell.left, heading.top, cell.right, heading.bottom}, center);
+    if (header) {
+        const RECT top_bar{0, 0, bounds.right, header_bottom};
+        fill_solid(dc, top_bar, header_bg_color);
+        const RECT title_rect{174, 0, std::max<LONG>(174, bounds.right - 6), header_bottom};
+        SetTextColor(dc, header_text_color);
+        const auto status = hovered_
+            ? format_date(ole_date(*hovered_, 23, 59, 59), edk::os::to_wide(saved_.format))
+            : caption;
+        draw_text(dc, status, title_rect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
+    const RECT heading{0, header_bottom, bounds.right, grid.top};
+    fill_solid(dc, heading, bar_bg_color);
+    const bool use_long_weekday = (bounds.right / 7) >= 40;
+    const auto& weekdays = use_long_weekday ? long_weekdays : short_weekdays;
+    for (int column = 0; column < 7; ++column) {
+        const auto cell = cell_rect(grid, column);
+        SetTextColor(dc, column >= 5 ? weekend_text_color : weekday_text_color);
+        draw_text(dc, weekdays[column], {cell.left, heading.top + 1, cell.right, heading.bottom}, center);
+    }
+
+    std::wstring footer_terms;
     for (int index = 0; index < static_cast<int>(cells.size()); ++index) {
         const auto& cell = cells[index];
-        RECT rect = cell_rect(grid, index);
+        const RECT rect = cell_rect(grid, index);
         const bool chosen = cell.day == date_;
-        if (chosen)
-            FillRect(dc, &rect, GetSysColorBrush(COLOR_HIGHLIGHT));
-        else if (hovered_ == cell.day)
-            FillRect(dc, &rect, GetSysColorBrush(COLOR_BTNFACE));
-        FrameRect(dc, &rect, GetSysColorBrush(COLOR_3DLIGHT));
+        const bool hovered = !chosen && hovered_ == cell.day;
+        const COLORREF bg = chosen ? selected_bg_color
+            : hovered ? hovered_bg_color
+            : cell.current_month ? cell_bg_color
+            : outside_bg_color;
+        fill_solid(dc, rect, bg);
+
         if (!cell.day.day)
             continue;
-        SetTextColor(dc, GetSysColor(chosen ? COLOR_HIGHLIGHTTEXT : cell.current_month ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
-        const auto main_text = std::to_wstring(solar_view() ? cell.day.day : cell.lunar.day);
-        if (rect.bottom - rect.top >= 26) {
-            const LONG split = (rect.top + rect.bottom) / 2;
-            draw_text(dc, main_text, {rect.left, rect.top, rect.right, split}, center);
-            auto term = solar_term_text(cell.day);
-            std::wstring caption = term.empty()
-                ? solar_view() ? (cell.lunar.day == 1 ? lunar_month_text(cell.lunar.month, cell.lunar.leap)
-                    : lunar_day_text(cell.lunar.day))
-                    : std::to_wstring(cell.day.month) + L"-" + std::to_wstring(cell.day.day)
-                : std::wstring(term);
-            draw_text(dc, caption, {rect.left, split, rect.right, rect.bottom}, center | DT_END_ELLIPSIS);
+
+        if (cell.current_month && cell.lunar.day > 0) {
+            if (const auto term = solar_term_text(cell.day); !term.empty()) {
+                if (!footer_terms.empty())
+                    footer_terms.append(L"  ");
+                footer_terms.append(lunar_day_text(cell.lunar.day));
+                footer_terms.append(term);
+            }
+        }
+
+        const std::wstring lunar_text = cell.lunar.day == 1
+            ? lunar_month_text(cell.lunar.month, cell.lunar.leap)
+            : lunar_day_text(cell.lunar.day);
+        const std::wstring solar_text = cell.day.day == 1
+            ? std::to_wstring(cell.day.month) + L"." + std::to_wstring(cell.day.day)
+            : std::to_wstring(cell.day.day);
+
+        const RECT inner{rect.left + 1, rect.top + 1, rect.right, rect.bottom};
+        if (inner.bottom - inner.top >= 22) {
+            const LONG split = inner.top + (inner.bottom - inner.top + 1) / 2;
+            SetTextColor(dc, chosen ? selected_lunar_text_color : lunar_text_color);
+            draw_text(dc, lunar_text, {inner.left, inner.top, inner.right, split}, center | DT_END_ELLIPSIS);
+            SetTextColor(dc, solar_text_color);
+            draw_text(dc, solar_text, {inner.left, split, inner.right, inner.bottom}, center);
         } else {
-            draw_text(dc, main_text, rect, center);
+            SetTextColor(dc, chosen ? selected_lunar_text_color : solar_text_color);
+            draw_text(dc, solar_view() ? solar_text : lunar_text, inner, center);
         }
     }
 
-    RECT footer{4, grid.bottom, bounds.right - 4, bounds.bottom};
-    SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
-    const auto status = hovered_ ? format_date(ole_date(*hovered_, 23, 59, 59), edk::os::to_wide(saved_.format)) : caption;
-    draw_text(dc, status, footer, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-    SelectObject(dc, old_font);
+    const RECT footer_bg{0, grid.bottom, bounds.right, bounds.bottom};
+    fill_solid(dc, footer_bg, bar_bg_color);
+    const RECT footer_text_rect{
+        5, grid.bottom + 1,
+        std::max<LONG>(5, bounds.right - 5),
+        std::max<LONG>(grid.bottom + 1, bounds.bottom - 1),
+    };
+    SetTextColor(dc, footer_text_color);
+    draw_text(dc, footer_terms, footer_text_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    HPEN border_pen = CreatePen(PS_SOLID, 1, border_color);
+    if (border_pen) {
+        SelectObject(dc, border_pen);
+        const LONG right_edge = bounds.right - 1;
+        const LONG bottom_edge = bounds.bottom - 1;
+        // 星期栏、日期网格和底部节气栏的外框线。
+        draw_line(dc, 0, header_bottom, bounds.right, header_bottom);
+        draw_line(dc, 0, bottom_edge, bounds.right, bottom_edge);
+        draw_line(dc, 0, header_bottom, 0, bounds.bottom);
+        draw_line(dc, right_edge, header_bottom, right_edge, bounds.bottom);
+        // 星期栏底线、网格横线、底部节气栏顶线。
+        for (int row = 0; row <= 6; ++row) {
+            const LONG y = row_y(grid, row);
+            draw_line(dc, 0, y, bounds.right, y);
+        }
+        // 网格内部竖线。
+        for (int column = 1; column < 7; ++column) {
+            const LONG x = column_x(grid, column);
+            draw_line(dc, x, grid.top, x, grid.bottom + 1);
+        }
+    }
+
+    if (saved_dc)
+        RestoreDC(dc, saved_dc);
+    if (border_pen)
+        DeleteObject(border_pen);
     if (old_bitmap) {
         BitBlt(screen, 0, 0, bounds.right, bounds.bottom, buffer, 0, 0, SRCCOPY);
         SelectObject(buffer, old_bitmap);
@@ -312,7 +435,8 @@ void CalendarControl::paint_calendar(HWND host) {
         DeleteObject(bitmap);
     if (buffer)
         DeleteDC(buffer);
-    EndPaint(host, &paint);
+    if (!target)
+        EndPaint(host, &paint);
 }
 
 } // namespace cncalendar

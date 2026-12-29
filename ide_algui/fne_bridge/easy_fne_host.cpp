@@ -1217,6 +1217,193 @@ struct GridDotBrushCache {
     }
 };
 
+POINT compute_offscreen_host_pos(int32_t w, int32_t h) {
+    // 禁止使用 (-32000, -32000)：该坐标既是 Windows 最小化哨兵，
+    // 在 96-DPI 虚拟化与多屏负坐标桌面下经 DPI 放大还可能溢出 int16 范围，
+    // 导致 DWM/PrintWindow 跳过子组件合成并呈现纯黑矩形。
+    const int32_t vx = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int32_t vy = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int32_t vw = std::max<int32_t>(::GetSystemMetrics(SM_CXVIRTUALSCREEN), 1920);
+    const int32_t vh = std::max<int32_t>(::GetSystemMetrics(SM_CYVIRTUALSCREEN), 1080);
+    constexpr int32_t kSafeLimit = 15000;
+    const int32_t right_x = vx + vw + 1024;
+    if (right_x >= 0 && right_x + w <= kSafeLimit && vy >= -kSafeLimit && vy + h <= kSafeLimit) {
+        return POINT{right_x, std::max<int32_t>(0, vy)};
+    }
+    const int32_t bottom_y = vy + vh + 1024;
+    if (bottom_y >= 0 && bottom_y + h <= kSafeLimit) {
+        return POINT{0, bottom_y};
+    }
+    return POINT{-12000, -12000};
+}
+
+bool is_dib_rect_all_black(const uint32_t* dib, int32_t dib_w, int32_t dib_h,
+                           int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    x0 = std::clamp(x0, 0, dib_w);
+    y0 = std::clamp(y0, 0, dib_h);
+    x1 = std::clamp(x1, 0, dib_w);
+    y1 = std::clamp(y1, 0, dib_h);
+    if (x1 - x0 < 2 || y1 - y0 < 2) return false;
+    for (int32_t y = y0; y < y1; ++y) {
+        const uint32_t* row = dib + static_cast<size_t>(y) * static_cast<size_t>(dib_w);
+        for (int32_t x = x0; x < x1; ++x) {
+            if ((row[x] & 0x00FFFFFFu) != 0u) return false;
+        }
+    }
+    return true;
+}
+
+uint64_t hash_dib_rect(const uint32_t* dib, int32_t dib_w, int32_t dib_h,
+                       int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+    x0 = std::clamp(x0, 0, dib_w);
+    y0 = std::clamp(y0, 0, dib_h);
+    x1 = std::clamp(x1, 0, dib_w);
+    y1 = std::clamp(y1, 0, dib_h);
+    uint64_t h = 14695981039346656037ull;
+    for (int32_t y = y0; y < y1; ++y) {
+        const uint32_t* row = dib + static_cast<size_t>(y) * static_cast<size_t>(dib_w);
+        for (int32_t x = x0; x < x1; ++x) {
+            h ^= static_cast<uint64_t>(row[x] & 0x00FFFFFFu);
+            h *= 1099511628211ull;
+        }
+    }
+    return h;
+}
+
+void paint_children_pure_gdi_rec(HWND parent, const RECT& form_wr, const RECT& clip_screen,
+                                 HDC mem_dc, const uint32_t* dib,
+                                 HDC fb_dc, const uint32_t* fb_bits, bool fb_valid,
+                                 int32_t dib_w, int32_t dib_h, int depth = 0) {
+    if (!parent || depth > 16) return;
+    HWND first = ::GetWindow(parent, GW_CHILD);
+    if (!first) return;
+    for (HWND hw = ::GetWindow(first, GW_HWNDLAST); hw && ::GetParent(hw) == parent;
+         hw = ::GetWindow(hw, GW_HWNDPREV)) {
+        if (!::IsWindow(hw) || !::IsWindowVisible(hw)) continue;
+        RECT wr{};
+        if (!::GetWindowRect(hw, &wr)) continue;
+        RECT vis{};
+        if (!::IntersectRect(&vis, &wr, &clip_screen)) continue;
+        const int32_t x0 = std::clamp<int32_t>(vis.left - form_wr.left, 0, dib_w);
+        const int32_t y0 = std::clamp<int32_t>(vis.top - form_wr.top, 0, dib_h);
+        const int32_t x1 = std::clamp<int32_t>(vis.right - form_wr.left, 0, dib_w);
+        const int32_t y1 = std::clamp<int32_t>(vis.bottom - form_wr.top, 0, dib_h);
+        if (x1 <= x0 || y1 <= y0) continue;
+
+        // 单独计算客户区矩形并校验客户区哈希，避免仅有 3D 非客户区边框的 WM_PAINT-only 控件（如农历日期框）误判为已绘制。
+        int32_t cx0 = x0, cy0 = y0, cx1 = x1, cy1 = y1;
+        RECT child_clip_screen = vis;
+        RECT cr{};
+        POINT c0{0, 0};
+        if (::GetClientRect(hw, &cr) && ::ClientToScreen(hw, &c0)) {
+            RECT cli_screen{c0.x + cr.left, c0.y + cr.top, c0.x + cr.right, c0.y + cr.bottom};
+            RECT cli_vis{};
+            if (::IntersectRect(&cli_vis, &cli_screen, &vis)) {
+                child_clip_screen = cli_vis;
+                const int32_t tx0 = std::clamp<int32_t>(cli_vis.left - form_wr.left, 0, dib_w);
+                const int32_t ty0 = std::clamp<int32_t>(cli_vis.top - form_wr.top, 0, dib_h);
+                const int32_t tx1 = std::clamp<int32_t>(cli_vis.right - form_wr.left, 0, dib_w);
+                const int32_t ty1 = std::clamp<int32_t>(cli_vis.bottom - form_wr.top, 0, dib_h);
+                if (tx1 > tx0 && ty1 > ty0) {
+                    cx0 = tx0; cy0 = ty0; cx1 = tx1; cy1 = ty1;
+                }
+            }
+        }
+
+        const uint64_t before_hash = hash_dib_rect(dib, dib_w, dib_h, cx0, cy0, cx1, cy1);
+        const int saved = ::SaveDC(mem_dc);
+        ::IntersectClipRect(mem_dc, x0, y0, x1, y1);
+        ::SetViewportOrgEx(mem_dc, wr.left - form_wr.left, wr.top - form_wr.top, nullptr);
+        ::SendMessageW(hw, WM_PRINT, reinterpret_cast<WPARAM>(mem_dc),
+                       PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CLIENT);
+        if (saved) ::RestoreDC(mem_dc, saved);
+        ::GdiFlush();
+
+        const uint64_t after_hash = hash_dib_rect(dib, dib_w, dib_h, cx0, cy0, cx1, cy1);
+        if (after_hash == before_hash && fb_valid && fb_dc && fb_bits) {
+            if (!is_dib_rect_all_black(fb_bits, dib_w, dib_h, cx0, cy0, cx1, cy1)) {
+                const uint64_t fb_hash = hash_dib_rect(fb_bits, dib_w, dib_h, cx0, cy0, cx1, cy1);
+                if (fb_hash != before_hash) {
+                    ::BitBlt(mem_dc, cx0, cy0, cx1 - cx0, cy1 - cy0, fb_dc, cx0, cy0, SRCCOPY);
+                    ::GdiFlush();
+                }
+            }
+        }
+
+        // 严格按底到顶 Z 序递归绘制容器内子控件以及原生复合子控件（如表头 SysHeader32、组合框 EDIT、农历框按钮）
+        if (::GetWindow(hw, GW_CHILD) != nullptr && !::IsRectEmpty(&child_clip_screen)) {
+            paint_children_pure_gdi_rec(hw, form_wr, child_clip_screen, mem_dc, dib,
+                                        fb_dc, fb_bits, fb_valid, dib_w, dib_h, depth + 1);
+        }
+    }
+}
+
+bool render_form_pure_gdi(LiveForm& form, HWND target, HDC mem_dc, void* dib_raw,
+                          HDC fb_dc, void* fb_raw, int32_t w, int32_t h) {
+    if (!target || !mem_dc || !dib_raw || w <= 0 || h <= 0) return false;
+    const auto* dib = static_cast<const uint32_t*>(dib_raw);
+    const auto* fb_bits = static_cast<const uint32_t*>(fb_raw);
+
+    // 1. 先用 PrintWindow(target) 采集一份到 fb_dc：保留激活态蓝色标题栏、边框、设计菜单栏，
+    //    同时为极少数仅处理 WM_PAINT 的第三方自定义控件（如农历日期框/图形）保留客户区回退快照。
+    bool fb_valid = false;
+    if (fb_dc && fb_raw) {
+        std::memset(fb_raw, 0x00, static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+        if (::PrintWindow(target, fb_dc, 0) != FALSE) {
+            ::GdiFlush();
+            if (!is_dib_rect_all_black(fb_bits, w, h, 0, 0, w, h)) {
+                ::BitBlt(mem_dc, 0, 0, w, h, fb_dc, 0, 0, SRCCOPY);
+                ::GdiFlush();
+                fb_valid = true;
+            }
+        }
+    }
+    if (!fb_valid) {
+        const bool prev_flush = form.flushing_children;
+        form.flushing_children = true;
+        ::SendMessageW(target, WM_PRINT, reinterpret_cast<WPARAM>(mem_dc),
+                       PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CLIENT);
+        form.flushing_children = prev_flush;
+        ::GdiFlush();
+    }
+
+    RECT form_wr{};
+    if (!::GetWindowRect(target, &form_wr)) return true;
+    RECT form_clip = form_wr;
+    RECT cr{};
+    POINT c0{0, 0};
+    int32_t cli_x = 0, cli_y = 0, cli_w = w, cli_h = h;
+    if (::GetClientRect(target, &cr) && ::ClientToScreen(target, &c0)) {
+        RECT cli_screen{c0.x + cr.left, c0.y + cr.top, c0.x + cr.right, c0.y + cr.bottom};
+        ::IntersectRect(&form_clip, &form_wr, &cli_screen);
+        cli_x = static_cast<int32_t>(c0.x - form_wr.left);
+        cli_y = static_cast<int32_t>(c0.y - form_wr.top);
+        cli_w = static_cast<int32_t>(cr.right - cr.left);
+        cli_h = static_cast<int32_t>(cr.bottom - cr.top);
+    }
+
+    // 2. 用纯 CPU WM_PRINTCLIENT 重刷窗体客户区干净底色与 8x8 网格点：
+    //    保留第 1 步的激活蓝标题栏与设计菜单栏，同时彻底清除多屏下 PrintWindow 留下的
+    //    WS_CLIPCHILDREN 纯黑镂空或旧帧残留，为透明标签/分组框/圆角按钮提供干净画布。
+    if (cli_w > 0 && cli_h > 0) {
+        const bool prev_flush = form.flushing_children;
+        form.flushing_children = true;
+        const int saved = ::SaveDC(mem_dc);
+        ::IntersectClipRect(mem_dc, cli_x, cli_y, cli_x + cli_w, cli_y + cli_h);
+        ::SetViewportOrgEx(mem_dc, cli_x, cli_y, nullptr);
+        ::SendMessageW(target, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(mem_dc), PRF_CLIENT);
+        if (saved) ::RestoreDC(mem_dc, saved);
+        form.flushing_children = prev_flush;
+        ::GdiFlush();
+    }
+
+    // 3. 严格按底到顶 Z 序对所有可见子控件执行纯 CPU WM_PRINT，
+    //    彻底摆脱多屏/混合 DPI 离屏 DWM 重定向依赖（新增/拖动/重载全部实时清晰可见）。
+    paint_children_pure_gdi_rec(target, form_wr, form_clip, mem_dc, dib,
+                                fb_dc, fb_bits, fb_valid, w, h, 0);
+    return true;
+}
+
 LRESULT CALLBACK offscreen_form_host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == kDesignerPaintMsg) {
         // 原版 e.exe 0x519A00：krnln.fne 画完设计窗体背景后回调，此处直接绘制 8x8 黑色点阵
@@ -2033,6 +2220,13 @@ struct ServerState {
     int32_t                                             dib_w = 0;
     int32_t                                             dib_h = 0;
 
+    HDC                                                 fb_dc = nullptr;
+    HBITMAP                                             fb_dib = nullptr;
+    HGDIOBJ                                             fb_old_bmp = nullptr;
+    void*                                               fb_bits = nullptr;
+    int32_t                                             fb_w = 0;
+    int32_t                                             fb_h = 0;
+
     void ensure_dib(int32_t w, int32_t h) {
         if (dib && dib_w == w && dib_h == h) return;
         if (mem_dc && old_bmp) ::SelectObject(mem_dc, old_bmp);
@@ -2051,6 +2245,24 @@ struct ServerState {
         dib_h = h;
     }
 
+    void ensure_fb_dib(int32_t w, int32_t h) {
+        if (fb_dib && fb_w == w && fb_h == h) return;
+        if (fb_dc && fb_old_bmp) ::SelectObject(fb_dc, fb_old_bmp);
+        if (fb_dib) { ::DeleteObject(fb_dib); fb_dib = nullptr; }
+        if (!fb_dc) fb_dc = ::CreateCompatibleDC(nullptr);
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        fb_dib = ::CreateDIBSection(fb_dc, &bmi, DIB_RGB_COLORS, &fb_bits, nullptr, 0);
+        fb_old_bmp = ::SelectObject(fb_dc, fb_dib);
+        fb_w = w;
+        fb_h = h;
+    }
+
     LiveForm* find_form(uint32_t form_id) {
         auto it = forms.find(form_id);
         return it == forms.end() ? nullptr : it->second.get();
@@ -2058,6 +2270,9 @@ struct ServerState {
 
     ~ServerState() {
         forms.clear();
+        if (fb_dc && fb_old_bmp) ::SelectObject(fb_dc, fb_old_bmp);
+        if (fb_dib) ::DeleteObject(fb_dib);
+        if (fb_dc) ::DeleteDC(fb_dc);
         if (mem_dc && old_bmp) ::SelectObject(mem_dc, old_bmp);
         if (dib) ::DeleteObject(dib);
         if (mem_dc) ::DeleteDC(mem_dc);
@@ -3143,11 +3358,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 form->show_grid = show_grid;
                 form->grid_w = grid_w > 0 ? grid_w : 8;
                 form->grid_h = grid_h > 0 ? grid_h : 8;
+                const POINT host_pos = compute_offscreen_host_pos(w, h);
                 form->host_hwnd = ::CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     L"EasyCoreFneOffscreenHost", L"",
                     WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                    -32000, -32000, w, h, nullptr, nullptr, state.hinst, nullptr);
+                    host_pos.x, host_pos.y, w, h, nullptr, nullptr, state.hinst, nullptr);
                 if (!form->host_hwnd) {
                     send_error(pipe, hdr.op, hdr.seq, -3, elapsed_us(), "创建离屏宿主窗体失败");
                     break;
@@ -3324,11 +3540,12 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 form->grid_w = grid_w > 0 ? grid_w : 8;
                 form->grid_h = grid_h > 0 ? grid_h : 8;
                 form->has_loaded_props = !root.props.empty();
+                const POINT host_pos = compute_offscreen_host_pos(rw, rh);
                 form->host_hwnd = ::CreateWindowExW(
                     WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     L"EasyCoreFneOffscreenHost", L"",
                     WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                    -32000, -32000, rw, rh, nullptr, nullptr, state.hinst, nullptr);
+                    host_pos.x, host_pos.y, rw, rh, nullptr, nullptr, state.hinst, nullptr);
                 if (!form->host_hwnd) {
                     send_error(pipe, hdr.op, hdr.seq, -3, elapsed_us(), "创建离屏宿主窗体失败");
                     break;
@@ -3564,7 +3781,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 form->grid_h = eff_gh;
                 if (size_changed || grid_changed || title_changed) {
                     if (size_changed) {
-                        ::MoveWindow(form->host_hwnd, -32000, -32000, w, h, TRUE);
+                        const POINT host_pos = compute_offscreen_host_pos(w, h);
+                        ::MoveWindow(form->host_hwnd, host_pos.x, host_pos.y, w, h, TRUE);
                     }
                     HWND fhwnd = form->units.front().hwnd;
                     if (fhwnd && ::IsWindow(fhwnd)) {
@@ -3772,7 +3990,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 auto& u = form->units[unit_index];
                 u.left = x; u.top = y; u.width = w; u.height = h;
                 if (u.hwnd && ::IsWindow(u.hwnd)) {
-                    ::MoveWindow(u.hwnd, x, y, w, h, FALSE);
+                    ::MoveWindow(u.hwnd, x, y, w, h, TRUE);
                     if (is_win32_auto_dock_control(u.hwnd)) {
                         ::SendMessageW(u.hwnd, WM_SIZE, 0, 0);
                     }
@@ -3802,7 +4020,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     auto& u = form->units[unit_index];
                     u.left = x; u.top = y; u.width = w; u.height = h;
                     if (u.hwnd && ::IsWindow(u.hwnd)) {
-                        ::MoveWindow(u.hwnd, x, y, w, h, FALSE);
+                        ::MoveWindow(u.hwnd, x, y, w, h, TRUE);
                         if (is_win32_auto_dock_control(u.hwnd)) {
                             ::SendMessageW(u.hwnd, WM_SIZE, 0, 0);
                         }
@@ -4004,7 +4222,8 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                                 if (prop_index == 2) { u.width = std::max<int32_t>(120, v); form->width = u.width; }
                                 else { u.height = std::max<int32_t>(100, v); form->height = u.height; }
                                 if (form->host_hwnd && ::IsWindow(form->host_hwnd)) {
-                                    ::MoveWindow(form->host_hwnd, -32000, -32000, form->width, form->height, TRUE);
+                                    const POINT host_pos = compute_offscreen_host_pos(form->width, form->height);
+                                    ::MoveWindow(form->host_hwnd, host_pos.x, host_pos.y, form->width, form->height, TRUE);
                                 }
                                 if (u.hwnd && ::IsWindow(u.hwnd)) {
                                     ::MoveWindow(u.hwnd, 0, 0, form->width, form->height, TRUE);
@@ -4688,7 +4907,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         }
                     }
                 }
-                const BOOL printed = ::PrintWindow(target, state.mem_dc, 0);
+                // 纯 CPU WM_PRINT 渲染窗体与全部可见子控件树，彻底绕开多屏/混合 DPI 下 DWM
+                // 离屏重定向表面导致的子控件变黑及新增/拖动后变透明问题；对仅处理 WM_PAINT 的
+                // 第三方自定义控件再按需走懒加载 PrintWindow 回退拷贝。
+                state.ensure_fb_dib(w, h);
+                const BOOL printed = render_form_pure_gdi(
+                    *form, target, state.mem_dc, state.dib_bits, state.fb_dc, state.fb_bits, w, h)
+                    ? TRUE : FALSE;
                 for (HWND hw : hidden_nonvisual) {
                     if (::IsWindow(hw)) {
                         ::SetWindowPos(hw, nullptr, 0, 0, 0, 0,
@@ -4703,6 +4928,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 }
                 // PrintWindow 已完成离屏整帧采集，清除之前 MoveWindow/RemoveUnit 遗留的无效区域，
                 // 避免空闲循环紧接着因旧 WM_PAINT 误报一次冗余的 kDesignerFrameDirty。
+                if (form->host_hwnd && ::IsWindow(form->host_hwnd)) {
+                    ::RedrawWindow(form->host_hwnd, nullptr, nullptr, RDW_VALIDATE | RDW_ALLCHILDREN);
+                }
                 ::RedrawWindow(target, nullptr, nullptr, RDW_VALIDATE | RDW_ALLCHILDREN);
                 ::GdiFlush();
 

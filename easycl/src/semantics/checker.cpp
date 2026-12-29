@@ -653,16 +653,6 @@ void CheckCallOperands(const ProgramModel& model, u16 library, u32 id, std::opti
                 name + "DLL命令没有指定在Dll库中欲调用命令的名称。"));
             return;
         }
-        const std::string_view libraryName(dll->library.c_str());
-        if (libraryName.size() >= 4) {
-            std::string suffix(libraryName.substr(libraryName.size() - 4));
-            for (char& ch : suffix)
-                if (ch >= 'A' && ch <= 'Z')
-                    ch = static_cast<char>(ch + ('a' - 'A'));
-            if (suffix == ".obj" || suffix == ".lib")
-                result.diagnostics.push_back(Error("10144", where, "静态DLL命令" + name +
-                    "的所处库文件名“" + std::string(libraryName) + "”为lib或obj,不能动态编译。"));
-        }
         return;
     }
     const auto* builtin = command::CompilerKeyword(library, id, sdkReserved);
@@ -855,8 +845,9 @@ void CheckCallOperands(const ProgramModel& model, u16 library, u32 id, std::opti
                     "\"交换变量\"命令的两个变量参数的数据类型必须完全一致。"));
                 return;
             }
-            const auto leftWidth = left->array ? 1u : program::BuiltinSlotDwords(left->type);
-            const auto rightWidth = right->array ? 1u : program::BuiltinSlotDwords(right->type);
+            const u32 ptrDwords = result.targetPointer64 ? 2u : 1u;
+            const auto leftWidth = left->array ? ptrDwords : program::BuiltinSlotDwords(left->type, result.targetPointer64);
+            const auto rightWidth = right->array ? ptrDwords : program::BuiltinSlotDwords(right->type, result.targetPointer64);
             if (leftWidth && rightWidth && leftWidth != rightWidth) {
                 result.diagnostics.push_back(Error("10159", where,
                     "\"交换变量\"命令的两个变量参数的数据尺寸不一致。"));
@@ -1185,6 +1176,53 @@ IntegerTypeInfo IntegerTypeOf(u32 type, bool pointer64) {
     }
 }
 
+void CheckIntegerLiteralOverflow(const Argument& argument, u32 destination, const std::string& where,
+                                 CheckResult& result, u32 handlerId, u32 statementOffset) {
+    const auto dst = IntegerTypeOf(destination, result.targetPointer64);
+    if (!dst.bits) return;
+    bool negated = false;
+    const Argument* lit = &argument;
+    if (lit->kind == Argument::Kind::Call && lit->receiver.empty() && lit->args.size() == 1u) {
+        if (const auto* b = command::FindBuiltinCommand(lit->library, lit->command);
+            b && b->reserved == static_cast<u16>(command::ReservedCode::Negate)) {
+            negated = true;
+            lit = &lit->args.front();
+        }
+    }
+    bool overflow = false;
+    if (lit->kind == Argument::Kind::Number) {
+        const double v = negated ? -lit->number : lit->number;
+        if (!std::isfinite(v)) {
+            overflow = true;
+        } else {
+            const double tv = std::trunc(v);
+            if (dst.isUnsigned) {
+                overflow = !(tv >= 0.0 && tv < std::ldexp(1.0, static_cast<int>(dst.bits)));
+            } else {
+                const double limit = std::ldexp(1.0, static_cast<int>(dst.bits) - 1);
+                overflow = !(tv >= -limit && tv < limit);
+            }
+        }
+    } else if (lit->kind == Argument::Kind::UInt64) {
+        const u64 u = lit->integer;
+        if (negated) {
+            overflow = dst.isUnsigned ? (u != 0u) : (u > (u64{1} << (dst.bits - 1u)));
+        } else if (dst.isUnsigned) {
+            overflow = dst.bits < 64u && u >= (u64{1} << dst.bits);
+        } else {
+            overflow = u >= (u64{1} << (dst.bits - 1u));
+        }
+    } else {
+        return;
+    }
+    if (!overflow) return;
+    result.diagnostics.push_back(StatementWarning(
+        "D1012", where,
+        "数值字面量超出“" + std::string(program::BuiltinTypeName(destination)) +
+            "”表示范围，将发生溢出或截断。",
+        handlerId, statementOffset));
+}
+
 u32 ProcedureScalarType(const Argument* argument, const Scope& scope, const ProgramModel& model,
                         const LibraryCommandLookup& findLibraryCommand) {
     u32 source = 0;
@@ -1261,6 +1299,7 @@ std::optional<Diagnostic> CheckProcedureArguments(const ProgramModel& model, u32
             if (!source) continue;
             if (auto diagnostic = CheckScalarConversion(source, parameter.type, where))
                 return diagnostic;
+            CheckIntegerLiteralOverflow(arguments[index], parameter.type, where, result, handlerId, statementOffset);
             if (!result.targetPointer64 || source == parameter.type ||
                 arguments[index].kind == Argument::Kind::Number)
                 continue;
@@ -2181,7 +2220,7 @@ u32 AssignmentNumberType(double value) {
 
 void CheckDirectAssignment(const Argument& left, const Argument& right, const Scope& scope,
                            const ProgramModel& model, const std::string& where,
-                           CheckResult& result) {
+                           CheckResult& result, u32 handlerId = 0, u32 statementOffset = 0) {
     using Kind = Argument::Kind;
     using program::BuiltinType;
     using program::TypeId;
@@ -2190,6 +2229,8 @@ void CheckDirectAssignment(const Argument& left, const Argument& right, const Sc
     const auto* target = scope.FindById(left.id);
     if (!target || !target->type)
         return;
+    if (!target->array)
+        CheckIntegerLiteralOverflow(right, target->type, where, result, handlerId, statementOffset);
     u32 sourceType = 0;
     bool sourceArray = false;
     if (right.kind == Kind::Variable && right.accessors.empty()) {
@@ -2368,7 +2409,8 @@ void CheckStatements(const ProgramModel& model, const Handler& handler, const Sc
                      const DllRecordParameters& dllRecords, bool emitsCode, bool eventHandler, bool checkReturns,
                      std::vector<PendingCallbackDiagnostic>& callbackDiagnostics,
                      const LibraryNameLookup& findLibraryName, const CompileEvalContext& foldContext,
-                     const program::SourceIndex* sourceIndex = nullptr) {
+                     const program::SourceIndex* sourceIndex = nullptr,
+                     bool checkDeadLoop = true) {
     const std::string handlerWhere =
         "程序集 " + Quote(assemblyName) + " › 子程序 " +
         (handler.name.empty() ? HexId(handler.id) : Quote(handler.name));
@@ -2478,7 +2520,7 @@ void CheckStatements(const ProgramModel& model, const Handler& handler, const Sc
             if (withinLoop) {
                 const auto& loop = loops.back();
                 const bool tailMasked = (statement.flags & 0x20u) != 0u;
-                if (emitsCode && !loop.hasExit &&
+                if (checkDeadLoop && emitsCode && !loop.hasExit &&
                     (loop.alwaysRepeats || (!tailMasked && isTrueCondition(statement, command::ReservedCode::DoWhileTail))) &&
                     std::ranges::none_of(std::span(result.diagnostics).subspan(loop.firstDiagnostic),
                         [](const Diagnostic& diagnostic) { return diagnostic.severity == Severity::Error; }))
@@ -2534,7 +2576,9 @@ void CheckStatements(const ProgramModel& model, const Handler& handler, const Sc
                 const auto code = static_cast<command::ReservedCode>(command->reserved);
                 if (code == command::ReservedCode::Break)
                     loops.back().hasExit = true;
-                else if (code == command::ReservedCode::Return)
+                else if (code == command::ReservedCode::Return ||
+                         code == command::ReservedCode::End ||
+                         code == command::ReservedCode::ReturnError)
                     for (auto& loop : loops)
                         loop.hasExit = true;
             }
@@ -2614,6 +2658,8 @@ void CheckStatements(const ProgramModel& model, const Handler& handler, const Sc
             const auto* value = statement.arguments.empty() ? nullptr : &statement.arguments.front();
             if (auto diagnostic = CheckProcedureScalar(value, handler.resultType, scope, model, where, findLibraryCommand))
                 result.diagnostics.push_back(std::move(*diagnostic));
+            else if (value && handler.resultType)
+                CheckIntegerLiteralOverflow(*value, handler.resultType, where, result, handler.id, statement.offset);
         }
         const bool conditionCommand = reserved == ReservedCode::If ||
                                       reserved == ReservedCode::IfTrue ||
@@ -2634,12 +2680,18 @@ void CheckStatements(const ProgramModel& model, const Handler& handler, const Sc
         if (reserved == ReservedCode::Assign && statement.arguments.size() >= 1) {
             const Argument& left = statement.arguments[0];
             if (emitsCode && statement.arguments.size() == 2)
-                CheckDirectAssignment(left, statement.arguments[1], scope, model, where, result);
+                CheckDirectAssignment(left, statement.arguments[1], scope, model, where, result,
+                                      handler.id, statement.offset);
             if (left.kind != Argument::Kind::Variable &&
                 left.kind != Argument::Kind::Member && left.kind != Argument::Kind::Index &&
                 left.kind != Argument::Kind::Call)
                 result.diagnostics.push_back(
                     Error("D1006", where, "赋值左侧必须是变量或可写引用"));
+        } else if (emitsCode && reserved == ReservedCode::AssignChain && statement.arguments.size() >= 2) {
+            const Argument& value = statement.arguments[0];
+            for (size_t i = 1; i < statement.arguments.size(); ++i)
+                CheckDirectAssignment(statement.arguments[i], value, scope, model, where, result,
+                                      handler.id, statement.offset);
         }
     }
     if (missingReturn && std::ranges::none_of(std::span(result.diagnostics).subspan(firstDiagnostic),
@@ -3659,7 +3711,9 @@ std::vector<Diagnostic> CheckDllExportSignatures(
     const eobjparse::sections::PackageInfo* packages,
     ExportAbi abi) {
     std::vector<Diagnostic> diagnostics;
-    if (!systemInfo || systemInfo->target != eobjparse::sections::CompileTarget::WindowsDll || abi == ExportAbi::EasyPackage)
+    if (!systemInfo || abi == ExportAbi::EasyPackage)
+        return diagnostics;
+    if (abi != ExportAbi::StaticLibrary && systemInfo->target != eobjparse::sections::CompileTarget::WindowsDll)
         return diagnostics;
     std::size_t exportedCount = 0;
     for (std::size_t slot = 0; slot < model.handlers.size(); ++slot) {
@@ -3684,7 +3738,10 @@ std::vector<Diagnostic> CheckDllExportSignatures(
             diagnostics.push_back(std::move(d));
     }
     if (exportedCount == 0)
-        diagnostics.push_back(Error("10109", "工程", "编译动态链接库时至少必须提供一个被公开的子程序。"));
+        diagnostics.push_back(Error("10109", "工程",
+            abi == ExportAbi::StaticLibrary
+                ? "编译静态库时至少必须提供一个被公开的子程序。"
+                : "编译动态链接库时至少必须提供一个被公开的子程序。"));
     return diagnostics;
 }
 
@@ -3979,6 +4036,25 @@ std::vector<Diagnostic> CheckExtendedAttributes(
         if (!valueRes.ok) {
             makeDiag(Severity::Error, "10243", *ti, valueRes.message);
             continue;
+        }
+
+        if (schema->name == "调用约定" && ti->handler != nullptr) {
+            const auto& h = *ti->handler;
+            if (ti->ownerAssembly && ti->ownerAssembly->IsClass()) {
+                makeDiag(Severity::Error, "10250", *ti,
+                         "@调用约定 不能用于类方法，仅支持普通程序集/窗口程序集子程序或 DLL 命令：" + h.name);
+                continue;
+            }
+            if (handlerIsAsync(h)) {
+                makeDiag(Severity::Error, "10251", *ti,
+                         "@调用约定 不能与 @异步 组合使用：" + h.name);
+                continue;
+            }
+            if (handlerIsFallible(h)) {
+                makeDiag(Severity::Error, "10252", *ti,
+                         "@调用约定 不能与 @可错误 组合使用：" + h.name);
+                continue;
+            }
         }
 
         if (schema->name == "边界编码") {
@@ -4564,7 +4640,8 @@ CheckResult CheckProgram(const ProgramModel& model, text::Charset charset,
                          const eobjparse::sections::SystemInfo* systemInfo, const LibraryNameLookup& findLibraryName,
                          const projection::Input* compileInput,
                          bool isEPackage, bool targetPointer64,
-                         const program::SourceIndex* sourceIndex) {
+                         const program::SourceIndex* sourceIndex,
+                         bool checkDeadLoop) {
     projection::Input defaults;
     defaults.program = &model;
     defaults.resource = resource;
@@ -4700,7 +4777,7 @@ CheckResult CheckProgram(const ProgramModel& model, text::Charset charset,
                         emitsCode,
                         (handler.flags & 4u) || eventHandlers.contains(handler.id), systemInfo != nullptr,
                         callbackDiagnostics, findLibraryName, {&handler, assembly, compileInput, handlerWhere},
-                        sourceIndex);
+                        sourceIndex, checkDeadLoop);
 
         // 未使用的声明不参与代码生成：类型未定义时只给警告。
         const auto warnUnused = [&](const char* kind, const program::Variable& variable) {

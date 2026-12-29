@@ -52,12 +52,13 @@ struct Chart : Unit {
     void apply(int property) override;
     void snapshot(int property) override;
     Reply message(UINT, WPARAM, LPARAM) override;
-    void render(HDC, RECT, bool interactive);
+    void render(HDC, RECT, bool interactive, bool printing = false);
     void print(abi::munit printer, int x, int y, int width, int height);
     int slot(Property) const noexcept;
     double value(int category, int legend) const;
     int integer(Property) const;
     std::string& label(Property);
+    const edk::bytes& font_blob(Property) const;
 
   private:
     struct Legend {
@@ -72,8 +73,11 @@ struct Chart : Unit {
     void resize(int categories, int series);
     size_t data_index(int category, int legend) const;
     void set_background();
-    void draw_axes(HDC, RECT, bool interactive);
-    void draw_pie(HDC, RECT, bool interactive);
+    LONG draw_title(HDC, LONG width);
+    LONG draw_axis_legend(HDC, LONG width, LONG title_bottom);
+    LONG draw_pie_legend(HDC, LONG width, LONG title_bottom, double total);
+    void draw_axes(HDC, LONG width, LONG height, LONG title_bottom, LONG legend_left, bool interactive);
+    void draw_pie(HDC, LONG width, LONG height, LONG title_bottom, LONG legend_left, double total);
     void update_tip(POINT);
 
     Kind kind;

@@ -619,12 +619,14 @@ ret0:
                << okLbl << ":\n";
         };
 
+        const char *handlerCc = records.handlerCallingConvention(*h);
+        callArgs = records.decorateHandlerArgs(*h, callArgs);
         if (sp.isAsync) {
-            fn << "  %tid = call " << records.userCallingConvention() << "i64 @" << scalarName(sp.handlerId)
+            fn << "  %tid = call " << handlerCc << "i64 @" << scalarName(sp.handlerId)
                << "(" << callArgs << ")\n";
         } else if (isMw) {
             if (h->resultType == abi::sdt_bool) {
-                fn << "  %mw_ok = call " << records.userCallingConvention() << "i32 @" << scalarName(sp.handlerId)
+                fn << "  %mw_ok = call " << handlerCc << "i32 @" << scalarName(sp.handlerId)
                    << "(" << callArgs << ")\n";
                 emitSyncFallibleGuard("mw_ok_chk");
                 fn << "  %mw_stop = icmp eq i32 %mw_ok, 0\n"
@@ -646,7 +648,7 @@ ret0:
                    << "mw_done:\n";
             } else if (h->resultType) {
                 const string retTy = records.userReturnType(h->resultType);
-                fn << "  %mw_ign = call " << records.userCallingConvention() << retTy << " @" << scalarName(sp.handlerId)
+                fn << "  %mw_ign = call " << handlerCc << retTy << " @" << scalarName(sp.handlerId)
                    << "(" << callArgs << ")\n";
                 emitSyncFallibleGuard("mw_ret_free");
                 if (ScalarMethod::ownedType(h->resultType)) {
@@ -657,13 +659,13 @@ ret0:
                        << "  call void @" << recordOp("release", h->resultType) << "(ptr %mwrslot)\n";
                 }
             } else {
-                fn << "  call " << records.userCallingConvention() << "void @" << scalarName(sp.handlerId)
+                fn << "  call " << handlerCc << "void @" << scalarName(sp.handlerId)
                    << "(" << callArgs << ")\n";
                 emitSyncFallibleGuard("mw_void_ok");
             }
         } else if (h->resultType) {
             const string retTy = records.userReturnType(h->resultType);
-            fn << "  %hres = call " << records.userCallingConvention() << retTy << " @" << scalarName(sp.handlerId)
+            fn << "  %hres = call " << handlerCc << retTy << " @" << scalarName(sp.handlerId)
                << "(" << callArgs << ")\n";
             emitSyncFallibleGuard("rpc_ok_write");
             const bool retIsCustomStruct = (edk::ids::KindByte(h->resultType) == 0x41u);
@@ -751,7 +753,7 @@ ret0:
                 }
             }
         } else {
-            fn << "  call " << records.userCallingConvention() << "void @" << scalarName(sp.handlerId)
+            fn << "  call " << handlerCc << "void @" << scalarName(sp.handlerId)
                << "(" << callArgs << ")\n";
             emitSyncFallibleGuard("rpc_void_ok");
         }

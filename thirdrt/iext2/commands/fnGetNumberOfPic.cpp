@@ -5,7 +5,7 @@
 
 namespace {
 std::int32_t fnGetNumberOfPic(edk::bytes_view 图片组数据) {
-    return iext2::Images(图片组数据).count();
+    return iext2::Images::fast_count(图片组数据);
 }
 } // namespace
 

@@ -101,10 +101,12 @@ pub(crate) fn ds_get_fixed_row_count(unit: edk::UnitRef) -> i32 {
 pub(crate) fn ds_set_fixed_row_count(unit: edk::UnitRef, count: Option<i32>) {
     #[cfg(windows)]
     if let Some((core, p, hwnd)) = resolve_ds_prov(unit) {
-        p.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_fixed_row_count(count.unwrap_or(-1));
-        core.lock().unwrap_or_else(|e| e.into_inner()).clamp_cur_record();
+        {
+            p.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_fixed_row_count(count.unwrap_or(-1));
+        }
+        ds_core_notify(&core, DsNotifyKind::Refresh);
         repaint_hwnd(hwnd);
     }
     #[cfg(not(windows))]
@@ -127,10 +129,14 @@ pub(crate) fn ds_get_fixed_col_count(unit: edk::UnitRef) -> i32 {
 
 pub(crate) fn ds_set_fixed_col_count(unit: edk::UnitRef, count: Option<i32>) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_fixed_col_count(count.unwrap_or(-1));
+    if let Some((core, p, hwnd)) = resolve_ds_prov(unit) {
+        {
+            p.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_fixed_col_count(count.unwrap_or(-1));
+        }
+        ds_core_notify(&core, DsNotifyKind::Refresh);
+        repaint_hwnd(hwnd);
     }
     #[cfg(not(windows))]
     let _ = (unit, count);
@@ -152,10 +158,13 @@ pub(crate) fn ds_get_row_height(unit: edk::UnitRef, row1: i32) -> i32 {
 
 pub(crate) fn ds_set_row_height(unit: edk::UnitRef, row1: i32, count: Option<i32>, height: i32) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_row_height(row1 - 1, count.unwrap_or(1), height);
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_row_height(row1 - 1, count.unwrap_or(1), height);
+        }
+        ds_core_notify(&core, DsNotifyKind::Refresh);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, count, height);
@@ -177,10 +186,13 @@ pub(crate) fn ds_get_col_width(unit: edk::UnitRef, col1: i32) -> i32 {
 
 pub(crate) fn ds_set_col_width(unit: edk::UnitRef, col1: i32, count: Option<i32>, width: i32) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_col_width(col1 - 1, count.unwrap_or(1), width);
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_col_width(col1 - 1, count.unwrap_or(1), width);
+        }
+        ds_core_notify(&core, DsNotifyKind::Refresh);
     }
     #[cfg(not(windows))]
     let _ = (unit, col1, count, width);
@@ -209,14 +221,17 @@ pub(crate) fn ds_set_type(
     t: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_type(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            t.unwrap_or(CELL_TEXT),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_type(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                t.unwrap_or(CELL_TEXT),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, t);
@@ -245,14 +260,17 @@ pub(crate) fn ds_set_text_color(
     clr: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_text_color(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            clr.unwrap_or(0) as u32,
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_text_color(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                clr.unwrap_or(0) as u32,
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, clr);
@@ -281,14 +299,17 @@ pub(crate) fn ds_set_background(
     clr: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_background(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            clr.map_or(CLR_DEFAULT, |c| c as u32),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_background(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                clr.map_or(CLR_DEFAULT, |c| c as u32),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, clr);
@@ -317,14 +338,17 @@ pub(crate) fn ds_set_font_name(
     name: Option<&str>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_font_name(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            name.unwrap_or("宋体"),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_font_name(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                name.unwrap_or("宋体"),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, name);
@@ -353,14 +377,17 @@ pub(crate) fn ds_set_font_size(
     sz: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_font_size(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            sz.unwrap_or(DEFAULT_FONT_SIZE),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_font_size(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                sz.unwrap_or(DEFAULT_FONT_SIZE),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, sz);
@@ -389,14 +416,17 @@ pub(crate) fn ds_set_font_attr(
     attr: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_font_attr(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            attr.unwrap_or(0),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_font_attr(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                attr.unwrap_or(0),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, attr);
@@ -425,14 +455,17 @@ pub(crate) fn ds_set_extra(
     ex: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_extra(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            ex.unwrap_or(DEFAULT_EXTRA),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_extra(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                ex.unwrap_or(DEFAULT_EXTRA),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, ex);
@@ -461,14 +494,17 @@ pub(crate) fn ds_set_input_type(
     it: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_input_type(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            it.unwrap_or(0),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_input_type(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                it.unwrap_or(0),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, it);
@@ -497,14 +533,17 @@ pub(crate) fn ds_set_align_mode(
     am: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_align_mode(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            am.unwrap_or(1),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_align_mode(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                am.unwrap_or(1),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, am);
@@ -533,14 +572,17 @@ pub(crate) fn ds_set_pwd_mode(
     v: bool,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_pwd_mode(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            v,
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_pwd_mode(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                v,
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, v);
@@ -562,8 +604,14 @@ pub(crate) fn ds_get_text(unit: edk::UnitRef, row1: i32, col1: i32) -> String {
 
 pub(crate) fn ds_set_text(unit: edk::UnitRef, row1: i32, col1: i32, text: &str) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        let _ = p.lock().unwrap_or_else(|e| e.into_inner()).set_text(row1 - 1, col1 - 1, text);
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        let ok = p
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_text(row1 - 1, col1 - 1, text);
+        if ok {
+            ds_core_notify(&core, DsNotifyKind::VisualChanged);
+        }
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, text);
@@ -586,8 +634,14 @@ pub(crate) fn ds_get_data(unit: edk::UnitRef, row1: i32, col1: i32) -> edk::Byte
 
 pub(crate) fn ds_set_data(unit: edk::UnitRef, row1: i32, col1: i32, data: &[u8]) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        let _ = p.lock().unwrap_or_else(|e| e.into_inner()).set_data(row1 - 1, col1 - 1, data);
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        let ok = p
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_data(row1 - 1, col1 - 1, data);
+        if ok {
+            ds_core_notify(&core, DsNotifyKind::VisualChanged);
+        }
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, data);
@@ -601,13 +655,16 @@ pub(crate) fn ds_cmb(
     cols: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).cmb(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).cmb(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols);
@@ -615,8 +672,13 @@ pub(crate) fn ds_cmb(
 
 pub(crate) fn ds_split(unit: edk::UnitRef, row1: i32, col1: i32) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).split(row1 - 1, col1 - 1);
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .split(row1 - 1, col1 - 1);
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1);
@@ -645,14 +707,17 @@ pub(crate) fn ds_add_line(
     line_type: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).add_line(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            line_type.unwrap_or(LINE_BOX),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).add_line(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                line_type.unwrap_or(LINE_BOX),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, line_type);
@@ -667,14 +732,17 @@ pub(crate) fn ds_remove_line(
     line_type: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).remove_line(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            line_type.unwrap_or(LINE_BOX),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).remove_line(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                line_type.unwrap_or(LINE_BOX),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, line_type);
@@ -702,13 +770,16 @@ pub(crate) fn ds_empty_cell(
     cols: Option<i32>,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).empty_cells(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).empty_cells(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols);
@@ -767,7 +838,7 @@ pub(crate) fn ds_init_size(unit: edk::UnitRef, rows: Option<i32>, cols: Option<i
             .unwrap_or_else(|e| e.into_inner())
             .init_size(rows.unwrap_or(1), cols.unwrap_or(1));
         if ok {
-            core.lock().unwrap_or_else(|e| e.into_inner()).clamp_cur_record();
+            ds_core_notify(&core, DsNotifyKind::Refresh);
             repaint_hwnd(hwnd);
         }
         ok
@@ -818,7 +889,7 @@ pub(crate) fn ds_insert_row(unit: edk::UnitRef, row1: i32, count: Option<i32>) -
             .unwrap_or_else(|e| e.into_inner())
             .insert_row(row1 - 1, count.unwrap_or(1));
         if ok {
-            core.lock().unwrap_or_else(|e| e.into_inner()).clamp_cur_record();
+            ds_core_notify(&core, DsNotifyKind::Refresh);
             repaint_hwnd(hwnd);
         }
         ok
@@ -841,7 +912,7 @@ pub(crate) fn ds_append_row(unit: edk::UnitRef, count: Option<i32>) -> bool {
             .unwrap_or_else(|e| e.into_inner())
             .append_row(count.unwrap_or(1));
         if ok {
-            core.lock().unwrap_or_else(|e| e.into_inner()).clamp_cur_record();
+            ds_core_notify(&core, DsNotifyKind::Refresh);
             repaint_hwnd(hwnd);
         }
         ok
@@ -864,7 +935,7 @@ pub(crate) fn ds_remove_row(unit: edk::UnitRef, row1: i32, count: Option<i32>) -
             .unwrap_or_else(|e| e.into_inner())
             .remove_row(row1 - 1, count.unwrap_or(1));
         if ok {
-            core.lock().unwrap_or_else(|e| e.into_inner()).clamp_cur_record();
+            ds_core_notify(&core, DsNotifyKind::Refresh);
             repaint_hwnd(hwnd);
         }
         ok
@@ -879,11 +950,18 @@ pub(crate) fn ds_remove_row(unit: edk::UnitRef, row1: i32, count: Option<i32>) -
 pub(crate) fn ds_insert_col(unit: edk::UnitRef, col1: i32, count: Option<i32>) -> bool {
     #[cfg(windows)]
     {
-        resolve_ds_prov(unit).map_or(false, |(_, p, _)| {
-            p.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert_col(col1 - 1, count.unwrap_or(1))
-        })
+        let Some((core, p, hwnd)) = resolve_ds_prov(unit) else {
+            return false;
+        };
+        let ok = p
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert_col(col1 - 1, count.unwrap_or(1));
+        if ok {
+            ds_core_notify(&core, DsNotifyKind::Refresh);
+            repaint_hwnd(hwnd);
+        }
+        ok
     }
     #[cfg(not(windows))]
     {
@@ -895,11 +973,18 @@ pub(crate) fn ds_insert_col(unit: edk::UnitRef, col1: i32, count: Option<i32>) -
 pub(crate) fn ds_remove_col(unit: edk::UnitRef, col1: i32, count: Option<i32>) -> bool {
     #[cfg(windows)]
     {
-        resolve_ds_prov(unit).map_or(false, |(_, p, _)| {
-            p.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove_col(col1 - 1, count.unwrap_or(1))
-        })
+        let Some((core, p, hwnd)) = resolve_ds_prov(unit) else {
+            return false;
+        };
+        let ok = p
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove_col(col1 - 1, count.unwrap_or(1));
+        if ok {
+            ds_core_notify(&core, DsNotifyKind::Refresh);
+            repaint_hwnd(hwnd);
+        }
+        ok
     }
     #[cfg(not(windows))]
     {
@@ -1391,14 +1476,17 @@ pub(crate) fn ds_set_read_only(
     v: bool,
 ) {
     #[cfg(windows)]
-    if let Some((_, p, _)) = resolve_ds_prov(unit) {
-        p.lock().unwrap_or_else(|e| e.into_inner()).set_read_only(
-            row1 - 1,
-            col1 - 1,
-            rows.unwrap_or(1),
-            cols.unwrap_or(1),
-            v,
-        );
+    if let Some((core, p, _)) = resolve_ds_prov(unit) {
+        {
+            p.lock().unwrap_or_else(|e| e.into_inner()).set_read_only(
+                row1 - 1,
+                col1 - 1,
+                rows.unwrap_or(1),
+                cols.unwrap_or(1),
+                v,
+            );
+        }
+        ds_core_notify(&core, DsNotifyKind::VisualChanged);
     }
     #[cfg(not(windows))]
     let _ = (unit, row1, col1, rows, cols, v);

@@ -950,8 +950,20 @@ struct Resolver {
     }
 
     bool signature(const Command& a, const Command& b) const {
-        if (a.arg_count != b.arg_count || a.args.size() != b.args.size() ||
+        if (a.arg_count < 0 || b.arg_count < a.arg_count ||
+            a.args.size() != static_cast<size_t>(a.arg_count) ||
+            b.args.size() != static_cast<size_t>(b.arg_count) ||
             a.syntax_key != b.syntax_key || !same_type(a.return_type, b.return_type)) return false;
+        if (b.args.size() > a.args.size()) {
+            // Variadic legacy commands repeat their last parameter; appending new trailing parameters would shift arity.
+            if (edk::abi::HasFlag(a.state, edk::abi::CommandState::AllowAppendNewArg)) return false;
+            for (size_t i = a.args.size(); i < b.args.size(); ++i) {
+                const auto st = static_cast<edk::abi::ArgState>(b.args[i].state);
+                if (!edk::abi::HasFlag(st, edk::abi::ArgState::DefaultValueEmpty) ||
+                    edk::abi::HasFlag(st, edk::abi::ArgState::HasDefaultValue))
+                    return false;
+            }
+        }
         for (size_t i = 0; i < a.args.size(); ++i) {
             if (!same_type(a.args[i].type, b.args[i].type) || a.args[i].state != b.args[i].state) return false;
         }
@@ -964,10 +976,15 @@ struct Resolver {
     }
 
     bool same_owner(const Command& a, const Command& b) const {
-        for (const auto& old : ctx.sdk->types())
-            if (belongs(old, a))
-                for (const auto& t : target->sdk.types())
-                    if (belongs(t, b) && old.name == t.name) return true;
+        for (const auto& old : ctx.sdk->types()) {
+            if (!belongs(old, a)) continue;
+            if (const auto resolved = resolve_type(old, *target)) {
+                if (belongs(**resolved, b)) return true;
+                continue;
+            }
+            for (const auto& t : target->sdk.types())
+                if (belongs(t, b) && old.name == t.name) return true;
+        }
         return false;
     }
 
@@ -1529,9 +1546,16 @@ struct Resolver {
     }
 };
 
+static std::string synth_module_symbol(const char* prefix, u32 sym_id) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%s_%08X", prefix, sym_id);
+    return std::string(buf);
+}
+
 struct Writer {
     Resolver resolver;
     eobjparse::ByteWriter out;
+    std::unordered_set<u32>* used_module_synth_ids = nullptr;
 
     Result copy(std::span<const u8> stream, u32 base, u32 depth = 0, bool masked_parent = false) {
         if (depth > 64) return std::unexpected("缩略程序块嵌套过深。");
@@ -1731,15 +1755,11 @@ struct Writer {
                 format.member_names[mem_id] = placeholder;
         }
         if (resolver.is_module) {
-            // Only synthesize deterministic names in the temporary pending-text formatter copy
-            // when a compiled .ec stripped private symbol names and a row must fall back to text.
-            auto synth = [](const char* prefix, u32 sym_id) {
-                char buf[32];
-                std::snprintf(buf, sizeof(buf), "%s_%08X", prefix, sym_id);
-                return std::string(buf);
-            };
+            // Synthesize deterministic names when a compiled .ec stripped private symbol
+            // names and a row must fall back to pending text, and record referenced IDs
+            // so the persisted .ert.ec declarations remain resolvable by easycl.
             auto ensure_sym = [&](u32 sym_id, const char* prefix) {
-                set_if_empty_sym(sym_id, synth(prefix, sym_id));
+                set_if_empty_sym(sym_id, synth_module_symbol(prefix, sym_id));
             };
             for (const auto& v : resolver.handler.localVariables) ensure_sym(v.id, "_loc");
             for (const auto& v : resolver.handler.argumentVariables) ensure_sym(v.id, "_arg");
@@ -1750,18 +1770,36 @@ struct Writer {
                     ensure_sym(v.id, "_var");
                     auto mit = format.member_names.find(v.id);
                     if (mit == format.member_names.end() || mit->second.empty())
-                        format.member_names[v.id] = synth("_var", v.id);
+                        format.member_names[v.id] = synth_module_symbol("_var", v.id);
                 }
             }
             for (const auto& dt : ctx.proj.program.dataTypes) {
                 for (const auto& m : dt.memberList) {
                     auto mit = format.member_names.find(m.id);
                     if (mit == format.member_names.end() || mit->second.empty())
-                        format.member_names[m.id] = synth("_mem", m.id);
+                        format.member_names[m.id] = synth_module_symbol("_mem", m.id);
                 }
             }
             for (const auto& h : ctx.proj.program.handlers) ensure_sym(h.id, "_sub");
             for (const auto& d : ctx.proj.program.dllCommands) ensure_sym(d.id, "_dll");
+            if (used_module_synth_ids) {
+                if (st.library == prog::CallLibrary::kUserSubprogram || st.library == prog::CallLibrary::kDllCommand)
+                    used_module_synth_ids->insert(st.command);
+                const auto record_ids = [&](const auto& self, const Arg& a) -> void {
+                    if (a.kind == Arg::Kind::Variable || a.kind == Arg::Kind::Member ||
+                        (a.kind == Arg::Kind::Constant && a.token == prog::TokenByte(Token::SubprogramAddress))) {
+                        used_module_synth_ids->insert(a.id);
+                    } else if (a.kind == Arg::Kind::Call &&
+                               (a.library == prog::CallLibrary::kUserSubprogram ||
+                                a.library == prog::CallLibrary::kDllCommand)) {
+                        used_module_synth_ids->insert(a.command);
+                    }
+                    for (const auto* list : {&a.receiver, &a.args, &a.accessors})
+                        for (const auto& child : *list) self(self, child);
+                };
+                record_ids(record_ids, st.receiver);
+                for (const auto& a : st.arguments) record_ids(record_ids, a);
+            }
             if (resolver.is_class_handler) {
                 const auto fill_implicit_this = [&](const auto& self, const Arg& a) -> void {
                     if (a.kind == Arg::Kind::Variable && (a.id & 0xF0000000u) == 0x20000000u &&
@@ -1915,11 +1953,12 @@ Result restore_statements(Project& p, const Environment& old, const Environment*
     SavedReconnect reconnect;
     reconnect.reconnect_declarations(p);
     LazyExtSdk lazy_ext{p, old.sdk, ext_search};
+    std::unordered_set<u32> used_module_synth_ids;
     for (auto& h : p.program.handlers) {
         if (h.code.statements.empty()) continue;
         const auto* asm_cur = p.program.FindAssembly(h.assembly);
         const Context ctx(p, asm_cur, &h, &old.sdk);
-        Writer w{{ctx, target, h, report, reconnect, &lazy_ext}};
+        Writer w{{ctx, target, h, report, reconnect, &lazy_ext}, {}, &used_module_synth_ids};
         w.resolver.init_var_types(asm_cur);
         if (auto r = w.copy({h.code.statements.data(), h.code.statements.size()}, 0); !r)
             return std::unexpected(h.name + " (" + std::to_string(h.id) + ", +" +
@@ -1929,6 +1968,26 @@ Result restore_statements(Project& p, const Environment& old, const Environment*
         if (!prog::ReindexHandlerBlocks(h.code))
             return std::unexpected(h.name + "：无法重建语句与引用索引。");
         h.code.offsets = prog::DecodeStatementOffsets(h.code.statementOffsets);
+    }
+    if (target && !used_module_synth_ids.empty()) {
+        auto persist_if_empty = [&](u32 id, std::string& name, const char* prefix) {
+            if (name.empty() && used_module_synth_ids.contains(id))
+                name = synth_module_symbol(prefix, id);
+        };
+        for (auto& h : p.program.handlers) {
+            persist_if_empty(h.id, h.name, "_sub");
+            for (auto& v : h.localVariables) persist_if_empty(v.id, v.name, "_loc");
+            for (auto& v : h.argumentVariables) persist_if_empty(v.id, v.name, "_arg");
+        }
+        for (auto& g : p.program.globals) persist_if_empty(g.id, g.name, "_glb");
+        for (auto& a : p.program.assemblies) {
+            persist_if_empty(a.id, a.name, "_asm");
+            for (auto& v : a.variableList) persist_if_empty(v.id, v.name, "_var");
+        }
+        for (auto& dt : p.program.dataTypes) {
+            for (auto& m : dt.memberList) persist_if_empty(m.id, m.name, "_mem");
+        }
+        for (auto& d : p.program.dllCommands) persist_if_empty(d.id, d.name, "_dll");
     }
     return {};
 }

@@ -117,6 +117,7 @@ struct BuildCompilerOptions {
     bool        fast_array_access = false; // true -> --no-bounds-check, false -> --bounds-check
     bool        dll_stack_check = true;    // --dll-stack-check / --no-dll-stack-check
     bool        check_byref = true;        // --check-byref / --no-check-byref
+    bool        check_dead_loop = true;    // --check-dead-loop / --no-check-dead-loop
     uint32_t    noise_level = 0u;          // 0..10 -> --noise-level <n>
     int32_t     manifest_mode = 0;         // 0 = 默认清单 (ComCtl 6.0), 1 = --no-manifest, 2 = --manifest <path>
     std::string custom_manifest_path;      // manifest_mode == 2 时外部清单文件路径

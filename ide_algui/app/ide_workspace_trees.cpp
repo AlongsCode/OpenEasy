@@ -728,6 +728,7 @@ IdeApp::EcStatusCacheEntry probe_ec_module_status_cached(IdeApp& app,
     entry.needs_password = sum.needs_password;
     entry.wrong_password = sum.wrong_password;
     entry.protected_module = sum.protected_module;
+    entry.has_pending_statements = sum.has_pending_statements;
     entry.runtime_kind = sum.runtime_kind;
     app.ec_status_cache[resolved_path] = entry;
     return entry;

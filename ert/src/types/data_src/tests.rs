@@ -283,3 +283,233 @@ fn datasrc_live_win32_binding_methods_and_events() {
         w32::DestroyWindow(np_hwnd);
     }
 }
+
+#[test]
+fn datasrc_out_of_order_explicit_name_binding_and_auto_notifications() {
+    let host = TestHostGuard::new();
+
+    unsafe {
+        let fid = 0x7199u32;
+        let ds2_uid = 0x0029_0012u32;
+        let np2_uid = 0x002A_0012u32;
+        let np1_uid = 0x002A_0011u32;
+        let ds1_uid = 0x0029_0011u32;
+
+        let np_create: PfnCreateUnit = transmute(
+            crate::types::n_provider::get_interface(InterfaceId::CREATE_UNIT).unwrap(),
+        );
+        let np_set: PfnNotifyPropertyChanged = transmute(
+            crate::types::n_provider::get_interface(InterfaceId::NOTIFY_PROPERTY_CHANGED).unwrap(),
+        );
+
+        let make_np_blob = |rows: i32, cols: i32| -> Vec<u8> {
+            let mut wr = PropWriter::new();
+            wr.write_u32(1);
+            wr.write_i32(rows);
+            wr.write_i32(cols);
+            wr.into_bytes()
+        };
+        let make_ds_blob = |prov_name: &str| -> Vec<u8> {
+            let mut props = DataSrcProps::default();
+            props.provider_name = prov_name.to_owned();
+            let mut wr = PropWriter::new();
+            props.save(&mut wr);
+            wr.into_bytes()
+        };
+
+        // Exact 易之表 creation order: 数据源2 & 通用提供者2 (1x1) BEFORE 通用提供者1 (50x10) & 数据源1,
+        // and a Grid observer bound to "数据源1" created before any WM_EL_SET_UNIT_NAME arrives.
+        let mut ds2_blob = make_ds_blob("通用提供者2");
+        let h_ds2 = create_datasrc(
+            ds2_blob.as_mut_ptr(),
+            ds2_blob.len() as i32,
+            0,
+            host.host_hwnd,
+            3001,
+            ptr::null_mut(),
+            0,
+            0,
+            24,
+            24,
+            fid,
+            ds2_uid,
+            ptr::null_mut(),
+            0,
+        );
+        assert_ne!(h_ds2, 0);
+        let ds2_hwnd = ui_host::get_hwnd_of_cwnd_object(h_ds2);
+
+        let mut np2_blob = make_np_blob(1, 1);
+        let h_np2 = np_create(
+            np2_blob.as_mut_ptr(),
+            np2_blob.len() as i32,
+            0,
+            host.host_hwnd,
+            3002,
+            ptr::null_mut(),
+            0,
+            0,
+            24,
+            24,
+            fid,
+            np2_uid,
+            ptr::null_mut(),
+            0,
+        );
+        assert_ne!(h_np2, 0);
+        let np2_hwnd = ui_host::get_hwnd_of_cwnd_object(h_np2);
+
+        // Register a binding targeting "数据源1" while only unnamed 数据源2 (ordinal=1) exists.
+        let bound_ds: Arc<Mutex<Option<SharedDataSource>>> = Arc::new(Mutex::new(None));
+        let bound_ds_cb = Arc::clone(&bound_ds);
+        let bind_id = reg_register_binding(
+            fid,
+            "数据源1",
+            Arc::new(move |next| {
+                *bound_ds_cb.lock().unwrap_or_else(|e| e.into_inner()) = next;
+            }),
+        );
+
+        let mut np1_blob = make_np_blob(50, 10);
+        let h_np1 = np_create(
+            np1_blob.as_mut_ptr(),
+            np1_blob.len() as i32,
+            0,
+            host.host_hwnd,
+            3003,
+            ptr::null_mut(),
+            0,
+            0,
+            24,
+            24,
+            fid,
+            np1_uid,
+            ptr::null_mut(),
+            0,
+        );
+        assert_ne!(h_np1, 0);
+        let np1_hwnd = ui_host::get_hwnd_of_cwnd_object(h_np1);
+
+        let mut ds1_blob = make_ds_blob("通用提供者1");
+        let h_ds1 = create_datasrc(
+            ds1_blob.as_mut_ptr(),
+            ds1_blob.len() as i32,
+            0,
+            host.host_hwnd,
+            3004,
+            ptr::null_mut(),
+            0,
+            0,
+            24,
+            24,
+            fid,
+            ds1_uid,
+            ptr::null_mut(),
+            0,
+        );
+        assert_ne!(h_ds1, 0);
+        let ds1_hwnd = ui_host::get_hwnd_of_cwnd_object(h_ds1);
+
+        // Send WM_EL_SET_UNIT_NAME in creation order (数据源2, 通用提供者2, 通用提供者1, 数据源1).
+        let n_ds2 = CString::new("数据源2").unwrap();
+        let n_np2 = CString::new("通用提供者2").unwrap();
+        let n_np1 = CString::new("通用提供者1").unwrap();
+        let n_ds1 = CString::new("数据源1").unwrap();
+        w32::SendMessageW(ds2_hwnd, WM_EL_SET_UNIT_NAME, n_ds2.as_ptr() as usize, 0);
+        // Once 数据源2 is explicitly named "数据源2", binding for "数据源1" MUST detach from it.
+        assert!(bound_ds.lock().unwrap().is_none());
+
+        w32::SendMessageW(np2_hwnd, WM_EL_SET_UNIT_NAME, n_np2.as_ptr() as usize, 0);
+        w32::SendMessageW(np1_hwnd, WM_EL_SET_UNIT_NAME, n_np1.as_ptr() as usize, 0);
+        w32::SendMessageW(ds1_hwnd, WM_EL_SET_UNIT_NAME, n_ds1.as_ptr() as usize, 0);
+
+        let ds1_ref = UnitRef {
+            form_id: fid,
+            unit_id: ds1_uid,
+        };
+        let ds2_ref = UnitRef {
+            form_id: fid,
+            unit_id: ds2_uid,
+        };
+        assert_eq!(ds_get_row_count(ds1_ref), 50);
+        assert_eq!(ds_get_col_count(ds1_ref), 10);
+        assert_eq!(ds_get_row_count(ds2_ref), 1);
+        assert_eq!(ds_get_col_count(ds2_ref), 1);
+
+        let resolved_ds = bound_ds.lock().unwrap().clone().expect("binding must resolve to 数据源1");
+        let (rows, cols) = {
+            let prov = resolved_ds.lock().unwrap().provider().expect("数据源1 provider");
+            let p = prov.lock().unwrap();
+            (p.get_row_count(), p.get_col_count())
+        };
+        assert_eq!((rows, cols), (50, 10));
+
+        // Verify observer notifications for structural vs visual commands and provider property changes.
+        let events: Arc<Mutex<Vec<DsNotifyKind>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_cb = Arc::clone(&events);
+        resolved_ds.lock().unwrap().add_observer(
+            9999,
+            Arc::new(move |kind| {
+                events_cb.lock().unwrap().push(kind);
+            }),
+        );
+
+        ds_set_text(ds1_ref, 1, 1, "标题");
+        ds_set_text_color(ds1_ref, 1, 1, Some(1), Some(1), Some(0x00FF_0000));
+        ds_add_line(ds1_ref, 1, 1, Some(1), Some(1), Some(LINE_LEFT));
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                DsNotifyKind::VisualChanged,
+                DsNotifyKind::VisualChanged,
+                DsNotifyKind::VisualChanged
+            ]
+        );
+        events.lock().unwrap().clear();
+
+        assert!(ds_insert_row(ds1_ref, 2, Some(1)));
+        ds_set_col_width(ds1_ref, 1, Some(1), 250);
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![DsNotifyKind::Refresh, DsNotifyKind::Refresh]
+        );
+        events.lock().unwrap().clear();
+
+        // Changing NProvider property must also emit Refresh to attached DataSrc.
+        let mut pv_rows = UnitPropertyValue::zeroed();
+        pv_rows.int_val = 20;
+        np_set(h_np1, 0, &mut pv_rows, ptr::null_mut());
+        assert_eq!(ds_get_row_count(ds1_ref), 20);
+        assert_eq!(*events.lock().unwrap(), vec![DsNotifyKind::Refresh]);
+
+        resolved_ds.lock().unwrap().remove_observer(9999);
+        reg_unregister_binding(bind_id);
+
+        w32::DestroyWindow(ds1_hwnd);
+        w32::DestroyWindow(np1_hwnd);
+        w32::DestroyWindow(np2_hwnd);
+        w32::DestroyWindow(ds2_hwnd);
+    }
+}
+
+#[test]
+fn edb_question_mark_password_opens_unencrypted_db() {
+    use crate::runtime::edb::{CreateFieldInf, Database};
+    let tmp = std::env::temp_dir().join(format!(
+        "openeasy_edb_qmark_test_{}.edb",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&tmp);
+    let path_str = tmp.to_string_lossy().to_string();
+    let fields = [CreateFieldInf {
+        name: "F1".to_owned(),
+        field_type: 10,
+        width: 16,
+    }];
+    assert_eq!(Database::create(&path_str, &fields), 0);
+
+    let mut db = Database::default();
+    assert_eq!(db.open(&path_str, "?", true, 1, "", &[]), 0);
+    db.close();
+    let _ = std::fs::remove_file(&tmp);
+}

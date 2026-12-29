@@ -2,16 +2,17 @@ use super::*;
 
 // 8. Property Read & Write (`ReadProperty`, `WriteProperty`, `ReCreateUnit`)
 
-/// Easy Language `字体` compound value (`K2FONT_VALUE`, 7 fields).
+/// Easy Language `字体` compound value (`ert/src/types/font.rs`, 7 fields:
+/// 角度/加粗/倾斜/删除线/下划线/字体大小/字体名称).
 #[repr(C)]
 pub(super) struct EasyFontValue {
-    pub(super) face_name: *mut c_char,
-    pub(super) point: i32,
+    pub(super) angle: i32,
     pub(super) bold: i32,
     pub(super) italic: i32,
-    pub(super) underline: i32,
     pub(super) strike_out: i32,
-    pub(super) angle: i32,
+    pub(super) underline: i32,
+    pub(super) point: i32,
+    pub(super) face_name: *mut c_char,
 }
 
 #[cfg(windows)]
@@ -211,6 +212,64 @@ pub fn tagged_child(form_id: u32, tag: i32) -> Option<(u32, DataType)> {
     let state = app_state().lock().unwrap_or_else(|e| e.into_inner());
     let child = state.forms.find_form(form_id)?.tagged_child(tag)?;
     Some((child.id, child.data_type()))
+}
+
+#[cfg(windows)]
+pub fn unit_name(form_id: u32, unit_id: u32) -> Option<String> {
+    let state = app_state().lock().unwrap_or_else(|e| e.into_inner());
+    let form = state.forms.find_form(form_id)?;
+    let unit = if unit_id == 0 {
+        form.units.first()?
+    } else {
+        form.find_unit(unit_id)?
+    };
+    if unit.is_menu {
+        return None;
+    }
+    Some(unit.name())
+}
+
+#[cfg(windows)]
+pub fn descendant_units(form_id: u32, parent_unit_id: u32) -> Vec<(u32, DataType, String, Vec<u8>)> {
+    let state = app_state().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(form) = state.forms.find_form(form_id) else {
+        return Vec::new();
+    };
+    let root_id = if parent_unit_id == 0 {
+        form.main_unit_id()
+    } else {
+        parent_unit_id
+    };
+    if form.find_unit(root_id).is_none() {
+        return Vec::new();
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![root_id];
+    visited.insert(root_id);
+    let mut descendants = std::collections::HashSet::new();
+    while let Some(cur_id) = stack.pop() {
+        if let Some(cur) = form.find_unit(cur_id) {
+            for cid in cur.child_ids() {
+                if cid != 0 && visited.insert(cid) {
+                    descendants.insert(cid);
+                    stack.push(cid);
+                }
+            }
+        }
+        for u in &form.units {
+            if !u.is_menu && u.parent_id() == cur_id && visited.insert(u.id) {
+                descendants.insert(u.id);
+                stack.push(u.id);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(descendants.len());
+    for u in &form.units {
+        if !u.is_menu && u.hunit != 0 && descendants.contains(&u.id) {
+            out.push((u.id, u.data_type(), u.name(), u.tag_bytes().to_vec()));
+        }
+    }
+    out
 }
 
 pub fn forward_events(source: edk::abi::UnitRef, target: Option<edk::abi::UnitRef>) -> bool {

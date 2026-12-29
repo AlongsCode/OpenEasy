@@ -426,7 +426,7 @@
                       "type": "group_box",
                       "class": "dlg-group",
                       "text": "编译期运行检查开关 (easycl)",
-                      "style": { "height": "114px" },
+                      "style": { "height": "140px" },
                       "children": [
                         {
                           "type": "column",
@@ -435,7 +435,8 @@
                           "children": [
                             { "type": "check_box", "id": "sc_fast_array", "class": "dlg-check", "checked": false, "text": "快速数组访问方式（关闭数组越界检查 --no-bounds-check）" },
                             { "type": "check_box", "id": "sc_dll_stack", "class": "dlg-check", "checked": true, "text": "DLL 堆栈检查（调用外部 DLL 后校验栈平衡 --dll-stack-check）" },
-                            { "type": "check_box", "id": "sc_check_byref", "class": "dlg-check", "checked": true, "text": "严格参数参考传递检查（校验传址实参兼容性 --check-byref）" }
+                            { "type": "check_box", "id": "sc_check_byref", "class": "dlg-check", "checked": true, "text": "严格参数参考传递检查（校验传址实参兼容性 --check-byref）" },
+                            { "type": "check_box", "id": "sc_check_dead_loop", "class": "dlg-check", "checked": true, "text": "检查死循环代码（检测无出口的“判断循环首 (真)” --check-dead-loop）" }
                           ]
                         }
                       ]

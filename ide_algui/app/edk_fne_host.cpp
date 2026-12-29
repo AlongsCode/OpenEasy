@@ -88,23 +88,40 @@ bool EdkFneHost::init_default_libraries(std::string& out_error) {
     core_ = FneLibrarySummary{};
     scanned_.clear();
     std::vector<fs::path> candidates;
-    char env_buf[4096]{};
-    if (ec_env_get("EASY_LIB_DIR", env_buf, sizeof(env_buf)) > 0 && env_buf[0]) {
-        candidates.emplace_back(env_buf);
-    }
-    if (!preferred_lib_dir_utf8_.empty()) {
-        candidates.emplace_back(preferred_lib_dir_utf8_);
-    }
+    std::error_code ec;
     char exe_buf[4096]{};
+    fs::path exe_dir;
+    bool is_portable = false;
     if (ec_executable_dir(exe_buf, sizeof(exe_buf)) > 0 && exe_buf[0]) {
-        const fs::path exe_dir(exe_buf);
+        exe_dir = fs::path(exe_buf);
+        is_portable = (fs::exists(exe_dir / "portable", ec) && !ec) ||
+                      (exe_dir.has_parent_path() && fs::exists(exe_dir.parent_path() / "portable", ec) && !ec);
+    }
+    if (!is_portable) {
+        for (const char* env_var : {"OPENEASY_LIB_DIR", "EASY_LIB_DIR"}) {
+            char env_buf[4096]{};
+            if (ec_env_get(env_var, env_buf, sizeof(env_buf)) > 0 && env_buf[0])
+                candidates.emplace_back(env_buf);
+        }
+        if (!preferred_lib_dir_utf8_.empty()) {
+            candidates.emplace_back(preferred_lib_dir_utf8_);
+        }
+    }
+    if (!exe_dir.empty()) {
         candidates.push_back(exe_dir / "libs");
-        candidates.push_back(exe_dir.parent_path().parent_path() / "bin" / "libs");
+        if (!is_portable) {
+            for (const char* env_var : {"OPENEASY_HOME", "EASYCORE_HOME"}) {
+                char env_buf[4096]{};
+                if (ec_env_get(env_var, env_buf, sizeof(env_buf)) > 0 && env_buf[0])
+                    candidates.push_back(fs::path(env_buf) / "libs");
+            }
+            candidates.push_back(exe_dir.parent_path().parent_path() / "bin" / "libs");
+        }
         candidates.push_back(exe_dir / "lib" / "linux-x64");
         candidates.push_back(exe_dir / "lib");
-        candidates.push_back(exe_dir.parent_path().parent_path() / "bin" / "lib" / "linux-x64");
+        if (!is_portable)
+            candidates.push_back(exe_dir.parent_path().parent_path() / "bin" / "lib" / "linux-x64");
     }
-    std::error_code ec;
     for (const auto& dir : candidates) {
         if (fs::is_directory(dir, ec)) {
             lib_dir_utf8_ = dir.string();

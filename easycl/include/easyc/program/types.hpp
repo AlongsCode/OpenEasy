@@ -32,7 +32,7 @@ using BuiltinType = edk::abi::SystemDataType;
 // 字节大小；无大小概念（无/通用型/条件语句型）返回 0。
 [[nodiscard]] u32 BuiltinTypeSize(u32 id);
 
-// 发射的非数组字段按 DWORD 扩充。紧凑数组元素仍使用原始宽度。
-[[nodiscard]] u32 BuiltinSlotDwords(u32 id);
+// 发射的非数组字段按 DWORD 扩充（64 位目标下指针/文本/字节集/子程序指针/平台整数占 2 个 DWORD）。紧凑数组元素仍使用原始宽度。
+[[nodiscard]] u32 BuiltinSlotDwords(u32 id, bool pointer64 = false);
 
 }  // namespace easyc::program

@@ -59,11 +59,13 @@ u32 BuiltinTypeSize(u32 id) {
     return type ? type->size : 0;
 }
 
-u32 BuiltinSlotDwords(u32 id) {
+u32 BuiltinSlotDwords(u32 id, bool pointer64) {
     if (id == TypeId(BuiltinType::Statement))
         return 2;
-    if (id == TypeId(BuiltinType::PlatformInt) || id == TypeId(BuiltinType::PlatformUInt))
-        return 1;
+    if (id == TypeId(BuiltinType::PlatformInt) || id == TypeId(BuiltinType::PlatformUInt) ||
+        id == TypeId(BuiltinType::Text) || id == TypeId(BuiltinType::Bin) ||
+        id == TypeId(BuiltinType::SubPtr))
+        return pointer64 ? 2u : 1u;
     const auto bytes = BuiltinTypeSize(id);
     constexpr auto dwordBytes = static_cast<u32>(sizeof(u32));
     return (bytes + dwordBytes - 1) / dwordBytes;

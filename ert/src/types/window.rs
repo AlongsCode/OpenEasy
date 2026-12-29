@@ -1516,9 +1516,12 @@ unsafe extern "system" fn notify_property_changed_winform(
     let _ = ui_host::with_unit_state::<WinFormState, ()>(h_unit, kind_tag::WIN_FORM, |st| {
         match index {
             0 => {
-                st.props.title = cstr_to_string(val.text);
-                let _ = edk::ui::win32::set_window_text_utf8(st.hwnd, &st.props.title);
-                st.apply_win_box_type();
+                let new_title = cstr_to_string(val.text);
+                if st.props.title != new_title {
+                    st.props.title = new_title;
+                    let _ = edk::ui::win32::set_window_text_utf8(st.hwnd, &st.props.title);
+                    st.apply_win_box_type();
+                }
             }
             1 => {
                 st.props.border = val.int_val.clamp(0, 6);

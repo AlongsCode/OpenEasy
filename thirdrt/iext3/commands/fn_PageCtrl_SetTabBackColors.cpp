@@ -12,8 +12,10 @@ void implement(abi::mdata_inf *r, int argc, abi::mdata_inf *args) {
     auto entry = at(u->pages, a.integer(1));
     if (!entry)
         return;
-    for (int i = 0; i < 3; ++i)
-        entry->colors[i] = a.integer(i + 2, -16777216);
+    int normal = a.integer(2, -1);
+    entry->colors[0] = normal;
+    entry->colors[1] = a.integer(3, normal);
+    entry->colors[2] = a.integer(4, normal);
     r->m_int = 1;
     u->dirty = true;
     u->refresh();

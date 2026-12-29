@@ -336,6 +336,7 @@ Reply CalendarControl::message(UINT msg, WPARAM w, LPARAM l) {
         }
         break;
     case WM_PAINT: paint_date_box(); return 0;
+    case WM_PRINTCLIENT: paint_date_box(reinterpret_cast<HDC>(w)); return 0;
     case WM_ERASEBKGND: return 1;
     default: break;
     }

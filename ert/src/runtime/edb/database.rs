@@ -228,7 +228,61 @@ impl Database {
         alias: &str,
         index_paths: &[String],
     ) -> i32 {
-        let status = self.open_file(path_u8, password, read_only, share_mode, alias, index_paths);
+        let mut effective_password = password.to_owned();
+        let status = if password == "?" {
+            if path_u8.is_empty() {
+                return -3;
+            }
+            if !alias.is_empty() && !is_valid_name(alias, 16) {
+                return -24;
+            }
+            let abs_path = resolve_abs_path(path_u8, "EDB");
+            let magic = {
+                let Some(mut probe) =
+                    EdbFile::open(Path::new(&abs_path), false, true, 1, "", 0)
+                else {
+                    return -3;
+                };
+                let mut m = [0u8; 4];
+                if !probe.read_exact_ok(&mut m) {
+                    return -22;
+                }
+                u32::from_le_bytes(m)
+            };
+            if magic == EDB_MAGIC {
+                effective_password.clear();
+                self.open_file(path_u8, "", read_only, share_mode, alias, index_paths)
+            } else if magic == EDB_CRYPT_MAGIC {
+                let mut last_st = -78;
+                for attempts in 0..3 {
+                    let Some(entered) = super::show_password_dialog(attempts) else {
+                        return -78;
+                    };
+                    let st = self.open_file(
+                        path_u8,
+                        &entered,
+                        read_only,
+                        share_mode,
+                        alias,
+                        index_paths,
+                    );
+                    if st == 0 {
+                        effective_password = entered;
+                        last_st = 0;
+                        break;
+                    }
+                    if st != -78 {
+                        return st;
+                    }
+                    last_st = st;
+                }
+                last_st
+            } else {
+                return -22;
+            }
+        } else {
+            self.open_file(path_u8, password, read_only, share_mode, alias, index_paths)
+        };
         if status != 0 || read_only || self.header[1] > LEGACY_EDB_VERSION {
             return status;
         }
@@ -244,13 +298,27 @@ impl Database {
 
         self.close();
         let mut source = Self::default();
-        if source.open_file(&path, password, false, SHARE_EXCLUSIVE_REPLACE, "", index_paths) == 0
+        if source.open_file(
+            &path,
+            &effective_password,
+            false,
+            SHARE_EXCLUSIVE_REPLACE,
+            "",
+            index_paths,
+        ) == 0
             && source.header[1] <= LEGACY_EDB_VERSION
         {
-            let _ = source.upgrade_to_utf8(password, &upgrade_indexes);
+            let _ = source.upgrade_to_utf8(&effective_password, &upgrade_indexes);
         }
         source.close();
-        self.open_file(&path, password, false, share_mode, alias, index_paths)
+        self.open_file(
+            &path,
+            &effective_password,
+            false,
+            share_mode,
+            alias,
+            index_paths,
+        )
     }
 
     pub(super) fn open_file(

@@ -13,10 +13,11 @@ namespace easyc {
 struct CompileOptions {
     unsigned entryPreference = 1; // 1 prefers the startup form, 2 the startup procedure.
     unsigned noiseLevel = 0;
-    // 语义/安全检查，默认全开（与原版默认一致：DLL 栈检查=开、传址检查=开、边界检查=生成）。
+    // 语义/安全检查，默认全开（与原版默认一致：DLL 栈检查=开、传址检查=开、边界检查=生成、死循环检查=开）。
     bool dllStackCheck = true;
     bool checkByRef = true;
     bool boundsCheck = true;
+    bool checkDeadLoop = true;
 
     // 归档严格度：校验和必须通过；关闭后只报告不拒绝（用于抢救畸形语料）。
     bool strictArchive = true;

@@ -2037,6 +2037,23 @@ void populate_ec_module_summary(const eobjparse::Project& mod,
             out_summary.runtime_kind = EcRuntimeKind::Legacy;
         }
     }
+    if (out_summary.runtime_kind == EcRuntimeKind::Ert) {
+        const auto charset = mod.Charset();
+        for (const auto& h : mod.program.handlers) {
+            if (h.code.statements.empty()) continue;
+            auto rows = eobjparse::program::DecodeStatements(h.code.statements, charset);
+            if (!rows) continue;
+            for (const auto& st : *rows) {
+                if (eobjparse::program::IsPendingStatementFlags(st.flags) &&
+                    !eobjparse::program::IsMaskedStatement(st.flags) &&
+                    !eobjparse::program::IsFoldedBlockHeader(st.tag, st.library, st.flags)) {
+                    out_summary.has_pending_statements = true;
+                    break;
+                }
+            }
+            if (out_summary.has_pending_statements) break;
+        }
+    }
 
     if (mod.hasUserInfo) {
         const auto& u = mod.userInfo;
@@ -2678,8 +2695,18 @@ std::vector<std::string> collect_module_search_dirs(
         }
     };
 
-    push_env_paths("EASYCORE_MODULE_PATH");
-    push_env_paths("EASYC_MODULE_PATH");
+    const std::string exe_dir_str = trim_utf8(ec::platform::executable_dir());
+    const fs::path exe_dir = exe_dir_str.empty() ? fs::path{} : utf8_to_fs_path(exe_dir_str);
+    std::error_code pec;
+    const bool is_portable = !exe_dir.empty() &&
+        ((fs::exists(exe_dir / "portable", pec) && !pec) ||
+         (exe_dir.has_parent_path() && fs::exists(exe_dir.parent_path() / "portable", pec) && !pec));
+
+    if (!is_portable) {
+        push_env_paths("OPENEASY_MODULE_PATH");
+        push_env_paths("EASYCORE_MODULE_PATH");
+        push_env_paths("EASYC_MODULE_PATH");
+    }
     for (const auto& d : configured_module_dirs) {
         push_dir(d);
     }
@@ -2692,16 +2719,19 @@ std::vector<std::string> collect_module_search_dirs(
             push_dir(fs_path_to_utf8(ecom));
         }
     };
-    if (const std::string home = trim_utf8(ec::platform::env_get("EASYCORE_HOME")); !home.empty()) {
-        try_ecom_under(utf8_to_fs_path(home));
+    if (!exe_dir.empty()) {
+        try_ecom_under(exe_dir);
+        if (exe_dir.has_parent_path()) {
+            try_ecom_under(exe_dir.parent_path());
+            if (!is_portable && exe_dir.parent_path().has_parent_path()) {
+                try_ecom_under(exe_dir.parent_path().parent_path());
+            }
+        }
     }
-    if (const std::string exe_dir = trim_utf8(ec::platform::executable_dir()); !exe_dir.empty()) {
-        const fs::path d = utf8_to_fs_path(exe_dir);
-        try_ecom_under(d);
-        if (d.has_parent_path()) {
-            try_ecom_under(d.parent_path());
-            if (d.parent_path().has_parent_path()) {
-                try_ecom_under(d.parent_path().parent_path());
+    if (!is_portable) {
+        for (const char* env_var : {"OPENEASY_HOME", "EASYCORE_HOME"}) {
+            if (const std::string home = trim_utf8(ec::platform::env_get(env_var)); !home.empty()) {
+                try_ecom_under(utf8_to_fs_path(home));
             }
         }
     }
@@ -2991,14 +3021,20 @@ bool upsert_binary_resource(eobjparse::Project& raw,
     rc.hidden = (rc.type & eobjparse::sections::kConstantHiddenFlag) != 0u;
     rc.name = name;
     rc.remark = item.remark;
-    rc.decodedValue = eobjparse::sections::ConstantValue{};
-    rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
-    if (!item.data.empty()) {
-        rc.decodedValue.binary.assign(item.data.data(), item.data.size());
-    } else {
-        rc.decodedValue.binary.clear();
+    try {
+        rc.decodedValue = eobjparse::sections::ConstantValue{};
+        rc.decodedValue.kind = eobjparse::sections::ConstantValue::Kind::Binary;
+        if (!item.data.empty()) {
+            rc.decodedValue.binary.assign(item.data.data(), item.data.size());
+        } else {
+            rc.decodedValue.binary.clear();
+        }
+        rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw.Charset());
+    } catch (const std::bad_alloc&) {
+        out_error = "内存不足，无法保存该资源（" + std::to_string(item.data.size() / (1024u * 1024u)) +
+                    " MB），建议减小体积或改用外部文件加载";
+        return false;
     }
-    rc.rawValue = eobjparse::sections::EncodeConstantValue(rc.decodedValue, raw.Charset());
     rc.rawBody.clear();
     rc.complete = true;
 

@@ -56,7 +56,7 @@ abi::notify_ret_t EDK_WINAPI host(abi::NotifySys msg, abi::notify_param_t p1, ab
         if (e.m_nEventIndex == 6 || e.m_nEventIndex == 7) {
             if (e.m_nEventIndex == 7) {
                 abi::unit_property_value value{};
-                CHECK(get_property(unit, 36, &value));
+                CHECK(get_property(unit, static_cast<int>(iext::list_view::Property::EditingText), &value));
                 edited = value.m_szText;
             }
             e.m_blHasRetVal = 1;
@@ -242,8 +242,17 @@ void exercise(abi::lib_info* lib, HWND parent, abi::lib_info* original) {
     value.m_clr = RGB(1, 2, 3);
     CHECK(!change(unit, 1, &value, nullptr));
     CHECK(get_property(unit, 1, &value) && value.m_clr == RGB(1, 2, 3));
+    using iext::list_view::Property;
+    static_assert(static_cast<int>(Property::Current) == 27);
+    static_assert(static_cast<int>(Property::Items) == 29);
+    static_assert(static_cast<int>(Property::EditingText) == 30);
+    static_assert(static_cast<int>(Property::DoubleClickEdit) == 31);
+    static_assert(static_cast<int>(Property::EditColumn) == 36);
     for (int i = 0; i <= 36; ++i) CHECK(get_property(unit, i, &value));
     CHECK(!get_property(unit, 37, &value));
+    value.m_int = 2;
+    CHECK(!change(unit, static_cast<int>(Property::EditColumn), &value, nullptr));
+    CHECK(get_property(unit, static_cast<int>(Property::EditColumn), &value) && value.m_int == -1);
 
     LOGFONTA font{};
     font.lfHeight = -19;
@@ -329,7 +338,7 @@ void exercise_features(abi::lib_info* lib, HWND parent) {
     for (const char* title : {"10", "2", "1"}) call(64, {{}, text(title)});
     captions({"10", "2", "1"});
 
-    // 排序方法：纯数字按数值比较，并在表头显示箭头。
+    // 排序方法：纯数字按数值比较，并在表头显示箭头；混合符号/NaN 满足严格弱序。
     CHECK(call(90, {integer(0), integer(0)}).m_bool);
     captions({"1", "2", "10"});
     HDITEMW header{};
@@ -338,6 +347,12 @@ void exercise_features(abi::lib_info* lib, HWND parent) {
     CHECK(call(90, {integer(0), integer(1)}).m_bool);
     captions({"10", "2", "1"});
     CHECK(Header_GetItem(ListView_GetHeader(window), 0, &header) && (header.fmt & HDF_SORTDOWN));
+    call(66);
+    for (const char* title : {",", "0", "+1", "NaN", "10", "2"}) call(64, {{}, text(title)});
+    CHECK(call(90, {integer(0), integer(0)}).m_bool);
+    captions({"0", "+1", "2", "10", ",", "NaN"});
+    CHECK(call(90, {integer(0), integer(1)}).m_bool);
+    captions({"NaN", ",", "10", "2", "+1", "0"});
 
     // 点击表头排序：首次升序，再次同一列降序。
     abi::unit_property_value value{};
@@ -442,6 +457,22 @@ void exercise_features(abi::lib_info* lib, HWND parent) {
     ListView_GetItemText(window, 0, 1, caption, static_cast<int>(std::size(caption)));
     CHECK(std::wstring_view(caption) == L"含,逗号");
     DeleteFileW(csv.c_str());
+
+    // 无 BOM UTF-8 CSV 导入应正确按 UTF-8 解码，而非误按 GBK 乱码。
+    const std::wstring utf8_csv = std::wstring(temp) + L"iext_lv_utf8_nobom.csv";
+    const auto utf8_path = edk::os::from_wide(utf8_csv);
+    const std::string utf8_raw = edk::os::from_wide(L"名称,值\r\n测试,42\r\n");
+    if (std::FILE* file = _wfopen(utf8_csv.c_str(), L"wb")) {
+        std::fwrite(utf8_raw.data(), 1, utf8_raw.size(), file);
+        std::fclose(file);
+    }
+    call(66);
+    CHECK(call(92, {text(utf8_path.c_str()), integer(1)}).m_int == 1);
+    ListView_GetItemText(window, 0, 0, caption, static_cast<int>(std::size(caption)));
+    CHECK(std::wstring_view(caption) == L"测试");
+    ListView_GetItemText(window, 0, 1, caption, static_cast<int>(std::size(caption)));
+    CHECK(std::wstring_view(caption) == L"42");
+    DeleteFileW(utf8_csv.c_str());
 
     CHECK(core(abi::NotifyLib::NasDeleteCwndObject, unit, 0) && !IsWindow(window));
     ShowWindow(parent, SW_HIDE);

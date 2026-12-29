@@ -280,12 +280,14 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
     p.target = target;
     p.epackage = target.isEpk();
     const bool dll = target.isDllLike();
+    const bool staticLib = target.isStaticLib();
+    const bool exportsPublic = dll || staticLib;
     const bool dynamicLink = target.isDynamic();
     const bool emitDebug = target.debug == SourceDebug::CodeView && dynamicLink &&
                            target.isWindows();
     const auto main = model.mainMethod;
     const auto *startup = model.FindHandler(main);
-    if (!p.windowEntry && (!dll || main) &&
+    if (!staticLib && !p.windowEntry && (!dll || main) &&
         (!startup || startup->argumentCount || (startup->resultType && startup->resultType != abi::sdt_int)))
         throw std::runtime_error("LLVM: unsupported startup procedure signature");
     if (model.libraries.empty() || !project::IsCoreDescriptor(model.libraries.front()) ||
@@ -317,7 +319,7 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
     out << "; easycl semantic LLVM IR\n"
         << "%easy_any = type { i32, i32, i32 }\n"
         << "%MDATA_INF = type <{ [2 x ptr], i32 }>\n"
-        << "define void @easy_code_base() { ret void }\n";
+        << "define " << (staticLib ? "internal " : "") << "void @easy_code_base() { ret void }\n";
     if (emitDebug) {
         static_assert(EASY_DEBUG_TEXT_CAPACITY == source_debug::wire::MaxText + 1);
         out << "%EasyDebugTextPool = type { i32, i32, [" << (sizeof(EasyDebugTextPool) - 8) << " x i8] }\n"
@@ -503,7 +505,7 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
     }
     std::map<u32,string> exportedMethods;
     std::map<u32,size_t> exportSlots;
-    if (dll) {
+    if (exportsPublic) {
         std::set<u32> epkExportedClasses;
         if (p.epackage) {
             for (const auto &a : model.assemblies) {
@@ -555,6 +557,8 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
                              });
             p.exportNames.reserve(orderedExports.size());
             p.exportBytes.resize(orderedExports.size(), 0);
+            p.exportCdecl.resize(orderedExports.size(), false);
+            p.exportCallingConventions.resize(orderedExports.size(), 0);
             for (size_t i = 0; i < orderedExports.size(); ++i) {
                 exportSlots.emplace(orderedExports[i].first, i);
                 p.exportNames.push_back(orderedExports[i].second);
@@ -613,11 +617,14 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
             if (records.recordType(arg.type)) records.require(arg.type);
         }
     }
-    const auto enetLibIdx = findEnetLibraryIndex(model, libs);
-    const auto autoRoutes = collectAutoRoutes(model, input, enetLibIdx, records, p.warnings);
-    const auto exmlrpcLibIdx = findExmlrpcLibraryIndex(model, libs);
-    const auto autoRpc = collectAutoRpc(model, input, exmlrpcLibIdx, records, p.warnings);
-    const auto autoTimers = collectAutoTimers(model, input, records);
+    const auto enetLibIdx = staticLib ? std::optional<size_t>{} : findEnetLibraryIndex(model, libs);
+    const auto autoRoutes = staticLib ? decltype(collectAutoRoutes(model, input, enetLibIdx, records, p.warnings)){}
+                                      : collectAutoRoutes(model, input, enetLibIdx, records, p.warnings);
+    const auto exmlrpcLibIdx = staticLib ? std::optional<size_t>{} : findExmlrpcLibraryIndex(model, libs);
+    const auto autoRpc = staticLib ? decltype(collectAutoRpc(model, input, exmlrpcLibIdx, records, p.warnings)){}
+                                   : collectAutoRpc(model, input, exmlrpcLibIdx, records, p.warnings);
+    const auto autoTimers = staticLib ? decltype(collectAutoTimers(model, input, records)){}
+                                      : collectAutoTimers(model, input, records);
     if (records.hostBoundary && (!autoTimers.empty() || !autoRpc.empty() || !autoRoutes.empty()))
         throw std::runtime_error("AAR 不能在宿主调用之外执行定时器、RPC 或路由回调");
     bool emittedEpkStub = false;
@@ -694,13 +701,16 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
                     if (ty == "%easy_any") return "zeroinitializer";
                     return "0";
                 };
+                const char *stubCc = records.handlerCallingConvention(*method);
+                const string decStubParams = records.decorateHandlerArgs(*method, stubParams);
+                const string decStubPassed = records.decorateHandlerArgs(*method, stubPassed);
                 out << cacheVar << " = internal global ptr null\n"
                     << pkgVar << " = private unnamed_addr constant [" << pkgBytes.size() << " x i8] c\""
                     << llvmBytes(pkgBytes) << "\"\n"
                     << symVar << " = private unnamed_addr constant [" << symBytes.size() << " x i8] c\""
                     << llvmBytes(symBytes) << "\"\n"
-                    << "define internal " << records.userCallingConvention() << retTy << " @" << scalarName(id)
-                    << "(" << stubParams << ") {\n"
+                    << "define internal " << stubCc << retTy << " @" << scalarName(id)
+                    << "(" << decStubParams << ") {\n"
                     << "entry:\n"
                     << "  %cached = load ptr, ptr " << cacheVar << "\n"
                     << "  %hit = icmp ne ptr %cached, null\n"
@@ -712,12 +722,12 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
                     << "invoke:\n"
                     << "  %fn = phi ptr [ %cached, %entry ], [ %resolved, %resolve ]\n";
                 if (epkAsync || method->resultType) {
-                    out << "  %res = call " << records.userCallingConvention() << retTy << " %fn(" << stubPassed << ")\n"
+                    out << "  %res = call " << stubCc << retTy << " %fn(" << decStubPassed << ")\n"
                         << "  ret " << retTy << " %res\n"
                         << "fail:\n"
                         << "  ret " << retTy << " " << zeroForType(retTy) << "\n}\n";
                 } else {
-                    out << "  call " << records.userCallingConvention() << "void %fn(" << stubPassed << ")\n"
+                    out << "  call " << stubCc << "void %fn(" << decStubPassed << ")\n"
                         << "  ret void\n"
                         << "fail:\n"
                         << "  ret void\n}\n";
@@ -740,32 +750,56 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
         if (auto it = exportedMethods.find(id); it != exportedMethods.end()) {
             // COFF symbol names stay ASCII. The .def file maps the Easy ABI's public
             // name to this wrapper, including class methods whose names start with "_".
-            u32 bytes = owner->IsClass() ? 4u : 0u;
-            for (const auto &param : method->argumentVariables) {
-                bytes += records.x86StackBytes(param, !target.isEpk() && body.machineCodeOffset.has_value());
-                if (param.flags & 4) bytes += 4;
+            const auto ccMode = handlerCallingConventionMode(*method, input);
+            u32 bytes = 0u;
+            if (target.is64Bit() && target.isWindows() && ccMode == edk::attrs::CallingConvention::Vectorcall) {
+                u32 slots = owner->IsClass() ? 1u : 0u;
+                for (const auto &param : method->argumentVariables) {
+                    slots += 1u;
+                    if (param.flags & 4) slots += 1u;
+                }
+                if (target.isEpk() && !isAsyncHandler(*method, input) && isFallibleHandler(*method, input)) {
+                    slots += 1u;
+                }
+                bytes = slots * 8u;
+            } else {
+                bytes = owner->IsClass() ? 4u : 0u;
+                for (const auto &param : method->argumentVariables) {
+                    bytes += records.x86StackBytes(param, !target.isEpk() && body.machineCodeOffset.has_value());
+                    if (param.flags & 4) bytes += 4;
+                }
+                if (target.isEpk() && !isAsyncHandler(*method, input) && isFallibleHandler(*method, input)) {
+                    bytes += 4;
+                }
             }
-            if (target.isEpk() && !isAsyncHandler(*method, input) && isFallibleHandler(*method, input)) {
-                bytes += 4;
-            }
-            if (target.isEpk() && target.isElf()) {
-                // ELF 共享库无 .def 重命名表，直接使用纯 ASCII 易包导出名（__easy_epk_<hex>）发射。
+            const bool isCdecl = ccMode == edk::attrs::CallingConvention::Cdecl;
+            const u8 rawCc = static_cast<u8>(ccMode);
+            if ((target.isEpk() && target.isElf()) || staticLib) {
+                // ELF 共享库与静态库归档无 .def 重命名表，直接使用公开符号名发射。
                 exported = it->second;
                 if (auto slotIt = exportSlots.find(id); slotIt != exportSlots.end()) {
                     p.exportBytes[slotIt->second] = bytes;
+                    p.exportCdecl[slotIt->second] = isCdecl;
+                    p.exportCallingConventions[slotIt->second] = rawCc;
                 } else {
                     p.exportNames.push_back(it->second);
                     p.exportBytes.push_back(bytes);
+                    p.exportCdecl.push_back(isCdecl);
+                    p.exportCallingConventions.push_back(rawCc);
                 }
             } else {
                 const char *prefix = target.isEpk() ? "easy_epk_export_" : "easy_export_";
                 if (auto slotIt = exportSlots.find(id); slotIt != exportSlots.end()) {
                     exported = std::string(prefix) + std::to_string(slotIt->second);
                     p.exportBytes[slotIt->second] = bytes;
+                    p.exportCdecl[slotIt->second] = isCdecl;
+                    p.exportCallingConventions[slotIt->second] = rawCc;
                 } else {
                     exported = std::string(prefix) + std::to_string(p.exportNames.size());
                     p.exportNames.push_back(it->second);
                     p.exportBytes.push_back(bytes);
+                    p.exportCdecl.push_back(isCdecl);
+                    p.exportCallingConventions.push_back(rawCc);
                 }
             }
             if (!p.androidLibrary.empty()) addAndroidExport(p, records, *method, exported);
@@ -775,7 +809,7 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
         try {
             emit.trackEventReturn = eventMethods.contains(id) && method->resultType && !body.machineCodeOffset;
             if (emit.trackEventReturn) trackedEventReturns.insert(id);
-            out << emit.write(exported, target.isEpk() || target.isAar() || !p.androidLibrary.empty());
+            out << emit.write(exported, target.isEpk() || target.isAar() || !p.androidLibrary.empty(), staticLib);
         } catch (const Incomplete &) {
             const auto *row = emit.currentRow;
             const auto detail = row ? std::format(", token 0x{:02X}, library {}, command 0x{:X}",
@@ -818,12 +852,15 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
             if (arg.flags & 4)
                 passed += ", i32 1";
         }
-        out << "define internal " << records.userCallingConvention() << result
-            << " @easy_subptr_" << std::format("{:08X}", id) << "(" << params << ") {\n"
+        const char *thunkCc = records.handlerCallingConvention(*method);
+        const string decThunkParams = records.decorateHandlerArgs(*method, params);
+        const string decThunkPassed = records.decorateHandlerArgs(*method, passed);
+        out << "define internal " << thunkCc << result
+            << " @easy_subptr_" << std::format("{:08X}", id) << "(" << decThunkParams << ") {\n"
             << prep.str()
             << (method->resultType ? "  %result = " : "  ")
-            << "call " << records.userCallingConvention() << result << " @" << targetName
-            << "(" << passed << ")\n";
+            << "call " << thunkCc << result << " @" << targetName
+            << "(" << decThunkPassed << ")\n";
         for (const auto &slot : textSlots)
             out << "  call void @easy_release_string_slot(ptr " << slot << ")\n";
         out << "  ret " << result << (method->resultType ? " %result" : "") << "\n}\n";
@@ -992,8 +1029,8 @@ end:
                               commands, p.usedCommands, p.usedLibraries,
                               p.kind == eobjparse::sections::CompileTarget::UniversalApp);
     }
-    const bool startupIsAsync = !p.windowEntry && startup && isAsyncHandler(*startup, input);
-    const bool startupIsFallible = !p.windowEntry && startup && isFallibleHandler(*startup, input);
+    const bool startupIsAsync = !staticLib && !p.windowEntry && startup && isAsyncHandler(*startup, input);
+    const bool startupIsFallible = !staticLib && !p.windowEntry && startup && isFallibleHandler(*startup, input);
     if (!p.androidLibrary.empty() && (startupIsAsync || startupIsFallible))
         throw std::runtime_error("AAR 的 _启动子程序 不能标记为 @异步 或 @可错误。");
     string startupAsyncOpSym;
@@ -1029,7 +1066,7 @@ end:
     }
     if (!p.formHandlers.empty())
         out << "@easy_code_base_ptr = internal global ptr @easy_code_base\n";
-    if (!p.forms.empty()) {
+    if (!p.forms.empty() && !staticLib) {
         out << "@easy_forms = global [" << p.forms.size() << " x i8] c\"" <<
             llvmBytes({reinterpret_cast<const char *>(p.forms.data()), p.forms.size()}) << "\", align 4\n";
     }
@@ -1356,8 +1393,9 @@ body:
 done:
   ret void
 }
-define internal void @easy_destroy() {
 )IR";
+    if (!staticLib) {
+    out << "define internal void @easy_destroy() {\n";
     auto globalLifetime = [&](std::string_view operation) {
         for (const auto id : globalObjects) {
             const auto &slot = globals.at(id);
@@ -1438,7 +1476,7 @@ entry:
         const auto *init = model.FindHandler(id);
         if (!init || init->argumentCount || (init->resultType && init->resultType != abi::sdt_int))
             throw std::runtime_error(std::format("LLVM: unsupported module initializer 0x{:08X}", id));
-        out << "  call " << records.userCallingConvention() << records.userReturnType(init->resultType) << " @" << scalarName(id) << "()\n";
+        out << "  call " << records.handlerCallingConvention(*init) << records.userReturnType(init->resultType) << " @" << scalarName(id) << "()\n";
         checkStartup();
     }
     if (!autoTimers.empty())
@@ -1463,7 +1501,7 @@ entry:
                 out << "  call void @" << startupAsyncOpSym << "(ptr %st_ret, i32 " << argc << ", ptr %st_buf)\n";
             }
         };
-        out << "  %st_tid = call " << records.userCallingConvention() << "i64 @" << name << "()\n"
+        out << "  %st_tid = call " << records.handlerCallingConvention(*startup) << "i64 @" << name << "()\n"
             << "  %st_buf = alloca [3 x %MDATA_INF], align 8\n"
             << "  %st_ret = alloca %MDATA_INF, align 8\n"
             << "  store [3 x %MDATA_INF] zeroinitializer, ptr %st_buf, align 1\n"
@@ -1508,7 +1546,7 @@ entry:
         const int stPtrTag = static_cast<int>(target.is64Bit() ? abi::sdt_uint64 : abi::sdt_uint32);
         out << "  %st_err = alloca " << recordName(abi::kErrorInfoDataType) << ", align 8\n"
             << "  store " << recordName(abi::kErrorInfoDataType) << " zeroinitializer, ptr %st_err, align 1\n"
-            << "  call " << records.userCallingConvention() << records.userReturnType(startup->resultType)
+            << "  call " << records.handlerCallingConvention(*startup) << records.userReturnType(startup->resultType)
             << " @" << name << "(ptr %st_err)\n"
             << "  %st_ecode = load i32, ptr %st_err, align 1\n"
             << "  %st_failed = icmp ne i32 %st_ecode, 0\n"
@@ -1537,7 +1575,7 @@ entry:
             << "st_ok_done:\n";
     } else if (startup)
         out << (returnStartupResult ? "  %startup_result = call " : "  call ")
-            << records.userCallingConvention() << records.userReturnType(startup->resultType) << " @" << name << "()\n";
+            << records.handlerCallingConvention(*startup) << records.userReturnType(startup->resultType) << " @" << name << "()\n";
     if (!dll && p.kind == eobjparse::sections::CompileTarget::WindowsForm &&
         (p.windowEntry || !p.forms.empty()))
         out << "  call void @krnl_MMessageLoop()\n";
@@ -1545,13 +1583,14 @@ entry:
     out << "  ret i32 " << (dll ? "1" : returnStartupResult ? "%startup_result" : "0") << "\n";
     if (records.hostBoundary) out << "init_failed:\n  ret i32 0\n";
     out << "}\n";
+    } // !staticLib
     if (emittedEpkStub)
         out << "declare ptr @krnl_EpkResolve(ptr, ptr, ptr)\n";
     if (target.isEpk() && target.isStatic() && target.isWindows()) {
         out << "define void @EasyEpkEnsureStarted() { ret void }\n"
                "define void @EasyEpkShutdown() { ret void }\n";
     }
-    if (!dynamicLink) {
+    if (!dynamicLink && !staticLib) {
         // FIXME: 静态链接时 com/ocx 一律空桩，用到 COM 的程序编过了也跑不起来，先这样，等 IDE 接上 COM 包装库再说。
         for (auto module : {"com", "cominf", "ocx", "odbcdb", "mp3"}) {
             if (p.usesOdbc && std::string_view(module) == "odbcdb") continue;
@@ -1572,7 +1611,12 @@ entry:
             for (size_t i = 0; i < p.dllIds.size(); ++i) {
                 const auto &dllEntry = *std::ranges::find(model.dllCommands, p.dllIds[i], &program::DllCommand::id);
                 auto value = files ? dllEntry.library : dllEntry.api.empty() ? dllEntry.name : dllEntry.api;
-                if (!files && value.starts_with('@')) value.erase(0, 1);
+                if (!files && value.starts_with('@')) {
+                    const auto rawDllCc = dllCallingConventionMode(dllEntry.id, input);
+                    if (rawDllCc == edk::attrs::CallingConvention::Default ||
+                        rawDllCc == edk::attrs::CallingConvention::Cdecl)
+                        value.erase(0, 1);
+                }
                 value = text::EncodeFromUtf8(value, input.runtimeCharset);
                 value.push_back('\0');
                 out << '@' << table << '_' << i << " = private constant [" << value.size()
@@ -1671,7 +1715,7 @@ entry:
             << ", ptr @easy_dyn_core_guid, i32 " << core.major
             << ", i32 " << core.minor
             << " }\n";
-    } else {
+    } else if (!staticLib) {
         emitStaticAppInfo(out, model, libs, symbols, p, target, commands, externalDeclarations);
     }
     if (target.debug == SourceDebug::RuntimeHooks) {

@@ -142,9 +142,10 @@ inline void emitAutoTimersSection(std::ostream &out,
         const string thunkName = std::format("@easy_auto_timer_thunk_{:08X}_{}", sp.handlerId, i);
 
         // Emit C-ABI thunk: extern "C" fn() -> i32 (1=keep running, 0=stop)
+        const char *handlerCc = records.handlerCallingConvention(*h);
         out << "define internal i32 " << thunkName << "() {\nentry:\n";
         if (sp.isAsync) {
-            out << "  %tid = call " << records.userCallingConvention() << "i64 " << callee << "()\n"
+            out << "  %tid = call " << handlerCc << "i64 " << callee << "()\n"
                 << "  %abuf = alloca [3 x %MDATA_INF], align 8\n"
                 << "  %aret = alloca %MDATA_INF, align 8\n"
                 << "  %outv = alloca %MDATA_INF, align 8\n"
@@ -173,12 +174,12 @@ inline void emitAutoTimersSection(std::ostream &out,
                 out << "  ret i32 1\n}\n";
             }
         } else if (sp.returnsBool) {
-            out << "  %bv = call " << records.userCallingConvention() << "i32 " << callee << "()\n"
+            out << "  %bv = call " << handlerCc << "i32 " << callee << "()\n"
                 << "  %nz = icmp ne i32 %bv, 0\n"
                 << "  %res = zext i1 %nz to i32\n"
                 << "  ret i32 %res\n}\n";
         } else {
-            out << "  call " << records.userCallingConvention() << "void " << callee << "()\n"
+            out << "  call " << handlerCc << "void " << callee << "()\n"
                 << "  ret i32 1\n}\n";
         }
 

@@ -559,34 +559,75 @@ bool parse_easycl_diagnostic_line(const std::string& line,
     return true;
 }
 
-std::string resolve_easycl_path() {
-    const std::string env_path = ec::platform::env_get("EASYCL_PATH");
-    std::error_code ec;
-    if (!env_path.empty() && fs::is_regular_file(utf8_to_fs_path(env_path), ec)) {
-        return env_path;
-    }
+namespace {
 
+fs::path find_ide_portable_root() {
+    std::error_code ec;
     const std::string exe_dir_str = ec::platform::executable_dir();
     if (exe_dir_str.empty()) return {};
     const fs::path exe_dir = utf8_to_fs_path(exe_dir_str);
+    for (const fs::path& dir : {exe_dir, exe_dir.has_parent_path() ? exe_dir.parent_path() : fs::path{}}) {
+        if (!dir.empty() && fs::exists(dir / "portable", ec) && !ec)
+            return fs::weakly_canonical(dir, ec);
+    }
+    return {};
+}
 
+} // namespace
+
+std::string resolve_easycl_path() {
+    std::error_code ec;
 #ifdef _WIN32
     constexpr const char* kExeName = "easycl.exe";
 #else
     constexpr const char* kExeName = "easycl";
 #endif
 
-    const std::vector<fs::path> candidates = {
-        exe_dir / "easycl" / kExeName,
-        exe_dir / kExeName,
-        exe_dir.parent_path().parent_path() / "bin" / "easycl" / kExeName,
-        exe_dir.parent_path().parent_path() / "easycl" / "build-x86" / kExeName,
-        exe_dir.parent_path().parent_path() / "easycl" / "build" / kExeName,
-    };
+    // 0) 便携模式严格锁死在当前便携目录，屏蔽宿主机环境变量
+    if (const fs::path portable = find_ide_portable_root(); !portable.empty()) {
+        for (const fs::path& c : {portable / "easycl" / kExeName, portable / kExeName}) {
+            if (fs::is_regular_file(c, ec) && !ec)
+                return fs_path_to_utf8(fs::weakly_canonical(c, ec));
+        }
+        return {};
+    }
 
-    for (const auto& c : candidates) {
-        if (fs::is_regular_file(c, ec) && !ec) {
-            return fs_path_to_utf8(fs::weakly_canonical(c, ec));
+    // 1) 显式编译器路径覆盖：OPENEASY_COMPILER > EASYCL_PATH > EASYCORE_COMPILER
+    for (const char* env_var : {"OPENEASY_COMPILER", "EASYCL_PATH", "EASYCORE_COMPILER"}) {
+        const std::string env_path = ec::platform::env_get(env_var);
+        if (env_path.empty()) continue;
+        const fs::path p = utf8_to_fs_path(env_path);
+        if (fs::is_regular_file(p, ec) && !ec) return env_path;
+        if (fs::is_regular_file(p / kExeName, ec) && !ec)
+            return fs_path_to_utf8(fs::weakly_canonical(p / kExeName, ec));
+    }
+
+    // 2) 当前 IDE 同目录随附 easycl（优先于历史环境目录，防多安装串台）
+    const std::string exe_dir_str = ec::platform::executable_dir();
+    if (!exe_dir_str.empty()) {
+        const fs::path exe_dir = utf8_to_fs_path(exe_dir_str);
+        const std::vector<fs::path> candidates = {
+            exe_dir / "easycl" / kExeName,
+            exe_dir / kExeName,
+            exe_dir.parent_path().parent_path() / "bin" / "easycl" / kExeName,
+            exe_dir.parent_path().parent_path() / "easycl" / "build-x86" / kExeName,
+            exe_dir.parent_path().parent_path() / "easycl" / "build" / kExeName,
+        };
+        for (const auto& c : candidates) {
+            if (fs::is_regular_file(c, ec) && !ec) {
+                return fs_path_to_utf8(fs::weakly_canonical(c, ec));
+            }
+        }
+    }
+
+    // 3) 根目录环境变量兜底：OPENEASY_HOME > EASYCORE_HOME
+    for (const char* env_var : {"OPENEASY_HOME", "EASYCORE_HOME"}) {
+        const std::string env_home = ec::platform::env_get(env_var);
+        if (env_home.empty()) continue;
+        const fs::path home = utf8_to_fs_path(env_home);
+        for (const fs::path& c : {home / "easycl" / kExeName, home / kExeName}) {
+            if (fs::is_regular_file(c, ec) && !ec)
+                return fs_path_to_utf8(fs::weakly_canonical(c, ec));
         }
     }
     return {};
@@ -594,10 +635,9 @@ std::string resolve_easycl_path() {
 
 std::string resolve_toolchain_root(const std::string& easycl_path_utf8) {
     std::error_code ec;
-    const std::string env_root = ec::platform::env_get("EASY_TOOLCHAIN_ROOT");
-    if (!env_root.empty() && fs::is_directory(utf8_to_fs_path(env_root), ec)) {
-        return env_root;
-    }
+    // 0) 便携模式严格锁定在便携目录
+    if (const fs::path portable = find_ide_portable_root(); !portable.empty())
+        return fs_path_to_utf8(portable);
 
     auto has_toolchain_layout = [&](const fs::path& dir) -> bool {
         if (dir.empty() || !fs::is_directory(dir, ec)) return false;
@@ -607,6 +647,7 @@ std::string resolve_toolchain_root(const std::string& easycl_path_utf8) {
                fs::is_directory(dir / "static_lib", ec);
     };
 
+    // 1) 优先使用当前 easycl / EasyLens 随附目录（防旧版 EASY_TOOLCHAIN_ROOT 劫持）
     std::vector<fs::path> candidates;
     if (!easycl_path_utf8.empty()) {
         const fs::path ep = utf8_to_fs_path(easycl_path_utf8);
@@ -624,6 +665,15 @@ std::string resolve_toolchain_root(const std::string& easycl_path_utf8) {
         if (has_toolchain_layout(dir)) {
             return fs_path_to_utf8(fs::weakly_canonical(dir, ec));
         }
+    }
+
+    // 2) 环境变量兜底（须通过有效工具链目录校验）：OPENEASY_HOME > EASY_TOOLCHAIN_ROOT > EASYCORE_HOME
+    for (const char* env_var : {"OPENEASY_HOME", "EASY_TOOLCHAIN_ROOT", "EASYCORE_HOME"}) {
+        const std::string env_root = ec::platform::env_get(env_var);
+        if (env_root.empty()) continue;
+        const fs::path dir = utf8_to_fs_path(env_root);
+        if (has_toolchain_layout(dir))
+            return fs_path_to_utf8(fs::weakly_canonical(dir, ec));
     }
     return {};
 }
@@ -835,7 +885,8 @@ std::vector<std::string> build_easycl_compile_args(
             args.push_back("--x64");
         }
     }
-    if (!effective_ec_module && !toolchain_utf8.empty()) {
+    // 无论编译 EXE/DLL 还是 .ec 易模块，均透传 --toolchain 锁定当前安装目录的支持库
+    if (!toolchain_utf8.empty()) {
         args.push_back("--toolchain");
         args.push_back(toolchain_utf8);
     }
@@ -845,6 +896,7 @@ std::vector<std::string> build_easycl_compile_args(
         args.push_back(compiler_opts->fast_array_access ? "--no-bounds-check" : "--bounds-check");
         args.push_back(compiler_opts->dll_stack_check ? "--dll-stack-check" : "--no-dll-stack-check");
         args.push_back(compiler_opts->check_byref ? "--check-byref" : "--no-check-byref");
+        args.push_back(compiler_opts->check_dead_loop ? "--check-dead-loop" : "--no-check-dead-loop");
         args.push_back("--noise-level");
         args.push_back(std::to_string(std::min<uint32_t>(10u, compiler_opts->noise_level)));
         if (!effective_ec_module && !want_linux_x64 && !is_android_arch(arch)) {
@@ -1594,6 +1646,7 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
         eff_opts.fast_array_access = gs.fast_array_access;
         eff_opts.dll_stack_check = gs.dll_stack_check;
         eff_opts.check_byref = gs.check_byref;
+        eff_opts.check_dead_loop = gs.check_dead_loop;
         eff_opts.noise_level = gs.effective_noise_level();
         eff_opts.manifest_mode = std::clamp(gs.manifest_mode, 0, 2);
         eff_opts.custom_manifest_path = gs.custom_manifest_path;
@@ -1707,6 +1760,7 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
             "，数组越界检查=" + (eff_opts.fast_array_access ? "关(快速访问)" : "开") +
             "，DLL堆栈检查=" + (eff_opts.dll_stack_check ? "开" : "关") +
             "，严格传址检查=" + (eff_opts.check_byref ? "开" : "关") +
+            "，死循环检查=" + (eff_opts.check_dead_loop ? "开" : "关") +
             "，花指令级别=" + std::to_string(eff_opts.noise_level);
         if (!effective_ec_module && !want_linux_x64) {
             flags_msg += (eff_opts.manifest_mode == 1)
@@ -1864,11 +1918,22 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
                 }
 
                 // 2) 缺少编译工具链（MSVC/Windows SDK / Clang / LLD / Linux sysroot / Android JDK/NDK/SDK）
-                if (low.find("libcmt.lib") != std::string::npos ||
+                // 注意：仅当报错行确实指明“打不开/找不到”对应 CRT/SDK 库时才判为缺少工具链，
+                // 避免链接器命令行回显里的 libcmt.lib / kernel32.lib 字样误报。
+                const bool mentions_crt_lib =
+                    low.find("libcmt.lib") != std::string::npos ||
                     low.find("libvcruntime.lib") != std::string::npos ||
                     low.find("libcpmt.lib") != std::string::npos ||
                     low.find("libucrt.lib") != std::string::npos ||
-                    low.find("kernel32.lib") != std::string::npos ||
+                    low.find("kernel32.lib") != std::string::npos;
+                const bool is_missing_lib_err =
+                    low.find("cannot open") != std::string::npos ||
+                    low.find("could not open") != std::string::npos ||
+                    low.find("lnk1104") != std::string::npos ||
+                    low.find("lnk1181") != std::string::npos ||
+                    low.find("unable to find") != std::string::npos ||
+                    low.find("no such file") != std::string::npos;
+                if ((mentions_crt_lib && is_missing_lib_err) ||
                     ln.find("Windows SDK") != std::string::npos ||
                     ln.find("未找到 MSVC") != std::string::npos) {
                     make_env_diag("ECL-TOOLCHAIN",

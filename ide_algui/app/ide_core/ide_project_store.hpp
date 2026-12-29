@@ -225,6 +225,7 @@ struct EcModuleSummary {
     bool wrong_password = false;
     bool protected_module = false;
     bool suspected_decompiled_recompiled = false;
+    bool has_pending_statements = false;
     std::vector<std::string> archive_warnings;
     EcRuntimeKind runtime_kind = EcRuntimeKind::Unknown;
     std::vector<EcModuleSymbol> public_subs;

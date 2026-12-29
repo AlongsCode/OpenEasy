@@ -1595,94 +1595,25 @@ void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_overri
     }
     const std::string init_file = def_p.empty() ? std::string{} : core::fs_path_to_utf8(def_p.filename());
 
-    const uint32_t flags = ALG_OFN_OVERWRITEPROMPT;
-    int32_t dw = 680, dh = 460;
-    algui_file_dialog_measure(flags, &dw, &dh);
-    auto sess = create_modal_dialog_shell(app.engine, app.window, title, dw, dh, /*resizable=*/true);
-    if (!sess) return;
-
-    struct SaveBuildCtx {
-        IdeApp* app = nullptr;
-        DialogSession* sess = nullptr;
-        core::BuildMode mode = core::BuildMode::Dynamic;
-        int arch_override = -1;
-        std::string default_ext;
-    };
-    auto* ctx = new SaveBuildCtx{&app, sess.get(), mode, arch_override, default_ext};
-    sess->cleanup = [ctx] { delete ctx; };
-
-    alg_widget root = alg_window_root(sess->win);
-    alg_file_dialog_desc desc{};
-    desc.struct_size = sizeof(desc);
-    desc.mode = ALGUI_FILE_DLG_SAVE;
-    desc.flags = flags;
-    desc.title_utf8 = title;
-    desc.initial_dir_utf8 = init_dir.empty() ? nullptr : init_dir.c_str();
-    desc.initial_file_utf8 = init_file.empty() ? nullptr : init_file.c_str();
-    desc.filters_utf8 = filters;
-    desc.default_ext_utf8 = default_ext.empty() ? nullptr : default_ext.c_str();
-    desc.view_mode = -1;
-
-    alg_widget fd = algui_file_dialog_create(
-        root, &desc,
-        [](alg_widget, const alg_file_dialog_result* res, void* u) {
-            auto* c = static_cast<SaveBuildCtx*>(u);
-            if (!c) return;
-            const bool accepted = (res && res->accepted && res->path_utf8[0] != '\0');
-            std::string chosen = accepted ? std::string(res->path_utf8) : std::string{};
-            IdeApp* a = c->app;
-            const core::BuildMode m = c->mode;
-            const int ao = c->arch_override;
-            const std::string ext = c->default_ext;
-            if (c->sess) c->sess->request_close();
-            if (!a) return;
-            if (!accepted) {
-                sync_status_and_title(*a, "已取消编译");
-                return;
+    (void)open_ide_file_dialog(
+        app, ALGUI_FILE_DLG_SAVE, title, filters,
+        [&app, mode, arch_override, default_ext](const std::string& raw_chosen) {
+            std::string chosen = raw_chosen;
+            if (!default_ext.empty() && core::utf8_to_fs_path(chosen).extension().empty()) {
+                chosen += "." + default_ext;
             }
-            remember_ide_file_dialog_dir(*a, ALGUI_FILE_DLG_SAVE, chosen);
-            if (!ext.empty() && core::utf8_to_fs_path(chosen).extension().empty()) {
-                chosen += "." + ext;
-            }
-            defer_ui_task(*a, [a, m, chosen, ao]() {
-                (void)build_current_project(*a, m, chosen, ao);
+            defer_ui_task(app, [&app, mode, chosen, arch_override]() {
+                (void)build_current_project(app, mode, chosen, arch_override);
             });
         },
-        ctx);
-    if (!fd) return;
-
-    const bool lt = active_light_theme();
-    alg_widget_set_style_color_all(fd, ALG_STYLE_BACKGROUND, lt ? alg_color{243, 243, 247, 255} : alg_color{32, 32, 32, 255});
-    alg_widget_set_style_color_all(fd, ALG_STYLE_TEXT_COLOR, lt ? alg_color{30, 30, 36, 255} : alg_color{228, 228, 228, 255});
-    alg_widget_set_style_color_all(fd, ALG_STYLE_BORDER_COLOR, lt ? alg_color{210, 210, 218, 255} : alg_color{58, 58, 58, 255});
-    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FILD_SURFACE, lt ? alg_color{255, 255, 255, 255} : alg_color{42, 42, 42, 255});
-    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FILD_BUTTON_BG, lt ? alg_color{255, 255, 255, 255} : alg_color{50, 50, 50, 255});
-    alg_widget_set_style_color_all(fd, ALGUI_STYLE_FILD_ACCENT, lt ? alg_color{99, 82, 220, 255} : alg_color{113, 96, 232, 255});
-    for (int p : {ALGUI_FILE_DLG_PART_LOCATION, ALGUI_FILE_DLG_PART_FILTER}) {
-        if (auto cmb = algui_file_dialog_part(fd, p)) {
-            alg_widget_set_style_color_all(cmb, ALGUI_STYLE_COMBO_ARROW,
-                                           lt ? alg_color{90, 90, 102, 255} : alg_color{176, 176, 176, 255});
-        }
-    }
-    if (auto ed = algui_file_dialog_part(fd, ALGUI_FILE_DLG_PART_FILENAME)) {
-        alg_widget_set_style_color_all(ed, ALGUI_STYLE_CARET_COLOR,
-                                       lt ? alg_color{83, 66, 204, 255} : alg_color{145, 132, 238, 255});
-        alg_widget_set_style_color_all(ed, ALGUI_STYLE_SELECTION_COLOR,
-                                       lt ? alg_color{228, 223, 249, 255} : alg_color{59, 51, 96, 255});
-    }
-
-    const alg_rect rb = alg_widget_get_bounds(root);
-    alg_widget_set_bounds(fd, &rb);
-    alg_window_on_resize(
-        sess->win,
-        [](alg_window, float w, float h, void* u) {
-            if (auto dlg = alg_widget_from_user(u)) {
-                const alg_rect r{0.0f, 0.0f, w, h};
-                alg_widget_set_bounds(dlg, &r);
-            }
+        /*show=*/true,
+        /*custom_owner=*/app.window,
+        [&app]() {
+            sync_status_and_title(app, "已取消编译");
         },
-        alg_widget_to_user(fd));
-    finalize_and_show_dialog(std::move(sess), true);
+        default_ext.empty() ? nullptr : default_ext.c_str(),
+        init_dir.empty() ? nullptr : init_dir.c_str(),
+        init_file.empty() ? nullptr : init_file.c_str());
 }
 
 
@@ -2471,8 +2402,6 @@ static void welcome_try_create(IdeApp& app) {
 }
 
 void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_light) {
-    app.light_theme = start_light;
-    active_light_theme() = start_light;
     alg_spring_init(&app.err_search_w, 176.0f, 0.22f, 0.92f);
     alg_spring_init(&app.err_badge_pulse, 0.0f, 0.28f, 0.72f);
     app.err_search_focused = false;
@@ -2480,6 +2409,12 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     app.editor_settings = core::load_ide_editor_settings();
     app.general_settings = core::load_ide_general_settings();
     app.recent_files = core::load_ide_recent_files();
+    const bool resolved_light = app.suppress_mru_persist
+        ? start_light
+        : core::resolve_startup_light_theme(app.general_settings, app.editor_settings, start_light);
+    app.light_theme = resolved_light;
+    app.general_settings.light_theme = resolved_light;
+    active_light_theme() = resolved_light;
     app.show_grid = app.general_settings.show_design_grid;
     if (!app.suppress_mru_persist) {
         app.win32_dsl_default_collapsed = app.general_settings.dsl_source_collapsed;
@@ -2675,7 +2610,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         app.fne_host.set_preferred_core_lib(app.support_lib_settings.core_lib);
     }
     app.fne_host.init_default_libraries(app.fne_init_error);
-    if (ec::platform::env_get("EASY_LIB_DIR").empty() && !app.support_lib_settings.lib_dir.empty() &&
+    if (ec::platform::env_get("OPENEASY_LIB_DIR").empty() &&
+        ec::platform::env_get("EASY_LIB_DIR").empty() &&
+        !app.support_lib_settings.lib_dir.empty() &&
         app.support_lib_settings.lib_dir != app.fne_host.lib_dir_utf8()) {
         std::error_code lec;
         const auto custom_ld = core::utf8_to_fs_path(app.support_lib_settings.lib_dir);

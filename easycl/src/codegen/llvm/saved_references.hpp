@@ -142,7 +142,7 @@ public:
                 saved.try_emplace(row.id,&row.name);
     }
     void check(const program::Handler &method, const program::Assembly &owner,
-               text::Charset charset, bool dynamic, std::vector<std::string> &diagnostics,
+               text::Charset charset, [[maybe_unused]] bool dynamic, std::vector<std::string> &diagnostics,
                const program::SourceIndex *sourceIndex = nullptr) const {
         using namespace program;
         using command::ReservedCode;
@@ -160,13 +160,6 @@ public:
             auto checkCall = [&](u16 library, u32 id, std::optional<u16> reserved, const auto &args) {
                 if (library == 0xfffe && id && !model.FindHandler(id)) {
                     error(10002,"指定子程序或类方法名称“" + savedName(id) + "”未找到。");
-                } else if (dynamic && library == 0xfffd) {
-                    if (const auto *dll = byId(model.dllCommands,id); dll && dll->library.size() >= 4) {
-                        const auto *suffix = dll->library.c_str() + dll->library.size() - 4;
-                        if (!_stricmp(suffix,".lib") || !_stricmp(suffix,".obj"))
-                            error(10144,"静态DLL命令“" + dll->name + "”的所处库文件名“" + dll->library +
-                                        "”为lib或obj,不能动态编译。");
-                    }
                 }
                 const auto *keyword = command::CompilerKeyword(library,id,reserved);
                 if (!keyword) return;

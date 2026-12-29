@@ -49,6 +49,7 @@ struct Canvas {
 struct Scene {
     CartoonBox &box;
     Canvas canvas;
+    Canvas backbuffer;
     std::map<int, std::shared_ptr<Sprite>> objects;
     int next_id{1}, hover{-1}, pressed{}, keyboard_id{}, key_step{10}, key_interval{10};
     bool avoid{}, turn_on_move{};
@@ -65,6 +66,7 @@ struct Scene {
     void clear();
     void background(RECT);
     void paint(HDC, int background = default_color);
+    void present(HDC, const RECT &);
     edk::bytes capture(int, int, int, int, int);
     int hit(POINT) const;
     int overlap(const Sprite &, int, int, std::optional<std::string_view>, bool) const;

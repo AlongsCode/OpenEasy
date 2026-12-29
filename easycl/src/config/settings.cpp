@@ -399,21 +399,25 @@ fs::path ResolveSettingsPath(const fs::path& executableOverride) {
     if (const auto root = FindPortableRoot(executableOverride); !root.empty())
         return root / "config" / "settings.json";
 
-    // 1) 显式环境变量 EASYCORE_CONFIG
-    if (const std::string envConfig = TrimCopy(GetEnvUtf8("EASYCORE_CONFIG")); !envConfig.empty()) {
-        const bool endsWithSep = envConfig.back() == '\\' || envConfig.back() == '/';
-        const fs::path path = Utf8ToPath(envConfig);
-        if (endsWithSep || IsDirectory(path))
-            return (path / "settings.json").lexically_normal();
-        return path.lexically_normal();
+    // 1) 显式环境变量 OPENEASY_CONFIG > EASYCORE_CONFIG
+    for (const char* envVar : {"OPENEASY_CONFIG", "EASYCORE_CONFIG"}) {
+        if (const std::string envConfig = TrimCopy(GetEnvUtf8(envVar)); !envConfig.empty()) {
+            const bool endsWithSep = envConfig.back() == '\\' || envConfig.back() == '/';
+            const fs::path path = Utf8ToPath(envConfig);
+            if (endsWithSep || IsDirectory(path))
+                return (path / "settings.json").lexically_normal();
+            return path.lexically_normal();
+        }
     }
 
-    // 2) 便携模式：EASYCORE_HOME 或可执行文件所属根目录存在 config/ 或 portable 标记
+    // 2) 本地/便携根目录：当前安装目录优先，其次 OPENEASY_HOME / EASYCORE_HOME
     std::vector<fs::path> portableRoots;
-    if (const std::string envHome = TrimCopy(GetEnvUtf8("EASYCORE_HOME")); !envHome.empty())
-        portableRoots.push_back(Utf8ToPath(envHome).lexically_normal());
     for (const auto& root : CandidateHomeRoots(EffectiveExecutableDir(executableOverride)))
         portableRoots.push_back(root);
+    for (const char* envVar : {"OPENEASY_HOME", "EASYCORE_HOME"}) {
+        if (const std::string envHome = TrimCopy(GetEnvUtf8(envVar)); !envHome.empty())
+            portableRoots.push_back(Utf8ToPath(envHome).lexically_normal());
+    }
 
     for (const auto& root : portableRoots) {
         const fs::path candidate = root / "config" / "settings.json";
@@ -452,6 +456,7 @@ std::string SerializeSettingsJson(const AppSettings& settings) {
     yyjson_mut_obj_add_bool(doc.get(), compiler, "dllStackCheck", settings.compiler.dllStackCheck);
     yyjson_mut_obj_add_bool(doc.get(), compiler, "checkByRef", settings.compiler.checkByRef);
     yyjson_mut_obj_add_bool(doc.get(), compiler, "boundsCheck", settings.compiler.boundsCheck);
+    yyjson_mut_obj_add_bool(doc.get(), compiler, "checkDeadLoop", settings.compiler.checkDeadLoop);
     yyjson_mut_obj_add_bool(doc.get(), compiler, "saveBackup", settings.compiler.saveBackup);
 
     yyjson_mut_val* designer = yyjson_mut_obj_add_obj(doc.get(), root, "designer");
@@ -548,6 +553,7 @@ bool ParseSettingsJson(std::string_view json, AppSettings& out, std::string* err
         ReadJsonBool(compiler, "dllStackCheck", parsed.compiler.dllStackCheck);
         ReadJsonBool(compiler, "checkByRef", parsed.compiler.checkByRef);
         ReadJsonBool(compiler, "boundsCheck", parsed.compiler.boundsCheck);
+        ReadJsonBool(compiler, "checkDeadLoop", parsed.compiler.checkDeadLoop);
         ReadJsonBool(compiler, "saveBackup", parsed.compiler.saveBackup);
     }
 
@@ -723,17 +729,18 @@ std::string ResolveSupportLibraryDir(std::string* source, bool requireCoreMarker
         return {};
     }
 
-    // 1) 环境变量
+    // 1) 显式环境变量：OPENEASY_LIB_DIR > EASYCORE_LIB_DIR > OPENEASY_HOME
     struct EnvCandidate {
         const char* name;
         const char* label;
         bool isDirectLib;
     };
-    static constexpr EnvCandidate kEnvCandidates[] = {
+    static constexpr EnvCandidate kPrimaryEnvCandidates[] = {
+        {"OPENEASY_LIB_DIR", "环境变量 OPENEASY_LIB_DIR", true},
         {"EASYCORE_LIB_DIR", "环境变量 EASYCORE_LIB_DIR", true},
-        {"EASYCORE_HOME", "环境变量 EASYCORE_HOME", false},
+        {"OPENEASY_HOME", "环境变量 OPENEASY_HOME", false},
     };
-    for (const auto& candidate : kEnvCandidates) {
+    for (const auto& candidate : kPrimaryEnvCandidates) {
         const std::string value = TrimCopy(GetEnvUtf8(candidate.name));
         if (value.empty())
             continue;
@@ -772,7 +779,8 @@ std::string ResolveSupportLibraryDir(std::string* source, bool requireCoreMarker
         }
     }
 
-    // 3) 正式发行的 easycl/ 与 libs/（或旧版 lib/）同级。缺少 ERT 时不再向上查找其他安装。
+    // 3) 正式发行的 easycl/ 与 libs/（或旧版 lib/）同级，优先于历史遗留 EASYCORE_HOME，
+    // 确保命令行直接调用当前安装的 easycl.exe 时不会被旧版环境变量劫持。
     const auto exeDir = EffectiveExecutableDir(executableOverride);
     const auto bundled = EqualsAsciiNoCase(PathToUtf8(exeDir.filename()), "easycl");
     for (const auto& root : CandidateHomeRoots(exeDir)) {
@@ -792,6 +800,24 @@ std::string ResolveSupportLibraryDir(std::string* source, bool requireCoreMarker
             }
         }
     }
+
+    // 4) 历史兼容环境变量兜底（须通过有效运行库布局校验）
+    static constexpr EnvCandidate kLegacyEnvCandidates[] = {
+        {"EASYCORE_HOME", "环境变量 EASYCORE_HOME", false},
+        {"EASY_TOOLCHAIN_ROOT", "环境变量 EASY_TOOLCHAIN_ROOT", false},
+    };
+    for (const auto& candidate : kLegacyEnvCandidates) {
+        const std::string value = TrimCopy(GetEnvUtf8(candidate.name));
+        if (value.empty())
+            continue;
+        const std::string resolved =
+            ResolveCoreLibFromBase(Utf8ToPath(value), candidate.isDirectLib, requireCoreMarker);
+        if (!resolved.empty()) {
+            if (source != nullptr)
+                *source = candidate.label;
+            return resolved;
+        }
+    }
     return {};
 }
 
@@ -805,10 +831,14 @@ std::string ResolveHomeDir(std::string* source, const fs::path& executableOverri
         return NormalizeDirectoryPath(PathToUtf8(root));
     }
 
-    if (const auto home = TrimCopy(GetEnvUtf8("EASYCORE_HOME")); !home.empty()) {
-        if (source != nullptr)
-            *source = "环境变量 EASYCORE_HOME";
-        return NormalizeDirectoryPath(PathToUtf8(Utf8ToPath(home).lexically_normal()));
+    // 1) OPENEASY_HOME（须存在有效目录，避免失效路径阻断随附目录发现）
+    if (const auto home = TrimCopy(GetEnvUtf8("OPENEASY_HOME")); !home.empty()) {
+        const fs::path p = Utf8ToPath(home).lexically_normal();
+        if (!ResolveCoreLibFromBase(p, false, true).empty() || IsDirectory(p / "libs") || IsDirectory(p / "easycl")) {
+            if (source != nullptr)
+                *source = "环境变量 OPENEASY_HOME";
+            return NormalizeDirectoryPath(PathToUtf8(p));
+        }
     }
 
     const fs::path settingsPath = ResolveSettingsPath(executableOverride);
@@ -823,6 +853,7 @@ std::string ResolveHomeDir(std::string* source, const fs::path& executableOverri
         }
     }
 
+    // 2) 随附运行库推导（优先于遗留 EASYCORE_HOME，确保独立安装不被旧变量串台）
     std::string libSource;
     const std::string libDir = ResolveSupportLibraryDir(&libSource, true, executableOverride);
     if (!libDir.empty()) {
@@ -830,6 +861,18 @@ std::string ResolveHomeDir(std::string* source, const fs::path& executableOverri
         if (source != nullptr)
             *source = libSource;
         return NormalizeDirectoryPath(PathToUtf8(path.lexically_normal()));
+    }
+
+    // 3) 历史兼容环境变量兜底
+    for (const char* envVar : {"EASYCORE_HOME", "EASY_TOOLCHAIN_ROOT"}) {
+        if (const auto home = TrimCopy(GetEnvUtf8(envVar)); !home.empty()) {
+            const fs::path p = Utf8ToPath(home).lexically_normal();
+            if (IsDirectory(p)) {
+                if (source != nullptr)
+                    *source = std::string("环境变量 ") + envVar;
+                return NormalizeDirectoryPath(PathToUtf8(p));
+            }
+        }
     }
 
     const fs::path exeDir = EffectiveExecutableDir(executableOverride);
@@ -857,18 +900,20 @@ std::string ResolveCompilerPath(std::string* source, const fs::path& executableO
         return compiler;
     }
 
-    // 1) 环境变量 EASYCORE_COMPILER / EASYCORE_HOME（高于配置文件）
-    if (const std::string envCompiler = TrimCopy(GetEnvUtf8("EASYCORE_COMPILER")); !envCompiler.empty()) {
-        if (const std::string resolved = ResolveCompilerFromHint(envCompiler); !resolved.empty()) {
-            if (source != nullptr)
-                *source = "环境变量 EASYCORE_COMPILER";
-            return resolved;
+    // 1) 显式环境变量：OPENEASY_COMPILER > EASYCORE_COMPILER > OPENEASY_HOME
+    for (const char* envVar : {"OPENEASY_COMPILER", "EASYCORE_COMPILER"}) {
+        if (const std::string envCompiler = TrimCopy(GetEnvUtf8(envVar)); !envCompiler.empty()) {
+            if (const std::string resolved = ResolveCompilerFromHint(envCompiler); !resolved.empty()) {
+                if (source != nullptr)
+                    *source = std::string("环境变量 ") + envVar;
+                return resolved;
+            }
         }
     }
-    if (const std::string envHome = TrimCopy(GetEnvUtf8("EASYCORE_HOME")); !envHome.empty()) {
+    if (const std::string envHome = TrimCopy(GetEnvUtf8("OPENEASY_HOME")); !envHome.empty()) {
         if (const std::string resolved = ResolveCompilerFromHome(Utf8ToPath(envHome)); !resolved.empty()) {
             if (source != nullptr)
-                *source = "环境变量 EASYCORE_HOME";
+                *source = "环境变量 OPENEASY_HOME";
             return resolved;
         }
     }
@@ -914,6 +959,15 @@ std::string ResolveCompilerPath(std::string* source, const fs::path& executableO
         }
     }
 
+    // 4) 历史兼容环境变量 EASYCORE_HOME 兜底
+    if (const std::string envHome = TrimCopy(GetEnvUtf8("EASYCORE_HOME")); !envHome.empty()) {
+        if (const std::string resolved = ResolveCompilerFromHome(Utf8ToPath(envHome)); !resolved.empty()) {
+            if (source != nullptr)
+                *source = "环境变量 EASYCORE_HOME";
+            return resolved;
+        }
+    }
+
     return {};
 }
 
@@ -951,8 +1005,8 @@ std::vector<std::string> ResolveModuleDirs(const fs::path& executableOverride) {
         return dirs;
     }
 
-    // 1) 环境变量：EASYCORE_MODULE_PATH 优先，向后兼容 EASYC_MODULE_PATH
-    for (const char* envName : {"EASYCORE_MODULE_PATH", "EASYC_MODULE_PATH"}) {
+    // 1) 环境变量：OPENEASY_MODULE_PATH 优先，向后兼容 EASYCORE_MODULE_PATH / EASYC_MODULE_PATH
+    for (const char* envName : {"OPENEASY_MODULE_PATH", "EASYCORE_MODULE_PATH", "EASYC_MODULE_PATH"}) {
         for (const auto& item : SplitEnvPaths(GetEnvUtf8(envName)))
             pushUnique(item);
     }

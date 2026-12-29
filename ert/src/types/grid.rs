@@ -4,6 +4,8 @@
 use core::ffi::{c_char, c_void};
 use core::mem::{size_of, transmute};
 use core::ptr;
+#[cfg(windows)]
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use edk::abi::*;
@@ -190,6 +192,20 @@ const RULER_COL_W: i32 = 38;
 const RULER_ROW_H: i32 = 22;
 #[cfg(windows)]
 const INLINE_EDIT_ID: usize = 0x7001;
+#[cfg(windows)]
+const VK_SHIFT: i32 = 0x10;
+#[cfg(windows)]
+const VK_PRIOR: u32 = 0x21;
+#[cfg(windows)]
+const VK_NEXT: u32 = 0x22;
+#[cfg(windows)]
+const VK_END: u32 = 0x23;
+#[cfg(windows)]
+const VK_HOME: u32 = 0x24;
+#[cfg(windows)]
+const EMPTY_LINE_BODY_CLR: u32 = 0x00C0_C0C0;
+#[cfg(windows)]
+const EMPTY_LINE_FIXED_CLR: u32 = 0x0080_8080;
 
 #[cfg(windows)]
 fn grid_clipboard_format() -> u32 {
@@ -209,12 +225,28 @@ fn mm01_to_px(val_01mm: i32, scale_pct: i32, dpi: i32) -> i32 {
 
 #[cfg(windows)]
 #[inline]
-fn px_to_mm01(px: i32, scale_pct: i32, dpi: i32) -> i32 {
+fn px_delta_to_mm01(delta_px: i32, scale_pct: i32, dpi: i32) -> i32 {
+    if delta_px == 0 {
+        return 0;
+    }
     let den = (scale_pct as i64) * (dpi as i64);
     if den <= 0 {
-        return DEFAULT_COL_WIDTH;
+        return 0;
     }
-    ((((px as i64) * 25400 + den / 2) / den) as i32).max(10)
+    let sign = if delta_px < 0 { -1i64 } else { 1i64 };
+    let mag = ((delta_px.unsigned_abs() as i64) * 25400 + den / 2) / den;
+    (sign * mag) as i32
+}
+
+#[cfg(windows)]
+#[inline]
+fn intersect_rect(a: &w32::RECT, b: &w32::RECT) -> w32::RECT {
+    w32::RECT {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    }
 }
 
 #[cfg(windows)]
@@ -248,25 +280,28 @@ unsafe fn create_cell_font(
 
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_cell_content(
+unsafe fn draw_cell_fill_and_body(
     hdc: w32::HDC,
     prov: &mut dyn DataProvider,
     r0: i32,
     c0: i32,
     rc: &w32::RECT,
+    clip_rc: &w32::RECT,
     scale_pct: i32,
     dpi_x: i32,
     dpi_y: i32,
-    line_clr: u32,
     default_bg: u32,
-    show_empty_lines: bool,
-    force_box_lines: bool,
 ) {
+    let vis = intersect_rect(rc, clip_rc);
+    if vis.right <= vis.left || vis.bottom <= vis.top {
+        return;
+    }
+
     let bg = prov.get_background(r0, c0);
     if bg != CLR_DEFAULT {
         let br = w32::CreateSolidBrush(bg & 0x00FF_FFFF);
         if !br.is_null() {
-            w32::FillRect(hdc, rc, br);
+            w32::FillRect(hdc, &vis, br);
             w32::DeleteObject(br);
         }
     }
@@ -278,6 +313,12 @@ unsafe fn draw_cell_content(
         -margin.min((rc.right - rc.left) / 4),
         -margin.min((rc.bottom - rc.top) / 4),
     );
+    if inner.right <= inner.left || inner.bottom <= inner.top {
+        return;
+    }
+
+    let save = w32::SaveDC(hdc);
+    ds_w32::IntersectClipRect(hdc, vis.left, vis.top, vis.right, vis.bottom);
 
     let cell_type = prov.get_type(r0, c0);
     if cell_type == CELL_TEXT {
@@ -285,7 +326,7 @@ unsafe fn draw_cell_content(
         if prov.get_pwd_mode(r0, c0) && !txt.is_empty() {
             txt = "*".repeat(txt.chars().count());
         }
-        if !txt.is_empty() && inner.right > inner.left && inner.bottom > inner.top {
+        if !txt.is_empty() {
             let wtxt = edk::ui::to_wide_nul(&txt);
             let wlen = wtxt.len().saturating_sub(1) as i32;
             let hf = create_cell_font(
@@ -319,7 +360,13 @@ unsafe fn draw_cell_content(
             let mut draw_rc = inner;
             if v_idx != 0 {
                 let mut calc = inner;
-                let th = ds_w32::DrawTextW(hdc, wtxt.as_ptr(), wlen, &mut calc, dt_flags | ds_w32::DT_CALCRECT);
+                let th = ds_w32::DrawTextW(
+                    hdc,
+                    wtxt.as_ptr(),
+                    wlen,
+                    &mut calc,
+                    dt_flags | ds_w32::DT_CALCRECT,
+                );
                 let avail = inner.bottom - inner.top;
                 if th < avail {
                     if v_idx == 1 {
@@ -337,10 +384,7 @@ unsafe fn draw_cell_content(
                 w32::DeleteObject(hf);
             }
         }
-    } else if (cell_type == CELL_PIC_DATA || cell_type == CELL_PIC_FILE)
-        && inner.right > inner.left
-        && inner.bottom > inner.top
-    {
+    } else if cell_type == CELL_PIC_DATA || cell_type == CELL_PIC_FILE {
         let img_bytes = if cell_type == CELL_PIC_DATA {
             prov.get_data(r0, c0)
         } else {
@@ -353,9 +397,9 @@ unsafe fn draw_cell_content(
                 if !hb.is_null() {
                     let am = prov.get_align_mode(r0, c0);
                     let mode = match am {
-                        10 => 3, // Stretch
+                        10 => 3,      // Stretch
                         13 | 14 => 1, // Tile
-                        _ => 2, // Center
+                        _ => 2,       // Center
                     };
                     draw_image_mode(
                         hdc,
@@ -364,7 +408,7 @@ unsafe fn draw_cell_content(
                         img.height as i32,
                         img.has_alpha,
                         inner,
-                        Some(inner),
+                        Some(vis),
                         mode,
                         default_bg,
                         false,
@@ -375,57 +419,148 @@ unsafe fn draw_cell_content(
         }
     }
 
-    // Borders
-    let has_l = force_box_lines || prov.has_line(r0, c0, LINE_LEFT);
-    let has_t = force_box_lines || prov.has_line(r0, c0, LINE_TOP);
-    let has_r = force_box_lines || prov.has_line(r0, c0, LINE_RIGHT);
-    let has_b = force_box_lines || prov.has_line(r0, c0, LINE_BOTTOM);
+    w32::RestoreDC(hdc, save);
+}
 
-    let solid_pen = ds_w32::CreatePen(ds_w32::PS_SOLID, 1, line_clr);
-    let dot_pen = if show_empty_lines {
-        ds_w32::CreatePen(ds_w32::PS_DOT, 1, 0x00C0_C0C0)
-    } else {
-        ptr::null_mut()
-    };
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_cell_edges_pass(
+    hdc: w32::HDC,
+    prov: &dyn DataProvider,
+    r0: i32,
+    c0: i32,
+    r1: i32,
+    c1: i32,
+    rc: &w32::RECT,
+    scale_pct: i32,
+    dpi_x: i32,
+    dpi_y: i32,
+    pen: Handle,
+    solid_pass: bool,
+    force_box_lines: bool,
+) {
+    if pen.is_null() {
+        return;
+    }
+    let old_p = w32::SelectObject(hdc, pen);
+    w32::SetBkMode(hdc, w32::TRANSPARENT);
 
-    let draw_edge = |solid: bool, x0: i32, y0: i32, x1: i32, y1: i32| {
-        let pen = if solid { solid_pen } else { dot_pen };
-        if pen.is_null() {
-            return;
+    // Draw shared edges per sub-row / sub-column at exact overlapping 1px coordinates
+    // (`rc.left`, `rc.top`, `rc.right`, `rc.bottom`) so adjacent borders never double up
+    // and merged-cell edge flags stored on `(rr, c1)` / `(r1, cc)` render accurately.
+    let mut y = rc.top;
+    for rr in r0..=r1 {
+        let rh = mm01_to_px(prov.get_row_height(rr), scale_pct, dpi_y);
+        let y_next = if rr == r1 { rc.bottom } else { y + rh };
+        let has_l = force_box_lines || prov.has_line(rr, c0, LINE_LEFT);
+        if has_l == solid_pass {
+            w32::MoveToEx(hdc, rc.left, y, ptr::null_mut());
+            w32::LineTo(hdc, rc.left, y_next + 1);
         }
-        let old_p = w32::SelectObject(hdc, pen);
-        w32::SetBkMode(hdc, w32::TRANSPARENT);
-        w32::MoveToEx(hdc, x0, y0, ptr::null_mut());
-        w32::LineTo(hdc, x1, y1);
-        w32::SelectObject(hdc, old_p);
-    };
+        let has_r = force_box_lines || prov.has_line(rr, c1, LINE_RIGHT);
+        if has_r == solid_pass {
+            w32::MoveToEx(hdc, rc.right, y, ptr::null_mut());
+            w32::LineTo(hdc, rc.right, y_next + 1);
+        }
+        y = y_next;
+    }
 
-    draw_edge(has_l, rc.left, rc.top, rc.left, rc.bottom);
-    draw_edge(has_t, rc.left, rc.top, rc.right, rc.top);
-    draw_edge(has_r, rc.right - 1, rc.top, rc.right - 1, rc.bottom);
-    draw_edge(has_b, rc.left, rc.bottom - 1, rc.right, rc.bottom - 1);
+    let mut x = rc.left;
+    for cc in c0..=c1 {
+        let cw = mm01_to_px(prov.get_col_width(cc), scale_pct, dpi_x);
+        let x_next = if cc == c1 { rc.right } else { x + cw };
+        let has_t = force_box_lines || prov.has_line(r0, cc, LINE_TOP);
+        if has_t == solid_pass {
+            w32::MoveToEx(hdc, x, rc.top, ptr::null_mut());
+            w32::LineTo(hdc, x_next + 1, rc.top);
+        }
+        let has_b = force_box_lines || prov.has_line(r1, cc, LINE_BOTTOM);
+        if has_b == solid_pass {
+            w32::MoveToEx(hdc, x, rc.bottom, ptr::null_mut());
+            w32::LineTo(hdc, x_next + 1, rc.bottom);
+        }
+        x = x_next;
+    }
 
-    if !solid_pen.is_null() {
-        let old_p = w32::SelectObject(hdc, solid_pen);
+    if solid_pass {
         if prov.has_line(r0, c0, LINE_SLASH) {
             w32::MoveToEx(hdc, rc.left, rc.top, ptr::null_mut());
-            w32::LineTo(hdc, rc.right - 1, rc.bottom - 1);
+            w32::LineTo(hdc, rc.right, rc.bottom);
         } else if prov.has_line(r0, c0, LINE_DOUBLE_SLASH) {
             w32::MoveToEx(hdc, rc.left, rc.top, ptr::null_mut());
-            w32::LineTo(hdc, rc.right - 1, (rc.top + rc.bottom) / 2);
+            w32::LineTo(hdc, rc.right, (rc.top + rc.bottom) / 2);
             w32::MoveToEx(hdc, rc.left, rc.top, ptr::null_mut());
-            w32::LineTo(hdc, (rc.left + rc.right) / 2, rc.bottom - 1);
+            w32::LineTo(hdc, (rc.left + rc.right) / 2, rc.bottom);
         } else if prov.has_line(r0, c0, LINE_CROSS) {
             w32::MoveToEx(hdc, rc.left, rc.top, ptr::null_mut());
-            w32::LineTo(hdc, rc.right - 1, rc.bottom - 1);
-            w32::MoveToEx(hdc, rc.right - 1, rc.top, ptr::null_mut());
-            w32::LineTo(hdc, rc.left, rc.bottom - 1);
+            w32::LineTo(hdc, rc.right, rc.bottom);
+            w32::MoveToEx(hdc, rc.right, rc.top, ptr::null_mut());
+            w32::LineTo(hdc, rc.left, rc.bottom);
         }
-        w32::SelectObject(hdc, old_p);
-        w32::DeleteObject(solid_pen);
     }
-    if !dot_pen.is_null() {
-        w32::DeleteObject(dot_pen);
+
+    w32::SelectObject(hdc, old_p);
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_cell_content(
+    hdc: w32::HDC,
+    prov: &mut dyn DataProvider,
+    r0: i32,
+    c0: i32,
+    rc: &w32::RECT,
+    scale_pct: i32,
+    dpi_x: i32,
+    dpi_y: i32,
+    line_clr: u32,
+    default_bg: u32,
+    show_empty_lines: bool,
+    force_box_lines: bool,
+) {
+    let (mr0, mc0, mr1, mc1) = prov.get_merge_bounds(r0, c0);
+    draw_cell_fill_and_body(hdc, prov, mr0, mc0, rc, rc, scale_pct, dpi_x, dpi_y, default_bg);
+
+    if show_empty_lines {
+        let dot_pen = ds_w32::CreatePen(ds_w32::PS_DOT, 1, EMPTY_LINE_BODY_CLR);
+        if !dot_pen.is_null() {
+            draw_cell_edges_pass(
+                hdc,
+                prov,
+                mr0,
+                mc0,
+                mr1,
+                mc1,
+                rc,
+                scale_pct,
+                dpi_x,
+                dpi_y,
+                dot_pen,
+                false,
+                force_box_lines,
+            );
+            w32::DeleteObject(dot_pen);
+        }
+    }
+
+    let solid_pen = ds_w32::CreatePen(ds_w32::PS_SOLID, 1, line_clr);
+    if !solid_pen.is_null() {
+        draw_cell_edges_pass(
+            hdc,
+            prov,
+            mr0,
+            mc0,
+            mr1,
+            mc1,
+            rc,
+            scale_pct,
+            dpi_x,
+            dpi_y,
+            solid_pen,
+            true,
+            force_box_lines,
+        );
+        w32::DeleteObject(solid_pen);
     }
 }
 
@@ -450,9 +585,12 @@ struct GridState {
     edit_font: ScopedHFont,
     edit_row: i32,
     edit_col: i32,
-    selecting: bool,
+    /// Active mouse drag selection mode: 0 = none, 1 = cells, 2 = rows, 3 = cols
+    sel_mode: u8,
     sel_anchor_r: i32,
     sel_anchor_c: i32,
+    sel_end_r: i32,
+    sel_end_c: i32,
     resize_col: i32,
     resize_row: i32,
     resize_start: i32,
@@ -519,6 +657,9 @@ impl GridState {
                 self.update_scrollbars();
                 self.repaint();
             }
+            DsNotifyKind::VisualChanged => {
+                self.repaint();
+            }
             DsNotifyKind::SaveChange => {
                 self.end_inline_edit(true);
             }
@@ -579,6 +720,98 @@ impl GridState {
         }
     }
 
+    fn visible_body_counts(&self) -> (i32, i32) {
+        let Some(prov) = self.provider() else {
+            return (1, 1);
+        };
+        if self.hwnd.is_null() || unsafe { w32::IsWindow(self.hwnd) } == 0 {
+            return (1, 1);
+        }
+        let mut rc = w32::RECT::default();
+        unsafe {
+            w32::GetClientRect(self.hwnd, &mut rc);
+        }
+        let ox = if self.props.show_ruler != 0 { RULER_COL_W } else { 0 };
+        let oy = if self.props.show_ruler != 0 { RULER_ROW_H } else { 0 };
+        let (dx, dy) = self.get_dpi();
+        let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+        let mr = p.get_row_count();
+        let mc = p.get_col_count();
+        let fr = p.get_fixed_row_count().min(mr);
+        let fc = p.get_fixed_col_count().min(mc);
+        let mut fixed_h = 0;
+        for r in 0..fr {
+            fixed_h += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+        }
+        let mut fixed_w = 0;
+        for c in 0..fc {
+            fixed_w += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+        }
+        let avail_h = (rc.bottom - rc.top - oy - fixed_h).max(0);
+        let avail_w = (rc.right - rc.left - ox - fixed_w).max(0);
+
+        let mut vis_r = 0;
+        let mut acc_h = 0;
+        let start_r = (fr + self.scroll_row).clamp(fr, mr);
+        for r in start_r..mr {
+            let rh = mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+            if acc_h + rh > avail_h {
+                break;
+            }
+            acc_h += rh;
+            vis_r += 1;
+        }
+        if start_r > fr && acc_h <= avail_h {
+            for r in (fr..start_r).rev() {
+                let rh = mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+                if acc_h + rh > avail_h {
+                    break;
+                }
+                acc_h += rh;
+                vis_r += 1;
+            }
+        }
+
+        let mut vis_c = 0;
+        let mut acc_w = 0;
+        let start_c = (fc + self.scroll_col).clamp(fc, mc);
+        for c in start_c..mc {
+            let cw = mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+            if acc_w + cw > avail_w {
+                break;
+            }
+            acc_w += cw;
+            vis_c += 1;
+        }
+        if start_c > fc && acc_w <= avail_w {
+            for c in (fc..start_c).rev() {
+                let cw = mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+                if acc_w + cw > avail_w {
+                    break;
+                }
+                acc_w += cw;
+                vis_c += 1;
+            }
+        }
+
+        (vis_r.max(1), vis_c.max(1))
+    }
+
+    fn max_scroll(&self) -> (i32, i32) {
+        let Some(prov) = self.provider() else {
+            return (0, 0);
+        };
+        let (data_rows, data_cols) = {
+            let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                (p.get_row_count() - p.get_fixed_row_count()).max(0),
+                (p.get_col_count() - p.get_fixed_col_count()).max(0),
+            )
+        };
+        let (vis_r, vis_c) = self.visible_body_counts();
+        ((data_rows - vis_r).max(0), (data_cols - vis_c).max(0))
+    }
+
     fn clamp_caret_and_scroll(&mut self) {
         let Some(prov) = self.provider() else {
             self.caret_row = -1;
@@ -589,9 +822,19 @@ impl GridState {
             self.scroll_col = 0;
             return;
         };
-        let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-        let mr = p.get_row_count();
-        let mc = p.get_col_count();
+        let (mr, mc, r0, c0, r1, c1) = {
+            let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+            let mr = p.get_row_count();
+            let mc = p.get_col_count();
+            if mr <= 0 || mc <= 0 {
+                (0, 0, -1, -1, -1, -1)
+            } else {
+                let cr = self.caret_row.max(0).clamp(0, mr - 1);
+                let cc = self.caret_col.max(0).clamp(0, mc - 1);
+                let (r0, c0, r1, c1) = p.get_merge_bounds(cr, cc);
+                (mr, mc, r0, c0, r1, c1)
+            }
+        };
         if mr <= 0 || mc <= 0 {
             self.caret_row = -1;
             self.caret_col = -1;
@@ -601,17 +844,27 @@ impl GridState {
             self.scroll_col = 0;
             return;
         }
-        self.caret_row = self.caret_row.max(0).clamp(0, mr - 1);
-        self.caret_col = self.caret_col.max(0).clamp(0, mc - 1);
-        self.sel_rows = self.sel_rows.max(1).clamp(1, mr - self.caret_row);
-        self.sel_cols = self.sel_cols.max(1).clamp(1, mc - self.caret_col);
-        let max_sr = (mr - p.get_fixed_row_count() - 1).max(0);
-        let max_sc = (mc - p.get_fixed_col_count() - 1).max(0);
+        self.caret_row = r0;
+        self.caret_col = c0;
+        let min_sr = r1 - r0 + 1;
+        let min_sc = c1 - c0 + 1;
+        if self.props.enable_sel == 0 {
+            self.sel_rows = min_sr;
+            self.sel_cols = min_sc;
+        } else {
+            self.sel_rows = self.sel_rows.max(min_sr).clamp(min_sr, mr - self.caret_row);
+            self.sel_cols = self.sel_cols.max(min_sc).clamp(min_sc, mc - self.caret_col);
+        }
+        self.sel_anchor_r = self.sel_anchor_r.clamp(0, mr - 1);
+        self.sel_anchor_c = self.sel_anchor_c.clamp(0, mc - 1);
+        self.sel_end_r = self.sel_end_r.clamp(0, mr - 1);
+        self.sel_end_c = self.sel_end_c.clamp(0, mc - 1);
+        let (max_sr, max_sc) = self.max_scroll();
         self.scroll_row = self.scroll_row.clamp(0, max_sr);
         self.scroll_col = self.scroll_col.clamp(0, max_sc);
     }
 
-    fn update_scrollbars(&self) {
+    fn update_scrollbars(&mut self) {
         unsafe {
             if self.hwnd.is_null() || w32::IsWindow(self.hwnd) == 0 {
                 return;
@@ -623,45 +876,174 @@ impl GridState {
                     (p.get_col_count() - p.get_fixed_col_count()).max(0),
                 )
             });
+            let (vis_r, vis_c) = self.visible_body_counts();
+            let max_sr = (data_rows - vis_r).max(0);
+            let max_sc = (data_cols - vis_c).max(0);
+            self.scroll_row = self.scroll_row.clamp(0, max_sr);
+            self.scroll_col = self.scroll_col.clamp(0, max_sc);
+
             let mut si = ds_w32::SCROLLINFO {
                 cbSize: size_of::<ds_w32::SCROLLINFO>() as u32,
                 fMask: ds_w32::SIF_RANGE | ds_w32::SIF_POS | ds_w32::SIF_PAGE,
                 nMin: 0,
                 nMax: (data_rows - 1).max(0),
-                nPage: 1,
+                nPage: if data_rows <= 0 { 1 } else { vis_r.max(1) as u32 },
                 nPos: self.scroll_row,
                 nTrackPos: 0,
             };
             ds_w32::SetScrollInfo(self.hwnd, ds_w32::SB_VERT, &si, 1);
             si.nMax = (data_cols - 1).max(0);
+            si.nPage = if data_cols <= 0 { 1 } else { vis_c.max(1) as u32 };
             si.nPos = self.scroll_col;
             ds_w32::SetScrollInfo(self.hwnd, ds_w32::SB_HORZ, &si, 1);
         }
     }
 
-    fn ensure_caret_visible(&mut self) {
+    fn ensure_cell_visible(&mut self, target_r: i32, target_c: i32) {
         let Some(prov) = self.provider() else { return };
-        if self.caret_row < 0 || self.caret_col < 0 {
+        if target_r < 0 || target_c < 0 {
             return;
         }
-        let (fr, fc) = {
-            let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-            (p.get_fixed_row_count(), p.get_fixed_col_count())
-        };
-        if self.caret_row >= fr && self.caret_row < fr + self.scroll_row {
-            self.scroll_row = self.caret_row - fr;
+        let mut rc = w32::RECT::default();
+        if !self.hwnd.is_null() && unsafe { w32::IsWindow(self.hwnd) } != 0 {
+            unsafe {
+                w32::GetClientRect(self.hwnd, &mut rc);
+            }
         }
-        if self.caret_col >= fc && self.caret_col < fc + self.scroll_col {
-            self.scroll_col = self.caret_col - fc;
+        let ox = if self.props.show_ruler != 0 { RULER_COL_W } else { 0 };
+        let oy = if self.props.show_ruler != 0 { RULER_ROW_H } else { 0 };
+        let (dx, dy) = self.get_dpi();
+        {
+            let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+            let mr = p.get_row_count();
+            let mc = p.get_col_count();
+            if mr <= 0 || mc <= 0 {
+                return;
+            }
+            let fr = p.get_fixed_row_count().min(mr);
+            let fc = p.get_fixed_col_count().min(mc);
+            let tr = target_r.clamp(0, mr - 1);
+            let tc = target_c.clamp(0, mc - 1);
+            let (r0, c0, r1, c1) = p.get_merge_bounds(tr, tc);
+
+            let mut fixed_h = 0;
+            for r in 0..fr {
+                fixed_h += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+            }
+            let avail_h = (rc.bottom - rc.top - oy - fixed_h).max(0);
+            if r0 >= fr {
+                if r0 < fr + self.scroll_row {
+                    self.scroll_row = r0 - fr;
+                } else if avail_h > 0 {
+                    let mut span_h = 0;
+                    for r in (fr + self.scroll_row)..=r1.min(mr - 1) {
+                        span_h += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+                    }
+                    while span_h > avail_h && fr + self.scroll_row < r0 {
+                        span_h -= mm01_to_px(
+                            p.get_row_height(fr + self.scroll_row),
+                            self.props.scale,
+                            dy,
+                        );
+                        self.scroll_row += 1;
+                    }
+                }
+            }
+
+            let mut fixed_w = 0;
+            for c in 0..fc {
+                fixed_w += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+            }
+            let avail_w = (rc.right - rc.left - ox - fixed_w).max(0);
+            if c0 >= fc {
+                if c0 < fc + self.scroll_col {
+                    self.scroll_col = c0 - fc;
+                } else if avail_w > 0 {
+                    let mut span_w = 0;
+                    for c in (fc + self.scroll_col)..=c1.min(mc - 1) {
+                        span_w += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+                    }
+                    while span_w > avail_w && fc + self.scroll_col < c0 {
+                        span_w -= mm01_to_px(
+                            p.get_col_width(fc + self.scroll_col),
+                            self.props.scale,
+                            dx,
+                        );
+                        self.scroll_col += 1;
+                    }
+                }
+            }
         }
         self.update_scrollbars();
     }
 
+    fn ensure_caret_visible(&mut self) {
+        self.ensure_cell_visible(self.caret_row, self.caret_col);
+    }
+
+    fn expand_range_for_merges(
+        p: &dyn DataProvider,
+        mut r0: i32,
+        mut c0: i32,
+        mut r1: i32,
+        mut c1: i32,
+    ) -> (i32, i32, i32, i32) {
+        let mr = p.get_row_count();
+        let mc = p.get_col_count();
+        if mr <= 0 || mc <= 0 {
+            return (0, 0, 0, 0);
+        }
+        r0 = r0.clamp(0, mr - 1);
+        r1 = r1.clamp(0, mr - 1);
+        c0 = c0.clamp(0, mc - 1);
+        c1 = c1.clamp(0, mc - 1);
+        loop {
+            let prev = (r0, c0, r1, c1);
+            for r in prev.0..=prev.2 {
+                let (mr0, mc0, mr1, mc1) = p.get_merge_bounds(r, prev.1);
+                r0 = r0.min(mr0);
+                c0 = c0.min(mc0);
+                r1 = r1.max(mr1);
+                c1 = c1.max(mc1);
+                let (mr0, mc0, mr1, mc1) = p.get_merge_bounds(r, prev.3);
+                r0 = r0.min(mr0);
+                c0 = c0.min(mc0);
+                r1 = r1.max(mr1);
+                c1 = c1.max(mc1);
+            }
+            for c in prev.1..=prev.3 {
+                let (mr0, mc0, mr1, mc1) = p.get_merge_bounds(prev.0, c);
+                r0 = r0.min(mr0);
+                c0 = c0.min(mc0);
+                r1 = r1.max(mr1);
+                c1 = c1.max(mc1);
+                let (mr0, mc0, mr1, mc1) = p.get_merge_bounds(prev.2, c);
+                r0 = r0.min(mr0);
+                c0 = c0.min(mc0);
+                r1 = r1.max(mr1);
+                c1 = c1.max(mc1);
+            }
+            if (r0, c0, r1, c1) == prev {
+                break;
+            }
+        }
+        (r0, c0, r1, c1)
+    }
+
     fn set_caret(&mut self, row0: i32, col0: i32, fire_events: bool) {
         let Some(prov) = self.provider() else { return };
-        let (mr, mc) = {
+        let (mr, mc, r0, c0, r1, c1) = {
             let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-            (p.get_row_count(), p.get_col_count())
+            let mr = p.get_row_count();
+            let mc = p.get_col_count();
+            if mr <= 0 || mc <= 0 {
+                (0, 0, -1, -1, -1, -1)
+            } else {
+                let cr = row0.clamp(0, mr - 1);
+                let cc = col0.clamp(0, mc - 1);
+                let (r0, c0, r1, c1) = p.get_merge_bounds(cr, cc);
+                (mr, mc, r0, c0, r1, c1)
+            }
         };
         if mr <= 0 || mc <= 0 {
             return;
@@ -669,10 +1051,14 @@ impl GridState {
         self.end_inline_edit(true);
         let (old_r, old_c, old_sr, old_sc) =
             (self.caret_row, self.caret_col, self.sel_rows, self.sel_cols);
-        self.caret_row = row0.clamp(0, mr - 1);
-        self.caret_col = col0.clamp(0, mc - 1);
-        self.sel_rows = 1;
-        self.sel_cols = 1;
+        self.caret_row = r0;
+        self.caret_col = c0;
+        self.sel_rows = r1 - r0 + 1;
+        self.sel_cols = c1 - c0 + 1;
+        self.sel_anchor_r = r0;
+        self.sel_anchor_c = c0;
+        self.sel_end_r = r1;
+        self.sel_end_c = c1;
         self.ensure_caret_visible();
         self.repaint();
         if fire_events && !self.in_design {
@@ -687,9 +1073,18 @@ impl GridState {
 
     fn set_selection(&mut self, row0: i32, col0: i32, rows: i32, cols: i32, fire_events: bool) {
         let Some(prov) = self.provider() else { return };
-        let (mr, mc) = {
+        let (mr, mc, cr0, cc0, cr1, cc1) = {
             let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-            (p.get_row_count(), p.get_col_count())
+            let mr = p.get_row_count();
+            let mc = p.get_col_count();
+            if mr <= 0 || mc <= 0 {
+                (0, 0, -1, -1, -1, -1)
+            } else {
+                let cr = row0.clamp(0, mr - 1);
+                let cc = col0.clamp(0, mc - 1);
+                let (r0, c0, r1, c1) = p.get_merge_bounds(cr, cc);
+                (mr, mc, r0, c0, r1, c1)
+            }
         };
         if mr <= 0 || mc <= 0 {
             return;
@@ -697,12 +1092,14 @@ impl GridState {
         self.end_inline_edit(true);
         let (old_r, old_c, old_sr, old_sc) =
             (self.caret_row, self.caret_col, self.sel_rows, self.sel_cols);
-        self.caret_row = row0.clamp(0, mr - 1);
-        self.caret_col = col0.clamp(0, mc - 1);
         if self.props.enable_sel == 0 {
-            self.sel_rows = 1;
-            self.sel_cols = 1;
+            self.caret_row = cr0;
+            self.caret_col = cc0;
+            self.sel_rows = cr1 - cr0 + 1;
+            self.sel_cols = cc1 - cc0 + 1;
         } else {
+            self.caret_row = row0.clamp(0, mr - 1);
+            self.caret_col = col0.clamp(0, mc - 1);
             self.sel_rows = rows.max(1).clamp(1, mr - self.caret_row);
             self.sel_cols = cols.max(1).clamp(1, mc - self.caret_col);
         }
@@ -724,7 +1121,77 @@ impl GridState {
             (p.get_row_count(), p.get_col_count())
         };
         if mr > 0 && mc > 0 {
+            self.sel_anchor_r = 0;
+            self.sel_anchor_c = 0;
+            self.sel_end_r = mr - 1;
+            self.sel_end_c = mc - 1;
             self.set_selection(0, 0, mr, mc, fire_events);
+        }
+    }
+
+    fn extend_selection_to(&mut self, target_r: i32, target_c: i32, fire_events: bool) {
+        if self.props.enable_sel == 0 {
+            self.set_caret(target_r, target_c, fire_events);
+            return;
+        }
+        let Some(prov) = self.provider() else { return };
+        let (tr, tc, r0, c0, r1, c1) = {
+            let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+            let mr = p.get_row_count();
+            let mc = p.get_col_count();
+            if mr <= 0 || mc <= 0 {
+                return;
+            }
+            let ar = self.sel_anchor_r.clamp(0, mr - 1);
+            let ac = self.sel_anchor_c.clamp(0, mc - 1);
+            let tr = target_r.clamp(0, mr - 1);
+            let tc = target_c.clamp(0, mc - 1);
+            let (r0, c0, r1, c1) =
+                Self::expand_range_for_merges(&*p, ar.min(tr), ac.min(tc), ar.max(tr), ac.max(tc));
+            (tr, tc, r0, c0, r1, c1)
+        };
+        self.sel_end_r = tr;
+        self.sel_end_c = tc;
+        self.set_selection(r0, c0, r1 - r0 + 1, c1 - c0 + 1, fire_events);
+        self.ensure_cell_visible(tr, tc);
+    }
+
+    fn move_caret_by(&mut self, dr: i32, dc: i32, extend_sel: bool) {
+        let Some(prov) = self.provider() else { return };
+        let extend = extend_sel && self.props.enable_sel != 0;
+        let (tr, tc) = {
+            let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+            let mr = p.get_row_count();
+            let mc = p.get_col_count();
+            if mr <= 0 || mc <= 0 {
+                return;
+            }
+            let (base_r, base_c) = if extend {
+                (self.sel_end_r.clamp(0, mr - 1), self.sel_end_c.clamp(0, mc - 1))
+            } else {
+                (self.caret_row.clamp(0, mr - 1), self.caret_col.clamp(0, mc - 1))
+            };
+            let (r0, c0, r1, c1) = p.get_merge_bounds(base_r, base_c);
+            let nr = if dr > 0 {
+                r1 + dr
+            } else if dr < 0 {
+                r0 + dr
+            } else {
+                base_r
+            };
+            let nc = if dc > 0 {
+                c1 + dc
+            } else if dc < 0 {
+                c0 + dc
+            } else {
+                base_c
+            };
+            (nr.clamp(0, mr - 1), nc.clamp(0, mc - 1))
+        };
+        if extend {
+            self.extend_selection_to(tr, tc, true);
+        } else {
+            self.set_caret(tr, tc, true);
         }
     }
 
@@ -1103,50 +1570,64 @@ impl GridState {
     fn get_cell_rect(&self, row0: i32, col0: i32) -> Option<w32::RECT> {
         let prov = self.provider()?;
         let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-        if row0 < 0 || col0 < 0 || row0 >= p.get_row_count() || col0 >= p.get_col_count() {
+        let mr = p.get_row_count();
+        let mc = p.get_col_count();
+        if row0 < 0 || col0 < 0 || row0 >= mr || col0 >= mc {
             return None;
         }
+        let (r0, c0, r1, c1) = p.get_merge_bounds(row0, col0);
         let (dx, dy) = self.get_dpi();
         let ox = if self.props.show_ruler != 0 { RULER_COL_W } else { 0 };
         let oy = if self.props.show_ruler != 0 { RULER_ROW_H } else { 0 };
-        let fr = p.get_fixed_row_count();
-        let fc = p.get_fixed_col_count();
+        let fr = p.get_fixed_row_count().min(mr);
+        let fc = p.get_fixed_col_count().min(mc);
 
         let mut y = oy;
-        if row0 < fr {
-            for r in 0..row0 {
+        if r0 < fr {
+            for r in 0..r0 {
                 y += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
             }
         } else {
             for r in 0..fr {
                 y += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
             }
-            if row0 < fr + self.scroll_row {
+            if r1 < fr + self.scroll_row {
                 return None;
             }
-            for r in (fr + self.scroll_row)..row0 {
-                y += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+            if r0 >= fr + self.scroll_row {
+                for r in (fr + self.scroll_row)..r0 {
+                    y += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+                }
+            } else {
+                for r in r0..(fr + self.scroll_row) {
+                    y -= mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+                }
             }
         }
 
         let mut x = ox;
-        if col0 < fc {
-            for c in 0..col0 {
+        if c0 < fc {
+            for c in 0..c0 {
                 x += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
             }
         } else {
             for c in 0..fc {
                 x += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
             }
-            if col0 < fc + self.scroll_col {
+            if c1 < fc + self.scroll_col {
                 return None;
             }
-            for c in (fc + self.scroll_col)..col0 {
-                x += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+            if c0 >= fc + self.scroll_col {
+                for c in (fc + self.scroll_col)..c0 {
+                    x += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+                }
+            } else {
+                for c in c0..(fc + self.scroll_col) {
+                    x -= mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+                }
             }
         }
 
-        let (r0, c0, r1, c1) = p.get_merge_bounds(row0, col0);
         let mut mw = 0;
         let mut mh = 0;
         for cc in c0..=c1 {
@@ -1163,66 +1644,80 @@ impl GridState {
         })
     }
 
-    fn hit_test_cell(&self, pt: w32::POINT) -> Option<(i32, i32)> {
+    fn hit_test_row_at_y(&self, py: i32, clamp: bool) -> Option<i32> {
         let prov = self.provider()?;
         let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-        let (dx, dy) = self.get_dpi();
-        let ox = if self.props.show_ruler != 0 { RULER_COL_W } else { 0 };
+        let (_, dy) = self.get_dpi();
         let oy = if self.props.show_ruler != 0 { RULER_ROW_H } else { 0 };
-        if pt.x < ox || pt.y < oy {
+        let mr = p.get_row_count();
+        if mr <= 0 {
             return None;
         }
-        let mr = p.get_row_count();
-        let mc = p.get_col_count();
-        let fr = p.get_fixed_row_count();
-        let fc = p.get_fixed_col_count();
-
-        let mut out_row = -1;
+        let fr = p.get_fixed_row_count().min(mr);
+        if py < oy {
+            return if clamp {
+                Some(if fr > 0 { 0 } else { (fr + self.scroll_row).min(mr - 1) })
+            } else {
+                None
+            };
+        }
         let mut y = oy;
-        for r in 0..fr.min(mr) {
+        for r in 0..fr {
             let rh = mm01_to_px(p.get_row_height(r), self.props.scale, dy);
-            if pt.y >= y && pt.y < y + rh {
-                out_row = r;
-                break;
+            if py >= y && py < y + rh {
+                return Some(r);
             }
             y += rh;
         }
-        if out_row < 0 {
-            for r in (fr + self.scroll_row)..mr {
-                let rh = mm01_to_px(p.get_row_height(r), self.props.scale, dy);
-                if pt.y >= y && pt.y < y + rh {
-                    out_row = r;
-                    break;
-                }
-                y += rh;
+        for r in (fr + self.scroll_row)..mr {
+            let rh = mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+            if py >= y && py < y + rh {
+                return Some(r);
             }
+            y += rh;
         }
+        if clamp { Some(mr - 1) } else { None }
+    }
 
-        let mut out_col = -1;
+    fn hit_test_col_at_x(&self, px: i32, clamp: bool) -> Option<i32> {
+        let prov = self.provider()?;
+        let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+        let (dx, _) = self.get_dpi();
+        let ox = if self.props.show_ruler != 0 { RULER_COL_W } else { 0 };
+        let mc = p.get_col_count();
+        if mc <= 0 {
+            return None;
+        }
+        let fc = p.get_fixed_col_count().min(mc);
+        if px < ox {
+            return if clamp {
+                Some(if fc > 0 { 0 } else { (fc + self.scroll_col).min(mc - 1) })
+            } else {
+                None
+            };
+        }
         let mut x = ox;
-        for c in 0..fc.min(mc) {
+        for c in 0..fc {
             let cw = mm01_to_px(p.get_col_width(c), self.props.scale, dx);
-            if pt.x >= x && pt.x < x + cw {
-                out_col = c;
-                break;
+            if px >= x && px < x + cw {
+                return Some(c);
             }
             x += cw;
         }
-        if out_col < 0 {
-            for c in (fc + self.scroll_col)..mc {
-                let cw = mm01_to_px(p.get_col_width(c), self.props.scale, dx);
-                if pt.x >= x && pt.x < x + cw {
-                    out_col = c;
-                    break;
-                }
-                x += cw;
+        for c in (fc + self.scroll_col)..mc {
+            let cw = mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+            if px >= x && px < x + cw {
+                return Some(c);
             }
+            x += cw;
         }
-        if out_row >= 0 && out_col >= 0 {
-            Some((out_row, out_col))
-        } else {
-            None
-        }
+        if clamp { Some(mc - 1) } else { None }
+    }
+
+    fn hit_test_cell(&self, pt: w32::POINT) -> Option<(i32, i32)> {
+        let r = self.hit_test_row_at_y(pt.y, false)?;
+        let c = self.hit_test_col_at_x(pt.x, false)?;
+        Some((r, c))
     }
 
     fn hit_test_col_divider(&self, pt: w32::POINT) -> i32 {
@@ -1291,30 +1786,65 @@ impl GridState {
             return;
         }
         let Some(prov) = self.provider() else { return };
-        let (is_ro, ct, pwd, font_name, font_size, font_attr, cur_text) = {
+        let (r0, c0, fr, fc, is_ro, ct, pwd, font_name, font_size, font_attr, cur_text) = {
             let mut p = prov.lock().unwrap_or_else(|e| e.into_inner());
-            let r = self.caret_row;
-            let c = self.caret_col;
+            let mr = p.get_row_count();
+            let mc = p.get_col_count();
+            if mr <= 0 || mc <= 0 {
+                return;
+            }
+            let (r0, c0, _, _) =
+                p.get_merge_bounds(self.caret_row.clamp(0, mr - 1), self.caret_col.clamp(0, mc - 1));
             (
-                p.get_read_only(r, c),
-                p.get_type(r, c),
-                p.get_pwd_mode(r, c),
-                p.get_font_name(r, c),
-                p.get_font_size(r, c),
-                p.get_font_attr(r, c),
-                p.get_text(r, c),
+                r0,
+                c0,
+                p.get_fixed_row_count().min(mr),
+                p.get_fixed_col_count().min(mc),
+                p.get_read_only(r0, c0),
+                p.get_type(r0, c0),
+                p.get_pwd_mode(r0, c0),
+                p.get_font_name(r0, c0),
+                p.get_font_size(r0, c0),
+                p.get_font_attr(r0, c0),
+                p.get_text(r0, c0),
             )
         };
         if is_ro || (ct != CELL_TEXT && ct != CELL_PIC_FILE) {
             return;
         }
         self.end_inline_edit(true);
+        self.ensure_cell_visible(r0, c0);
 
-        let Some(mut cell_rc) = self.get_cell_rect(self.caret_row, self.caret_col) else {
+        let Some(mut cell_rc) = self.get_cell_rect(r0, c0) else {
             return;
         };
         unsafe {
-            ds_w32::InflateRect(&mut cell_rc, -1, -1);
+            let mut client = w32::RECT::default();
+            w32::GetClientRect(self.hwnd, &mut client);
+            let ox = if self.props.show_ruler != 0 { RULER_COL_W } else { 0 };
+            let oy = if self.props.show_ruler != 0 { RULER_ROW_H } else { 0 };
+            let (dx, dy) = self.get_dpi();
+            let (min_x, min_y) = {
+                let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+                let mut fx = ox;
+                if c0 >= fc {
+                    for c in 0..fc {
+                        fx += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+                    }
+                }
+                let mut fy = oy;
+                if r0 >= fr {
+                    for r in 0..fr {
+                        fy += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+                    }
+                }
+                (fx, fy)
+            };
+            cell_rc.left = (cell_rc.left + 1).max(min_x);
+            cell_rc.top = (cell_rc.top + 1).max(min_y);
+            cell_rc.right = cell_rc.right.min(client.right);
+            cell_rc.bottom = cell_rc.bottom.min(client.bottom);
+
             let mut estyle = w32::WS_CHILD | w32::WS_VISIBLE | ds_w32::ES_AUTOHSCROLL;
             if pwd {
                 estyle |= ds_w32::ES_PASSWORD;
@@ -1335,10 +1865,9 @@ impl GridState {
                 return;
             }
             self.edit_hwnd = h_edit;
-            self.edit_row = self.caret_row;
-            self.edit_col = self.caret_col;
+            self.edit_row = r0;
+            self.edit_col = c0;
 
-            let (_, dy) = self.get_dpi();
             let hf = create_cell_font(&font_name, font_size, font_attr, self.props.scale, dy);
             self.edit_font.reset(hf);
             if self.edit_font.is_valid() {
@@ -1469,138 +1998,335 @@ impl GridState {
         line_clr: u32,
         back_clr: u32,
     ) {
+        struct DrawnCell {
+            r0: i32,
+            c0: i32,
+            r1: i32,
+            c1: i32,
+            rc: w32::RECT,
+            pane: w32::RECT,
+        }
+
         let mr = p.get_row_count();
         let mc = p.get_col_count();
         let fr = p.get_fixed_row_count().min(mr);
         let fc = p.get_fixed_col_count().min(mc);
         let ox = if self.props.show_ruler != 0 { RULER_COL_W } else { 0 };
         let oy = if self.props.show_ruler != 0 { RULER_ROW_H } else { 0 };
+        let scale = self.props.scale;
 
         let mut vis_rows = Vec::new();
         let mut row_y = Vec::new();
+        let mut row_h = Vec::new();
         let mut y = oy;
         for r in 0..fr {
-            if y >= ch {
-                break;
+            let rh = mm01_to_px(p.get_row_height(r), scale, dy);
+            if y < ch {
+                vis_rows.push(r);
+                row_y.push(y);
+                row_h.push(rh);
             }
-            vis_rows.push(r);
-            row_y.push(y);
-            y += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+            y += rh;
         }
+        let fixed_y = y;
         for r in (fr + self.scroll_row)..mr {
             if y >= ch {
                 break;
             }
+            let rh = mm01_to_px(p.get_row_height(r), scale, dy);
             vis_rows.push(r);
             row_y.push(y);
-            y += mm01_to_px(p.get_row_height(r), self.props.scale, dy);
+            row_h.push(rh);
+            y += rh;
         }
 
         let mut vis_cols = Vec::new();
         let mut col_x = Vec::new();
+        let mut col_w = Vec::new();
         let mut x = ox;
         for c in 0..fc {
-            if x >= cw {
-                break;
+            let w = mm01_to_px(p.get_col_width(c), scale, dx);
+            if x < cw {
+                vis_cols.push(c);
+                col_x.push(x);
+                col_w.push(w);
             }
-            vis_cols.push(c);
-            col_x.push(x);
-            x += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+            x += w;
         }
+        let fixed_x = x;
         for c in (fc + self.scroll_col)..mc {
             if x >= cw {
                 break;
             }
+            let w = mm01_to_px(p.get_col_width(c), scale, dx);
             vis_cols.push(c);
             col_x.push(x);
-            x += mm01_to_px(p.get_col_width(c), self.props.scale, dx);
+            col_w.push(w);
+            x += w;
         }
+
+        let mut drawn_body: Vec<DrawnCell> = Vec::with_capacity(vis_rows.len() * vis_cols.len());
+        let mut drawn_fixed: Vec<DrawnCell> = Vec::new();
+        let mut seen_merges: HashSet<(i32, i32)> = HashSet::new();
 
         for (ri, &r) in vis_rows.iter().enumerate() {
             let cy0 = row_y[ri];
+            let ch0 = row_h[ri];
             for (ci, &c) in vis_cols.iter().enumerate() {
-                if p.has_cmb(r, c, 1) || p.has_cmb(r, c, 2) {
-                    continue;
-                }
-                let (r0, c0, r1, c1) = p.get_merge_bounds(r, c);
-                let mut mw = 0;
-                let mut mh = 0;
-                for cc in c0..=c1 {
-                    mw += mm01_to_px(p.get_col_width(cc), self.props.scale, dx);
-                }
-                for rr in r0..=r1 {
-                    mh += mm01_to_px(p.get_row_height(rr), self.props.scale, dy);
-                }
-                let cell_rc = w32::RECT {
-                    left: col_x[ci],
-                    top: cy0,
-                    right: col_x[ci] + mw,
-                    bottom: cy0 + mh,
-                };
-                draw_cell_content(
-                    dc,
-                    p,
-                    r,
-                    c,
-                    &cell_rc,
-                    self.props.scale,
-                    dx,
-                    dy,
-                    line_clr,
-                    back_clr,
-                    self.props.show_hide != 0,
-                    false,
-                );
-
-                if !self.in_design
-                    && self.caret_row >= 0
-                    && self.caret_col >= 0
-                    && r >= self.caret_row
-                    && r < self.caret_row + self.sel_rows
-                    && c >= self.caret_col
-                    && c < self.caret_col + self.sel_cols
-                {
-                    if r != self.caret_row || c != self.caret_col {
-                        ds_w32::InvertRect(dc, &cell_rc);
-                    } else {
-                        let cp = ds_w32::CreatePen(ds_w32::PS_SOLID, 2, 0x00CC_6600);
-                        let op = if !cp.is_null() {
-                            w32::SelectObject(dc, cp)
-                        } else {
-                            ptr::null_mut()
-                        };
-                        let ob = w32::SelectObject(dc, w32::GetStockObject(ds_w32::NULL_BRUSH));
-                        ds_w32::Rectangle(
-                            dc,
-                            cell_rc.left + 1,
-                            cell_rc.top + 1,
-                            cell_rc.right - 1,
-                            cell_rc.bottom - 1,
-                        );
-                        w32::SelectObject(dc, ob);
-                        if !op.is_null() {
-                            w32::SelectObject(dc, op);
-                        }
-                        if !cp.is_null() {
-                            w32::DeleteObject(cp);
-                        }
+                let is_merged = p.has_cmb(r, c, 1)
+                    || p.has_cmb(r, c, 2)
+                    || p.has_cmb(r, c, 3)
+                    || p.has_cmb(r, c, 4);
+                let (r0, c0, r1, c1, cell_rc) = if !is_merged {
+                    (
+                        r,
+                        c,
+                        r,
+                        c,
+                        w32::RECT {
+                            left: col_x[ci],
+                            top: cy0,
+                            right: col_x[ci] + col_w[ci],
+                            bottom: cy0 + ch0,
+                        },
+                    )
+                } else {
+                    let (r0, c0, r1, c1) = p.get_merge_bounds(r, c);
+                    if !seen_merges.insert((r0, c0)) {
+                        continue;
                     }
+                    let top = if r0 < fr {
+                        let mut py = oy;
+                        for k in 0..r0 {
+                            py += mm01_to_px(p.get_row_height(k), scale, dy);
+                        }
+                        py
+                    } else if r0 >= fr + self.scroll_row {
+                        let mut py = cy0;
+                        for k in r0..r {
+                            py -= mm01_to_px(p.get_row_height(k), scale, dy);
+                        }
+                        py
+                    } else {
+                        let mut py = fixed_y;
+                        for k in r0..(fr + self.scroll_row) {
+                            py -= mm01_to_px(p.get_row_height(k), scale, dy);
+                        }
+                        py
+                    };
+                    let left = if c0 < fc {
+                        let mut px = ox;
+                        for k in 0..c0 {
+                            px += mm01_to_px(p.get_col_width(k), scale, dx);
+                        }
+                        px
+                    } else if c0 >= fc + self.scroll_col {
+                        let mut px = col_x[ci];
+                        for k in c0..c {
+                            px -= mm01_to_px(p.get_col_width(k), scale, dx);
+                        }
+                        px
+                    } else {
+                        let mut px = fixed_x;
+                        for k in c0..(fc + self.scroll_col) {
+                            px -= mm01_to_px(p.get_col_width(k), scale, dx);
+                        }
+                        px
+                    };
+                    let mut mw = 0;
+                    for cc in c0..=c1 {
+                        mw += mm01_to_px(p.get_col_width(cc), scale, dx);
+                    }
+                    let mut mh = 0;
+                    for rr in r0..=r1 {
+                        mh += mm01_to_px(p.get_row_height(rr), scale, dy);
+                    }
+                    (
+                        r0,
+                        c0,
+                        r1,
+                        c1,
+                        w32::RECT {
+                            left,
+                            top,
+                            right: left + mw,
+                            bottom: top + mh,
+                        },
+                    )
+                };
+
+                let (pane_l, pane_r) = if c0 < fc && c1 >= fc {
+                    (ox, cw)
+                } else if c0 < fc {
+                    (ox, fixed_x.min(cw))
+                } else {
+                    (fixed_x, cw)
+                };
+                let (pane_t, pane_b) = if r0 < fr && r1 >= fr {
+                    (oy, ch)
+                } else if r0 < fr {
+                    (oy, fixed_y.min(ch))
+                } else {
+                    (fixed_y, ch)
+                };
+                let entry = DrawnCell {
+                    r0,
+                    c0,
+                    r1,
+                    c1,
+                    rc: cell_rc,
+                    pane: w32::RECT {
+                        left: pane_l,
+                        top: pane_t,
+                        right: pane_r,
+                        bottom: pane_b,
+                    },
+                };
+                if r0 < fr || c0 < fc {
+                    drawn_fixed.push(entry);
+                } else {
+                    drawn_body.push(entry);
                 }
             }
         }
 
+        // Pass 1: Cell backgrounds, text, and images (strictly clipped to pane & cell bounds)
+        for d in drawn_body.iter().chain(drawn_fixed.iter()) {
+            draw_cell_fill_and_body(
+                dc, p, d.r0, d.c0, &d.rc, &d.pane, scale, dx, dy, back_clr,
+            );
+        }
+
+        // Pass 2: Dotted empty grid lines (darker 0x0080_8080 in fixed headers, 0x00C0_C0C0 in body)
+        if self.props.show_hide != 0 {
+            let dot_body_pen = ds_w32::CreatePen(ds_w32::PS_DOT, 1, EMPTY_LINE_BODY_CLR);
+            let dot_fixed_pen = ds_w32::CreatePen(ds_w32::PS_DOT, 1, EMPTY_LINE_FIXED_CLR);
+            if !dot_body_pen.is_null() {
+                for d in &drawn_body {
+                    let save = w32::SaveDC(dc);
+                    ds_w32::IntersectClipRect(
+                        dc,
+                        d.pane.left,
+                        d.pane.top,
+                        (d.pane.right + 1).min(cw),
+                        (d.pane.bottom + 1).min(ch),
+                    );
+                    draw_cell_edges_pass(
+                        dc, p, d.r0, d.c0, d.r1, d.c1, &d.rc, scale, dx, dy, dot_body_pen, false,
+                        false,
+                    );
+                    w32::RestoreDC(dc, save);
+                }
+                w32::DeleteObject(dot_body_pen);
+            }
+            if !dot_fixed_pen.is_null() {
+                for d in &drawn_fixed {
+                    let save = w32::SaveDC(dc);
+                    ds_w32::IntersectClipRect(
+                        dc,
+                        d.pane.left,
+                        d.pane.top,
+                        (d.pane.right + 1).min(cw),
+                        (d.pane.bottom + 1).min(ch),
+                    );
+                    draw_cell_edges_pass(
+                        dc, p, d.r0, d.c0, d.r1, d.c1, &d.rc, scale, dx, dy, dot_fixed_pen, false,
+                        false,
+                    );
+                    w32::RestoreDC(dc, save);
+                }
+                w32::DeleteObject(dot_fixed_pen);
+            }
+        }
+
+        // Pass 3: Solid borders & diagonal lines (drawn over dotted lines on shared 1px coords)
+        let solid_pen = ds_w32::CreatePen(ds_w32::PS_SOLID, 1, line_clr);
+        if !solid_pen.is_null() {
+            for d in drawn_body.iter().chain(drawn_fixed.iter()) {
+                let save = w32::SaveDC(dc);
+                ds_w32::IntersectClipRect(
+                    dc,
+                    d.pane.left,
+                    d.pane.top,
+                    (d.pane.right + 1).min(cw),
+                    (d.pane.bottom + 1).min(ch),
+                );
+                draw_cell_edges_pass(
+                    dc, p, d.r0, d.c0, d.r1, d.c1, &d.rc, scale, dx, dy, solid_pen, true, false,
+                );
+                w32::RestoreDC(dc, save);
+            }
+            w32::DeleteObject(solid_pen);
+        }
+
+        // Pass 4: Selection highlight & caret focus box
+        if !self.in_design && self.caret_row >= 0 && self.caret_col >= 0 {
+            let sel_r0 = self.caret_row;
+            let sel_c0 = self.caret_col;
+            let sel_r1 = self.caret_row + self.sel_rows - 1;
+            let sel_c1 = self.caret_col + self.sel_cols - 1;
+            let caret_pen = ds_w32::CreatePen(ds_w32::PS_SOLID, 2, 0x00CC_6600);
+            for d in drawn_body.iter().chain(drawn_fixed.iter()) {
+                if d.r0 <= sel_r1 && d.r1 >= sel_r0 && d.c0 <= sel_c1 && d.c1 >= sel_c0 {
+                    if d.r0 == self.caret_row && d.c0 == self.caret_col {
+                        if !caret_pen.is_null()
+                            && d.rc.right - d.rc.left >= 4
+                            && d.rc.bottom - d.rc.top >= 4
+                        {
+                            let save = w32::SaveDC(dc);
+                            ds_w32::IntersectClipRect(
+                                dc,
+                                d.pane.left,
+                                d.pane.top,
+                                d.pane.right,
+                                d.pane.bottom,
+                            );
+                            let op = w32::SelectObject(dc, caret_pen);
+                            let ob =
+                                w32::SelectObject(dc, w32::GetStockObject(ds_w32::NULL_BRUSH));
+                            ds_w32::Rectangle(
+                                dc,
+                                d.rc.left + 1,
+                                d.rc.top + 1,
+                                d.rc.right,
+                                d.rc.bottom,
+                            );
+                            w32::SelectObject(dc, ob);
+                            w32::SelectObject(dc, op);
+                            w32::RestoreDC(dc, save);
+                        }
+                    } else {
+                        let inner = w32::RECT {
+                            left: d.rc.left + 1,
+                            top: d.rc.top + 1,
+                            right: d.rc.right,
+                            bottom: d.rc.bottom,
+                        };
+                        let inv = intersect_rect(&inner, &d.pane);
+                        if inv.right > inv.left && inv.bottom > inv.top {
+                            ds_w32::InvertRect(dc, &inv);
+                        }
+                    }
+                }
+            }
+            if !caret_pen.is_null() {
+                w32::DeleteObject(caret_pen);
+            }
+        }
+
+        // Pass 5: Rulers
         if self.props.show_ruler != 0 {
             let old_f = w32::SelectObject(dc, w32::GetStockObject(ds_w32::DEFAULT_GUI_FONT));
             w32::SetBkMode(dc, w32::TRANSPARENT);
             w32::SetTextColor(dc, ds_w32::GetSysColor(ds_w32::COLOR_BTNTEXT));
 
-            let mut corner = w32::RECT { left: 0, top: 0, right: ox, bottom: oy };
-            w32::FillRect(dc, &corner, ds_w32::GetSysColorBrush(ds_w32::COLOR_BTNFACE));
-            w32::DrawEdge(dc, &mut corner, ds_w32::EDGE_RAISED, ds_w32::BF_RECT);
-
             for (ci, &c) in vis_cols.iter().enumerate() {
-                let w = mm01_to_px(p.get_col_width(c), self.props.scale, dx);
-                let mut hr = w32::RECT { left: col_x[ci], top: 0, right: col_x[ci] + w, bottom: oy };
+                let mut hr = w32::RECT {
+                    left: col_x[ci],
+                    top: 0,
+                    right: col_x[ci] + col_w[ci],
+                    bottom: oy,
+                };
                 w32::FillRect(dc, &hr, ds_w32::GetSysColorBrush(ds_w32::COLOR_BTNFACE));
                 w32::DrawEdge(dc, &mut hr, ds_w32::EDGE_RAISED, ds_w32::BF_RECT);
                 let wnum = edk::ui::to_wide_nul(&(c + 1).to_string());
@@ -1613,8 +2339,12 @@ impl GridState {
                 );
             }
             for (ri, &r) in vis_rows.iter().enumerate() {
-                let h = mm01_to_px(p.get_row_height(r), self.props.scale, dy);
-                let mut vr = w32::RECT { left: 0, top: row_y[ri], right: ox, bottom: row_y[ri] + h };
+                let mut vr = w32::RECT {
+                    left: 0,
+                    top: row_y[ri],
+                    right: ox,
+                    bottom: row_y[ri] + row_h[ri],
+                };
                 w32::FillRect(dc, &vr, ds_w32::GetSysColorBrush(ds_w32::COLOR_BTNFACE));
                 w32::DrawEdge(dc, &mut vr, ds_w32::EDGE_RAISED, ds_w32::BF_RECT);
                 let wnum = edk::ui::to_wide_nul(&(r + 1).to_string());
@@ -1626,6 +2356,9 @@ impl GridState {
                     ds_w32::DT_CENTER | ds_w32::DT_VCENTER | ds_w32::DT_SINGLELINE,
                 );
             }
+            let mut corner = w32::RECT { left: 0, top: 0, right: ox, bottom: oy };
+            w32::FillRect(dc, &corner, ds_w32::GetSysColorBrush(ds_w32::COLOR_BTNFACE));
+            w32::DrawEdge(dc, &mut corner, ds_w32::EDGE_RAISED, ds_w32::BF_RECT);
             w32::SelectObject(dc, old_f);
         }
     }
@@ -1867,13 +2600,14 @@ unsafe extern "system" fn inline_edit_subclass(
     if msg == ds_w32::WM_KEYDOWN {
         let vk = wparam as u32;
         if vk == ds_w32::VK_RETURN || vk == ds_w32::VK_ESCAPE || vk == ds_w32::VK_TAB {
+            let shift = w32::GetKeyState(VK_SHIFT) < 0;
             let _ = ui_host::with_unit_state::<GridState, ()>(hunit, KIND_GRID, |st| {
                 st.end_inline_edit(vk != ds_w32::VK_ESCAPE);
                 if !st.hwnd.is_null() {
                     w32::SetFocus(st.hwnd);
                 }
                 if vk == ds_w32::VK_TAB {
-                    st.set_caret(st.caret_row, st.caret_col + 1, true);
+                    st.move_caret_by(0, if shift { -1 } else { 1 }, false);
                 }
             });
             return 0;
@@ -1929,16 +2663,15 @@ unsafe fn grid_msg_handler(
             None
         }
         ds_w32::WM_HSCROLL => {
-            if let Some(prov) = st.provider() {
-                let max_sc = {
-                    let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-                    (p.get_col_count() - p.get_fixed_col_count() - 1).max(0)
-                };
+            if st.provider().is_some() {
+                let (_, max_sc) = st.max_scroll();
+                let (_, page_c) = st.visible_body_counts();
+                let page_step = page_c.max(1);
                 match ds_w32::loword_u16(wparam) {
                     ds_w32::SB_LINELEFT => st.scroll_col -= 1,
                     ds_w32::SB_LINERIGHT => st.scroll_col += 1,
-                    ds_w32::SB_PAGELEFT => st.scroll_col -= 3,
-                    ds_w32::SB_PAGERIGHT => st.scroll_col += 3,
+                    ds_w32::SB_PAGELEFT => st.scroll_col -= page_step,
+                    ds_w32::SB_PAGERIGHT => st.scroll_col += page_step,
                     ds_w32::SB_THUMBTRACK | ds_w32::SB_THUMBPOSITION => {
                         st.scroll_col = ds_w32::hiword_u16(wparam) as i32;
                     }
@@ -1952,16 +2685,15 @@ unsafe fn grid_msg_handler(
             Some(0)
         }
         ds_w32::WM_VSCROLL => {
-            if let Some(prov) = st.provider() {
-                let max_sr = {
-                    let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-                    (p.get_row_count() - p.get_fixed_row_count() - 1).max(0)
-                };
+            if st.provider().is_some() {
+                let (max_sr, _) = st.max_scroll();
+                let (page_r, _) = st.visible_body_counts();
+                let page_step = page_r.max(1);
                 match ds_w32::loword_u16(wparam) {
                     ds_w32::SB_LINEUP => st.scroll_row -= 1,
                     ds_w32::SB_LINEDOWN => st.scroll_row += 1,
-                    ds_w32::SB_PAGEUP => st.scroll_row -= 5,
-                    ds_w32::SB_PAGEDOWN => st.scroll_row += 5,
+                    ds_w32::SB_PAGEUP => st.scroll_row -= page_step,
+                    ds_w32::SB_PAGEDOWN => st.scroll_row += page_step,
                     ds_w32::SB_THUMBTRACK | ds_w32::SB_THUMBPOSITION => {
                         st.scroll_row = ds_w32::hiword_u16(wparam) as i32;
                     }
@@ -1975,12 +2707,9 @@ unsafe fn grid_msg_handler(
             Some(0)
         }
         ds_w32::WM_MOUSEWHEEL => {
-            if let Some(prov) = st.provider() {
+            if st.provider().is_some() {
                 let delta = ds_w32::hiword_u16(wparam) as i16;
-                let max_sr = {
-                    let p = prov.lock().unwrap_or_else(|e| e.into_inner());
-                    (p.get_row_count() - p.get_fixed_row_count() - 1).max(0)
-                };
+                let (max_sr, _) = st.max_scroll();
                 st.scroll_row = (st.scroll_row + if delta < 0 { 3 } else { -3 }).clamp(0, max_sr);
                 st.end_inline_edit(true);
                 st.update_scrollbars();
@@ -2031,12 +2760,55 @@ unsafe fn grid_msg_handler(
                     ds_w32::SetCapture(hwnd);
                     return None;
                 }
+                if st.props.show_ruler != 0 && st.props.enable_sel != 0 {
+                    if pt.x >= 0 && pt.x < RULER_COL_W && pt.y >= 0 && pt.y < RULER_ROW_H {
+                        st.select_all(true);
+                        return None;
+                    }
+                    if pt.y >= 0 && pt.y < RULER_ROW_H && pt.x >= RULER_COL_W {
+                        if let Some(hc) = st.hit_test_col_at_x(pt.x, false) {
+                            let mr = st.provider().map_or(0, |prov| {
+                                prov.lock().unwrap_or_else(|e| e.into_inner()).get_row_count()
+                            });
+                            if mr > 0 {
+                                st.sel_anchor_r = 0;
+                                st.sel_anchor_c = hc;
+                                st.sel_end_r = mr - 1;
+                                st.sel_end_c = hc;
+                                st.set_selection(0, hc, mr, 1, true);
+                                st.sel_mode = 3;
+                                ds_w32::SetCapture(hwnd);
+                            }
+                        }
+                        return None;
+                    }
+                    if pt.x >= 0 && pt.x < RULER_COL_W && pt.y >= RULER_ROW_H {
+                        if let Some(hr) = st.hit_test_row_at_y(pt.y, false) {
+                            let mc = st.provider().map_or(0, |prov| {
+                                prov.lock().unwrap_or_else(|e| e.into_inner()).get_col_count()
+                            });
+                            if mc > 0 {
+                                st.sel_anchor_r = hr;
+                                st.sel_anchor_c = 0;
+                                st.sel_end_r = hr;
+                                st.sel_end_c = mc - 1;
+                                st.set_selection(hr, 0, 1, mc, true);
+                                st.sel_mode = 2;
+                                ds_w32::SetCapture(hwnd);
+                            }
+                        }
+                        return None;
+                    }
+                }
                 if let Some((hr, hc)) = st.hit_test_cell(pt) {
-                    st.set_caret(hr, hc, true);
+                    let shift = w32::GetKeyState(VK_SHIFT) < 0;
+                    if shift && st.props.enable_sel != 0 && st.caret_row >= 0 && st.caret_col >= 0 {
+                        st.extend_selection_to(hr, hc, true);
+                    } else {
+                        st.set_caret(hr, hc, true);
+                    }
                     if st.props.enable_sel != 0 {
-                        st.selecting = true;
-                        st.sel_anchor_r = hr;
-                        st.sel_anchor_c = hc;
+                        st.sel_mode = 1;
                         ds_w32::SetCapture(hwnd);
                     }
                 }
@@ -2052,8 +2824,7 @@ unsafe fn grid_msg_handler(
                 if st.resize_col >= 0 {
                     if let Some(prov) = st.provider() {
                         let (dx, _) = st.get_dpi();
-                        let delta_mm = px_to_mm01((pt.x - st.resize_start).abs(), st.props.scale, dx)
-                            * if pt.x >= st.resize_start { 1 } else { -1 };
+                        let delta_mm = px_delta_to_mm01(pt.x - st.resize_start, st.props.scale, dx);
                         prov.lock().unwrap_or_else(|e| e.into_inner()).set_col_width(
                             st.resize_col,
                             1,
@@ -2064,8 +2835,7 @@ unsafe fn grid_msg_handler(
                 } else if st.resize_row >= 0 {
                     if let Some(prov) = st.provider() {
                         let (_, dy) = st.get_dpi();
-                        let delta_mm = px_to_mm01((pt.y - st.resize_start).abs(), st.props.scale, dy)
-                            * if pt.y >= st.resize_start { 1 } else { -1 };
+                        let delta_mm = px_delta_to_mm01(pt.y - st.resize_start, st.props.scale, dy);
                         prov.lock().unwrap_or_else(|e| e.into_inner()).set_row_height(
                             st.resize_row,
                             1,
@@ -2073,18 +2843,48 @@ unsafe fn grid_msg_handler(
                         );
                         st.repaint();
                     }
-                } else if st.selecting {
+                } else if st.sel_mode == 1 {
                     if let Some((hr, hc)) = st.hit_test_cell(pt) {
-                        let r0 = st.sel_anchor_r.min(hr);
-                        let c0 = st.sel_anchor_c.min(hc);
-                        let nr = (hr - st.sel_anchor_r).abs() + 1;
-                        let nc = (hc - st.sel_anchor_c).abs() + 1;
-                        if r0 != st.caret_row
-                            || c0 != st.caret_col
-                            || nr != st.sel_rows
-                            || nc != st.sel_cols
-                        {
-                            st.set_selection(r0, c0, nr, nc, true);
+                        if hr != st.sel_end_r || hc != st.sel_end_c {
+                            st.extend_selection_to(hr, hc, true);
+                        }
+                    }
+                } else if st.sel_mode == 2 {
+                    if let Some(hr) = st.hit_test_row_at_y(pt.y, true) {
+                        let mc = st.provider().map_or(0, |prov| {
+                            prov.lock().unwrap_or_else(|e| e.into_inner()).get_col_count()
+                        });
+                        if mc > 0 {
+                            let r0 = st.sel_anchor_r.min(hr);
+                            let nr = (hr - st.sel_anchor_r).abs() + 1;
+                            st.sel_end_r = hr;
+                            st.sel_end_c = mc - 1;
+                            if r0 != st.caret_row
+                                || st.caret_col != 0
+                                || nr != st.sel_rows
+                                || mc != st.sel_cols
+                            {
+                                st.set_selection(r0, 0, nr, mc, true);
+                            }
+                        }
+                    }
+                } else if st.sel_mode == 3 {
+                    if let Some(hc) = st.hit_test_col_at_x(pt.x, true) {
+                        let mr = st.provider().map_or(0, |prov| {
+                            prov.lock().unwrap_or_else(|e| e.into_inner()).get_row_count()
+                        });
+                        if mr > 0 {
+                            let c0 = st.sel_anchor_c.min(hc);
+                            let nc = (hc - st.sel_anchor_c).abs() + 1;
+                            st.sel_end_r = mr - 1;
+                            st.sel_end_c = hc;
+                            if st.caret_row != 0
+                                || c0 != st.caret_col
+                                || mr != st.sel_rows
+                                || nc != st.sel_cols
+                            {
+                                st.set_selection(0, c0, mr, nc, true);
+                            }
                         }
                     }
                 }
@@ -2098,6 +2898,8 @@ unsafe fn grid_msg_handler(
                 if ds_w32::GetCapture() == hwnd {
                     ds_w32::ReleaseCapture();
                 }
+                st.update_scrollbars();
+                st.repaint();
                 if !st.in_design {
                     fire_unit_event_full(st.form_id, st.unit_id, 4, &[c + 1]);
                 }
@@ -2107,15 +2909,23 @@ unsafe fn grid_msg_handler(
                 if ds_w32::GetCapture() == hwnd {
                     ds_w32::ReleaseCapture();
                 }
+                st.update_scrollbars();
+                st.repaint();
                 if !st.in_design {
                     fire_unit_event_full(st.form_id, st.unit_id, 3, &[r + 1]);
                 }
-            } else if st.selecting {
-                st.selecting = false;
+            } else if st.sel_mode != 0 {
+                st.sel_mode = 0;
                 if ds_w32::GetCapture() == hwnd {
                     ds_w32::ReleaseCapture();
                 }
             }
+            None
+        }
+        ds_w32::WM_CAPTURECHANGED => {
+            st.resize_col = -1;
+            st.resize_row = -1;
+            st.sel_mode = 0;
             None
         }
         ds_w32::WM_LBUTTONDBLCLK => {
@@ -2134,8 +2944,38 @@ unsafe fn grid_msg_handler(
         ds_w32::WM_KEYDOWN => {
             if !st.in_design && st.provider().is_some() {
                 let ctrl = w32::GetKeyState(ds_w32::VK_CONTROL) < 0;
+                let shift = w32::GetKeyState(VK_SHIFT) < 0;
+                if ctrl && wparam == b'A' as usize {
+                    if st.props.enable_sel != 0 {
+                        st.select_all(true);
+                    }
+                    return Some(0);
+                }
                 if ctrl && wparam == b'C' as usize {
                     st.copy_range(st.caret_row, st.caret_col, st.sel_rows, st.sel_cols);
+                    return Some(0);
+                }
+                if ctrl && wparam == b'X' as usize {
+                    if st.caret_row >= 0 && st.caret_col >= 0 {
+                        st.copy_range(st.caret_row, st.caret_col, st.sel_rows, st.sel_cols);
+                        if !st.ds_is_read_only() {
+                            if let Some(prov) = st.provider() {
+                                prov.lock().unwrap_or_else(|e| e.into_inner()).empty_cells(
+                                    st.caret_row,
+                                    st.caret_col,
+                                    st.sel_rows,
+                                    st.sel_cols,
+                                );
+                            }
+                            st.repaint();
+                            fire_unit_event_full(
+                                st.form_id,
+                                st.unit_id,
+                                2,
+                                &[st.caret_row + 1, st.caret_col + 1, st.sel_rows, st.sel_cols],
+                            );
+                        }
+                    }
                     return Some(0);
                 }
                 if ctrl && wparam == b'V' as usize {
@@ -2144,19 +2984,63 @@ unsafe fn grid_msg_handler(
                 }
                 match wparam as u32 {
                     ds_w32::VK_LEFT => {
-                        st.set_caret(st.caret_row, st.caret_col - 1, true);
+                        st.move_caret_by(0, -1, shift);
                         return Some(0);
                     }
-                    ds_w32::VK_RIGHT | ds_w32::VK_TAB => {
-                        st.set_caret(st.caret_row, st.caret_col + 1, true);
+                    ds_w32::VK_RIGHT => {
+                        st.move_caret_by(0, 1, shift);
+                        return Some(0);
+                    }
+                    ds_w32::VK_TAB => {
+                        st.move_caret_by(0, if shift { -1 } else { 1 }, false);
                         return Some(0);
                     }
                     ds_w32::VK_UP => {
-                        st.set_caret(st.caret_row - 1, st.caret_col, true);
+                        st.move_caret_by(-1, 0, shift);
                         return Some(0);
                     }
                     ds_w32::VK_DOWN => {
-                        st.set_caret(st.caret_row + 1, st.caret_col, true);
+                        st.move_caret_by(1, 0, shift);
+                        return Some(0);
+                    }
+                    VK_HOME => {
+                        let tr = if ctrl { 0 } else if shift { st.sel_end_r } else { st.caret_row };
+                        if shift && st.props.enable_sel != 0 {
+                            st.extend_selection_to(tr, 0, true);
+                        } else {
+                            st.set_caret(tr, 0, true);
+                        }
+                        return Some(0);
+                    }
+                    VK_END => {
+                        let (mr, mc) = st.provider().map_or((0, 0), |prov| {
+                            let p = prov.lock().unwrap_or_else(|e| e.into_inner());
+                            (p.get_row_count(), p.get_col_count())
+                        });
+                        if mr > 0 && mc > 0 {
+                            let tr = if ctrl {
+                                mr - 1
+                            } else if shift {
+                                st.sel_end_r
+                            } else {
+                                st.caret_row
+                            };
+                            if shift && st.props.enable_sel != 0 {
+                                st.extend_selection_to(tr, mc - 1, true);
+                            } else {
+                                st.set_caret(tr, mc - 1, true);
+                            }
+                        }
+                        return Some(0);
+                    }
+                    VK_PRIOR => {
+                        let (vis_r, _) = st.visible_body_counts();
+                        st.move_caret_by(-vis_r.max(1), 0, shift);
+                        return Some(0);
+                    }
+                    VK_NEXT => {
+                        let (vis_r, _) = st.visible_body_counts();
+                        st.move_caret_by(vis_r.max(1), 0, shift);
                         return Some(0);
                     }
                     ds_w32::VK_RETURN | ds_w32::VK_F2 => {
@@ -2287,9 +3171,11 @@ unsafe extern "system" fn create_grid(
         edit_font: ScopedHFont::new(ptr::null_mut()),
         edit_row: -1,
         edit_col: -1,
-        selecting: false,
+        sel_mode: 0,
         sel_anchor_r: 0,
         sel_anchor_c: 0,
+        sel_end_r: 0,
+        sel_end_c: 0,
         resize_col: -1,
         resize_row: -1,
         resize_start: 0,
@@ -2379,21 +3265,40 @@ unsafe extern "system" fn notify_property_changed_grid(
     let val = &*value;
     let rebind: Option<(usize, String)> =
         ui_host::with_unit_state::<GridState, Option<(usize, String)>>(h_unit, KIND_GRID, |st| {
-            let p = &mut st.props;
             match index {
                 0 => {
-                    p.data_source_name = cstr_to_string(val.text);
-                    return Some((st.reg_id, p.data_source_name.clone()));
+                    st.props.data_source_name = cstr_to_string(val.text);
+                    return Some((st.reg_id, st.props.data_source_name.clone()));
                 }
-                1 => p.line_color = val.color,
-                2 => p.back_color = val.color,
-                3 => p.scale = val.int_val.clamp(20, 1000),
-                4 => p.enable_sel = if val.bool_val != 0 { 1 } else { 0 },
-                5 => p.show_ruler = if val.bool_val != 0 { 1 } else { 0 },
-                6 => p.show_hide = if val.bool_val != 0 { 1 } else { 0 },
-                7 => p.disable_resize_row = if val.bool_val != 0 { 1 } else { 0 },
-                8 => p.disable_resize_col = if val.bool_val != 0 { 1 } else { 0 },
-                9 => p.auto_extend = if val.bool_val != 0 { 1 } else { 0 },
+                1 => st.props.line_color = val.color,
+                2 => st.props.back_color = val.color,
+                3 => st.props.scale = val.int_val.clamp(20, 1000),
+                4 => {
+                    st.props.enable_sel = if val.bool_val != 0 { 1 } else { 0 };
+                    if st.props.enable_sel == 0 && st.caret_row >= 0 && st.caret_col >= 0 {
+                        if let Some(prov) = st.provider() {
+                            let pr = prov.lock().unwrap_or_else(|e| e.into_inner());
+                            let (r0, c0, r1, c1) = pr.get_merge_bounds(st.caret_row, st.caret_col);
+                            st.caret_row = r0;
+                            st.caret_col = c0;
+                            st.sel_rows = r1 - r0 + 1;
+                            st.sel_cols = c1 - c0 + 1;
+                            st.sel_anchor_r = r0;
+                            st.sel_anchor_c = c0;
+                            st.sel_end_r = r1;
+                            st.sel_end_c = c1;
+                        } else {
+                            st.sel_rows = 1;
+                            st.sel_cols = 1;
+                        }
+                        st.sel_mode = 0;
+                    }
+                }
+                5 => st.props.show_ruler = if val.bool_val != 0 { 1 } else { 0 },
+                6 => st.props.show_hide = if val.bool_val != 0 { 1 } else { 0 },
+                7 => st.props.disable_resize_row = if val.bool_val != 0 { 1 } else { 0 },
+                8 => st.props.disable_resize_col = if val.bool_val != 0 { 1 } else { 0 },
+                9 => st.props.auto_extend = if val.bool_val != 0 { 1 } else { 0 },
                 _ => return None,
             }
             st.update_scrollbars();
@@ -2453,6 +3358,10 @@ unsafe extern "system" fn is_need_this_key_grid(_h_unit: HUnit, key: Word) -> Bo
             | ds_w32::VK_TAB
             | ds_w32::VK_RETURN
             | ds_w32::VK_ESCAPE
+            | VK_HOME
+            | VK_END
+            | VK_PRIOR
+            | VK_NEXT
     ) {
         1
     } else {

@@ -118,7 +118,7 @@ struct PlatformDiagnostic {
     const eobjparse::sections::PackageInfo* packages = nullptr);
 
 // 输出边界决定可表示的签名。易包沿用易语言内部 ABI。
-enum class ExportAbi { WindowsDll, EasyPackage, AndroidLibrary };
+enum class ExportAbi { WindowsDll, EasyPackage, AndroidLibrary, StaticLibrary };
 [[nodiscard]] std::vector<Diagnostic> CheckDllExportSignatures(
     const program::ProgramModel& model,
     const eobjparse::sections::SystemInfo* systemInfo,
@@ -176,6 +176,7 @@ using program::FormatStatementLocation;
                                        const projection::Input* compileInput = nullptr,
                                        bool isEPackage = false,
                                        bool targetPointer64 = false,
-                                       const program::SourceIndex* sourceIndex = nullptr);
+                                       const program::SourceIndex* sourceIndex = nullptr,
+                                       bool checkDeadLoop = true);
 
 }  // namespace easyc::semantics

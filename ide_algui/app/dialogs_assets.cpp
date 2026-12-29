@@ -243,7 +243,12 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                 const std::string btxt = detail::format_res_byte_size(s->raw_bytes.size(), false);
                 alg_widget_set_text(s->lb_bytes, btxt.c_str());
             }
-            alg_image img = alg_image_load_memory(s->app->engine, s->raw_bytes.data(), s->raw_bytes.size());
+            // 仅对真正的图片格式且体积 <= 32 MB 时执行内存图像预览解码，避免大体积非图片/超大位图拖垮 UI 或 OOM 闪退
+            constexpr size_t kMaxPreviewImageBytes = 32u * 1024u * 1024u;
+            const bool can_preview_img = is_image_format(fmt) && s->raw_bytes.size() <= kMaxPreviewImageBytes;
+            alg_image img = can_preview_img
+                                ? alg_image_load_memory(s->app->engine, s->raw_bytes.data(), s->raw_bytes.size())
+                                : 0;
             if (img) {
                 s->owned_img = img;
                 if (s->preview) algui_image_view_set(s->preview, img);
@@ -254,25 +259,29 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                     alg_widget_set_text(s->lb_dim, d.c_str());
                 }
             } else if (s->lb_dim) {
-                const core::WavHeaderInfo wav = core::parse_wav_header_info(
-                    s->raw_bytes.data(), s->raw_bytes.size());
-                if (wav.valid) {
-                    char buf[64]{};
-                    if (wav.duration_sec > 0.0) {
-                        std::snprintf(buf, sizeof(buf), "%.1fkHz %uch %.1fs",
-                                      static_cast<double>(wav.sample_rate) / 1000.0,
-                                      static_cast<unsigned>(wav.channels),
-                                      wav.duration_sec);
-                    } else {
-                        std::snprintf(buf, sizeof(buf), "%.1fkHz %uch",
-                                      static_cast<double>(wav.sample_rate) / 1000.0,
-                                      static_cast<unsigned>(wav.channels));
-                    }
-                    alg_widget_set_text(s->lb_dim, buf);
-                } else if (is_audio_format(fmt)) {
-                    alg_widget_set_text(s->lb_dim, "音频资源 (字节集)");
+                if (is_image_format(fmt) && s->raw_bytes.size() > kMaxPreviewImageBytes) {
+                    alg_widget_set_text(s->lb_dim, "图片较大，已跳过预览");
                 } else {
-                    alg_widget_set_text(s->lb_dim, "二进制字节集");
+                    const core::WavHeaderInfo wav = core::parse_wav_header_info(
+                        s->raw_bytes.data(), s->raw_bytes.size());
+                    if (wav.valid) {
+                        char buf[64]{};
+                        if (wav.duration_sec > 0.0) {
+                            std::snprintf(buf, sizeof(buf), "%.1fkHz %uch %.1fs",
+                                          static_cast<double>(wav.sample_rate) / 1000.0,
+                                          static_cast<unsigned>(wav.channels),
+                                          wav.duration_sec);
+                        } else {
+                            std::snprintf(buf, sizeof(buf), "%.1fkHz %uch",
+                                          static_cast<double>(wav.sample_rate) / 1000.0,
+                                          static_cast<unsigned>(wav.channels));
+                        }
+                        alg_widget_set_text(s->lb_dim, buf);
+                    } else if (is_audio_format(fmt)) {
+                        alg_widget_set_text(s->lb_dim, "音频资源 (字节集)");
+                    } else {
+                        alg_widget_set_text(s->lb_dim, "二进制字节集");
+                    }
                 }
             }
         }
@@ -333,6 +342,7 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                         std::string err;
                         if (!detail::read_binary_res_file(p, bytes, err)) {
                             log_out(*st->app, ALG_CONSOLE_ERROR, "导入资源失败: " + err);
+                            show_ide_toast(*st->app, "导入资源失败: " + err, 2);
                             return;
                         }
                         if (bytes.empty()) {
@@ -427,7 +437,8 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                     : st->res_name;
                 item.remark = st->res_remark;
                 item.is_public = st->res_public;
-                item.data = st->raw_bytes;
+                const size_t saved_bytes = st->raw_bytes.size();
+                item.data = std::move(st->raw_bytes);
                 uint32_t saved_id = 0u;
                 std::string err;
                 if (core::upsert_binary_resource(st->app->project_doc.raw, item, saved_id, err)) {
@@ -437,11 +448,12 @@ std::unique_ptr<DialogSession> open_image_res_prop_dialog(IdeApp& app, bool show
                     populate_program_tree(*st->app);
                     reload_open_resources_tab(*st->app);
                     const std::string msg = "已保存资源「" + item.name + "」(" +
-                                            std::to_string(st->raw_bytes.size()) + " 字节)";
+                                            std::to_string(saved_bytes) + " 字节)";
                     log_out(*st->app, ALG_CONSOLE_INFO, msg);
                     sync_status_and_title(*st->app, msg.c_str());
                     sess.request_close();
                 } else {
+                    st->raw_bytes = std::move(item.data);
                     log_out(*st->app, ALG_CONSOLE_ERROR, "保存资源失败: " + err);
                     show_ide_toast(*st->app, "保存资源失败: " + err, 2);
                 }
@@ -540,6 +552,7 @@ std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show
                         std::string err;
                         if (!detail::read_binary_res_file(p, bytes, err)) {
                             log_out(*st->app, ALG_CONSOLE_ERROR, "导入声音资源失败: " + err);
+                            show_ide_toast(*st->app, "导入声音资源失败: " + err, 2);
                             return;
                         }
                         if (bytes.empty()) {
@@ -611,7 +624,8 @@ std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show
                     : st->res_name;
                 item.remark = st->res_remark;
                 item.is_public = st->res_public;
-                item.data = st->raw_bytes;
+                const size_t saved_bytes = st->raw_bytes.size();
+                item.data = std::move(st->raw_bytes);
                 uint32_t saved_id = 0u;
                 std::string err;
                 if (core::upsert_binary_resource(st->app->project_doc.raw, item, saved_id, err)) {
@@ -621,11 +635,12 @@ std::unique_ptr<DialogSession> open_sound_res_prop_dialog(IdeApp& app, bool show
                     populate_program_tree(*st->app);
                     reload_open_resources_tab(*st->app);
                     const std::string msg = "已保存声音资源「" + item.name + "」(" +
-                                            std::to_string(st->raw_bytes.size()) + " 字节)";
+                                            std::to_string(saved_bytes) + " 字节)";
                     log_out(*st->app, ALG_CONSOLE_INFO, msg);
                     sync_status_and_title(*st->app, msg.c_str());
                     sess.request_close();
                 } else {
+                    st->raw_bytes = std::move(item.data);
                     log_out(*st->app, ALG_CONSOLE_ERROR, "保存声音资源失败: " + err);
                     show_ide_toast(*st->app, "保存声音资源失败: " + err, 2);
                 }
@@ -1220,17 +1235,34 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
                     "文本文件 (*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv)|*.txt;*.json;*.md;*.xml;*.ini;*.sql;*.csv|所有文件 (*.*)|*.*",
                     [st, alive](const std::string& p) {
                         if (!alive || !*alive || p.empty() || !st->memo) return;
-                        std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary);
-                        if (ifs) {
-                            std::ostringstream oss;
-                            oss << ifs.rdbuf();
+                        constexpr std::streamoff kMaxLongTextBytes = 8ll * 1024ll * 1024ll;
+                        std::ifstream ifs(core::utf8_to_fs_path(p), std::ios::binary | std::ios::ate);
+                        if (!ifs) {
+                            show_ide_toast(*st->app, "无法打开文本文件: " + p, 2);
+                            return;
+                        }
+                        const std::streamoff sz = ifs.tellg();
+                        if (sz < 0 || sz > kMaxLongTextBytes) {
+                            const std::string err = "文本文件超过 8 MB 编辑框上限，超大文件请改用「插入资源」以字节集方式导入";
+                            log_out(*st->app, ALG_CONSOLE_WARN, err + ": " + p);
+                            show_ide_toast(*st->app, err, 2);
+                            return;
+                        }
+                        ifs.seekg(0, std::ios::beg);
+                        try {
+                            std::string raw(static_cast<size_t>(sz), '\0');
+                            if (sz > 0) ifs.read(raw.data(), sz);
                             std::string detected_enc;
-                            const std::string content = core::decode_imported_text_file(oss.str(), &detected_enc);
+                            const std::string content = core::decode_imported_text_file(raw, &detected_enc);
                             st->last_encoding = detected_enc;
                             alg_widget_set_text(st->memo, content.c_str());
                             st->sync_info();
                             log_out(*st->app, ALG_CONSOLE_INFO,
                                     "已导入文本文件 [" + detected_enc + "] (" + std::to_string(content.size()) + " 字节): " + p);
+                        } catch (const std::bad_alloc&) {
+                            const std::string err = "内存不足，无法导入该文本文件";
+                            log_out(*st->app, ALG_CONSOLE_ERROR, err + ": " + p);
+                            show_ide_toast(*st->app, err, 2);
                         }
                     },
                     true, sess.win);

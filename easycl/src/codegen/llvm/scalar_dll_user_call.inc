@@ -646,8 +646,8 @@
         if (decl->returnType && (!(decl->returnType & 0x80000000u) || decl->returnType == abi::sdt_bin))
             throw std::runtime_error("错误(10016): Dll命令的返回值不能设定为非系统基本数据类型或字节集型。");
         const auto &libName = decl->library;
-        const auto suffix = libName.size() >= 4 ? libName.c_str() + libName.size() - 4 : "";
-        const bool staticExternal = !_stricmp(suffix, ".lib") || !_stricmp(suffix, ".obj");
+        const auto explicitStatic = dllStaticLinkMode(decl->id, input);
+        const bool staticExternal = explicitStatic.has_value() ? *explicitStatic : hasStaticLibrarySuffix(libName);
         const auto declarations = program::ReadDeclarations(decl->parametersRaw, decl->parameterCount, decl->name);
         if (!declarations) throw Incomplete{};
         auto resolveBoundaryEncoding = [&](u32 targetId, u32 ownerId,
@@ -984,20 +984,38 @@
             }
         }
         string fn, args;
-        const string convention = !target.usesX86Stdcall() || decl->api.starts_with('@') ? "" : "x86_stdcallcc ";
+        const auto rawDllCc = dllCallingConventionMode(decl->id, input);
+        const auto effectiveDllCc =
+            (rawDllCc == edk::attrs::CallingConvention::Default && decl->api.starts_with('@'))
+                ? edk::attrs::CallingConvention::Cdecl
+                : rawDllCc;
+        const string convention = callingConventionIr(effectiveDllCc);
         for (const auto &v : values) args += (args.empty() ? "" : ", ") + v;
+        const string decArgs = decorateCallingConventionArgs(args, effectiveDllCc);
         if (staticExternal) {
-            auto symbol = text::Utf8ToGbk(decl->api.empty() ? decl->name : decl->api);
-            if (symbol.starts_with('@')) symbol.erase(0,1);
+            const auto rawApi = decl->api.empty() ? decl->name : decl->api;
+            auto symbol = target.isWindows() ? text::Utf8ToGbk(rawApi) : rawApi;
+            if (symbol.starts_with('@') &&
+                (rawDllCc == edk::attrs::CallingConvention::Default ||
+                 rawDllCc == edk::attrs::CallingConvention::Cdecl))
+                symbol.erase(0, 1);
             if (symbol.empty()) throw Incomplete{};
-            // The project supplied the COFF spelling, including any x86 decoration.
-            fn = "@\"" + llvmBytes("\x01" + symbol) + "\"";
+            // 含 '@' 的显式修饰名（如 _foo@8 / @foo@8 / foo@@8）或旧工程未写 @静态调用 且以 '_' 开头的
+            // Win32 x86 原始 COFF 符号，保留 LLVM \x01 原样字面量；其余普通 C 符号交由 LLVM 按平台与调用约定自动修饰。
+            const bool rawDecorated =
+                symbol.find('@') != string::npos ||
+                (target.usesX86Stdcall() && !explicitStatic.value_or(false) && symbol.starts_with('_'));
+            fn = rawDecorated
+                ? ("@\"" + llvmBytes("\x01" + symbol) + "\"")
+                : ("@\"" + llvmBytes(symbol) + "\"");
             string types;
             for (const auto &v : values) types += (types.empty() ? "" : ", ") + v.substr(0,v.find(' '));
-            auto signature = "declare " + convention + scalarType(decl->returnType) + " " + fn + "(" + types + ")";
+            const string decTypes = decorateCallingConventionArgs(types, effectiveDllCc);
+            auto signature = "declare " + convention + scalarType(decl->returnType) + " " + fn + "(" + decTypes + ")";
             auto [it, inserted] = externalDeclarations.emplace(fn,signature);
             if (!inserted && it->second != signature) throw Incomplete{};
-            if (std::ranges::find(staticLibraryLists,libName) == staticLibraryLists.end())
+            if (!libName.empty() &&
+                std::ranges::find(staticLibraryLists, libName) == staticLibraryLists.end())
                 staticLibraryLists.push_back(libName);
         } else {
             auto it = std::ranges::find(dllIds, id);
@@ -1006,7 +1024,7 @@
             const char *resolver = (target.is64Bit() || target.isElf()) ? "krnl_ResolveDllCommand" : "_GetDllCmdAdr";
             fn = w.value("call ptr @" + string(resolver) + "(i32 " + to_string(index) + ")");
         }
-        string call = "call " + convention + scalarType(decl->returnType) + " " + fn + "(" + args + ")";
+        string call = "call " + convention + scalarType(decl->returnType) + " " + fn + "(" + decArgs + ")";
         string result;
         if (decl->returnType) result = w.value(call);
         else w.line(call);
@@ -1117,7 +1135,7 @@
                 const bool windowUnitByRef = !coercedReference && isDirectUnitRef && (param.flags & 2) &&
                     !(param.flags & 8) &&
                     (param.type == directUnit->type ||
-                     (param.type == 0x10003 && windowUnitType(directUnit->type)) ||
+                     ((param.type == 0x10003 || isCoreMenu(param.type)) && windowUnitType(directUnit->type)) ||
                      param.type == abi::sdt_all);
                 // 原版 e.exe 允许把字面量/右值传给非数组“通用型, 参考”形参（如 STDCALL_1_STR(fn, "ucrtbase.dll")、
                 // 白银::取文本长度s("abc")），按实参类型物化临时槽并传槽地址；显式强类型“参考”形参仍执行 10165 检查。
@@ -1279,7 +1297,9 @@
         string savedSp;
         if (guardNativeSp)
             savedSp = w.value("call i32 asm sideeffect \"movl %esp, $0\", \"=r\"()");
-        const string call = string("call ") + userCallingConvention() + callRetTy + " " + callee + "(" + args + ")";
+        const char *callCc = virtualCall ? userCallingConvention() : records.handlerCallingConvention(*calleeHandler);
+        const string decCallArgs = virtualCall ? args : records.decorateHandlerArgs(*calleeHandler, args);
+        const string call = string("call ") + callCc + callRetTy + " " + callee + "(" + decCallArgs + ")";
         string result;
         if (effectiveRetType) {
             result = w.value(call);

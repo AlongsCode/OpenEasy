@@ -8,6 +8,7 @@ pub(crate) type SharedDataSource = Arc<Mutex<DataSourceCore>>;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DsNotifyKind {
     Refresh,
+    VisualChanged,
     SaveChange,
     RecordChanged,
     Destroyed,
@@ -321,12 +322,13 @@ impl RegistryInner {
         self.next_id
     }
 
-    pub(super) fn provider_matches(p: &ProviderEntry, name: &str) -> bool {
-        if name.is_empty() {
+    pub(super) fn provider_matches_explicit(p: &ProviderEntry, name: &str) -> bool {
+        !name.is_empty() && !p.explicit_name.is_empty() && p.explicit_name.eq_ignore_ascii_case(name)
+    }
+
+    pub(super) fn provider_matches_fallback(p: &ProviderEntry, name: &str) -> bool {
+        if name.is_empty() || !p.explicit_name.is_empty() {
             return false;
-        }
-        if !p.explicit_name.is_empty() && p.explicit_name.eq_ignore_ascii_case(name) {
-            return true;
         }
         let fallback = format!("{}{}", p.default_prefix, p.ordinal);
         if fallback.eq_ignore_ascii_case(name) {
@@ -335,12 +337,13 @@ impl RegistryInner {
         p.ordinal == 1 && p.default_prefix.eq_ignore_ascii_case(name)
     }
 
-    pub(super) fn datasrc_matches(d: &DataSrcEntry, name: &str) -> bool {
-        if name.is_empty() {
+    pub(super) fn datasrc_matches_explicit(d: &DataSrcEntry, name: &str) -> bool {
+        !name.is_empty() && !d.explicit_name.is_empty() && d.explicit_name.eq_ignore_ascii_case(name)
+    }
+
+    pub(super) fn datasrc_matches_fallback(d: &DataSrcEntry, name: &str) -> bool {
+        if name.is_empty() || !d.explicit_name.is_empty() {
             return false;
-        }
-        if !d.explicit_name.is_empty() && d.explicit_name.eq_ignore_ascii_case(name) {
-            return true;
         }
         let fallback = format!("数据源{}", d.ordinal);
         if fallback.eq_ignore_ascii_case(name) {
@@ -354,13 +357,23 @@ impl RegistryInner {
             return None;
         }
         for p in &self.providers {
-            if p.form_id == form_id && Self::provider_matches(p, name) {
+            if p.form_id == form_id && Self::provider_matches_explicit(p, name) {
+                return Some(p.prov.clone());
+            }
+        }
+        for p in &self.providers {
+            if p.form_id == form_id && Self::provider_matches_fallback(p, name) {
                 return Some(p.prov.clone());
             }
         }
         if form_id == 0 {
             for p in &self.providers {
-                if Self::provider_matches(p, name) {
+                if Self::provider_matches_explicit(p, name) {
+                    return Some(p.prov.clone());
+                }
+            }
+            for p in &self.providers {
+                if Self::provider_matches_fallback(p, name) {
                     return Some(p.prov.clone());
                 }
             }
@@ -373,13 +386,23 @@ impl RegistryInner {
             return None;
         }
         for d in &self.datasrcs {
-            if d.form_id == form_id && Self::datasrc_matches(d, name) {
+            if d.form_id == form_id && Self::datasrc_matches_explicit(d, name) {
+                return Some(d.ds.clone());
+            }
+        }
+        for d in &self.datasrcs {
+            if d.form_id == form_id && Self::datasrc_matches_fallback(d, name) {
                 return Some(d.ds.clone());
             }
         }
         if form_id == 0 {
             for d in &self.datasrcs {
-                if Self::datasrc_matches(d, name) {
+                if Self::datasrc_matches_explicit(d, name) {
+                    return Some(d.ds.clone());
+                }
+            }
+            for d in &self.datasrcs {
+                if Self::datasrc_matches_fallback(d, name) {
                     return Some(d.ds.clone());
                 }
             }
@@ -387,25 +410,37 @@ impl RegistryInner {
         None
     }
 
-    pub(super) fn collect_ds_bindings(&self, form_id: u32) -> Vec<(SharedDataSource, SharedProvider)> {
+    pub(super) fn collect_ds_bindings(
+        &self,
+        form_id: u32,
+    ) -> Vec<(SharedDataSource, Option<SharedProvider>)> {
         let mut out = Vec::new();
         for d in &self.datasrcs {
-            if (d.form_id == form_id || form_id == 0) && !d.provider_name.is_empty() {
-                if let Some(p) = self.find_provider_by_name(d.form_id, &d.provider_name) {
-                    out.push((d.ds.clone(), p));
-                }
+            if d.form_id == form_id || form_id == 0 {
+                let p = if d.provider_name.is_empty() {
+                    None
+                } else {
+                    self.find_provider_by_name(d.form_id, &d.provider_name)
+                };
+                out.push((d.ds.clone(), p));
             }
         }
         out
     }
 
-    pub(super) fn collect_bindings(&self, form_id: u32) -> Vec<(DataSourceRebind, SharedDataSource)> {
+    pub(super) fn collect_bindings(
+        &self,
+        form_id: u32,
+    ) -> Vec<(DataSourceRebind, Option<SharedDataSource>)> {
         let mut out = Vec::new();
         for g in &self.bindings {
-            if (g.form_id == form_id || form_id == 0) && !g.ds_name.is_empty() {
-                if let Some(d) = self.find_datasrc_by_name(g.form_id, &g.ds_name) {
-                    out.push((g.rebind_cb.clone(), d));
-                }
+            if g.form_id == form_id || form_id == 0 {
+                let d = if g.ds_name.is_empty() {
+                    None
+                } else {
+                    self.find_datasrc_by_name(g.form_id, &g.ds_name)
+                };
+                out.push((g.rebind_cb.clone(), d));
             }
         }
         out
@@ -447,9 +482,49 @@ pub(crate) fn reg_register_provider(
         (id, to_bind)
     };
     for (ds, p) in to_bind {
-        ds_core_set_provider(&ds, Some(p));
+        ds_core_set_provider(&ds, p);
     }
     id
+}
+
+pub(crate) fn reg_notify_provider_changed(prov_id: usize) {
+    if prov_id == 0 {
+        return;
+    }
+    let targets: Vec<(SharedDataSource, HUnit)> = {
+        let reg = registry_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(target) = reg
+            .providers
+            .iter()
+            .find(|p| p.id == prov_id)
+            .map(|p| p.prov.clone())
+        else {
+            return;
+        };
+        reg.datasrcs
+            .iter()
+            .filter_map(|d| {
+                let g = d.ds.lock().unwrap_or_else(|e| e.into_inner());
+                if g.provider().is_some_and(|cur| Arc::ptr_eq(&cur, &target)) {
+                    Some((d.ds.clone(), d.hunit))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    for (ds, hunit) in targets {
+        ds_core_notify(&ds, DsNotifyKind::Refresh);
+        #[cfg(windows)]
+        unsafe {
+            let hwnd = ui_host::get_hwnd_of_cwnd_object(hunit);
+            if !hwnd.is_null() && w32::IsWindow(hwnd) != 0 {
+                w32::InvalidateRect(hwnd, ptr::null(), 0);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = hunit;
+    }
 }
 
 pub(crate) fn reg_unregister_provider(prov_id: usize) {
@@ -504,7 +579,7 @@ pub(crate) fn reg_set_provider_name(prov_id: usize, name: &str) {
         }
     };
     for (ds, p) in to_bind {
-        ds_core_set_provider(&ds, Some(p));
+        ds_core_set_provider(&ds, p);
     }
 }
 
@@ -535,7 +610,7 @@ pub(crate) fn reg_register_datasrc(
     };
     ds_core_set_provider(&ds, matched_prov);
     for (cb, d) in bindings {
-        cb(Some(d));
+        cb(d);
     }
     id
 }
@@ -586,7 +661,7 @@ pub(crate) fn reg_set_datasrc_name(ds_id: usize, name: &str) {
         }
     };
     for (cb, d) in bindings {
-        cb(Some(d));
+        cb(d);
     }
 }
 

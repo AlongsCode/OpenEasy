@@ -9,9 +9,9 @@ enum class Property {
     Border, TextColor, TextBackColor, BackColor, Font, View, Align, AutoArrange,
     WrapText, Columns, NoHeader, HeaderImages, ClickableHeader, FullRow, Grid,
     DragColumns, Images, StateImages, HotTrack, HandCursor, UnderlineCold,
-    UnderlineHot, Editable, DoubleClickEdit, Sort, CheckBoxes, FlatScroll,
-    SingleSelect, Current, ShowSelection, Items, SortOnClick, Alternate,
-    AlternateColor, AlternateColor2, EditColumn, EditingText
+    UnderlineHot, Editable, Sort, CheckBoxes, FlatScroll, SingleSelect,
+    Current, ShowSelection, Items, EditingText,
+    DoubleClickEdit, SortOnClick, Alternate, AlternateColor, AlternateColor2, EditColumn
 };
 
 struct Properties {

@@ -22,7 +22,7 @@ struct Folder : Item {
 struct Page {
     std::string text, tip;
     std::array<int, 4> icons{-1, -1, -1, -1}, data{0, 0, 0, -1}, images{-1, -1, -1, -1},
-        colors{-16777216, -16777216, -16777216, 0};
+        colors{-1, -1, -1, 0};
     int visible{1}, enabled{1}, reserved[2]{}, page_id{};
     std::vector<std::array<int, 4>> old_children;
 };
@@ -69,10 +69,18 @@ struct Outlook final : Unit {
     std::vector<Folder> folders;
     Icons folders_icons, large_icons, small_icons, background;
     HFONT item_font{};
+    HDC backbuf_dc{};
+    HBITMAP backbuf_bmp{};
+    HGDIOBJ backbuf_old{};
+    int backbuf_w{}, backbuf_h{};
     ~Outlook() {
+        reset_backbuffer();
         if (item_font)
             DeleteObject(item_font);
     }
+    void reset_backbuffer();
+    void paint_content(HDC dc, const RECT &client, const RECT &clip);
+    void paint_buffered(HDC target, const RECT &paint_rect, bool use_cache);
     Tooltip tooltip;
     HWND editor{};
     int edit_folder{-1}, edit_item{-1}, drag_folder{-1}, drag_item{-1};
@@ -100,7 +108,7 @@ struct Outlook final : Unit {
     std::vector<Row> rows();
     int hover_folder{-1}, hover_item{-1}, scroll_offset{};
     int inner_marker{-1};
-    bool dirty{};
+    bool dirty{}, tracking_mouse{};
 };
 struct PagePicture;
 struct Tabs final : Unit {
@@ -153,11 +161,13 @@ struct Tabs final : Unit {
     Icons icons, tab_backgrounds;
     std::shared_ptr<PagePicture> picture;
     void load_picture();
+    void paint_control(HDC dc, const RECT &client);
+    void paint_buffered(HDC target, const RECT &paint_rect);
     void paint_page(HDC);
     void draw_tab(DRAWITEMSTRUCT &);
     std::vector<Page> pages;
     std::vector<int> visible;
-    bool dirty{};
+    bool dirty{}, tracking_mouse{};
     int page_format{3}, use_default_font{}, hover{-1};
     bool enabled(int) override;
     Tabs();

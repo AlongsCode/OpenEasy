@@ -516,7 +516,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: STANDARD_TYPE_SIZE, entry_name: standard_type_size, name: "取数据类型标准尺寸", eg: "StandardTypeSize",
     explain: "编译时返回目标平台 DLL ABI 下的数据类型尺寸，单位为字节",
-    category: 11, ret: SDT_INT, reserved: 57, symbol: "krnln_StandardTypeSize",
+    category: 11, state: CommandState(OS_WL.raw() | CommandState::OS_UNIX.raw()), ret: SDT_INT, reserved: 57, symbol: "krnln_StandardTypeSize",
     args: [edk::edk_arg!("类型", SDT_ALL, ArgState::NONE, "自定义数据类型名称文本常量或有固定类型的非数组变量")],
     noop,
 }
@@ -524,7 +524,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: GET_ADDRESS, entry_name: get_address, name: "取地址", eg: "GetAddress",
     explain: "返回变量或只读常量的存储地址",
-    category: 11, ret: SDT_PTR, reserved: 58, symbol: "krnln_GetAddress",
+    category: 11, state: CommandState(OS_WL.raw() | CommandState::OS_UNIX.raw()), ret: SDT_PTR, reserved: 58, symbol: "krnln_GetAddress",
     args: [edk::edk_arg!("操作数", SDT_ALL, ArgState::NONE, "可取址的变量、数组或常量")],
     noop,
 }
@@ -532,7 +532,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: GET_DATA_ADDRESS, entry_name: get_data_address, name: "取数据地址", eg: "GetDataAddress",
     explain: "返回实际数据地址，空文本、空字节集和空数组返回零",
-    category: 11, ret: SDT_PTR, reserved: 59, symbol: "krnln_GetDataAddress",
+    category: 11, state: CommandState(OS_WL.raw() | CommandState::OS_UNIX.raw()), ret: SDT_PTR, reserved: 59, symbol: "krnln_GetDataAddress",
     args: [edk::edk_arg!("操作数", SDT_ALL, ArgState::NONE, "可取址的变量、数组或常量")],
     noop,
 }
@@ -541,7 +541,7 @@ edk::edk_raw_cmd! {
     const_name: GET_SUBPROGRAM_ADDRESS, entry_name: get_subprogram_address, name: "取子程序地址",
     eg: "GetSubprogramAddress",
     explain: "返回子程序指针中保存的代码入口地址",
-    category: 11, ret: SDT_PTR, reserved: 60, symbol: "krnln_GetSubprogramAddress",
+    category: 11, state: CommandState(OS_WL.raw() | CommandState::OS_UNIX.raw()), ret: SDT_PTR, reserved: 60, symbol: "krnln_GetSubprogramAddress",
     args: [edk::edk_arg!("子程序指针", SDT_SUB_PTR, ArgState::NONE, "欲获取入口地址的子程序指针")],
     noop,
 }
@@ -549,7 +549,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CALL_SUBPROGRAM, entry_name: call_subprogram, name: "调用子程序", eg: "CallSubprogram",
     explain: "按实参及结果变量类型调用子程序",
-    category: 11, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | CommandState::OS_WIN.raw()),
+    category: 11, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | OS_WL.raw() | CommandState::OS_UNIX.raw()),
     ret: SDT_BOOL, reserved: 61, symbol: "krnln_CallSubprogram",
     args: [
         edk::edk_arg!("入口地址", SDT_ALL),

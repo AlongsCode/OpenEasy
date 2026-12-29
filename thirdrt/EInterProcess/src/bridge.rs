@@ -3,8 +3,10 @@ use crate::os::{MailClient, MailServer, Mapping, Pipe, View};
 use crate::registry::{lock, Registry};
 use edk::abi::*;
 use edk::marshal::{FromArg, IntoRet};
+use std::cell::Cell;
 use std::ptr;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 static PIPES: Registry<Pipe> = Registry::new();
 static SERVERS: Registry<MailServer> = Registry::new();
@@ -49,12 +51,21 @@ pub fn write_pipe(id: i32, data: &[u8]) -> i32 {
     PIPES.get(id).map_or(0, |p| p.write(data))
 }
 pub fn disconnect(id: i32) {
-    if let Some(p) = PIPES.get(id) {
+    let Some(p) = PIPES.get(id) else {
+        return;
+    };
+    if p.is_server() {
         p.disconnect();
+    } else if let Some(removed) = PIPES.take(id) {
+        removed.close();
+    } else {
+        p.close();
     }
 }
 pub fn close_pipe(id: i32) {
-    PIPES.close(id);
+    if let Some(p) = PIPES.take(id) {
+        p.close();
+    }
 }
 
 struct FileState {
@@ -157,6 +168,26 @@ fn output(args: &[MDataInf], index: i32, data: Option<Vec<u8>>) -> bool {
     true
 }
 
+fn throttle_missing_server_poll() {
+    thread_local! {
+        static STATE: Cell<(Option<Instant>, u32)> = const { Cell::new((None, 0)) };
+    }
+    let now = Instant::now();
+    let sleep = STATE.with(|cell| {
+        let (last, streak) = cell.get();
+        let next = if last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(20)) {
+            streak.saturating_add(1)
+        } else {
+            1
+        };
+        cell.set((Some(now), next));
+        next >= 4
+    });
+    if sleep {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
 pub fn invoke(cmd: Member, ret: *mut MDataInf, args: &[MDataInf]) {
     use Member::*;
     let Some(slot) = receiver(args) else {
@@ -175,12 +206,16 @@ pub fn invoke(cmd: Member, ret: *mut MDataInf, args: &[MDataInf]) {
         ServerInit | ClientInit | MapInit => unreachable!(),
         ServerClose => {
             set(0);
-            SERVERS.close(id);
+            if let Some(old) = SERVERS.take(id) {
+                old.close();
+            }
             return;
         }
         ClientClose => {
             set(0);
-            CLIENTS.close(id);
+            if let Some(old) = CLIENTS.take(id) {
+                old.close();
+            }
             return;
         }
         MapClose => {
@@ -189,7 +224,9 @@ pub fn invoke(cmd: Member, ret: *mut MDataInf, args: &[MDataInf]) {
             return;
         }
         ServerCreate => {
-            SERVERS.close(id);
+            if let Some(old) = SERVERS.take(id) {
+                old.close();
+            }
             let name: &str = arg(args, 1);
             let new = if name.is_empty() {
                 None
@@ -200,9 +237,18 @@ pub fn invoke(cmd: Member, ret: *mut MDataInf, args: &[MDataInf]) {
             set(key);
             key != 0
         }
-        ServerRead => output(args, 1, SERVERS.get(id).and_then(|s| s.read())),
+        ServerRead => {
+            if let Some(server) = SERVERS.get(id) {
+                output(args, 1, server.read())
+            } else {
+                throttle_missing_server_poll();
+                false
+            }
+        }
         ClientCreate => {
-            CLIENTS.close(id);
+            if let Some(old) = CLIENTS.take(id) {
+                old.close();
+            }
             let host: &str = arg(args, 1);
             let name: &str = arg(args, 2);
             let new = if host.is_empty() || name.is_empty() {

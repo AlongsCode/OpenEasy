@@ -523,8 +523,10 @@
                 callArgs += "ptr %out_err";
             }
             const string retTy = userReturnType(callee->resultType);
+            const char *calleeCc = records.handlerCallingConvention(*callee);
+            callArgs = records.decorateHandlerArgs(*callee, callArgs);
             if (callee->resultType) {
-                th << "  %res = call " << userCallingConvention() << retTy << " @" << scalarName(callee->id) << "(" << callArgs << ")\n";
+                th << "  %res = call " << calleeCc << retTy << " @" << scalarName(callee->id) << "(" << callArgs << ")\n";
                 th << "  store %MDATA_INF zeroinitializer, ptr %out_mdata, align 1\n";
                 if (outFallible) {
                     th << "  %tecode = load i32, ptr %out_err, align 1\n"
@@ -543,7 +545,7 @@
                     th << "  br label %th_cleanup\nth_cleanup:\n";
                 }
             } else {
-                th << "  call " << userCallingConvention() << "void @" << scalarName(callee->id) << "(" << callArgs << ")\n";
+                th << "  call " << calleeCc << "void @" << scalarName(callee->id) << "(" << callArgs << ")\n";
                 th << "  store %MDATA_INF zeroinitializer, ptr %out_mdata, align 1\n";
             }
             for (const auto &[ct, slot] : cleanupSlots) {

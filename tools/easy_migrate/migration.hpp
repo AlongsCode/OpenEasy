@@ -66,6 +66,7 @@ struct Report {
     u32 restored = 0;
     u32 pending = 0;
     u32 dll_boundary_encoding_added = 0;
+    u32 dll_calling_convention_migrated = 0;
     bool needs_repair = false;
     Report() {
         yyjson_mut_doc_set_root(doc.get(), root);
@@ -117,6 +118,7 @@ Result restore_statements(Project& project, const Environment& old, const Enviro
 std::expected<const core::SdkTypeMeta*, std::string> resolve_type(const core::SdkTypeMeta& source,
                                                                   const Environment& target);
 Result rebind_declarations(Project& project, const Environment& old, const Environment& target, Report& report);
+size_t migrate_legacy_dll_cdecl_prefix(Project& project, Report* report = nullptr);
 size_t inject_legacy_dll_boundary_encoding(Project& project, eobjparse::text::Charset original_charset,
                                            Report* report = nullptr);
 } // namespace migrate

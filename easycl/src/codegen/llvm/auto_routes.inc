@@ -748,12 +748,14 @@ ret0:
                << okLbl << ":\n";
         };
 
+        const char *handlerCc = records.handlerCallingConvention(*h);
+        callArgs = records.decorateHandlerArgs(*h, callArgs);
         if (rt.isAsync) {
-            fn << "  %tid = call " << records.userCallingConvention() << "i64 @" << scalarName(rt.handlerId)
+            fn << "  %tid = call " << handlerCc << "i64 @" << scalarName(rt.handlerId)
                << "(" << callArgs << ")\n";
         } else if (rt.isMiddleware) {
             if (h->resultType == abi::sdt_bool) {
-                fn << "  %mw_ok = call " << records.userCallingConvention() << "i32 @" << scalarName(rt.handlerId)
+                fn << "  %mw_ok = call " << handlerCc << "i32 @" << scalarName(rt.handlerId)
                    << "(" << callArgs << ")\n";
                 emitSyncFallibleGuard("mw_ok_chk");
                 fn << "  %mw_stop = icmp eq i32 %mw_ok, 0\n"
@@ -775,7 +777,7 @@ ret0:
                    << "mw_done:\n";
             } else if (h->resultType) {
                 const string retTy = records.userReturnType(h->resultType);
-                fn << "  %mw_ign = call " << records.userCallingConvention() << retTy << " @" << scalarName(rt.handlerId)
+                fn << "  %mw_ign = call " << handlerCc << retTy << " @" << scalarName(rt.handlerId)
                    << "(" << callArgs << ")\n";
                 emitSyncFallibleGuard("mw_ret_free");
                 if (ScalarMethod::ownedType(h->resultType)) {
@@ -786,13 +788,13 @@ ret0:
                        << "  call void @" << recordOp("release", h->resultType) << "(ptr %mwrslot)\n";
                 }
             } else {
-                fn << "  call " << records.userCallingConvention() << "void @" << scalarName(rt.handlerId)
+                fn << "  call " << handlerCc << "void @" << scalarName(rt.handlerId)
                    << "(" << callArgs << ")\n";
                 emitSyncFallibleGuard("mw_void_ok");
             }
         } else if (h->resultType) {
             const string retTy = records.userReturnType(h->resultType);
-            fn << "  %hres = call " << records.userCallingConvention() << retTy << " @" << scalarName(rt.handlerId)
+            fn << "  %hres = call " << handlerCc << retTy << " @" << scalarName(rt.handlerId)
                << "(" << callArgs << ")\n";
             emitSyncFallibleGuard("rt_ok_write");
             fn << "  %wbuf = alloca [3 x %MDATA_INF], align 8\n"
@@ -823,7 +825,7 @@ ret0:
                    << "  call void @" << recordOp("release", h->resultType) << "(ptr %hrslot)\n";
             }
         } else {
-            fn << "  call " << records.userCallingConvention() << "void @" << scalarName(rt.handlerId)
+            fn << "  call " << handlerCc << "void @" << scalarName(rt.handlerId)
                << "(" << callArgs << ")\n";
             emitSyncFallibleGuard("rt_void_ok");
         }

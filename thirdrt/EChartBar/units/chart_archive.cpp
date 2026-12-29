@@ -159,6 +159,12 @@ int Chart::integer(P p) const {
 
 std::string& Chart::label(P p) { return str(slot(p)); }
 
+const edk::bytes& Chart::font_blob(P p) const {
+    static const edk::bytes empty;
+    int i = slot(p);
+    return i < 0 ? empty : std::get<edk::bytes>(props[i]);
+}
+
 void Chart::archive_fields(edk::archive_reader* in, edk::archive_writer* out, std::initializer_list<P> list) {
     for (auto p : list)
         fields(in, out, {slot(p)});

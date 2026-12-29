@@ -464,6 +464,10 @@
             if (!callee || records.classes.Find(callee->assembly) ||
                 isAsyncHandler(*callee, input) || isFallibleHandler(*callee, input))
                 return false;
+            const auto calleeCc = handlerCallingConventionMode(*callee, input);
+            if (calleeCc != edk::attrs::CallingConvention::Default &&
+                calleeCc != edk::attrs::CallingConvention::Stdcall)
+                return false;
             const bool allAbsent = std::ranges::all_of(callArgs, [&](const Argument &a) { return absentArgument(a); });
             if (allAbsent && callee->argumentVariables.empty()) {
                 records.requireMethod(callee->id);
@@ -539,7 +543,13 @@
             return true;
         };
 
-        const string ret = pop ? "retl $$" + to_string(pop) : "retl";
+        const auto methodCc = handlerCallingConventionMode(method, input);
+        if (methodCc == edk::attrs::CallingConvention::Fastcall ||
+            methodCc == edk::attrs::CallingConvention::Thiscall ||
+            methodCc == edk::attrs::CallingConvention::Vectorcall)
+            return {};
+        const bool isCdecl = methodCc == edk::attrs::CallingConvention::Cdecl;
+        const string ret = (!isCdecl && pop) ? "retl $$" + to_string(pop) : "retl";
         string body;
         size_t begin = 0;
         // The native frame can also contain an early return for an empty
@@ -705,7 +715,7 @@
             }
         }
         const string sym = fnName.empty() ? scalarName(method.id) : fnName;
-        return string("define ") + (internalLinkage ? "internal " : "") + "x86_stdcallcc " + abiResult + " @" + sym + "(" + params +
+        return string("define ") + (internalLinkage ? "internal " : "") + methodCallingConvention() + abiResult + " @" + sym + "(" + params +
                ") noinline naked {\n  call void asm sideeffect \"" + frame + body + fallbackAsm +
                "leave\\0A" + ret + "\", \"" + constraints +
                "~{memory}\"(" + operands + ")\n  unreachable\n}\n";

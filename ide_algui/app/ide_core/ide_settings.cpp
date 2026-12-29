@@ -325,12 +325,24 @@ IdeCodeColorScheme resolve_effective_code_colors(const IdeEditorSettings& settin
 }
 
 std::string resolve_ide_settings_path() {
-    if (const std::string env_cfg = trim_copy(get_env_utf8("EASYCORE_CONFIG")); !env_cfg.empty()) {
-        const bool ends_sep = env_cfg.back() == '\\' || env_cfg.back() == '/';
-        const fs::path p = utf8_to_fs_path(env_cfg);
-        if (ends_sep || is_dir_safe(p))
-            return fs_path_to_utf8((p / "settings.json").lexically_normal());
-        return fs_path_to_utf8(p.lexically_normal());
+    // 0) 便携模式严格锁死：只要当前安装目录含 portable 标记，直接忽略所有外部环境变量和 %APPDATA%
+    if (const std::string exe_dir = get_exe_dir_utf8(); !exe_dir.empty()) {
+        const fs::path d = utf8_to_fs_path(exe_dir);
+        for (const fs::path& r : {d, d.has_parent_path() ? d.parent_path() : fs::path{}}) {
+            if (!r.empty() && exists_safe(r / "portable"))
+                return fs_path_to_utf8((r / "config" / "settings.json").lexically_normal());
+        }
+    }
+
+    // 1) 显式配置环境变量：OPENEASY_CONFIG > EASYCORE_CONFIG
+    for (const char* env_var : {"OPENEASY_CONFIG", "EASYCORE_CONFIG"}) {
+        if (const std::string env_cfg = trim_copy(get_env_utf8(env_var)); !env_cfg.empty()) {
+            const bool ends_sep = env_cfg.back() == '\\' || env_cfg.back() == '/';
+            const fs::path p = utf8_to_fs_path(env_cfg);
+            if (ends_sep || is_dir_safe(p))
+                return fs_path_to_utf8((p / "settings.json").lexically_normal());
+            return fs_path_to_utf8(p.lexically_normal());
+        }
     }
 
     std::vector<fs::path> roots;
@@ -341,8 +353,6 @@ std::string resolve_ide_settings_path() {
             if (ex == n) return;
         roots.push_back(n);
     };
-    if (const std::string env_home = trim_copy(get_env_utf8("EASYCORE_HOME")); !env_home.empty())
-        push_unique(utf8_to_fs_path(env_home));
     if (const std::string exe_dir = get_exe_dir_utf8(); !exe_dir.empty()) {
         const fs::path d = utf8_to_fs_path(exe_dir);
         push_unique(d);
@@ -350,6 +360,10 @@ std::string resolve_ide_settings_path() {
             push_unique(d.parent_path());
             if (d.parent_path().has_parent_path()) push_unique(d.parent_path().parent_path());
         }
+    }
+    for (const char* env_var : {"OPENEASY_HOME", "EASYCORE_HOME"}) {
+        if (const std::string env_home = trim_copy(get_env_utf8(env_var)); !env_home.empty())
+            push_unique(utf8_to_fs_path(env_home));
     }
 
     for (const auto& r : roots) {
@@ -923,6 +937,20 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
     };
 
     if (yyjson_val* ui = yyjson_obj_get(root, "ui"); yyjson_is_obj(ui)) {
+        if (yyjson_val* v = yyjson_obj_get(ui, "lightTheme"); yyjson_is_bool(v)) {
+            out.light_theme = yyjson_get_bool(v);
+            out.light_theme_explicit = true;
+        } else if (yyjson_val* tv = yyjson_obj_get(ui, "theme"); yyjson_is_str(tv)) {
+            std::string t = trim_copy(std::string_view(yyjson_get_str(tv), yyjson_get_len(tv)));
+            for (char& ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (t == "light") {
+                out.light_theme = true;
+                out.light_theme_explicit = true;
+            } else if (t == "dark") {
+                out.light_theme = false;
+                out.light_theme_explicit = true;
+            }
+        }
         read_bool_v(ui, "dslCollapsed", out.dsl_source_collapsed);
         read_str_v(ui, "toolboxViewMode", out.toolbox_view_mode);
         std::string low = out.toolbox_view_mode;
@@ -1016,6 +1044,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         out.fast_array_access = !bounds_check;
         read_bool_v(comp, "dllStackCheck", out.dll_stack_check);
         read_bool_v(comp, "checkByRef", out.check_byref);
+        read_bool_v(comp, "checkDeadLoop", out.check_dead_loop);
         if (yyjson_val* v = yyjson_obj_get(comp, "noiseLevel"); yyjson_is_int(v) || yyjson_is_uint(v)) {
             const int32_t nl = yyjson_is_int(v) ? static_cast<int32_t>(yyjson_get_sint(v))
                                                 : static_cast<int32_t>(yyjson_get_uint(v));
@@ -1199,6 +1228,10 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     };
 
     yyjson_mut_val* ui = ensure_obj("ui");
+    if (settings.light_theme_explicit || settings.light_theme ||
+        yyjson_mut_obj_get(ui, "lightTheme") != nullptr) {
+        put_or_replace_bool(mdoc.get(), ui, "lightTheme", settings.light_theme);
+    }
     put_or_replace_bool(mdoc.get(), ui, "dslCollapsed", settings.dsl_source_collapsed);
     put_or_replace_str(mdoc.get(), ui, "toolboxViewMode", settings.toolbox_view_mode == "icon" ? "icon"
                                                        : settings.toolbox_view_mode == "tile" ? "tile" : "list");
@@ -1258,6 +1291,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     put_or_replace_bool(mdoc.get(), comp, "boundsCheck", !settings.fast_array_access);
     put_or_replace_bool(mdoc.get(), comp, "dllStackCheck", settings.dll_stack_check);
     put_or_replace_bool(mdoc.get(), comp, "checkByRef", settings.check_byref);
+    put_or_replace_bool(mdoc.get(), comp, "checkDeadLoop", settings.check_dead_loop);
     if (settings.noise_level >= 0) {
         put_or_replace_int(mdoc.get(), comp, "noiseLevel", std::clamp(settings.noise_level, 0, 10));
     }
@@ -1383,6 +1417,16 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     std::free(raw);
     if (payload.empty() || payload.back() != '\n') payload.push_back('\n');
     return write_json_atomic(target, payload, out_error);
+}
+
+bool resolve_startup_light_theme(const IdeGeneralSettings& general,
+                                 const IdeEditorSettings& editor,
+                                 bool cli_start_light) noexcept {
+    if (cli_start_light) return true;
+    if (general.light_theme_explicit) return general.light_theme;
+    if (editor.color_scheme == "classic_light") return true;
+    if (const auto* prof = editor.active_profile(); prof && prof->base == "classic_light") return true;
+    return general.light_theme;
 }
 
 namespace {

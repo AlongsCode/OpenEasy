@@ -117,10 +117,13 @@ Reply Chart::message(UINT msg, WPARAM w, LPARAM l) {
     case WM_MOUSEMOVE:
         update_tip({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
         return {};
+    case WM_SIZE:
+        InvalidateRect(window, nullptr, FALSE);
+        return {};
     case WM_PRINTCLIENT: {
         RECT rect{};
         GetClientRect(window, &rect);
-        render(reinterpret_cast<HDC>(w), rect, false);
+        render(reinterpret_cast<HDC>(w), rect, false, false);
         return 0;
     }
     case WM_PAINT: {
@@ -128,7 +131,24 @@ Reply Chart::message(UINT msg, WPARAM w, LPARAM l) {
         HDC dc = BeginPaint(window, &ps);
         RECT rect{};
         GetClientRect(window, &rect);
-        render(dc, rect, true);
+        const int width = rect.right - rect.left;
+        const int height = rect.bottom - rect.top;
+        if (width > 0 && height > 0) {
+            HDC memdc = CreateCompatibleDC(dc);
+            HBITMAP bmp = memdc ? CreateCompatibleBitmap(dc, width, height) : nullptr;
+            if (memdc && bmp) {
+                HGDIOBJ old = SelectObject(memdc, bmp);
+                render(memdc, {0, 0, width, height}, true, false);
+                BitBlt(dc, 0, 0, width, height, memdc, 0, 0, SRCCOPY);
+                SelectObject(memdc, old);
+            } else {
+                render(dc, rect, true, false);
+            }
+            if (bmp)
+                DeleteObject(bmp);
+            if (memdc)
+                DeleteDC(memdc);
+        }
         EndPaint(window, &ps);
         return 0;
     }

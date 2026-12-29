@@ -1011,6 +1011,8 @@ void run_external_easycl_check_hook(const core::IdeProjectDoc& doc,
         args.push_back("--toolchain");
         args.push_back(toolchain_root);
     }
+    const bool check_dead_loop = core::load_ide_general_settings().check_dead_loop;
+    args.push_back(check_dead_loop ? "--check-dead-loop" : "--no-check-dead-loop");
 
     int32_t exit_code = -1;
     std::vector<std::string> raw_lines;
@@ -1390,6 +1392,13 @@ core::AiHostHooks build_ai_host_hooks(IdeApp& app) {
         populate_program_tree(app);
         refresh_all_code_editor_syntax_words(app);
         sync_status_and_title(app, ("AI 已引用易模块: " + out_name).c_str());
+        if (!app.project_doc.raw.moduleRecords.modules.empty()) {
+            core::EcModuleSummary mod_sum;
+            std::string mod_err;
+            if (core::inspect_ec_module_file(ec_path, pw, mod_sum, mod_err) && mod_sum.is_legacy_unencrypted()) {
+                offer_legacy_ec_migration(app, {app.project_doc.raw.moduleRecords.modules.size() - 1u}, app.window);
+            }
+        }
         return true;
     };
 

@@ -23,7 +23,8 @@ std::string to_ansi(const std::wstring& text) {
 }
 
 std::string read_file(const std::wstring& path) {
-    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) throw edk::runtime_error("无法打开数据文件");
     LARGE_INTEGER size{};
@@ -49,7 +50,7 @@ void write_file(const std::wstring& path, const std::string& data) {
     if (!ok) throw edk::runtime_error("写入数据文件失败");
 }
 
-// 默认按系统 ANSI（简体中文为 GBK）解码，带 BOM 的 UTF-8/UTF-16 也能识别。
+// 支持 UTF-8（含/不含 BOM）、UTF-16LE BOM 与系统 ANSI（简体中文为 GBK）。
 std::wstring decode_text(const std::string& raw) {
     const auto* bytes = reinterpret_cast<const unsigned char*>(raw.data());
     if (raw.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
@@ -58,6 +59,16 @@ std::wstring decode_text(const std::string& raw) {
         std::wstring text((raw.size() - 2) / sizeof(wchar_t), L'\0');
         if (!text.empty()) std::memcpy(text.data(), raw.data() + 2, text.size() * sizeof(wchar_t));
         return text;
+    }
+    if (!raw.empty()) {
+        const int utf8_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
+            static_cast<int>(raw.size()), nullptr, 0);
+        if (utf8_len > 0) {
+            std::wstring text(static_cast<size_t>(utf8_len), L'\0');
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
+                static_cast<int>(raw.size()), text.data(), utf8_len);
+            return text;
+        }
     }
     return to_wide(raw.data(), raw.size(), CP_ACP);
 }

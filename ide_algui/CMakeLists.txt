@@ -320,7 +320,7 @@ if(WIN32)
     DEPENDS "${oe_brand}/app.ico" "${oe_brand}/icon.rc" VERBATIM)
   set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/ide_icon.res" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
   target_sources(easy_ide_algui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/ide_icon.res")
-  target_link_libraries(easy_ide_app PUBLIC easy_ide_core algui)
+  target_link_libraries(easy_ide_app PUBLIC easy_ide_core algui ole32 shell32 uuid)
   target_compile_definitions(easy_ide_app PUBLIC ALGUI_EC_BODY_FONT_UTF8="Microsoft YaHei UI")
   # 构建与当前架构一致的独立沙盒宿主（x64 -> easy_fne_host64.exe，x86 -> easy_fne_host32.exe）
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)

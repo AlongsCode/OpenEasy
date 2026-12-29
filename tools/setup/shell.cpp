@@ -186,21 +186,33 @@ bool is_existing_easylens_dir(const fs::path &dir, std::wstring *out_version) {
 ResolvedInstallTarget detect_default_install_target() {
     ResolvedInstallTarget out;
     // 1) 优先读取环境变量：OPENEASY_HOME -> EASYCORE_HOME -> EASY_TOOLCHAIN_ROOT
+    // 仅当目标目录确为已安装的易镜目录时立即采纳；若旧环境变量指向无效/已删目录，则继续检查注册表与 PATH，
+    // 防止残留旧 EASYCORE_HOME 劫持已安装目录的覆盖升级识别。
     struct EnvCand { const wchar_t *var; const wchar_t *label; };
     static constexpr EnvCand kEnvs[] = {
         {L"OPENEASY_HOME",       L"环境变量 OPENEASY_HOME"},
         {L"EASYCORE_HOME",       L"环境变量 EASYCORE_HOME"},
         {L"EASY_TOOLCHAIN_ROOT", L"环境变量 EASY_TOOLCHAIN_ROOT"},
     };
+    ResolvedInstallTarget env_fallback;
     for (const auto &e : kEnvs) {
         const fs::path raw = clean_dir_path(read_env_var(e.var));
         if (raw.empty()) continue;
         const fs::path cand = normalize_easylens_root_candidate(raw);
         if (cand.empty()) continue;
-        out.path = cand;
-        out.source_hint = e.label;
-        out.existing_install = is_existing_easylens_dir(cand, &out.existing_version);
-        return out;
+        std::wstring ver;
+        if (is_existing_easylens_dir(cand, &ver)) {
+            out.path = cand;
+            out.source_hint = e.label;
+            out.existing_install = true;
+            out.existing_version = std::move(ver);
+            return out;
+        }
+        if (env_fallback.path.empty() && _wcsicmp(e.var, L"OPENEASY_HOME") == 0) {
+            env_fallback.path = cand;
+            env_fallback.source_hint = e.label;
+            env_fallback.existing_install = false;
+        }
     }
 
     // 2) 其次读取已安装注册表记录（HKCU\...\Uninstall\EasyMaxCore\InstallLocation）
@@ -240,7 +252,11 @@ ResolvedInstallTarget detect_default_install_target() {
         pos = sep + 1;
     }
 
-    // 4) 兜底默认路径（%LOCALAPPDATA%\Programs\EasyMaxCore）
+    // 4) 若注册表与 PATH 均未发现已有安装，且用户显式预设了 OPENEASY_HOME，则采用之
+    if (!env_fallback.path.empty())
+        return env_fallback;
+
+    // 5) 兜底默认路径（%LOCALAPPDATA%\Programs\EasyMaxCore）
     out.path = folder(FOLDERID_LocalAppData) / L"Programs" / OE_INSTALL_DIR_W;
     out.existing_install = is_existing_easylens_dir(out.path, &out.existing_version);
     if (out.existing_install) out.source_hint = L"默认目录已有安装";

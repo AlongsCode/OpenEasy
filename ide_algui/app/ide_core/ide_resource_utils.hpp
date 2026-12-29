@@ -59,11 +59,18 @@ inline bool read_binary_res_file(const std::string& path_utf8,
     }
     constexpr std::streamoff kMaxResBytes = static_cast<std::streamoff>(256u * 1024u * 1024u);
     if (sz > kMaxResBytes) {
-        out_error = "资源文件超过 256 MB 上限：" + path_utf8;
+        out_error = "资源文件超过 256 MB 上限（" + format_res_byte_size(static_cast<size_t>(sz), false) +
+                    "），超大文件建议改为随程序外部文件读取：" + path_utf8;
         return false;
     }
     const size_t n = static_cast<size_t>(sz);
-    out_bytes.resize(n);
+    try {
+        out_bytes.resize(n);
+    } catch (const std::bad_alloc&) {
+        out_bytes.clear();
+        out_error = "内存不足，无法加载该资源文件（" + format_res_byte_size(n, false) + "）：" + path_utf8;
+        return false;
+    }
     ifs.seekg(0, std::ios::beg);
     if (n > 0u) {
         ifs.read(reinterpret_cast<char*>(out_bytes.data()), static_cast<std::streamsize>(n));

@@ -404,7 +404,7 @@ unsafe fn prune_extra_tab_updowns(hwnd: Handle) {
     }
     let keep = keep.unwrap_or(0);
     for (i, (h, _, _, _)) in ctx.items.iter().enumerate() {
-        if i != keep {
+        if i != keep && w32::IsWindowVisible(*h as w32::HWND) != 0 {
             w32::ShowWindow(*h as w32::HWND, w32::SW_HIDE);
         }
     }

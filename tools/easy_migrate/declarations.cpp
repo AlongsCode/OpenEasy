@@ -7,18 +7,41 @@
 namespace migrate {
 std::expected<const core::SdkTypeMeta*, std::string> resolve_type(const core::SdkTypeMeta& source,
                                                                   const Environment& target) {
-    const core::SdkTypeMeta* selected = nullptr;
+    std::vector<const core::SdkTypeMeta*> candidates;
     for (const auto& t : target.sdk.types()) {
         if (t.name != source.name || t.is_window_unit != source.is_window_unit ||
             t.is_enum != source.is_enum || edk::abi::HasFlag(t.state, edk::abi::DataTypeState::Error)) continue;
         if (t.library_slot != source.library_slot &&
-            !(source.library_slot == 0 &&
+            !(source.library_slot == 0 && t.library_slot < target.libraries.size() &&
               ids::matches(target.libraries[t.library_slot].guid, edk::abi::kWin32LibraryGuid))) continue;
-        if (selected) return std::unexpected("同名类型来源不唯一：" + t.name);
-        selected = &t;
+        candidates.push_back(&t);
     }
-    if (!selected) return std::unexpected("缺少目标类型：" + source.name);
-    return selected;
+    if (candidates.empty()) return std::unexpected("缺少目标类型：" + source.name);
+
+    auto narrow = [&](auto&& pred) {
+        std::vector<const core::SdkTypeMeta*> matched;
+        for (const auto* t : candidates) {
+            if (pred(*t)) matched.push_back(t);
+        }
+        if (!matched.empty()) candidates = std::move(matched);
+    };
+
+    // 兼容原版 krnln/win32 同名新旧双类型（如 index 34 隐藏数据报 UDP2 与 index 35 可见数据报 UDP）：
+    // 先按英文标识，再按 Hidden 状态收敛；若仍存在多个候选则 fail-closed 报错。
+    if (candidates.size() > 1 && !source.english.empty()) {
+        narrow([&](const core::SdkTypeMeta& t) {
+            return !t.english.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(t.english, source.english);
+        });
+    }
+    if (candidates.size() > 1) {
+        auto is_hidden = [](const core::SdkTypeMeta& t) noexcept {
+            return t.hidden || edk::abi::HasFlag(t.state, edk::abi::DataTypeState::Hidden);
+        };
+        const bool source_hidden = is_hidden(source);
+        narrow([&](const core::SdkTypeMeta& t) { return is_hidden(t) == source_hidden; });
+    }
+    if (candidates.size() > 1) return std::unexpected("同名类型来源不唯一：" + source.name);
+    return candidates.front();
 }
 
 Result rebind_declarations(Project& p, const Environment& old, const Environment& target, Report& report) {
@@ -170,7 +193,42 @@ bool has_boundary_encoding_attr(const sec::ExtendedAttributes& attrs, u32 dll_id
                edk::attrs::matches_attr_name("边界编码", "boundary_encoding", entry.name);
     });
 }
+
+bool has_calling_convention_attr(const sec::ExtendedAttributes& attrs, u32 dll_id) noexcept {
+    return std::ranges::any_of(attrs.entries, [&](const sec::ExtendedAttribute& entry) {
+        return entry.targetId == dll_id &&
+               entry.ownerId == 0u &&
+               (edk::attrs::matches_attr_name("调用约定", "calling_convention", entry.name) ||
+                edk::attrs::matches_attr_name("调用约定", "cc", entry.name));
+    });
+}
 } // namespace
+
+size_t migrate_legacy_dll_cdecl_prefix(Project& project, Report* report) {
+    if (project.program.dllCommands.empty())
+        return 0u;
+    size_t migrated = 0u;
+    for (auto& dll : project.program.dllCommands) {
+        if (dll.id == 0u)
+            continue;
+        if (dll.api.size() <= 1u || dll.api.front() != '@')
+            continue;
+        if (has_calling_convention_attr(project.extendedAttributes, dll.id))
+            continue;
+        dll.api.erase(0, 1);
+        sec::ExtendedAttribute attr{};
+        attr.targetId = dll.id;
+        attr.ownerId = 0u;
+        attr.targetKind = sec::AttrTargetKind::DllCommand;
+        attr.name = "调用约定";
+        attr.value = "C调用";
+        project.extendedAttributes.Add(std::move(attr));
+        ++migrated;
+    }
+    if (report)
+        report->dll_calling_convention_migrated += static_cast<u32>(migrated);
+    return migrated;
+}
 
 size_t inject_legacy_dll_boundary_encoding(Project& project, eobjparse::text::Charset original_charset,
                                            Report* report) {

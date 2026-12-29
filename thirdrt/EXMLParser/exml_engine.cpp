@@ -636,19 +636,49 @@ inline bool write_out_text_ary(
     if (path_host.empty()) {
         return false;
     }
-    std::FILE* fp = nullptr;
 #ifdef _WIN32
     const std::filesystem::path fpath = edk::os::to_path(path_host);
     if (fpath.empty()) {
         return false;
     }
-    if (::_wfopen_s(&fp, fpath.c_str(), L"rb") != 0) {
-        fp = nullptr;
+    // Use shared access (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+    // instead of _wfopen_s (_SH_SECURE denies write sharing), matching legacy EXMLParser
+    // so 导入() still succeeds when 打开文件() left an open #读写/#无限制 handle on the file.
+    HANDLE h = ::CreateFileW(
+        fpath.c_str(),
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    struct HandleCloser {
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        ~HandleCloser() {
+            if (handle != INVALID_HANDLE_VALUE) {
+                ::CloseHandle(handle);
+            }
+        }
+    } closer{h};
+
+    out.clear();
+    std::array<std::uint8_t, 65536> chunk{};
+    while (true) {
+        DWORD n = 0;
+        if (!::ReadFile(h, chunk.data(), static_cast<DWORD>(chunk.size()), &n, nullptr)) {
+            return false;
+        }
+        if (n == 0) {
+            return true;
+        }
+        out.insert(out.end(), chunk.data(), chunk.data() + n);
     }
 #else
     const std::string path_str(path_host);
-    fp = std::fopen(path_str.c_str(), "rb");
-#endif
+    std::FILE* fp = std::fopen(path_str.c_str(), "rb");
     if (!fp) {
         return false;
     }
@@ -672,25 +702,51 @@ inline bool write_out_text_ary(
             return std::ferror(fp) == 0;
         }
     }
+#endif
 }
 
 [[nodiscard]] inline bool write_entire_file(std::string_view path_host, std::span<const std::uint8_t> data) {
     if (path_host.empty()) {
         return false;
     }
-    std::FILE* fp = nullptr;
 #ifdef _WIN32
     const std::filesystem::path fpath = edk::os::to_path(path_host);
     if (fpath.empty()) {
         return false;
     }
-    if (::_wfopen_s(&fp, fpath.c_str(), L"wb") != 0) {
-        fp = nullptr;
+    // Use shared access (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+    // instead of _wfopen_s (_SH_SECURE takes an exclusive lock), matching legacy EXMLParser
+    // so 导出到文件() can overwrite files even if the program left an unclosed 打开文件() handle.
+    HANDLE h = ::CreateFileW(
+        fpath.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
     }
+    bool ok = true;
+    std::size_t offset = 0;
+    while (offset < data.size()) {
+        const std::size_t rem = data.size() - offset;
+        const DWORD to_write = static_cast<DWORD>(std::min<std::size_t>(rem, 1u << 20));
+        DWORD written = 0;
+        if (!::WriteFile(h, data.data() + offset, to_write, &written, nullptr) || written == 0) {
+            ok = false;
+            break;
+        }
+        offset += written;
+    }
+    if (!::CloseHandle(h)) {
+        ok = false;
+    }
+    return ok;
 #else
     const std::string path_str(path_host);
-    fp = std::fopen(path_str.c_str(), "wb");
-#endif
+    std::FILE* fp = std::fopen(path_str.c_str(), "wb");
     if (!fp) {
         return false;
     }
@@ -702,6 +758,7 @@ inline bool write_out_text_ary(
         ok = false;
     }
     return ok;
+#endif
 }
 
 // ============================================================================

@@ -1037,7 +1037,13 @@
             asmChunks, pop, isClassMethod, method.IsPublic(), fpReturn);
         if (frameMode == x86::NativeFrameMode::Unsupported) return {};
         const bool directFrame = (frameMode == x86::NativeFrameMode::Direct);
-        const string retInstr = pop ? "retl $$" + to_string(pop) : "retl";
+        const auto methodCc = handlerCallingConventionMode(method, input);
+        if (methodCc == edk::attrs::CallingConvention::Fastcall ||
+            methodCc == edk::attrs::CallingConvention::Thiscall ||
+            methodCc == edk::attrs::CallingConvention::Vectorcall)
+            return {};
+        const bool isCdecl = methodCc == edk::attrs::CallingConvention::Cdecl;
+        const string retInstr = (!isCdecl && pop) ? "retl $$" + to_string(pop) : "retl";
         const string prologue = "pushl %ebp\\0Amovl %esp,%ebp\\0A";
 
         // Zero-initialize all frame slots (user locals + hidden slots) using pushl $0
@@ -1094,7 +1100,7 @@
 
         const string sym = fnName.empty() ? baseName : fnName;
         return helperDefs.str() +
-               string("define ") + (internalLinkage ? "internal " : "") + "x86_stdcallcc " + abiResult + " @" + sym + "(" + params +
+               string("define ") + (internalLinkage ? "internal " : "") + methodCallingConvention() + abiResult + " @" + sym + "(" + params +
                ") noinline naked {\n  call void asm sideeffect \"" +
                frame + body + fallthroughAsm + "\", \"" + constraints +
                "~{memory}\"(" + operands + ")\n  unreachable\n}\n";

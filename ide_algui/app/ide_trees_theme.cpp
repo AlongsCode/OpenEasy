@@ -120,6 +120,8 @@ void cycle_toolbox_mode(IdeApp& app) {
 }
 
 void save_ide_ui_state(IdeApp& app) {
+    app.general_settings.light_theme = app.light_theme;
+    app.general_settings.light_theme_explicit = true;
     app.general_settings.dsl_source_collapsed = app.win32_dsl_default_collapsed;
     app.general_settings.toolbox_view_mode =
         (app.toolbox_mode == ALG_LIST_VIEW_ICON) ? "icon" :
@@ -1213,7 +1215,12 @@ void apply_ide_theme(IdeApp& app) {
 
 void toggle_ide_theme(IdeApp& app) {
     app.light_theme = !app.light_theme;
+    app.general_settings.light_theme = app.light_theme;
+    app.general_settings.light_theme_explicit = true;
     apply_ide_theme(app);
+    if (!app.suppress_mru_persist) {
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
     log_out(app, ALG_CONSOLE_INFO,
             app.light_theme ? "已切换至 VS 2026 亮色主题（全部面板与 46 个模态对话框同步生效）"
                             : "已切换至 VS 2026 暗色主题（全部面板与 46 个模态对话框同步生效）");

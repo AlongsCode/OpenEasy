@@ -179,6 +179,31 @@
         if (std::ranges::find(records.warnings,message) == records.warnings.end())
             records.warnings.push_back(std::move(message));
     }
+    static bool fitsDoubleLiteral(const string &value, IntegerRange dst, double &decoded) {
+        if (value.size() != 18u || !value.starts_with("0x")) return true;
+        u64 bits = 0;
+        const auto *begin = value.data() + 2;
+        const auto *end = value.data() + value.size();
+        auto [ptr, ec] = std::from_chars(begin, end, bits, 16);
+        if (ec != std::errc{} || ptr != end) return true;
+        decoded = std::bit_cast<double>(bits);
+        if (!std::isfinite(decoded)) return false;
+        const double tv = std::trunc(decoded);
+        if (dst.isUnsigned)
+            return tv >= 0.0 && tv < std::ldexp(1.0, static_cast<int>(dst.bits));
+        const double limit = std::ldexp(1.0, static_cast<int>(dst.bits) - 1);
+        return tv >= -limit && tv < limit;
+    }
+    void literalOverflowWarning(u32 to, u32 offset) {
+        const auto *loc = program::ResolveHandlerStatementLocation(method.id, offset, runtimeHooks, input.sourceMap);
+        auto message = loc
+            ? std::format("警告(D1012): 数值字面量超出“{}”表示范围，将发生溢出或截断。 (子程序 {}，{})",
+                          program::BuiltinTypeName(to), method.name, loc->format())
+            : std::format("警告(D1012): 数值字面量超出“{}”表示范围，将发生溢出或截断。 (子程序 {}，0x{:08X} +0x{:X})",
+                          program::BuiltinTypeName(to), method.name, method.id, offset);
+        if (std::ranges::find(records.warnings, message) == records.warnings.end())
+            records.warnings.push_back(std::move(message));
+    }
     ScalarValue implicitIntegerCast(ScalarValue value, u32 type, u32 offset) {
         const auto from = integerRange(value.type), to = integerRange(type);
         if (from.bits && to.bits && !fitsIntegerLiteral(value.ir,to)) {
@@ -186,12 +211,16 @@
                 integerWarning(value.type,type,offset,"隐式整数窄化可能丢失高位，涉及");
             else if (from.isUnsigned != to.isUnsigned && (!from.isUnsigned || from.bits == to.bits))
                 integerWarning(value.type,type,offset,"隐式整数符号转换可能改变数值，涉及");
+        } else if (value.type == abi::sdt_double && to.bits) {
+            double decoded = 0.0;
+            if (!fitsDoubleLiteral(value.ir, to, decoded))
+                literalOverflowWarning(type, offset);
         }
         return cast(std::move(value),type);
     }
     ScalarValue cast(ScalarValue v, u32 type) {
         if (type == v.type) return v;
-        if (type == 0x10003 && windowUnitType(v.type)) return {type,v.ir};
+        if ((type == 0x10003 || isCoreMenu(type)) && windowUnitType(v.type)) return {type,v.ir};
         if (type != abi::sdt_all && v.type != abi::sdt_all && (windowUnitType(type) || windowUnitType(v.type)))
             throw Incomplete{};
         if (type == abi::sdt_all) return box(v);
@@ -235,7 +264,7 @@
             v = {static_cast<u32>(abi::sdt_int64), n};
         }
         if (type == v.type) return v;
-        if (type == 0x10003 && windowUnitType(v.type)) return {type,v.ir};
+        if ((type == 0x10003 || isCoreMenu(type)) && windowUnitType(v.type)) return {type,v.ir};
         if (type != abi::sdt_all && v.type != abi::sdt_all && (windowUnitType(type) || windowUnitType(v.type)))
             throw Incomplete{};
         const string integer = scalarType(v.type);

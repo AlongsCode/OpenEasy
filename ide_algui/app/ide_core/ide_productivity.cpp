@@ -151,6 +151,8 @@ BatchResourceKind classify_resource_ext(std::string_view ext_lower) {
 }
 
 bool read_file_bytes(const fs::path& p, std::vector<uint8_t>& out, std::string& err) {
+    out.clear();
+    err.clear();
     std::ifstream ifs(p, std::ios::binary);
     if (!ifs) {
         err = "无法打开文件：" + fs_path_to_utf8(p);
@@ -162,9 +164,21 @@ bool read_file_bytes(const fs::path& p, std::vector<uint8_t>& out, std::string& 
         err = "读取文件长度失败：" + fs_path_to_utf8(p);
         return false;
     }
+    constexpr std::streamoff kMaxBatchResBytes = static_cast<std::streamoff>(256u * 1024u * 1024u);
+    if (sz > kMaxBatchResBytes) {
+        err = "文件超过 256 MB 资源导入上限（超大文件建议改为外部文件随程序读取）：" + fs_path_to_utf8(p);
+        return false;
+    }
     ifs.seekg(0, std::ios::beg);
-    out.resize(static_cast<size_t>(sz));
+    try {
+        out.resize(static_cast<size_t>(sz));
+    } catch (const std::bad_alloc&) {
+        out.clear();
+        err = "内存不足，无法读取文件：" + fs_path_to_utf8(p);
+        return false;
+    }
     if (sz > 0 && !ifs.read(reinterpret_cast<char*>(out.data()), sz)) {
+        out.clear();
         err = "读取文件内容失败：" + fs_path_to_utf8(p);
         return false;
     }
@@ -463,9 +477,14 @@ bool execute_batch_resource_import(
         }
         const std::string file_note = "批量导入自 " + fs_path_to_utf8(utf8_to_fs_path(item.source_path_utf8).filename());
 
-        if (item.kind == BatchResourceKind::Picture ||
+        constexpr size_t kMaxBatchTextConstBytes = 8u * 1024u * 1024u;
+        const bool store_as_binary =
+            item.kind == BatchResourceKind::Picture ||
             item.kind == BatchResourceKind::Sound ||
-            item.kind == BatchResourceKind::BinaryConstant) {
+            item.kind == BatchResourceKind::BinaryConstant ||
+            data.size() > kMaxBatchTextConstBytes;
+
+        if (store_as_binary) {
             BinaryResourceItem bin;
             // 任意二进制资源统一落入 0x28 (Picture) 资源槽，确保 easycl 编译期按 sdt_bin 字节集正常加载
             bin.kind = (item.kind == BatchResourceKind::Sound)

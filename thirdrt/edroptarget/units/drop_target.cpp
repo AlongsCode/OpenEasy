@@ -16,6 +16,19 @@ namespace support_components {
 namespace {
 namespace native = edroptarget_native;
 constexpr UINT all_files = 0xFFFFFFFFu;
+// EDK 组件属性回调传入从 0 开始的私有属性索引，而 Unit::props 按完整属性表（含 8 个宿主固定槽位）索引。
+constexpr int first_private_property = abi::kHostDesignPropertyCount;
+constexpr int private_property_count = 4;
+
+DWORD choose_effect(DWORD allowed) noexcept {
+    if (allowed & DROPEFFECT_COPY)
+        return DROPEFFECT_COPY;
+    if (allowed & DROPEFFECT_LINK)
+        return DROPEFFECT_LINK;
+    if (allowed & DROPEFFECT_MOVE)
+        return DROPEFFECT_MOVE;
+    return DROPEFFECT_NONE;
+}
 
 struct DropUnit final : native::Unit {
     DropUnit() : Unit({0, 0, 32, 32, std::string{}, TRUE, FALSE, 0, FALSE, FALSE, FALSE, FALSE}) {}
@@ -30,7 +43,10 @@ struct DropUnit final : native::Unit {
 
     bool register_window(HWND hwnd, const std::shared_ptr<DropUnit>& self);
     void unregister_window(HWND hwnd);
-    bool accepts(HWND hwnd, int event) { return ready && !id.design && target == hwnd && num(8 + event); }
+    bool accepts(HWND hwnd, int event) {
+        return ready && !id.design && target == hwnd && event >= 0 && event < private_property_count &&
+               num(first_private_property + event) != FALSE;
+    }
     void receive(int index, std::string& paths) const;
 
     HWND target{};
@@ -38,6 +54,32 @@ struct DropUnit final : native::Unit {
     HBITMAP icon{};
     edk::bytes archive_tail;
 };
+
+abi::bool_t EDK_WINAPI get_property(abi::hunit_t hunit, std::int32_t property, abi::unit_property_value* value) {
+    if (!value || property < 0 || property >= private_property_count)
+        return FALSE;
+    auto unit = std::dynamic_pointer_cast<DropUnit>(native::find(native::window_of(hunit)));
+    if (!unit)
+        return FALSE;
+    value->m_bool = unit->num(first_private_property + property) ? TRUE : FALSE;
+    return TRUE;
+}
+
+abi::bool_t EDK_WINAPI set_property(abi::hunit_t hunit, std::int32_t property, abi::unit_property_value* value, char** tip) {
+    if (tip)
+        *tip = nullptr;
+    if (!value || property < 0 || property >= private_property_count)
+        return FALSE;
+    if (auto unit = std::dynamic_pointer_cast<DropUnit>(native::find(native::window_of(hunit))))
+        unit->num(first_private_property + property) = value->m_bool ? TRUE : FALSE;
+    return FALSE; // 已原位更新，无需宿主重建窗口。
+}
+
+abi::bool_t EDK_WINAPI property_enabled(abi::hunit_t hunit, std::int32_t property) {
+    if (property < 0 || property >= private_property_count)
+        return FALSE;
+    return std::dynamic_pointer_cast<DropUnit>(native::find(native::window_of(hunit))) ? TRUE : FALSE;
+}
 
 // A drag source often offers several versions of one item. Choose one enabled event.
 struct Format { CLIPFORMAT code; int event; bool wide; };
@@ -143,7 +185,7 @@ public:
         *effect = DROPEFFECT_NONE;
         if (auto unit = unit_.lock()) for (int i=0;i<4;++i)
             if ((offered_ & (1u<<i)) && unit->accepts(hwnd_,i)) {
-                *effect = possible & DROPEFFECT_COPY;
+                *effect = choose_effect(possible);
                 break;
             }
         return S_OK;
@@ -151,11 +193,11 @@ public:
     HRESULT STDMETHODCALLTYPE DragLeave() override { offered_ = 0; return S_OK; }
     HRESULT STDMETHODCALLTYPE Drop(IDataObject* object, DWORD, POINTL, DWORD* effect) override {
         if (!effect) return E_POINTER;
-        const bool allowed = (*effect & DROPEFFECT_COPY)!=0;
+        const DWORD chosen = choose_effect(*effect);
         *effect = DROPEFFECT_NONE;
         offered_ = 0;
         auto unit = unit_.lock();
-        if (!object || !allowed || !unit) return S_OK;
+        if (!object || chosen == DROPEFFECT_NONE || !unit) return S_OK;
         // Events can revoke registration and destroy the window synchronously.
         AddRef();
         const std::unique_ptr<DropTarget, decltype(&release)> self(this, release);
@@ -165,13 +207,16 @@ public:
                 auto format = descriptor(f);
                 STGMEDIUM medium{};
                 if (FAILED(object->GetData(&format,&medium))) continue;
-                const std::unique_ptr<STGMEDIUM, decltype(&ReleaseStgMedium)> storage(&medium,ReleaseStgMedium);
-                if (medium.tymed!=TYMED_HGLOBAL || !medium.hGlobal) continue;
-                auto data = f.event==3 ? read_paths(reinterpret_cast<HDROP>(medium.hGlobal))
-                                       : read_string(medium.hGlobal,f);
+                std::string data;
+                {
+                    const std::unique_ptr<STGMEDIUM, decltype(&ReleaseStgMedium)> storage(&medium,ReleaseStgMedium);
+                    if (medium.tymed!=TYMED_HGLOBAL || !medium.hGlobal) continue;
+                    data = f.event==3 ? read_paths(reinterpret_cast<HDROP>(medium.hGlobal))
+                                      : read_string(medium.hGlobal,f);
+                }
                 if (!data.empty() && unit->accepts(hwnd_,f.event)) {
                     unit->receive(f.event,data);
-                    *effect = DROPEFFECT_COPY;
+                    *effect = chosen;
                     break;
                 }
             }
@@ -286,10 +331,14 @@ HWND window_arg(const native::Arguments& args) {
     const auto& value = args.data[1];
     if (value.m_dtDataType == abi::sdt_int_ptr)
         return reinterpret_cast<HWND>(value.m_intptr);
+    if (value.m_dtDataType == abi::sdt_ptr)
+        return reinterpret_cast<HWND>(value.m_uintptr);
     // easycl 可将 Win64 的平台整数以长整数标签传给支持库。
     if (sizeof(HWND) == sizeof(std::int64_t) && value.m_dtDataType == abi::sdt_int64)
         return reinterpret_cast<HWND>(static_cast<UINT_PTR>(value.m_int64));
-    if (value.m_dtDataType == abi::sdt_int)
+    if (sizeof(HWND) == sizeof(std::int64_t) && value.m_dtDataType == abi::sdt_uint64)
+        return reinterpret_cast<HWND>(static_cast<UINT_PTR>(value.m_uint64));
+    if (value.m_dtDataType == abi::sdt_int || value.m_dtDataType == abi::sdt_uint32)
         return reinterpret_cast<HWND>(static_cast<UINT_PTR>(static_cast<std::uint32_t>(value.m_int)));
     return nullptr;
 }
@@ -304,8 +353,17 @@ abi::hunit_t EDK_WINAPI Type0::edroptarget_DropTarget_CreateUnit(
 }
 
 abi::pfn_interface_t EDK_WINAPI Type0::GetInterface(abi::InterfaceId interfaceId) {
-    return native::interface_for(interfaceId, edroptarget_DropTarget_CreateUnit,
-                                 reinterpret_cast<abi::pfn_interface_t>(&native::convert_for<DropUnit>));
+    switch (interfaceId) {
+    case abi::InterfaceId::PropertyUpdateUi:
+        return reinterpret_cast<abi::pfn_interface_t>(&property_enabled);
+    case abi::InterfaceId::GetPropertyData:
+        return reinterpret_cast<abi::pfn_interface_t>(&get_property);
+    case abi::InterfaceId::NotifyPropertyChanged:
+        return reinterpret_cast<abi::pfn_interface_t>(&set_property);
+    default:
+        return native::interface_for(interfaceId, edroptarget_DropTarget_CreateUnit,
+                                     reinterpret_cast<abi::pfn_interface_t>(&native::convert_for<DropUnit>));
+    }
 }
 
 void register_drop_target(abi::mdata_inf* result, int argc, abi::mdata_inf* args) noexcept {

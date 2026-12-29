@@ -747,6 +747,46 @@ Result run_unit_tests() {
         linux_p.program.dllCommands.push_back(make_dll(0x0A030001u, "L1", edk::abi::sdt_int, {make_var(0x45030001u, edk::abi::sdt_text, "s")}));
         REQ(inject_legacy_dll_boundary_encoding(utf8_p, utf8_p.Charset()) == 0u &&
             inject_legacy_dll_boundary_encoding(linux_p, linux_p.Charset()) == 0u, "UTF-8/Linux 不应注入 GBK 编码");
+
+        // 9b. 旧版 DLL 前导 "@" (cdecl) 迁移：剥离 "@" 并自动注入 @调用约定 = C调用（可与 @边界编码 共存；已有 @调用约定 则不破坏 @foo@8）
+        auto cc_p = make_base(eobjparse::text::Charset::Gbk, sec::FileType::Source, sec::CompileTarget::WindowsConsole);
+        auto d_strstr = make_dll(0x0A040001u, "API_查找文本", edk::abi::sdt_int,
+                                 {make_var(0x45040001u, edk::abi::sdt_int, "原始文本"),
+                                  make_var(0x45040002u, edk::abi::sdt_text, "查找内容")});
+        d_strstr.library = "ntdll.dll";
+        d_strstr.api = "@strstr";
+        auto d_atoi = make_dll(0x0A040002u, "API_atoi", edk::abi::sdt_int,
+                               {make_var(0x45040003u, edk::abi::sdt_int, "ptr")});
+        d_atoi.api = "@atoi";
+        auto d_fast = make_dll(0x0A040003u, "API_Fast", edk::abi::sdt_int,
+                               {make_var(0x45040004u, edk::abi::sdt_int, "a"),
+                                make_var(0x45040005u, edk::abi::sdt_int, "b")});
+        d_fast.api = "@fast_add@8";
+        auto d_std = make_dll(0x0A040004u, "API_Std", edk::abi::sdt_int, {});
+        d_std.api = "GetTickCount";
+        cc_p.program.dllCommands = {d_strstr, d_atoi, d_fast, d_std};
+        cc_p.extendedAttributes.Add({.targetId = 0x0A040003u, .targetKind = sec::AttrTargetKind::DllCommand,
+                                     .name = "调用约定", .value = "快速调用"});
+        Report cc_rep;
+        REQ(migrate_legacy_dll_cdecl_prefix(cc_p, &cc_rep) == 2u && cc_rep.dll_calling_convention_migrated == 2u,
+            "旧版 @ cdecl 迁移数量错");
+        REQ(migrate_legacy_dll_cdecl_prefix(cc_p, &cc_rep) == 0u, "旧版 @ cdecl 迁移应幂等");
+        REQ(inject_legacy_dll_boundary_encoding(cc_p, cc_p.Charset(), &cc_rep) == 1u,
+            "带文本参数的 @strstr 应同时注入 @边界编码");
+        REQ(cc_p.program.dllCommands[0].api == "strstr" &&
+            cc_p.extendedAttributes.FindFirst(0x0A040001u, 0u, "调用约定")->value == "C调用" &&
+            cc_p.extendedAttributes.FindFirst(0x0A040001u, 0u, "边界编码")->value == "GBK",
+            "@strstr 应同时剥离 @ 并声明 @调用约定=C调用 与 @边界编码=GBK");
+        REQ(cc_p.program.dllCommands[1].api == "atoi" &&
+            cc_p.extendedAttributes.FindFirst(0x0A040002u, 0u, "调用约定")->value == "C调用" &&
+            !cc_p.extendedAttributes.FindFirst(0x0A040002u, 0u, "边界编码"),
+            "无文本参数的 @atoi 仅应声明 @调用约定=C调用");
+        REQ(cc_p.program.dllCommands[2].api == "@fast_add@8" &&
+            cc_p.extendedAttributes.FindFirst(0x0A040003u, 0u, "调用约定")->value == "快速调用",
+            "显式 @调用约定=快速调用 不得剥离 MSVC 修饰名 @fast_add@8");
+        REQ(cc_p.program.dllCommands[3].api == "GetTickCount" &&
+            !cc_p.extendedAttributes.FindFirst(0x0A040004u, 0u, "调用约定"),
+            "普通 stdcall DLL 命令不应注入 @调用约定");
     }
 
     // 10. e26 to-ez 导出（控制台/同目录隔离、Win32 窗体+.win32.bin、AlGUI 页面/样式过滤、libs/ 离线加载）
@@ -930,6 +970,205 @@ Result run_unit_tests() {
         core::SdkMetadataIndex pkg_sdk;
         Report pkg_rep;
         REQ(load_ert_target_metadata(pkg_p, libs_root, pkg_sdk, pkg_rep) && pkg_sdk.find_command("扩展问候"), "离线 libs/<name>/lib.meta.json 未加载");
+    }
+
+    // 11. 同名新旧双类型（如 数据报 UDP2 隐藏 / UDP 可见）消歧 + 真歧义 fail-closed
+    {
+        auto [old_env, target_env] = build_envs(0x10004u, true, false);
+        const u32 win_flag = edk::abi::Raw(edk::abi::DataTypeState::WindowUnit);
+        const u32 hid_flag = edk::abi::Raw(edk::abi::DataTypeState::Hidden);
+        auto make_udp_type = [&](u32 type_id, u16 slot, bool hidden, std::string eng) {
+            core::SdkTypeMeta tm{type_id, slot, win_flag | (hidden ? hid_flag : 0u), false, true, hidden, "数据报", std::move(eng)};
+            tm.properties.push_back({type_id, 9u, edk::abi::sdt_int, 0,
+                                     static_cast<int16_t>(edk::abi::PropertyKind::Int), false, 0, 0, "", "", {}, "端口", "port"});
+            tm.events.push_back({.name = "数据到达"});
+            return tm;
+        };
+
+        auto old_types = old_env.sdk.types();
+        old_types.push_back(make_udp_type(0x10023u, 0, true, "UDP2"));
+        old_types.push_back(make_udp_type(0x10024u, 0, false, "UDP"));
+        old_types.push_back({0x10030u, 0, 0u, false, false, false, "冲突型", "Dup"});
+        old_env.sdk.replace_library_metadata(0, old_env.sdk.commands(), std::move(old_types), {},
+                                             {.slot = 0, .guid = edk::abi::kCoreLibraryGuid});
+
+        auto ert_types = std::vector<core::SdkTypeMeta>{};
+        for (const auto& t : target_env.sdk.types())
+            if (t.library_slot == 0) ert_types.push_back(t);
+        ert_types.push_back({0x10030u, 0, 0u, false, false, false, "冲突型", "Dup"});
+        auto ert_cmds = std::vector<core::SdkCommandMeta>{};
+        for (const auto& c : target_env.sdk.commands())
+            if (c.library_slot == 0) ert_cmds.push_back(c);
+        target_env.sdk.replace_library_metadata(0, std::move(ert_cmds), std::move(ert_types), {},
+                                                {.slot = 0, .guid = edk::abi::kErtLibraryGuid});
+
+        auto win_types = std::vector<core::SdkTypeMeta>{};
+        for (const auto& t : target_env.sdk.types())
+            if (t.library_slot == 1) win_types.push_back(t);
+        win_types.push_back(make_udp_type(0x20023u, 1, true, "UDP2"));
+        win_types.push_back(make_udp_type(0x20024u, 1, false, "UDP"));
+        win_types.push_back({0x20030u, 1, 0u, false, false, false, "冲突型", "Dup"});
+        auto win_cmds = std::vector<core::SdkCommandMeta>{};
+        for (const auto& c : target_env.sdk.commands())
+            if (c.library_slot == 1) win_cmds.push_back(c);
+        target_env.sdk.replace_library_metadata(1, std::move(win_cmds), std::move(win_types), {},
+                                                {.slot = 1, .guid = edk::abi::kWin32LibraryGuid});
+
+        const auto* old_udp2 = old_env.sdk.find_type_by_id(0x10023u);
+        const auto* old_udp = old_env.sdk.find_type_by_id(0x10024u);
+        const auto* old_dup = old_env.sdk.find_type_by_id(0x10030u);
+        REQ(old_udp2 && old_udp && old_dup, "测试 UDP/冲突型元数据缺失");
+
+        const auto r_udp = resolve_type(*old_udp, target_env);
+        REQ(r_udp && (*r_udp)->type_id == 0x20024u, "可见数据报 UDP 应唯一映射到 0x20024");
+        const auto r_udp2 = resolve_type(*old_udp2, target_env);
+        REQ(r_udp2 && (*r_udp2)->type_id == 0x20023u, "隐藏数据报 UDP2 应唯一映射到 0x20023");
+
+        auto no_eng_vis = *old_udp;
+        no_eng_vis.english.clear();
+        const auto r_vis_hidden = resolve_type(no_eng_vis, target_env);
+        REQ(r_vis_hidden && (*r_vis_hidden)->type_id == 0x20024u, "无英文名可见数据报应按 Hidden 映射到 0x20024");
+        auto no_eng_hid = *old_udp2;
+        no_eng_hid.english.clear();
+        const auto r_hid_hidden = resolve_type(no_eng_hid, target_env);
+        REQ(r_hid_hidden && (*r_hid_hidden)->type_id == 0x20023u, "无英文名隐藏数据报应按 Hidden 映射到 0x20023");
+
+        const auto r_dup = resolve_type(*old_dup, target_env);
+        REQ(!r_dup && r_dup.error().contains("同名类型来源不唯一"), "跨库真实同名冲突必须 fail-closed");
+
+        // 完整语句 + 窗体组件重绑：数据报1.端口（0x10024 -> 0x20024）与旧版 UDP2（0x10023 -> 0x20023）
+        std::vector<u32> offs;
+        const auto stmt = join_stmts({
+            make_call_stmt(0, 0, {make_var_ref(0x16000010u, {{9u, 0x10024u}}), make_number_arg(19730.0)}),
+            make_call_stmt(0, 0, {make_var_ref(0x16000011u, {{9u, 0x10023u}}), make_number_arg(19731.0)}),
+        }, &offs);
+        auto proj = build_project(stmt, false, offs);
+        for (auto& u : proj.resource.forms.front().units) u.complete = true;
+        for (auto& m : proj.resource.forms.front().menus) m.complete = true;
+        proj.resource.forms.front().units.push_back({.id = 0x16000010u, .dataType = 0x10024u, .name = "数据报1",
+                                                     .events = {{0, 0x04000001u}}, .complete = true});
+        proj.resource.forms.front().units.push_back({.id = 0x16000011u, .dataType = 0x10023u, .name = "旧数据报",
+                                                     .events = {{0, 0x04000001u}}, .complete = true});
+        Report rep;
+        REQ(restore_statements(proj, old_env, &target_env, rep) && !rep.needs_repair && rep.pending == 0u,
+            "数据报属性语句重绑失败");
+        REQ(rebind_declarations(proj, old_env, target_env, rep), "数据报窗体组件声明重绑失败");
+        const auto dec = prog::DecodeStatements(proj.program.handlers.front().code.statements, proj.Charset());
+        REQ(dec && dec->size() == 2 &&
+            dec->at(0).arguments[0].accessors[0].owner == 0x20024u &&
+            dec->at(0).arguments[0].accessors[0].id == 9u &&
+            dec->at(1).arguments[0].accessors[0].owner == 0x20023u &&
+            dec->at(1).arguments[0].accessors[0].id == 9u, "数据报属性 owner/id 重绑结果错");
+        const auto& units = proj.resource.forms.front().units;
+        REQ(units[units.size() - 2].dataType == 0x20024u && units[units.size() - 1].dataType == 0x20023u,
+            "数据报窗体组件 dataType 重绑结果错");
+    }
+
+    // 12. 向后兼容尾部可选参数（如 指针到文本 新增可选编码参数）无损绑定 + 剥名 .ec 降级符号名持久化
+    {
+        auto [old_env, target_env] = build_envs(0x10004u, true, false);
+        auto old_cmds = old_env.sdk.commands();
+        auto old_types = old_env.sdk.types();
+        core::SdkCommandMeta old_pstr{.library_slot = 0, .command_id = 50, .return_type = edk::abi::sdt_text,
+                                      .arg_count = 1, .category = 1, .name = "指针到文本",
+                                      .args = {{edk::abi::sdt_int_ptr, 0, "内存文本指针"}}};
+        core::SdkCommandMeta old_vararg{.library_slot = 0, .command_id = 51,
+                                        .state = edk::abi::Raw(edk::abi::CommandState::AllowAppendNewArg),
+                                        .return_type = edk::abi::sdt_text, .arg_count = 1, .category = 1,
+                                        .name = "变参命令",
+                                        .args = {{edk::abi::sdt_int, 0, "a"}}};
+        old_cmds.push_back(old_pstr);
+        old_cmds.push_back(old_vararg);
+        old_env.sdk.replace_library_metadata(0, std::move(old_cmds), std::move(old_types), {},
+                                             {.slot = 0, .guid = edk::abi::kCoreLibraryGuid});
+
+        auto replace_ert_cmds = [&](std::vector<core::SdkCommandMeta> extra) {
+            std::vector<core::SdkCommandMeta> ert_cmds;
+            std::vector<core::SdkTypeMeta> ert_types;
+            for (const auto& c : target_env.sdk.commands())
+                if (c.library_slot == 0 && c.command_id < 50) ert_cmds.push_back(c);
+            for (const auto& t : target_env.sdk.types())
+                if (t.library_slot == 0) ert_types.push_back(t);
+            for (auto& c : extra) ert_cmds.push_back(std::move(c));
+            target_env.sdk.replace_library_metadata(0, std::move(ert_cmds), std::move(ert_types), {},
+                                                    {.slot = 0, .guid = edk::abi::kErtLibraryGuid});
+        };
+
+        // (a) ERT 新增尾部 DefaultValueEmpty 可选参数 -> 必须无损直连，不降级待预编译文本
+        auto new_pstr = old_pstr;
+        new_pstr.command_id = 579;
+        new_pstr.arg_count = 2;
+        new_pstr.args.push_back({edk::abi::sdt_int, edk::abi::Raw(edk::abi::ArgState::DefaultValueEmpty), "文本编码"});
+        replace_ert_cmds({new_pstr});
+        {
+            auto proj = build_project(make_call_stmt(50, 0, {make_var_ref(0x05000001u)}), false);
+            Report rep;
+            REQ(restore_statements(proj, old_env, &target_env, rep) && !rep.needs_repair && rep.pending == 0u,
+                "尾部 DefaultValueEmpty 可选参数不应降级");
+            const auto dec = prog::DecodeStatements(proj.program.handlers.front().code.statements, proj.Charset());
+            REQ(dec && dec->size() == 1 && !(dec->front().flags & 0x40u) && dec->front().command == 579u,
+                "指针到文本应直接重绑到 579");
+        }
+
+        // (b) 尾部新增必填参数或 HasDefaultValue（非纯 DefaultValueEmpty）参数 -> 必须降级
+        for (u32 bad_state : {0u, edk::abi::Raw(edk::abi::ArgState::HasDefaultValue)}) {
+            auto bad_pstr = old_pstr;
+            bad_pstr.command_id = 579;
+            bad_pstr.arg_count = 2;
+            bad_pstr.args.push_back({edk::abi::sdt_int, bad_state, "新参数"});
+            replace_ert_cmds({bad_pstr});
+            auto proj = build_project(make_call_stmt(50, 0, {make_var_ref(0x05000001u)}), false);
+            Report rep;
+            REQ(restore_statements(proj, old_env, &target_env, rep) && rep.needs_repair && rep.pending == 1u &&
+                first_issue_msg(rep).contains("目标命令签名已变"),
+                "新增必填或默认实参不应跳过签名检查");
+        }
+
+        // (c) 旧命令带 AllowAppendNewArg 变参标志时，新增尾部参数会错位 -> 必须降级
+        auto new_vararg = old_vararg;
+        new_vararg.command_id = 580;
+        new_vararg.arg_count = 2;
+        new_vararg.args.push_back({edk::abi::sdt_int, edk::abi::Raw(edk::abi::ArgState::DefaultValueEmpty), "追加可选"});
+        replace_ert_cmds({new_vararg});
+        {
+            auto proj = build_project(make_call_stmt(51, 0, {make_var_ref(0x05000001u)}), false);
+            Report rep;
+            REQ(restore_statements(proj, old_env, &target_env, rep) && rep.needs_repair && rep.pending == 1u &&
+                first_issue_msg(rep).contains("目标命令签名已变"),
+                "变参命令新增尾部参数必须降级");
+        }
+
+        // (d) 剥名 .ec 真正降级为待预编译文本时，被引用的无名局部变量/结构成员持久化合成名，未引用者保持空名
+        {
+            constexpr u32 kTypeId = 0x10000010u;
+            constexpr u32 kMemUsed = 0x35000011u;
+            constexpr u32 kMemUnused = 0x35000012u;
+            constexpr u32 kLocUsed = 0x25000021u;
+            constexpr u32 kLocUnused = 0x25000022u;
+            auto stmt = make_call_stmt(2, 0, {make_var_ref(kLocUsed, {{kMemUsed, kTypeId}})});
+            auto proj = build_project(stmt, false);
+            proj.systemInfo.fileType = sec::FileType::Module;
+            proj.systemInfo.target = sec::CompileTarget::WindowsModule;
+            proj.program.dataTypes.push_back({.id = kTypeId, .name = "测试结构",
+                                              .memberList = {make_var(kMemUsed, edk::abi::sdt_int, ""),
+                                                             make_var(kMemUnused, edk::abi::sdt_int, "")}});
+            auto& h = proj.program.handlers.front();
+            h.localVariables.clear();
+            h.localVariables.push_back(make_var(kLocUsed, kTypeId, ""));
+            h.localVariables.push_back(make_var(kLocUnused, edk::abi::sdt_int, ""));
+            Report rep;
+            REQ(restore_statements(proj, old_env, &target_env, rep) && rep.needs_repair && rep.pending == 1u,
+                "剥名 .ec 缺失命令应降级为待预编译文本");
+            const auto dec = prog::DecodeStatements(h.code.statements, proj.Charset());
+            REQ(dec && dec->size() == 1 && (dec->front().flags & 0x40u) &&
+                dec->front().firstText.contains("_loc_25000021._mem_35000011"),
+                "剥名 .ec 待预编译文本缺少合成符号名");
+            REQ(h.localVariables[0].name == "_loc_25000021" && h.localVariables[1].name.empty(),
+                "剥名 .ec 仅应持久化被引用的无名局部变量合成名");
+            REQ(proj.program.dataTypes.front().memberList[0].name == "_mem_35000011" &&
+                proj.program.dataTypes.front().memberList[1].name.empty(),
+                "剥名 .ec 仅应持久化被引用的无名结构成员合成名");
+        }
     }
     return {};
 }

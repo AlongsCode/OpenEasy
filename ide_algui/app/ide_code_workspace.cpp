@@ -1694,6 +1694,68 @@ bool replace_editor_source_preserving_marks(alg_widget target_ed, const std::str
 }
 
 // 声明名称变更后，按易语言作用域与局部遮蔽规则自动同步所有打开页签及工程未打开程序集中的符号引用。
+// 将声明表代码页（数据类型/全局变量/DLL命令/常量/资源）当前源码立即提交到内存工程模型。
+bool live_commit_decl_table_to_raw(IdeApp& app, const std::string& key, alg_widget ed,
+                                   bool mark_dirty) {
+    if (!ed || !app.has_loaded_project) return false;
+    if (key != "code:datatypes" && key != "code:globals" && key != "code:dll" &&
+        key != "code:constants" && key != "code:resources") {
+        return false;
+    }
+    const std::string src = export_code_editor_utf8(ed);
+    core::CodeCommitResult cr;
+    bool committed = false;
+    if (key == "code:datatypes") {
+        committed = core::commit_datatypes_source(app.project_doc.raw, src, app.sdk_meta, cr);
+    } else if (key == "code:globals") {
+        committed = core::commit_globals_source(app.project_doc.raw, src, app.sdk_meta, cr);
+    } else if (key == "code:dll") {
+        committed = core::commit_dll_commands_source(app.project_doc.raw, src, app.sdk_meta, cr);
+    } else if (key == "code:constants") {
+        committed = core::commit_constants_source(
+            app.project_doc.raw, edk::ids::ResourceKind::Constant, src, cr, &app.sdk_meta);
+    } else if (key == "code:resources") {
+        committed = core::commit_resources_source(app.project_doc.raw, src, cr);
+    }
+    if (committed && cr.ok) {
+        if (mark_dirty) app.project_doc.dirty = true;
+        return true;
+    }
+    return false;
+}
+
+std::string synchronize_renamed_assembly(IdeApp& app, alg_widget owner_ed,
+                                        const PendingSymbolRename& pending,
+                                        const std::string& new_name) {
+    if (pending.old_name.empty() || new_name.empty() || pending.old_name == new_name) return {};
+    if (!core::is_valid_rename_identifier(pending.old_name) ||
+        !core::is_valid_rename_identifier(new_name)) {
+        return {};
+    }
+    const DocTabInfo* owner_tab = find_doc_tab_for_editor(app, owner_ed);
+    if (!owner_tab || owner_tab->asm_index < 0) return {};
+    const size_t ai = static_cast<size_t>(owner_tab->asm_index);
+    if (ai >= app.project_doc.raw.program.assemblies.size()) return {};
+    auto& asms = app.project_doc.raw.program.assemblies;
+    if (!core::rename_ident_equals(asms[ai].name, pending.old_name)) return {};
+    for (size_t i = 0; i < asms.size(); ++i) {
+        if (i == ai) continue;
+        if (core::rename_ident_equals(asms[i].name, new_name)) return {};
+    }
+    asms[ai].name = new_name;
+    app.project_doc.dirty = true;
+    for (size_t i = 0; i < app.doc_list.size(); ++i) {
+        if (app.doc_list[i].editor == owner_ed) {
+            app.doc_list[i].title = new_name;
+            sync_doc_tab_dirty_ui(app, i);
+            break;
+        }
+    }
+    refresh_locate_toolbar(app);
+    populate_program_tree(app);
+    return "已重命名程序集「" + pending.old_name + "」→「" + new_name + "」";
+}
+
 std::string synchronize_renamed_symbol(IdeApp& app, alg_widget owner_ed,
                                        const PendingSymbolRename& pending,
                                        const std::string& new_name) {
@@ -1838,6 +1900,9 @@ std::string synchronize_renamed_symbol(IdeApp& app, alg_widget owner_ed,
             if (r.changed && r.replacements > 0 &&
                 replace_editor_source_preserving_marks(d.editor, r.source_utf8)) {
                 mark_code_editor_unsaved(app, d.editor);
+                if (!is_owner) {
+                    (void)live_commit_decl_table_to_raw(app, d.key, d.editor, true);
+                }
                 total_refs += r.replacements;
                 ++touched_docs;
             }
@@ -2181,7 +2246,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         if (!s_symbol_rename_busy && col == 0 && row >= 0 && row < algui_code_editor_row_count(ed)) {
             const int32_t dk = algui_code_editor_row_decl_kind(ed, row);
             core::SymbolRenameKind dummy{};
-            if (map_decl_kind_to_rename_kind(dk, dummy)) {
+            if (map_decl_kind_to_rename_kind(dk, dummy) || dk == ALGUI_CODE_DECL_ASSEMBLY) {
                 const char* old_c = algui_code_editor_cell_text(ed, row, 0);
                 const std::string old_s = old_c ? std::string(core::trim_ascii_sv(old_c)) : std::string{};
                 if (!old_s.empty()) {
@@ -2289,30 +2354,6 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         update_condition_rows(a, ed, row);
         mark_code_editor_unsaved(a, ed);
 
-        // 资源表编辑（改名/删除/新增/公开/备注）立即写回 raw 并刷新左侧程序树，不必等保存
-        if (a.has_loaded_project && !a.debug_readonly && !a.safe_view_only) {
-            if (const DocTabInfo* rtab = find_doc_tab_for_editor(a, ed);
-                rtab && rtab->kind == DocTabInfo::Kind::Code && rtab->key == "code:resources") {
-                const std::string rsrc = export_code_editor_utf8(ed);
-                core::CodeCommitResult rcr;
-                if (core::commit_resources_source(a.project_doc.raw, rsrc, rcr) && rcr.ok) {
-                    a.project_doc.dirty = true;
-                    populate_program_tree(a);
-                    refresh_resource_duplicate_marks(a);
-                }
-            } else if (rtab && rtab->kind == DocTabInfo::Kind::Code && rtab->key == "code:constants") {
-                // 常量表编辑（改名/改值/删除/新增/公开/备注）立即写回 raw 并刷新程序树，
-                // 保存/编译/调试前就能看到最新常量，不用等同步到 doc。
-                const std::string csrc = export_code_editor_utf8(ed);
-                core::CodeCommitResult ccr;
-                if (core::commit_constants_source(a.project_doc.raw, edk::ids::ResourceKind::Constant,
-                                                 csrc, ccr, &a.sdk_meta) && ccr.ok) {
-                    a.project_doc.dirty = true;
-                    populate_program_tree(a);
-                }
-            }
-        }
-
         std::string rename_msg;
         if (pending_rename.editor == ed && pending_rename.row == row && pending_rename.col == col &&
             !a.debug_readonly && !a.safe_view_only) {
@@ -2320,12 +2361,24 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                 ? algui_code_editor_cell_text(ed, row, 0) : nullptr;
             const std::string new_name = cur_c ? std::string(core::trim_ascii_sv(cur_c))
                 : (committed_text ? std::string(core::trim_ascii_sv(committed_text)) : std::string{});
-            rename_msg = synchronize_renamed_symbol(a, ed, pending_rename, new_name);
+            if (pending_rename.decl_kind == ALGUI_CODE_DECL_ASSEMBLY) {
+                rename_msg = synchronize_renamed_assembly(a, ed, pending_rename, new_name);
+            } else {
+                rename_msg = synchronize_renamed_symbol(a, ed, pending_rename, new_name);
+            }
         }
 
-        if (col <= 0) {
-            if (const DocTabInfo* doc = find_doc_tab_for_editor(a, ed); doc && doc->key == "code:globals") {
-                sync_global_word_list(a);
+        // 声明表页（数据类型/全局变量/DLL命令/常量/资源）每次单元格提交立即写回内存 raw 并刷新程序树；
+        // 保存/调试/编译前就能看到最新声明、计数与引用，不必等写盘。
+        if (a.has_loaded_project && !a.debug_readonly && !a.safe_view_only) {
+            if (const DocTabInfo* rtab = find_doc_tab_for_editor(a, ed);
+                rtab && rtab->kind == DocTabInfo::Kind::Code) {
+                const std::string key = rtab->key;
+                if (live_commit_decl_table_to_raw(a, key, ed, true)) {
+                    populate_program_tree(a);
+                    if (key == "code:resources") refresh_resource_duplicate_marks(a);
+                    if (key == "code:globals") sync_global_word_list(a);
+                }
             }
         }
 

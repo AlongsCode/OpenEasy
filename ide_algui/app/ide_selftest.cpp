@@ -818,29 +818,21 @@ int run_self_test(IdeApp& app) {
                     a.project_doc.raw, core::fs_path_to_utf8(fs::absolute(real_jy)), "", merr);
                 populate_program_tree(a);
                 int32_t mod_root_id = -1;
-                int32_t mod_sub_id = -1;
-                int32_t mod_dt_id = -1;
                 for (int32_t i = 0; i < static_cast<int32_t>(a.prog_model.nodes.size()); ++i) {
                     const auto& n = a.prog_model.nodes[static_cast<size_t>(i)];
                     if (n.node_kind == TreeNodeKind::ModuleRef && mod_root_id < 0) mod_root_id = i;
-                    if (n.node_kind == TreeNodeKind::ModuleSymbol && n.hint_kind == 11 && mod_sub_id < 0) mod_sub_id = i;
-                    if (n.node_kind == TreeNodeKind::ModuleSymbol && n.hint_kind == 13 && mod_dt_id < 0) mod_dt_id = i;
                 }
-                core::HintTableDoc d_root, d_sub, d_dt;
+                core::HintTableDoc d_root;
                 const bool ok_root = mod_root_id >= 0 &&
-                    !a.prog_model.nodes[static_cast<size_t>(mod_root_id)].kids.empty() &&
-                    !a.prog_model.nodes[static_cast<size_t>(mod_root_id)].initial_expanded &&
+                    a.prog_model.nodes[static_cast<size_t>(mod_root_id)].kids.empty() &&
+                    a.prog_model.nodes[static_cast<size_t>(mod_root_id)].label.find(".ec") != std::string::npos &&
                     build_prog_module_node_doc(a, a.prog_model.nodes[static_cast<size_t>(mod_root_id)], &d_root);
-                const bool ok_sub = mod_sub_id >= 0 &&
-                    build_prog_module_node_doc(a, a.prog_model.nodes[static_cast<size_t>(mod_sub_id)], &d_sub);
-                const bool ok_dt = mod_dt_id >= 0 &&
-                    build_prog_module_node_doc(a, a.prog_model.nodes[static_cast<size_t>(mod_dt_id)], &d_dt);
                 a.project_doc = prev_doc;
                 a.has_loaded_project = prev_loaded;
                 a.empty_workspace = prev_empty;
                 populate_program_tree(a);
-                req(added && ok_root && ok_sub && ok_dt,
-                    "程序树 .ec 易模块可展开公开符号子树与结构化表格提示");
+                req(added && ok_root,
+                    "程序树 .ec 易模块仅保留模块节点、显示完整文件名与结构化表格提示");
             }
         }
     }

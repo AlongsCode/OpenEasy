@@ -2756,11 +2756,11 @@ struct IdeDebugSession::Impl {
         STARTUPINFOW si{};
         PROCESS_INFORMATION pi{};
         si.cb = sizeof(si);
-        // 捕获被调试程序的 stderr：运行时“输出调试文本”同时写 stderr 与 OutputDebugStringW，
-        // 走管道可拿到任意长度（OutputDebugStringW 受 16 位长度/调试事件上限限制）。
+        // 仅对非控制台（GUI）程序捕获 stderr：运行时“输出调试文本”同时写 stderr 与 OutputDebugStringW，
+        // 走管道可拿到任意长度；控制台程序若设置 STARTF_USESTDHANDLES 且置空 stdin/stdout 会破坏控制台标准输入输出。
         HANDLE err_r = nullptr;
         HANDLE err_w = nullptr;
-        const bool err_pipe = ::CreatePipe(&err_r, &err_w, nullptr, 0) != FALSE;
+        const bool err_pipe = !r->new_console && ::CreatePipe(&err_r, &err_w, nullptr, 0) != FALSE;
         if (err_pipe) {
             ::SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
             ::SetHandleInformation(err_w, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
@@ -2822,9 +2822,11 @@ struct IdeDebugSession::Impl {
         }
 
         close_handle_safe(pi.hThread);
+        std::thread err_thread;
         if (err_pipe) {
             close_handle_safe(err_w);
-            std::thread([self, err_r]() {
+            err_thread = std::thread([self, err_r]() {
+                constexpr size_t kMaxSingleLineBytes = 65536u;
                 std::string line;
                 char buf[8192];
                 DWORD got = 0;
@@ -2838,6 +2840,10 @@ struct IdeDebugSession::Impl {
                             line.clear();
                         } else {
                             line.push_back(c);
+                            if (line.size() >= kMaxSingleLineBytes) {
+                                self->post_program_output(line);
+                                line.clear();
+                            }
                         }
                     }
                 }
@@ -2846,7 +2852,7 @@ struct IdeDebugSession::Impl {
                     if (!line.empty()) self->post_program_output(line);
                 }
                 ::CloseHandle(err_r);
-            }).detach();
+            });
         }
 
         HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
@@ -3243,6 +3249,13 @@ struct IdeDebugSession::Impl {
         }
         close_handle_safe(pi.hProcess);
         close_handle_safe(job);
+        if (err_thread.joinable()) {
+            HANDLE th = static_cast<HANDLE>(err_thread.native_handle());
+            if (th && ::WaitForSingleObject(th, 300) == WAIT_TIMEOUT) {
+                ::CancelSynchronousIo(th);
+            }
+            err_thread.join();
+        }
 
         self->finish();
         self->cleanup_stage_dir();

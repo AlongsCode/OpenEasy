@@ -1063,7 +1063,10 @@ void reference_ec_modules_interactive(IdeApp& app,
             if (!st->added_indices.empty()) {
                 offer_legacy_ec_migration(*st->app, st->added_indices, st->owner, {});
             }
-            if (st->on_done) st->on_done(st->any_ok);
+            auto done = std::move(st->on_done);
+            const bool any_ok = st->any_ok;
+            st->next = nullptr;
+            if (done) done(any_ok);
             return;
         }
         const std::string path = st->paths[st->index++];

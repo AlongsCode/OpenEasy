@@ -810,3 +810,7 @@
 808	文本拷贝到指针	CopyTextToPtr	krnln_fnCopyTextToPtr	src/commands/ert_bin.rs::FN_COPY_TEXT_TO_PTR	-
 809	取变量地址	GetVarAddress	krnln_GetVarAddress	src/commands/ert_intrinsics.rs::GET_VAR_ADDRESS	-
 810	取变量数据地址	GetVarDataAddr	krnln_GetVarDataAddr	src/commands/ert_intrinsics.rs::GET_VAR_DATA_ADDR	-
+811	取码点	codePointAt	krnln_fnCodePointAt	src/commands/ert_text.rs::FN_CODE_POINT_AT	-
+812	码点字符	fromCodePoint	krnln_fnFromCodePoint	src/commands/ert_text.rs::FN_FROM_CODE_POINT	-
+813	取字符数	charLen	krnln_fnCharLen	src/commands/ert_text.rs::FN_CHAR_LEN	-
+814	取字符中间	charMid	krnln_fnCharMid	src/commands/ert_text.rs::FN_CHAR_MID	-

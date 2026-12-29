@@ -372,6 +372,8 @@ struct IdeApp {
     alg_widget module_quick_btn = 0;
     std::shared_ptr<void> module_quick_state;
     alg_widget theme_switch =  0;
+    alg_widget theme_worm =  0;
+    std::string last_builtin_dark_scheme;
     alg_widget statusbar =  0;
 
     // Dock 槽
@@ -745,6 +747,8 @@ struct IdeApp {
     int32_t                           last_code_tab_index = 1;
     int32_t                           last_caret_row = -1;
     int32_t                           last_caret_col = -1;
+    int32_t                           last_caret_param_idx = -1;
+    std::string                       last_caret_param_callee;
     bool                              skip_next_caret_overlay = false;
     core::IdeNavHistory               nav_history;
     alg_spring                        err_search_w{};
@@ -1312,6 +1316,44 @@ void select_doc_tab(IdeApp& app, int32_t tab_idx);
 void reveal_and_select_doc_tab(IdeApp& app, int32_t tab_idx);
 void apply_ide_theme(IdeApp& app);
 void toggle_ide_theme(IdeApp& app);
+
+struct ThemeWormSlot {
+    std::string id;          // "__dark__", "__light__", "custom:<name>", or "__more__"
+    std::string label;       // 标题栏紧凑显示文本（如 "暗" / "亮" / 方案短名 / "+2▾"）
+    std::string full_name;   // 完整方案名（用于提示与调试）
+    alg_color   accent_a{};  // 蠕虫胶囊渐变起色
+    alg_color   accent_b{};  // 蠕虫胶囊渐变终色
+    alg_color   swatch{};    // 自定义方案特征点色
+    bool        is_custom = false;
+    bool        is_more = false;
+    bool        has_backdrop = false;
+    bool        has_gif = false;
+};
+
+struct ThemeWormSwitcherState {
+    uint32_t                   magic = 0;
+    IdeApp*                    app = nullptr;
+    std::vector<ThemeWormSlot> slots;
+    int32_t                    active_idx = 0;
+    int32_t                    hover_idx = -1;
+    int32_t                    pressed_idx = -1;
+    alg_spring                 lead{};
+    alg_spring                 tail{};
+    alg_color                  from_a{};
+    alg_color                  from_b{};
+    alg_color                  to_a{};
+    alg_color                  to_b{};
+    float                      color_t = 1.0f;
+    float                      shimmer_timer = 0.0f;
+    float                      shimmer_phase = 0.0f;
+    bool                       springs_ready = false;
+};
+
+int32_t ALG_CALL theme_worm_proc(alg_widget self, int32_t event, const alg_widget_event_info* info, void*);
+void activate_ide_theme_choice(IdeApp& app, const std::string& choice_id, bool persist = true);
+void sync_title_theme_switcher(IdeApp& app);
+void open_title_theme_menu(IdeApp& app, alg_widget anchor);
+void refresh_welcome_winform_desc(IdeApp& app);
 // 预览只更新当前代码页，不改工程、编辑器配置或其他标签页。
 class CodeAppearancePreview {
 public:

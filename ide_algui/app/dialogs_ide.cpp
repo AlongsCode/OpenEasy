@@ -2385,6 +2385,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         int                               index = 0;
         bool                              working_light = false;
         bool                              scheme_touched = false;
+        bool                              colors_dirty = false;
         bool                              syncing = false;
         alg_widget                        image_path = 0, image_opacity = 0, image_mode = 0;
         alg_widget                        rename_btn = 0, delete_btn = 0, hint = 0;
@@ -2425,7 +2426,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                     core::resolve_effective_code_colors(draft, working_light), backdrop()};
         }
         bool save_new_scheme(const std::string& name) {
-            // 只追加命名方案。当前选中项和其他未应用的设置仍由「应用」确认。
+            // 另存新方案后立即持久化并启用，确保重启或直接点取消都不会丢失用户刚保存的配色与动态背景。
             auto saved = app->editor_settings;
             for (const auto& p : saved.profiles) {
                 if (p.name == name) {
@@ -2433,7 +2434,9 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                     return false;
                 }
             }
-            saved.profiles.push_back(snapshot(name));
+            const auto new_prof = snapshot(name);
+            saved.profiles.push_back(new_prof);
+            saved.color_scheme = "custom:" + name;
             std::string error;
             if (!core::save_ide_editor_settings(saved, &error)) {
                 alg_widget_set_text(hint, "方案未保存，请检查配置文件权限后重试。");
@@ -2441,7 +2444,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 return false;
             }
 
-            // 把本次调色留给新方案，随后应用时保留原方案的颜色和背景。
+            // 把本次调色留给新方案，随后应用时保留原内置方案的颜色和背景。
             if (auto* source = profile()) {
                 for (const auto& p : app->editor_settings.profiles) {
                     if (p.name == source->name) {
@@ -2453,8 +2456,19 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 colors() = working_light ? saved.custom_colors_light : saved.custom_colors_dark;
                 backdrop() = working_light ? saved.backdrop_light : saved.backdrop_dark;
             }
-            draft.profiles.push_back(saved.profiles.back());
+            draft.profiles.push_back(new_prof);
+            draft.color_scheme = saved.color_scheme;
             app->editor_settings.profiles = std::move(saved.profiles);
+            app->editor_settings.color_scheme = saved.color_scheme;
+            app->light_theme = (new_prof.base == "classic_light");
+            app->general_settings.light_theme = app->light_theme;
+            app->general_settings.light_theme_explicit = true;
+            if (!app->suppress_mru_persist) {
+                (void)core::save_ide_general_settings(app->general_settings);
+            }
+            scheme_touched = true;
+            colors_dirty = true;
+            apply_ide_theme(*app);
             return true;
         }
         void cancel_path_timer() {
@@ -2465,12 +2479,19 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             cancel_path_timer();
             auto& bg = backdrop();
             const char* text = alg_widget_get_text(image_path);
-            bg.path = text ? text : "";
-            bg.opacity = std::clamp(dialog_number_value(image_opacity), 0, 100);
-            bg.mode = std::clamp(algui_combo_box_selected(image_mode), 0, 3);
+            const std::string next_path = text ? text : "";
+            const int next_opacity = std::clamp(dialog_number_value(image_opacity), 0, 100);
+            const int next_mode = std::clamp(algui_combo_box_selected(image_mode), 0, 3);
+            if (bg.path != next_path || bg.opacity != next_opacity || bg.mode != next_mode) {
+                colors_dirty = true;
+            }
+            bg.path = next_path;
+            bg.opacity = next_opacity;
+            bg.mode = next_mode;
         }
         void preview_path() {
             flush_backdrop();
+            colors_dirty = true;
             preview.update(*app, draft, working_light, false);
         }
         void change_opacity(int value) {
@@ -2482,6 +2503,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             syncing = false;
             if (backdrop().opacity == opacity) return;
             backdrop().opacity = opacity;
+            colors_dirty = true;
             preview.update(*app, draft, working_light, false);
         }
         void rebuild_labels() {
@@ -2494,11 +2516,24 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             syncing = false;
         }
         bool validate_colors() {
+            const auto eff = core::resolve_effective_code_colors(draft, working_light);
             for (int i = 0; i < kFieldCount; ++i) {
                 if (!hex_edits[i]) continue;
                 const char* raw = alg_widget_get_text(hex_edits[i]);
-                uint8_t r, g, b, a;
-                if (raw && core::parse_ide_hex_color(raw, r, g, b, a)) continue;
+                uint8_t r = 0, g = 0, b = 0, a = 255;
+                if (raw && core::parse_ide_hex_color(raw, r, g, b, a)) {
+                    const std::string fmt = core::format_ide_hex_color(r, g, b, a);
+                    const auto field = kColorFields[i].member;
+                    if (eff.*field != fmt) {
+                        auto& dst = colors().*field;
+                        if (!profile() && core::preset_ide_code_colors(draft.color_scheme, working_light).*field == fmt)
+                            dst.clear();
+                        else
+                            dst = fmt;
+                        colors_dirty = true;
+                    }
+                    continue;
+                }
                 const std::string message = std::string(kColorFields[i].label) + "颜色无效，请输入 #RRGGBB 或 #RRGGBBAA。";
                 alg_widget_set_text(hint, message.c_str());
                 alg_widget_set_focus(hex_edits[i]);
@@ -2512,6 +2547,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             if (!profile() && core::preset_ide_code_colors(draft.color_scheme, working_light).*field == hex)
                 value.clear();
             else value = hex;
+            colors_dirty = true;
             preview.update(*app, draft, working_light);
         }
     };
@@ -2663,6 +2699,9 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_dotted_branch")) algui_check_box_set_checked(w, es.dotted_branch_lines ? 1 : 0);
         if (auto w = sess.find("sc_arg_lines"))     algui_check_box_set_checked(w, es.show_argument_lines ? 1 : 0);
         if (auto w = sess.find("sc_arg_names"))     algui_check_box_set_checked(w, es.show_argument_names ? 1 : 0);
+        if (auto w = sess.find("sc_param_expand_style")) {
+            algui_combo_box_set_selected(w, std::clamp(es.param_expand_style, 0, 1));
+        }
 
         if (auto w = sess.find("sc_design_grid"))    algui_check_box_set_checked(w, app.show_grid ? 1 : 0);
         if (auto w = sess.find("sc_snap_grid"))      algui_check_box_set_checked(w, g.snap_to_grid ? 1 : 0);
@@ -2750,7 +2789,14 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_arg_names")) {
             editor.show_argument_names = algui_check_box_is_checked(w) != 0;
         }
+        if (auto w = sess.find("sc_param_expand_style")) {
+            editor.param_expand_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+        }
+        const std::string prev_scheme = app.editor_settings.color_scheme;
         SysCfgState::copy_colors(st->draft, editor);
+        if (!st->scheme_touched && !st->colors_dirty) {
+            editor.color_scheme = prev_scheme;
+        }
         // 只有写入成功后，才把当前预览作为取消时的恢复点。
         std::string save_error;
         if (!core::save_ide_editor_settings(editor, &save_error)) {
@@ -2760,7 +2806,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             return false;
         }
         app.editor_settings = std::move(editor);
-        if (st->scheme_touched && app.light_theme != st->working_light) {
+        if ((st->scheme_touched || st->colors_dirty) && app.light_theme != st->working_light) {
             app.light_theme = st->working_light;
             apply_ide_theme(app);
         }
@@ -2868,6 +2914,8 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
 
         const bool saved_general = core::save_ide_general_settings(g, &save_error);
         sync_auto_save_timer(app);
+        sync_title_theme_switcher(app);
+        refresh_welcome_winform_desc(app);
         sync_status_and_title(app);
 
         if (auto w = sess.find("sc_lib_dir")) {
@@ -3031,6 +3079,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 auto* s = static_cast<SysCfgState*>(u);
                 if (s->syncing || mode < 0) return;
                 s->backdrop().mode = mode;
+                s->colors_dirty = true;
                 s->preview.update(*s->app, s->draft, s->working_light, false);
             }, st);
             algui_edit_box_on_change(st->image_path, [](alg_widget, void* u) {
@@ -3232,6 +3281,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                                 return;
                             }
                             st->draft.profiles.push_back(std::move(*profile));
+                            st->colors_dirty = true;
                             st->rebuild_labels();
                             set_working_scheme(st, static_cast<int>(st->labels.size()) - 1, true);
                             alg_widget_set_text(st->hint, "已导入并选中新方案，点击“应用”或“确定”保存，取消可放弃导入。");
@@ -3260,20 +3310,23 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                             return;
                         }
                         int idx = st->index;
-                        if (rename) st->profile()->name = name;
-                        else {
+                        if (rename) {
+                            st->profile()->name = name;
+                            st->colors_dirty = true;
+                        } else {
                             if (!st->save_new_scheme(name)) return;
                             idx = static_cast<int>(st->labels.size());
                         }
                         st->rebuild_labels();
                         set_working_scheme(st, idx, true);
-                        if (!rename) alg_widget_set_text(st->hint, "方案已保存到本机。点“应用”或“确定”使用，取消仍会保留新方案。");
+                        if (!rename) alg_widget_set_text(st->hint, "方案已保存并启用，右上角多主题切换条已更新。");
                     }, true, sess.win);
             } else if (std::strcmp(cmd, "delete_scheme") == 0) {
                 if (!st->profile()) return;
                 const auto base = st->profile()->base;
                 st->draft.profiles.erase(st->draft.profiles.begin() + (st->index - kBuiltins));
                 st->draft.color_scheme = base;
+                st->colors_dirty = true;
                 st->rebuild_labels();
                 set_working_scheme(st, scheme_index_of(st->draft, st->working_light), true);
                 alg_widget_set_text(st->hint, "点击“应用”或“确定”保存删除操作，取消可放弃更改。");
@@ -3290,6 +3343,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 st->preview_path();
             } else if (std::strcmp(cmd, "reset_colors") == 0) {
                 st->colors() = {};
+                st->colors_dirty = true;
                 refresh_color_widgets(st);
                 st->preview.update(app, st->draft, st->working_light);
                 alg_widget_set_text(st->hint, "正在预览默认颜色，点击“应用”或“确定”保存。");
@@ -3309,11 +3363,14 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 st->draft.profiles = app.editor_settings.profiles;
                 st->rebuild_labels();
                 st->scheme_touched = false;
+                st->colors_dirty = false;
                 apply_code_editor_settings(app);
                 set_working_scheme(st, app.light_theme ? 1 : 0, false);
                 (void)core::save_ide_editor_settings(app.editor_settings);
                 (void)core::save_ide_general_settings(app.general_settings);
                 sync_auto_save_timer(app);
+                sync_title_theme_switcher(app);
+                refresh_welcome_winform_desc(app);
                 if (app.fne_host.is_bridged() && app.fne_host.core_loaded()) {
                     app.fne_host.set_grid_options(app.show_grid, app.general_settings.grid_width,
                                                   app.general_settings.grid_height);

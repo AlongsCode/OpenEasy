@@ -29,6 +29,48 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
                                     algui_code_editor_param_toggle_rect(app.code_editor, add_r, &hid) == 0;
             const int32_t vis0 = algui_code_editor_visible_row_count(app.code_editor);
             algui_code_editor_toggle_param_expand(app.code_editor, msg_r);
+            const int32_t msg_pc = algui_code_editor_param_count(app.code_editor, msg_r);
+            const int32_t vis_simple = algui_code_editor_visible_row_count(app.code_editor);
+            alg_widget_set_style_number(app.code_editor, ALGUI_CODE_PARAM_EXPAND_STYLE, 1.0f, ALG_STYLE_ANY_STATE);
+            alg_window_render_to_png(app.window, nullptr, 0, 0);
+            const int32_t vis_smart = algui_code_editor_visible_row_count(app.code_editor);
+            alg_widget_set_style_number(app.code_editor, ALGUI_CODE_PARAM_EXPAND_STYLE, 0.0f, ALG_STYLE_ANY_STATE);
+            alg_window_render_to_png(app.window, nullptr, 0, 0);
+            const int32_t vis_back = algui_code_editor_visible_row_count(app.code_editor);
+
+            // 原版展开参数提示逻辑 + 函数提示浮层默认置于当前行下方不遮挡上方代码
+            algui_code_editor_focus_param_cell(app.code_editor, msg_r, 1, 1);
+            algui_code_active_param_info ap{}; ap.struct_size = sizeof(ap);
+            const bool ap_ok = algui_code_editor_active_param_info(app.code_editor, &ap) == 1 &&
+                               ap.row == msg_r && ap.param_index == 1 &&
+                               std::string_view(ap.callee_utf8) == "信息框" &&
+                               std::string_view(ap.meta.name_utf8) == "按钮";
+            alg_rect p_caret{};
+            const bool got_pc = algui_code_editor_caret_rect(app.code_editor, &p_caret) != 0;
+            const bool sig_below = app.sig_help.is_visible() &&
+                                   app.sig_help.current().active_param == 1 &&
+                                   got_pc && app.sig_help.bounds().y >= p_caret.y + p_caret.h;
+            const bool hint_param_ok = show_context_help_at_cell(app, app.code_editor, msg_r, 0, 0, false) &&
+                                       app.hint_raw_text.find("当前参数") != std::string::npos &&
+                                       app.hint_raw_text.find("按钮") != std::string::npos;
+            const bool new_ux_ok = msg_pc >= 3 && vis_simple == vis0 + msg_pc &&
+                                   vis_smart == vis0 + msg_pc + 1 && vis_back == vis_simple &&
+                                   ap_ok && sig_below && hint_param_ok;
+            if (!new_ux_ok) {
+                std::fprintf(stderr,
+                    "  [param_ux] msg_pc=%d vis0=%d vis_simple=%d vis_smart=%d vis_back=%d "
+                    "ap_ok=%d(row=%d,idx=%d,callee='%s',name='%s') sig_vis=%d sig_p=%d "
+                    "got_pc=%d sig_y=%.1f caret_bot=%.1f hint_ok=%d\n",
+                    msg_pc, vis0, vis_simple, vis_smart, vis_back,
+                    ap_ok ? 1 : 0, ap.row, ap.param_index, ap.callee_utf8, ap.meta.name_utf8,
+                    app.sig_help.is_visible() ? 1 : 0, app.sig_help.current().active_param,
+                    got_pc ? 1 : 0, app.sig_help.bounds().y, p_caret.y + p_caret.h,
+                    hint_param_ok ? 1 : 0);
+            }
+            alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
+            req(new_ux_ok,
+                "默认经典简单展开、可切智能参数表格、原版参数提示联动与函数提示置于行下不挡上方");
+
             algui_code_param_meta pm1{}; pm1.struct_size = sizeof(pm1); char v1[128]{};
             const bool got_m = algui_code_editor_get_param_item(app.code_editor, msg_r, 1, &pm1, v1, sizeof(v1)) == 1;
             algui_code_editor_set_param_value(app.code_editor, msg_r, 1, "64");
@@ -259,6 +301,70 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
             "语法配色/背景透明度实时预览且取消对话框自动回滚");
         app.editor_settings = orig_es;
         apply_code_editor_settings(app);
+    }
+
+    // 标题栏主题切换器：<=2 主题使用日夜开关，>2 主题自动升级为 Motion180 #030 蠕虫分段切换条
+    {
+        const auto orig_es = app.editor_settings;
+        const bool orig_lt = app.light_theme;
+
+        app.editor_settings.profiles.clear();
+        app.editor_settings.color_scheme = "classic_dark";
+        app.light_theme = false;
+        apply_ide_theme(app);
+        const bool two_state_ok = app.theme_switch != 0 && app.theme_worm != 0 &&
+            alg_widget_is_visible(app.theme_switch) != 0 &&
+            alg_widget_is_visible(app.theme_worm) == 0;
+
+        core::IdeCodeProfile p_dark;
+        p_dark.name = "霓虹暗";
+        p_dark.base = "classic_dark";
+        p_dark.colors.background = "#1A1025";
+        p_dark.colors.keyword = "#FF79C6";
+        core::IdeCodeProfile p_light;
+        p_light.name = "樱花亮";
+        p_light.base = "classic_light";
+        p_light.colors.background = "#FFF5F8";
+        p_light.colors.keyword = "#DB2777";
+        p_light.backdrop.path = "dummy_anim.gif";
+        app.editor_settings.profiles = {p_dark, p_light};
+        apply_ide_theme(app);
+        alg_window_render_to_png(app.window, nullptr, 0, 0);
+
+        const bool upgraded_ok = alg_widget_is_visible(app.theme_worm) != 0 &&
+            alg_widget_is_visible(app.theme_switch) == 0;
+        const alg_rect wb = alg_widget_get_bounds(app.theme_worm);
+        const float seg_w = (wb.w - 4.0f) / 4.0f;
+
+        // 点击第 3 段（霓虹暗）
+        const float x_dark = wb.x + 2.0f + seg_w * 2.5f;
+        const float cy = wb.y + wb.h * 0.5f;
+        alg_window_inject_mouse(app.window, 1, x_dark, cy);
+        alg_window_inject_mouse(app.window, 2, x_dark, cy);
+        alg_window_inject_tick(app.window, 180.0f);
+        const auto ed = app.active_code_editor();
+        const auto bg_dark = alg_widget_style_color(ed, ALG_STYLE_BACKGROUND, {}, ALG_STATE_NORMAL);
+        const bool picked_dark = (app.editor_settings.color_scheme == "custom:霓虹暗") &&
+            (!app.light_theme) && (bg_dark.r == 0x1A && bg_dark.g == 0x10 && bg_dark.b == 0x25);
+
+        // 点击第 4 段（樱花亮）
+        const float x_light = wb.x + 2.0f + seg_w * 3.5f;
+        alg_window_inject_mouse(app.window, 1, x_light, cy);
+        alg_window_inject_mouse(app.window, 2, x_light, cy);
+        alg_window_inject_tick(app.window, 180.0f);
+        const auto bg_light = alg_widget_style_color(ed, ALG_STYLE_BACKGROUND, {}, ALG_STATE_NORMAL);
+        const bool picked_light = (app.editor_settings.color_scheme == "custom:樱花亮") &&
+            (app.light_theme) && (bg_light.r == 0xFF && bg_light.g == 0xF5 && bg_light.b == 0xF8);
+
+        // 清空自定义配色后自动退回 2 态日夜切换开关
+        app.editor_settings = orig_es;
+        app.light_theme = orig_lt;
+        apply_ide_theme(app);
+        const bool reverted_ok = alg_widget_is_visible(app.theme_switch) != 0 &&
+            alg_widget_is_visible(app.theme_worm) == 0;
+
+        req(two_state_ok && upgraded_ok && picked_dark && picked_light && reverted_ok,
+            "标题栏主题切换器按主题数自动在日夜开关与 Motion180 蠕虫分段条之间切换");
     }
 }
 

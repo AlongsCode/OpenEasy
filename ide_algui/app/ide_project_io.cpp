@@ -1646,7 +1646,8 @@ bool ensure_project_doc_ready(IdeApp& app) {
     const auto fallback_kind = core::ProjectTemplateKind::LinuxConsole;
 #endif
     if (!core::create_new_project(fallback_kind, "新建程序",
-                                  current_core_meta(app), doc)) {
+                                  current_core_meta(app), doc,
+                                  app.general_settings.effective_entry_preference())) {
         return false;
     }
     reset_ai_panel_for_project_change(app);
@@ -2014,7 +2015,8 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
     }
 #endif
     (void)app.run_session.stop();
-    if (!core::create_new_project(kind, project_name_utf8, meta, doc)) {
+    if (!core::create_new_project(kind, project_name_utf8, meta, doc,
+                                  app.general_settings.effective_entry_preference())) {
         log_out(app, ALG_CONSOLE_ERROR, "新建空白工程失败");
         return false;
     }

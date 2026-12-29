@@ -79,10 +79,12 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         const std::string cfg_u8 = fs_path_to_utf8(cfg);
         IdeEditorSettings custom = load_ide_editor_settings(cfg_u8);
         const bool def_ok = custom.font_family == default_ide_code_font_family() &&
-                            custom.font_size == default_ide_code_font_size() && custom.scroll_beyond_last_line;
+                            custom.font_size == default_ide_code_font_size() &&
+                            custom.param_expand_style == 0 && custom.scroll_beyond_last_line;
         custom.font_family = "Microsoft YaHei UI"; custom.font_size = 15;
         custom.show_line_numbers = false; custom.scroll_beyond_last_line = false;
         custom.code_header_position = 1;
+        custom.param_expand_style = 1;
         std::string serr;
         const bool saved = save_ide_editor_settings(custom, &serr, cfg_u8);
         const IdeEditorSettings round = load_ide_editor_settings(cfg_u8);
@@ -92,7 +94,9 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
         req(def_ok && saved && round.font_family == "Microsoft YaHei UI" && round.font_size == 15 &&
                 !round.show_line_numbers && !round.scroll_beyond_last_line &&
                 custom.code_header_position == 1 && round.code_header_position == 1 &&
+                round.param_expand_style == 1 &&
                 raw.contains("\"codeHeaderPosition\": 1") &&
+                raw.contains("\"paramExpandStyle\": 1") &&
                 raw.contains("\"noiseLevel\": 5") && raw.contains("\"gridWidth\": 12"),
             "编辑器配置往返并保留未知节");
 
@@ -1132,6 +1136,59 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             }
             req(jy_ok, "真实 精易模块[v11.1.5].ec 新建工程引用与 精易_模块信息 声明校验");
         }
+    }
+
+    // 系统配置：Windows 窗口程序启动方式（_启动子程序 vs _启动窗口）+ 自定义配色/动态GIF背景落盘与冷启动主题解析
+    {
+        const fs::path cfg_file = tmp / "sys_cfg_roundtrip.json";
+        const std::string cfg_u8 = fs_path_to_utf8(cfg_file);
+
+        IdeGeneralSettings gs_out;
+        gs_out.entry_preference = 2u;
+        gs_out.light_theme = false;
+        gs_out.light_theme_explicit = true;
+        std::string serr;
+        const bool gs_saved = save_ide_general_settings(gs_out, &serr, cfg_u8);
+        const IdeGeneralSettings gs_in = load_ide_general_settings(cfg_u8);
+
+        IdeProjectDoc win_sub_doc;
+        IdeProjectDoc win_form_doc;
+        const bool sub_proj_ok = create_new_project(ProjectTemplateKind::WinForm, "子程序入口测试", {}, win_sub_doc, 2u);
+        const bool form_proj_ok = create_new_project(ProjectTemplateKind::WinForm, "窗口入口测试", {}, win_form_doc, 1u);
+        const bool sub_shape_ok = sub_proj_ok &&
+            win_sub_doc.raw.systemInfo.target == eobjparse::sections::CompileTarget::WindowsForm &&
+            win_sub_doc.raw.resource.forms.empty() &&
+            win_sub_doc.raw.program.assemblies.size() == 1u &&
+            win_sub_doc.raw.program.handlers.size() == 1u &&
+            win_sub_doc.raw.program.handlers[0].name == "_启动子程序" &&
+            win_sub_doc.raw.program.libraries.size() >= 2u;
+        const bool form_shape_ok = form_proj_ok &&
+            win_form_doc.raw.systemInfo.target == eobjparse::sections::CompileTarget::WindowsForm &&
+            win_form_doc.raw.resource.forms.size() == 1u &&
+            win_form_doc.raw.program.assemblies.empty();
+        req(gs_saved && gs_in.effective_entry_preference() == 2u && sub_shape_ok && form_shape_ok,
+            "Windows 窗口程序 _启动子程序 启动方式落盘与新建工程模板生效");
+
+        IdeEditorSettings es_out;
+        IdeCodeProfile prof_light;
+        prof_light.name = "樱花动图";
+        prof_light.base = "classic_light";
+        prof_light.colors.background = "#FFF7FA";
+        prof_light.colors.keyword = "#D63384";
+        prof_light.backdrop.path = "C:\\themes\\sakura.gif";
+        prof_light.backdrop.opacity = 28;
+        prof_light.backdrop.mode = 0;
+        es_out.profiles.push_back(prof_light);
+        es_out.color_scheme = "custom:樱花动图";
+        const bool es_saved = save_ide_editor_settings(es_out, &serr, cfg_u8);
+        const IdeEditorSettings es_in = load_ide_editor_settings(cfg_u8);
+        const auto* ap = es_in.active_profile();
+        const bool startup_matches_profile = resolve_startup_light_theme(gs_in, es_in, false);
+        req(es_saved && ap != nullptr && ap->name == "樱花动图" &&
+            ap->colors.background == "#FFF7FA" && ap->colors.keyword == "#D63384" &&
+            ap->backdrop.path == "C:\\themes\\sakura.gif" && ap->backdrop.opacity == 28 &&
+            startup_matches_profile == true,
+            "自定义配色方案与 GIF 动态背景持久化及冷启动明暗主题对齐");
     }
 }
 

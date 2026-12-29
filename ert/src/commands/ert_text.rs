@@ -386,7 +386,21 @@ fn fn_chr_impl(ret: *mut MDataInf, args: &[MDataInf]) {
         None => 0,
     };
     if code == 0 {
-        value::write_text(ret, "");
+        // 与经典 krnln_fnChr 对齐：字符 (0) 返回空指针文本（m_pText = NULL），
+        // 既等价于空文本，又兼容 Win32 结构体（如 OPENFILENAMEA.lpstrCustomFilter = 字符 (0)）对 NULL 指针的要求。
+        unsafe {
+            if !ret.is_null() {
+                let mut val = MDataValue::zeroed();
+                val.text_ptr = ptr::null_mut();
+                ptr::write_unaligned(
+                    ret,
+                    MDataInf {
+                        value: val,
+                        dt_data_type: SDT_TEXT,
+                    },
+                );
+            }
+        }
         return;
     }
     let p = edk::host::alloc(2) as *mut u8;
@@ -407,6 +421,45 @@ fn fn_chr_impl(ret: *mut MDataInf, args: &[MDataInf]) {
                     dt_data_type: SDT_TEXT,
                 },
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_fn_chr {
+    use super::*;
+
+    #[test]
+    fn chr_zero_returns_null_text_ptr_and_reads_as_empty() {
+        let mut arg_val = MDataValue::zeroed();
+        arg_val.byte_val = 0;
+        let args = [MDataInf {
+            value: arg_val,
+            dt_data_type: SDT_BYTE,
+        }];
+        let mut ret = MDataInf::zeroed();
+        fn_chr_impl(&mut ret, &args);
+        let dt = ret.dt_data_type;
+        assert_eq!(dt, SDT_TEXT);
+        unsafe {
+            assert!(ret.value.text_ptr.is_null());
+            assert_eq!(value::read_text(&ret), "");
+        }
+
+        let mut arg_val_a = MDataValue::zeroed();
+        arg_val_a.byte_val = b'A';
+        let args_a = [MDataInf {
+            value: arg_val_a,
+            dt_data_type: SDT_BYTE,
+        }];
+        let mut ret_a = MDataInf::zeroed();
+        fn_chr_impl(&mut ret_a, &args_a);
+        let dt_a = ret_a.dt_data_type;
+        assert_eq!(dt_a, SDT_TEXT);
+        unsafe {
+            assert!(!ret_a.value.text_ptr.is_null());
+            assert_eq!(value::read_text(&ret_a), "A");
+            edk::host::free(ret_a.value.text_ptr as *mut core::ffi::c_void);
         }
     }
 }
@@ -1368,4 +1421,148 @@ pub fn fn_utf16_to_str(
         units.push(u);
     }
     String::from_utf16_lossy(&units)
+}
+
+#[edk::edk_cmd(
+    name = "取码点", eg = "codePointAt", category = 9, state = OS_WL, symbol = "krnln_fnCodePointAt", const_name = FN_CODE_POINT_AT,
+    explain = "按 Unicode 字符位置返回文本中指定位置处字符的 Unicode 码点（正整数型，范围 0..0x10FFFF）。位置从 1 开始；超出字符数或小于 1 返回 0。"
+)]
+pub fn fn_code_point_at(
+    #[arg(name = "欲取码点的文本")] arg1: &str,
+    #[arg(name = "欲取其码点的字符位置", explain = "按 Unicode 字符计数，1 为首字符，2 为第 2 个字符，省略默认为 1")] arg2: Option<i32>,
+) -> u32 {
+    let pos = arg2.unwrap_or(1);
+    if pos < 1 {
+        return 0;
+    }
+    arg1.chars().nth((pos - 1) as usize).map(|ch| ch as u32).unwrap_or(0)
+}
+
+#[edk::edk_cmd(
+    name = "码点字符", eg = "fromCodePoint", category = 9, state = OS_WL, symbol = "krnln_fnFromCodePoint", const_name = FN_FROM_CODE_POINT,
+    explain = "将指定的 Unicode 码点（正整数型，0x1..0x10FFFF，不含 UTF-16 代理区）编码为对应的 UTF-8 文本返回；码点为 0 或非法时返回空文本。"
+)]
+pub fn fn_from_code_point(
+    #[arg(name = "Unicode码点", explain = "欲转换的 Unicode 标量码点，如 0x4E2D 对应“中”，0x1F600 对应“😀”")] arg1: u32,
+) -> HostText {
+    if arg1 == 0 {
+        return HostText::copy(b"");
+    }
+    match char::from_u32(arg1) {
+        Some(ch) => {
+            let mut buf = [0u8; 4];
+            let s = ch.encode_utf8(&mut buf);
+            HostText::copy(s.as_bytes())
+        }
+        None => HostText::copy(b""),
+    }
+}
+
+#[edk::edk_cmd(
+    name = "取字符数", eg = "charLen", category = 9, state = OS_WL, symbol = "krnln_fnCharLen", const_name = FN_CHAR_LEN,
+    explain = "返回文本中 Unicode 字符（码点）的数量，与按字节计数的“取文本长度”区分。例如“中A😀”返回 3。"
+)]
+pub fn fn_char_len(
+    #[arg(name = "文本数据")] arg1: &str,
+) -> i32 {
+    arg1.chars().count().min(i32::MAX as usize) as i32
+}
+
+#[edk::edk_cmd(
+    name = "取字符中间", eg = "charMid", category = 9, state = OS_WL, symbol = "krnln_fnCharMid", const_name = FN_CHAR_MID,
+    explain = "按 Unicode 字符位置与数量从文本中间截取子文本，不会切碎多字节 UTF-8 字符。"
+)]
+pub fn fn_char_mid(
+    #[arg(name = "欲取其部分的文本")] arg1: &str,
+    #[arg(name = "起始字符位置", explain = "按 Unicode 字符计数，1 为首字符")] arg2: i32,
+    #[arg(name = "欲取出字符的数目")] arg3: i32,
+) -> HostText {
+    if arg2 < 1 || arg3 <= 0 {
+        return HostText::copy(b"");
+    }
+    let skip = (arg2 - 1) as usize;
+    let take = arg3 as usize;
+    let mut iter = arg1.char_indices().skip(skip);
+    let Some((start, first_ch)) = iter.next() else {
+        return HostText::copy(b"");
+    };
+    let mut end = start + first_ch.len_utf8();
+    for (idx, ch) in iter.take(take - 1) {
+        end = idx + ch.len_utf8();
+    }
+    HostText::slice(arg1, start..end)
+}
+
+#[cfg(test)]
+mod tests_unicode_codepoint {
+    use super::*;
+
+    #[test]
+    fn codepoint_and_char_helpers_roundtrip_unicode() {
+        let s = "中A😀!";
+        assert_eq!(fn_char_len(s), 4);
+        assert_eq!(fn_code_point_at(s, None), 0x4E2D);
+        assert_eq!(fn_code_point_at(s, Some(1)), 0x4E2D);
+        assert_eq!(fn_code_point_at(s, Some(2)), 0x41);
+        assert_eq!(fn_code_point_at(s, Some(3)), 0x1F600);
+        assert_eq!(fn_code_point_at(s, Some(4)), 0x21);
+        assert_eq!(fn_code_point_at(s, Some(0)), 0);
+        assert_eq!(fn_code_point_at(s, Some(5)), 0);
+
+        unsafe extern "system" fn mock_notify(
+            msg: edk::abi::NotifySys,
+            param1: edk::abi::NotifyParam,
+            _param2: edk::abi::NotifyParam,
+        ) -> edk::abi::NotifyRet {
+            match msg {
+                edk::abi::NotifySys::NRS_MALLOC => {
+                    let size = param1.max(1);
+                    let layout = std::alloc::Layout::from_size_align(size + 16, 8).unwrap();
+                    let raw = unsafe { std::alloc::alloc_zeroed(layout) };
+                    if raw.is_null() {
+                        return 0;
+                    }
+                    unsafe {
+                        *(raw as *mut usize) = size;
+                        raw.add(16) as usize
+                    }
+                }
+                edk::abi::NotifySys::NRS_MFREE => {
+                    if param1 != 0 {
+                        let raw = unsafe { (param1 as *mut u8).sub(16) };
+                        let size = unsafe { *(raw as *mut usize) };
+                        let layout = std::alloc::Layout::from_size_align(size + 16, 8).unwrap();
+                        unsafe { std::alloc::dealloc(raw, layout) };
+                    }
+                    0
+                }
+                _ => 0,
+            }
+        }
+        let _guard = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = edk::host::get_notify_sys();
+        edk::host::set_notify_sys(Some(mock_notify));
+        let read_host = |t: HostText| -> String {
+            let mut ret = MDataInf::zeroed();
+            ret.dt_data_type = SDT_TEXT;
+            unsafe {
+                edk::IntoRet::into_ret(t, &mut ret);
+                let out = value::read_text(&ret).to_owned();
+                if !ret.value.text_ptr.is_null() {
+                    edk::host::free(ret.value.text_ptr as *mut core::ffi::c_void);
+                }
+                out
+            }
+        };
+        assert_eq!(read_host(fn_from_code_point(0x4E2D)), "中");
+        assert_eq!(read_host(fn_from_code_point(0x1F600)), "😀");
+        assert_eq!(read_host(fn_from_code_point(0)), "");
+        assert_eq!(read_host(fn_from_code_point(0xD800)), "");
+        assert_eq!(read_host(fn_from_code_point(0x11_0000)), "");
+        assert_eq!(read_host(fn_char_mid(s, 2, 2)), "A😀");
+        assert_eq!(read_host(fn_char_mid(s, 3, 10)), "😀!");
+        assert_eq!(read_host(fn_char_mid(s, 0, 2)), "");
+        assert_eq!(read_host(fn_char_mid(s, 5, 1)), "");
+        edk::host::set_notify_sys(prev);
+    }
 }

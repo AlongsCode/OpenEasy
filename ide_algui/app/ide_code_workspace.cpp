@@ -65,11 +65,25 @@ uint32_t read_wic_meta_uint(IWICMetadataQueryReader* qr, const wchar_t* name, ui
     return out;
 }
 
+#ifdef _WIN32
+struct BackdropComInitGuard {
+    bool uninit = false;
+    BackdropComInitGuard() noexcept {
+        const HRESULT hr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        uninit = SUCCEEDED(hr);
+    }
+    ~BackdropComInitGuard() {
+        if (uninit) ::CoUninitialize();
+    }
+};
+#endif
+
 bool decode_animated_gif_frames(alg_engine engine, const std::string& path_utf8,
                                 std::vector<IdeApp::BackdropGifFrame>& out_frames) {
     out_frames.clear();
     if (!engine || !is_gif_path_ci(path_utf8)) return false;
 
+    BackdropComInitGuard com_guard;
     const std::wstring wpath = core::utf8_to_fs_path(path_utf8).wstring();
     LocalComPtr<IWICImagingFactory> factory;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -214,8 +228,15 @@ void ALG_CALL gif_backdrop_timer_cb(alg_engine, alg_timer, void* user) {
     app->code_backdrop_frame_idx = (app->code_backdrop_frame_idx + 1u) % app->code_backdrop_frames.size();
     app->code_backdrop = app->code_backdrop_frames[app->code_backdrop_frame_idx].image;
 
+    for (const auto& doc : app->doc_list) {
+        if (doc.editor) {
+            alg_widget_set_style_image(doc.editor, ALG_STYLE_BACKGROUND_IMAGE, app->code_backdrop, ALG_STYLE_ANY_STATE);
+        }
+    }
+    if (app->code_editor) {
+        alg_widget_set_style_image(app->code_editor, ALG_STYLE_BACKGROUND_IMAGE, app->code_backdrop, ALG_STYLE_ANY_STATE);
+    }
     if (alg_widget ce = app->active_code_editor()) {
-        alg_widget_set_style_image(ce, ALG_STYLE_BACKGROUND_IMAGE, app->code_backdrop, ALG_STYLE_ANY_STATE);
         alg_widget_invalidate(ce);
     }
     schedule_gif_backdrop_tick(*app);
@@ -283,9 +304,20 @@ void CodeAppearancePreview::close(IdeApp& app) {
 void apply_code_editor_appearance(IdeApp& app, alg_widget ce) {
     apply_code_editor_theme(ce, app.light_theme, &app.editor_settings);
     const auto& bg = app.editor_settings.backdrop(app.light_theme);
+    bool backdrop_reloaded = false;
     if (bg.path != app.code_backdrop_path) {
+        // 先清空全部已打开代码页的背景图引用，避免释放旧帧后留下悬空 alg_image 句柄
+        for (const auto& doc : app.doc_list) {
+            if (doc.editor) {
+                alg_widget_set_style_image(doc.editor, ALG_STYLE_BACKGROUND_IMAGE, 0, ALG_STYLE_ANY_STATE);
+            }
+        }
+        if (app.code_editor) {
+            alg_widget_set_style_image(app.code_editor, ALG_STYLE_BACKGROUND_IMAGE, 0, ALG_STYLE_ANY_STATE);
+        }
         destroy_code_backdrop_resources(app);
         app.code_backdrop_path = bg.path;
+        backdrop_reloaded = true;
         if (!bg.path.empty()) {
 #ifdef _WIN32
             if (decode_animated_gif_frames(app.engine, bg.path, app.code_backdrop_frames)) {
@@ -300,6 +332,12 @@ void apply_code_editor_appearance(IdeApp& app, alg_widget ce) {
             if (!app.code_backdrop)
                 log_out(app, ALG_CONSOLE_WARN, "无法打开代码背景图片，已使用背景色：" + bg.path);
         }
+    }
+    if (backdrop_reloaded) {
+        for (const auto& doc : app.doc_list) {
+            if (doc.editor) set_editor_backdrop(doc.editor, bg, app.code_backdrop);
+        }
+        if (app.code_editor) set_editor_backdrop(app.code_editor, bg, app.code_backdrop);
     }
     set_editor_backdrop(ce, bg, app.code_backdrop);
 }
@@ -335,6 +373,9 @@ void apply_code_editor_settings_to_widget(IdeApp& app, alg_widget ce) {
                                 es.show_argument_lines ? 1.0f : 0.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(ce, "code-show-argument-names",
                                 es.show_argument_names ? 1.0f : 0.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(ce, ALGUI_CODE_PARAM_EXPAND_STYLE,
+                                static_cast<float>(std::clamp(es.param_expand_style, 0, 1)),
+                                ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(ce, "code-undo-memory-kb",
                                 static_cast<float>(std::clamp(gs.undo_memory_kb, 0, 65536)),
                                 ALG_STYLE_ANY_STATE);
@@ -1938,9 +1979,18 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                                              int32_t caret_byte, const char* txt, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
         sync_toolbar_state(a);
-        const bool entered_new_cell = (row != a.last_caret_row || col != a.last_caret_col);
+        algui_code_active_param_info ap{};
+        ap.struct_size = sizeof(ap);
+        const bool in_param = (algui_code_editor_active_param_info(ed, &ap) != 0 && ap.row == row && ap.param_index >= 0);
+        const int32_t cur_param_idx = in_param ? ap.param_index : -1;
+        const std::string_view cur_param_callee = in_param ? std::string_view(ap.callee_utf8) : std::string_view{};
+        const bool entered_new_cell = (row != a.last_caret_row || col != a.last_caret_col ||
+                                       cur_param_idx != a.last_caret_param_idx ||
+                                       cur_param_callee != a.last_caret_param_callee);
         a.last_caret_row = row;
         a.last_caret_col = col;
+        a.last_caret_param_idx = cur_param_idx;
+        a.last_caret_param_callee.assign(cur_param_callee.data(), cur_param_callee.size());
 
         const bool skip_dup = !entered_new_cell && a.skip_next_caret_overlay;
         a.skip_next_caret_overlay = false;

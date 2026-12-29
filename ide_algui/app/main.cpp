@@ -318,6 +318,16 @@ int main(int argc, char** argv) {
         cls.proc = &easycore_ide::hint_table_proc;
         alg_widget_class_register(engine, &cls);
     }
+    {
+        alg_widget_class cls{};
+        cls.struct_size = sizeof(cls);
+        cls.class_name_utf8 = "easycore.theme_worm";
+        cls.user_data_size = static_cast<uint32_t>(sizeof(easycore_ide::ThemeWormSwitcherState));
+        cls.flags = ALG_WCF_INTERACTIVE;
+        cls.cursor = ALG_CURSOR_HAND;
+        cls.proc = &easycore_ide::theme_worm_proc;
+        alg_widget_class_register(engine, &cls);
+    }
 
     alg_window_desc wd{};
     wd.struct_size = sizeof(wd);

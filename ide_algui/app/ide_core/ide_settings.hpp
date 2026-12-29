@@ -123,6 +123,7 @@ struct IdeEditorSettings {
     bool               font_italic = false;
     int                statement_lead = 4;
     int                code_header_position = 0; // 0=文档标签栏在上方(默认)，1=在下方
+    int                param_expand_style = 0;   // 0=经典简单展开(原版默认)，1=智能参数表格展开
     bool               dotted_branch_lines = true;
     bool               show_block_lines = true;
     bool               show_argument_lines = true;

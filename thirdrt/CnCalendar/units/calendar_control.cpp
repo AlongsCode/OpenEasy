@@ -234,6 +234,8 @@ void CalendarControl::open_popup() {
     const int y = anchor.bottom + height <= bounds.bottom
         ? anchor.bottom : std::max<int>(bounds.top, anchor.top - height);
     opening_date_ = date_;
+    hovered_.reset();
+    pressed_day_.reset();
     std::unique_ptr<HWND__, decltype(&DestroyWindow)> popup(
         CreateWindowExW(WS_EX_TOOLWINDOW, popup_class, L"选择日期",
             WS_POPUP | WS_BORDER | WS_CLIPCHILDREN, x, y, width, height, GetAncestor(window, GA_ROOT),
@@ -275,6 +277,7 @@ LRESULT CALLBACK CalendarControl::popup_proc(HWND hwnd, UINT msg, WPARAM w, LPAR
             self->popup_ = self->years_ = self->months_ = nullptr;
             self->listed_year_ = 0;
             self->hovered_.reset();
+            self->pressed_day_.reset();
             RemoveWindowSubclass(hwnd, popup_proc, key);
             break;
         default:

@@ -54,6 +54,7 @@ struct SuperBtn final : Unit {
     Reply message(UINT, WPARAM, LPARAM) override;
     HWND tip{};
     std::wstring tip_text;
+    bool hovered{false};
     void update_region();
     void *paint_cache{};
     void after_change(int) override;

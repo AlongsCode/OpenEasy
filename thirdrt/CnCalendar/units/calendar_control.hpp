@@ -58,6 +58,7 @@ private:
     int listed_year_{};
     bool listed_solar_{}, closing_{}, opening_{};
     std::optional<Date> hovered_;
+    std::optional<Date> pressed_day_;
 };
 
 } // namespace cncalendar

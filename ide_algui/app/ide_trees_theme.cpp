@@ -1010,6 +1010,7 @@ void apply_ide_theme(IdeApp& app) {
                                    lt ? alg_color{99, 82, 220, 255} : alg_color{145, 132, 238, 255},
                                    ALG_STATE_HOVER);
     }
+    sync_title_theme_switcher(app);
     if (app.menu_bar) {
         alg_widget_set_style_color_all(app.menu_bar, ALGUI_STYLE_MENU_BAR_TEXT,
                                        lt ? alg_color{32, 32, 38, 255} : alg_color{236, 236, 236, 255});
@@ -1239,16 +1240,7 @@ void apply_ide_theme(IdeApp& app) {
 
 
 void toggle_ide_theme(IdeApp& app) {
-    app.light_theme = !app.light_theme;
-    app.general_settings.light_theme = app.light_theme;
-    app.general_settings.light_theme_explicit = true;
-    apply_ide_theme(app);
-    if (!app.suppress_mru_persist) {
-        (void)core::save_ide_general_settings(app.general_settings);
-    }
-    log_out(app, ALG_CONSOLE_INFO,
-            app.light_theme ? "已切换至 VS 2026 亮色主题（全部面板与 46 个模态对话框同步生效）"
-                            : "已切换至 VS 2026 暗色主题（全部面板与 46 个模态对话框同步生效）");
+    activate_ide_theme_choice(app, app.light_theme ? "__dark__" : "__light__", !app.suppress_mru_persist);
 }
 
 

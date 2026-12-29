@@ -2,7 +2,9 @@
 
 #include "../ide_core/ide_code_compiler.hpp"
 #include <easy_lang/statement_formatter.hpp>
+#include <edk/ids.hpp>
 #include <edk/runtime_identity.hpp>
+#include "eobjparse/library_identity.hpp"
 #include "eobjparse/program/statement.hpp"
 #include "eobjparse/project.hpp"
 
@@ -204,6 +206,7 @@ using Arg = eobjparse::program::Argument;
 
 struct FormatContext {
     const eobjparse::Project& proj;
+    const eobjparse::sections::Assembly* cur_asm = nullptr;
     const easycore_ide::core::SdkMetadataIndex* sdk = nullptr;
     std::unordered_map<uint32_t, std::string> sym_names;
     std::unordered_map<uint32_t, uint32_t>    sym_types;
@@ -217,23 +220,48 @@ struct FormatContext {
     std::unordered_map<uint32_t, const eobjparse::sections::DataType*>         data_types_by_id;
     std::unordered_map<uint32_t, const eobjparse::sections::Assembly*>         assemblies_by_id;
     std::unordered_set<uint32_t>                                               implicit_form_roots;
+    std::unordered_set<std::string>                                            cur_asm_handler_names_low;
+    std::unordered_map<std::string, std::vector<const eobjparse::sections::Handler*>> callable_handlers_by_low;
+    std::unordered_set<std::string>                                            local_dll_names_low;
+    std::unordered_set<std::string>                                            imported_dll_names_low;
+    std::unordered_set<std::string>                                            project_const_names_low;
+    uint32_t                                                                   cur_form_root_type = 0u;
 
     explicit FormatContext(const eobjparse::Project& p,
                            const eobjparse::sections::Assembly* asm_cur,
                            const eobjparse::sections::Handler* h_cur,
                            const easycore_ide::core::SdkMetadataIndex* sdk_meta = nullptr)
-        : proj(p), sdk(sdk_meta) {
+        : proj(p), cur_asm(asm_cur), sdk(sdk_meta) {
+        assemblies_by_id.reserve(p.program.assemblies.size());
+        for (const auto& a : p.program.assemblies) {
+            assemblies_by_id.emplace(a.id, &a);
+        }
         handlers_by_id.reserve(p.program.handlers.size());
         for (const auto& h : p.program.handlers) {
             handlers_by_id.emplace(h.id, &h);
+            if (!h.name.empty()) {
+                if (const auto* owner = find_assembly_fast(h.assembly); owner && !owner->IsClass()) {
+                    callable_handlers_by_low[to_lower_ascii(h.name)].push_back(&h);
+                }
+            }
         }
         constants_by_id.reserve(p.resource.constants.size());
         for (const auto& c : p.resource.constants) {
             constants_by_id.emplace(c.id, &c);
+            if (!c.name.empty() && !c.hidden) {
+                project_const_names_low.insert(to_lower_ascii(c.name));
+            }
         }
         dlls_by_id.reserve(p.program.dllCommands.size());
         for (const auto& d : p.program.dllCommands) {
             dlls_by_id.emplace(d.id, &d);
+            if (!d.name.empty()) {
+                if (d.IsHidden()) {
+                    imported_dll_names_low.insert(to_lower_ascii(d.name));
+                } else {
+                    local_dll_names_low.insert(to_lower_ascii(d.name));
+                }
+            }
         }
         forms_by_id.reserve(p.resource.forms.size());
         for (const auto& f : p.resource.forms) {
@@ -246,10 +274,6 @@ struct FormatContext {
         for (const auto& dt : p.program.dataTypes) {
             data_types_by_id.emplace(dt.id, &dt);
             for (const auto& m : dt.memberList) member_names[m.id] = m.name;
-        }
-        assemblies_by_id.reserve(p.program.assemblies.size());
-        for (const auto& a : p.program.assemblies) {
-            assemblies_by_id.emplace(a.id, &a);
         }
 
         size_t sym_hint = p.program.globals.size() + p.resource.forms.size() +
@@ -277,12 +301,32 @@ struct FormatContext {
             }
         }
         if (asm_cur) {
+            for (const auto& h : p.program.handlers) {
+                if (h.assembly == asm_cur->id && !h.name.empty()) {
+                    cur_asm_handler_names_low.insert(to_lower_ascii(h.name));
+                }
+            }
+            if (asm_cur->IsClass() && asm_cur->baseClass != 0u && asm_cur->baseClass != 0xFFFFFFFFu) {
+                uint32_t base_id = asm_cur->baseClass;
+                std::unordered_set<uint32_t> seen_cls{asm_cur->id};
+                while (base_id != 0u && base_id != 0xFFFFFFFFu && seen_cls.insert(base_id).second) {
+                    const auto* base_asm = find_assembly_fast(base_id);
+                    if (!base_asm || !base_asm->IsClass()) break;
+                    for (uint32_t hid : base_asm->members) {
+                        if (const auto* bh = find_handler_fast(hid); bh && !bh->name.empty()) {
+                            cur_asm_handler_names_low.insert(to_lower_ascii(bh->name));
+                        }
+                    }
+                    base_id = base_asm->baseClass;
+                }
+            }
             for (const auto& v : asm_cur->variableList) {
                 sym_names[v.id] = v.name;
                 sym_types[v.id] = v.type;
             }
             if (asm_cur->owner != 0) {
                 if (const auto* f = find_form_fast(asm_cur->owner)) {
+                    if (!f->units.empty()) cur_form_root_type = f->units.front().dataType;
                     for (const auto& u : f->units) {
                         sym_names[u.id] = u.name;
                         sym_types[u.id] = u.dataType;
@@ -485,6 +529,259 @@ struct FormatContext {
         return "命令_" + std::to_string(cmd);
     }
 
+    std::optional<size_t> find_module_index_for_id(uint32_t id) const noexcept {
+        if (!proj.moduleRecords.present || proj.moduleRecords.modules.empty()) return std::nullopt;
+        const uint32_t low = edk::ids::Low24(id);
+        for (size_t i = 0; i < proj.moduleRecords.modules.size(); ++i) {
+            for (const auto& r : proj.moduleRecords.modules[i].ranges) {
+                const uint32_t start = edk::ids::Low24(r.id);
+                if (low >= start && low - start < r.count) return i;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::string module_qualifier_for_index(size_t idx) const {
+        if (idx >= proj.moduleRecords.modules.size()) return {};
+        const auto& rec = proj.moduleRecords.modules[idx];
+        if (!rec.name.empty()) return rec.name;
+        std::string_view p = rec.path;
+        if (const size_t slash = p.find_last_of("/\\"); slash != std::string_view::npos) {
+            p.remove_prefix(slash + 1u);
+        }
+        if (!p.empty() && p.front() == '$') p.remove_prefix(1u);
+        if (p.size() > 3u && (to_lower_ascii(p.substr(p.size() - 3u)) == ".ec")) {
+            p.remove_suffix(3u);
+        } else if (p.size() > 4u && (to_lower_ascii(p.substr(p.size() - 4u)) == ".epk")) {
+            p.remove_suffix(4u);
+        }
+        return std::string(p);
+    }
+
+    std::string library_qualifier(uint16_t lib_slot) const {
+        if (lib_slot < proj.program.libraries.size()) {
+            const auto& desc = proj.program.libraries[lib_slot];
+            const std::string_view raw = !desc.file.empty() ? std::string_view(desc.file) : std::string_view(desc.name);
+            const std::string_view st = eobjparse::library_identity::stem(raw);
+            if (!st.empty()) return std::string(st);
+        }
+        if (sdk) {
+            if (const auto* li = sdk->find_library_info(lib_slot)) {
+                if (!li->file_stem.empty()) return li->file_stem;
+                if (!li->name.empty()) return li->name;
+            }
+        }
+        return {};
+    }
+
+    static bool is_core_syntax_command(uint16_t lib_slot, uint32_t cmd_id, uint16_t syntax_key) noexcept {
+        if (syntax_key != 0u) return true;
+        if (lib_slot != 0u) return false;
+        if (cmd_id <= 13u) return true;
+        if (cmd_id >= 15u && cmd_id <= 21u) return true;
+        if (cmd_id >= 38u && cmd_id <= 47u) return true;
+        if (cmd_id == 52u || cmd_id == 53u) return true;
+        if (cmd_id == 745u || cmd_id == 746u || cmd_id == 750u || cmd_id == 751u) return true;
+        if (cmd_id >= 753u && cmd_id <= 757u) return true;
+        return false;
+    }
+
+    bool has_sdk_global_command(std::string_view name) const {
+        if (!sdk || name.empty()) return false;
+        bool amb = false;
+        const auto target_os = easycore_ide::core::project_target_os(proj);
+        return sdk->find_global_command(name, target_os, nullptr, &amb) != nullptr || amb;
+    }
+
+    std::string resolve_handler_display(uint32_t handler_id) const {
+        const auto* h = find_handler_fast(handler_id);
+        if (!h || h->name.empty()) {
+            if (const auto* nm = find_sym_name(handler_id); nm && !nm->empty()) return *nm;
+            return {};
+        }
+        const auto* owner = find_assembly_fast(h->assembly);
+        if (!owner || owner->IsClass()) return h->name;
+
+        std::optional<size_t> mod_idx = find_module_index_for_id(h->id);
+        if (!mod_idx) mod_idx = find_module_index_for_id(owner->id);
+        const bool imported = mod_idx.has_value() || owner->name == "__HIDDEN_TEMP_MOD__";
+        const std::string qual = imported
+            ? (mod_idx ? module_qualifier_for_index(*mod_idx) : std::string{})
+            : owner->name;
+
+        const std::string low = to_lower_ascii(h->name);
+        const bool same_asm = (cur_asm && h->assembly == cur_asm->id);
+        bool needs_qual = has_sdk_global_command(h->name);
+        if (!needs_qual && !same_asm && cur_asm_handler_names_low.contains(low)) {
+            needs_qual = true;
+        }
+        if (!needs_qual && !same_asm &&
+            (local_dll_names_low.contains(low) || imported_dll_names_low.contains(low))) {
+            needs_qual = true;
+        }
+        if (!needs_qual && !same_asm) {
+            if (auto it = callable_handlers_by_low.find(low); it != callable_handlers_by_low.end()) {
+                const bool h_win_priv = !imported && owner->IsWindow() && !h->IsPublic();
+                for (const auto* h2 : it->second) {
+                    if (h2->id == h->id) continue;
+                    const auto* o2 = find_assembly_fast(h2->assembly);
+                    std::optional<size_t> mod2 = find_module_index_for_id(h2->id);
+                    if (!mod2 && o2) mod2 = find_module_index_for_id(o2->id);
+                    if (mod_idx && mod2 && *mod_idx == *mod2) continue;
+                    const bool h2_imp = mod2.has_value() || (o2 && o2->name == "__HIDDEN_TEMP_MOD__");
+                    const bool h2_win_priv = !h2_imp && o2 && o2->IsWindow() && !h2->IsPublic();
+                    if (!h2_win_priv || h_win_priv) {
+                        needs_qual = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!needs_qual && !same_asm && !imported && owner->IsWindow() && !h->IsPublic() &&
+            cur_form_root_type != 0u && sdk) {
+            if (sdk->find_method(cur_form_root_type, h->name) != nullptr) {
+                needs_qual = true;
+            }
+        }
+        if (needs_qual && !qual.empty()) {
+            return qual + "::" + h->name;
+        }
+        return h->name;
+    }
+
+    std::string resolve_dll_display(uint32_t dll_id) const {
+        const auto* d = find_dll_fast(dll_id);
+        if (!d || d->name.empty()) {
+            if (const auto* nm = find_sym_name(dll_id); nm && !nm->empty()) return *nm;
+            return {};
+        }
+        if (!d->IsHidden()) return d->name;
+
+        const std::optional<size_t> mod_idx = find_module_index_for_id(d->id);
+        if (!mod_idx) return d->name;
+
+        const std::string low = to_lower_ascii(d->name);
+        bool needs_qual = local_dll_names_low.contains(low) ||
+                          cur_asm_handler_names_low.contains(low) ||
+                          has_sdk_global_command(d->name);
+        if (!needs_qual) {
+            if (auto it = callable_handlers_by_low.find(low); it != callable_handlers_by_low.end() && !it->second.empty()) {
+                needs_qual = true;
+            }
+        }
+        if (!needs_qual) {
+            for (const auto& other : proj.program.dllCommands) {
+                if (other.id == d->id || !other.IsHidden() || to_lower_ascii(other.name) != low) continue;
+                const auto mod2 = find_module_index_for_id(other.id);
+                if (!mod2 || *mod2 != *mod_idx) {
+                    needs_qual = true;
+                    break;
+                }
+            }
+        }
+        if (needs_qual) {
+            const std::string qual = module_qualifier_for_index(*mod_idx);
+            if (!qual.empty()) return qual + "::" + d->name;
+        }
+        return d->name;
+    }
+
+    easy_lang::ResolvedCommandDisplay resolve_sdk_command_display(
+        uint16_t library_slot,
+        uint32_t command_id,
+        bool has_receiver) const {
+        if (sdk) {
+            if (const auto* meta = sdk->find_command_by_id(library_slot, command_id)) {
+                if (!meta->name.empty()) {
+                    // Compiler syntax keys live in 0x0001..0x00FF; high-bit values (>= 0x8000,
+                    // e.g. 33769/33770/33771 for 近似等于/整除/求余数) are runtime tags and must
+                    // fall through to canonical slot-0 command ID classification.
+                    const uint16_t sk = (meta->syntax_key <= 0x00FFu) ? meta->syntax_key : 0u;
+                    if (!has_receiver && meta->category != -1 &&
+                        !is_core_syntax_command(library_slot, command_id, sk)) {
+                        const std::string low = to_lower_ascii(meta->name);
+                        bool amb_sdk = false;
+                        const auto target_os = easycore_ide::core::project_target_os(proj);
+                        const auto* resolved = sdk->find_global_command(meta->name, target_os, nullptr, &amb_sdk);
+                        bool conflict = amb_sdk ||
+                            (resolved != nullptr &&
+                             (resolved->library_slot != library_slot || resolved->command_id != command_id));
+                        if (!conflict && (cur_asm_handler_names_low.contains(low) ||
+                                          local_dll_names_low.contains(low) ||
+                                          imported_dll_names_low.contains(low))) {
+                            conflict = true;
+                        }
+                        if (!conflict) {
+                            if (auto it = callable_handlers_by_low.find(low); it != callable_handlers_by_low.end()) {
+                                for (const auto* h : it->second) {
+                                    const auto* owner = find_assembly_fast(h->assembly);
+                                    std::optional<size_t> mod_idx = find_module_index_for_id(h->id);
+                                    if (!mod_idx && owner) mod_idx = find_module_index_for_id(owner->id);
+                                    const bool imp = mod_idx.has_value() || (owner && owner->name == "__HIDDEN_TEMP_MOD__");
+                                    const bool win_priv = !imp && owner && owner->IsWindow() && !h->IsPublic();
+                                    if (!win_priv) {
+                                        conflict = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (conflict) {
+                            const std::string qual = library_qualifier(library_slot);
+                            if (!qual.empty()) {
+                                return easy_lang::ResolvedCommandDisplay{qual + "::" + meta->name, 0u, true};
+                            }
+                        }
+                    }
+                    return easy_lang::ResolvedCommandDisplay{meta->name, sk, true};
+                }
+            }
+            const std::string nm = sdk->resolve_command_name(library_slot, command_id);
+            if (!nm.empty()) {
+                return easy_lang::ResolvedCommandDisplay{nm, 0u, true};
+            }
+        }
+        if (library_slot < proj.program.libraries.size() &&
+            !proj.program.libraries[library_slot].name.empty()) {
+            return easy_lang::ResolvedCommandDisplay{
+                proj.program.libraries[library_slot].file + "_命令" + std::to_string(command_id),
+                0u,
+                false};
+        }
+        return {};
+    }
+
+    std::string resolve_library_constant_display(uint32_t encoded_id) const {
+        if (!sdk) return {};
+        const std::string nm = sdk->resolve_const_name(encoded_id);
+        if (nm.empty()) return {};
+        const uint32_t slot1 = encoded_id & 0xFFFFu;
+        if (slot1 > 0u) {
+            const uint16_t slot = static_cast<uint16_t>(slot1 - 1u);
+            bool conflict = project_const_names_low.contains(to_lower_ascii(nm));
+            if (!conflict) {
+                if (const auto* resolved = sdk->find_const(nm);
+                    resolved != nullptr && resolved->encoded_id != encoded_id) {
+                    conflict = true;
+                }
+            }
+            if (!conflict) {
+                for (const auto& [other_slot, _] : sdk->library_infos()) {
+                    if (other_slot == slot) continue;
+                    if (sdk->find_const_in_slot(other_slot, nm) != nullptr) {
+                        conflict = true;
+                        break;
+                    }
+                }
+            }
+            if (conflict) {
+                const std::string qual = library_qualifier(slot);
+                if (!qual.empty()) return qual + "::" + nm;
+            }
+        }
+        return nm;
+    }
+
     std::string format_arg(const Arg& a) const;
     std::string format_call(uint16_t lib, uint32_t cmd, const Arg* recv,
                             const std::vector<Arg>& args) const;
@@ -498,7 +795,6 @@ public:
         uint16_t library_slot,
         uint32_t command_id,
         bool has_receiver) const override {
-        (void)has_receiver;
         if (library_slot == eobjparse::program::CallLibrary::kUserSubprogram) {
             if (std::string nm = resolve_handler(command_id); !nm.empty()) {
                 return easy_lang::ResolvedCommandDisplay{std::move(nm), 0u, true};
@@ -514,29 +810,7 @@ public:
         if (library_slot == eobjparse::program::CallLibrary::kPendingText) {
             return {};
         }
-        if (ctx_.sdk) {
-            if (const auto* meta = ctx_.sdk->find_command_by_id(library_slot, command_id)) {
-                if (!meta->name.empty()) {
-                    // Compiler syntax keys live in 0x0001..0x00FF; high-bit values (>= 0x8000,
-                    // e.g. 33769/33770/33771 for 近似等于/整除/求余数) are runtime tags and must
-                    // fall through to canonical slot-0 command ID classification.
-                    const uint16_t sk = (meta->syntax_key <= 0x00FFu) ? meta->syntax_key : 0u;
-                    return easy_lang::ResolvedCommandDisplay{meta->name, sk, true};
-                }
-            }
-            const std::string nm = ctx_.sdk->resolve_command_name(library_slot, command_id);
-            if (!nm.empty()) {
-                return easy_lang::ResolvedCommandDisplay{nm, 0u, true};
-            }
-        }
-        if (library_slot < ctx_.proj.program.libraries.size() &&
-            !ctx_.proj.program.libraries[library_slot].name.empty()) {
-            return easy_lang::ResolvedCommandDisplay{
-                ctx_.proj.program.libraries[library_slot].file + "_命令" + std::to_string(command_id),
-                0u,
-                false};
-        }
-        return {};
+        return ctx_.resolve_sdk_command_display(library_slot, command_id, has_receiver);
     }
 
     [[nodiscard]] std::string resolve_symbol(uint32_t id) const override {
@@ -579,7 +853,7 @@ public:
     }
 
     [[nodiscard]] std::string resolve_library_constant(uint32_t encoded_id) const override {
-        return ctx_.sdk ? ctx_.sdk->resolve_const_name(encoded_id) : std::string{};
+        return ctx_.resolve_library_constant_display(encoded_id);
     }
 
     [[nodiscard]] std::string resolve_sdk_type_element(
@@ -595,23 +869,11 @@ public:
     }
 
     [[nodiscard]] std::string resolve_handler(uint32_t handler_id) const override {
-        if (const auto* h = ctx_.find_handler_fast(handler_id); h && !h->name.empty()) {
-            return h->name;
-        }
-        if (const auto* nm = ctx_.find_sym_name(handler_id); nm && !nm->empty()) {
-            return *nm;
-        }
-        return {};
+        return ctx_.resolve_handler_display(handler_id);
     }
 
     [[nodiscard]] std::string resolve_dll_command(uint32_t dll_id) const override {
-        if (const auto* d = ctx_.find_dll_fast(dll_id); d && !d->name.empty()) {
-            return d->name;
-        }
-        if (const auto* nm = ctx_.find_sym_name(dll_id); nm && !nm->empty()) {
-            return *nm;
-        }
-        return {};
+        return ctx_.resolve_dll_display(dll_id);
     }
 
     [[nodiscard]] bool is_json_command(

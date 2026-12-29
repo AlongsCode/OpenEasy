@@ -1522,6 +1522,12 @@ int main(int argc, char** argv) {
     reg_cls("easycore.debug_ticker", sizeof(easycore_ide::DebugTickerState), 0, &easycore_ide::debug_ticker_proc);
     reg_cls("easycore.debug_telemetry", sizeof(easycore_ide::DebugTelemetryWidgetState),
             ALG_WCF_INTERACTIVE, &easycore_ide::debug_telemetry_proc);
+    {
+        alg_widget_class cls{sizeof(cls), "easycore.theme_worm",
+                             static_cast<uint32_t>(sizeof(easycore_ide::ThemeWormSwitcherState)),
+                             ALG_WCF_INTERACTIVE, ALG_CURSOR_HAND, &easycore_ide::theme_worm_proc};
+        alg_widget_class_register(engine, &cls);
+    }
 
     alg_window_desc wd{};
     wd.struct_size = sizeof(wd);

@@ -191,7 +191,7 @@
                       "type": "group_box",
                       "class": "dlg-group",
                       "text": "代码编辑器显示与引导线",
-                      "style": { "height": "142px" },
+                      "style": { "height": "172px" },
                       "children": [
                         {
                           "type": "column",
@@ -238,8 +238,17 @@
                               "class": "dlg-row",
                               "style": { "height": "24px", "gap": "12px" },
                               "children": [
-                                { "type": "check_box", "id": "sc_arg_lines", "class": "dlg-check", "checked": true, "text": "展开参数表显示连接线与格线", "style": { "flex": "1" } },
-                                { "type": "check_box", "id": "sc_arg_names", "class": "dlg-check", "checked": false, "text": "语句行尾显示参数名提示", "style": { "flex": "1" } }
+                                { "type": "check_box", "id": "sc_arg_lines", "class": "dlg-check", "checked": true, "text": "展开参数显示连接线与格线", "style": { "flex": "1" } },
+                                { "type": "check_box", "id": "sc_arg_names", "class": "dlg-check", "checked": false, "text": "展开参数与行尾显示参数名提示", "style": { "flex": "1" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "24px", "gap": "8px", "align-items": "center" },
+                              "children": [
+                                { "type": "label", "class": "dlg-label", "text": "参数展开样式：", "style": { "width": "98px" } },
+                                { "type": "combo_box", "id": "sc_param_expand_style", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["经典简单展开（原版默认）", "智能参数表格展开"], "selected": 0 }
                               ]
                             }
                           ]

@@ -387,6 +387,19 @@ namespace easyc::codegen
                 {
                     if (auto method = findClassMethod(ctx, ctx.handler.assembly, name, true))
                         return method;
+                }
+                if (const auto *curAsm = ctx.program.FindAssembly(ctx.handler.assembly);
+                    curAsm && !curAsm->IsClass() &&
+                    (qualifier.empty() || (!callerIsImported && same(qualifier, curAsm->name))))
+                {
+                    for (const auto &h : ctx.program.handlers)
+                    {
+                        if (h.assembly == curAsm->id && same(name, h.name))
+                            return handlerCall(h);
+                    }
+                }
+                if (qualifier.empty())
+                {
                     for (const auto &d : ctx.program.dllCommands)
                     {
                         if (!callerIsImported && ctx.importedDecls && ctx.importedDecls->dllCommands.contains(d.id))

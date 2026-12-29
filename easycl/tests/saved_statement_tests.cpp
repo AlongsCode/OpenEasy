@@ -57,7 +57,20 @@ int main() {
     handler.id = 0x04000003;
     if (ReadU32At(compile("工具集::载入 ()"), 1) != handler.id) return 9;
     handler.flags = 0;
-    if (!rejected("工具集::载入 ()")) return 10;
+    // 同工程普通程序集的非公开子程序允许使用 程序集名::子程序 限定调用；导入模块的非公开子程序必须拒绝。
+    if (ReadU32At(compile("工具集::载入 ()"), 1) != handler.id) return 10;
+    handler.id = 0x04000002;
+    if (!rejected("文档模块::载入 ()")) return 10;
+    // 同程序集内非导入子程序调用优先于同名支持库命令（与 IDE 语句环境一致）。
+    {
+        program::Handler sameAsmCaller{};
+        sameAsmCaller.assembly = modAsm.id;
+        handler.id = 0x04000003;
+        const auto sameCall = codegen::CompileSavedStatement(
+            model, sameAsmCaller, {}, libs, "载入 ()", text::Charset::Utf8,
+            0x6a, 0x40, {}, target, scope.locals);
+        if (ReadU16At(sameCall, 5) != 0xfffe || ReadU32At(sameCall, 1) != handler.id) return 10;
+    }
     handler.flags = 8; handler.id = 0x04000002;
     cmd.m_wState = abi::CommandState::Hidden;
     if (!rejected("beta::载入 ()")) return 11;
@@ -92,6 +105,7 @@ int main() {
     model.libraries[0].guid = abi::kErtLibraryGuid;
     lib.m_szGuid = "0B4337DA651B4b619ACF61334A7E8B47";
     abi::arg_info args[2]{}; args[0].m_dtType = 0x20010004u; args[1].m_dtType = 0x00010003u;
+    cmd.m_wState = abi::CommandState::None;
     cmd.m_nArgCount = 2; cmd.m_pBeginArgInfo = args; cmd.m_dtRetValType = 0x00010021u;
     auto copy = codegen::LibraryMetadata::forWin32(lib, codegen::Win32Slot(model));
     if (!copy || copy->info.m_pBeginCmdInfo->m_dtRetValType != 0x00040021u ||

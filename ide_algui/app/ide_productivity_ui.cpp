@@ -1193,6 +1193,7 @@ std::unique_ptr<DialogSession> open_enhanced_constant_editor_dialog(IdeApp& app,
             std::string s = "UTF-8 字节数：" + std::to_string(txt.size()) + "  ·  行数：" + std::to_string(lines);
             if (!extra.empty()) s += "  ·  " + extra;
             alg_widget_set_text(status_lbl, s.c_str());
+            alg_widget_invalidate(status_lbl);
         }
     };
     auto* st = new State{&app, ce, row, const_name, init_val, had_quotes, loaded_as_text, was_long_text};

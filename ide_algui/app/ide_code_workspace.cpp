@@ -2250,6 +2250,16 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                     populate_program_tree(a);
                     refresh_resource_duplicate_marks(a);
                 }
+            } else if (rtab && rtab->kind == DocTabInfo::Kind::Code && rtab->key == "code:constants") {
+                // 常量表编辑（改名/改值/删除/新增/公开/备注）立即写回 raw 并刷新程序树，
+                // 保存/编译/调试前就能看到最新常量，不用等同步到 doc。
+                const std::string csrc = export_code_editor_utf8(ed);
+                core::CodeCommitResult ccr;
+                if (core::commit_constants_source(a.project_doc.raw, edk::ids::ResourceKind::Constant,
+                                                 csrc, ccr, &a.sdk_meta) && ccr.ok) {
+                    a.project_doc.dirty = true;
+                    populate_program_tree(a);
+                }
             }
         }
 

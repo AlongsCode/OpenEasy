@@ -1609,6 +1609,7 @@ std::unique_ptr<DialogSession> open_long_text_dialog(
             }
             msg += "  ·  提示：右键复制/粘贴，回车换行，Ctrl+Enter 确认，Esc 取消";
             alg_widget_set_text(info, msg.c_str());
+            alg_widget_invalidate(info);
         }
 
         void commit_and_close() {

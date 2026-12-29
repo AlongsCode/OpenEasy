@@ -2756,6 +2756,19 @@ struct IdeDebugSession::Impl {
         STARTUPINFOW si{};
         PROCESS_INFORMATION pi{};
         si.cb = sizeof(si);
+        // 捕获被调试程序的 stderr：运行时“输出调试文本”同时写 stderr 与 OutputDebugStringW，
+        // 走管道可拿到任意长度（OutputDebugStringW 受 16 位长度/调试事件上限限制）。
+        HANDLE err_r = nullptr;
+        HANDLE err_w = nullptr;
+        const bool err_pipe = ::CreatePipe(&err_r, &err_w, nullptr, 0) != FALSE;
+        if (err_pipe) {
+            ::SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
+            ::SetHandleInformation(err_w, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            si.dwFlags |= STARTF_USESTDHANDLES;
+            si.hStdInput = nullptr;
+            si.hStdOutput = nullptr;
+            si.hStdError = err_w;
+        }
         auto append_quoted_arg = [](std::wstring& out, const std::wstring& arg) {
             const bool need_quotes = arg.empty() ||
                                      arg.find_first_of(L" \t\n\v\"") != std::wstring::npos;
@@ -2792,11 +2805,16 @@ struct IdeDebugSession::Impl {
         }
 
         const DWORD create_flags = DEBUG_ONLY_THIS_PROCESS | (r->new_console ? CREATE_NEW_CONSOLE : 0u);
-        if (!::CreateProcessW(r->executable.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+        if (!::CreateProcessW(r->executable.c_str(), cmd.data(), nullptr, nullptr,
+                              err_pipe ? TRUE : FALSE,
                               create_flags | CREATE_UNICODE_ENVIRONMENT, r->environment.data(),
                               r->working_dir.empty() ? nullptr : r->working_dir.c_str(),
                               &si, &pi)) {
             self->start_error = ::GetLastError();
+            if (err_pipe) {
+                close_handle_safe(err_r);
+                close_handle_safe(err_w);
+            }
             ::SetEvent(self->ready_event);
             self->active.store(false);
             self->post_state(true);
@@ -2804,6 +2822,32 @@ struct IdeDebugSession::Impl {
         }
 
         close_handle_safe(pi.hThread);
+        if (err_pipe) {
+            close_handle_safe(err_w);
+            std::thread([self, err_r]() {
+                std::string line;
+                char buf[8192];
+                DWORD got = 0;
+                for (;;) {
+                    if (!::ReadFile(err_r, buf, sizeof(buf), &got, nullptr) || got == 0) break;
+                    for (DWORD i = 0; i < got; ++i) {
+                        const char c = buf[i];
+                        if (c == '\n') {
+                            if (!line.empty() && line.back() == '\r') line.pop_back();
+                            if (!line.empty()) self->post_program_output(line);
+                            line.clear();
+                        } else {
+                            line.push_back(c);
+                        }
+                    }
+                }
+                if (!line.empty()) {
+                    if (line.back() == '\r') line.pop_back();
+                    if (!line.empty()) self->post_program_output(line);
+                }
+                ::CloseHandle(err_r);
+            }).detach();
+        }
 
         HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
         if (job) {
@@ -2886,7 +2930,7 @@ struct IdeDebugSession::Impl {
                     break;
                 case OUTPUT_DEBUG_STRING_EVENT: {
                     DWORD chars = ev.u.DebugString.nDebugStringLength;
-                    if (chars > 16384u) chars = 16384u;
+                    if (chars > 65535u) chars = 65535u;
                     SIZE_T got = 0;
                     std::string utf8_text;
                     if (ev.u.DebugString.fUnicode) {
@@ -2909,7 +2953,12 @@ struct IdeDebugSession::Impl {
                     if (!utf8_text.empty()) {
                         while (!utf8_text.empty() && (utf8_text.back() == '\r' || utf8_text.back() == '\n'))
                             utf8_text.pop_back();
-                        self->post_program_output(utf8_text);
+                        // stderr 管道启用时，运行时“输出调试文本”的 ODS 副本丢弃（同一行已从管道完整到达）；
+                        // 以 "* " 开头的调试器提示（调试输出/暂停/检查）仍保留。
+                        const bool from_trace = utf8_text.starts_with("* ");
+                        if (!utf8_text.empty() && (!err_pipe || from_trace)) {
+                            self->post_program_output(utf8_text);
+                        }
                     }
                     break;
                 }

@@ -324,6 +324,7 @@ yyjson_mut_val* build_win32_unit_json(
     const std::string& form_stem,
     std::unordered_set<std::string>& used_paths,
     std::vector<std::string>& used_ext_libs,
+    const std::unordered_map<uint32_t, int32_t>& tab_page_of_unit,
     bool is_root,
     std::string& out_err) {
     const auto& u = form.units[unit_idx];
@@ -353,6 +354,13 @@ yyjson_mut_val* build_win32_unit_json(
     if (disabled) yyjson_mut_obj_add_bool(doc, obj, "disabled", true);
     if (tab_stop) yyjson_mut_obj_add_bool(doc, obj, "tabStop", true);
     if (u.tabIndex >= 0) yyjson_mut_obj_add_sint(doc, obj, "tabIndex", u.tabIndex);
+    // 选择夹子夹索引：必须随 JSON 一起写出，否则 .ui.ez 往返会丢掉「子夹: N」，
+    // 重新打开后所有子组件都归到第 1 页。
+    if (!is_root) {
+        if (auto tp = tab_page_of_unit.find(u.id); tp != tab_page_of_unit.end()) {
+            yyjson_mut_obj_add_sint(doc, obj, "tabPage", tp->second);
+        }
+    }
     if (!u.remark.empty()) yyjson_mut_obj_add_strcpy(doc, obj, "remark", u.remark.c_str());
 
     if (!u.properties.empty()) {
@@ -373,7 +381,7 @@ yyjson_mut_val* build_win32_unit_json(
         yyjson_mut_val* ch_arr = yyjson_mut_arr(doc);
         for (size_t child_idx : it->second) {
             yyjson_mut_val* ch_obj = build_win32_unit_json(
-                doc, form, child_idx, children_by_parent, sdk, root_dir, forms_prefix, form_stem, used_paths, used_ext_libs, false, out_err);
+                doc, form, child_idx, children_by_parent, sdk, root_dir, forms_prefix, form_stem, used_paths, used_ext_libs, tab_page_of_unit, false, out_err);
             if (!ch_obj) return nullptr;
             yyjson_mut_arr_append(ch_arr, ch_obj);
         }
@@ -775,6 +783,21 @@ bool save_project_as_ez_dir(
 
             std::unordered_map<uint32_t, std::vector<size_t>> children_by_parent;
             std::vector<std::string> used_ext_libs;
+            // 从各父组件 childIds 里的 0 分页分隔符还原子组件所属子夹，
+            // 保存为 JSON 时带上 tabPage，保证「子夹: N」不丢失。
+            std::unordered_map<uint32_t, int32_t> tab_page_of_unit;
+            for (const auto& pu : form.units) {
+                if (pu.childIds.empty()) continue;
+                if (std::find(pu.childIds.begin(), pu.childIds.end(), 0u) == pu.childIds.end()) continue;
+                int32_t page = 0;
+                for (uint32_t cid : pu.childIds) {
+                    if (cid == 0u) {
+                        ++page;
+                        continue;
+                    }
+                    tab_page_of_unit[cid] = page;
+                }
+            }
             yyjson_mut_val* win_obj = nullptr;
             if (!form.units.empty()) {
                 const uint32_t root_id = form.units.front().id;
@@ -786,7 +809,7 @@ bool save_project_as_ez_dir(
                     children_by_parent[pid].push_back(ui);
                 }
                 win_obj = build_win32_unit_json(
-                    mdoc.get(), form, 0, children_by_parent, sdk, root_dir, forms_prefix, paired_stem, used_paths, used_ext_libs, true, out_err);
+                    mdoc.get(), form, 0, children_by_parent, sdk, root_dir, forms_prefix, paired_stem, used_paths, used_ext_libs, tab_page_of_unit, true, out_err);
                 if (!win_obj) return false;
             } else {
                 win_obj = yyjson_mut_obj(mdoc.get());

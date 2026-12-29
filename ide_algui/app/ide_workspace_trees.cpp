@@ -1041,13 +1041,8 @@ void populate_program_tree(IdeApp& app) {
             CompIcon::ProgConst, -1, "code:constants");
 
         const std::string res_hdr = "图片与声音资源 (" + std::to_string(pic_res.size() + snd_res.size()) + ")";
-        const int32_t r_res = app.prog_model.add(r_data, res_hdr.c_str(), CompIcon::ProgResGroup, -1, "code:resources");
-        for (size_t pi = 0; pi < pic_res.size(); ++pi) {
-            if (!grouped_res_ids.contains(pic_res[pi].id)) add_pic_node(r_res, pi);
-        }
-        for (size_t si = 0; si < snd_res.size(); ++si) {
-            if (!grouped_res_ids.contains(snd_res[si].id)) add_snd_node(r_res, si);
-        }
+        // 资源节点仅作为入口：不展开树子项，点击直接跳转到资源页
+        app.prog_model.add(r_data, res_hdr.c_str(), CompIcon::ProgResGroup, -1, "code:resources");
 
         const auto& mods = raw.moduleRecords.modules;
         const std::string mod_hdr = "模块引用表 (" + std::to_string(mods.size()) + ")";

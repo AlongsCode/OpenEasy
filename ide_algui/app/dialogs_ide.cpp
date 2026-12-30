@@ -2731,6 +2731,9 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_hint_view")) {
             algui_combo_box_set_selected(w, g.hint_view_mode == 1 ? 1 : 0);
         }
+        if (auto w = sess.find("sc_tree_icon_style")) {
+            algui_combo_box_set_selected(w, g.tree_icon_style == "phosphor" ? 1 : 0);
+        }
 
         const int32_t mm = std::clamp(g.manifest_mode, 0, 2);
         if (auto w = sess.find("sc_manifest_default")) algui_radio_set_checked(w, mm == 0 ? 1 : 0);
@@ -2908,11 +2911,18 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_hint_view")) {
             g.hint_view_mode = algui_combo_box_selected(w) == 1 ? 1 : 0;
         }
+        const std::string prev_tree_icon_style = g.tree_icon_style;
+        if (auto w = sess.find("sc_tree_icon_style")) {
+            g.tree_icon_style = (algui_combo_box_selected(w) == 1) ? "phosphor" : "classic";
+        }
         g.pre_build_actions = st->pre_actions;
         g.post_build_actions = st->post_actions;
         g.build_actions_explicit = true;
 
         const bool saved_general = core::save_ide_general_settings(g, &save_error);
+        if (prev_tree_icon_style != g.tree_icon_style) {
+            rebuild_ide_icon_tables(app);
+        }
         sync_auto_save_timer(app);
         sync_title_theme_switcher(app);
         refresh_welcome_winform_desc(app);
@@ -3352,6 +3362,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 core::IdeEditorSettings defaults;
                 SysCfgState::copy_colors(app.editor_settings, defaults);
                 app.editor_settings = std::move(defaults);
+                const std::string prev_icon_style = app.general_settings.tree_icon_style;
                 app.general_settings = core::IdeGeneralSettings{};
                 app.general_settings.light_theme = app.light_theme;
                 app.general_settings.light_theme_explicit = true;
@@ -3368,6 +3379,9 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 set_working_scheme(st, app.light_theme ? 1 : 0, false);
                 (void)core::save_ide_editor_settings(app.editor_settings);
                 (void)core::save_ide_general_settings(app.general_settings);
+                if (prev_icon_style != app.general_settings.tree_icon_style) {
+                    rebuild_ide_icon_tables(app);
+                }
                 sync_auto_save_timer(app);
                 sync_title_theme_switcher(app);
                 refresh_welcome_winform_desc(app);

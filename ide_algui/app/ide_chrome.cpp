@@ -3328,13 +3328,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
         app.win32_dsl_default_collapsed = app.general_settings.dsl_source_collapsed;
     }
 
-    // 1) 暗/亮双套图标表 + 4 行双主题工具条图集
-    app.icons.resize(static_cast<size_t>(CompIcon::Count), 0);
-    app.icons_light.resize(static_cast<size_t>(CompIcon::Count), 0);
-    for (size_t i = 0; i < app.icons.size(); ++i) {
-        app.icons[i]       = make_component_icon(app.engine, static_cast<CompIcon>(i), false);
-        app.icons_light[i] = make_component_icon(app.engine, static_cast<CompIcon>(i), true);
-    }
+    // 1) 暗/亮双套图标表（遵循 ui.treeIconStyle：默认彩色经典图标，可选 Phosphor 单色）+ 4 行双主题工具条图集
+    rebuild_ide_icon_tables(app);
     app.toolbar_atlas = alg_image_load_memory(app.engine, kToolbarPng, sizeof(kToolbarPng));
 
     // 2) 标题栏与顶层 Column(DockPane + StatusBar)

@@ -1,5 +1,6 @@
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
+#include "ide_core/ide_ai_mcp.hpp"
 #include "ide_core/ide_module_catalog.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
 #include "ide_universal_designer.hpp"
@@ -195,6 +196,17 @@ std::string summarize_tool_result(std::string_view tool_name, bool ok, std::stri
             } else {
                 out = "已绑定事件";
             }
+        } else if (tool_name.starts_with("mcp__")) {
+            if (yyjson_val* ct = yyjson_obj_get(root, "content"); ct && yyjson_is_str(ct) && yyjson_get_len(ct) > 0) {
+                std::string snippet(yyjson_get_str(ct), yyjson_get_len(ct));
+                for (char& ch : snippet) {
+                    if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
+                }
+                out = utf8_truncate_bytes(trim_copy(snippet), 64);
+            } else {
+                const uint64_t ic = yyjson_get_uint(yyjson_obj_get(root, "imageCount"));
+                out = ic > 0 ? ("MCP 返回 " + std::to_string(ic) + " 张图片") : "MCP 完成";
+            }
         } else {
             out = "完成";
         }
@@ -316,7 +328,7 @@ void style_ai_model_combo(alg_widget cb, bool lt, bool configured) {
     alg_widget_set_style_number(cb, ALGUI_STYLE_COMBO_POPUP_H, 220.0f, ALG_STYLE_ANY_STATE);
 }
 
-// AI 设置对话框 JSON（多模型预设 + 拉取模型 + 上下文窗口与多模态开关）
+// AI 设置对话框 JSON（多模型预设 + 拉取模型 + 上下文与视觉开关 + 内网/公网 HTTP + 外部 MCP/CLI 工具入口）
 inline constexpr const char* kAiSettingsDialogJson = R"JSON({
   "children": [
     {
@@ -331,7 +343,7 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
         {
           "type": "column",
           "class": "dlg-card",
-          "style": { "height": "358px", "gap": "8px", "padding": "12px" },
+          "style": { "height": "392px", "gap": "8px", "padding": "12px" },
           "children": [
             {
               "type": "row",
@@ -423,6 +435,14 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
                 { "type": "box", "style": { "width": "84px" } },
                 { "type": "check_box", "id": "ai_auto_check", "class": "dlg-check", "text": "改完界面或代码后自动编译检查", "style": { "flex": "1" } }
               ]
+            },
+            {
+              "type": "row",
+              "style": { "height": "26px", "align-items": "center" },
+              "children": [
+                { "type": "box", "style": { "width": "84px" } },
+                { "type": "check_box", "id": "ai_allow_http", "class": "dlg-check", "text": "允许公网明文 HTTP（仅自建反代，局域网/本机已默认放行）", "style": { "flex": "1" } }
+              ]
             }
           ]
         },
@@ -431,7 +451,7 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
           "class": "dlg-card",
           "style": { "flex": "1", "padding": "8px 10px", "gap": "2px" },
           "children": [
-            { "type": "label", "id": "ai_test_status", "class": "dlg-hint", "text": "点击「拉取模型」获取远端模型列表，或点击左下角「测试连接」验证接口与流式响应。", "wrap": true, "valign": "middle", "style": { "flex": "1" } }
+            { "type": "label", "id": "ai_test_status", "class": "dlg-hint", "text": "点击「拉取模型」获取远端模型列表，或点击左下角「测试连接」验证接口；支持挂载外部 MCP/CLI 工具。", "wrap": true, "valign": "middle", "style": { "flex": "1" } }
           ]
         },
         { "type": "box", "class": "dlg-sep" },
@@ -439,10 +459,56 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
           "type": "row",
           "class": "dlg-footer-split",
           "children": [
-            { "type": "button", "id": "ai_btn_test", "class": "dlg-btn", "text": "测试连接", "command": "test", "style": { "width": "92px" } },
+            { "type": "button", "id": "ai_btn_test", "class": "dlg-btn", "text": "测试连接", "command": "test", "style": { "width": "88px" } },
+            { "type": "button", "id": "ai_btn_mcp", "class": "dlg-btn", "text": "MCP 工具…", "command": "open_mcp", "style": { "width": "106px" } },
             { "type": "box", "style": { "flex": "1" } },
             { "type": "button", "class": "dlg-btn-primary", "text": "保存(&S)", "command": "ok", "style": { "width": "84px" } },
             { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
+          ]
+        }
+      ]
+    }
+  ]
+})JSON";
+
+// 外部 MCP / CLI 工具配置弹窗 JSON（标准 {"mcpServers": {...}} 格式）
+inline constexpr const char* kAiMcpConfigDialogJson = R"JSON({
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        {
+          "type": "label",
+          "class": "dlg-hint",
+          "wrap": true,
+          "style": { "height": "34px" },
+          "text": "以内置 AI 为主，按需挂载外部 stdio MCP/CLI 工具服务（兼容标准 mcpServers JSON；亦自动合并工程根目录 mcp.json）"
+        },
+        {
+          "type": "edit_box",
+          "id": "mcp_json_edit",
+          "class": "dlg-input",
+          "style": { "flex": "1" }
+        },
+        {
+          "type": "column",
+          "class": "dlg-card",
+          "style": { "height": "78px", "padding": "8px 10px", "gap": "2px" },
+          "children": [
+            { "type": "label", "id": "mcp_status_lbl", "class": "dlg-hint", "text": "粘贴标准 {\"mcpServers\": {...}} 配置后，可点「探测工具」即时验证连通性与可用工具列表。", "wrap": true, "valign": "middle", "style": { "flex": "1" } }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "button", "id": "mcp_btn_probe", "class": "dlg-btn", "text": "探测工具", "command": "probe_mcp", "style": { "width": "88px" } },
+            { "type": "button", "id": "mcp_btn_sample", "class": "dlg-btn", "text": "填入示例", "command": "sample_mcp", "style": { "width": "88px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "确定(&O)", "command": "ok_mcp", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel_mcp", "style": { "width": "84px" } }
           ]
         }
       ]
@@ -513,6 +579,7 @@ struct IdeAiPanelState {
     // Agent 配置与会话
     core::IdeAiSettings  settings;
     core::AiAgentSession session;
+    core::AiMcpManager   mcp_manager;
     bool                 running = false;
 
     // 线程安全编组 + 后台工作线程
@@ -544,6 +611,7 @@ struct IdeAiPanelState {
         if (worker.joinable()) {
             worker.join();
         }
+        mcp_manager.shutdown();
     }
 };
 
@@ -1626,6 +1694,31 @@ core::AiHostHooks build_ai_host_hooks(IdeApp& app) {
             }
         }
         return true;
+    };
+
+    const std::string mcp_project_dir = resolve_ai_project_dir(app);
+    const core::IdeAiSettings mcp_settings_snap = app.ai_panel ? app.ai_panel->settings : core::IdeAiSettings{};
+    hooks.list_external_tools = [weak_st, mcp_settings_snap, mcp_project_dir](std::atomic<bool>* cancel) {
+        auto st = weak_st.lock();
+        if (!st) return std::vector<core::AiToolDefinition>{};
+        const auto eff_servers = core::load_effective_ai_mcp_servers(mcp_settings_snap, mcp_project_dir);
+        if (eff_servers.empty()) {
+            st->mcp_manager.shutdown();
+            return std::vector<core::AiToolDefinition>{};
+        }
+        return st->mcp_manager.sync_and_list_tools(eff_servers, mcp_project_dir, cancel);
+    };
+    hooks.execute_external_tool = [weak_st](const std::string& tool_name,
+                                            const std::string& arguments_json,
+                                            std::vector<core::AiImageAttachment>& out_images,
+                                            std::atomic<bool>* cancel) {
+        auto st = weak_st.lock();
+        if (!st) {
+            core::AiToolExecutionResult r;
+            r.result_json = R"({"ok":false,"error":"AI 面板已关闭"})";
+            return r;
+        }
+        return st->mcp_manager.execute_tool(tool_name, arguments_json, out_images, cancel);
     };
 
     return hooks;
@@ -3880,6 +3973,7 @@ void reset_ai_panel_for_project_change(IdeApp& app) {
     st.worker_done.store(true);
     st.running = false;
     st.compacting = false;
+    st.mcp_manager.shutdown();
     st.session.reset();
     st.feed.clear();
     st.expanded_step_groups.clear();
@@ -4173,12 +4267,228 @@ void shutdown_ai_panel(IdeApp& app) {
     }
     st.running = false;
     st.compacting = false;
+    st.mcp_manager.shutdown();
 }
 
-// AI 模型设置弹窗（open_ai_settings_dialog · 多预设管理 + 拉取 /models + 上下文与视觉开关）
+namespace {
+
+void open_ai_mcp_config_dialog(IdeApp& app,
+                               alg_window owner_win,
+                               std::vector<core::IdeAiMcpServerConfig> initial_servers,
+                               std::function<void(std::vector<core::IdeAiMcpServerConfig>)> on_accept) {
+    auto sess = create_modal_dialog_shell(app.engine, owner_win ? owner_win : app.window,
+                                          "外部 MCP / CLI 工具配置", 640, 476, false);
+    if (!sess) return;
+
+    alg_widget root = alg_window_root(sess->win);
+    sess->decl_doc = mount_decl_panel(app.engine, root, kAiMcpConfigDialogJson, current_theme_css());
+    if (!sess->decl_doc.ok()) return;
+
+    struct McpDlgState {
+        IdeApp* app = nullptr;
+        DialogSession* sess = nullptr;
+        alg_widget w_edit = 0;
+        alg_widget w_status = 0;
+        alg_widget w_btn_probe = 0;
+        std::function<void(std::vector<core::IdeAiMcpServerConfig>)> on_accept;
+
+        std::atomic<bool> probe_cancel{false};
+        std::atomic<bool> probe_running{false};
+        std::atomic<bool> probe_done{false};
+        std::mutex probe_mtx;
+        std::vector<core::AiMcpServerStatus> probe_results;
+        std::thread probe_worker;
+        alg_timer probe_timer = 0;
+
+        void stop_probe() {
+            if (probe_timer && app && app->engine) {
+                alg_timer_cancel(app->engine, probe_timer);
+                probe_timer = 0;
+            }
+            probe_cancel.store(true);
+            if (probe_worker.joinable()) probe_worker.join();
+            probe_running.store(false);
+        }
+
+        void set_status(const std::string& text, int kind) const {
+            if (!w_status) return;
+            const bool lt = active_light_theme();
+            alg_color col = lt ? alg_color{90, 90, 102, 255} : alg_color{166, 166, 174, 255};
+            if (kind == 1) col = lt ? alg_color{24, 128, 68, 255} : alg_color{118, 216, 144, 255};
+            else if (kind == 2) col = lt ? alg_color{196, 36, 48, 255} : alg_color{244, 139, 168, 255};
+            else if (kind == 3) col = lt ? alg_color{86, 73, 176, 255} : alg_color{145, 132, 238, 255};
+            alg_widget_set_style_color_all(w_status, ALG_STYLE_TEXT_COLOR, col);
+            alg_widget_set_text(w_status, text.c_str());
+        }
+    };
+
+    auto* mst = new McpDlgState{};
+    mst->app = &app;
+    mst->sess = sess.get();
+    mst->w_edit = sess->find("mcp_json_edit");
+    mst->w_status = sess->find("mcp_status_lbl");
+    mst->w_btn_probe = sess->find("mcp_btn_probe");
+    mst->on_accept = std::move(on_accept);
+
+    if (mst->w_edit) {
+        algui_edit_box_set_multiline(mst->w_edit, 1);
+        alg_widget_set_font_size(mst->w_edit, 12.0f);
+        const std::string initial_json = core::format_ai_mcp_servers_json(initial_servers);
+        alg_widget_set_text(mst->w_edit, initial_json.c_str());
+    }
+
+    sess->cleanup = [mst]() {
+        mst->stop_probe();
+        delete mst;
+    };
+
+    sess->on_command = [mst](DialogSession& s, const char* cmd, const char*) {
+        if (std::strcmp(cmd, "cancel_mcp") == 0) {
+            s.request_close();
+            return;
+        }
+        if (std::strcmp(cmd, "sample_mcp") == 0) {
+            static constexpr const char* kSampleJson =
+                "{\n"
+                "  \"mcpServers\": {\n"
+                "    \"filesystem\": {\n"
+                "      \"command\": \"npx\",\n"
+                "      \"args\": [\"-y\", \"@modelcontextprotocol/server-filesystem\", \".\"],\n"
+                "      \"enabled\": false\n"
+                "    }\n"
+                "  }\n"
+                "}\n";
+            if (mst->w_edit) alg_widget_set_text(mst->w_edit, kSampleJson);
+            mst->set_status("已填入标准 MCP 示例（默认 enabled:false，按需改好命令与参数后改为 true 即可启用）。", 3);
+            return;
+        }
+        if (std::strcmp(cmd, "probe_mcp") == 0) {
+            if (mst->probe_running.load()) return;
+            const char* raw = mst->w_edit ? alg_widget_get_text(mst->w_edit) : "";
+            std::vector<core::IdeAiMcpServerConfig> parsed;
+            std::string perr;
+            if (!core::parse_ai_mcp_servers_json(raw ? raw : "", parsed, &perr)) {
+                mst->set_status("✗ " + perr, 2);
+                return;
+            }
+            if (parsed.empty()) {
+                mst->set_status("当前未配置任何 MCP 服务。", 0);
+                return;
+            }
+            if (mst->probe_worker.joinable()) mst->probe_worker.join();
+            mst->probe_cancel.store(false);
+            mst->probe_done.store(false);
+            mst->probe_running.store(true);
+            if (mst->w_btn_probe) {
+                alg_widget_set_enabled(mst->w_btn_probe, 0);
+                alg_widget_set_text(mst->w_btn_probe, "探测中…");
+            }
+            mst->set_status("正在启动并探测 " + std::to_string(parsed.size()) + " 个外部 MCP 服务…", 3);
+            const std::string proj_dir = mst->app ? resolve_ai_project_dir(*mst->app) : std::string{};
+            mst->probe_worker = std::thread([mst, parsed = std::move(parsed), proj_dir]() {
+                struct DoneGuard {
+                    std::atomic<bool>& flag;
+                    ~DoneGuard() { flag.store(true); }
+                } dg{mst->probe_done};
+                auto res = core::AiMcpManager::probe_servers(parsed, proj_dir, &mst->probe_cancel);
+                std::lock_guard<std::mutex> lk(mst->probe_mtx);
+                mst->probe_results = std::move(res);
+            });
+            if (mst->app && mst->app->engine && !mst->probe_timer) {
+                mst->probe_timer = alg_timer_start(
+                    mst->app->engine, 40, 40,
+                    [](alg_engine engine, alg_timer tid, void* u) {
+                        try {
+                            auto* m = static_cast<McpDlgState*>(u);
+                            if (!m || !m->probe_done.load()) return;
+                            alg_timer_cancel(engine, tid);
+                            m->probe_timer = 0;
+                            if (m->probe_worker.joinable()) m->probe_worker.join();
+                            m->probe_running.store(false);
+                            if (m->w_btn_probe) {
+                                alg_widget_set_enabled(m->w_btn_probe, 1);
+                                alg_widget_set_text(m->w_btn_probe, "探测工具");
+                            }
+                            std::vector<core::AiMcpServerStatus> results;
+                            {
+                                std::lock_guard<std::mutex> lk(m->probe_mtx);
+                                results = std::move(m->probe_results);
+                            }
+                            size_t ok_cnt = 0;
+                            size_t fail_cnt = 0;
+                            size_t total_tools = 0;
+                            std::string summary;
+                            for (const auto& st : results) {
+                                if (!summary.empty()) summary += " | ";
+                                if (!st.enabled) {
+                                    summary += st.id + "(已禁用)";
+                                } else if (st.connected) {
+                                    ++ok_cnt;
+                                    total_tools += st.tool_names.size();
+                                    summary += "✓ " + st.id + "(" + std::to_string(st.tool_names.size()) + "工具)";
+                                } else {
+                                    ++fail_cnt;
+                                    summary += "✗ " + st.id + ": " + utf8_truncate_bytes(st.error, 64);
+                                }
+                            }
+                            const int kind = fail_cnt > 0 ? 2 : (ok_cnt > 0 ? 1 : 0);
+                            if (ok_cnt > 0 && fail_cnt == 0) {
+                                m->set_status("探测成功（共 " + std::to_string(total_tools) + " 个外部工具）：" + summary, kind);
+                            } else {
+                                m->set_status(summary.empty() ? "未探测到启用的 MCP 服务。" : summary, kind);
+                            }
+                        } catch (...) {}
+                    },
+                    mst);
+            }
+            return;
+        }
+        if (std::strcmp(cmd, "ok_mcp") == 0) {
+            const char* raw = mst->w_edit ? alg_widget_get_text(mst->w_edit) : "";
+            std::vector<core::IdeAiMcpServerConfig> parsed;
+            std::string perr;
+            if (!core::parse_ai_mcp_servers_json(raw ? raw : "", parsed, &perr)) {
+                mst->set_status("✗ " + perr, 2);
+                if (mst->w_edit) algui_edit_box_shake(mst->w_edit);
+                return;
+            }
+            if (mst->on_accept) mst->on_accept(std::move(parsed));
+            s.request_close();
+        }
+    };
+
+    DialogSession* raw_ptr = sess.get();
+    alg_decl_bind_commands(
+        sess->decl_doc.handle(),
+        [](alg_widget, const char* cmd, const char* id, void* u) {
+            auto* s = static_cast<DialogSession*>(u);
+            if (!s || !cmd) return;
+            if (s->on_command) s->on_command(*s, cmd, id ? id : "");
+        },
+        raw_ptr);
+
+    alg_widget_on_key(
+        root,
+        [](alg_widget, int32_t key, int32_t, int32_t, int32_t, void* u) -> int32_t {
+            auto* s = static_cast<DialogSession*>(u);
+            if (!s || s->closing || algui_popup_top() != 0) return 0;
+            if (key == ALG_KEY_ESCAPE) {
+                s->request_close();
+                return 1;
+            }
+            return 0;
+        },
+        raw_ptr);
+
+    finalize_and_show_dialog(std::move(sess), true);
+}
+
+} // namespace
+
+// AI 模型设置弹窗（open_ai_settings_dialog · 多预设管理 + 拉取 /models + 上下文与视觉开关 + 内网/公网 HTTP + MCP 工具）
 
 std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
-    auto sess = create_modal_dialog_shell(app.engine, app.window, "AI 模型设置", 624, 540, false);
+    auto sess = create_modal_dialog_shell(app.engine, app.window, "AI 模型设置", 624, 576, false);
     if (!sess) return nullptr;
 
     alg_widget root = alg_window_root(sess->win);
@@ -4216,8 +4526,11 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
         alg_widget w_max_turns = 0;
         alg_widget w_temp = 0;
         alg_widget w_auto_check = 0;
+        alg_widget w_allow_http = 0;
         alg_widget w_status = 0;
         alg_widget w_btn_test = 0;
+        alg_widget w_btn_mcp = 0;
+        std::shared_ptr<bool> alive_flag = std::make_shared<bool>(true);
 
         // 后台连接测试线程
         std::atomic<bool> test_cancel{false};
@@ -4353,6 +4666,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
                 p.max_tokens = 4096;
             }
             p.supports_vision = w_vision ? (algui_check_box_is_checked(w_vision) != 0) : false;
+            p.allow_insecure_http = w_allow_http ? (algui_check_box_is_checked(w_allow_http) != 0) : false;
 
             try {
                 draft_settings.max_turns = std::clamp(std::stoi(mt ? mt : "32"), 1, 40);
@@ -4416,8 +4730,25 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             if (w_vision) {
                 algui_check_box_set_checked(w_vision, p.supports_vision ? 1 : 0);
             }
+            if (w_allow_http) {
+                algui_check_box_set_checked(w_allow_http, p.allow_insecure_http ? 1 : 0);
+            }
             syncing_ui = false;
             refresh_env_key_hint();
+            refresh_mcp_button_label();
+        }
+
+        void refresh_mcp_button_label() const {
+            if (!w_btn_mcp) return;
+            size_t enabled_cnt = 0;
+            for (const auto& s : draft_settings.mcp_servers) {
+                if (s.enabled && !trim_copy(s.command).empty()) ++enabled_cnt;
+            }
+            const std::string lbl = enabled_cnt > 0
+                ? ("MCP 工具 (" + std::to_string(enabled_cnt) + ")")
+                : (draft_settings.mcp_servers.empty() ? std::string("MCP 工具…")
+                                                      : ("MCP 工具 (" + std::to_string(draft_settings.mcp_servers.size()) + ")"));
+            alg_widget_set_text(w_btn_mcp, lbl.c_str());
         }
 
         void set_status(const std::string& text, int kind) const {
@@ -4466,8 +4797,10 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
     dst->w_max_turns = sess->find("ai_max_turns");
     dst->w_temp = sess->find("ai_temp");
     dst->w_auto_check = sess->find("ai_auto_check");
+    dst->w_allow_http = sess->find("ai_allow_http");
     dst->w_status = sess->find("ai_test_status");
     dst->w_btn_test = sess->find("ai_btn_test");
+    dst->w_btn_mcp = sess->find("ai_btn_mcp");
 
     dst->draft_settings = app.ai_panel ? app.ai_panel->settings : core::load_ide_ai_settings();
     dst->ensure_valid_draft();
@@ -4505,7 +4838,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
         algui_edit_box_set_placeholder(dst->w_prof_name, "例如 DeepSeek-V3 / Claude Sonnet / GPT-4o 视觉");
     }
     if (dst->w_url) {
-        algui_edit_box_set_placeholder(dst->w_url, "https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1");
+        algui_edit_box_set_placeholder(dst->w_url, "https://api.deepseek.com/v1 或 http://192.168.1.x:11434/v1");
     }
     if (dst->w_key) {
         algui_edit_box_set_password(dst->w_key, 1);
@@ -4544,6 +4877,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
     dst->load_selected_profile_to_ui();
 
     sess->cleanup = [dst]() {
+        if (dst->alive_flag) *dst->alive_flag = false;
         dst->stop_all_workers();
         delete dst;
     };
@@ -4551,6 +4885,24 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
     sess->on_command = [dst](DialogSession& s, const char* cmd, const char*) {
         if (std::strcmp(cmd, "cancel") == 0) {
             s.request_close();
+            return;
+        }
+        if (std::strcmp(cmd, "open_mcp") == 0) {
+            dst->flush_current_profile_from_ui();
+            if (!dst->app) return;
+            std::weak_ptr<bool> weak_alive = dst->alive_flag;
+            open_ai_mcp_config_dialog(
+                *dst->app, s.win, dst->draft_settings.mcp_servers,
+                [dst, weak_alive](std::vector<core::IdeAiMcpServerConfig> updated) {
+                    auto alive = weak_alive.lock();
+                    if (!alive || !*alive) return;
+                    dst->draft_settings.mcp_servers = std::move(updated);
+                    dst->refresh_mcp_button_label();
+                    dst->set_status("✓ 已更新外部 MCP 工具配置（共 " +
+                                        std::to_string(dst->draft_settings.mcp_servers.size()) +
+                                        " 个服务，点击「保存」写入配置文件）。",
+                                    1);
+                });
             return;
         }
         if (std::strcmp(cmd, "prof_add") == 0) {
@@ -4608,7 +4960,8 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             if (dst->fetch_running.load()) return;
             dst->flush_current_profile_from_ui();
             const core::IdeAiSettings draft = dst->draft_settings;
-            const auto ep = core::resolve_ai_models_endpoint(draft.base_url, core::parse_ai_protocol(draft.protocol));
+            const auto ep = core::resolve_ai_models_endpoint(
+                draft.base_url, core::parse_ai_protocol(draft.protocol), draft.allow_insecure_http);
             if (!ep.valid) {
                 dst->set_status("✗ " + ep.error, 2);
                 if (dst->w_url) {
@@ -4711,7 +5064,8 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             if (dst->test_running.load()) return;
             dst->flush_current_profile_from_ui();
             const core::IdeAiSettings draft = dst->draft_settings;
-            const auto ep = core::resolve_ai_endpoint(draft.base_url, core::parse_ai_protocol(draft.protocol));
+            const auto ep = core::resolve_ai_endpoint(
+                draft.base_url, core::parse_ai_protocol(draft.protocol), draft.allow_insecure_http);
             if (!ep.valid) {
                 dst->set_status("✗ " + ep.error, 2);
                 return;
@@ -4794,7 +5148,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
                 const auto& prof = draft.profiles[i];
                 if (!prof.base_url.empty()) {
                     const auto ep = core::resolve_ai_endpoint(
-                        prof.base_url, core::parse_ai_protocol(prof.protocol));
+                        prof.base_url, core::parse_ai_protocol(prof.protocol), prof.allow_insecure_http);
                     if (!ep.valid) {
                         dst->set_status("✗ 预设「" + prof.name + "」地址无效：" + ep.error, 2);
                         if (i == dst->selected_idx && dst->w_url) {
@@ -4811,7 +5165,11 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
                 return;
             }
             if (dst->app && dst->app->ai_panel) {
+                const bool mcp_changed = dst->app->ai_panel->settings.mcp_servers != draft.mcp_servers;
                 dst->app->ai_panel->settings = draft;
+                if (mcp_changed && !dst->app->ai_panel->running) {
+                    dst->app->ai_panel->mcp_manager.shutdown();
+                }
                 if (!dst->app->ai_panel->session.history().empty()) {
                     dst->app->ai_panel->estimated_context_tokens =
                         dst->app->ai_panel->session.estimate_context_tokens(dst->app->project_doc, draft);

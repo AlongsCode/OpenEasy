@@ -1240,6 +1240,65 @@ void apply_ide_theme(IdeApp& app) {
 }
 
 
+void rebuild_ide_icon_tables(IdeApp& app) {
+    if (!app.engine) return;
+    const bool use_phosphor = (app.general_settings.tree_icon_style == "phosphor");
+    const size_t count = static_cast<size_t>(CompIcon::Count);
+    std::vector<alg_image> new_dark(count, 0);
+    std::vector<alg_image> new_light(count, 0);
+    for (size_t i = 0; i < count; ++i) {
+        new_dark[i]  = make_component_icon(app.engine, static_cast<CompIcon>(i), false, use_phosphor);
+        new_light[i] = make_component_icon(app.engine, static_cast<CompIcon>(i), true,  use_phosphor);
+    }
+
+    std::vector<alg_image> old_dark = std::move(app.icons);
+    std::vector<alg_image> old_light = std::move(app.icons_light);
+    app.icons = std::move(new_dark);
+    app.icons_light = std::move(new_light);
+
+    // 先把所有持图控件切到新句柄，再释放旧图，确保零悬垂句柄与零泄漏
+    if (app.prog_tree) {
+        algui_tree_begin_update(app.prog_tree);
+        algui::Tree t(app.prog_tree);
+        for (int32_t i = 0; i < static_cast<int32_t>(app.prog_model.nodes.size()); ++i) {
+            const auto icon = app.prog_model.nodes[static_cast<size_t>(i)].icon;
+            t.node_icon(i, app.icon(icon));
+            if (icon == CompIcon::Folder) {
+                algui_tree_set_node_icon_state(app.prog_tree, i, ALGUI_TREE_ICON_EXPANDED, app.icon(CompIcon::FolderOpen));
+            }
+        }
+        algui_tree_end_update(app.prog_tree);
+    }
+    if (app.lib_tree) {
+        algui_tree_begin_update(app.lib_tree);
+        algui::Tree t(app.lib_tree);
+        for (int32_t i = 0; i < static_cast<int32_t>(app.lib_model.nodes.size()); ++i) {
+            t.node_icon(i, app.icon(app.lib_model.nodes[static_cast<size_t>(i)].icon));
+        }
+        algui_tree_end_update(app.lib_tree);
+    }
+    if (app.tb_list) rebuild_toolbox(app);
+    if (app.doc_tabs) {
+        const int32_t tc = std::min(algui_tab_count(app.doc_tabs), static_cast<int32_t>(app.doc_list.size()));
+        for (int32_t i = 0; i < tc; ++i) {
+            const auto& d = app.doc_list[static_cast<size_t>(i)];
+            const CompIcon ck = (d.kind == DocTabInfo::Kind::Form) ? CompIcon::FormFile
+                              : (d.kind == DocTabInfo::Kind::Code) ? CompIcon::CodeFile
+                                                                   : CompIcon::ConstTable;
+            algui_tab_set_page_icon(app.doc_tabs, i, app.icon(ck));
+        }
+    }
+    if (app.statusbar) algui::StatusBar(app.statusbar).panel_icon(0, app.icon(CompIcon::ReadyDot));
+    if (app.err_list && !app.build_diagnostics.empty()) rebuild_error_list(app);
+
+    for (alg_image img : old_dark)  if (img) alg_image_destroy(img);
+    for (alg_image img : old_light) if (img) alg_image_destroy(img);
+
+    if (app.window) {
+        if (auto r = alg_window_root(app.window)) alg_widget_invalidate(r);
+    }
+}
+
 void toggle_ide_theme(IdeApp& app) {
     activate_ide_theme_choice(app, app.light_theme ? "__dark__" : "__light__", !app.suppress_mru_persist);
 }

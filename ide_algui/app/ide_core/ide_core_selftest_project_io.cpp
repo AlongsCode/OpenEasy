@@ -105,22 +105,29 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             "编辑器配置往返并保留未知节");
 
         IdeGeneralSettings gs = load_ide_general_settings(cfg_u8);
-        const bool gs_def_ok = gs.nonvisual_component_tray && gs.last_open_dir.empty() && gs.last_save_dir.empty();
+        const bool gs_def_ok = gs.nonvisual_component_tray && gs.last_open_dir.empty() &&
+                               gs.last_save_dir.empty() && gs.tree_icon_style == "classic";
         gs.last_open_dir = "D:/Workspace/易语言工程";
         gs.last_save_dir = "D:/Workspace/输出目录";
         gs.nonvisual_component_tray = false;
         gs.dsl_source_collapsed = true;
         gs.toolbox_view_mode = "tile";
+        gs.tree_icon_style = "phosphor";
         gs.right_dock_share = 0.31;
         gs.window_placement = "0 -1920 40 50 80 1200 700 144";
         const bool gs_saved = save_ide_general_settings(gs, &serr, cfg_u8);
         const IdeGeneralSettings gs_round = load_ide_general_settings(cfg_u8);
-        req(gs_def_ok && gs_saved &&
+        gs.tree_icon_style = "invalid_style";
+        const bool gs_saved_norm = save_ide_general_settings(gs, &serr, cfg_u8);
+        const IdeGeneralSettings gs_norm = load_ide_general_settings(cfg_u8);
+        gs.tree_icon_style = "classic";
+        req(gs_def_ok && gs_saved && gs_saved_norm &&
                 gs_round.window_placement == gs.window_placement &&
                 gs_round.last_open_dir == "D:/Workspace/易语言工程" &&
                 gs_round.last_save_dir == "D:/Workspace/输出目录" &&
                 !gs_round.nonvisual_component_tray &&
                 gs_round.dsl_source_collapsed && gs_round.toolbox_view_mode == "tile" &&
+                gs_round.tree_icon_style == "phosphor" && gs_norm.tree_icon_style == "classic" &&
                 std::fabs(gs_round.right_dock_share - 0.31) < 1e-6,
             "通用配置记忆目录、不可视组件托盘与界面布局设置往返");
         gs.dock_layout = "{\"version\":1}";

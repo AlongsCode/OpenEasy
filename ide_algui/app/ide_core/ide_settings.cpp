@@ -983,6 +983,12 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         std::string low = out.toolbox_view_mode;
         for (char& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         out.toolbox_view_mode = (low == "icon") ? "icon" : (low == "tile") ? "tile" : "list";
+        read_str_v(ui, "treeIconStyle", out.tree_icon_style);
+        {
+            std::string tlow = out.tree_icon_style;
+            for (char& ch : tlow) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            out.tree_icon_style = (tlow == "phosphor") ? "phosphor" : "classic";
+        }
         read_double_v(ui, "rightDockWidthShare", out.right_dock_share);
         out.right_dock_share = std::clamp(out.right_dock_share, 0.05, 0.60);
         read_str_v(ui, "windowPlacement", out.window_placement);
@@ -1262,6 +1268,8 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     put_or_replace_bool(mdoc.get(), ui, "dslCollapsed", settings.dsl_source_collapsed);
     put_or_replace_str(mdoc.get(), ui, "toolboxViewMode", settings.toolbox_view_mode == "icon" ? "icon"
                                                        : settings.toolbox_view_mode == "tile" ? "tile" : "list");
+    put_or_replace_str(mdoc.get(), ui, "treeIconStyle",
+                       settings.tree_icon_style == "phosphor" ? "phosphor" : "classic");
     put_or_replace_real(mdoc.get(), ui, "rightDockWidthShare", std::clamp(settings.right_dock_share, 0.05, 0.60));
     put_or_replace_str(mdoc.get(), ui, "windowPlacement", settings.window_placement.c_str());
     put_or_replace_str(mdoc.get(), ui, "dockLayout", settings.dock_layout.c_str());
@@ -1777,6 +1785,147 @@ std::string normalize_ai_protocol_str(std::string_view raw) {
     return "openai_compat";
 }
 
+IdeAiMcpServerConfig sanitize_ai_mcp_server(IdeAiMcpServerConfig srv) {
+    srv.id = normalize_ai_mcp_server_id(srv.id);
+    srv.command = trim_copy(srv.command);
+    srv.cwd = trim_copy(srv.cwd);
+    if (srv.timeout_ms <= 0) srv.timeout_ms = 30000;
+    srv.timeout_ms = std::clamp(srv.timeout_ms, 5000, 180000);
+    std::map<std::string, std::string> clean_env;
+    for (const auto& [k, v] : srv.env) {
+        const std::string tk = trim_copy(k);
+        if (tk.empty() || tk.find('=') != std::string::npos || contains_header_control_chars(tk)) continue;
+        clean_env[tk] = v;
+    }
+    srv.env = std::move(clean_env);
+    return srv;
+}
+
+bool read_mcp_servers_from_obj(yyjson_val* map_obj,
+                               std::vector<IdeAiMcpServerConfig>& out_servers,
+                               std::string* out_error) {
+    if (!yyjson_is_obj(map_obj)) {
+        if (out_error) *out_error = "mcpServers 必须是 JSON 对象（以服务名称为键）。";
+        return false;
+    }
+    std::vector<IdeAiMcpServerConfig> parsed;
+    std::unordered_map<std::string, size_t> seen_idx;
+    size_t idx = 0, max = 0;
+    yyjson_val* k = nullptr;
+    yyjson_val* v = nullptr;
+    yyjson_obj_foreach(map_obj, idx, max, k, v) {
+        if (!yyjson_is_str(k)) continue;
+        const std::string raw_id(yyjson_get_str(k), yyjson_get_len(k));
+        if (!yyjson_is_obj(v)) {
+            if (out_error) *out_error = "MCP 服务「" + raw_id + "」的配置项必须是对象。";
+            return false;
+        }
+        IdeAiMcpServerConfig srv;
+        srv.id = normalize_ai_mcp_server_id(raw_id);
+        if (srv.id.empty()) {
+            if (out_error) *out_error = "MCP 服务名「" + raw_id + "」无效（请使用字母、数字、下划线或短横线）。";
+            return false;
+        }
+        read_str(v, "command", srv.command);
+        srv.command = trim_copy(srv.command);
+        if (srv.command.empty()) {
+            if (out_error) *out_error = "MCP 服务「" + srv.id + "」缺少必填字段 command。";
+            return false;
+        }
+        if (yyjson_val* args_v = yyjson_obj_get(v, "args"); args_v) {
+            if (!yyjson_is_arr(args_v)) {
+                if (out_error) *out_error = "MCP 服务「" + srv.id + "」的 args 必须是字符串数组。";
+                return false;
+            }
+            size_t ai = 0, am = 0;
+            yyjson_val* aitem = nullptr;
+            yyjson_arr_foreach(args_v, ai, am, aitem) {
+                if (yyjson_is_str(aitem)) {
+                    srv.args.emplace_back(yyjson_get_str(aitem), yyjson_get_len(aitem));
+                }
+            }
+        }
+        if (yyjson_val* env_v = yyjson_obj_get(v, "env"); env_v) {
+            if (!yyjson_is_obj(env_v)) {
+                if (out_error) *out_error = "MCP 服务「" + srv.id + "」的 env 必须是字符串键值对象。";
+                return false;
+            }
+            size_t ei = 0, em = 0;
+            yyjson_val* ek = nullptr;
+            yyjson_val* ev = nullptr;
+            yyjson_obj_foreach(env_v, ei, em, ek, ev) {
+                if (!yyjson_is_str(ek)) continue;
+                const std::string key(yyjson_get_str(ek), yyjson_get_len(ek));
+                if (yyjson_is_str(ev)) {
+                    srv.env[key] = std::string(yyjson_get_str(ev), yyjson_get_len(ev));
+                } else if (yyjson_is_int(ev)) {
+                    srv.env[key] = std::to_string(yyjson_get_sint(ev));
+                } else if (yyjson_is_bool(ev)) {
+                    srv.env[key] = yyjson_get_bool(ev) ? "true" : "false";
+                }
+            }
+        }
+        read_str(v, "cwd", srv.cwd);
+        bool enabled_val = true;
+        if (yyjson_val* en_v = yyjson_obj_get(v, "enabled"); en_v && yyjson_is_bool(en_v)) {
+            enabled_val = yyjson_get_bool(en_v);
+        } else if (yyjson_val* dis_v = yyjson_obj_get(v, "disabled"); dis_v && yyjson_is_bool(dis_v)) {
+            enabled_val = !yyjson_get_bool(dis_v);
+        }
+        srv.enabled = enabled_val;
+        int t_ms = srv.timeout_ms;
+        read_int(v, "timeoutMs", t_ms);
+        srv.timeout_ms = t_ms;
+
+        srv = sanitize_ai_mcp_server(std::move(srv));
+        if (auto it = seen_idx.find(srv.id); it != seen_idx.end()) {
+            parsed[it->second] = std::move(srv);
+        } else {
+            seen_idx.emplace(srv.id, parsed.size());
+            parsed.push_back(std::move(srv));
+        }
+    }
+    out_servers = std::move(parsed);
+    return true;
+}
+
+void write_mcp_servers_to_mut_obj(yyjson_mut_doc* doc,
+                                  yyjson_mut_val* parent,
+                                  const char* key_name,
+                                  const std::vector<IdeAiMcpServerConfig>& servers) {
+    yyjson_mut_obj_remove_key(parent, key_name);
+    yyjson_mut_val* map_obj = yyjson_mut_obj_add_obj(doc, parent, key_name);
+    for (const auto& raw_srv : servers) {
+        const IdeAiMcpServerConfig srv = sanitize_ai_mcp_server(raw_srv);
+        if (srv.id.empty() || srv.command.empty()) continue;
+        yyjson_mut_val* skey = yyjson_mut_strncpy(doc, srv.id.data(), srv.id.size());
+        yyjson_mut_val* item = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add(map_obj, skey, item);
+        put_or_replace_str(doc, item, "command", srv.command);
+        yyjson_mut_val* args_arr = yyjson_mut_obj_add_arr(doc, item, "args");
+        for (const auto& a : srv.args) {
+            yyjson_mut_arr_add_strncpy(doc, args_arr, a.data(), a.size());
+        }
+        if (!srv.env.empty()) {
+            yyjson_mut_val* env_obj = yyjson_mut_obj_add_obj(doc, item, "env");
+            for (const auto& [ek, ev] : srv.env) {
+                yyjson_mut_val* ekey = yyjson_mut_strncpy(doc, ek.data(), ek.size());
+                yyjson_mut_val* eval = yyjson_mut_strncpy(doc, ev.data(), ev.size());
+                yyjson_mut_obj_add(env_obj, ekey, eval);
+            }
+        }
+        if (!srv.cwd.empty()) {
+            put_or_replace_str(doc, item, "cwd", srv.cwd);
+        }
+        if (!srv.enabled) {
+            put_or_replace_bool(doc, item, "enabled", false);
+        }
+        if (srv.timeout_ms != 30000) {
+            put_or_replace_int(doc, item, "timeoutMs", srv.timeout_ms);
+        }
+    }
+}
+
 IdeAiModelProfile sanitize_ai_profile(IdeAiModelProfile p) {
     p.id = trim_copy(p.id);
     p.name = trim_copy(p.name);
@@ -1834,15 +1983,142 @@ IdeAiSettings sanitize_ai_settings(IdeAiSettings s) {
         def.context_window = 128000;
         def.max_tokens = 8192;
         def.supports_vision = false;
+        def.allow_insecure_http = s.allow_insecure_http;
         s.profiles.push_back(std::move(def));
         s.active_profile_id = "default";
     }
+
+    std::vector<IdeAiMcpServerConfig> clean_mcp;
+    std::unordered_map<std::string, size_t> seen_mcp;
+    for (auto& srv : s.mcp_servers) {
+        IdeAiMcpServerConfig c = sanitize_ai_mcp_server(std::move(srv));
+        if (c.id.empty() || c.command.empty()) continue;
+        if (auto it = seen_mcp.find(c.id); it != seen_mcp.end()) {
+            clean_mcp[it->second] = std::move(c);
+        } else {
+            seen_mcp.emplace(c.id, clean_mcp.size());
+            clean_mcp.push_back(std::move(c));
+        }
+    }
+    s.mcp_servers = std::move(clean_mcp);
 
     sync_ai_settings_active_fields(s);
     return s;
 }
 
 } // namespace
+
+std::string normalize_ai_mcp_server_id(std::string_view raw) {
+    const std::string t = trim_copy(raw);
+    std::string out;
+    out.reserve(t.size());
+    for (unsigned char c : t) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            out.push_back(static_cast<char>(std::tolower(c)));
+        } else if (c == ' ' || c == '.' || c == '/' || c == ':') {
+            if (!out.empty() && out.back() != '_') out.push_back('_');
+        }
+    }
+    while (!out.empty() && (out.back() == '_' || out.back() == '-')) out.pop_back();
+    while (!out.empty() && (out.front() == '_' || out.front() == '-')) out.erase(out.begin());
+    if (out.size() > 32) out.resize(32);
+    return out;
+}
+
+bool parse_ai_mcp_servers_json(std::string_view json_utf8,
+                               std::vector<IdeAiMcpServerConfig>& out_servers,
+                               std::string* out_error) {
+    out_servers.clear();
+    std::string raw(json_utf8);
+    if (raw.size() >= 3 &&
+        static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB &&
+        static_cast<unsigned char>(raw[2]) == 0xBF) {
+        raw.erase(0, 3);
+    }
+    const std::string trimmed = trim_copy(raw);
+    if (trimmed.empty()) return true;
+
+    using DocPtr = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
+    constexpr yyjson_read_flag kFlags =
+        YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS;
+    yyjson_read_err rerr{};
+    DocPtr doc(yyjson_read_opts(raw.data(), raw.size(), kFlags, nullptr, &rerr), &yyjson_doc_free);
+    if (!doc) {
+        if (out_error) {
+            *out_error = std::string("MCP 配置 JSON 语法错误：") +
+                         (rerr.msg ? rerr.msg : "无法解析");
+        }
+        return false;
+    }
+    yyjson_val* root = yyjson_doc_get_root(doc.get());
+    if (!yyjson_is_obj(root)) {
+        if (out_error) *out_error = "MCP 配置根节点必须是 JSON 对象（例如 {\"mcpServers\": {...}}）。";
+        return false;
+    }
+    yyjson_val* map_obj = yyjson_obj_get(root, "mcpServers");
+    if (!map_obj) map_obj = yyjson_obj_get(root, "servers");
+    if (!map_obj) map_obj = root;
+    return read_mcp_servers_from_obj(map_obj, out_servers, out_error);
+}
+
+std::string format_ai_mcp_servers_json(const std::vector<IdeAiMcpServerConfig>& servers) {
+    using MutDocPtr = std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)>;
+    MutDocPtr mdoc(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    if (!mdoc) return "{\n  \"mcpServers\": {}\n}\n";
+    yyjson_mut_val* root = yyjson_mut_obj(mdoc.get());
+    yyjson_mut_doc_set_root(mdoc.get(), root);
+    write_mcp_servers_to_mut_obj(mdoc.get(), root, "mcpServers", servers);
+    size_t len = 0;
+    char* raw = yyjson_mut_write_opts(mdoc.get(), YYJSON_WRITE_PRETTY_TWO_SPACES, nullptr, &len, nullptr);
+    if (!raw) return "{\n  \"mcpServers\": {}\n}\n";
+    std::string out(raw, len);
+    std::free(raw);
+    if (out.empty() || out.back() != '\n') out.push_back('\n');
+    return out;
+}
+
+std::vector<IdeAiMcpServerConfig> load_effective_ai_mcp_servers(
+    const IdeAiSettings& settings,
+    std::string_view project_dir_utf8) {
+    std::vector<IdeAiMcpServerConfig> merged;
+    std::unordered_map<std::string, size_t> by_id;
+    auto merge_list = [&](const std::vector<IdeAiMcpServerConfig>& list) {
+        for (const auto& item : list) {
+            IdeAiMcpServerConfig c = sanitize_ai_mcp_server(item);
+            if (c.id.empty() || c.command.empty()) continue;
+            if (auto it = by_id.find(c.id); it != by_id.end()) {
+                merged[it->second] = std::move(c);
+            } else {
+                by_id.emplace(c.id, merged.size());
+                merged.push_back(std::move(c));
+            }
+        }
+    };
+    merge_list(settings.mcp_servers);
+
+    const std::string pdir = trim_copy(project_dir_utf8);
+    if (!pdir.empty()) {
+        const fs::path base = utf8_to_fs_path(pdir);
+        const fs::path candidates[2] = {
+            base / ".easylens" / "mcp.json",
+            base / "mcp.json",
+        };
+        for (const auto& cand : candidates) {
+            if (!is_regular_file_safe(cand)) continue;
+            std::ifstream ifs(cand, std::ios::binary);
+            if (!ifs) continue;
+            std::ostringstream ss;
+            ss << ifs.rdbuf();
+            std::vector<IdeAiMcpServerConfig> local_list;
+            if (parse_ai_mcp_servers_json(ss.str(), local_list, nullptr)) {
+                merge_list(local_list);
+            }
+        }
+    }
+    return merged;
+}
 
 const IdeAiModelProfile* active_ai_profile(const IdeAiSettings& settings) noexcept {
     if (settings.profiles.empty()) return nullptr;
@@ -1862,6 +2138,7 @@ void sync_ai_settings_active_fields(IdeAiSettings& settings) {
     settings.base_url = active->base_url;
     settings.api_key = active->api_key;
     settings.model = active->model;
+    settings.allow_insecure_http = active->allow_insecure_http;
 }
 
 bool switch_active_ai_profile(IdeAiSettings& settings, std::string_view id_or_name) {
@@ -1926,6 +2203,7 @@ IdeAiSettings load_ide_ai_settings(const std::string& path_override_utf8) {
             out.temperature = yyjson_get_num(tv);
         }
         read_bool(ai, "autoCheck", out.auto_check);
+        read_bool(ai, "allowInsecureHttp", out.allow_insecure_http);
         read_str(ai, "activeProfileId", out.active_profile_id);
 
         if (yyjson_val* arr = yyjson_obj_get(ai, "profiles"); yyjson_is_arr(arr)) {
@@ -1947,7 +2225,14 @@ IdeAiSettings load_ide_ai_settings(const std::string& path_override_utf8) {
                 read_int(item, "maxTokens", max_tok);
                 prof.max_tokens = max_tok;
                 read_bool(item, "supportsVision", prof.supports_vision);
+                read_bool(item, "allowInsecureHttp", prof.allow_insecure_http);
                 out.profiles.push_back(std::move(prof));
+            }
+        }
+        if (yyjson_val* mcps = yyjson_obj_get(ai, "mcpServers"); yyjson_is_obj(mcps)) {
+            std::vector<IdeAiMcpServerConfig> loaded_mcps;
+            if (read_mcp_servers_from_obj(mcps, loaded_mcps, nullptr)) {
+                out.mcp_servers = std::move(loaded_mcps);
             }
         }
     }
@@ -2022,6 +2307,7 @@ bool save_ide_ai_settings(const IdeAiSettings& raw_settings,
     yyjson_mut_obj_remove_key(ai, "temperature");
     yyjson_mut_obj_add_real(mdoc.get(), ai, "temperature", s.temperature);
     put_or_replace_bool(mdoc.get(), ai, "autoCheck", s.auto_check);
+    put_or_replace_bool(mdoc.get(), ai, "allowInsecureHttp", s.allow_insecure_http);
     put_or_replace_str(mdoc.get(), ai, "activeProfileId", s.active_profile_id);
 
     yyjson_mut_obj_remove_key(ai, "profiles");
@@ -2037,6 +2323,14 @@ bool save_ide_ai_settings(const IdeAiSettings& raw_settings,
         put_or_replace_int(mdoc.get(), item, "contextWindow", p.context_window);
         put_or_replace_int(mdoc.get(), item, "maxTokens", p.max_tokens);
         put_or_replace_bool(mdoc.get(), item, "supportsVision", p.supports_vision);
+        if (p.allow_insecure_http) {
+            put_or_replace_bool(mdoc.get(), item, "allowInsecureHttp", true);
+        }
+    }
+    if (!s.mcp_servers.empty()) {
+        write_mcp_servers_to_mut_obj(mdoc.get(), ai, "mcpServers", s.mcp_servers);
+    } else {
+        yyjson_mut_obj_remove_key(ai, "mcpServers");
     }
 
     size_t len = 0;

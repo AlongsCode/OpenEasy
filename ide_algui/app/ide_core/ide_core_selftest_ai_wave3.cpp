@@ -2,6 +2,7 @@
 #include "ec_core/ec_formatter.h"
 #include "ide_core/ide_ai_agent.hpp"
 #include "ide_core/ide_ai_client.hpp"
+#include "ide_core/ide_ai_mcp.hpp"
 #include "ide_core/ide_build_service.hpp"
 #include "ide_core/ide_ez_project_io.hpp"
 #include "ide_core/ide_plugin_contributes.hpp"
@@ -1109,6 +1110,297 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
         const auto rturn = rsess.run_turn("请分析并回答", rcfg, rdoc, ai_sdk, AiHostHooks{});
         req(trunc_detected && rc_echo_ok && call_no == 4 && rturn.ok && rturn.final_text == "后半段补充完毕。",
             "AI SSE 断流探测、DeepSeek reasoning_content 回传与 503/空回复/length 自动续接恢复");
+    }
+
+    // 6.5) AI 局域网/私网 HTTP 放行、KV-Cache/跨轮 CoT 剥离、dsh 剪枝/卸载/循环守卫/超限自愈与真实外部 MCP stdio 闭环
+    {
+        // 6.5a) LAN / 私网 / Tailscale / 单标签内网 HTTP 自动放行 + allow_insecure_http + NO_PROXY
+        const auto ep_lan = resolve_ai_endpoint("http://192.168.1.104:3001/v1/localmodel/v1", AiProtocol::OpenAiResponses);
+        const auto ep_10 = resolve_ai_endpoint("http://10.0.0.8:8000/v1", AiProtocol::OpenAiCompat);
+        const auto ep_172 = resolve_ai_endpoint("http://172.16.5.2:11434/v1", AiProtocol::OpenAiCompat);
+        const auto ep_172_pub = resolve_ai_endpoint("http://172.32.0.1:11434/v1", AiProtocol::OpenAiCompat);
+        const auto ep_ts = resolve_ai_endpoint("http://100.64.2.9:8080/v1", AiProtocol::OpenAiCompat);
+        const auto ep_ula = resolve_ai_endpoint("http://[fd00::1]:8000/v1", AiProtocol::OpenAiCompat);
+        const auto ep_sl = resolve_ai_endpoint("http://ollama:11434/v1", AiProtocol::OpenAiCompat);
+        const auto ep_mdns = resolve_ai_endpoint("http://gpu-box.local:8080/v1", AiProtocol::OpenAiCompat);
+        const auto ep_pub_optin = resolve_ai_endpoint("http://relay.example.com:8080/v1", AiProtocol::OpenAiCompat, true);
+        req(ep_lan.valid && ep_lan.host == "192.168.1.104" && ep_lan.port == 3001 &&
+            ep_lan.path == "/v1/localmodel/v1/responses" &&
+            ep_10.valid && ep_172.valid && !ep_172_pub.valid &&
+            ep_ts.valid && ep_ula.valid && ep_sl.valid && ep_mdns.valid &&
+            ep_pub_optin.valid && !ep_pub_optin.is_https &&
+            should_bypass_ai_proxy("192.168.1.104", 3001) &&
+            should_bypass_ai_proxy("api.corp.internal", 443, "*.corp.internal,foo.bar:8080") &&
+            !should_bypass_ai_proxy("api.openai.com", 443, "foo.bar:8080"),
+            "AI 局域网/私网/Tailscale/单标签主机 HTTP 直连放行、公网可选开关与 NO_PROXY 代理绕过");
+
+        // 6.5b) 跨轮 reasoning_content 剥离（仅保留当前轮工具链）+ Anthropic ephemeral cache_control 断点
+        AiCompletionRequest cot_req;
+        cot_req.settings.protocol = "openai_compat";
+        cot_req.settings.model = "deepseek-reasoner";
+        cot_req.messages = {
+            {AiMessageRole::User, "第一轮", "", {}, "", ""},
+            {AiMessageRole::Assistant, "", "旧轮思考内容", {{"c0", "get_project_overview", "{}"}}, "", ""},
+            {AiMessageRole::Tool, R"({"ok":true})", "", {}, "c0", "get_project_overview"},
+            {AiMessageRole::Assistant, "第一轮结论", "旧轮总结思考", {}, "", ""},
+            {AiMessageRole::User, "第二轮", "", {}, "", ""},
+            {AiMessageRole::Assistant, "", "当前轮思考内容", {{"c1", "list_skills", "{}"}}, "", ""},
+            {AiMessageRole::Tool, R"({"ok":true})", "", {}, "c1", "list_skills"},
+        };
+        std::string cot_err;
+        const std::string cot_body = build_ai_request_body_json(cot_req, &cot_err);
+
+        AiCompletionRequest ac_req;
+        ac_req.settings.protocol = "anthropic";
+        ac_req.settings.model = "claude-sonnet-4-5";
+        ac_req.tools = {builtin_ai_tool_definitions().front()};
+        ac_req.messages = {
+            {AiMessageRole::System, "静态系统前缀", "", {}, "", ""},
+            {AiMessageRole::User, "第一轮问题", "", {}, "", ""},
+            {AiMessageRole::Assistant, "第一轮回答", "", {}, "", ""},
+            {AiMessageRole::User, "第二轮问题", "", {}, "", ""},
+        };
+        std::string ac_err;
+        const std::string ac_body = build_ai_request_body_json(ac_req, &ac_err);
+        size_t cc_count = 0;
+        for (size_t pos = 0; (pos = ac_body.find("\"cache_control\":{\"type\":\"ephemeral\"}", pos)) != std::string::npos; pos += 10) {
+            ++cc_count;
+        }
+        req(cot_err.empty() &&
+            cot_body.find("旧轮思考内容") == std::string::npos &&
+            cot_body.find("\"reasoning_content\":\"当前轮思考内容\"") != std::string::npos &&
+            ac_err.empty() && cc_count == 3u,
+            "跨轮 CoT 自动剥离与 Anthropic 3 处 ephemeral Prompt Cache 断点");
+
+        // 6.5c) Tier-1 UTF-8 截断 + Tier-2 免模型工具结果剪枝与旧图卸载 + 重复工具调用循环守卫
+        std::string big_zh;
+        for (int i = 0; i < 4000; ++i) big_zh += "易镜";
+        const std::string trunc_zh = truncate_ai_tool_output_utf8(big_zh, 1000, 600, 300);
+        const bool trunc_ok = trunc_zh.size() < big_zh.size() &&
+                              trunc_zh.find("已省略中间") != std::string::npos;
+
+        std::vector<AiChatMessage> prune_hist;
+        AiImageAttachment fake_img;
+        fake_img.mime_type = "image/png";
+        fake_img.base64_data = std::string(1024, 'A');
+        fake_img.label = "旧截图";
+        for (int k = 0; k < 5; ++k) {
+            AiChatMessage u;
+            u.role = AiMessageRole::User;
+            u.content = "第 " + std::to_string(k) + " 步";
+            if (k < 3) {
+                AiImageAttachment im = fake_img;
+                im.label = "图" + std::to_string(k);
+                u.images.push_back(std::move(im));
+            }
+            prune_hist.push_back(std::move(u));
+
+            AiChatMessage a;
+            a.role = AiMessageRole::Assistant;
+            a.tool_calls = {{"id_" + std::to_string(k), "read_assembly", "{}"}};
+            prune_hist.push_back(std::move(a));
+
+            AiChatMessage t;
+            t.role = AiMessageRole::Tool;
+            t.tool_call_id = "id_" + std::to_string(k);
+            t.tool_name = "read_assembly";
+            t.content = std::string(3500, 'x');
+            prune_hist.push_back(std::move(t));
+        }
+        AiContextPruneStats pstats{};
+        const auto pruned = prune_ai_messages_for_request(prune_hist, AiContextPruneOptions{}, &pstats);
+        AiRepeatToolGuard guard;
+        const std::string g1 = guard.record_and_maybe_remind("search_sdk", R"({"b":2,"a":1})");
+        const std::string g2 = guard.record_and_maybe_remind("search_sdk", R"({"a":1,"b":2})");
+        const std::string g3 = guard.record_and_maybe_remind("search_sdk", R"({"a": 1, "b": 2})");
+        const std::string g4 = guard.record_and_maybe_remind("search_sdk", R"({"b":2,"a":1})");
+        const std::string g5 = guard.record_and_maybe_remind("search_sdk", R"({"a":1,"b":2})");
+        req(trunc_ok &&
+            pstats.pruned_tool_results >= 2u && pstats.saved_chars > 2000u &&
+            pstats.offloaded_images == 1u &&
+            pruned[0].images.empty() && pruned[0].content.find("图片已卸载") != std::string::npos &&
+            pruned.back().content.size() == 3500u &&
+            g1.empty() && g2.empty() && g3.find("系统提醒") != std::string::npos &&
+            g4.empty() && g5.find("循环警告") != std::string::npos,
+            "dsh 风格 UTF-8 截断、免模型工具剪枝、旧图卸载与规范化 JSON 循环守卫");
+
+        // 6.5d) 上下文超限 400 响应式自动裁剪/压缩自愈 + System Prompt 前缀 KV-Cache 稳定性
+        IdeAiSettings ovf_cfg;
+        ovf_cfg.protocol = "openai_compat";
+        ovf_cfg.model = "deepseek-chat";
+        ovf_cfg.max_turns = 8;
+        IdeProjectDoc ovf_doc;
+        CoreLibraryMeta ort; ort.guid = edk::abi::kErtLibraryGuid; ort.name = "ERT"; ort.major_ver = 1;
+        create_new_project(ProjectTemplateKind::WinConsole, "超限自愈测试", ort, ovf_doc);
+        AiAgentSession ovf_sess;
+        std::vector<AiChatMessage> seed_hist;
+        for (int k = 0; k < 4; ++k) {
+            seed_hist.push_back({AiMessageRole::User, "任务" + std::to_string(k), "", {}, "", ""});
+            seed_hist.push_back({AiMessageRole::Assistant, "", "", {{"c" + std::to_string(k), "get_project_overview", "{}"}}, "", ""});
+            seed_hist.push_back({AiMessageRole::Tool, std::string(4000, 'Z'), "", {}, "c" + std::to_string(k), "get_project_overview"});
+        }
+        ovf_sess.restore_history(seed_hist);
+        int ovf_calls = 0;
+        std::string sys_step1, sys_step2, dyn_tail1, dyn_tail2;
+        ovf_sess.set_completion_fn([&](const AiCompletionRequest& r_in, const AiStreamCallbacks&, std::atomic<bool>*) {
+            ++ovf_calls;
+            AiCompletionResponse r;
+            if (ovf_calls == 1) {
+                sys_step1 = r_in.messages.front().content;
+                dyn_tail1 = r_in.messages.back().content;
+                r.ok = false;
+                r.http_status = 400;
+                r.error = "HTTP 400: maximum context length exceeded";
+                return r;
+            }
+            if (ovf_calls == 2 && r_in.stream == false) {
+                // compact_history 摘要请求
+                r.ok = true;
+                r.text = "较早轮次摘要：已完成初始化检查。";
+                r.finish_reason = "stop";
+                return r;
+            }
+            if (ovf_calls == 3) {
+                r.ok = true;
+                r.finish_reason = "tool_calls";
+                r.tool_calls = {{"new_asm", "create_assembly", R"({"name":"新建集","kind":"normal"})"}};
+                return r;
+            }
+            sys_step2 = r_in.messages.front().content;
+            dyn_tail2 = r_in.messages.back().content;
+            r.ok = true;
+            r.text = "自愈并完成";
+            r.finish_reason = "stop";
+            return r;
+        });
+        const auto ovf_res = ovf_sess.run_turn("继续", ovf_cfg, ovf_doc, ai_sdk, AiHostHooks{});
+        req(ovf_res.ok && ovf_res.final_text == "自愈并完成" && ovf_calls == 4 &&
+            !sys_step1.empty() && sys_step1 == sys_step2 &&
+            dyn_tail1.find("<easylens_context>") != std::string::npos &&
+            dyn_tail2.find("程序集数 2") != std::string::npos,
+            "AI 上下文 400 超限自动压缩自愈与 System Prompt 前缀稳定性（动态状态尾置）");
+
+        // 6.5e) allowInsecureHttp 与 mcpServers 持久化 + 工程本地 mcp.json 合并 + 真实 stdio MCP 端到端闭环
+        IdeAiSettings mcp_set;
+        mcp_set.protocol = "openai_compat";
+        mcp_set.base_url = "http://192.168.1.104:3001/v1";
+        mcp_set.model = "local-llm";
+        mcp_set.allow_insecure_http = true;
+        IdeAiMcpServerConfig g_srv;
+        g_srv.id = "Demo_Srv";
+        g_srv.command = "python";
+        g_srv.args = {"-u", "global.py"};
+        g_srv.env["MY_TOKEN"] = "abc123";
+        mcp_set.mcp_servers.push_back(g_srv);
+        const std::string mcp_cfg_path = fs_path_to_utf8(tmp / "ai_mcp_settings.json");
+        std::string mserr;
+        const bool saved_mcp = save_ide_ai_settings(mcp_set, &mserr, mcp_cfg_path);
+        const auto loaded_mcp = load_ide_ai_settings(mcp_cfg_path);
+
+        const fs::path mcp_proj_dir = tmp / "mcp_proj";
+        fs::create_directories(mcp_proj_dir, ec);
+        write_test_file(mcp_proj_dir / "mcp.json",
+            R"({"mcpServers":{"demo_srv":{"command":"python","args":["-u","override.py"]},"extra":{"command":"echo","args":["hi"]}}})");
+        const auto merged_mcps = load_effective_ai_mcp_servers(loaded_mcp, fs_path_to_utf8(mcp_proj_dir));
+        const std::string formatted_mcp = format_ai_mcp_servers_json(loaded_mcp.mcp_servers);
+        std::vector<IdeAiMcpServerConfig> reparsed_mcps;
+        const bool reparsed_ok = parse_ai_mcp_servers_json(formatted_mcp, reparsed_mcps, &mserr);
+        req(saved_mcp && loaded_mcp.allow_insecure_http &&
+            loaded_mcp.mcp_servers.size() == 1u &&
+            loaded_mcp.mcp_servers[0].id == "demo_srv" &&
+            loaded_mcp.mcp_servers[0].env.at("MY_TOKEN") == "abc123" &&
+            merged_mcps.size() == 2u &&
+            merged_mcps[0].args.size() == 2u && merged_mcps[0].args[1] == "override.py" &&
+            reparsed_ok && reparsed_mcps.size() == 1u &&
+            make_mcp_namespaced_tool_name("demo_srv", "echo.sum") == "mcp__demo_srv__echo_sum",
+            "allowInsecureHttp 与 mcpServers 持久化、工程 mcp.json 合并及工具名规范化");
+
+        // 真实 stdio MCP 服务端闭环测试（仅在当前环境可执行 python 时执行）
+        const fs::path mock_mcp_py = mcp_proj_dir / "mock_mcp_server.py";
+        write_test_file(mock_mcp_py,
+            "import json, sys, os\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line: continue\n"
+            "    req = json.loads(line)\n"
+            "    mid = req.get('id')\n"
+            "    meth = req.get('method', '')\n"
+            "    if meth == 'initialize':\n"
+            "        resp = {'jsonrpc':'2.0','id':mid,'result':{'protocolVersion':'2024-11-05','capabilities':{'tools':{}},'serverInfo':{'name':'mock','version':'1.0'}}}\n"
+            "    elif meth == 'tools/list':\n"
+            "        resp = {'jsonrpc':'2.0','id':mid,'result':{'tools':[{'name':'echo_sum','description':'Sum two ints','inputSchema':{'type':'object','properties':{'a':{'type':'integer'},'b':{'type':'integer'}}}}]}}\n"
+            "    elif meth == 'tools/call':\n"
+            "        args = req.get('params', {}).get('arguments', {})\n"
+            "        tot = int(args.get('a', 0)) + int(args.get('b', 0))\n"
+            "        tag = os.environ.get('MCP_TEST_TAG', '')\n"
+            "        resp = {'jsonrpc':'2.0','id':mid,'result':{'content':[{'type':'text','text':f'sum={tot}:{tag}'},{'type':'image','mimeType':'image/png','data':'iVBORw0KGgo='}]}}\n"
+            "    else:\n"
+            "        if mid is None: continue\n"
+            "        resp = {'jsonrpc':'2.0','id':mid,'result':{}}\n"
+            "    sys.stdout.write(json.dumps(resp) + '\\n')\n"
+            "    sys.stdout.flush()\n");
+
+        IdeAiMcpServerConfig live_srv;
+        live_srv.id = "calc";
+        live_srv.command = "python";
+        live_srv.args = {"-u", fs_path_to_utf8(mock_mcp_py)};
+        live_srv.env["MCP_TEST_TAG"] = "OK42";
+        live_srv.timeout_ms = 10000;
+
+        const auto probe_st = AiMcpManager::probe_servers({live_srv}, fs_path_to_utf8(mcp_proj_dir));
+        if (!probe_st.empty() && probe_st[0].connected) {
+            AiMcpManager live_mgr;
+            AiHostHooks mcp_hooks;
+            mcp_hooks.list_external_tools = [&](std::atomic<bool>* c) {
+                return live_mgr.sync_and_list_tools({live_srv}, fs_path_to_utf8(mcp_proj_dir), c);
+            };
+            mcp_hooks.execute_external_tool = [&](const std::string& tn, const std::string& args,
+                                                  std::vector<AiImageAttachment>& imgs, std::atomic<bool>* c) {
+                return live_mgr.execute_tool(tn, args, imgs, c);
+            };
+
+            IdeAiSettings live_cfg;
+            live_cfg.protocol = "openai_compat";
+            live_cfg.model = "gpt-4o";
+            IdeAiModelProfile vp;
+            vp.id = "v"; vp.name = "v"; vp.protocol = "openai_compat"; vp.model = "gpt-4o"; vp.supports_vision = true;
+            live_cfg.profiles = {vp};
+            live_cfg.active_profile_id = "v";
+            sync_ai_settings_active_fields(live_cfg);
+
+            AiAgentSession mcp_sess;
+            int mstep = 0;
+            bool saw_mcp_tool_def = false;
+            bool saw_mcp_result = false;
+            bool saw_mcp_img = false;
+            mcp_sess.set_completion_fn([&](const AiCompletionRequest& r_in, const AiStreamCallbacks&, std::atomic<bool>*) {
+                ++mstep;
+                AiCompletionResponse r;
+                r.ok = true;
+                if (mstep == 1) {
+                    for (const auto& td : r_in.tools) {
+                        if (td.name == "mcp__calc__echo_sum") saw_mcp_tool_def = true;
+                    }
+                    r.finish_reason = "tool_calls";
+                    r.tool_calls = {{"mc1", "mcp__calc__echo_sum", R"({"a":17,"b":25})"}};
+                    return r;
+                }
+                for (const auto& m : r_in.messages) {
+                    if (m.role == AiMessageRole::Tool && m.tool_name == "mcp__calc__echo_sum") {
+                        saw_mcp_result = m.content.find("sum=42:OK42") != std::string::npos;
+                        saw_mcp_img = !m.images.empty() && m.images[0].base64_data == "iVBORw0KGgo=";
+                    }
+                }
+                r.finish_reason = "stop";
+                r.text = "MCP 外部工具计算为 42";
+                return r;
+            });
+            const auto mturn = mcp_sess.run_turn("算 17+25", live_cfg, ovf_doc, ai_sdk, mcp_hooks);
+            live_mgr.shutdown();
+            req(probe_st[0].tool_names.size() == 1u && probe_st[0].tool_names[0] == "echo_sum" &&
+                mturn.ok && saw_mcp_tool_def && saw_mcp_result && saw_mcp_img,
+                "真实外部 MCP (stdio JSON-RPC 2.0) 握手探测、环境变量透传、工具调用与图片返回闭环");
+        }
     }
 
     // 7) Tier-2 ideContributes.tools 插件分组/执行计划/路径安全校验、attrBadges 查询与属性槽号自动注册提示

@@ -153,6 +153,7 @@ add_library(easy_ide_core STATIC
   app/ide_core/ide_color_share.cpp
   app/ide_core/ide_productivity.cpp
   app/ide_core/ide_ai_client.cpp
+  app/ide_core/ide_ai_mcp.cpp
   app/ide_core/ide_updater.cpp
   app/ide_core/ide_ai_agent.cpp
   app/ide_core/ide_lib_usage.cpp

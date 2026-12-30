@@ -188,10 +188,18 @@
                       ]
                     },
                     {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "children": [
+                        { "type": "label", "class": "dlg-label", "text": "程序树图标风格：", "style": { "width": "124px" } },
+                        { "type": "combo_box", "id": "sc_tree_icon_style", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["彩色经典图标（默认）", "Phosphor 单色线框"], "selected": 0 }
+                      ]
+                    },
+                    {
                       "type": "group_box",
                       "class": "dlg-group",
                       "text": "代码编辑器显示与引导线",
-                      "style": { "height": "172px" },
+                      "style": { "height": "166px" },
                       "children": [
                         {
                           "type": "column",
@@ -259,7 +267,7 @@
                       "type": "group_box",
                       "class": "dlg-group",
                       "text": "窗口设计器点阵、吸附与托盘",
-                      "style": { "height": "120px" },
+                      "style": { "height": "114px" },
                       "children": [
                         {
                           "type": "column",

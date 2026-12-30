@@ -3924,6 +3924,341 @@ void AiAgentSession::set_workspace_knowledge(AiWorkspaceKnowledge knowledge) {
     has_explicit_knowledge_ = true;
 }
 
+namespace {
+
+std::string_view utf8_prefix_codepoints(std::string_view sv, size_t max_cps) noexcept {
+    size_t cps = 0;
+    for (size_t i = 0; i < sv.size(); ++i) {
+        if ((static_cast<unsigned char>(sv[i]) & 0xC0u) != 0x80u) {
+            if (cps == max_cps) return sv.substr(0, i);
+            ++cps;
+        }
+    }
+    return sv;
+}
+
+std::string_view utf8_suffix_codepoints(std::string_view sv, size_t max_cps) noexcept {
+    if (max_cps == 0 || sv.empty()) return {};
+    size_t cps = 0;
+    for (size_t i = sv.size(); i > 0; --i) {
+        const size_t idx = i - 1;
+        if ((static_cast<unsigned char>(sv[idx]) & 0xC0u) != 0x80u) {
+            ++cps;
+            if (cps == max_cps) return sv.substr(idx);
+        }
+    }
+    return sv;
+}
+
+yyjson_mut_val* copy_json_canonical(yyjson_mut_doc* mdoc, yyjson_val* val) {
+    if (!val) return yyjson_mut_null(mdoc);
+    switch (yyjson_get_type(val)) {
+        case YYJSON_TYPE_NULL: return yyjson_mut_null(mdoc);
+        case YYJSON_TYPE_BOOL: return yyjson_mut_bool(mdoc, yyjson_get_bool(val));
+        case YYJSON_TYPE_NUM: {
+            const auto sub = yyjson_get_subtype(val);
+            if (sub == YYJSON_SUBTYPE_UINT) return yyjson_mut_uint(mdoc, yyjson_get_uint(val));
+            if (sub == YYJSON_SUBTYPE_SINT) return yyjson_mut_sint(mdoc, yyjson_get_sint(val));
+            return yyjson_mut_real(mdoc, yyjson_get_real(val));
+        }
+        case YYJSON_TYPE_STR:
+            return yyjson_mut_strncpy(mdoc, yyjson_get_str(val), yyjson_get_len(val));
+        case YYJSON_TYPE_ARR: {
+            yyjson_mut_val* arr = yyjson_mut_arr(mdoc);
+            size_t i = 0, m = 0;
+            yyjson_val* elem = nullptr;
+            yyjson_arr_foreach(val, i, m, elem) {
+                yyjson_mut_arr_append(arr, copy_json_canonical(mdoc, elem));
+            }
+            return arr;
+        }
+        case YYJSON_TYPE_OBJ: {
+            std::vector<std::pair<std::string_view, yyjson_val*>> kvs;
+            kvs.reserve(yyjson_obj_size(val));
+            size_t i = 0, m = 0;
+            yyjson_val* k = nullptr;
+            yyjson_val* v = nullptr;
+            yyjson_obj_foreach(val, i, m, k, v) {
+                if (yyjson_is_str(k)) {
+                    kvs.emplace_back(std::string_view(yyjson_get_str(k), yyjson_get_len(k)), v);
+                }
+            }
+            std::sort(kvs.begin(), kvs.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            yyjson_mut_val* obj = yyjson_mut_obj(mdoc);
+            for (const auto& [ksv, child] : kvs) {
+                yyjson_mut_val* mk = yyjson_mut_strncpy(mdoc, ksv.data(), ksv.size());
+                yyjson_mut_obj_add(obj, mk, copy_json_canonical(mdoc, child));
+            }
+            return obj;
+        }
+        default:
+            return yyjson_mut_null(mdoc);
+    }
+}
+
+std::string build_dynamic_project_context(const IdeProjectDoc& doc, size_t external_tool_count) {
+    std::string tag = "\n\n<easylens_context>当前工程实时状态：窗口/页面数 ";
+    tag += std::to_string(doc.raw.resource.forms.size());
+    tag += "，程序集数 ";
+    tag += std::to_string(doc.raw.program.assemblies.size());
+    if (external_tool_count > 0) {
+        tag += "，已挂载外部 MCP 工具 ";
+        tag += std::to_string(external_tool_count);
+        tag += " 个";
+    }
+    tag += "</easylens_context>";
+    return tag;
+}
+
+int64_t estimate_request_tokens(std::string_view sys_prompt,
+                                const std::vector<AiChatMessage>& msgs,
+                                const std::vector<AiToolDefinition>& tools) noexcept {
+    int64_t total = 16 + estimate_text_tokens(sys_prompt);
+    for (const auto& t : tools) {
+        total += 16 + estimate_text_tokens(t.name) + estimate_text_tokens(t.description) +
+                 estimate_text_tokens(t.parameters_json);
+    }
+    for (const auto& m : msgs) {
+        total += estimate_message_tokens(m);
+    }
+    return total;
+}
+
+} // namespace
+
+std::string truncate_ai_tool_output_utf8(std::string_view text,
+                                         size_t max_codepoints,
+                                         size_t head_codepoints,
+                                         size_t tail_codepoints) {
+    const size_t total = count_utf8_codepoints(text);
+    if (total <= max_codepoints || max_codepoints < 64) {
+        return std::string(text);
+    }
+    if (head_codepoints + tail_codepoints >= max_codepoints) {
+        head_codepoints = (max_codepoints * 6) / 10;
+        tail_codepoints = max_codepoints - head_codepoints;
+    }
+    const std::string_view head = utf8_prefix_codepoints(text, head_codepoints);
+    const std::string_view tail = utf8_suffix_codepoints(text, tail_codepoints);
+    const size_t kept = head_codepoints + tail_codepoints;
+    const size_t omitted = total > kept ? (total - kept) : 0;
+
+    std::string out;
+    out.reserve(head.size() + tail.size() + 160);
+    out.append(head);
+    out += "\n...[输出过长，已省略中间 ";
+    out += std::to_string(omitted);
+    out += " 字符（原始共 ";
+    out += std::to_string(total);
+    out += " 字符），请缩小查询范围或分段读取]...\n";
+    out.append(tail);
+    return out;
+}
+
+std::string canonicalize_ai_json_args(std::string_view raw_json) {
+    const std::string trimmed = trim_copy(raw_json);
+    if (trimmed.empty()) return "{}";
+    DocPtr doc(yyjson_read(trimmed.data(), trimmed.size(), 0), &yyjson_doc_free);
+    if (!doc) return trimmed;
+    MutDocPtr mdoc(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
+    if (!mdoc) return trimmed;
+    yyjson_mut_doc_set_root(mdoc.get(), copy_json_canonical(mdoc.get(), yyjson_doc_get_root(doc.get())));
+    size_t len = 0;
+    char* raw = yyjson_mut_write_opts(mdoc.get(), 0, nullptr, &len, nullptr);
+    if (!raw) return trimmed;
+    std::string out(raw, len);
+    std::free(raw);
+    return out;
+}
+
+bool is_ai_context_overflow_error(int32_t http_status, std::string_view error_text) noexcept {
+    if (http_status != 0 && http_status != 400 && http_status != 413 && http_status != 422) {
+        return false;
+    }
+    const std::string low = lower_ascii(error_text);
+    if (low.find("context_length_exceeded") != std::string::npos ||
+        low.find("maximum context length") != std::string::npos ||
+        low.find("prompt is too long") != std::string::npos ||
+        low.find("request too large") != std::string::npos ||
+        low.find("too many tokens") != std::string::npos ||
+        low.find("exceeds the context") != std::string::npos ||
+        low.find("context window") != std::string::npos ||
+        low.find("token limit") != std::string::npos ||
+        (low.find("input length") != std::string::npos && low.find("exceed") != std::string::npos) ||
+        (low.find("tokens") != std::string::npos && low.find("exceed") != std::string::npos)) {
+        return true;
+    }
+    if (error_text.find("上下文") != std::string_view::npos &&
+        (error_text.find("超") != std::string_view::npos || error_text.find("过长") != std::string_view::npos)) {
+        return true;
+    }
+    return false;
+}
+
+std::vector<AiChatMessage> prune_ai_messages_for_request(
+    const std::vector<AiChatMessage>& history,
+    const AiContextPruneOptions& opts,
+    AiContextPruneStats* out_stats) {
+    AiContextPruneStats stats;
+    std::vector<AiChatMessage> out = history;
+    if (out.empty()) {
+        if (out_stats) *out_stats = stats;
+        return out;
+    }
+
+    const size_t keep_blocks = opts.aggressive
+        ? std::min<size_t>(opts.keep_recent_blocks, 2u)
+        : opts.keep_recent_blocks;
+    const size_t threshold = opts.aggressive
+        ? std::min<size_t>(opts.tool_result_threshold_chars, 600u)
+        : opts.tool_result_threshold_chars;
+    const size_t head_cp = opts.aggressive
+        ? std::min<size_t>(opts.tool_result_head_chars, 250u)
+        : opts.tool_result_head_chars;
+    const size_t tail_cp = opts.aggressive
+        ? std::min<size_t>(opts.tool_result_tail_chars, 150u)
+        : opts.tool_result_tail_chars;
+    const size_t max_img_msgs = opts.aggressive
+        ? std::min<size_t>(opts.max_recent_image_messages, 1u)
+        : opts.max_recent_image_messages;
+    const size_t max_imgs = opts.aggressive
+        ? std::min<size_t>(opts.max_total_images, 1u)
+        : opts.max_total_images;
+    const size_t max_img_bytes = opts.aggressive
+        ? std::min<size_t>(opts.max_total_image_base64_bytes, 2u * 1024u * 1024u)
+        : opts.max_total_image_base64_bytes;
+
+    // 1. 按原子块划分历史（Assistant+Tool 归为同一块），保护尾部最近 keep_blocks 块不做工具内容折叠
+    struct MsgBlock { size_t begin = 0; size_t end = 0; };
+    std::vector<MsgBlock> blocks;
+    blocks.reserve(out.size());
+    size_t idx = 0;
+    while (idx < out.size()) {
+        const size_t start = idx;
+        if (out[idx].role == AiMessageRole::Assistant && !out[idx].tool_calls.empty()) {
+            ++idx;
+            while (idx < out.size() && out[idx].role == AiMessageRole::Tool) ++idx;
+            blocks.push_back({start, idx});
+        } else if (out[idx].role == AiMessageRole::Tool) {
+            ++idx;
+            while (idx < out.size() && out[idx].role == AiMessageRole::Tool) ++idx;
+            if (!blocks.empty()) blocks.back().end = idx;
+            else blocks.push_back({start, idx});
+        } else {
+            ++idx;
+            blocks.push_back({start, idx});
+        }
+    }
+
+    size_t protect_from = 0;
+    if (blocks.size() > keep_blocks) {
+        protect_from = blocks[blocks.size() - keep_blocks].begin;
+    }
+
+    // 2. 免模型工具结果剪枝（保留首尾语义，折叠中间大块 JSON/源码输出）
+    for (size_t i = 0; i < protect_from; ++i) {
+        auto& m = out[i];
+        if (m.role != AiMessageRole::Tool) continue;
+        const size_t total_cps = count_utf8_codepoints(m.content);
+        if (total_cps <= threshold) continue;
+        const std::string_view head = utf8_prefix_codepoints(m.content, head_cp);
+        const std::string_view tail = utf8_suffix_codepoints(m.content, tail_cp);
+        const size_t kept = head_cp + tail_cp;
+        if (total_cps <= kept + 32) continue;
+        const size_t omitted = total_cps - kept;
+
+        std::string pruned;
+        pruned.reserve(head.size() + tail.size() + 128);
+        pruned.append(head);
+        pruned += "\n...[较早工具输出已折叠，省略中间 ";
+        pruned += std::to_string(omitted);
+        pruned += " 字符以节省上下文]...\n";
+        pruned.append(tail);
+        m.content = std::move(pruned);
+        ++stats.pruned_tool_results;
+        stats.saved_chars += omitted;
+    }
+
+    // 3. 图片卸载（Image Offload）：从新到旧保留预算内的最近图片，较早或超预算的替换为轻量文本占位
+    size_t kept_img_msgs = 0;
+    size_t kept_imgs = 0;
+    size_t kept_img_bytes = 0;
+    for (size_t rev = out.size(); rev > 0; --rev) {
+        auto& m = out[rev - 1];
+        if (m.images.empty()) continue;
+
+        const bool allow_this_msg = kept_img_msgs < max_img_msgs;
+        std::vector<AiImageAttachment> kept_list;
+        std::vector<std::string> offloaded_labels;
+        for (auto& img : m.images) {
+            const size_t bsz = img.base64_data.size();
+            if (allow_this_msg && kept_imgs < max_imgs && (kept_img_bytes + bsz) <= max_img_bytes) {
+                kept_img_bytes += bsz;
+                ++kept_imgs;
+                kept_list.push_back(std::move(img));
+            } else {
+                ++stats.offloaded_images;
+                stats.saved_image_bytes += bsz;
+                std::string lbl = img.label.empty() ? "图片" : img.label;
+                if (img.width > 0 && img.height > 0) {
+                    lbl += " (" + std::to_string(img.width) + "×" + std::to_string(img.height) + ")";
+                }
+                offloaded_labels.push_back(std::move(lbl));
+            }
+        }
+        if (!kept_list.empty()) {
+            ++kept_img_msgs;
+        }
+        m.images = std::move(kept_list);
+        if (!offloaded_labels.empty()) {
+            std::string note = "\n[较早轮次图片已卸载以节省上下文：";
+            for (size_t li = 0; li < offloaded_labels.size(); ++li) {
+                if (li > 0) note += "、";
+                note += offloaded_labels[li];
+            }
+            note += "]";
+            m.content += note;
+        }
+    }
+
+    if (out_stats) *out_stats = stats;
+    return out;
+}
+
+std::string AiRepeatToolGuard::record_and_maybe_remind(std::string_view tool_name,
+                                                       std::string_view arguments_json) {
+    const std::string canon = canonicalize_ai_json_args(arguments_json);
+    std::string sig;
+    sig.reserve(tool_name.size() + 1 + canon.size());
+    sig.append(tool_name);
+    sig.push_back('\n');
+    sig.append(canon);
+
+    if (sig == last_sig_) {
+        ++consecutive_count_;
+    } else {
+        last_sig_ = std::move(sig);
+        consecutive_count_ = 1;
+    }
+
+    if (consecutive_count_ == 3) {
+        return "\n\n[系统提醒] 你已连续 3 次以完全相同的参数调用工具 `" + std::string(tool_name) +
+               "`。请仔细检查已有结果，调整参数或改用其他工具，避免原地循环。";
+    }
+    if (consecutive_count_ == 5 || consecutive_count_ == 8 ||
+        (consecutive_count_ > 8 && (consecutive_count_ % 3) == 0)) {
+        std::string preview = canon;
+        if (count_utf8_codepoints(preview) > 400) {
+            preview = std::string(utf8_prefix_codepoints(preview, 400)) + "...";
+        }
+        return "\n\n[循环警告] 你已连续 " + std::to_string(consecutive_count_) +
+               " 次重复调用工具 `" + std::string(tool_name) + "`（参数：" + preview +
+               "）。禁止继续重复相同调用；请改变排查策略、换用其他工具，或向用户说明当前卡点并请求确认。";
+    }
+    return {};
+}
+
 std::string AiAgentSession::build_system_prompt(const IdeProjectDoc& doc, const IdeAiSettings& settings) const {
     std::string out;
     if (!knowledge_.merged_agents_md.empty()) {
@@ -3944,11 +4279,11 @@ std::string AiAgentSession::build_system_prompt(const IdeProjectDoc& doc, const 
         out += "\n";
     }
 
+    // 仅将跨步骤稳定的静态信息留在 System Prompt 前缀（确保 KV-Cache 高命中）；
+    // 窗口/程序集数量等易变状态改由每步请求尾部 <easylens_context> 动态注入。
     out += "## 当前工程摘要\n";
     out += "- 工程名：" + (doc.raw.userInfo.programName.empty() ? std::string("未命名") : doc.raw.userInfo.programName) + "\n";
     out += "- 工程类型：" + std::string(compile_target_name(doc.raw.systemInfo.target)) + "\n";
-    out += "- 窗口/页面数：" + std::to_string(doc.raw.resource.forms.size()) +
-           "，程序集数：" + std::to_string(doc.raw.program.assemblies.size()) + "\n";
     if (settings.auto_check) {
         out += "- 自动编译校验已开启：完成任何界面或代码写入后，请务必调用 `check_project` 直到错误数为 0。\n";
     }
@@ -4149,23 +4484,46 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
     user_msg.images = std::move(images);
     history_.push_back(std::move(user_msg));
 
-    const auto tool_defs = builtin_ai_tool_definitions();
+    std::vector<AiToolDefinition> tool_defs = builtin_ai_tool_definitions();
+    std::unordered_set<std::string> builtin_tool_names;
+    builtin_tool_names.reserve(tool_defs.size());
+    for (const auto& t : tool_defs) builtin_tool_names.insert(t.name);
+
+    std::unordered_set<std::string> external_tool_names;
+    if (hooks.list_external_tools) {
+        try {
+            auto ext_tools = hooks.list_external_tools(cancel);
+            for (auto& et : ext_tools) {
+                if (et.name.empty()) continue;
+                if (builtin_tool_names.find(et.name) != builtin_tool_names.end()) continue;
+                if (external_tool_names.insert(et.name).second) {
+                    tool_defs.push_back(std::move(et));
+                }
+            }
+        } catch (...) {
+            // 外部 MCP 探测异常不影响内置 AI 主流程
+        }
+    }
+
     const int32_t max_steps = std::clamp(settings.max_turns, 1, 40);
     const IdeAiModelProfile* active_prof = active_ai_profile(settings);
     const int32_t ctx_window = active_prof ? std::clamp(active_prof->context_window, 4096, 2000000) : 128000;
     const int32_t max_out_tokens = active_prof ? std::clamp(active_prof->max_tokens, 16, 65536) : 4096;
+    const int64_t auto_prune_threshold = (static_cast<int64_t>(ctx_window) * 55) / 100;
     const int64_t auto_compact_threshold = (static_cast<int64_t>(ctx_window) * 80) / 100;
 
     bool turn_snapshot_taken = false;
     std::optional<eobjparse::Project> pending_snapshot;
     bool pending_prev_dirty = false;
     bool turn_mutated = false;
+    bool force_aggressive_prune = false;
     AiTokenUsage turn_usage;
+    AiRepeatToolGuard repeat_guard;
     int32_t auto_continues = 0;
     int32_t empty_nudges = 0;
     constexpr int32_t kMaxAutoContinues = 2;
     constexpr int32_t kMaxEmptyNudges = 2;
-    constexpr int32_t kMaxTransientRetries = 2;
+    constexpr int32_t kMaxTransientRetries = 3;
 
     auto is_truncated_finish = [](std::string_view fr) -> bool {
         const std::string low = lower_ascii(trim_copy(fr));
@@ -4199,6 +4557,16 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         }
         return false;
     };
+    auto compute_retry_wait_ms = [&](int32_t retry_idx, int32_t step_idx, int32_t retry_after_ms) -> int32_t {
+        if (has_custom_completion_fn_) return 5;
+        if (retry_after_ms > 0) {
+            return std::clamp(retry_after_ms, 500, 30000);
+        }
+        const int32_t base = std::min<int32_t>(15000, 1000 * (1 << std::min<int32_t>(retry_idx, 4)));
+        // 确定性抖动（-20% .. +20%），避免雪崩重试
+        const int32_t jitter_bucket = static_cast<int32_t>(((step_idx * 37 + retry_idx * 17 + 13) % 9) - 4);
+        return std::clamp(base + (base * jitter_bucket) / 20, 500, 20000);
+    };
     auto sleep_cancellable_ms = [](int32_t ms, std::atomic<bool>* c) {
         int32_t waited = 0;
         while (waited < ms) {
@@ -4213,6 +4581,18 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         if (trimmed.empty()) return true;
         DocPtr d(yyjson_read(trimmed.data(), trimmed.size(), 0), &yyjson_doc_free);
         return d && yyjson_is_obj(yyjson_doc_get_root(d.get()));
+    };
+    auto needs_image_offload = [](const std::vector<AiChatMessage>& hist) -> bool {
+        size_t img_msgs = 0;
+        size_t total_imgs = 0;
+        size_t total_bytes = 0;
+        for (const auto& m : hist) {
+            if (m.images.empty()) continue;
+            ++img_msgs;
+            total_imgs += m.images.size();
+            for (const auto& im : m.images) total_bytes += im.base64_data.size();
+        }
+        return img_msgs > 2u || total_imgs > 6u || total_bytes > (8u * 1024u * 1024u);
     };
 
     auto commit_turn_snapshot_if_mutated = [&]() noexcept {
@@ -4244,13 +4624,32 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             return res;
         }
 
-        // 上下文超过活跃模型上限 80% 时，自动触发安全历史压缩（永不拆分工具调用对）
-        int64_t step_est_ctx = estimate_context_tokens_with_prompt(sys_prompt);
+        // Tier-2：超过 55% 上下文预算或图片超预算时，先执行免模型工具结果剪枝与旧图卸载（零 LLM 成本）
+        auto build_projected_history = [&](bool aggressive, AiContextPruneStats* out_ps) -> std::vector<AiChatMessage> {
+            const int64_t raw_est = estimate_request_tokens(sys_prompt, history_, tool_defs);
+            if (aggressive || raw_est > auto_prune_threshold || needs_image_offload(history_)) {
+                AiContextPruneOptions popts;
+                popts.aggressive = aggressive;
+                return prune_ai_messages_for_request(history_, popts, out_ps);
+            }
+            return history_;
+        };
+
+        AiContextPruneStats prune_stats{};
+        std::vector<AiChatMessage> req_history = build_projected_history(force_aggressive_prune, &prune_stats);
+        int64_t step_est_ctx = estimate_request_tokens(sys_prompt, req_history, tool_defs);
+        if ((prune_stats.pruned_tool_results > 0 || prune_stats.offloaded_images > 0) && callbacks.on_status) {
+            callbacks.on_status("已自动折叠较早工具输出/卸载旧图以节省上下文（约 " +
+                                std::to_string(step_est_ctx) + " tokens）…");
+        }
+
+        // Tier-3：即使经过免模型剪枝后仍超过 80% 上下文窗口，才触发 LLM 历史摘要压缩
         if (step_est_ctx > auto_compact_threshold && history_.size() >= 4) {
             if (callbacks.on_status) callbacks.on_status("上下文接近上限，正在自动压缩较早对话历史…");
             std::string auto_summary;
             if (compact_history(settings, &auto_summary, cancel)) {
-                step_est_ctx = estimate_context_tokens_with_prompt(sys_prompt);
+                req_history = build_projected_history(force_aggressive_prune, nullptr);
+                step_est_ctx = estimate_request_tokens(sys_prompt, req_history, tool_defs);
                 if (callbacks.on_status) {
                     callbacks.on_status("已自动压缩较早对话历史（当前约 " + std::to_string(step_est_ctx) + " tokens）。");
                 }
@@ -4271,17 +4670,35 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             callbacks.on_status("正在思考（第 " + std::to_string(step + 1) + " 步）…");
         }
 
+        std::string dynamic_ctx;
+        run_in_host(hooks, [&] {
+            dynamic_ctx = build_dynamic_project_context(doc, external_tool_names.size());
+        });
+
+        auto populate_request_messages = [&](AiCompletionRequest& target_req,
+                                             const std::vector<AiChatMessage>& projected) {
+            target_req.messages.clear();
+            target_req.messages.reserve(projected.size() + 1);
+            AiChatMessage sys_msg;
+            sys_msg.role = AiMessageRole::System;
+            sys_msg.content = sys_prompt;
+            target_req.messages.push_back(std::move(sys_msg));
+            for (const auto& h : projected) target_req.messages.push_back(h);
+            // 动态工程状态仅挂在请求尾部（不污染 System Prompt 前缀，最大化 KV-Cache 命中率）
+            if (!dynamic_ctx.empty() && target_req.messages.size() > 1u) {
+                auto& tail = target_req.messages.back();
+                if (tail.role == AiMessageRole::User || tail.role == AiMessageRole::Tool) {
+                    tail.content += dynamic_ctx;
+                }
+            }
+        };
+
         AiCompletionRequest req;
         req.settings = settings;
         req.tools = tool_defs;
         req.stream = true;
         req.max_tokens = max_out_tokens;
-        req.messages.reserve(history_.size() + 1);
-        AiChatMessage sys_msg;
-        sys_msg.role = AiMessageRole::System;
-        sys_msg.content = sys_prompt;
-        req.messages.push_back(std::move(sys_msg));
-        for (const auto& h : history_) req.messages.push_back(h);
+        populate_request_messages(req, req_history);
 
         bool step_emitted_visible_text = false;
         AiStreamCallbacks stream_cbs;
@@ -4299,7 +4716,8 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         };
 
         AiCompletionResponse resp;
-        for (int32_t retry_idx = 0; retry_idx <= kMaxTransientRetries; ++retry_idx) {
+        bool overflow_recovered = false;
+        for (int32_t retry_idx = 0; retry_idx <= kMaxTransientRetries; ) {
             step_emitted_visible_text = false;
             resp = completion_fn_(req, stream_cbs, cancel);
 
@@ -4314,12 +4732,36 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             }
 
             if (resp.ok || resp.cancelled || (cancel && cancel->load())) break;
-            // 若尚未向界面吐出可见正文，且属于可恢复的网络波动/429/5xx/中途静默断流，则自动退避重试
+
+            // 响应式上下文超限自愈：遇到 400/413 context_length_exceeded 时，自动激进剪枝/压缩历史并重试一次
+            if (!step_emitted_visible_text && !overflow_recovered &&
+                is_ai_context_overflow_error(resp.http_status, resp.error)) {
+                overflow_recovered = true;
+                force_aggressive_prune = true;
+                if (callbacks.on_status) {
+                    callbacks.on_status("上下文超出模型上限，正在自动裁剪工具输出并压缩历史后重试…");
+                }
+                if (history_.size() >= 3) {
+                    std::string ovf_summary;
+                    (void)compact_history(settings, &ovf_summary, cancel);
+                    if (cancel && cancel->load()) {
+                        resp.cancelled = true;
+                        break;
+                    }
+                }
+                req_history = build_projected_history(true, nullptr);
+                step_est_ctx = estimate_request_tokens(sys_prompt, req_history, tool_defs);
+                populate_request_messages(req, req_history);
+                continue;
+            }
+
+            // 若尚未向界面吐出可见正文，且属于可恢复的网络波动/429/5xx/中途静默断流，则按 Retry-After 或抖动指数退避重试
             if (!step_emitted_visible_text && is_transient_failure(resp) && retry_idx < kMaxTransientRetries) {
-                const int32_t wait_ms = (retry_idx == 0) ? 1500 : 3500;
+                const int32_t wait_ms = compute_retry_wait_ms(retry_idx, step, resp.retry_after_ms);
+                ++retry_idx;
                 if (callbacks.on_status) {
                     callbacks.on_status("网络或服务端波动，正在自动重试（第 " +
-                                        std::to_string(retry_idx + 1) + "/" +
+                                        std::to_string(retry_idx) + "/" +
                                         std::to_string(kMaxTransientRetries) + " 次）…");
                 }
                 sleep_cancellable_ms(wait_ms, cancel);
@@ -4473,10 +4915,23 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
 
             // 若工具参数 JSON 因单次 max_tokens 截断而不完整，直接返回明确的自愈提示让模型拆分重试
             AiToolExecutionResult exec_res;
+            std::vector<AiImageAttachment> ext_images;
             if (truncated && !is_valid_json_object(tc.arguments_json)) {
                 exec_res.ok = false;
                 exec_res.result_json = make_error_json(
                     "工具参数 JSON 因单次 max_tokens 输出截断而不完整，请将改动拆分为更小的单次写入或精简参数后重试。");
+            } else if ((external_tool_names.find(tc.name) != external_tool_names.end() ||
+                        tc.name.starts_with("mcp__")) &&
+                       hooks.execute_external_tool) {
+                try {
+                    exec_res = hooks.execute_external_tool(tc.name, tc.arguments_json, ext_images, cancel);
+                } catch (const std::exception& e) {
+                    exec_res.ok = false;
+                    exec_res.result_json = make_error_json(std::string("外部 MCP 工具执行异常：") + e.what());
+                } catch (...) {
+                    exec_res.ok = false;
+                    exec_res.result_json = make_error_json("外部 MCP 工具执行发生未知异常。");
+                }
             } else {
                 // 每轮首次写工具前，在宿主线程留存整轮原子工程快照，支持一键整轮撤销。
                 if (!turn_snapshot_taken && is_ai_write_tool(tc.name)) {
@@ -4494,15 +4949,31 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
                 res.project_modified = true;
             }
 
+            // Tier-1 超大单次工具输出首尾安全截断，防止单条巨型响应撑爆上下文
+            const std::string capped_result = truncate_ai_tool_output_utf8(exec_res.result_json);
+
             if (callbacks.on_tool_finish) {
-                callbacks.on_tool_finish(tc.id, tc.name, exec_res.ok, exec_res.result_json);
+                callbacks.on_tool_finish(tc.id, tc.name, exec_res.ok, capped_result);
             }
 
             AiChatMessage tool_msg;
             tool_msg.role = AiMessageRole::Tool;
             tool_msg.tool_call_id = tc.id;
             tool_msg.tool_name = tc.name;
-            tool_msg.content = exec_res.result_json;
+            tool_msg.content = capped_result;
+
+            // 重复工具调用循环守卫：连续相同工具+参数达到 3/5/8 次时逐级注入纠偏提醒
+            const std::string loop_reminder = repeat_guard.record_and_maybe_remind(tc.name, tc.arguments_json);
+            if (!loop_reminder.empty()) {
+                tool_msg.content += loop_reminder;
+            }
+
+            // 外部 MCP 工具返回的图片观察（当活跃模型支持视觉时自动附加）
+            if (!ext_images.empty() && active_prof && active_prof->supports_vision) {
+                for (auto& img : ext_images) {
+                    if (!img.base64_data.empty()) tool_msg.images.push_back(std::move(img));
+                }
+            }
 
             // 当活跃模型具备视觉能力且 capture_designer_preview 成功时，自动附带预览截图供模型目视检查 UI 布局
             if (exec_res.ok && tc.name == "capture_designer_preview" && active_prof && active_prof->supports_vision) {

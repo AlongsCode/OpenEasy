@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -208,6 +209,7 @@ struct IdeGeneralSettings {
     bool        light_theme_explicit = false;             // settings.json 中是否显式保存过 ui.lightTheme
     bool        dsl_source_collapsed = false;             // .ui.ez 源码侧栏是否收起（跨启动记住）
     std::string toolbox_view_mode = "list";               // 窗口组件箱视图："list" / "icon" / "tile"
+    std::string tree_icon_style = "classic";              // 程序树与页签图标风格："classic" (彩色经典默认) / "phosphor" (单色线框)
     double      right_dock_share = 0.235;                 // 右侧停靠组（窗口组件箱 / AI 助手）宽度占比
     std::string window_placement;                         // 主窗最大化状态、工作区原点、相对位置、普通尺寸与 DPI
     std::string dock_layout;                              // 完整停靠布局快照（停靠树、分组、选中页签、悬浮窗）
@@ -343,32 +345,48 @@ bool save_ide_lib_meta_cache(const std::unordered_map<std::string, IdeLibCacheEn
                              std::string* out_error = nullptr,
                              const std::string& cache_path_override_utf8 = {});
 
+// ---- 外部 MCP (stdio CLI) 工具服务配置（兼容标准 {"mcpServers":{...}} 协议，作为内置 AI 的可扩展工具源） ----
+struct IdeAiMcpServerConfig {
+    std::string                        id;          // 唯一短名（字母/数字/下划线/短横），工具名为 mcp__<id>__<tool>
+    std::string                        command;     // 可执行程序或命令名（如 npx / uvx / python / node / 绝对路径）
+    std::vector<std::string>           args;        // 启动参数
+    std::map<std::string, std::string> env;         // 附加环境变量（覆盖继承的当前进程环境）
+    std::string                        cwd;         // 工作目录（留空则默认当前工程目录）
+    bool                               enabled = true;
+    int32_t                            timeout_ms = 30000; // 单次工具调用超时（5000..180000 ms）
+
+    bool operator==(const IdeAiMcpServerConfig&) const = default;
+};
+
 // ---- 内置 AI Agent 通用协议配置（持久化到 settings.json 的 "ai" 节） ----------
 struct IdeAiModelProfile {
     std::string id;                         // 稳定唯一标识（如 "default" 或 "profile_1"）
     std::string name;                       // 显示名称（如 "DeepSeek" / "Claude Sonnet"）
     std::string protocol = "openai_compat"; // "openai_compat" (/chat/completions), "anthropic" (/messages), 或 "openai_responses" (/responses)
-    std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://127.0.0.1:11434/v1"
+    std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://192.168.1.x:11434/v1"
     std::string api_key;                    // 留空时运行期回退环境变量 EASYCORE_AI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
     std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"
     int32_t     context_window = 128000;    // 上下文窗口上限（token），限制 4096..2000000
     int32_t     max_tokens = 8192;          // 单次最大输出 token，限制 16..65536
     bool        supports_vision = false;    // 是否支持多模态图片输入
+    bool        allow_insecure_http = false;// 允许公网明文 http://（localhost 与局域网/私网地址已默认放行）
 
     bool operator==(const IdeAiModelProfile&) const = default;
 };
 
 struct IdeAiSettings {
     std::string protocol = "openai_compat"; // 与当前激活预设镜像同步，保持旧调用方 100% 兼容
-    std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://127.0.0.1:11434/v1"
+    std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://192.168.1.x:11434/v1"
     std::string api_key;                    // 留空时运行期回退环境变量 EASYCORE_AI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
     std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"
     int32_t     max_turns = 32;             // 限制 1..40
     double      temperature = 0.2;          // 限制 0.0..2.0
     bool        auto_check = true;          // 写完代码/UI 后自动提示/执行编译校验
+    bool        allow_insecure_http = false;// 与当前激活预设镜像同步
 
-    std::vector<IdeAiModelProfile> profiles;
-    std::string                    active_profile_id;
+    std::vector<IdeAiModelProfile>    profiles;
+    std::string                       active_profile_id;
+    std::vector<IdeAiMcpServerConfig> mcp_servers;
 
     bool operator==(const IdeAiSettings&) const = default;
 };
@@ -378,6 +396,19 @@ const IdeAiModelProfile* active_ai_profile(const IdeAiSettings& settings) noexce
 bool switch_active_ai_profile(IdeAiSettings& settings, std::string_view id_or_name);
 
 void sync_ai_settings_active_fields(IdeAiSettings& settings);
+
+std::string normalize_ai_mcp_server_id(std::string_view raw);
+
+bool parse_ai_mcp_servers_json(std::string_view json_utf8,
+                               std::vector<IdeAiMcpServerConfig>& out_servers,
+                               std::string* out_error = nullptr);
+
+std::string format_ai_mcp_servers_json(const std::vector<IdeAiMcpServerConfig>& servers);
+
+// 合并 settings.json 中的全局 MCP 配置与工程目录下可选的 .easylens/mcp.json / mcp.json（同名服务后者覆盖前者）
+std::vector<IdeAiMcpServerConfig> load_effective_ai_mcp_servers(
+    const IdeAiSettings& settings,
+    std::string_view project_dir_utf8 = {});
 
 IdeAiSettings load_ide_ai_settings(const std::string& path_override_utf8 = {});
 

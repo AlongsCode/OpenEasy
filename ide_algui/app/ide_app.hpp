@@ -1325,6 +1325,7 @@ void select_doc_tab(IdeApp& app, int32_t tab_idx);
 void reveal_and_select_doc_tab(IdeApp& app, int32_t tab_idx);
 void apply_ide_theme(IdeApp& app);
 void toggle_ide_theme(IdeApp& app);
+void rebuild_ide_icon_tables(IdeApp& app);
 
 struct ThemeWormSlot {
     std::string id;          // "__dark__", "__light__", "custom:<name>", or "__more__"

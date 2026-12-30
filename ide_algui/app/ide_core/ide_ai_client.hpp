@@ -86,6 +86,7 @@ struct AiCompletionResponse {
     bool                    ok = false;
     bool                    cancelled = false;
     int32_t                 http_status = 0;
+    int32_t                 retry_after_ms = 0; // HTTP Retry-After 提示（毫秒，0 表示服务端未返回）
     std::string             text;
     std::string             reasoning;
     std::vector<AiToolCall> tool_calls;
@@ -105,11 +106,23 @@ struct AiParsedEndpoint {
     std::string error;
 };
 
-// 解析并校验 AI 服务地址（远端强制 HTTPS；仅 localhost / 127.0.0.1 / [::1] 允许 HTTP；自动补齐端点后缀）
-AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol protocol);
+// 判断主机是否属于环回/局域网/私网/单标签内网地址（免 HTTPS 强制，且默认直连不走代理）
+bool is_local_or_private_ai_host(std::string_view host) noexcept;
+
+// 判断该主机是否应绕过代理（私网/环回自动绕过，同时遵循 NO_PROXY / no_proxy）
+bool should_bypass_ai_proxy(std::string_view host,
+                            uint16_t port = 0,
+                            std::string_view no_proxy_override = {});
+
+// 解析并校验 AI 服务地址（环回与局域网/私网地址直接允许 HTTP；公网默认强制 HTTPS，allow_insecure_http=true 时放行）
+AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url,
+                                     AiProtocol protocol,
+                                     bool allow_insecure_http = false);
 
 // 解析并校验 AI 模型列表端点（自动转换为 .../models）
-AiParsedEndpoint resolve_ai_models_endpoint(std::string_view base_url, AiProtocol protocol);
+AiParsedEndpoint resolve_ai_models_endpoint(std::string_view base_url,
+                                            AiProtocol protocol,
+                                            bool allow_insecure_http = false);
 
 // 解析 GET /models 响应 JSON（兼容 OpenAI / Anthropic data[].id 与 Ollama models[].name）
 bool parse_ai_models_response_json(std::string_view response_body,

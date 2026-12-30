@@ -41,8 +41,55 @@ std::string lower_ascii(std::string_view sv) {
     return out;
 }
 
-bool is_loopback_host(std::string_view host_lower) noexcept {
-    return host_lower == "localhost" || host_lower == "127.0.0.1" || host_lower == "[::1]" || host_lower == "::1";
+bool parse_ipv4_octets(std::string_view s, uint8_t out[4]) noexcept {
+    if (s.empty()) return false;
+    size_t pos = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (pos >= s.size()) return false;
+        const size_t dot = (i < 3) ? s.find('.', pos) : s.size();
+        if (dot == std::string_view::npos || dot == pos) return false;
+        if (i == 3 && s.find('.', pos) != std::string_view::npos) return false;
+        const std::string_view part = s.substr(pos, dot - pos);
+        if (part.size() > 3) return false;
+        uint32_t val = 0;
+        for (char c : part) {
+            if (c < '0' || c > '9') return false;
+            val = val * 10u + static_cast<uint32_t>(c - '0');
+        }
+        if (val > 255u) return false;
+        out[i] = static_cast<uint8_t>(val);
+        pos = dot + 1;
+    }
+    return true;
+}
+
+bool is_private_or_loopback_ipv4(const uint8_t ip[4]) noexcept {
+    if (ip[0] == 127) return true;                                  // 127.0.0.0/8 loopback
+    if (ip[0] == 10) return true;                                   // 10.0.0.0/8 RFC1918
+    if (ip[0] == 192 && ip[1] == 168) return true;                  // 192.168.0.0/16 RFC1918
+    if (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) return true;    // 172.16.0.0/12 RFC1918
+    if (ip[0] == 169 && ip[1] == 254) return true;                  // 169.254.0.0/16 link-local
+    if (ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127) return true;   // 100.64.0.0/10 CGNAT / Tailscale
+    return false;
+}
+
+bool is_single_label_hostname(std::string_view host_low) noexcept {
+    if (host_low.empty() || host_low.size() > 63) return false;
+    if (host_low.find('.') != std::string_view::npos || host_low.find(':') != std::string_view::npos) {
+        return false;
+    }
+    if (host_low.front() == '-' || host_low.back() == '-') return false;
+    for (unsigned char c : host_low) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool effective_allow_insecure_http(const IdeAiSettings& settings) noexcept {
+    if (settings.allow_insecure_http) return true;
+    const IdeAiModelProfile* active = active_ai_profile(settings);
+    return active && active->allow_insecure_http;
 }
 
 bool has_forbidden_url_char(std::string_view sv) noexcept {
@@ -424,7 +471,105 @@ const char* ai_protocol_name(AiProtocol protocol) noexcept {
     }
 }
 
-AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol protocol) {
+bool is_local_or_private_ai_host(std::string_view host) noexcept {
+    std::string h = lower_ascii(trim_copy(host));
+    if (h.size() >= 2 && h.front() == '[' && h.back() == ']') {
+        h = h.substr(1, h.size() - 2);
+    }
+    while (!h.empty() && h.back() == '.') h.pop_back();
+    if (h.empty()) return false;
+
+    if (h == "localhost" || h.ends_with(".localhost") || h == "::1" || h == "0:0:0:0:0:0:0:1") {
+        return true;
+    }
+    uint8_t ip4[4]{};
+    if (parse_ipv4_octets(h, ip4)) {
+        return is_private_or_loopback_ipv4(ip4);
+    }
+    if (h.find(':') != std::string::npos) {
+        if (h.starts_with("::ffff:")) {
+            const std::string_view tail = std::string_view(h).substr(7);
+            if (parse_ipv4_octets(tail, ip4)) return is_private_or_loopback_ipv4(ip4);
+        }
+        // IPv6 ULA (fc00::/7) 与链路本地 (fe80::/10)
+        if (h.size() >= 2 && h[0] == 'f' && (h[1] == 'c' || h[1] == 'd')) return true;
+        if (h.size() >= 3 && h[0] == 'f' && h[1] == 'e' &&
+            (h[2] == '8' || h[2] == '9' || h[2] == 'a' || h[2] == 'b')) {
+            return true;
+        }
+        return false;
+    }
+    if (h.ends_with(".local") || h.ends_with(".lan") || h.ends_with(".internal") ||
+        h.ends_with(".home.arpa") || h.ends_with(".intranet")) {
+        return true;
+    }
+    // 无点单标签主机名（如 Docker / 内网 DNS：ollama、vllm、gpu-server）
+    return is_single_label_hostname(h);
+}
+
+bool should_bypass_ai_proxy(std::string_view host,
+                            uint16_t port,
+                            std::string_view no_proxy_override) {
+    if (is_local_or_private_ai_host(host)) return true;
+
+    std::string raw_np;
+    if (!no_proxy_override.empty()) {
+        raw_np = std::string(no_proxy_override);
+    } else {
+        raw_np = get_env_utf8_local("NO_PROXY");
+        if (raw_np.empty()) raw_np = get_env_utf8_local("no_proxy");
+    }
+    if (raw_np.empty()) return false;
+
+    std::string h = lower_ascii(trim_copy(host));
+    if (h.size() >= 2 && h.front() == '[' && h.back() == ']') {
+        h = h.substr(1, h.size() - 2);
+    }
+    if (h.empty()) return false;
+
+    size_t pos = 0;
+    while (pos <= raw_np.size()) {
+        size_t comma = raw_np.find(',', pos);
+        if (comma == std::string::npos) comma = raw_np.size();
+        std::string item = lower_ascii(trim_copy(std::string_view(raw_np).substr(pos, comma - pos)));
+        pos = comma + 1;
+        if (item.empty()) continue;
+        if (item == "*") return true;
+
+        std::string pat_host = item;
+        uint16_t pat_port = 0;
+        if (!pat_host.empty() && pat_host.front() == '[') {
+            const size_t rb = pat_host.find(']');
+            if (rb != std::string::npos) {
+                std::string rest = pat_host.substr(rb + 1);
+                pat_host = pat_host.substr(1, rb - 1);
+                if (rest.size() > 1 && rest.front() == ':') {
+                    try { pat_port = static_cast<uint16_t>(std::stoul(rest.substr(1))); } catch (...) {}
+                }
+            }
+        } else if (const size_t colon = pat_host.rfind(':'); colon != std::string::npos &&
+                   pat_host.find(':') == colon) {
+            try { pat_port = static_cast<uint16_t>(std::stoul(pat_host.substr(colon + 1))); } catch (...) {}
+            pat_host.resize(colon);
+        }
+        if (pat_port != 0 && port != 0 && pat_port != port) continue;
+        if (pat_host.empty()) continue;
+        if (pat_host.front() == '.') {
+            if (h.ends_with(pat_host) || h == pat_host.substr(1)) return true;
+        } else {
+            if (h == pat_host) return true;
+            if (h.size() > pat_host.size() && h.ends_with(pat_host) &&
+                h[h.size() - pat_host.size() - 1] == '.') {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url,
+                                     AiProtocol protocol,
+                                     bool allow_insecure_http) {
     AiParsedEndpoint out;
     const std::string trimmed = trim_copy(base_url);
     if (trimmed.empty()) {
@@ -438,7 +583,7 @@ AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol proto
 
     const size_t scheme_pos = trimmed.find("://");
     if (scheme_pos == std::string::npos) {
-        out.error = "接口地址缺少协议头（仅支持 https:// 或本地 http://localhost）。";
+        out.error = "接口地址缺少协议头（请以 https:// 或 http:// 开头）。";
         return out;
     }
     const std::string scheme = lower_ascii(std::string_view(trimmed).substr(0, scheme_pos));
@@ -447,7 +592,7 @@ AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol proto
     } else if (scheme == "http") {
         out.is_https = false;
     } else {
-        out.error = "不支持的协议头：" + scheme + "（仅支持 https:// 或本地 http://）。";
+        out.error = "不支持的协议头：" + scheme + "（仅支持 https:// 或 http://）。";
         return out;
     }
 
@@ -496,8 +641,8 @@ AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol proto
         return out;
     }
     const std::string host_low = lower_ascii(host);
-    if (!out.is_https && !is_loopback_host(host_low)) {
-        out.error = "出于安全要求，远端 AI 接口必须使用 https://（仅 localhost / 127.0.0.1 / [::1] 允许 http://）。";
+    if (!out.is_https && !allow_insecure_http && !is_local_or_private_ai_host(host_low)) {
+        out.error = "出于安全要求，公网 AI 接口默认需使用 https://（localhost 与 192.168.x.x / 10.x.x.x / 172.16-31.x.x 等局域网地址已直接允许 http://；若确需公网明文反代，请在设置中勾选「允许公网明文 HTTP」）。";
         return out;
     }
 
@@ -566,8 +711,10 @@ AiParsedEndpoint resolve_ai_endpoint(std::string_view base_url, AiProtocol proto
     return out;
 }
 
-AiParsedEndpoint resolve_ai_models_endpoint(std::string_view base_url, AiProtocol protocol) {
-    AiParsedEndpoint ep = resolve_ai_endpoint(base_url, protocol);
+AiParsedEndpoint resolve_ai_models_endpoint(std::string_view base_url,
+                                            AiProtocol protocol,
+                                            bool allow_insecure_http) {
+    AiParsedEndpoint ep = resolve_ai_endpoint(base_url, protocol, allow_insecure_http);
     if (!ep.valid) return ep;
 
     // 剥离 query，仅替换路径尾部端点为 /models
@@ -891,6 +1038,14 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
     };
 
     if (proto == AiProtocol::OpenAiCompat) {
+        // 仅保留“最后一条 User 消息之后”的同轮工具链 reasoning_content（兼容 DeepSeek 思考模式工具续接），
+        // 跨轮历史思考链在序列化层自动剥离，避免污染上下文并保持 KV-Cache 稳定（不修改持久化 history_）。
+        size_t last_user_idx = std::string::npos;
+        for (size_t idx = 0; idx < req.messages.size(); ++idx) {
+            if (req.messages[idx].role == AiMessageRole::User) {
+                last_user_idx = idx;
+            }
+        }
         yyjson_mut_val* msgs = yyjson_mut_obj_add_arr(mdoc.get(), root, "messages");
         size_t i = 0;
         while (i < req.messages.size()) {
@@ -941,7 +1096,8 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                 yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
             }
             if (m.role == AiMessageRole::Assistant && !m.tool_calls.empty()) {
-                if (!m.reasoning_content.empty()) {
+                const bool in_current_turn = (last_user_idx == std::string::npos) || (i > last_user_idx);
+                if (in_current_turn && !m.reasoning_content.empty()) {
                     yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "reasoning_content",
                                                m.reasoning_content.data(), m.reasoning_content.size());
                 }
@@ -1063,7 +1219,14 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
             }
         }
     } else {
-        // Anthropic /messages 协议：提取 system 到顶层字段，连续 Tool/User 合并为单条 user 消息避免连续 user 触发 400。
+        // Anthropic /messages 协议：提取 system 到顶层字段并启用 ephemeral prompt caching 断点，
+        // 连续 Tool/User 合并为单条 user 消息避免连续 user 触发 400。
+        auto attach_ephemeral_cache = [&](yyjson_mut_val* target_obj) {
+            if (!target_obj || !yyjson_mut_is_obj(target_obj)) return;
+            yyjson_mut_val* cc = yyjson_mut_obj_add_obj(mdoc.get(), target_obj, "cache_control");
+            yyjson_mut_obj_add_str(mdoc.get(), cc, "type", "ephemeral");
+        };
+
         std::string system_text;
         for (const auto& m : req.messages) {
             if (m.role == AiMessageRole::System && !m.content.empty()) {
@@ -1072,10 +1235,15 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
             }
         }
         if (!system_text.empty()) {
-            yyjson_mut_obj_add_strncpy(mdoc.get(), root, "system", system_text.data(), system_text.size());
+            yyjson_mut_val* sys_arr = yyjson_mut_obj_add_arr(mdoc.get(), root, "system");
+            yyjson_mut_val* sys_blk = yyjson_mut_arr_add_obj(mdoc.get(), sys_arr);
+            yyjson_mut_obj_add_str(mdoc.get(), sys_blk, "type", "text");
+            yyjson_mut_obj_add_strncpy(mdoc.get(), sys_blk, "text", system_text.data(), system_text.size());
+            attach_ephemeral_cache(sys_blk);
         }
 
         yyjson_mut_val* msgs = yyjson_mut_obj_add_arr(mdoc.get(), root, "messages");
+        std::vector<yyjson_mut_val*> user_msg_objs;
         size_t i = 0;
         while (i < req.messages.size()) {
             const auto& m = req.messages[i];
@@ -1098,6 +1266,7 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                     yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), msgs);
                     yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "user");
                     yyjson_mut_obj_add_strncpy(mdoc.get(), obj, "content", m.content.data(), m.content.size());
+                    user_msg_objs.push_back(obj);
                     ++i;
                     continue;
                 }
@@ -1105,6 +1274,7 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
                 yyjson_mut_val* obj = yyjson_mut_arr_add_obj(mdoc.get(), msgs);
                 yyjson_mut_obj_add_str(mdoc.get(), obj, "role", "user");
                 yyjson_mut_val* content_arr = yyjson_mut_obj_add_arr(mdoc.get(), obj, "content");
+                user_msg_objs.push_back(obj);
                 while (i < req.messages.size()) {
                     const auto& cur = req.messages[i];
                     if (cur.role == AiMessageRole::System) { ++i; continue; }
@@ -1164,14 +1334,33 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
             }
             ++i;
         }
+        // 多轮对话时在倒数第 2 条 user 消息末尾放置缓存断点，命中前缀 KV Cache
+        if (user_msg_objs.size() >= 2u) {
+            yyjson_mut_val* cache_u = user_msg_objs[user_msg_objs.size() - 2u];
+            yyjson_mut_val* cval = yyjson_mut_obj_get(cache_u, "content");
+            if (yyjson_mut_is_arr(cval) && yyjson_mut_arr_size(cval) > 0) {
+                attach_ephemeral_cache(yyjson_mut_arr_get_last(cval));
+            } else if (yyjson_mut_is_str(cval)) {
+                const std::string txt(yyjson_mut_get_str(cval), yyjson_mut_get_len(cval));
+                yyjson_mut_obj_remove_key(cache_u, "content");
+                yyjson_mut_val* carr = yyjson_mut_obj_add_arr(mdoc.get(), cache_u, "content");
+                yyjson_mut_val* tb = yyjson_mut_arr_add_obj(mdoc.get(), carr);
+                yyjson_mut_obj_add_str(mdoc.get(), tb, "type", "text");
+                yyjson_mut_obj_add_strncpy(mdoc.get(), tb, "text", txt.data(), txt.size());
+                attach_ephemeral_cache(tb);
+            }
+        }
         if (!req.tools.empty()) {
             yyjson_mut_val* tools = yyjson_mut_obj_add_arr(mdoc.get(), root, "tools");
+            yyjson_mut_val* last_tool = nullptr;
             for (const auto& t : req.tools) {
                 yyjson_mut_val* tobj = yyjson_mut_arr_add_obj(mdoc.get(), tools);
                 yyjson_mut_obj_add_strncpy(mdoc.get(), tobj, "name", t.name.data(), t.name.size());
                 yyjson_mut_obj_add_strncpy(mdoc.get(), tobj, "description", t.description.data(), t.description.size());
                 add_parsed_schema(tobj, "input_schema", t.parameters_json);
+                last_tool = tobj;
             }
+            attach_ephemeral_cache(last_tool);
         }
     }
 
@@ -1981,7 +2170,8 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
     }
 
     const AiProtocol proto = parse_ai_protocol(req.settings.protocol);
-    const AiParsedEndpoint ep = resolve_ai_endpoint(req.settings.base_url, proto);
+    const AiParsedEndpoint ep = resolve_ai_endpoint(
+        req.settings.base_url, proto, effective_allow_insecure_http(req.settings));
     if (!ep.valid) {
         resp.error = ep.error;
         return resp;
@@ -2032,18 +2222,27 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
     return resp;
 #else
     using Http = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
-    const bool is_loopback = is_loopback_host(lower_ascii(ep.host));
+    const bool bypass_proxy = should_bypass_ai_proxy(ep.host, ep.port);
     std::wstring proxy_w;
-    if (!is_loopback) {
-        if (std::string penv = trim_copy(get_env_utf8_local("HTTPS_PROXY"));
-            !penv.empty() && penv.starts_with("http://") && penv.find('@') == std::string::npos) {
-            penv.erase(0, 7);
-            while (!penv.empty() && penv.back() == '/') penv.pop_back();
-            proxy_w = utf8_to_wide(penv);
+    if (!bypass_proxy) {
+        const char* env_keys[2] = {
+            ep.is_https ? "HTTPS_PROXY" : "HTTP_PROXY",
+            ep.is_https ? "https_proxy" : "http_proxy",
+        };
+        for (const char* ek : env_keys) {
+            std::string penv = trim_copy(get_env_utf8_local(ek));
+            if (!penv.empty() && penv.starts_with("http://") && penv.find('@') == std::string::npos) {
+                penv.erase(0, 7);
+                while (!penv.empty() && penv.back() == '/') penv.pop_back();
+                if (!penv.empty()) {
+                    proxy_w = utf8_to_wide(penv);
+                    break;
+                }
+            }
         }
     }
 
-    const DWORD access_type = is_loopback
+    const DWORD access_type = bypass_proxy
                                   ? WINHTTP_ACCESS_TYPE_NO_PROXY
                                   : (proxy_w.empty() ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
                                                      : WINHTTP_ACCESS_TYPE_NAMED_PROXY);
@@ -2139,6 +2338,30 @@ AiCompletionResponse stream_ai_completion(const AiCompletionRequest& req,
     resp.http_status = static_cast<int32_t>(status_code);
 
     if (status_code < 200 || status_code >= 300) {
+        wchar_t ra_buf[64]{};
+        DWORD ra_len = sizeof(ra_buf);
+        if (WinHttpQueryHeaders(raw_request, WINHTTP_QUERY_RETRY_AFTER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, ra_buf, &ra_len,
+                                WINHTTP_NO_HEADER_INDEX) != FALSE && ra_len > 0) {
+            std::string ra_ascii;
+            const size_t wchars = ra_len / sizeof(wchar_t);
+            for (size_t wi = 0; wi < wchars && ra_buf[wi] != L'\0'; ++wi) {
+                if (ra_buf[wi] < 0x80) ra_ascii.push_back(static_cast<char>(ra_buf[wi]));
+            }
+            const std::string ra_trim = trim_copy(ra_ascii);
+            bool all_digits = !ra_trim.empty();
+            for (char c : ra_trim) {
+                if (c < '0' || c > '9') { all_digits = false; break; }
+            }
+            if (all_digits) {
+                try {
+                    const long long secs = std::stoll(ra_trim);
+                    if (secs > 0) {
+                        resp.retry_after_ms = static_cast<int32_t>(std::min<long long>(secs * 1000LL, 60000LL));
+                    }
+                } catch (...) {}
+            }
+        }
         std::string err_body;
         std::vector<char> buf(16 * 1024);
         while (err_body.size() < 64u * 1024u) {
@@ -2258,7 +2481,8 @@ bool fetch_ai_models(const IdeAiSettings& settings,
     }
 
     const AiProtocol proto = parse_ai_protocol(settings.protocol);
-    const AiParsedEndpoint ep = resolve_ai_models_endpoint(settings.base_url, proto);
+    const AiParsedEndpoint ep = resolve_ai_models_endpoint(
+        settings.base_url, proto, effective_allow_insecure_http(settings));
     if (!ep.valid) {
         out_error = ep.error;
         return false;
@@ -2286,18 +2510,27 @@ bool fetch_ai_models(const IdeAiSettings& settings,
     return false;
 #else
     using Http = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
-    const bool is_loopback = is_loopback_host(lower_ascii(ep.host));
+    const bool bypass_proxy = should_bypass_ai_proxy(ep.host, ep.port);
     std::wstring proxy_w;
-    if (!is_loopback) {
-        if (std::string penv = trim_copy(get_env_utf8_local("HTTPS_PROXY"));
-            !penv.empty() && penv.starts_with("http://") && penv.find('@') == std::string::npos) {
-            penv.erase(0, 7);
-            while (!penv.empty() && penv.back() == '/') penv.pop_back();
-            proxy_w = utf8_to_wide(penv);
+    if (!bypass_proxy) {
+        const char* env_keys[2] = {
+            ep.is_https ? "HTTPS_PROXY" : "HTTP_PROXY",
+            ep.is_https ? "https_proxy" : "http_proxy",
+        };
+        for (const char* ek : env_keys) {
+            std::string penv = trim_copy(get_env_utf8_local(ek));
+            if (!penv.empty() && penv.starts_with("http://") && penv.find('@') == std::string::npos) {
+                penv.erase(0, 7);
+                while (!penv.empty() && penv.back() == '/') penv.pop_back();
+                if (!penv.empty()) {
+                    proxy_w = utf8_to_wide(penv);
+                    break;
+                }
+            }
         }
     }
 
-    const DWORD access_type = is_loopback
+    const DWORD access_type = bypass_proxy
                                   ? WINHTTP_ACCESS_TYPE_NO_PROXY
                                   : (proxy_w.empty() ? WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
                                                      : WINHTTP_ACCESS_TYPE_NAMED_PROXY);
@@ -2425,7 +2658,8 @@ bool test_ai_connection(const IdeAiSettings& settings,
                         std::string& out_message,
                         std::atomic<bool>* cancel) {
     const AiProtocol proto = parse_ai_protocol(settings.protocol);
-    const AiParsedEndpoint ep = resolve_ai_endpoint(settings.base_url, proto);
+    const AiParsedEndpoint ep = resolve_ai_endpoint(
+        settings.base_url, proto, effective_allow_insecure_http(settings));
     if (!ep.valid) {
         out_message = ep.error;
         return false;

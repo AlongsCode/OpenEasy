@@ -52,6 +52,12 @@ struct AiLocalModuleInfo {
     bool        is_legacy = false;
 };
 
+struct AiToolExecutionResult {
+    bool        ok = false;
+    bool        mutated_project = false;
+    std::string result_json;
+};
+
 struct AiHostHooks {
     std::function<void(std::function<void()>)> run_on_ui_thread;
     std::function<bool(size_t form_idx,
@@ -92,19 +98,71 @@ struct AiHostHooks {
     // 读取 Win32 窗体各控件实时 FNE 属性（供 read_form_ui 回显标题/内容/边框等真实值）
     std::function<bool(size_t form_idx,
                        std::vector<std::vector<std::pair<std::string, std::string>>>& out_unit_props)> read_win32_properties;
+    // 外部 MCP / CLI 工具扩展（工作线程调用，作为内置 20 项工具的补充，不取代内置 AI 主循环）
+    std::function<std::vector<AiToolDefinition>(std::atomic<bool>* cancel)> list_external_tools;
+    std::function<AiToolExecutionResult(const std::string& tool_name,
+                                        const std::string& arguments_json,
+                                        std::vector<AiImageAttachment>& out_images,
+                                        std::atomic<bool>* cancel)> execute_external_tool;
 };
 
 // 工具注册表与单工具直接调用接口（20 项内置 IDE 工具）
 
-struct AiToolExecutionResult {
-    bool        ok = false;
-    bool        mutated_project = false;
-    std::string result_json;
-};
-
 std::vector<AiToolDefinition> builtin_ai_tool_definitions();
 
 bool is_ai_write_tool(std::string_view tool_name) noexcept;
+
+// UTF-8 码点安全的超大工具输出首尾截断（Tier-1 防撑爆上下文）
+std::string truncate_ai_tool_output_utf8(std::string_view text,
+                                         size_t max_codepoints = 12000,
+                                         size_t head_codepoints = 7500,
+                                         size_t tail_codepoints = 4000);
+
+// 递归按键排序规范化 JSON 参数字符串（用于重复工具调用检测）
+std::string canonicalize_ai_json_args(std::string_view raw_json);
+
+// 检测服务端错误是否属于上下文长度超限（触发自动裁剪/压缩后重试）
+bool is_ai_context_overflow_error(int32_t http_status, std::string_view error_text) noexcept;
+
+// Tier-2 免模型工具结果剪枝与历史图片卸载（仅作用于请求视图，不破坏 UI 展示历史）
+struct AiContextPruneOptions {
+    size_t keep_recent_blocks = 4;
+    size_t tool_result_threshold_chars = 2000;
+    size_t tool_result_head_chars = 600;
+    size_t tool_result_tail_chars = 400;
+    size_t max_recent_image_messages = 2;
+    size_t max_total_images = 6;
+    size_t max_total_image_base64_bytes = 8u * 1024u * 1024u;
+    bool   aggressive = false;
+};
+
+struct AiContextPruneStats {
+    size_t pruned_tool_results = 0;
+    size_t saved_chars = 0;
+    size_t offloaded_images = 0;
+    size_t saved_image_bytes = 0;
+};
+
+std::vector<AiChatMessage> prune_ai_messages_for_request(
+    const std::vector<AiChatMessage>& history,
+    const AiContextPruneOptions& opts = {},
+    AiContextPruneStats* out_stats = nullptr);
+
+// 重复工具调用循环守卫（连续相同工具+规范化参数达到 3/5/8 次时逐级注入提醒，防止弱模型死循环）
+class AiRepeatToolGuard {
+public:
+    void reset() noexcept {
+        last_sig_.clear();
+        consecutive_count_ = 0;
+    }
+
+    std::string record_and_maybe_remind(std::string_view tool_name, std::string_view arguments_json);
+    int32_t consecutive_count() const noexcept { return consecutive_count_; }
+
+private:
+    std::string last_sig_;
+    int32_t     consecutive_count_ = 0;
+};
 
 AiToolExecutionResult execute_ai_tool(std::string_view tool_name,
                                       std::string_view arguments_json,

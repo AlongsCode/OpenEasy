@@ -4,6 +4,21 @@
 
 ---
 
+## Beta 0.3.0 (2026-12-30)
+
+> 【新基准版本提示】本版本起定为 `0.3.0` 新基准（包含 3 套全新跨平台后端支持库与多项核心库大版本升级）。若当前版本低于 `0.3.0`，请前往内测群下载并运行 `OpenEasySetup-0.3.0.exe` **直接覆盖安装**（安装器已支持平滑覆盖安装并自动保留个人文件、`ecom/` 模块与配置），随后即可在线增量升级至后续 `0.3.x` 版本。
+
+1. 新增 3 套全栈后端 Rust 支持库（`eobs` / `es3` / `emq`，均支持 `win32` / `win64` / `linux-x64-glibc` 动静态同源编译与离线 `lib.meta.json`）：
+   - **可观测性支持库（`eobs` v1.0，29 条命令）**：提供 `日志记录器`（异步后台刷盘、JSON/文本双格式、按天与按体积自动滚动切割及保留上限清理、中英文级别过滤）、跨线程 `生成追踪ID / 置追踪ID / 取追踪ID / 清除追踪ID` 自动透传 `trace_id`，以及线程安全 `指标注册表`（Counter / Gauge / Histogram 与标签转义，标准 Prometheus 0.0.4 `导出Prometheus文本()` 与 `导出JSON()`，可直接挂载至 `/metrics`）；
+   - **对象存储支持库（`es3` v1.0，27 条命令）**：纯 Rust AWS Signature Version 4 签名引擎（支持 Path-style 与 Virtual-hosted-style，兼容阿里云 OSS / 腾讯云 COS / 华为云 OBS / 七牛 / Cloudflare R2 / MinIO），提供 `对象存储客户端` 同步及 `@异步/@可错误` 建桶、字节集/文件上传下载、自动分片上传（失败自动 Abort 回滚）、元信息、ListObjectsV2 分页列举及本地预签名下载/上传 URL；
+   - **消息队列支持库（`emq` v1.0，47 条命令）**：纯 Rust 异步 NATS Core + JetStream 协议引擎（TLS/Token/账密认证、断线自动重连、请求-响应、持久化流、消息去重发布、持久化消费者拉取与显式 `+ACK` / 延迟 `-NAK` / `+TERM` 死信 / `+WPI` 续期），并通过 `AttrSchema` v2 注册 `@消费队列` (`mq_consumer`)、`@消费组` (`mq_group`)、`@消费流` (`mq_stream`) 实现启动期自动消费与成功/报错自动 ACK/NAK。
+2. 现有后端核心库生产级增强与 eRPC 属性对齐（`Exmlrpc` / `internet` / `esql` / `easycl` / `EasyLens`）：
+   - **`Exmlrpc` 属性对齐 gRPC + 可选 TLS 1.3 / mTLS**：将 4 项声明式属性规范名统一为 `@eRPC服务` (`erpc_service`)、`@eRPC方法` (`erpc_method`)、`@eRPC中间件` (`erpc_middleware`)、`@eRPC事件` (`erpc_event`)（编译器与 IDE 静默向后兼容历史 `RPC*`/`Rpc*`），并新增 `远程服务.启动TLS`（支持可选客户端 CA 双向认证 mTLS）与 `请求客户端.配置TLS`；
+   - **`internet` v3.2（OpenAPI 3.0.3 + Redis 分布式扩展）**：`HTTP服务器` 新增 `生成OpenAPIJSON` 与 `挂载OpenAPI文档`（零外网 CDN 离线交互式 `/docs` + `/openapi.json`），以及 `启用RedisSession` 与 `启用Redis限流`（支持 `redis://` / `rediss://` 与断线自动降级本地内存）；
+   - **`esql` v1.1（版本化迁移 + 慢 SQL 监控 + 安全动态查询构造器）**：`数据库连接池` 新增 `执行迁移目录` / `异步执行迁移目录` / `取已应用迁移`（事务执行与 SHA-256 防篡改校验）及 `置慢SQL阈值` / `取慢SQL日志` / `清空慢SQL日志`，并新增 `SQL查询构造器` 类型（`表名`、`选择列`、`条件`、`可选条件`、`模糊条件`、`范围条件`、`排序`、`分页`、`生成SQL`、`生成计数SQL`、`取参数JSON`，防 SQL 注入并自动适配 SQLite/MySQL/PostgreSQL 方言）。
+3. 易镜内置 AI 助手上限与思考强度增强（`EasyLens`）：
+   - 单次任务最大工具轮次上限提升至 `1000`，并为 OpenAI / Anthropic / Ollama 全部 3 种协议补充按模型预设独立持久化的思考强度（`reasoning_effort`）配置；同步更新 `docs/e26通用属性系统规范.md` 与内置 `e26-attributes` AI 技能。
+
 ## Beta 0.2.14 (2026-12-30)
 
 1. 易镜内置 AI 助手全面升级（局域网/私网直连 + `dsh` 上下文管理机制 + 外部 MCP/CLI 工具接入，`EasyLens`）：

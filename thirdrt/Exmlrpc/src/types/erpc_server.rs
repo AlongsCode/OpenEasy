@@ -2,8 +2,8 @@
 
 use edk::abi::*;
 
-static CMDS_INDEX: [i32; 20] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 27, 28, 31, 32, 33, 34,
+static CMDS_INDEX: [i32; 21] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 27, 28, 31, 32, 33, 34, 53,
 ];
 
 static ELEMENTS: [LibDataTypeElement; 1] = [

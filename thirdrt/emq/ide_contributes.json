@@ -1,0 +1,123 @@
+{
+  "attrBadges": [
+    {
+      "attr": "消费队列",
+      "badge": "MQ",
+      "color": "#0EA5E9"
+    },
+    {
+      "attr": "消费组",
+      "badge": "GRP",
+      "color": "#0284C7"
+    },
+    {
+      "attr": "消费流",
+      "badge": "JS",
+      "color": "#6366F1"
+    }
+  ],
+  "insertItems": [
+    {
+      "id": "emq.newCoreConsumer",
+      "label": "插入消息队列消费子程序...",
+      "submenu": "消息队列支持库",
+      "fields": [
+        {
+          "key": "name",
+          "label": "子程序名",
+          "kind": "text",
+          "default_value": "处理队列消息",
+          "enum_options": []
+        },
+        {
+          "key": "subject",
+          "label": "订阅主题/通配符",
+          "kind": "text",
+          "default_value": "orders.>",
+          "enum_options": []
+        },
+        {
+          "key": "group",
+          "label": "队列消费组（可选）",
+          "kind": "text",
+          "default_value": "order-workers",
+          "enum_options": []
+        },
+        {
+          "key": "async",
+          "label": "异步子程序",
+          "kind": "bool",
+          "default_value": "真",
+          "enum_options": []
+        }
+      ],
+      "template_lines": [
+        ".子程序 {{name}}, , 公开, 消息队列自动消费处理",
+        ".属性 @消费队列, \"{{subject}}\"",
+        "{{#if group}}.属性 @消费组, \"{{group}}\"{{/if}}",
+        "{{#if async}}.属性 @异步, 真{{/if}}",
+        ".参数 消息, 队列消息",
+        "' 在此处理收到的队列消息（消息.取主题() / 消息.取文本() / 消息.取JSON()）"
+      ]
+    },
+    {
+      "id": "emq.newJetStreamConsumer",
+      "label": "插入 JetStream 持久化消费子程序...",
+      "submenu": "消息队列支持库",
+      "fields": [
+        {
+          "key": "name",
+          "label": "子程序名",
+          "kind": "text",
+          "default_value": "消费持久化订单",
+          "enum_options": []
+        },
+        {
+          "key": "stream",
+          "label": "JetStream 流名称",
+          "kind": "text",
+          "default_value": "ORDERS",
+          "enum_options": []
+        },
+        {
+          "key": "subject",
+          "label": "过滤主题",
+          "kind": "text",
+          "default_value": "orders.created",
+          "enum_options": []
+        },
+        {
+          "key": "group",
+          "label": "持久化消费者名",
+          "kind": "text",
+          "default_value": "order-processor",
+          "enum_options": []
+        },
+        {
+          "key": "async",
+          "label": "异步子程序",
+          "kind": "bool",
+          "default_value": "真",
+          "enum_options": []
+        },
+        {
+          "key": "fallible",
+          "label": "可错误（失败自动 NAK）",
+          "kind": "bool",
+          "default_value": "真",
+          "enum_options": []
+        }
+      ],
+      "template_lines": [
+        ".子程序 {{name}}, , 公开, JetStream 持久化自动消费（成功自动 ACK，@可错误失败自动 NAK）",
+        ".属性 @消费队列, \"{{subject}}\"",
+        ".属性 @消费流, \"{{stream}}\"",
+        "{{#if group}}.属性 @消费组, \"{{group}}\"{{/if}}",
+        "{{#if async}}.属性 @异步, 真{{/if}}",
+        "{{#if fallible}}.属性 @可错误, 真{{/if}}",
+        ".参数 消息, 队列消息",
+        "' 在此编写业务处理代码；也可手动调用 消息.拒绝(5000) 或 消息.终止()"
+      ]
+    }
+  ]
+}

@@ -796,19 +796,36 @@ pub struct SessionRecord {
     pub expires_at: Instant,
 }
 
+#[derive(Debug, Clone)]
+pub struct RedisSessionBackend {
+    pub client: Arc<crate::redis_store::RedisClient>,
+    pub key_prefix: String,
+    pub default_ttl_secs: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct SessionStore {
     sessions: DashMap<String, SessionRecord>,
+    redis: RwLock<Option<RedisSessionBackend>>,
 }
 
 impl SessionStore {
     pub fn new() -> Self {
         Self {
             sessions: DashMap::new(),
+            redis: RwLock::new(None),
         }
     }
 
-    pub fn get(&self, sid: &str, key: &str, ttl_secs: u64) -> Option<String> {
+    pub fn set_redis_backend(&self, backend: Option<RedisSessionBackend>) {
+        *self.redis.write().unwrap_or_else(|e| e.into_inner()) = backend;
+    }
+
+    fn redis_backend(&self) -> Option<RedisSessionBackend> {
+        self.redis.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn get_local(&self, sid: &str, key: &str, ttl_secs: u64) -> Option<String> {
         let now = Instant::now();
         if let Some(mut rec) = self.sessions.get_mut(sid) {
             if now >= rec.expires_at {
@@ -816,15 +833,17 @@ impl SessionStore {
                 self.sessions.remove(sid);
                 return None;
             }
-            rec.expires_at = now + Duration::from_secs(ttl_secs.max(60));
+            let eff_ttl = if ttl_secs == 0 { 3600 } else { ttl_secs };
+            rec.expires_at = now + Duration::from_secs(eff_ttl);
             return rec.data.get(key).cloned();
         }
         None
     }
 
-    pub fn set(&self, sid: &str, key: &str, val: &str, ttl_secs: u64) {
+    fn set_local(&self, sid: &str, key: &str, val: &str, ttl_secs: u64) {
         let now = Instant::now();
-        let exp = now + Duration::from_secs(ttl_secs.max(60));
+        let eff_ttl = if ttl_secs == 0 { 3600 } else { ttl_secs };
+        let exp = now + Duration::from_secs(eff_ttl);
         let mut entry = self.sessions.entry(sid.to_string()).or_insert_with(|| SessionRecord {
             data: HashMap::new(),
             expires_at: exp,
@@ -836,7 +855,14 @@ impl SessionStore {
         entry.data.insert(key.to_string(), val.to_string());
     }
 
-    pub fn remove_key(&self, sid: &str, key: &str) -> bool {
+    fn sync_local_map(&self, sid: &str, data: HashMap<String, String>, ttl_secs: u64) {
+        let eff_ttl = if ttl_secs == 0 { 3600 } else { ttl_secs };
+        let exp = Instant::now() + Duration::from_secs(eff_ttl);
+        self.sessions
+            .insert(sid.to_string(), SessionRecord { data, expires_at: exp });
+    }
+
+    fn remove_key_local(&self, sid: &str, key: &str) -> bool {
         if let Some(mut rec) = self.sessions.get_mut(sid) {
             rec.data.remove(key).is_some()
         } else {
@@ -844,8 +870,135 @@ impl SessionStore {
         }
     }
 
-    pub fn destroy(&self, sid: &str) -> bool {
+    fn destroy_local(&self, sid: &str) -> bool {
         self.sessions.remove(sid).is_some()
+    }
+
+    pub fn get(&self, sid: &str, key: &str, ttl_secs: u64) -> Option<String> {
+        if let Some(rb) = self.redis_backend() {
+            let rkey = format!("{}{}", rb.key_prefix, sid);
+            let eff_ttl = if ttl_secs == 0 {
+                rb.default_ttl_secs.max(1)
+            } else {
+                ttl_secs
+            };
+            let client = Arc::clone(&rb.client);
+            let res = crate::redis_store::run_async_blocking(async move { client.get(&rkey).await });
+            match res {
+                Ok(Some(json_str)) => {
+                    if let Ok(map) = serde_json::from_str::<HashMap<String, String>>(&json_str) {
+                        let val = map.get(key).cloned();
+                        self.sync_local_map(sid, map, eff_ttl);
+                        return val;
+                    }
+                    return None;
+                }
+                Ok(None) => return None,
+                Err(err) => {
+                    eprintln!(
+                        "[internet][redis-session] GET failed, falling back to local DashMap: {err}"
+                    );
+                }
+            }
+        }
+        self.get_local(sid, key, ttl_secs)
+    }
+
+    pub fn set(&self, sid: &str, key: &str, val: &str, ttl_secs: u64) {
+        if let Some(rb) = self.redis_backend() {
+            let rkey = format!("{}{}", rb.key_prefix, sid);
+            let eff_ttl = if ttl_secs == 0 {
+                rb.default_ttl_secs.max(1)
+            } else {
+                ttl_secs
+            };
+            let client = Arc::clone(&rb.client);
+            let k = key.to_string();
+            let v = val.to_string();
+            let res = crate::redis_store::run_async_blocking(async move {
+                let mut map = match client.get(&rkey).await? {
+                    Some(json_str) => serde_json::from_str::<HashMap<String, String>>(&json_str)
+                        .unwrap_or_default(),
+                    None => HashMap::new(),
+                };
+                map.insert(k, v);
+                let payload = serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string());
+                client.setex(&rkey, eff_ttl, &payload).await?;
+                Ok::<HashMap<String, String>, crate::redis_store::RedisError>(map)
+            });
+            match res {
+                Ok(map) => {
+                    self.sync_local_map(sid, map, eff_ttl);
+                    return;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[internet][redis-session] SETEX failed, falling back to local DashMap: {err}"
+                    );
+                }
+            }
+        }
+        self.set_local(sid, key, val, ttl_secs);
+    }
+
+    pub fn remove_key(&self, sid: &str, key: &str) -> bool {
+        if let Some(rb) = self.redis_backend() {
+            let rkey = format!("{}{}", rb.key_prefix, sid);
+            let eff_ttl = rb.default_ttl_secs.max(1);
+            let client = Arc::clone(&rb.client);
+            let k = key.to_string();
+            let res = crate::redis_store::run_async_blocking(async move {
+                let Some(json_str) = client.get(&rkey).await? else {
+                    return Ok::<
+                        (bool, Option<HashMap<String, String>>),
+                        crate::redis_store::RedisError,
+                    >((false, None));
+                };
+                let mut map = serde_json::from_str::<HashMap<String, String>>(&json_str)
+                    .unwrap_or_default();
+                let removed = map.remove(&k).is_some();
+                if removed {
+                    let payload = serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string());
+                    client.setex(&rkey, eff_ttl, &payload).await?;
+                }
+                Ok((removed, Some(map)))
+            });
+            match res {
+                Ok((removed, maybe_map)) => {
+                    if let Some(map) = maybe_map {
+                        self.sync_local_map(sid, map, eff_ttl);
+                    } else {
+                        self.remove_key_local(sid, key);
+                    }
+                    return removed;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[internet][redis-session] remove_key failed, falling back to local DashMap: {err}"
+                    );
+                }
+            }
+        }
+        self.remove_key_local(sid, key)
+    }
+
+    pub fn destroy(&self, sid: &str) -> bool {
+        let local_removed = self.destroy_local(sid);
+        if let Some(rb) = self.redis_backend() {
+            let rkey = format!("{}{}", rb.key_prefix, sid);
+            let client = Arc::clone(&rb.client);
+            let res =
+                crate::redis_store::run_async_blocking(async move { client.del(&rkey).await });
+            match res {
+                Ok(n) => return n > 0 || local_removed,
+                Err(err) => {
+                    eprintln!(
+                        "[internet][redis-session] DEL failed, local DashMap cleared: {err}"
+                    );
+                }
+            }
+        }
+        local_removed
     }
 }
 

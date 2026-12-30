@@ -1,4 +1,4 @@
-//! 命令注册表（0..=320，槽位 0..=24 对齐原版 internet.fne，25..=293 为 v3.0 扩展类，92 为路由桥接，294..=320 为 v3.1 原生 HTTP/2 gRPC 扩展与自动挂载钩子）。
+//! 命令注册表（0..=324，槽位 0..=24 对齐原版 internet.fne，25..=293 为 v3.0 扩展类，92 为路由桥接，294..=320 为 v3.1 原生 HTTP/2 gRPC 扩展与自动挂载钩子，321..=324 为 v3.2 OpenAPI 与 Redis 分布式 Session/限流）。
 
 #[macro_export]
 macro_rules! define_arc_lifecycle {
@@ -104,7 +104,7 @@ pub mod ws_server;
 /// `_gRPC钩子注册` 命令在 `COMMANDS` 表中的固定槽位号（供 `attr_schema.rs` 的 `@gRPC方法` `hook_cmd_slot` 引用）。
 pub const GRPC_HOOK_CMD_SLOT: i32 = 320;
 
-pub const COMMANDS: [edk::CmdEntry; 321] = [
+pub const COMMANDS: [edk::CmdEntry; 325] = [
     // ---- 原版 internet.fne 兼容区：槽位 0..=24（严禁移动顺序）----
     fn_connect_smtp_server::CMD,
     fn_disconnect_smtp_server::CMD,
@@ -434,4 +434,9 @@ pub const COMMANDS: [edk::CmdEntry; 321] = [
     grpc_client::close::CMD,
     // ---- v3.1 声明式 @gRPC方法 启动期自动注册钩子槽位 (320) ----
     grpc_hook::CMD,
+    // ---- v3.2 生产后端增强：OpenAPI 3.0.3 与 Redis 分布式 Session / 限流 (321..=324) ----
+    http_server::generate_openapi_json::CMD,
+    http_server::mount_openapi_docs::CMD,
+    http_server::enable_redis_session::CMD,
+    http_server::enable_redis_rate_limit::CMD,
 ];

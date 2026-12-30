@@ -43,6 +43,26 @@ inline int parseRpcEventKind(std::string_view raw) {
     return 2; // 消息 / 请求 / message / 2 / 默认
 }
 
+inline bool matchesErpcServiceAttr(std::string_view name) {
+    return edk::attrs::matches_attr_name("eRPC服务", "erpc_service", name) ||
+           edk::attrs::matches_attr_name("RPC服务", "RpcService", name);
+}
+
+inline bool matchesErpcMethodAttr(std::string_view name) {
+    return edk::attrs::matches_attr_name("eRPC方法", "erpc_method", name) ||
+           edk::attrs::matches_attr_name("RPC方法", "RpcMethod", name);
+}
+
+inline bool matchesErpcMiddlewareAttr(std::string_view name) {
+    return edk::attrs::matches_attr_name("eRPC中间件", "erpc_middleware", name) ||
+           edk::attrs::matches_attr_name("RPC中间件", "RpcMiddleware", name);
+}
+
+inline bool matchesErpcEventAttr(std::string_view name) {
+    return edk::attrs::matches_attr_name("eRPC事件", "erpc_event", name) ||
+           edk::attrs::matches_attr_name("RPC事件", "RpcEvent", name);
+}
+
 inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &model,
                                                const projection::Input &input,
                                                std::optional<u32> exmlrpcLibIdx,
@@ -86,16 +106,16 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
         return v.empty() || v == "*" || v == "真" || v == "true" || v == "TRUE" || v == "1";
     };
 
-    // Collect assembly-level @RPC中间件 named handler references
+    // Collect assembly-level @eRPC服务 and @eRPC中间件 named handler references
     for (const auto &asmObj : model.assemblies) {
         if (asmObj.IsClass()) continue;
         string asmSvc;
         std::vector<string> asmMwNames;
         for (const auto *ea : input.extendedAttributes->FindForTarget(asmObj.id, 0)) {
             const string v = stripRouteAttrQuotes(ea->value);
-            if (edk::attrs::matches_attr_name("RPC服务", "RpcService", ea->name)) {
+            if (matchesErpcServiceAttr(ea->name)) {
                 asmSvc = v;
-            } else if (edk::attrs::matches_attr_name("RPC中间件", "RpcMiddleware", ea->name)) {
+            } else if (matchesErpcMiddlewareAttr(ea->name)) {
                 if (!v.empty() && !isGlobalPrefixVal(v)) asmMwNames.push_back(v);
             }
         }
@@ -114,11 +134,11 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
         auto scanHandlerAttrs = [&](u32 ownerId) {
             for (const auto *ea : input.extendedAttributes->FindForTarget(h.id, ownerId)) {
                 const string val = stripRouteAttrQuotes(ea->value);
-                if (edk::attrs::matches_attr_name("RPC方法", "RpcMethod", ea->name)) {
+                if (matchesErpcMethodAttr(ea->name)) {
                     methodAttrs.push_back(val.empty() ? h.name : val);
-                } else if (edk::attrs::matches_attr_name("RPC中间件", "RpcMiddleware", ea->name)) {
+                } else if (matchesErpcMiddlewareAttr(ea->name)) {
                     mwAttrs.push_back(val);
-                } else if (edk::attrs::matches_attr_name("RPC事件", "RpcEvent", ea->name)) {
+                } else if (matchesErpcEventAttr(ea->name)) {
                     const int ek = parseRpcEventKind(val);
                     if (!std::ranges::contains(eventKinds, ek)) eventKinds.push_back(ek);
                 }
@@ -129,7 +149,7 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
 
         string svcPrefix;
         for (const auto *ea : input.extendedAttributes->FindForTarget(owner->id, 0)) {
-            if (edk::attrs::matches_attr_name("RPC服务", "RpcService", ea->name)) {
+            if (matchesErpcServiceAttr(ea->name)) {
                 svcPrefix = stripRouteAttrQuotes(ea->value);
                 break;
             }
@@ -138,7 +158,7 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
         const bool hAsync = isAsyncHandler(h, input);
         const bool hFallible = isFallibleHandler(h, input);
 
-        // 1) @RPC事件 handler
+        // 1) @eRPC事件 handler
         if (!eventKinds.empty()) {
             requireHandlerTypes(h);
             if (hFallible && !hAsync) records.require(abi::kErrorInfoDataType);
@@ -146,7 +166,7 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
                 h.id, AutoRpcSpec::Kind::Event, {}, std::move(eventKinds), hAsync, hFallible});
         }
 
-        // 2) Declared @RPC中间件 handler (when handler has no @RPC方法)
+        // 2) Declared @eRPC中间件 handler (when handler has no @eRPC方法)
         if (methodAttrs.empty()) {
             if (!mwAttrs.empty()) {
                 std::vector<string> prefixes;
@@ -173,7 +193,7 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
             continue;
         }
 
-        // 3) Declared @RPC方法 handler
+        // 3) Declared @eRPC方法 handler
         std::set<string> localSeen;
         std::vector<string> finalMethods;
         for (const auto &rawM : methodAttrs) {
@@ -181,20 +201,20 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
             if (fullName.empty()) continue;
             if (!localSeen.insert(fullName).second) {
                 warnings.push_back(std::format(
-                    "警告：子程序“{}”(0x{:08X}) 重复绑定了 @RPC方法 “{}”，已自动去重。",
+                    "警告：子程序“{}”(0x{:08X}) 重复绑定了 @eRPC方法 “{}”，已自动去重。",
                     h.name, h.id, fullName));
                 continue;
             }
             if (const auto git = globalMethods.find(fullName); git != globalMethods.end()) {
                 throw std::runtime_error(std::format(
-                    "错误：RPC方法冲突 — “{}”同时绑定到了子程序“{}”(0x{:08X}) 与“{}”(0x{:08X})。",
+                    "错误：@eRPC方法 冲突 — “{}”同时绑定到了子程序“{}”(0x{:08X}) 与“{}”(0x{:08X})。",
                     fullName, git->second.handlerName, git->second.handlerId, h.name, h.id));
             }
             globalMethods.emplace(fullName, SeenRpcOwner{h.id, h.name});
             finalMethods.push_back(fullName);
         }
 
-        // Named middleware refs attached onto this @RPC方法 handler
+        // Named middleware refs attached onto this @eRPC方法 handler
         for (const auto &mv : mwAttrs) {
             if (!mv.empty() && !isGlobalPrefixVal(mv)) {
                 for (const auto &fm : finalMethods)
@@ -210,7 +230,7 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
         }
     }
 
-    // Resolve named @RPC中间件 references
+    // Resolve named @eRPC中间件 references
     for (const auto &[mwName, mwPrefix] : namedMwRefs) {
         const program::Handler *target = nullptr;
         for (const auto &h : model.handlers) {
@@ -222,7 +242,7 @@ inline std::vector<AutoRpcSpec> collectAutoRpc(const program::ProgramModel &mode
             }
         }
         if (!target) {
-            warnings.push_back(std::format("警告：@RPC中间件 引用的子程序“{}”不存在，已忽略。", mwName));
+            warnings.push_back(std::format("警告：@eRPC中间件 引用的子程序“{}”不存在，已忽略。", mwName));
             continue;
         }
         if (!seenMw.emplace(target->id, mwPrefix).second) continue;

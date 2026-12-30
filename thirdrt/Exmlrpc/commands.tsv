@@ -52,3 +52,5 @@
 50	取属性	exmlrpc_fnRpcCtxGetAttr	exmlrpc_fnRpcCtxGetAttr	src/commands/erpc_context_cmds.rs
 51	_RPC运行	exmlrpc_fnRpcOp	exmlrpc_fnRpcOp	src/commands/rpc_op.rs
 52	协程连接	exmlrpc_fnClientAsyncConnect	exmlrpc_fnClientAsyncConnect	src/commands/erpc_v2_ext.rs
+53	启动TLS	exmlrpc_fnServerStartTls	exmlrpc_fnServerStartTls	src/commands/erpc_v2_ext.rs
+54	配置TLS	exmlrpc_fnClientConfigureTls	exmlrpc_fnClientConfigureTls	src/commands/erpc_v2_ext.rs

@@ -174,7 +174,7 @@ pub mod set_attr {
     edk::edk_raw_cmd! {
         name: "置属性",
         eg: "SetAttr",
-        explain: "在当前请求上下文中写入自定义键值属性（常用于 @RPC中间件 鉴权后向 @RPC方法 传递用户ID等）。",
+        explain: "在当前请求上下文中写入自定义键值属性（常用于 @eRPC中间件 鉴权后向 @eRPC方法 传递用户ID等）。",
         owner_type: 2,
         state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_NULL,

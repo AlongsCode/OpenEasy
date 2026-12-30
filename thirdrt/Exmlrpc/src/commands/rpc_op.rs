@@ -27,7 +27,7 @@ use crate::runtime::{
 edk::edk_raw_cmd! {
     name: "_RPC运行",
     eg: "ExmlrpcRuntimeOp",
-    explain: "内部命令：供 easycl 编译器生成的声明式 @RPC方法 / @RPC中间件 / @RPC事件 注册与参数绑定 Thunk 调用。",
+    explain: "内部命令：供 easycl 编译器生成的声明式 @eRPC方法 / @eRPC中间件 / @eRPC事件 注册与参数绑定 Thunk 调用。",
     category: 1,
     state: CommandState(
         CommandState::HIDDEN.raw()

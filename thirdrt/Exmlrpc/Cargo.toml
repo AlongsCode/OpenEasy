@@ -22,9 +22,16 @@ default = []
 static-lib = []
 
 [dependencies]
-edk = { path = "../../edk/rust/crates/edk", features = ["tokio-rt"] }
+edk = { path = "../../edk/rust/crates/edk", features = ["tokio-rt", "rustls-ring"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+webpki-roots = "0.26"
+
+[dev-dependencies]
+rcgen = "0.13"
 
 [profile.release]
 opt-level = 3

@@ -62,18 +62,30 @@ description: 易语言 26（e26）通用属性系统（.属性 / @属性）全�
 
 ---
 
-## 四、`Exmlrpc` 支持库声明式 ERPC 属性（共 4 项，先 `ensure_support_library("Exmlrpc")`）
+## 四、`Exmlrpc` 支持库声明式 eRPC 属性（共 4 项，先 `ensure_support_library("Exmlrpc")`）
+
+规范名与 `gRPC服务` (`grpc_service`) / `gRPC方法` (`grpc_method`) 对齐（编译器与 IDE 仍向后兼容旧名 `RPC服务`/`RPC方法`/`RPC中间件`/`RPC事件` 及 `Rpc*`）。
 
 | 规范名（别名） | 允许目标 | 值类型 / 选项 | 可重复 | 用途 |
 | --- | --- | --- | --- | --- |
-| `RPC服务` (`RpcService`) | 程序集 / 类 | `String` | 否 | 暴露 ERPC 服务命名空间（如 `user`） |
-| `RPC方法` (`RpcMethod`) | 子程序 | `String` | 是 | 暴露 RPC 方法（组合为 `user.get`，支持 `@异步` + `@可错误` 跨网传播） |
-| `RPC中间件` (`RpcMiddleware`) | 程序集 / 类 / 子程序 | `String` | 是 | 注册服务/方法级 RPC 拦截器 |
-| `RPC事件` (`RpcEvent`) | 子程序 | `Enum`（`上线\|断开\|消息`，默认 `消息`） | 是 | 绑定客户端上线、断开与原始消息事件 |
+| `eRPC服务` (`erpc_service`) | 程序集 / 类 | `String` | 否 | 暴露 eRPC 服务命名空间（如 `user`） |
+| `eRPC方法` (`erpc_method`) | 子程序 | `String` | 是 | 暴露 eRPC 方法（组合为 `user.get`，支持 `@异步` + `@可错误` 跨网传播） |
+| `eRPC中间件` (`erpc_middleware`) | 程序集 / 类 / 子程序 | `String` | 是 | 注册服务/方法级 eRPC 拦截器 |
+| `eRPC事件` (`erpc_event`) | 子程序 | `Enum`（`上线\|断开\|消息`，默认 `消息`） | 是 | 绑定客户端上线、断开与原始消息事件 |
 
 ---
 
-## 五、属性报错快速自修表
+## 五、`emq` 支持库声明式消息队列属性（共 3 项，先 `ensure_support_library("emq")`）
+
+| 规范名（别名） | 允许目标 | 值类型 / 选项 | 可重复 | 用途 |
+| --- | --- | --- | --- | --- |
+| `消费队列` (`mq_consumer`) | 子程序 | `String`（必填） | 是 | 声明主题（NATS Core）或持久化消费者名（JetStream），支持 `@异步` + `@可错误` 自动 ACK/NAK |
+| `消费组` (`mq_group`) | 程序集 / 子程序 | `String` | 否 | 声明 NATS 队列消费组名 |
+| `消费流` (`mq_stream`) | 程序集 / 子程序 | `String` | 否 | 声明 JetStream 持久化流名，启用持久化拉取消费 |
+
+---
+
+## 六、属性报错快速自修表
 
 - `E1019` / `10241`：目标错挂 → 对照上表「允许挂载目标」移至正确声明行下。
 - `E1020` / `10243`：值非法 → 核对 `Enum` 选项、`Int` 须 `> 0`、`Range` 为 `a..b`。

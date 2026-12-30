@@ -32,6 +32,8 @@ bool repeatable_attribute(const SdkMetadataIndex& sdk, std::string_view name) {
            name == "GET" || name == "POST" || name == "PUT" || name == "DELETE" ||
            name == "PATCH" || name == "HEAD" || name == "OPTIONS" || name == "ANY" ||
            name == "路由" || name == "中间件" || name == "route" || name == "middleware" ||
+           name == "eRPC方法" || name == "eRPC中间件" || name == "eRPC事件" ||
+           name == "erpc_method" || name == "erpc_middleware" || name == "erpc_event" ||
            name == "RPC方法" || name == "RPC中间件" || name == "RPC事件" ||
            name == "RpcMethod" || name == "RpcMiddleware" || name == "RpcEvent";
 }

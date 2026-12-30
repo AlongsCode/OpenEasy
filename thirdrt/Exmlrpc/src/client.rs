@@ -10,15 +10,17 @@ use std::time::{Duration, Instant};
 use edk::abi::MDataInf;
 use edk::host::AsyncTask;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, Notify};
+use tokio_rustls::TlsConnector;
 
 use crate::protocol::*;
 use crate::runtime::{
     complete_task_json_value, extract_obj_slot, invoke_client_callback, tokio_handle,
     ClientDelivery,
 };
+use crate::tls::ClientTlsState;
 
 const CLIENT_OUTBOUND_CAP: usize = 512;
 
@@ -70,6 +72,45 @@ struct ClientLink {
     active: Option<(Arc<ClientSession>, tokio::task::JoinHandle<()>)>,
 }
 
+enum ClientTransport {
+    Plain(TcpStream),
+    Tls(tokio_rustls::client::TlsStream<TcpStream>),
+}
+
+impl From<TcpStream> for ClientTransport {
+    fn from(stream: TcpStream) -> Self {
+        Self::Plain(stream)
+    }
+}
+
+impl From<tokio_rustls::client::TlsStream<TcpStream>> for ClientTransport {
+    fn from(stream: tokio_rustls::client::TlsStream<TcpStream>) -> Self {
+        Self::Tls(stream)
+    }
+}
+
+async fn dial_transport(
+    endpoint: &str,
+    host: &str,
+    tls: Option<&ClientTlsState>,
+) -> Result<ClientTransport, ConnectError> {
+    let tcp = TcpStream::connect(endpoint)
+        .await
+        .map_err(|e| (503, format!("连接失败：{e}")))?;
+    let _ = tcp.set_nodelay(true);
+    if let Some(tls_state) = tls {
+        let sni = tls_state.resolve_server_name(host)?;
+        let connector = TlsConnector::from(Arc::clone(&tls_state.config));
+        let tls_stream = connector
+            .connect(sni, tcp)
+            .await
+            .map_err(|e| (503, format!("TLS握手失败：{e}")))?;
+        Ok(ClientTransport::Tls(tls_stream))
+    } else {
+        Ok(ClientTransport::Plain(tcp))
+    }
+}
+
 impl ClientLink {
     fn disconnect(&mut self) {
         self.pending.take();
@@ -92,8 +133,13 @@ impl ClientLink {
         }
     }
 
-    fn install(&mut self, stream: TcpStream, proto_ver: u8, sync_mode: bool, callback_addr: usize) {
-        let _ = stream.set_nodelay(true);
+    fn install(
+        &mut self,
+        transport: impl Into<ClientTransport>,
+        proto_ver: u8,
+        sync_mode: bool,
+        callback_addr: usize,
+    ) {
         let (tx, rx) = mpsc::channel::<Vec<u8>>(CLIENT_OUTBOUND_CAP);
         let sess = Arc::new(ClientSession {
             sync_mode,
@@ -124,7 +170,17 @@ impl ClientLink {
                 .try_send(encode_v2_control(&id2, ControlCode::Settings, &settings));
         }
 
-        let io = tokio::spawn(run_client_io(stream, Arc::clone(&sess), rx));
+        let io = match transport.into() {
+            ClientTransport::Plain(stream) => {
+                let _ = stream.set_nodelay(true);
+                let (reader, writer) = stream.into_split();
+                tokio::spawn(run_client_io(reader, writer, Arc::clone(&sess), rx))
+            }
+            ClientTransport::Tls(stream) => {
+                let (reader, writer) = tokio::io::split(stream);
+                tokio::spawn(run_client_io(reader, writer, Arc::clone(&sess), rx))
+            }
+        };
         self.active = Some((sess, io));
     }
 }
@@ -133,6 +189,8 @@ struct ConnectAttempt {
     link: Arc<Mutex<ClientLink>>,
     cancelled: oneshot::Receiver<()>,
     endpoint: String,
+    host: String,
+    tls: Option<Arc<ClientTlsState>>,
     proto_ver: u8,
     sync_mode: bool,
     callback_addr: usize,
@@ -146,7 +204,10 @@ impl ConnectAttempt {
         let result = tokio::select! {
             biased;
             _ = &mut self.cancelled => return Err((499, "连接已取消".into())),
-            value = tokio::time::timeout(Duration::from_millis(timeout), TcpStream::connect(&self.endpoint)) => value,
+            value = tokio::time::timeout(
+                Duration::from_millis(timeout),
+                dial_transport(&self.endpoint, &self.host, self.tls.as_deref()),
+            ) => value,
         };
 
         // A disconnect and another connect can race with a successful dial.
@@ -159,9 +220,8 @@ impl ConnectAttempt {
         if task.is_some_and(AsyncTask::is_done) {
             return Err((499, "连接已取消".into()));
         }
-        let stream = result.map_err(|_| (408, "连接超时".to_string()))?
-            .map_err(|e| (503, format!("连接失败：{e}")))?;
-        link.install(stream, self.proto_ver, self.sync_mode, self.callback_addr);
+        let transport = result.map_err(|_| (408, "连接超时".to_string()))??;
+        link.install(transport, self.proto_ver, self.sync_mode, self.callback_addr);
         Ok(())
     }
 }
@@ -169,6 +229,7 @@ impl ConnectAttempt {
 pub struct ErpcClient {
     preferred_proto: AtomicU8, // 默认 2 (ERPC 2.0)
     link: Arc<Mutex<ClientLink>>,
+    tls_config: Mutex<Option<Arc<ClientTlsState>>>,
     last_error: Arc<Mutex<String>>,
     last_err_code: Arc<AtomicI32>,
 }
@@ -178,9 +239,43 @@ impl ErpcClient {
         Self {
             preferred_proto: AtomicU8::new(VERSION_V2),
             link: Arc::new(Mutex::new(ClientLink::default())),
+            tls_config: Mutex::new(None),
             last_error: Arc::new(Mutex::new(String::new())),
             last_err_code: Arc::new(AtomicI32::new(0)),
         }
+    }
+
+    pub fn configure_tls(
+        &self,
+        ca_cert_path: Option<&str>,
+        skip_verify: bool,
+        client_cert_path: Option<&str>,
+        client_key_path: Option<&str>,
+        sni_hostname: Option<&str>,
+    ) -> bool {
+        match crate::tls::build_client_tls_state(
+            ca_cert_path,
+            skip_verify,
+            client_cert_path,
+            client_key_path,
+            sni_hostname,
+        ) {
+            Ok(state) => {
+                if let Ok(mut g) = self.tls_config.lock() {
+                    *g = Some(state);
+                }
+                ErpcClient::set_last_error_shared(&self.last_error, &self.last_err_code, 0, "");
+                true
+            }
+            Err(msg) => {
+                ErpcClient::set_last_error_shared(&self.last_error, &self.last_err_code, 400, &msg);
+                false
+            }
+        }
+    }
+
+    fn current_tls_state(&self) -> Option<Arc<ClientTlsState>> {
+        self.tls_config.lock().ok().and_then(|g| g.clone())
     }
 
     pub fn last_error(&self) -> String {
@@ -236,12 +331,19 @@ impl ErpcClient {
         sync_mode: bool,
         callback_addr: usize,
     ) -> Result<ConnectAttempt, ConnectError> {
-        if !(1..=65535).contains(&port) || host.trim().is_empty() {
+        let host_trimmed = host.trim();
+        if !(1..=65535).contains(&port) || host_trimmed.is_empty() {
             return Err((400, "服务器地址不能为空，端口号应在 1 到 65535 之间".into()));
         }
         if !sync_mode && callback_addr == 0 {
             return Err((400, "回调请求方式必须指定处理函数".into()));
         }
+        let endpoint = if host_trimmed.contains(':') && !host_trimmed.starts_with('[') {
+            format!("[{host_trimmed}]:{port}")
+        } else {
+            format!("{host_trimmed}:{port}")
+        };
+        let tls = self.current_tls_state();
         let mut link = self.link.lock().unwrap_or_else(|e| e.into_inner());
         if link.pending.as_ref().is_some_and(|pending| !pending.is_closed()) {
             return Err((409, "客户端正在连接".into()));
@@ -252,7 +354,9 @@ impl ErpcClient {
         Ok(ConnectAttempt {
             link: Arc::clone(&self.link),
             cancelled,
-            endpoint: format!("{}:{port}", host.trim()),
+            endpoint,
+            host: host_trimmed.to_string(),
+            tls,
             proto_ver: self.preferred_proto.load(Ordering::Acquire),
             sync_mode,
             callback_addr,
@@ -260,10 +364,23 @@ impl ErpcClient {
     }
 
     pub fn connect(&self, port: i32, host: &str, sync_mode: bool, callback_addr: usize) -> bool {
-        let Ok(attempt) = self.begin_connect(port, host, sync_mode, callback_addr) else {
-            return false;
+        let attempt = match self.begin_connect(port, host, sync_mode, callback_addr) {
+            Ok(a) => a,
+            Err((code, msg)) => {
+                ErpcClient::set_last_error_shared(&self.last_error, &self.last_err_code, code, &msg);
+                return false;
+            }
         };
-        tokio_handle().block_on(attempt.run(0, None)).is_ok()
+        match tokio_handle().block_on(attempt.run(0, None)) {
+            Ok(()) => {
+                ErpcClient::set_last_error_shared(&self.last_error, &self.last_err_code, 0, "");
+                true
+            }
+            Err((code, msg)) => {
+                ErpcClient::set_last_error_shared(&self.last_error, &self.last_err_code, code, &msg);
+                false
+            }
+        }
     }
 
     pub fn connect_coro(
@@ -275,13 +392,24 @@ impl ErpcClient {
         timeout_ms: i32,
         task: AsyncTask,
     ) {
+        let err_lock = Arc::clone(&self.last_error);
+        let code_atom = Arc::clone(&self.last_err_code);
         match self.begin_connect(port, host, sync_mode, callback_addr) {
-            Err((code, msg)) => task.fail(code, &msg),
+            Err((code, msg)) => {
+                ErpcClient::set_last_error_shared(&err_lock, &code_atom, code, &msg);
+                task.fail(code, &msg);
+            }
             Ok(attempt) => {
                 tokio_handle().spawn(async move {
                     match attempt.run(timeout_ms, Some(&task)).await {
-                        Ok(()) => task.complete_bool(true),
-                        Err((code, msg)) => task.fail(code, &msg),
+                        Ok(()) => {
+                            ErpcClient::set_last_error_shared(&err_lock, &code_atom, 0, "");
+                            task.complete_bool(true);
+                        }
+                        Err((code, msg)) => {
+                            ErpcClient::set_last_error_shared(&err_lock, &code_atom, code, &msg);
+                            task.fail(code, &msg);
+                        }
                     }
                 });
             }
@@ -433,7 +561,7 @@ impl ErpcClient {
         tid
     }
 
-    /// 零阻塞协程调用声明式 `@RPC方法`，返回原生 `JSON`，远端错误自动通过 `AsyncVTable::complete_error` 传播。
+    /// 零阻塞协程调用声明式 `@eRPC方法`，返回原生 `JSON`，远端错误自动通过 `AsyncVTable::complete_error` 传播。
     pub fn call_rpc_coro(&self, method: String, params: Value, timeout_ms: i32) -> i64 {
         let Some(avt) = (unsafe { edk::host::async_vtable().as_ref() }) else {
             return 0;
@@ -676,12 +804,15 @@ pub unsafe fn borrow_client_or_init<'a>(args: &[MDataInf]) -> Option<&'a ErpcCli
 // Tokio 客户端读写与保活循环
 // ============================================================================
 
-async fn run_client_io(
-    stream: TcpStream,
+async fn run_client_io<R, W>(
+    mut reader: R,
+    mut writer: W,
     sess: Arc<ClientSession>,
     mut rx: mpsc::Receiver<Vec<u8>>,
-) {
-    let (mut reader, mut writer) = stream.into_split();
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let write_close = Arc::clone(&sess.close_notify);
     // Aborting this connection must also stop a writer blocked in write_all
     // or a keepalive that has not subscribed to close_notify yet.

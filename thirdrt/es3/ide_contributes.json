@@ -1,0 +1,84 @@
+{
+  "insertItems": [
+    {
+      "id": "es3.initClient",
+      "label": "插入对象存储初始化子程序...",
+      "submenu": "对象存储支持库",
+      "fields": [
+        {
+          "key": "name",
+          "label": "子程序名",
+          "kind": "text",
+          "default_value": "初始化对象存储",
+          "enum_options": []
+        },
+        {
+          "key": "endpoint",
+          "label": "服务端点 Endpoint",
+          "kind": "text",
+          "default_value": "http://127.0.0.1:9000",
+          "enum_options": []
+        },
+        {
+          "key": "bucket",
+          "label": "默认存储桶",
+          "kind": "text",
+          "default_value": "my-bucket",
+          "enum_options": []
+        },
+        {
+          "key": "region",
+          "label": "区域 Region",
+          "kind": "text",
+          "default_value": "us-east-1",
+          "enum_options": []
+        },
+        {
+          "key": "path_style",
+          "label": "路径风格（MinIO 选真，OSS/COS/AWS 选假）",
+          "kind": "bool",
+          "default_value": "真",
+          "enum_options": []
+        }
+      ],
+      "template_lines": [
+        ".子程序 {{name}}, 逻辑型, 公开, 初始化 S3 兼容对象存储客户端",
+        ".参数 客户端, 对象存储客户端, 参考",
+        ".参数 AccessKey, 文本型",
+        ".参数 SecretKey, 文本型",
+        "返回 (客户端.配置 (\"{{endpoint}}\", AccessKey, SecretKey, \"{{bucket}}\", \"{{region}}\", {{#if path_style}}真{{else}}假{{/if}}, 30000))"
+      ]
+    },
+    {
+      "id": "es3.asyncUploadFlow",
+      "label": "插入异步对象上传子程序...",
+      "submenu": "对象存储支持库",
+      "fields": [
+        {
+          "key": "name",
+          "label": "子程序名",
+          "kind": "text",
+          "default_value": "异步上传文件并取下载链",
+          "enum_options": []
+        },
+        {
+          "key": "expires",
+          "label": "预签名有效秒数",
+          "kind": "text",
+          "default_value": "3600",
+          "enum_options": []
+        }
+      ],
+      "template_lines": [
+        ".子程序 {{name}}, 文本型, 公开, 异步上传本地文件并返回预签名下载 URL",
+        ".属性 @异步, 真",
+        ".属性 @可错误, 真",
+        ".参数 客户端, 对象存储客户端, 参考",
+        ".参数 对象键, 文本型",
+        ".参数 本地路径, 文本型",
+        "等待 客户端.异步上传文件 (对象键, 本地路径)",
+        "返回 (客户端.生成预签名下载URL (对象键, {{expires}}))"
+      ]
+    }
+  ]
+}

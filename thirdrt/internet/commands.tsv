@@ -320,3 +320,7 @@
 318	取最后错误	GetLastError	internet_fnGrpcClientGetLastError	src/commands/grpc_client.rs	gRPC客户端
 319	关闭	Close	internet_fnGrpcClientClose	src/commands/grpc_client.rs	gRPC客户端
 320	_gRPC钩子注册	GrpcHookRegister	internet_fnGrpcHookRegister	src/commands/grpc_hook.rs	全局
+321	生成OpenAPIJSON	GenerateOpenApiJson	internet_fnHttpServerGenOpenApiJson	src/commands/http_server.rs	0
+322	挂载OpenAPI文档	MountOpenApiDocs	internet_fnHttpServerMountOpenApiDocs	src/commands/http_server.rs	0
+323	启用RedisSession	EnableRedisSession	internet_fnHttpServerEnableRedisSession	src/commands/http_server.rs	0
+324	启用Redis限流	EnableRedisRateLimit	internet_fnHttpServerEnableRedisRateLimit	src/commands/http_server.rs	0

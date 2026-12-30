@@ -720,9 +720,9 @@ async fn run_thunk(thunk: PfnAutoRpcThunk, is_async: bool, ctx_id: i64) -> Optio
 // 服务端统一声明式分派入口（由 server.rs 调用）
 // ============================================================================
 
-/// 尝试将收到的请求载荷作为 JSON-RPC 信封分派给声明式 `@RPC方法`。
-/// 返回 `Some(reply_bytes)` 表示已由声明式 RPC 处理完毕（无论成功或返回错误帧）；
-/// 返回 `None` 表示非声明式 RPC 载荷，应交回传统回调或 `@RPC事件 消息`。
+/// 尝试将收到的请求载荷作为 JSON-RPC 信封分派给声明式 `@eRPC方法`。
+/// 返回 `Some(reply_bytes)` 表示已由声明式 eRPC 处理完毕（无论成功或返回错误帧）；
+/// 返回 `None` 表示非声明式 eRPC 载荷，应交回传统回调或 `@eRPC事件 消息`。
 pub async fn try_dispatch_rpc_method(
     client_handle: i32,
     peer_ip: String,
@@ -778,7 +778,7 @@ pub async fn try_dispatch_rpc_method(
     let ctx_id = insert_rpc_ctx(Arc::clone(&ctx));
     let _guard = RpcCtxGuard(ctx_id);
 
-    // 1. 顺序执行匹配的 @RPC中间件
+    // 1. 顺序执行匹配的 @eRPC中间件
     let mws = matching_middlewares(&method_name);
     for mw in mws {
         match run_thunk(mw.thunk, mw.is_async, ctx_id).await {
@@ -811,7 +811,7 @@ pub async fn try_dispatch_rpc_method(
         return Some(ctx.take_response_bytes().unwrap_or_default());
     }
 
-    // 2. 执行 @RPC方法 本体
+    // 2. 执行 @eRPC方法 本体
     match run_thunk(entry.thunk, entry.is_async, ctx_id).await {
         Some(AsyncTaskOutcome::Err(code, msg, trace)) => {
             ctx.write_error_with_trace(code, &msg, &trace, false);
@@ -831,7 +831,7 @@ pub async fn try_dispatch_rpc_method(
     Some(ctx.take_response_bytes().unwrap_or_default())
 }
 
-/// 分派声明式 `@RPC事件`（0=上线, 1=断开, 2=原始消息）。
+/// 分派声明式 `@eRPC事件`（0=上线, 1=断开, 2=原始消息）。
 /// 对 `event_kind == 2`，若事件子程序有返回值，则返回需要回写给客户端的原始字节。
 pub async fn dispatch_rpc_events(
     event_kind: i32,

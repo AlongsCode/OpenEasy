@@ -1,11 +1,12 @@
-//! 互联网支持库（internet）v3.1 的 15 个核心数据类型定义（全部采用 `SDT_INT_PTR` 隐藏成员）。
+//! 互联网支持库（internet）v3.2 的 15 个核心数据类型定义（全部采用 `SDT_INT_PTR` 隐藏成员）。
 //! 类型 0..=4（1-based ID 1..=5）所有成员命令槽位自 25 起连续排布（0..=24 保留原版 internet.fne 全局命令槽位）。
 
 use edk::abi::*;
 
-static HTTP_SERVER_CMDS: [i32; 22] = [
+static HTTP_SERVER_CMDS: [i32; 26] = [
     25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36,
     93, 94, 95, 96, 97, 98, 99, 100, 101, 102,
+    321, 322, 323, 324,
 ];
 static HTTP_REQ_CMDS: [i32; 34] = [
     37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
@@ -73,7 +74,7 @@ pub static TYPES: [LibDataTypeInfo; 15] = [
     LibDataTypeInfo {
         name: edk::cstr!("HTTP服务器"),
         eg_name: edk::cstr!("HttpServer"),
-        explain: edk::cstr!("基于 Hyper 1.x 与 Rustls TLS 1.3 的跨平台异步 HTTP/1.1 + HTTP/2 + HTTPS 服务器，支持属性路由自动挂载、@中间件、静态目录（ETag/Range）、CORS、Session、Gzip、限流与 SSE 实时推送。"),
+        explain: edk::cstr!("基于 Hyper 1.x 与 Rustls TLS 1.3 的跨平台异步 HTTP/1.1 + HTTP/2 + HTTPS 服务器，支持属性路由自动挂载、@中间件、OpenAPI 3.0.3 自动文档、静态目录（ETag/Range）、CORS、本地与 Redis 分布式 Session/限流、Gzip 与 SSE 实时推送。"),
         cmd_count: HTTP_SERVER_CMDS.len() as i32,
         cmds_index: HTTP_SERVER_CMDS.as_ptr(),
         state: OS_BOTH,

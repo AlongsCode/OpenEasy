@@ -652,3 +652,151 @@ pub mod generate_self_signed_cert {
         }
     }
 }
+
+// ============================================================================
+// v3.2 Production Backend Enhancements (Slots 321..=324)
+// ============================================================================
+
+pub mod generate_openapi_json {
+    use edk::abi::*;
+    use super::ensure_srv;
+    use crate::runtime::{read_text, write_text};
+
+    edk::edk_raw_cmd! {
+        name: "生成OpenAPIJSON",
+        eg: "GenerateOpenApiJson",
+        explain: "自动扫描服务器已注册的静态路由与属性路由（@GET/@POST/@PUT/@DELETE/@请求路由/@路由标签/@中间件），提取路径参数与鉴权信息，生成标准 OpenAPI 3.0.3 规范 JSON 文本。",
+        category: -1,
+        state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
+        ret: SDT_TEXT,
+        symbol: "internet_fnHttpServerGenOpenApiJson",
+        args: [
+            edk::edk_arg!("标题", SDT_TEXT, ArgState::OPTIONAL, "API 文档标题，默认 OpenEasy API"),
+            edk::edk_arg!("版本", SDT_TEXT, ArgState::OPTIONAL, "API 版本号，默认 1.0.0"),
+            edk::edk_arg!("描述", SDT_TEXT, ArgState::OPTIONAL, "API 接口说明文本，默认空"),
+            edk::edk_arg!("服务地址", SDT_TEXT, ArgState::OPTIONAL, "OpenAPI servers[0].url，默认 /"),
+        ],
+        fn: implement,
+    }
+
+    fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+        let Some(s) = args.first() else {
+            write_text(ret, "{}");
+            return;
+        };
+        let title = read_text(args, 1);
+        let version = read_text(args, 2);
+        let desc = read_text(args, 3);
+        let server_url = read_text(args, 4);
+        let spec = ensure_srv(s).generate_openapi_json(&title, &version, &desc, &server_url);
+        write_text(ret, &spec);
+    }
+}
+
+pub mod mount_openapi_docs {
+    use edk::abi::*;
+    use super::ensure_srv;
+    use crate::runtime::{read_text, write_bool};
+
+    edk::edk_raw_cmd! {
+        name: "挂载OpenAPI文档",
+        eg: "MountOpenApiDocs",
+        explain: "挂载内网离线可用的交互式 OpenAPI 3.0.3 文档页面（默认 /docs）与自动规范接口（/openapi.json），支持按标签分组与在线 Try-it-out 调试，零外链 CDN 依赖。",
+        category: -1,
+        state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
+        ret: SDT_BOOL,
+        symbol: "internet_fnHttpServerMountOpenApiDocs",
+        args: [
+            edk::edk_arg!("文档路径", SDT_TEXT, ArgState::OPTIONAL, "交互式文档访问路径，默认 /docs"),
+            edk::edk_arg!("标题", SDT_TEXT, ArgState::OPTIONAL, "API 文档标题，默认 OpenEasy API"),
+            edk::edk_arg!("版本", SDT_TEXT, ArgState::OPTIONAL, "API 版本号，默认 1.0.0"),
+            edk::edk_arg!("描述", SDT_TEXT, ArgState::OPTIONAL, "API 接口说明文本，默认空"),
+        ],
+        fn: implement,
+    }
+
+    fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+        let Some(s) = args.first() else {
+            write_bool(ret, false);
+            return;
+        };
+        let doc_path = read_text(args, 1);
+        let title = read_text(args, 2);
+        let version = read_text(args, 3);
+        let desc = read_text(args, 4);
+        let ok = ensure_srv(s).mount_openapi_docs(&doc_path, &title, &version, &desc);
+        write_bool(ret, ok);
+    }
+}
+
+pub mod enable_redis_session {
+    use edk::abi::*;
+    use super::ensure_srv;
+    use crate::runtime::{read_i32, read_text, write_bool};
+
+    edk::edk_raw_cmd! {
+        name: "启用RedisSession",
+        eg: "EnableRedisSession",
+        explain: "启用基于 Redis 的分布式服务端 Session（支持 redis:// 与 rediss:// TLS），与 HTTP请求.取Session/置Session/删除Session 无缝兼容，Redis 断线时自动优雅降级到本地内存。",
+        category: -1,
+        state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
+        ret: SDT_BOOL,
+        symbol: "internet_fnHttpServerEnableRedisSession",
+        args: [
+            edk::edk_arg!("Redis连接串", SDT_TEXT, ArgState::NONE, "格式：redis://[:密码@]主机:端口[/库号] 或 rediss://..."),
+            edk::edk_arg!("Cookie名", SDT_TEXT, ArgState::OPTIONAL, "会话 Cookie 名称，默认 ESESSIONID"),
+            edk::edk_arg!("过期秒数", SDT_INT, ArgState::OPTIONAL, "Session 过期秒数，默认 3600"),
+            edk::edk_arg!("键前缀", SDT_TEXT, ArgState::OPTIONAL, "Redis 键前缀，默认 esess:"),
+        ],
+        fn: implement,
+    }
+
+    fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+        let Some(s) = args.first() else {
+            write_bool(ret, false);
+            return;
+        };
+        let url = read_text(args, 1);
+        let cookie_name = read_text(args, 2);
+        let ttl = read_i32(args, 3, 3600).max(1) as u64;
+        let prefix = read_text(args, 4);
+        let ok = ensure_srv(s).enable_redis_session(&url, &cookie_name, ttl, &prefix);
+        write_bool(ret, ok);
+    }
+}
+
+pub mod enable_redis_rate_limit {
+    use edk::abi::*;
+    use super::ensure_srv;
+    use crate::runtime::{read_f64, read_text, write_bool};
+
+    edk::edk_raw_cmd! {
+        name: "启用Redis限流",
+        eg: "EnableRedisRateLimit",
+        explain: "启用基于 Redis 的跨实例分布式按 IP 令牌桶限流（优先 Lua EVAL 原子脚本，不支持时自动回退 INCR+PEXPIRE），超限返回 429 与 Retry-After，断线时自动优雅降级到本地限流。",
+        category: -1,
+        state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
+        ret: SDT_BOOL,
+        symbol: "internet_fnHttpServerEnableRedisRateLimit",
+        args: [
+            edk::edk_arg!("Redis连接串", SDT_TEXT, ArgState::NONE, "格式：redis://[:密码@]主机:端口[/库号] 或 rediss://..."),
+            edk::edk_arg!("每秒速率", SDT_DOUBLE, ArgState::NONE, "每个 IP 每秒补充的令牌数（<=0 关闭限流）"),
+            edk::edk_arg!("突发容量", SDT_DOUBLE, ArgState::NONE, "令牌桶最大突发容量"),
+            edk::edk_arg!("键前缀", SDT_TEXT, ArgState::OPTIONAL, "Redis 限流键前缀，默认 erl:"),
+        ],
+        fn: implement,
+    }
+
+    fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+        let Some(s) = args.first() else {
+            write_bool(ret, false);
+            return;
+        };
+        let url = read_text(args, 1);
+        let rate = read_f64(args, 2, 0.0);
+        let burst = read_f64(args, 3, rate);
+        let prefix = read_text(args, 4);
+        let ok = ensure_srv(s).enable_redis_rate_limit(&url, rate, burst, &prefix);
+        write_bool(ret, ok);
+    }
+}

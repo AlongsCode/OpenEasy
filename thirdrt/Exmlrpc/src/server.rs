@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use edk::abi::MDataInf;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Notify, Semaphore};
+use tokio_rustls::TlsAcceptor;
 
 use crate::protocol::*;
 use crate::runtime::{
@@ -152,7 +153,37 @@ impl ErpcServer {
     }
 
     pub fn start(&self, port: i32, callback_addr: usize, serial: bool) -> bool {
-        if port < 0 || port > 65535 {
+        self.start_inner(port, callback_addr, serial, "0.0.0.0", None)
+    }
+
+    pub fn start_tls(
+        &self,
+        port: i32,
+        cert_path: &str,
+        key_path: &str,
+        client_ca_path: Option<&str>,
+        callback_addr: usize,
+        listen_host: &str,
+    ) -> bool {
+        if !(0..=65535).contains(&port) {
+            return false;
+        }
+        let Ok(acceptor) = crate::tls::build_server_tls_acceptor(cert_path, key_path, client_ca_path)
+        else {
+            return false;
+        };
+        self.start_inner(port, callback_addr, callback_addr != 0, listen_host, Some(acceptor))
+    }
+
+    fn start_inner(
+        &self,
+        port: i32,
+        callback_addr: usize,
+        serial: bool,
+        listen_host: &str,
+        tls_acceptor: Option<TlsAcceptor>,
+    ) -> bool {
+        if !(0..=65535).contains(&port) {
             return false;
         }
         if self.shared.running.load(Ordering::Acquire) {
@@ -162,7 +193,14 @@ impl ErpcServer {
         self.shared.serial_mode.store(serial, Ordering::Release);
         self.shared.refresh_sem();
 
-        let bind_addr = format!("0.0.0.0:{port}");
+        let host_trimmed = listen_host.trim();
+        let bind_addr = if host_trimmed.is_empty() {
+            format!("0.0.0.0:{port}")
+        } else if host_trimmed.contains(':') && !host_trimmed.starts_with('[') {
+            format!("[{host_trimmed}]:{port}")
+        } else {
+            format!("{host_trimmed}:{port}")
+        };
         let rt = tokio_handle();
         let listener = match rt.block_on(TcpListener::bind(&bind_addr)) {
             Ok(l) => l,
@@ -177,7 +215,7 @@ impl ErpcServer {
 
         let shared = Arc::clone(&self.shared);
         let task = rt.spawn(async move {
-            accept_loop(listener, shared).await;
+            accept_loop(listener, shared, tls_acceptor).await;
         });
         if let Ok(mut g) = self.accept_task.lock() {
             *g = Some(task);
@@ -414,7 +452,37 @@ pub unsafe fn borrow_server_or_init<'a>(args: &[MDataInf]) -> Option<&'a ErpcSer
 // Tokio Accept Loop & Per-Connection Dual-Protocol Session
 // ============================================================================
 
-async fn accept_loop(listener: TcpListener, shared: Arc<ServerShared>) {
+fn register_accepted_client(
+    shared: &Arc<ServerShared>,
+    peer_ip: String,
+) -> (Arc<ClientConn>, mpsc::Receiver<Vec<u8>>) {
+    let handle = shared.alloc_client_handle();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_QUEUE_CAP);
+    let conn = Arc::new(ClientConn {
+        handle,
+        peer_ip,
+        proto: AtomicU8::new(0),
+        frag_size: AtomicU32::new(DEFAULT_FRAGMENT_SIZE as u32),
+        tx,
+        close_notify: Arc::new(Notify::new()),
+        cancelled: Mutex::new(HashSet::new()),
+        v1_push_seq: AtomicU64::new(0),
+        v2_push_seq: AtomicU64::new(0),
+    });
+    if let Ok(mut map) = shared.clients.write() {
+        map.insert(handle, Arc::clone(&conn));
+    }
+
+    // 通知业务层：新客户连接成功（msg_kind = 0）
+    dispatch_server_lifecycle(shared, &conn, 0);
+    (conn, rx)
+}
+
+async fn accept_loop(
+    listener: TcpListener,
+    shared: Arc<ServerShared>,
+    tls_acceptor: Option<TlsAcceptor>,
+) {
     loop {
         let accepted = tokio::select! {
             _ = shared.stop_notify.notified() => break,
@@ -428,30 +496,37 @@ async fn accept_loop(listener: TcpListener, shared: Arc<ServerShared>) {
             continue;
         };
         let _ = stream.set_nodelay(true);
-        let handle = shared.alloc_client_handle();
-        let (tx, rx) = mpsc::channel::<Vec<u8>>(OUTBOUND_QUEUE_CAP);
-        let conn = Arc::new(ClientConn {
-            handle,
-            peer_ip: peer_addr.ip().to_string(),
-            proto: AtomicU8::new(0),
-            frag_size: AtomicU32::new(DEFAULT_FRAGMENT_SIZE as u32),
-            tx,
-            close_notify: Arc::new(Notify::new()),
-            cancelled: Mutex::new(HashSet::new()),
-            v1_push_seq: AtomicU64::new(0),
-            v2_push_seq: AtomicU64::new(0),
-        });
-        if let Ok(mut map) = shared.clients.write() {
-            map.insert(handle, Arc::clone(&conn));
-        }
-
-        // 通知业务层：新客户连接成功（msg_kind = 0）
-        dispatch_server_lifecycle(&shared, &conn, 0);
-
         let shared_c = Arc::clone(&shared);
-        tokio::spawn(async move {
-            run_client_session(stream, conn, rx, shared_c).await;
-        });
+        let peer_ip = peer_addr.ip().to_string();
+
+        if let Some(acceptor) = tls_acceptor.clone() {
+            tokio::spawn(async move {
+                let hs_ms = shared_c.timeout_ms.load(Ordering::Acquire).clamp(3_000, 60_000);
+                let tls_res = tokio::select! {
+                    _ = shared_c.stop_notify.notified() => return,
+                    res = tokio::time::timeout(
+                        Duration::from_millis(hs_ms as u64),
+                        acceptor.accept(stream),
+                    ) => res,
+                };
+                let Ok(Ok(tls_stream)) = tls_res else {
+                    // TLS / mTLS 握手失败或客户端证书校验未通过：直接断开，不注册客户也不触发上线事件
+                    return;
+                };
+                if !shared_c.running.load(Ordering::Acquire) {
+                    return;
+                }
+                let (conn, rx) = register_accepted_client(&shared_c, peer_ip);
+                let (reader, writer) = tokio::io::split(tls_stream);
+                run_client_session(reader, writer, conn, rx, shared_c).await;
+            });
+        } else {
+            let (conn, rx) = register_accepted_client(&shared_c, peer_ip);
+            let (reader, writer) = stream.into_split();
+            tokio::spawn(async move {
+                run_client_session(reader, writer, conn, rx, shared_c).await;
+            });
+        }
     }
 }
 
@@ -530,7 +605,7 @@ fn dispatch_server_request(
     let use_serial = shared.serial_mode.load(Ordering::Acquire);
 
     tokio::spawn(async move {
-        // 1. 优先尝试声明式 @RPC方法（JSON-RPC 信封）
+        // 1. 优先尝试声明式 @eRPC方法（JSON-RPC 信封）
         if let Some(reply) = crate::rpc_dispatch::try_dispatch_rpc_method(
             handle,
             peer_ip.clone(),
@@ -565,7 +640,7 @@ fn dispatch_server_request(
             return;
         }
 
-        // 3. 声明式 @RPC事件 消息（处理非 JSON-RPC 原始文本/字节集请求，有返回值则自动回发）
+        // 3. 声明式 @eRPC事件 消息（处理非 JSON-RPC 原始文本/字节集请求，有返回值则自动回发）
         if let Some(reply) = crate::rpc_dispatch::dispatch_rpc_events(
             2,
             handle,
@@ -581,13 +656,16 @@ fn dispatch_server_request(
     });
 }
 
-async fn run_client_session(
-    stream: TcpStream,
+async fn run_client_session<R, W>(
+    mut reader: R,
+    mut writer: W,
     conn: Arc<ClientConn>,
     mut rx: mpsc::Receiver<Vec<u8>>,
     shared: Arc<ServerShared>,
-) {
-    let (mut reader, mut writer) = stream.into_split();
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
     let write_close = Arc::clone(&conn.close_notify);
     let stop_w = Arc::clone(&shared.stop_notify);
 

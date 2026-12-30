@@ -31,7 +31,7 @@ pub mod execute {
         symbol: "esql_fnTxExecute",
         args: [
             edk::edk_arg!("SQL", SDT_TEXT, ArgState::NONE, "欲执行的 SQL 语句"),
-            edk::edk_arg!("参数JSON", SDT_TEXT, ArgState::OPTIONAL, "可选：JSON 数组格式参数"),
+            edk::edk_arg!("参数JSON", SDT_ALL, ArgState::OPTIONAL, "可选：原生 JSON 数组或 JSON 数组文本"),
         ],
         fn: implement,
     }
@@ -62,7 +62,7 @@ pub mod query_json {
         symbol: "esql_fnTxQueryJson",
         args: [
             edk::edk_arg!("SQL", SDT_TEXT, ArgState::NONE, "查询 SQL 语句"),
-            edk::edk_arg!("参数JSON", SDT_TEXT, ArgState::OPTIONAL, "可选：JSON 数组格式参数"),
+            edk::edk_arg!("参数JSON", SDT_ALL, ArgState::OPTIONAL, "可选：原生 JSON 数组或 JSON 数组文本"),
         ],
         fn: implement,
     }

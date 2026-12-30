@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use edk::abi::{
-    DataType, JsonBox, MDataInf, MDataValue, DT_IS_ARY, DT_IS_VAR, JSON_DATA_TYPE, SDT_BOOL,
-    SDT_BYTE, SDT_DATE_TIME, SDT_DOUBLE, SDT_FLOAT, SDT_INT, SDT_INT64, SDT_INT_PTR, SDT_NULL,
-    SDT_PTR, SDT_SHORT, SDT_TEXT, SDT_UINT16, SDT_UINT32, SDT_UINT64,
+    DataType, JsonBox, JsonHandle, MDataInf, MDataValue, DT_IS_ARY, DT_IS_VAR, JSON_DATA_TYPE,
+    SDT_BIN, SDT_BOOL, SDT_BYTE, SDT_DATE_TIME, SDT_DOUBLE, SDT_FLOAT, SDT_INT, SDT_INT64,
+    SDT_INT_PTR, SDT_NULL, SDT_PTR, SDT_SHORT, SDT_TEXT, SDT_UINT16, SDT_UINT32, SDT_UINT64,
 };
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
@@ -54,6 +54,22 @@ where
     let _ = tokio_rt();
     edk::tokio_rt::spawn_async_fallible(source, fut, |task, ok| {
         task.complete_bool(ok);
+    })
+}
+
+/// 启动 `@异步` + `@可错误` 整数型任务（通过 `AsyncVTable::complete_mdata` 回传 `SDT_INT`）。
+pub fn spawn_async_fallible_i32<F>(source: &'static str, fut: F) -> i64
+where
+    F: Future<Output = Result<i32, (i32, String)>> + Send + 'static,
+{
+    let _ = tokio_rt();
+    edk::tokio_rt::spawn_async_fallible(source, fut, |task, val| {
+        if let Some(avt) = unsafe { edk::host::async_vtable().as_ref() } {
+            let mut result = MDataInf::zeroed();
+            result.dt_data_type = SDT_INT;
+            result.value.int_val = val;
+            unsafe { (avt.complete_mdata)(task.id(), &result) };
+        }
     })
 }
 
@@ -459,6 +475,187 @@ pub fn write_null(ret: *mut MDataInf) {
         return;
     }
     unsafe { ptr::write_unaligned(ret, MDataInf::zeroed()) };
+}
+
+/// 将 JSON 文本构造为核心库原生 `JSON` (`0x00010034`) 对象写入返回值。
+/// 若解析失败或宿主未提供 `JsonVTable`，则写入空 JSON 盒子。
+pub fn write_json_from_str(ret: *mut MDataInf, json_text: &str) {
+    if ret.is_null() {
+        return;
+    }
+    unsafe {
+        let box_ptr = edk::host::alloc(size_of::<*mut JsonHandle>()) as *mut *mut JsonHandle;
+        let mut val = MDataValue::zeroed();
+        if !box_ptr.is_null() {
+            *box_ptr = ptr::null_mut();
+            if let Some(jvt) = edk::host::json_vtable().as_ref() {
+                if !json_text.is_empty() {
+                    let ok = (jvt.parse)(
+                        box_ptr,
+                        json_text.as_ptr() as *const c_char,
+                        json_text.len(),
+                        None,
+                        ptr::null_mut(),
+                    );
+                    if ok == 0 && (*box_ptr).is_null() {
+                        *box_ptr = (jvt.create_null)();
+                    }
+                } else {
+                    *box_ptr = (jvt.create_null)();
+                }
+            }
+            val.compound_data = box_ptr as *mut c_void;
+        }
+        let out = MDataInf {
+            value: val,
+            dt_data_type: JSON_DATA_TYPE,
+        };
+        ptr::write_unaligned(ret, out);
+    }
+}
+
+/// 从 `SDT_ALL` 通用参数槽位解码出的强类型值（供动态查询构造器使用）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum DynamicArgValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Text(String),
+    Bytes(Vec<u8>),
+    Json(String),
+}
+
+/// 安全读取 `SDT_ALL` 通用参数（兼容省略、`DT_IS_VAR` 引用传参、基础标量、文本、字节集与原生 `JSON`）。
+pub fn read_dynamic_arg(args: &[MDataInf], idx: usize) -> DynamicArgValue {
+    let Some(a) = slot_from_arg(args, idx) else {
+        return DynamicArgValue::Null;
+    };
+    if (a.dt_data_type & DT_IS_ARY) != 0 {
+        return DynamicArgValue::Null;
+    }
+    let is_var = (a.dt_data_type & DT_IS_VAR) != 0;
+    let base = a.dt_data_type & !(DT_IS_VAR | DT_IS_ARY);
+    unsafe {
+        match base {
+            SDT_NULL => DynamicArgValue::Null,
+            SDT_TEXT => DynamicArgValue::Text(read_text(args, idx)),
+            JSON_DATA_TYPE => match read_json_or_text_opt(args, idx) {
+                Some(j) => DynamicArgValue::Json(j),
+                None => DynamicArgValue::Null,
+            },
+            SDT_BOOL => {
+                let v = if is_var && !a.value.p_bool.is_null() {
+                    ptr::read_unaligned(a.value.p_bool)
+                } else {
+                    a.value.bool_val
+                };
+                DynamicArgValue::Bool(v != 0)
+            }
+            SDT_BYTE => {
+                let v = if is_var && !a.value.p_byte.is_null() {
+                    ptr::read_unaligned(a.value.p_byte)
+                } else {
+                    a.value.byte_val
+                };
+                DynamicArgValue::Int(v as i64)
+            }
+            SDT_SHORT => {
+                let v = if is_var && !a.value.p_short.is_null() {
+                    ptr::read_unaligned(a.value.p_short)
+                } else {
+                    a.value.short_val
+                };
+                DynamicArgValue::Int(v as i64)
+            }
+            SDT_UINT16 => {
+                let v = if is_var && !a.value.p_uint16.is_null() {
+                    ptr::read_unaligned(a.value.p_uint16)
+                } else {
+                    a.value.uint16_val
+                };
+                DynamicArgValue::UInt(v as u64)
+            }
+            SDT_INT => {
+                let v = if is_var && !a.value.p_int.is_null() {
+                    ptr::read_unaligned(a.value.p_int)
+                } else {
+                    a.value.int_val
+                };
+                DynamicArgValue::Int(v as i64)
+            }
+            SDT_UINT32 => {
+                let v = if is_var && !a.value.p_uint.is_null() {
+                    ptr::read_unaligned(a.value.p_uint)
+                } else {
+                    a.value.uint_val
+                };
+                DynamicArgValue::UInt(v as u64)
+            }
+            SDT_INT64 => {
+                let v = if is_var && !a.value.p_int64.is_null() {
+                    ptr::read_unaligned(a.value.p_int64)
+                } else {
+                    a.value.int64_val
+                };
+                DynamicArgValue::Int(v)
+            }
+            SDT_UINT64 => {
+                let v = if is_var && !a.value.p_uint64.is_null() {
+                    ptr::read_unaligned(a.value.p_uint64)
+                } else {
+                    a.value.uint64_val
+                };
+                DynamicArgValue::UInt(v)
+            }
+            SDT_INT_PTR => {
+                let v = if is_var && !a.value.p_intptr.is_null() {
+                    ptr::read_unaligned(a.value.p_intptr)
+                } else {
+                    a.value.intptr_val
+                };
+                DynamicArgValue::Int(v as i64)
+            }
+            SDT_PTR => {
+                let v = if is_var && !a.value.p_uintptr.is_null() {
+                    ptr::read_unaligned(a.value.p_uintptr)
+                } else {
+                    a.value.uintptr_val
+                };
+                DynamicArgValue::UInt(v as u64)
+            }
+            SDT_FLOAT => {
+                let v = if is_var && !a.value.p_float.is_null() {
+                    ptr::read_unaligned(a.value.p_float)
+                } else {
+                    a.value.float_val
+                };
+                DynamicArgValue::Float(v as f64)
+            }
+            SDT_DOUBLE | SDT_DATE_TIME => {
+                let v = if is_var && !a.value.p_double.is_null() {
+                    ptr::read_unaligned(a.value.p_double)
+                } else {
+                    a.value.double_val
+                };
+                DynamicArgValue::Float(v)
+            }
+            SDT_BIN => {
+                let bp = if is_var {
+                    if a.value.pp_bin.is_null() {
+                        ptr::null()
+                    } else {
+                        ptr::read_unaligned(a.value.pp_bin) as *const u8
+                    }
+                } else {
+                    a.value.bin_ptr as *const u8
+                };
+                DynamicArgValue::Bytes(edk::marshal::bin_to_slice(bp).to_vec())
+            }
+            _ => DynamicArgValue::Null,
+        }
+    }
 }
 
 #[allow(dead_code)]

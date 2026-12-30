@@ -38,7 +38,7 @@ pub mod erpc_v2_ext;
 pub mod erpc_context_cmds;
 pub mod rpc_op;
 
-pub const COMMANDS: [edk::CmdEntry; 53] = [
+pub const COMMANDS: [edk::CmdEntry; 55] = [
     class_erpc_server_fn_create_server::CMD,
     class_erpc_server_fn_start_server::CMD,
     class_erpc_server_fn_stop_server::CMD,
@@ -95,4 +95,7 @@ pub const COMMANDS: [edk::CmdEntry; 53] = [
     // 51: 编译器声明式 RPC 运行桥接槽位（HIDDEN）
     rpc_op::CMD,
     erpc_v2_ext::client_async_connect::CMD,
+    // 53..=54: ERPC v2.2 TLS 1.3 / mTLS 安全传输扩展
+    erpc_v2_ext::server_start_tls::CMD,
+    erpc_v2_ext::client_configure_tls::CMD,
 ];

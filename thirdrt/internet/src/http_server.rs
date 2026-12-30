@@ -29,11 +29,13 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch, Notify};
 use tokio_rustls::TlsAcceptor;
 
+use crate::openapi::{generate_openapi_spec, render_openapi_docs_html, OpenApiDocsConfig};
+use crate::redis_store::{check_distributed_rate_limit, run_async_blocking, RedisClient};
 use crate::runtime::{
     ensure_rustls_provider, insert_http_ctx, match_route_pattern, parse_cookies,
     parse_query_string, remove_http_ctx, snapshot_auto_middlewares, snapshot_auto_routes, tokio_rt,
-    HttpRequestInner, HttpResponseInner, PfnAutoRouteThunk, PfnManualRouteHandler, SessionStore,
-    SseStreamInit, UploadedFile,
+    HttpRequestInner, HttpResponseInner, PfnAutoRouteThunk, PfnManualRouteHandler,
+    RedisSessionBackend, SessionStore, SseStreamInit, UploadedFile,
 };
 
 type RespBody = BoxBody<Bytes, Infallible>;
@@ -148,15 +150,25 @@ impl Default for RateLimitConfig {
     }
 }
 
+#[derive(Clone)]
+pub struct RedisRateLimitConfig {
+    pub client: Arc<RedisClient>,
+    pub key_prefix: String,
+    pub rate_per_sec: f64,
+    pub burst: f64,
+}
+
 pub struct HttpServerInner {
     pub routes: RwLock<Vec<RouteDef>>,
     pub middlewares: RwLock<Vec<MiddlewareDef>>,
     pub static_mounts: RwLock<Vec<StaticMount>>,
+    pub openapi_docs: RwLock<Option<OpenApiDocsConfig>>,
     pub cors: RwLock<CorsConfig>,
     pub gzip: RwLock<GzipConfig>,
     pub session_cfg: RwLock<SessionConfig>,
     pub session_store: Arc<SessionStore>,
     pub rate_limit: RwLock<RateLimitConfig>,
+    pub redis_rate_limit: RwLock<Option<RedisRateLimitConfig>>,
     pub rate_buckets: DashMap<String, (f64, Instant)>,
     pub max_body_bytes: AtomicUsize,
     pub code_key: RwLock<String>,
@@ -175,11 +187,13 @@ impl HttpServerInner {
             routes: RwLock::new(Vec::new()),
             middlewares: RwLock::new(Vec::new()),
             static_mounts: RwLock::new(Vec::new()),
+            openapi_docs: RwLock::new(None),
             cors: RwLock::new(CorsConfig::default()),
             gzip: RwLock::new(GzipConfig::default()),
             session_cfg: RwLock::new(SessionConfig::default()),
             session_store: Arc::new(SessionStore::new()),
             rate_limit: RwLock::new(RateLimitConfig::default()),
+            redis_rate_limit: RwLock::new(None),
             rate_buckets: DashMap::new(),
             max_body_bytes: AtomicUsize::new(64 * 1024 * 1024),
             code_key: RwLock::new("code".to_string()),
@@ -230,12 +244,59 @@ impl HttpServerInner {
     }
 
     pub fn enable_session(&self, cookie_name: &str, ttl_secs: u64) {
+        self.session_store.set_redis_backend(None);
         let mut s = self.session_cfg.write().unwrap_or_else(|e| e.into_inner());
         s.enabled = true;
         if !cookie_name.is_empty() {
             s.cookie_name = cookie_name.to_string();
         }
         s.ttl_secs = if ttl_secs == 0 { 3600 } else { ttl_secs };
+    }
+
+    pub fn enable_redis_session(
+        &self,
+        redis_url: &str,
+        cookie_name: &str,
+        ttl_secs: u64,
+        key_prefix: &str,
+    ) -> bool {
+        let client = match RedisClient::from_url(redis_url) {
+            Ok(c) => Arc::new(c),
+            Err(err) => {
+                eprintln!("[internet][redis-session] invalid Redis URL: {err}");
+                return false;
+            }
+        };
+
+        // 预热校验连通性；若暂时不可达则记录日志并允许以本地 DashMap 降级运行
+        let ping_cli = Arc::clone(&client);
+        if let Err(err) = run_async_blocking(async move { ping_cli.ping().await }) {
+            eprintln!(
+                "[internet][redis-session] initial Redis PING failed (fallback to local DashMap active): {err}"
+            );
+        }
+
+        let eff_ttl = if ttl_secs == 0 { 3600 } else { ttl_secs };
+        let eff_prefix = if key_prefix.is_empty() {
+            "esess:".to_string()
+        } else {
+            key_prefix.to_string()
+        };
+
+        {
+            let mut s = self.session_cfg.write().unwrap_or_else(|e| e.into_inner());
+            s.enabled = true;
+            if !cookie_name.is_empty() {
+                s.cookie_name = cookie_name.to_string();
+            }
+            s.ttl_secs = eff_ttl;
+        }
+        self.session_store.set_redis_backend(Some(RedisSessionBackend {
+            client,
+            key_prefix: eff_prefix,
+            default_ttl_secs: eff_ttl,
+        }));
+        true
     }
 
     pub fn enable_gzip(&self, enabled: bool, min_bytes: usize) {
@@ -245,6 +306,10 @@ impl HttpServerInner {
     }
 
     pub fn enable_rate_limit(&self, rate_per_sec: f64, burst: f64) {
+        *self
+            .redis_rate_limit
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let mut rl = self.rate_limit.write().unwrap_or_else(|e| e.into_inner());
         if rate_per_sec <= 0.0 {
             rl.enabled = false;
@@ -254,6 +319,110 @@ impl HttpServerInner {
             rl.burst = if burst < 1.0 { rate_per_sec.max(1.0) } else { burst };
         }
         self.rate_buckets.clear();
+    }
+
+    pub fn enable_redis_rate_limit(
+        &self,
+        redis_url: &str,
+        rate_per_sec: f64,
+        burst: f64,
+        key_prefix: &str,
+    ) -> bool {
+        if rate_per_sec <= 0.0 {
+            *self
+                .redis_rate_limit
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+            let mut rl = self.rate_limit.write().unwrap_or_else(|e| e.into_inner());
+            rl.enabled = false;
+            self.rate_buckets.clear();
+            return true;
+        }
+
+        let client = match RedisClient::from_url(redis_url) {
+            Ok(c) => Arc::new(c),
+            Err(err) => {
+                eprintln!("[internet][redis-ratelimit] invalid Redis URL: {err}");
+                return false;
+            }
+        };
+
+        let ping_cli = Arc::clone(&client);
+        if let Err(err) = run_async_blocking(async move { ping_cli.ping().await }) {
+            eprintln!(
+                "[internet][redis-ratelimit] initial Redis PING failed (fallback to local limiter active): {err}"
+            );
+        }
+
+        let eff_burst = if burst < 1.0 {
+            rate_per_sec.max(1.0)
+        } else {
+            burst
+        };
+        let eff_prefix = if key_prefix.is_empty() {
+            "erl:".to_string()
+        } else {
+            key_prefix.to_string()
+        };
+
+        *self
+            .redis_rate_limit
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(RedisRateLimitConfig {
+            client,
+            key_prefix: eff_prefix,
+            rate_per_sec,
+            burst: eff_burst,
+        });
+        {
+            let mut rl = self.rate_limit.write().unwrap_or_else(|e| e.into_inner());
+            rl.enabled = true;
+            rl.rate_per_sec = rate_per_sec;
+            rl.burst = eff_burst;
+        }
+        self.rate_buckets.clear();
+        true
+    }
+
+    pub fn generate_openapi_json(
+        &self,
+        title: &str,
+        version: &str,
+        description: &str,
+        server_url: &str,
+    ) -> String {
+        let routes = self.routes.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let mws = self
+            .middlewares
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let code_k = self.code_key.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let msg_k = self.msg_key.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let data_k = self.data_key.read().unwrap_or_else(|e| e.into_inner()).clone();
+        generate_openapi_spec(
+            &routes,
+            &mws,
+            title,
+            version,
+            description,
+            server_url,
+            &code_k,
+            &msg_k,
+            &data_k,
+        )
+    }
+
+    pub fn mount_openapi_docs(
+        &self,
+        doc_path: &str,
+        title: &str,
+        version: &str,
+        description: &str,
+    ) -> bool {
+        let cfg = OpenApiDocsConfig::new(doc_path, title, version, description);
+        *self.openapi_docs.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+        true
     }
 
     pub fn mount_static_dir(&self, prefix: &str, local_dir: &str, index_file: &str) -> bool {
@@ -523,6 +692,28 @@ impl HttpServerInner {
             false
         }
     }
+
+    async fn check_rate_limit_async(&self, ip: &str) -> (bool, u64) {
+        let redis_cfg = self
+            .redis_rate_limit
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(rcfg) = redis_cfg {
+            let key = format!("{}{}", rcfg.key_prefix, ip);
+            match check_distributed_rate_limit(&rcfg.client, &key, rcfg.rate_per_sec, rcfg.burst)
+                .await
+            {
+                Ok(res) => return res,
+                Err(err) => {
+                    eprintln!(
+                        "[internet][redis-ratelimit] Redis unavailable, falling back to local rate limiter: {err}"
+                    );
+                }
+            }
+        }
+        (self.check_rate_limit(ip), 1)
+    }
 }
 
 impl Drop for HttpServerInner {
@@ -733,10 +924,11 @@ async fn handle_hyper_request(
         .or_else(|| headers.get("x-real-ip").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
         .unwrap_or_else(|| peer.ip().to_string());
 
-    if !server.check_rate_limit(&client_ip) {
+    let (allowed, retry_after) = server.check_rate_limit_async(&client_ip).await;
+    if !allowed {
         let mut hdrs = vec![
             ("Content-Type".to_string(), "text/plain; charset=utf-8".to_string()),
-            ("Retry-After".to_string(), "1".to_string()),
+            ("Retry-After".to_string(), retry_after.max(1).to_string()),
         ];
         apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
         return build_hyper_response(
@@ -744,6 +936,55 @@ async fn handle_hyper_request(
             hdrs,
             Full::new(Bytes::from_static(b"429 Too Many Requests")).boxed(),
         );
+    }
+
+    // OpenAPI 3.0.3 Spec (/openapi.json) & Interactive Docs Viewer (<doc_path>)
+    if method == "GET" || method == "HEAD" {
+        let oa_opt = server
+            .openapi_docs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(oa) = oa_opt {
+            if path == oa.spec_path {
+                let spec_json = server.generate_openapi_json(
+                    &oa.title,
+                    &oa.version,
+                    &oa.description,
+                    "",
+                );
+                let body_bytes = spec_json.into_bytes();
+                let mut hdrs = vec![
+                    ("Content-Type".to_string(), "application/json; charset=utf-8".to_string()),
+                    ("Cache-Control".to_string(), "no-cache".to_string()),
+                ];
+                apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
+                if method == "HEAD" {
+                    hdrs.push(("Content-Length".to_string(), body_bytes.len().to_string()));
+                    return build_hyper_response(200, hdrs, Full::new(Bytes::new()).boxed());
+                }
+                return build_hyper_response(200, hdrs, Full::new(Bytes::from(body_bytes)).boxed());
+            }
+            let doc_trailing = if oa.doc_path == "/" {
+                "/".to_string()
+            } else {
+                format!("{}/", oa.doc_path)
+            };
+            if path == oa.doc_path || path == doc_trailing {
+                let html = render_openapi_docs_html(&oa.title, &oa.spec_path);
+                let body_bytes = html.into_bytes();
+                let mut hdrs = vec![
+                    ("Content-Type".to_string(), "text/html; charset=utf-8".to_string()),
+                    ("Cache-Control".to_string(), "no-cache".to_string()),
+                ];
+                apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
+                if method == "HEAD" {
+                    hdrs.push(("Content-Length".to_string(), body_bytes.len().to_string()));
+                    return build_hyper_response(200, hdrs, Full::new(Bytes::new()).boxed());
+                }
+                return build_hyper_response(200, hdrs, Full::new(Bytes::from(body_bytes)).boxed());
+            }
+        }
     }
 
     // Read body up to max_body_bytes

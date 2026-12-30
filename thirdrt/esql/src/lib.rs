@@ -5,13 +5,16 @@
 //! - 深度集成 `@异步` / `@可错误` 协程运行时
 //! - 通过 `ArgState::RECEIVE_STRUCT_DESC` 实现零样板结构体与结构体数组 ORM 映射
 //! - 通过 `AttrSchema v2` `hook_cmd_slot` 在启动期免注册收集 `@数据表`，驱动 `自动迁移()`
+//! - v1.1 生产级增强：版本化 SQL 迁移目录（SHA-256 防篡改）、慢 SQL 监控环形缓冲区、安全动态 `SQL查询构造器`
 
 pub mod attr_schema;
 pub mod commands;
 pub mod constants;
 pub mod dialect;
+pub mod migration;
 pub mod orm;
 pub mod pool;
+pub mod query_builder;
 pub mod runtime;
 pub mod types;
 pub mod value;
@@ -35,10 +38,10 @@ edk::edk_scaffold_library! {
     notify_name: "esql_ProcessNotifyLib",
     guid: "c9a3f7624e1b4d85a7291f0b63e8c403",
     name: "统一数据库支持库",
-    version: (1, 0, 0),
+    version: (1, 1, 0),
     rq_sys_ver: (6, 0),
     rq_krnl_ver: (1, 0),
-    explain: "跨平台统一异步关系型数据库支持库（SQLite / MySQL / PostgreSQL）：自动按连接串识别驱动与连接池，提供参数化防注入 SQL 执行与 JSON 查询、@异步/@可错误 协程接口、ACID 事务（析构自动回滚）、零样板结构体/结构体数组 ORM 映射，以及基于 @数据表/@列名/@主键/@自增/@非空/@唯一/@忽略列 的自动建表迁移。",
+    explain: "跨平台统一异步关系型数据库支持库（SQLite / MySQL / PostgreSQL）：自动按连接串识别驱动与连接池，提供参数化防注入 SQL 执行与 JSON 查询、@异步/@可错误 协程接口、ACID 事务（析构自动回滚）、零样板结构体/结构体数组 ORM 映射、@数据表 自动建表、版本化 SQL 目录迁移（SHA-256 防篡改）、慢 SQL 监控与安全动态 SQL查询构造器。",
     state: edk::abi::LibState(edk::abi::LibState::OS_WIN.raw() | edk::abi::LibState::OS_LINUX.raw()),
     author: "OpenEasyCore",
     zip_code: "",
@@ -75,6 +78,7 @@ mod tests {
     struct MockTask {
         done: bool,
         bool_val: Option<bool>,
+        i32_val: Option<i32>,
         i64_val: Option<i64>,
         text_val: Option<String>,
         error: Option<(i32, String)>,
@@ -95,6 +99,7 @@ mod tests {
                 MockTask {
                     done: false,
                     bool_val: None,
+                    i32_val: None,
                     i64_val: None,
                     text_val: None,
                     error: None,
@@ -147,6 +152,8 @@ mod tests {
         finish_task(tid, |t| {
             if m.dt_data_type == SDT_BOOL {
                 t.bool_val = Some(m.value.bool_val != 0);
+            } else if m.dt_data_type == SDT_INT {
+                t.i32_val = Some(m.value.int_val);
             } else if m.dt_data_type == SDT_INT64 {
                 t.i64_val = Some(m.value.int64_val);
             }
@@ -266,6 +273,270 @@ mod tests {
         complete_error_trace: mock_complete_error_trace,
     };
 
+    // Minimal mock JsonVTable storing raw JSON string in Box<String>
+    unsafe extern "C" fn mock_json_create_null() -> *mut JsonHandle {
+        Box::into_raw(Box::new("null".to_string())) as *mut JsonHandle
+    }
+    unsafe extern "C" fn mock_json_retain(h: *mut JsonHandle) -> *mut JsonHandle {
+        h
+    }
+    unsafe extern "C" fn mock_json_release(h: *mut JsonHandle) {
+        if !h.is_null() {
+            drop(Box::from_raw(h as *mut String));
+        }
+    }
+    unsafe extern "C" fn mock_json_deep_clone(h: *const JsonHandle) -> *mut JsonHandle {
+        if h.is_null() {
+            return mock_json_create_null();
+        }
+        let s = &*(h as *const String);
+        Box::into_raw(Box::new(s.clone())) as *mut JsonHandle
+    }
+    unsafe extern "C" fn mock_json_detach(h: *mut JsonHandle) -> *mut JsonHandle {
+        h
+    }
+    unsafe extern "C" fn mock_json_kind(_h: *const JsonHandle) -> JsonKind {
+        JsonKind(0)
+    }
+    unsafe extern "C" fn mock_json_size(_h: *const JsonHandle) -> usize {
+        0
+    }
+    unsafe extern "C" fn mock_json_equals(_a: *const JsonHandle, _b: *const JsonHandle) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_parse(
+        slot: *mut *mut JsonHandle,
+        utf8: *const c_char,
+        len: usize,
+        _err_cb: Option<PfnJsonSink>,
+        _err_ctx: *mut c_void,
+    ) -> Bool {
+        if slot.is_null() {
+            return 0;
+        }
+        let s = if utf8.is_null() || len == 0 {
+            "null".to_string()
+        } else {
+            String::from_utf8_lossy(core::slice::from_raw_parts(utf8 as *const u8, len))
+                .into_owned()
+        };
+        if serde_json::from_str::<serde_json::Value>(&s).is_err() {
+            return 0;
+        }
+        let old = ptr::read_unaligned(slot);
+        if !old.is_null() {
+            mock_json_release(old);
+        }
+        ptr::write_unaligned(slot, Box::into_raw(Box::new(s)) as *mut JsonHandle);
+        1
+    }
+    unsafe extern "C" fn mock_json_stringify(
+        h: *const JsonHandle,
+        _indent: i32,
+        out_cb: Option<PfnJsonSink>,
+        out_ctx: *mut c_void,
+    ) -> Bool {
+        if h.is_null() {
+            return 0;
+        }
+        let s = &*(h as *const String);
+        if let Some(cb) = out_cb {
+            cb(s.as_ptr() as *const c_char, s.len(), out_ctx);
+        }
+        1
+    }
+    unsafe extern "C" fn mock_json_set_null(_slot: *mut *mut JsonHandle) {}
+    unsafe extern "C" fn mock_json_set_bool(_slot: *mut *mut JsonHandle, _v: Bool) {}
+    unsafe extern "C" fn mock_json_set_i64(_slot: *mut *mut JsonHandle, _v: i64) {}
+    unsafe extern "C" fn mock_json_set_u64(_slot: *mut *mut JsonHandle, _v: u64) {}
+    unsafe extern "C" fn mock_json_set_double(_slot: *mut *mut JsonHandle, _v: f64) {}
+    unsafe extern "C" fn mock_json_set_string(
+        _slot: *mut *mut JsonHandle,
+        _u: *const c_char,
+        _l: usize,
+    ) {
+    }
+    unsafe extern "C" fn mock_json_set_bytes(
+        _slot: *mut *mut JsonHandle,
+        _d: *const Byte,
+        _l: usize,
+    ) {
+    }
+    unsafe extern "C" fn mock_json_set_empty_array(_slot: *mut *mut JsonHandle) {}
+    unsafe extern "C" fn mock_json_set_empty_object(_slot: *mut *mut JsonHandle) {}
+    unsafe extern "C" fn mock_json_get_bool(_h: *const JsonHandle, _o: *mut Bool) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_get_i64(_h: *const JsonHandle, _o: *mut i64) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_get_u64(_h: *const JsonHandle, _o: *mut u64) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_get_double(_h: *const JsonHandle, _o: *mut f64) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_get_string(
+        _h: *const JsonHandle,
+        _c: Option<PfnJsonSink>,
+        _u: *mut c_void,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_get_bytes(
+        _h: *const JsonHandle,
+        _c: Option<PfnJsonSink>,
+        _u: *mut c_void,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_obj_has(
+        _h: *const JsonHandle,
+        _k: *const c_char,
+        _l: usize,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_obj_get(
+        _h: *const JsonHandle,
+        _k: *const c_char,
+        _l: usize,
+    ) -> *const JsonHandle {
+        ptr::null()
+    }
+    unsafe extern "C" fn mock_json_obj_set(
+        _s: *mut *mut JsonHandle,
+        _k: *const c_char,
+        _l: usize,
+        _v: *const JsonHandle,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_obj_remove(
+        _s: *mut *mut JsonHandle,
+        _k: *const c_char,
+        _l: usize,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_obj_key_at(
+        _h: *const JsonHandle,
+        _i: usize,
+        _c: Option<PfnJsonSink>,
+        _u: *mut c_void,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_obj_val_at(
+        _h: *const JsonHandle,
+        _i: usize,
+    ) -> *const JsonHandle {
+        ptr::null()
+    }
+    unsafe extern "C" fn mock_json_obj_merge(
+        _s: *mut *mut JsonHandle,
+        _src: *const JsonHandle,
+        _o: Bool,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_arr_get(
+        _h: *const JsonHandle,
+        _i: usize,
+    ) -> *const JsonHandle {
+        ptr::null()
+    }
+    unsafe extern "C" fn mock_json_arr_set(
+        _s: *mut *mut JsonHandle,
+        _i: usize,
+        _v: *const JsonHandle,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_arr_push(
+        _s: *mut *mut JsonHandle,
+        _v: *const JsonHandle,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_arr_insert(
+        _s: *mut *mut JsonHandle,
+        _i: usize,
+        _v: *const JsonHandle,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_arr_remove(_s: *mut *mut JsonHandle, _i: usize) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_path_get(
+        _h: *const JsonHandle,
+        _p: *const c_char,
+        _l: usize,
+    ) -> *const JsonHandle {
+        ptr::null()
+    }
+    unsafe extern "C" fn mock_json_path_set(
+        _s: *mut *mut JsonHandle,
+        _p: *const c_char,
+        _l: usize,
+        _v: *const JsonHandle,
+    ) -> Bool {
+        0
+    }
+    unsafe extern "C" fn mock_json_path_remove(
+        _s: *mut *mut JsonHandle,
+        _p: *const c_char,
+        _l: usize,
+    ) -> Bool {
+        0
+    }
+
+    static MOCK_JSON_VTABLE: JsonVTable = JsonVTable {
+        abi_version: JSON_ABI_VERSION,
+        struct_size: size_of::<JsonVTable>() as u32,
+        create_null: mock_json_create_null,
+        retain: mock_json_retain,
+        release: mock_json_release,
+        deep_clone: mock_json_deep_clone,
+        detach: mock_json_detach,
+        kind: mock_json_kind,
+        size: mock_json_size,
+        equals: mock_json_equals,
+        parse: mock_json_parse,
+        stringify: mock_json_stringify,
+        set_null: mock_json_set_null,
+        set_bool: mock_json_set_bool,
+        set_i64: mock_json_set_i64,
+        set_u64: mock_json_set_u64,
+        set_double: mock_json_set_double,
+        set_string: mock_json_set_string,
+        set_bytes: mock_json_set_bytes,
+        set_empty_array: mock_json_set_empty_array,
+        set_empty_object: mock_json_set_empty_object,
+        get_bool: mock_json_get_bool,
+        get_i64: mock_json_get_i64,
+        get_u64: mock_json_get_u64,
+        get_double: mock_json_get_double,
+        get_string: mock_json_get_string,
+        get_bytes: mock_json_get_bytes,
+        obj_has: mock_json_obj_has,
+        obj_get: mock_json_obj_get,
+        obj_set: mock_json_obj_set,
+        obj_remove: mock_json_obj_remove,
+        obj_key_at: mock_json_obj_key_at,
+        obj_val_at: mock_json_obj_val_at,
+        obj_merge: mock_json_obj_merge,
+        arr_get: mock_json_arr_get,
+        arr_set: mock_json_arr_set,
+        arr_push: mock_json_arr_push,
+        arr_insert: mock_json_arr_insert,
+        arr_remove: mock_json_arr_remove,
+        path_get: mock_json_path_get,
+        path_set: mock_json_path_set,
+        path_remove: mock_json_path_remove,
+    };
+
     unsafe extern "system" fn mock_notify_sys(
         msg: NotifySys,
         p1: NotifyParam,
@@ -273,6 +544,9 @@ mod tests {
     ) -> NotifyRet {
         if msg == NotifySys::NAS_GET_ASYNC_VTABLE {
             return notify_ptr(&MOCK_ASYNC_VTABLE);
+        }
+        if msg == NotifySys::NAS_GET_JSON_VTABLE {
+            return notify_ptr(&MOCK_JSON_VTABLE);
         }
         let heap = MOCK_HEAP.get_or_init(|| Mutex::new(HashMap::new()));
         if msg == NotifySys::NRS_MALLOC {
@@ -342,6 +616,39 @@ mod tests {
         s
     }
 
+    fn take_ret_json(ret: &MDataInf) -> String {
+        assert_eq!({ ret.dt_data_type }, JSON_DATA_TYPE);
+        let box_ptr = unsafe { ret.value.compound_data } as *mut *mut JsonHandle;
+        if box_ptr.is_null() {
+            return String::new();
+        }
+        let h = unsafe { ptr::read_unaligned(box_ptr) };
+        let s = if h.is_null() {
+            String::new()
+        } else {
+            let owned = unsafe { &*(h as *const String) }.clone();
+            unsafe { mock_json_release(h) };
+            owned
+        };
+        edk::host::free(box_ptr as *mut c_void);
+        s
+    }
+
+    fn free_ret_qb_chain(ret: &MDataInf) {
+        assert_eq!({ ret.dt_data_type }, local_type(2));
+        let box_ptr = unsafe { ret.value.compound_data };
+        if !box_ptr.is_null() {
+            let mut tmp = MDataInf::zeroed();
+            tmp.dt_data_type = local_type(2);
+            tmp.value.compound_data = box_ptr;
+            let mut dummy = MDataInf::zeroed();
+            unsafe {
+                (commands::COMMANDS[42].func)(&mut dummy, 1, &mut tmp);
+            }
+            edk::host::free(box_ptr);
+        }
+    }
+
     // ------------------------------------------------------------------------
     // 1. Metadata, AttrSchema v2 & commands.tsv Parity
     // ------------------------------------------------------------------------
@@ -353,14 +660,14 @@ mod tests {
         let name = unsafe { CStr::from_ptr(info.name).to_str().unwrap() };
         assert_eq!(guid, "c9a3f7624e1b4d85a7291f0b63e8c403");
         assert_eq!(name, "统一数据库支持库");
-        assert_eq!((info.major_version, info.minor_version, info.build_number), (1, 0, 0));
+        assert_eq!((info.major_version, info.minor_version, info.build_number), (1, 1, 0));
         assert_eq!((info.rq_sys_major_ver, info.rq_sys_minor_ver), (6, 0));
         assert_eq!(
             (info.rq_sys_krnl_lib_major_ver, info.rq_sys_krnl_lib_minor_ver),
             (1, 0)
         );
-        assert_eq!(info.data_type_count, 2);
-        assert_eq!(info.cmd_count, 35);
+        assert_eq!(info.data_type_count, 3);
+        assert_eq!(info.cmd_count, 56);
         assert_eq!(info.cmd_count, commands::COMMANDS.len() as i32);
 
         // Verify AttrSchema v2 table via NAS_GET_ATTR_SCHEMA
@@ -1620,5 +1927,657 @@ mod tests {
         edk::host::free(row1.item_key as *mut c_void);
         edk::host::free(row1.note as *mut c_void);
         edk::host::free(out_row.item_key as *mut c_void);
+    }
+
+    // ------------------------------------------------------------------------
+    // 10. Feature 1: Versioned SQL Migration (Sync, Async, Idempotency & Tamper Check)
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn versioned_sql_migration_apply_idempotent_tamper_and_async_via_edk_abi() {
+        let _lock = HOST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+
+        // Verify cross-dialect migration table DDL (SQLite / MySQL / PostgreSQL)
+        let sq_ddl = migration::build_create_migrations_table_ddl(
+            dialect::Dialect::Sqlite,
+            "_esql_migrations",
+        )
+        .unwrap();
+        assert!(sq_ddl.contains("CREATE TABLE IF NOT EXISTS \"_esql_migrations\""));
+        assert!(sq_ddl.contains("version TEXT PRIMARY KEY"));
+
+        let pg_ddl = migration::build_create_migrations_table_ddl(
+            dialect::Dialect::Postgres,
+            "_esql_migrations",
+        )
+        .unwrap();
+        assert!(pg_ddl.contains("CREATE TABLE IF NOT EXISTS \"_esql_migrations\""));
+        assert!(pg_ddl.contains("version TEXT PRIMARY KEY"));
+
+        let my_ddl = migration::build_create_migrations_table_ddl(
+            dialect::Dialect::MySql,
+            "_esql_migrations",
+        )
+        .unwrap();
+        assert!(my_ddl.contains("CREATE TABLE IF NOT EXISTS `_esql_migrations`"));
+        assert!(my_ddl.contains("`version` VARCHAR(255) PRIMARY KEY"));
+        assert!(my_ddl.contains("ENGINE=InnoDB"));
+
+        // Verify SQL splitter handles quotes, comments, triggers & dollar quotes safely
+        let complex_sql = r#"
+            -- header comment with ; semicolon
+            CREATE TABLE t1 (id INT, note TEXT);
+            /* block comment with ; inside */
+            INSERT INTO t1 VALUES (1, 'hello; world ''quoted''; -- not comment');
+            CREATE TRIGGER tr_t1 AFTER INSERT ON t1
+            BEGIN
+                UPDATE t1 SET note = 'triggered' WHERE id = NEW.id;
+            END;
+            -- trailing comment only
+        "#;
+        let stmts = migration::split_sql_statements(complex_sql, dialect::Dialect::Sqlite);
+        assert_eq!(stmts.len(), 3, "unexpected split: {stmts:?}");
+        assert!(stmts[2].contains("CREATE TRIGGER"));
+        assert!(stmts[2].contains("END"));
+
+        // Create temporary migration directory with V001 & 002 & V10 ordering test
+        let mig_dir = std::env::temp_dir().join(format!(
+            "esql_mig_test_{}_{}",
+            std::process::id(),
+            MOCK_NEXT_TID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&mig_dir);
+        std::fs::create_dir_all(&mig_dir).unwrap();
+
+        let f1 = mig_dir.join("V001__init.sql");
+        let f2 = mig_dir.join("002_seed_users.sql");
+        std::fs::write(
+            &f1,
+            "-- initial schema\n\
+             CREATE TABLE mig_users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, note TEXT);\n\
+             /* multi-statement inside single migration */\n\
+             CREATE INDEX idx_mig_users_name ON mig_users(name);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &f2,
+            "INSERT INTO mig_users (name, note) VALUES ('Alice', 'semi;colon -- kept');\n\
+             INSERT INTO mig_users (name, note) VALUES ('Bob', 'second;row');\n",
+        )
+        .unwrap();
+
+        let mut pool_slot: *mut c_void = ptr::null_mut();
+        let mut pool_box: *mut c_void = (&mut pool_slot as *mut *mut c_void) as *mut c_void;
+        let mut pool_self = MDataInf::zeroed();
+        pool_self.dt_data_type = DT_IS_VAR | local_type(0);
+        pool_self.value.pp_compound_data = &mut pool_box as *mut *mut c_void;
+
+        let mut ret = MDataInf::zeroed();
+        unsafe {
+            (commands::COMMANDS[0].func)(&mut ret, 1, &mut pool_self);
+            let dsn = std::ffi::CString::new("sqlite::memory:").unwrap();
+            let mut c_args = [pool_self, mk_text_arg(&dsn)];
+            (commands::COMMANDS[3].func)(&mut ret, c_args.len() as i32, c_args.as_mut_ptr());
+            assert_eq!({ ret.value.bool_val }, 1);
+
+            // Before any migration, 取已应用迁移 (slot 37) returns empty JSON array []
+            (commands::COMMANDS[37].func)(&mut ret, 1, &mut pool_self);
+            assert_eq!(take_ret_json(&ret), "[]");
+
+            // 1. Apply 2 SQL migration files via 执行迁移目录 (slot 35)
+            let dir_cs = std::ffi::CString::new(mig_dir.to_string_lossy().as_ref()).unwrap();
+            let mut m_args = [pool_self, mk_text_arg(&dir_cs)];
+            (commands::COMMANDS[35].func)(&mut ret, m_args.len() as i32, m_args.as_mut_ptr());
+            assert_eq!({ ret.value.int_val }, 2);
+
+            // Verify data from both migrations applied in order
+            let q_cnt = std::ffi::CString::new("SELECT COUNT(*) FROM mig_users").unwrap();
+            let mut cnt_args = [pool_self, mk_text_arg(&q_cnt)];
+            (commands::COMMANDS[18].func)(&mut ret, cnt_args.len() as i32, cnt_args.as_mut_ptr());
+            assert_eq!({ ret.value.int64_val }, 2);
+
+            let q_note = std::ffi::CString::new("SELECT note FROM mig_users WHERE name = 'Alice'").unwrap();
+            let mut note_args = [pool_self, mk_text_arg(&q_note)];
+            (commands::COMMANDS[17].func)(&mut ret, note_args.len() as i32, note_args.as_mut_ptr());
+            assert_eq!(take_ret_text(&ret), "semi;colon -- kept");
+
+            // 2. Idempotent re-run returns 0
+            (commands::COMMANDS[35].func)(&mut ret, m_args.len() as i32, m_args.as_mut_ptr());
+            assert_eq!({ ret.value.int_val }, 0);
+
+            // 3. 取已应用迁移 (slot 37) returns 2 records with {version, name, checksum, applied_at}
+            (commands::COMMANDS[37].func)(&mut ret, 1, &mut pool_self);
+            let applied_str = take_ret_json(&ret);
+            let applied: serde_json::Value = serde_json::from_str(&applied_str).unwrap();
+            let arr = applied.as_array().unwrap();
+            assert_eq!(arr.len(), 2);
+            assert_eq!(arr[0]["version"], "V001");
+            assert_eq!(arr[0]["name"], "init");
+            assert_eq!(arr[0]["checksum"].as_str().unwrap().len(), 64);
+            assert!(!arr[0]["applied_at"].as_str().unwrap().is_empty());
+            assert_eq!(arr[1]["version"], "002");
+            assert_eq!(arr[1]["name"], "seed_users");
+
+            // 4. Add a 3rd migration (20261230_add_role.sql) and run via 异步执行迁移目录 (slot 36)
+            let f3 = mig_dir.join("20261230_add_role.sql");
+            std::fs::write(&f3, "ALTER TABLE mig_users ADD COLUMN role TEXT DEFAULT 'member';\n")
+                .unwrap();
+            (commands::COMMANDS[36].func)(&mut ret, m_args.len() as i32, m_args.as_mut_ptr());
+            let tid = { ret.value.int64_val };
+            assert!(tid > 0);
+            let task = wait_task(tid);
+            assert!(task.error.is_none(), "async migration err: {:?}", task.error);
+            assert_eq!(task.i32_val, Some(1));
+
+            // 5. Tamper with already-applied V001__init.sql -> MUST fail with checksum mismatch!
+            std::fs::write(&f1, "CREATE TABLE mig_users (id INTEGER PRIMARY KEY); -- tampered!\n")
+                .unwrap();
+            (commands::COMMANDS[35].func)(&mut ret, m_args.len() as i32, m_args.as_mut_ptr());
+            assert_eq!({ ret.value.int_val }, -1);
+            (commands::COMMANDS[9].func)(&mut ret, 1, &mut pool_self);
+            let err_msg = take_ret_text(&ret);
+            assert!(
+                err_msg.contains("校验和不匹配") && err_msg.contains("V001"),
+                "expected checksum tamper error, got: {err_msg}"
+            );
+
+            // Async migration also reports tamper via @可错误 complete_error
+            (commands::COMMANDS[36].func)(&mut ret, m_args.len() as i32, m_args.as_mut_ptr());
+            let t_err = wait_task(ret.value.int64_val);
+            assert!(t_err.error.is_some());
+            assert!(t_err.error.as_ref().unwrap().1.contains("校验和不匹配"));
+
+            (commands::COMMANDS[1].func)(&mut ret, 1, &mut pool_self);
+            assert!(pool_slot.is_null());
+        }
+        let _ = std::fs::remove_dir_all(&mig_dir);
+    }
+
+    // ------------------------------------------------------------------------
+    // 11. Feature 2: Slow SQL Monitoring (Threshold, Recording, Privacy, Ring Buffer & Clear)
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn slow_sql_monitoring_threshold_privacy_ring_buffer_and_clear() {
+        let _lock = HOST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+
+        let mut pool_slot: *mut c_void = ptr::null_mut();
+        let mut pool_box: *mut c_void = (&mut pool_slot as *mut *mut c_void) as *mut c_void;
+        let mut pool_self = MDataInf::zeroed();
+        pool_self.dt_data_type = DT_IS_VAR | local_type(0);
+        pool_self.value.pp_compound_data = &mut pool_box as *mut *mut c_void;
+
+        let mut ret = MDataInf::zeroed();
+        unsafe {
+            (commands::COMMANDS[0].func)(&mut ret, 1, &mut pool_self);
+            let dsn = std::ffi::CString::new("sqlite::memory:").unwrap();
+            let mut c_args = [pool_self, mk_text_arg(&dsn)];
+            (commands::COMMANDS[3].func)(&mut ret, c_args.len() as i32, c_args.as_mut_ptr());
+            assert_eq!({ ret.value.bool_val }, 1);
+
+            // Default threshold = 0 (disabled): heavy CTE query MUST NOT be recorded
+            let heavy_sql = std::ffi::CString::new(
+                "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x < 200000) \
+                 SELECT COUNT(*) AS n, ? AS tag FROM cnt",
+            )
+            .unwrap();
+            let secret_param = std::ffi::CString::new(r#"["SUPER_SECRET_PASSWORD_999"]"#).unwrap();
+            let mut q_args = [pool_self, mk_text_arg(&heavy_sql), mk_text_arg(&secret_param)];
+            (commands::COMMANDS[13].func)(&mut ret, q_args.len() as i32, q_args.as_mut_ptr());
+            let _ = take_ret_text(&ret);
+
+            (commands::COMMANDS[39].func)(&mut ret, 1, &mut pool_self);
+            assert_eq!(take_ret_json(&ret), "[]");
+
+            // Enable slow SQL threshold = 1ms (slot 38)
+            let mut th_args = [pool_self, mk_i32_arg(1)];
+            (commands::COMMANDS[38].func)(&mut ret, th_args.len() as i32, th_args.as_mut_ptr());
+
+            // Run heavy parameterized query -> MUST exceed 1ms and be recorded
+            (commands::COMMANDS[13].func)(&mut ret, q_args.len() as i32, q_args.as_mut_ptr());
+            let res_txt = take_ret_text(&ret);
+            assert!(res_txt.contains("200000"));
+
+            // Also run via 异步查询JSON (slot 14) -> MUST also be recorded
+            (commands::COMMANDS[14].func)(&mut ret, q_args.len() as i32, q_args.as_mut_ptr());
+            let t = wait_task(ret.value.int64_val);
+            assert!(t.error.is_none());
+
+            // 取慢SQL日志 (slot 39)
+            (commands::COMMANDS[39].func)(&mut ret, 1, &mut pool_self);
+            let logs_raw = take_ret_json(&ret);
+            // Privacy check: raw parameter value MUST NEVER appear in slow SQL log!
+            assert!(!logs_raw.contains("SUPER_SECRET_PASSWORD_999"));
+            let logs: serde_json::Value = serde_json::from_str(&logs_raw).unwrap();
+            let arr = logs.as_array().unwrap();
+            assert!(arr.len() >= 2, "expected >=2 slow sql logs, got: {logs_raw}");
+            assert!(arr[0]["sql"].as_str().unwrap().contains("WITH RECURSIVE"));
+            assert!(arr[0]["elapsed_ms"].as_u64().unwrap() >= 1);
+            assert_eq!(arr[0]["dialect"], "sqlite");
+            assert_eq!(arr[0]["param_count"], 1);
+            assert!(!arr[0]["timestamp"].as_str().unwrap().is_empty());
+            assert_eq!(arr[0]["ok"], true);
+            assert_eq!(arr[0]["error"], "");
+
+            // 取慢SQL日志 with max_count = 1
+            let mut lim_args = [pool_self, mk_i32_arg(1)];
+            (commands::COMMANDS[39].func)(&mut ret, lim_args.len() as i32, lim_args.as_mut_ptr());
+            let limited: serde_json::Value = serde_json::from_str(&take_ret_json(&ret)).unwrap();
+            assert_eq!(limited.as_array().unwrap().len(), 1);
+
+            // 清空慢SQL日志 (slot 40)
+            (commands::COMMANDS[40].func)(&mut ret, 1, &mut pool_self);
+            (commands::COMMANDS[39].func)(&mut ret, 1, &mut pool_self);
+            assert_eq!(take_ret_json(&ret), "[]");
+
+            // Disable with <= 0
+            let mut off_args = [pool_self, mk_i32_arg(0)];
+            (commands::COMMANDS[38].func)(&mut ret, off_args.len() as i32, off_args.as_mut_ptr());
+            (commands::COMMANDS[13].func)(&mut ret, q_args.len() as i32, q_args.as_mut_ptr());
+            let _ = take_ret_text(&ret);
+            (commands::COMMANDS[39].func)(&mut ret, 1, &mut pool_self);
+            assert_eq!(take_ret_json(&ret), "[]");
+
+            (commands::COMMANDS[1].func)(&mut ret, 1, &mut pool_self);
+            assert!(pool_slot.is_null());
+        }
+
+        // Verify bounded ring buffer cap at 500 entries
+        let p = pool::SqlPoolInner::new();
+        p.set_slow_sql_threshold(10);
+        for i in 0..550 {
+            p.slow_sql_monitor().record_elapsed(
+                &format!("SELECT {i}"),
+                25,
+                dialect::Dialect::Sqlite,
+                2,
+                i % 2 == 0,
+                if i % 2 == 0 { None } else { Some("mock err") },
+            );
+        }
+        let all: serde_json::Value = serde_json::from_str(&p.slow_sql_logs_json(0)).unwrap();
+        let arr = all.as_array().unwrap();
+        assert_eq!(arr.len(), 500);
+        assert_eq!(arr[0]["sql"], "SELECT 50");
+        assert_eq!(arr[499]["sql"], "SELECT 549");
+        assert_eq!(arr[499]["ok"], false);
+        assert_eq!(arr[499]["error"], "mock err");
+    }
+
+    // ------------------------------------------------------------------------
+    // 12. Feature 3: Safe Dynamic Query Builder (SQL查询构造器)
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn query_builder_dynamic_filters_sqlite_execution_postgres_rendering_and_injection_guard() {
+        let _lock = HOST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+
+        let heap_before = MOCK_HEAP
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .len();
+
+        // Prepare in-memory SQLite pool + sample admin users table
+        let mut pool_slot: *mut c_void = ptr::null_mut();
+        let mut pool_box: *mut c_void = (&mut pool_slot as *mut *mut c_void) as *mut c_void;
+        let mut pool_self = MDataInf::zeroed();
+        pool_self.dt_data_type = DT_IS_VAR | local_type(0);
+        pool_self.value.pp_compound_data = &mut pool_box as *mut *mut c_void;
+
+        let mut qb_slot: *mut c_void = ptr::null_mut();
+        let mut qb_box: *mut c_void = (&mut qb_slot as *mut *mut c_void) as *mut c_void;
+        let mut qb_self = MDataInf::zeroed();
+        qb_self.dt_data_type = DT_IS_VAR | local_type(2);
+        qb_self.value.pp_compound_data = &mut qb_box as *mut *mut c_void;
+
+        let mut ret = MDataInf::zeroed();
+        unsafe {
+            (commands::COMMANDS[0].func)(&mut ret, 1, &mut pool_self);
+            let dsn = std::ffi::CString::new("sqlite::memory:").unwrap();
+            let mut c_args = [pool_self, mk_text_arg(&dsn)];
+            (commands::COMMANDS[3].func)(&mut ret, c_args.len() as i32, c_args.as_mut_ptr());
+            assert_eq!({ ret.value.bool_val }, 1);
+
+            let ddl = std::ffi::CString::new(
+                "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT, status INTEGER, amount INTEGER, dept_id INTEGER)",
+            )
+            .unwrap();
+            let mut ddl_args = [pool_self, mk_text_arg(&ddl)];
+            (commands::COMMANDS[10].func)(&mut ret, ddl_args.len() as i32, ddl_args.as_mut_ptr());
+
+            let seed = [
+                (1, "张伟", 1, 120, 10),
+                (2, "张敏", 1, 350, 10),
+                (3, "张强", 1, 500, 10),
+                (4, "张丽", 0, 200, 10),
+                (5, "李明", 1, 300, 20),
+            ];
+            let ins = std::ffi::CString::new(
+                "INSERT INTO orders (id, customer, status, amount, dept_id) VALUES (?, ?, ?, ?, ?)",
+            )
+            .unwrap();
+            for (id, cust, st, amt, dept) in seed {
+                let p = std::ffi::CString::new(
+                    serde_json::json!([id, cust, st, amt, dept]).to_string(),
+                )
+                .unwrap();
+                let mut ia = [pool_self, mk_text_arg(&ins), mk_text_arg(&p)];
+                (commands::COMMANDS[10].func)(&mut ret, ia.len() as i32, ia.as_mut_ptr());
+                assert_eq!({ ret.value.int64_val }, 1);
+            }
+
+            // Construct SQL查询构造器 (slot 41)
+            (commands::COMMANDS[41].func)(&mut ret, 1, &mut qb_self);
+            assert!(!qb_slot.is_null());
+
+            // 表名 (slot 44)
+            let tbl = std::ffi::CString::new("orders").unwrap();
+            let mut a_tbl = [qb_self, mk_text_arg(&tbl)];
+            (commands::COMMANDS[44].func)(&mut ret, a_tbl.len() as i32, a_tbl.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            // 选择列 (slot 45)
+            let cols = std::ffi::CString::new("id, customer, amount").unwrap();
+            let mut a_cols = [qb_self, mk_text_arg(&cols)];
+            (commands::COMMANDS[45].func)(&mut ret, a_cols.len() as i32, a_cols.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            // 条件 (slot 46): status = ? with scalar 1
+            let cond1 = std::ffi::CString::new("status = ?").unwrap();
+            let mut a_cond1 = [qb_self, mk_text_arg(&cond1), mk_i32_arg(1)];
+            (commands::COMMANDS[46].func)(&mut ret, a_cond1.len() as i32, a_cond1.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            // 可选条件 (slot 47): skipped for empty text "", skipped for 0, skipped for SDT_NULL, APPLIED for 10!
+            let opt_empty_c = std::ffi::CString::new("customer = ?").unwrap();
+            let empty_s = std::ffi::CString::new("").unwrap();
+            let mut a_opt1 = [qb_self, mk_text_arg(&opt_empty_c), mk_text_arg(&empty_s)];
+            (commands::COMMANDS[47].func)(&mut ret, a_opt1.len() as i32, a_opt1.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            let opt_zero_c = std::ffi::CString::new("dept_id = ?").unwrap();
+            let mut a_opt2 = [qb_self, mk_text_arg(&opt_zero_c), mk_i32_arg(0)];
+            (commands::COMMANDS[47].func)(&mut ret, a_opt2.len() as i32, a_opt2.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            let mut a_opt3 = [qb_self, mk_text_arg(&opt_zero_c), MDataInf::zeroed()];
+            (commands::COMMANDS[47].func)(&mut ret, a_opt3.len() as i32, a_opt3.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            let mut a_opt4 = [qb_self, mk_text_arg(&opt_zero_c), mk_i32_arg(10)];
+            (commands::COMMANDS[47].func)(&mut ret, a_opt4.len() as i32, a_opt4.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            // 模糊条件 (slot 48): customer LIKE "%张%" (and empty keyword skipped)
+            let col_cust = std::ffi::CString::new("customer").unwrap();
+            let kw = std::ffi::CString::new("张").unwrap();
+            let mut a_like_skip = [qb_self, mk_text_arg(&col_cust), mk_text_arg(&empty_s)];
+            (commands::COMMANDS[48].func)(&mut ret, a_like_skip.len() as i32, a_like_skip.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            let mut a_like = [qb_self, mk_text_arg(&col_cust), mk_text_arg(&kw)];
+            (commands::COMMANDS[48].func)(&mut ret, a_like.len() as i32, a_like.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            // 范围条件 (slot 49): amount >= 100 AND amount <= 450
+            let col_amt = std::ffi::CString::new("amount").unwrap();
+            let mut a_range = [
+                qb_self,
+                mk_text_arg(&col_amt),
+                mk_i32_arg(100),
+                mk_i32_arg(450),
+            ];
+            (commands::COMMANDS[49].func)(&mut ret, a_range.len() as i32, a_range.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            // 排序 (slot 50) + 分页 (slot 51): page 1, page_size 1 (should return id=2, amount=350)
+            let ord = std::ffi::CString::new("amount DESC, id ASC").unwrap();
+            let mut a_ord = [qb_self, mk_text_arg(&ord)];
+            (commands::COMMANDS[50].func)(&mut ret, a_ord.len() as i32, a_ord.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            let mut a_page = [qb_self, mk_i32_arg(1), mk_i32_arg(1)];
+            (commands::COMMANDS[51].func)(&mut ret, a_page.len() as i32, a_page.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+
+            // 生成SQL (slot 53) default (sqlite)
+            (commands::COMMANDS[53].func)(&mut ret, 1, &mut qb_self);
+            let sqlite_sql = take_ret_text(&ret);
+            assert_eq!(
+                sqlite_sql,
+                "SELECT \"id\", \"customer\", \"amount\" FROM \"orders\" \
+                 WHERE (status = ?) AND (dept_id = ?) AND (\"customer\" LIKE ?) AND (\"amount\" >= ?) AND (\"amount\" <= ?) \
+                 ORDER BY \"amount\" DESC, \"id\" ASC LIMIT 1 OFFSET 0"
+            );
+
+            // 生成计数SQL (slot 54) default (sqlite)
+            (commands::COMMANDS[54].func)(&mut ret, 1, &mut qb_self);
+            let sqlite_count_sql = take_ret_text(&ret);
+            assert_eq!(
+                sqlite_count_sql,
+                "SELECT COUNT(*) FROM \"orders\" \
+                 WHERE (status = ?) AND (dept_id = ?) AND (\"customer\" LIKE ?) AND (\"amount\" >= ?) AND (\"amount\" <= ?)"
+            );
+
+            // 生成SQL("postgres") & 生成计数SQL("postgres") -> $1, $2, $3, $4, $5!
+            let pg_cs = std::ffi::CString::new("postgres").unwrap();
+            let mut a_pg = [qb_self, mk_text_arg(&pg_cs)];
+            (commands::COMMANDS[53].func)(&mut ret, a_pg.len() as i32, a_pg.as_mut_ptr());
+            let pg_sql = take_ret_text(&ret);
+            assert_eq!(
+                pg_sql,
+                "SELECT \"id\", \"customer\", \"amount\" FROM \"orders\" \
+                 WHERE (status = $1) AND (dept_id = $2) AND (\"customer\" LIKE $3) AND (\"amount\" >= $4) AND (\"amount\" <= $5) \
+                 ORDER BY \"amount\" DESC, \"id\" ASC LIMIT 1 OFFSET 0"
+            );
+
+            (commands::COMMANDS[54].func)(&mut ret, a_pg.len() as i32, a_pg.as_mut_ptr());
+            let pg_cnt_sql = take_ret_text(&ret);
+            assert_eq!(
+                pg_cnt_sql,
+                "SELECT COUNT(*) FROM \"orders\" \
+                 WHERE (status = $1) AND (dept_id = $2) AND (\"customer\" LIKE $3) AND (\"amount\" >= $4) AND (\"amount\" <= $5)"
+            );
+
+            // 生成SQL("mysql") -> backticks
+            let my_cs = std::ffi::CString::new("mysql").unwrap();
+            let mut a_my = [qb_self, mk_text_arg(&my_cs)];
+            (commands::COMMANDS[53].func)(&mut ret, a_my.len() as i32, a_my.as_mut_ptr());
+            let my_sql = take_ret_text(&ret);
+            assert!(my_sql.starts_with("SELECT `id`, `customer`, `amount` FROM `orders` WHERE "));
+
+            // 取参数JSON (slot 55) -> pass native JSON_DATA_TYPE DIRECTLY into 查询JSON, 异步查询JSON & 查询标量整数!
+            let mut params_ret = MDataInf::zeroed();
+            (commands::COMMANDS[55].func)(&mut params_ret, 1, &mut qb_self);
+            assert_eq!({ params_ret.dt_data_type }, JSON_DATA_TYPE);
+
+            // Execute count SQL with native JSON params directly
+            let cnt_cs = std::ffi::CString::new(sqlite_count_sql.as_str()).unwrap();
+            let mut exec_cnt_args = [pool_self, mk_text_arg(&cnt_cs), params_ret];
+            (commands::COMMANDS[18].func)(
+                &mut ret,
+                exec_cnt_args.len() as i32,
+                exec_cnt_args.as_mut_ptr(),
+            );
+            assert_eq!({ ret.value.int64_val }, 2); // id=1 (120) and id=2 (350)
+
+            // Execute paginated SELECT with native JSON params directly via 查询JSON (slot 13)
+            let sql_cs = std::ffi::CString::new(sqlite_sql.as_str()).unwrap();
+            let mut exec_q_args = [pool_self, mk_text_arg(&sql_cs), params_ret];
+            (commands::COMMANDS[13].func)(
+                &mut ret,
+                exec_q_args.len() as i32,
+                exec_q_args.as_mut_ptr(),
+            );
+            let rows_val: serde_json::Value = serde_json::from_str(&take_ret_text(&ret)).unwrap();
+            assert_eq!(rows_val.as_array().unwrap().len(), 1);
+            assert_eq!(rows_val[0]["id"], 2);
+            assert_eq!(rows_val[0]["customer"], "张敏");
+            assert_eq!(rows_val[0]["amount"], 350);
+
+            // Execute paginated SELECT directly via 异步查询JSON (slot 14) with native JSON params!
+            (commands::COMMANDS[14].func)(
+                &mut ret,
+                exec_q_args.len() as i32,
+                exec_q_args.as_mut_ptr(),
+            );
+            let t = wait_task(ret.value.int64_val);
+            assert!(t.error.is_none());
+            let async_rows: serde_json::Value =
+                serde_json::from_str(t.text_val.as_deref().unwrap()).unwrap();
+            assert_eq!(async_rows[0]["id"], 2);
+
+            // Verify exact params JSON content and release params_ret
+            let params_txt = take_ret_json(&params_ret);
+            assert_eq!(params_txt, r#"[1,10,"%张%",100,450]"#);
+
+            // Test 重置 (slot 52) + SQL injection rejection
+            (commands::COMMANDS[52].func)(&mut ret, 1, &mut qb_self);
+            free_ret_qb_chain(&ret);
+            (commands::COMMANDS[53].func)(&mut ret, 1, &mut qb_self);
+            assert_eq!(take_ret_text(&ret), "");
+
+            // Injection attempt in table name -> MUST be rejected (build_sql returns "")
+            let bad_tbl = std::ffi::CString::new("orders; DROP TABLE orders --").unwrap();
+            let mut a_bad_tbl = [qb_self, mk_text_arg(&bad_tbl)];
+            (commands::COMMANDS[44].func)(&mut ret, a_bad_tbl.len() as i32, a_bad_tbl.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+            (commands::COMMANDS[53].func)(&mut ret, 1, &mut qb_self);
+            assert_eq!(take_ret_text(&ret), "");
+
+            // Reset & test injection attempt in ORDER BY -> MUST be rejected
+            (commands::COMMANDS[52].func)(&mut ret, 1, &mut qb_self);
+            free_ret_qb_chain(&ret);
+            (commands::COMMANDS[44].func)(&mut ret, a_tbl.len() as i32, a_tbl.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+            let bad_ord = std::ffi::CString::new("id DESC; DROP TABLE orders").unwrap();
+            let mut a_bad_ord = [qb_self, mk_text_arg(&bad_ord)];
+            (commands::COMMANDS[50].func)(&mut ret, a_bad_ord.len() as i32, a_bad_ord.as_mut_ptr());
+            free_ret_qb_chain(&ret);
+            (commands::COMMANDS[53].func)(&mut ret, 1, &mut qb_self);
+            assert_eq!(take_ret_text(&ret), "");
+
+            // Destroy qb and pool
+            (commands::COMMANDS[42].func)(&mut ret, 1, &mut qb_self);
+            assert!(qb_slot.is_null());
+            (commands::COMMANDS[1].func)(&mut ret, 1, &mut pool_self);
+            assert!(pool_slot.is_null());
+        }
+
+        let heap_after = MOCK_HEAP
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .len();
+        assert_eq!(heap_after, heap_before, "detected host heap memory leak in QueryBuilder!");
+    }
+
+    // ------------------------------------------------------------------------
+    // 13. Edge Cases: Migration Ordering (V2 < V10), Rollback Atomicity, Custom Table & QB Bounds
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn migration_ordering_rollback_atomicity_custom_table_and_qb_edge_cases() {
+        let _lock = HOST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+
+        // 1. Verify numeric version ordering: V2 sorts BEFORE V10, and transactional rollback on failure
+        let mig_dir = std::env::temp_dir().join(format!(
+            "esql_mig_edge_{}_{}",
+            std::process::id(),
+            MOCK_NEXT_TID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&mig_dir);
+        std::fs::create_dir_all(&mig_dir).unwrap();
+
+        std::fs::write(
+            mig_dir.join("V10__tenth.sql"),
+            "INSERT INTO seq_log (step) VALUES ('tenth');",
+        )
+        .unwrap();
+        std::fs::write(
+            mig_dir.join("V2__second.sql"),
+            "CREATE TABLE seq_log (id INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT);\n\
+             INSERT INTO seq_log (step) VALUES ('second');",
+        )
+        .unwrap();
+
+        let pool = pool::SqlPoolInner::new();
+        assert!(pool.connect_sync("sqlite::memory:", 1, 5000));
+        assert_eq!(
+            pool.run_migrations_sync(&mig_dir.to_string_lossy(), Some("custom_mig_hist")),
+            2,
+            "err: {}",
+            pool.last_error()
+        );
+        let rows: serde_json::Value =
+            serde_json::from_str(&pool.query_json_sync("SELECT step FROM seq_log ORDER BY id ASC", None))
+                .unwrap();
+        assert_eq!(rows[0]["step"], "second");
+        assert_eq!(rows[1]["step"], "tenth");
+
+        let hist: serde_json::Value =
+            serde_json::from_str(&pool.applied_migrations_json_sync(Some("custom_mig_hist")))
+                .unwrap();
+        assert_eq!(hist.as_array().unwrap().len(), 2);
+        assert_eq!(hist[0]["version"], "V2");
+        assert_eq!(hist[1]["version"], "V10");
+
+        // Add a broken migration V11 with 2 statements (first valid, second invalid) -> full rollback!
+        std::fs::write(
+            mig_dir.join("V11__broken.sql"),
+            "INSERT INTO seq_log (step) VALUES ('should_rollback');\n\
+             THIS IS INVALID SQL SYNTAX;",
+        )
+        .unwrap();
+        assert_eq!(
+            pool.run_migrations_sync(&mig_dir.to_string_lossy(), Some("custom_mig_hist")),
+            -1
+        );
+        assert!(pool.last_error().contains("V11"));
+        // Verify statement 1 was rolled back and V11 was NOT recorded
+        assert_eq!(
+            pool.query_scalar_int_sync("SELECT COUNT(*) FROM seq_log", None, -1),
+            2
+        );
+        let hist2: serde_json::Value =
+            serde_json::from_str(&pool.applied_migrations_json_sync(Some("custom_mig_hist")))
+                .unwrap();
+        assert_eq!(hist2.as_array().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&mig_dir);
+
+        // 2. QueryBuilder edge cases: JSON array condition, 0 range bound, single-sided range, page 3 offset
+        let qb = query_builder::SqlQueryBuilderInner::new();
+        qb.set_table("public.events");
+        qb.set_select("id, COUNT(*) AS total");
+        qb.add_where(
+            "kind IN (?, ?)",
+            runtime::DynamicArgValue::Json(r#"["click","view"]"#.to_string()),
+        );
+        qb.add_where("deleted_at IS NULL", runtime::DynamicArgValue::Null);
+        qb.add_where_range(
+            "score",
+            runtime::DynamicArgValue::Int(0),
+            runtime::DynamicArgValue::Text(String::new()),
+        );
+        qb.add_where_range(
+            "created_at",
+            runtime::DynamicArgValue::Null,
+            runtime::DynamicArgValue::Text("2026-12-31".to_string()),
+        );
+        qb.set_paginate(3, 25);
+
+        let pg = qb.build_sql(Some("postgres"));
+        assert_eq!(
+            pg,
+            "SELECT \"id\", COUNT(*) AS \"total\" FROM \"public\".\"events\" \
+             WHERE (kind IN ($1, $2)) AND (deleted_at IS NULL) AND (\"score\" >= $3) AND (\"created_at\" <= $4) \
+             LIMIT 25 OFFSET 50"
+        );
+        assert_eq!(qb.params_json(), r#"["click","view",0,"2026-12-31"]"#);
     }
 }

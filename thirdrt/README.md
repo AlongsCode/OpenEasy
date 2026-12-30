@@ -42,7 +42,12 @@
 | [EInterProcess](EInterProcess/README.md) | Rust | `FC8D8B0C3B5A44e78572B3FED401E9CA` |
 | [ELogoPanel](ELogoPanel/README.md) | C++ | `{23A4E57BA5304de090D70C8962302C3B}` |
 | [eMMedia](eMMedia/README.md) | C++ | `824F144B108A4bcbB966F45670D42A00` |
+| [emq](emq/README.md) | Rust | `95c6b8147d0e4a62b3e94f7a2c8d1e06` |
+| [eobs](eobs/README.md) | Rust | `b4d7c2905f3a4e189a6c8e2d1b7f4a04` |
+| [eproto](eproto/Cargo.toml) | Rust | `e7f4a2198c3d4b6ea10592f834c6d701` |
+| [es3](es3/README.md) | Rust | `a8e1f4536b2c4d978c4a1d5e9f3b2c05` |
 | [ESpeechEngine](ESpeechEngine/README.md) | C++ | `4AA6F3ADE9264fbe8B618A1FCD60364F` |
+| [esql](esql/README.md) | Rust | `c9a3f7624e1b4d85a7291f0b63e8c403` |
 | [ESSLayer](ESSLayer/README.md) | Rust | `931A3D5BC194493f97A2830FE4D7A32D` |
 | [EThread](EThread/README.md) | C++ | `5F99C1642A2F4e03850721B4F5D7C3F8` |
 | [EVectorAFrame](EVectorAFrame/README.md) | C++ | `730FA7B73AAB409a8554F9553CF2DD87` |
@@ -64,6 +69,7 @@
 | [mysql](mysql/README.md) | Rust | `7F54B9CE8887428dBA9CEEB94CEF4C72` |
 | [OPenGL](OPenGL/README.md) | C++ | `F05D3E4CE9E84d0f82332D62BAF6447F` |
 | [pop3](pop3/README.md) | Rust | `6639134E82344637A71AB1D6B70C2051` |
+| [redis](redis/README.md) | Rust | `d2b8e5417a9c40f3b6182c9e50a4f302` |
 | [RegEx](RegEx/README.md) | C++ | `684944CB04624eb7BD5412A519421D34` |
 | [script](script/README.md) | C++ | `EDF19861DC454d15BA0B9E3FF9CA4F57` |
 | [shell](shell/README.md) | Rust | `52F260023059454187AF826A3C07AF2A` |

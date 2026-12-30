@@ -1,4 +1,4 @@
-//! 命令注册表（槽位 0..=34，共 35 条命令，与 `commands.tsv` 逐槽一一对应）。
+//! 命令注册表（槽位 0..=55，共 56 条命令，与 `commands.tsv` 逐槽一一对应）。
 
 #[macro_export]
 macro_rules! define_arc_lifecycle {
@@ -57,9 +57,10 @@ macro_rules! define_arc_lifecycle {
 
 pub mod entity_reg;
 pub mod pool;
+pub mod query_builder;
 pub mod tx;
 
-pub const COMMANDS: [edk::CmdEntry; 35] = [
+pub const COMMANDS: [edk::CmdEntry; 56] = [
     // ---- 数据类型 0: 数据库连接池 (槽位 0..=25) ----
     pool::ctor::CMD,
     pool::dtor::CMD,
@@ -96,6 +97,29 @@ pub const COMMANDS: [edk::CmdEntry; 35] = [
     tx::commit::CMD,
     tx::rollback::CMD,
     tx::get_last_error::CMD,
-    // ---- 启动期扩展属性钩子槽位 (槽位 34) ----
+    // ---- 启动期扩展属性钩子槽位 (槽位 34，严禁重排) ----
     entity_reg::CMD,
+    // ---- v1.1 追加：数据库连接池 版本化迁移 & 慢 SQL 监控 (槽位 35..=40) ----
+    pool::run_migrations::CMD,
+    pool::async_run_migrations::CMD,
+    pool::get_applied_migrations::CMD,
+    pool::set_slow_sql_threshold::CMD,
+    pool::get_slow_sql_logs::CMD,
+    pool::clear_slow_sql_logs::CMD,
+    // ---- v1.1 追加：数据类型 2: SQL查询构造器 (槽位 41..=55) ----
+    query_builder::ctor::CMD,
+    query_builder::dtor::CMD,
+    query_builder::copy::CMD,
+    query_builder::table::CMD,
+    query_builder::select::CMD,
+    query_builder::where_cond::CMD,
+    query_builder::where_opt::CMD,
+    query_builder::where_like::CMD,
+    query_builder::where_range::CMD,
+    query_builder::order_by::CMD,
+    query_builder::paginate::CMD,
+    query_builder::reset::CMD,
+    query_builder::build_sql::CMD,
+    query_builder::build_count_sql::CMD,
+    query_builder::get_params_json::CMD,
 ];

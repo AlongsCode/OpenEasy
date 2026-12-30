@@ -4,6 +4,21 @@
 
 ---
 
+## Beta 0.3.3 (2026-12-31)
+
+1. **编译器新增编译期 `宏 (...)` 插件支持**（`easycl`）：
+   - 完整实现 32 位 `plugins/<名>.dll!MacroProcessor` 编译期宏求值（16 字节 `MACRO_DATA` ABI、全部 9 种 `MDT_*` 标量/数组及 `MDT_CODE` 置入代码、嵌套宏展开、编译期分支裁剪、SEH 异常隔离与自动卸载），新增 `--plugin-dir` 命令行选项。
+2. **Win32 容器嵌套控件事件根治与第三方 FNE 设计器兼容修复**（`ert` / `win32` / `EasyLens` / `easy_fne_host`）：
+   - **修复容器内组件事件失效（如 `外形框 / 选择夹 / 分组框 / 图片框` 内的 `iext2::超级按钮`）**：`win32` 窗体创建改为按父子拓扑顺序先建容器、直接以真实容器 `HWND` 创建子组件；`ui_host` 按 `DataTypeState::CONTAINER (0x80)` 标志统一提供容器消息反射，并在运行期 `SetParent` 换父后自动将未消费的 `WM_COMMAND / WM_NOTIFY / WM_DRAWITEM / WM_HSCROLL / WM_VSCROLL` 转发回初始父窗口，所有内置与第三方支持库无需单独改写即可生效；
+   - **第三方 Win32 支持库自定义属性（`UD_CUSTOMIZE`）与设计器渲染通用修复（兼容 Exui 等）**：每会话隔离托管 `easy_fne_host32.exe` 与免提权 `lib/` 目录联接、交互式 JobObject 进程配额、进程内 `NES_GET_MAIN_HWND` 代理窗口、保护第三方子类化窗体 `PrintWindow` 绘制、按自底向上 Z 序创建控件及 `WS_EX_TRANSPARENT` 容器跳过 `WS_CLIPCHILDREN`。
+3. **易镜 IDE 体验升级、组件改名联动与视觉预设**（整合社区 PR #13 / #20 / #21；`AlGUI` / `EasyLens` / `ert`）：
+   - **修复设计器组件改名导致事件脱钩与重复生成**：在 Win32 / 通用设计器属性栏修改组件 `名称` 时，自动将窗口程序集中 `_旧名_<事件名>` 事件子程序重命名为 `_新名_<事件名>`，同步更新窗内/跨窗代码引用与事件下拉列表（改根窗口名同步走 `apply_rename_form`）；
+   - **窗口程序集根窗口方法补全与提示**：在经典窗口程序集内直接补全/提示 `销毁 / 移动 / 弹出菜单 / 取用户区宽度` 等根窗口方法（同时保留 `W2001` / `D1011` 隐式调用警告）；
+   - **运行时错误弹窗点击复制与 `DLG 627` 定位**、传统/现代视觉风格预设与首次启动引导、粘贴去重 `.程序集` 头、参数属性悬停停留优化。
+4. **异步运行时与后端支持库热路径性能优化 & 外部 Agent 技能包**（`ert` / `internet` / `eobs` / `es3` / `emq` / `esql` / `Exmlrpc` / `redis` / `ai`）：
+   - 优化异步调度与 HTTP / WSS / eRPC / gRPC / 后端库热路径，WSS/WS 新增万级心跳优化、`AsyncRequestDetail` 与 `SetAutoHeartbeat` 并修复回调文本 ABI；
+   - 新增外部 Agent MCP/CLI 与 e26 后端并发技能及打包脚本。
+
 ## Beta 0.3.2 (2026-12-30)
 
 1. **支持库随带 AI 避坑技能机制与首批 10 套现代支持库 `SKILL.md`**（`EasyLens` / `thirdrt` / `easy_pkg`）：

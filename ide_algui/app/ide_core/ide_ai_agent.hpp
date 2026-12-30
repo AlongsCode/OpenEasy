@@ -15,14 +15,15 @@
 
 namespace easycore_ide::core {
 
-// 分层知识规范与按需技能加载器（AGENTS.md + skills/*/SKILL.md）
-//   优先级：工程目录 > 用户配置目录 > 内置目录（<install_root>/ai 或开发态 tools/ai）
+// 分层知识规范与按需技能加载器（AGENTS.md + skills/*/SKILL.md + libs/*/SKILL.md）
+//   优先级：工程目录 > 用户配置目录 > 内置目录（<install_root>/ai 或开发态 tools/ai）> 支持库随带技能（libs/<库名>/SKILL.md）
 
 struct AiSkillEntry {
-    std::string name;        // YAML frontmatter name（回退目录名）
-    std::string description; // YAML frontmatter description
-    std::string source;      // "builtin" | "user" | "project"
-    std::string path_utf8;   // SKILL.md 完整路径
+    std::string name;         // YAML frontmatter name（回退目录名或 lib-<库短名>）
+    std::string description;  // YAML frontmatter description
+    std::string source;       // "builtin" | "library" | "user" | "project"
+    std::string path_utf8;    // SKILL.md 完整路径
+    std::string library_stem; // 非空表示支持库随带技能（如 "esql" / "Exmlrpc"），仅工程启用该库时注入 System Prompt
 };
 
 struct AiWorkspaceKnowledge {

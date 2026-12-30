@@ -231,6 +231,21 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
         "ai/skills/e26-attributes/SKILL.md",
     ):
         check(root / name, check_ai_markdown)
+    # 支持库随带 AI 避坑技能文档（libs/<name>/SKILL.md）：必选现代高频库 + 已随库同步的所有 SKILL.md
+    required_lib_skills = (
+        "eobs", "es3", "emq", "esql", "internet",
+        "Exmlrpc", "redis", "eproto", "sqlite3", "EDataStructure",
+    )
+    checked_lib_skills = set()
+    for lib_name in required_lib_skills:
+        skill_path = root / "libs" / lib_name / "SKILL.md"
+        check(skill_path, check_ai_markdown)
+        checked_lib_skills.add(skill_path.resolve())
+    libs_root = root / "libs"
+    if libs_root.is_dir():
+        for skill_path in sorted(libs_root.glob("*/SKILL.md")):
+            if skill_path.resolve() not in checked_lib_skills:
+                check(skill_path, check_ai_markdown)
     check(root / "tools/easy_toolchain.exe", pe, 0x8664, False, True)
     check(root / "tools/easy_pkg.exe", pe, 0x8664, False, False)
     check(root / "tools/llvm/bin/clang.exe", pe, 0x8664, False)

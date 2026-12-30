@@ -292,12 +292,16 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
     {
         const fs::path kbi = tmp / "kbi", kbu = tmp / "kbu", kbp = tmp / "kbp";
         fs::create_directories(kbi / "ai" / "skills" / "shared", ec);
+        fs::create_directories(kbi / "libs" / "esql", ec);
+        fs::create_directories(kbi / "libs" / "es3", ec);
         fs::create_directories(kbu / "skills" / "shared", ec);
         fs::create_directories(kbp / "skills" / "proj", ec);
         write_test_file(kbi / "ai" / "AGENTS.md", "BUILTIN_M");
         write_test_file(kbu / "AGENTS.md", "USER_M");
         write_test_file(kbp / "AGENTS.md", "PROJ_M");
         write_test_file(kbi / "ai" / "skills" / "shared" / "SKILL.md", "---\nname: shared\ndescription: b\n---\nB");
+        write_test_file(kbi / "libs" / "esql" / "SKILL.md", "---\nname: lib-esql\ndescription: esql traps\n---\nESQL_SKILL_BODY");
+        write_test_file(kbi / "libs" / "es3" / "SKILL.md", "---\nname: lib-es3\ndescription: es3 traps\n---\nES3_SKILL_BODY");
         write_test_file(kbu / "skills" / "shared" / "SKILL.md", "---\nname: shared\ndescription: u\n---\nUSER_BODY");
         write_test_file(kbp / "skills" / "proj" / "SKILL.md", "---\nname: proj\ndescription: p\n---\nP");
         const auto kb = load_ai_workspace_knowledge(fs_path_to_utf8(kbi), fs_path_to_utf8(kbu), fs_path_to_utf8(kbp));
@@ -306,8 +310,10 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             kb.merged_agents_md.find("BUILTIN_M") < kb.merged_agents_md.find("USER_M") &&
             kb.merged_agents_md.find("USER_M") < kb.merged_agents_md.find("PROJ_M") &&
             read_ai_skill_content(kb, "shared", sb, se) && sb.find("USER_BODY") != std::string::npos &&
+            read_ai_skill_content(kb, "lib-esql", sb, se) && sb.find("ESQL_SKILL_BODY") != std::string::npos &&
+            read_ai_skill_content(kb, "es3", sb, se) && sb.find("ES3_SKILL_BODY") != std::string::npos &&
             !read_ai_skill_content(kb, "../AGENTS", sb, se),
-            "AI 知识规范优先级合并、技能覆写与路径穿越拦截");
+            "AI 知识规范优先级合并、支持库随带技能加载/别名读取与路径穿越拦截");
 
         // .ec 模块 + search_sdk
         IdeProjectDoc ec_mod, doc;
@@ -323,6 +329,24 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             execute_ai_tool("search_sdk", R"({"query":"被单击","kind":"event"})", doc, ai_sdk, kb).result_json.find("被单击") != std::string::npos &&
             execute_ai_tool("search_sdk", R"({"query":"算热值","kind":"module"})", doc, ai_sdk, kb).result_json.find("算热值") != std::string::npos,
             "search_sdk 命中 ERT 命令、AlGUI 事件与 .ec 公开子程序");
+
+        // 支持库随带技能按需激活：仅已启用库进入 list_skills(only_enabled) 与 System Prompt，未启用库经 ensure_support_library 提示
+        {
+            using LibEntry = decltype(doc.raw.program.libraries)::value_type;
+            LibEntry esql_ref{};
+            esql_ref.file = "esql";
+            esql_ref.name = "esql";
+            doc.raw.program.libraries.push_back(esql_ref);
+            const std::string only_en = execute_ai_tool("list_skills", R"({"only_enabled":true})", doc, ai_sdk, kb).result_json;
+            const std::string all_sk = execute_ai_tool("list_skills", R"({})", doc, ai_sdk, kb).result_json;
+            const std::string ensure_hit = execute_ai_tool("ensure_support_library", R"({"action":"enable","library":"esql"})", doc, ai_sdk, kb).result_json;
+            req(only_en.find("lib-esql") != std::string::npos && only_en.find("lib-es3") == std::string::npos &&
+                all_sk.find("lib-es3") != std::string::npos &&
+                ensure_hit.find("\"hasSkill\":true") != std::string::npos &&
+                ensure_hit.find("\"skillName\":\"lib-esql\"") != std::string::npos,
+                "支持库随带 SKILL.md 按启用状态过滤并在 ensure_support_library 返回 skill 提示");
+            doc.raw.program.libraries.pop_back();
+        }
 
         // L3 多轮 ReAct：改 UI(含 JSONC) -> 绑事件 -> 坏源码自动回滚 -> 好源码 -> 校验 -> 字节级 undo_last_turn
         doc.dirty = false;

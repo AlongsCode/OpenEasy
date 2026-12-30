@@ -566,6 +566,18 @@ foreach ($link in ($links | ForEach-Object { $_.Groups[1].Value } | Sort-Object 
     Copy-Artifact "$gui\third_party\$link" "licenses\AlGUI\third_party\$link"
 }
 
+# 同步各支持库随带 AI 避坑技能文档 libs/<name>/SKILL.md（随组件更新包与 easy_pkg 一并分发）
+if (Test-Path -LiteralPath "$repoRoot\ert\SKILL.md" -PathType Leaf) {
+    Copy-Artifact "$repoRoot\ert\SKILL.md" 'libs\ert\SKILL.md'
+}
+foreach ($libDir in (Get-ChildItem -LiteralPath $ThirdrtRoot -Directory)) {
+    $skillFile = Join-Path $libDir.FullName 'SKILL.md'
+    $binLibDir = Join-Path $BinDir ("libs\" + $libDir.Name)
+    if ((Test-Path -LiteralPath $skillFile -PathType Leaf) -and (Test-Path -LiteralPath $binLibDir -PathType Container)) {
+        Copy-Artifact $skillFile ("libs\" + $libDir.Name + "\SKILL.md")
+    }
+}
+
 # 生成所有支持库的 EDK v2 离线元数据清单 libs/<name>/lib.meta.json
 if ([string]::IsNullOrWhiteSpace($ScaffoldX86)) {
     $ScaffoldX86 = Join-Path $repoRoot 'edk\tools\fne-scaffold\build-x86\fne-scaffold.exe'

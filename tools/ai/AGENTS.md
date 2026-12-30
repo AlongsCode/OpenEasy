@@ -9,7 +9,7 @@
 1. **先探明工程，再做任何假设**
    - 每次任务起步必须先调用 `get_project_overview`，确认工程格式（`projectFormat`: `"e26"` 或 `"e"`）、目标类型（全平台 `UniversalApp` vs 传统 Win32 `WinForm` / `WinConsole`）、现有窗口/页面、程序集列表与已加载支持库。
    - 修改已有界面或代码前，先用 `read_form_ui` / `read_assembly` 阅读现有定义与实现，避免破坏已有组件、子程序、全局变量或命名约定。
-2. **按需加载权威技能（`read_skill`）**
+2. **按需加载权威技能（`read_skill`）与支持库随带技能（`lib-<库名>`）**
    - 涉及全平台界面设计、传统 Win32 窗体、ERT 核心库 API、e26 现代语法/通用属性或编译报错修复前，先用 `list_skills` 确认并用 `read_skill` 加载对应技能规范：
      - `algui-ui-design`：全平台 AlGUI 页面/窗口 JSON 布局、CSS 样式、真实组件与多页导航
      - `win32-classic-ui`：传统 Win32 窗体控件编辑、父子层级与多窗口生命周期
@@ -17,6 +17,7 @@
      - `e26-modern-syntax`：e26 文本工程规范、`@异步`/`.并发` 结构化并发、`@可错误`/`.尝试/.出错`、`@定时执行`、`@对齐长度` 与条件编译
      - `e26-attributes`：`.属性`/`@属性` 通用属性系统全量速查（15 项内置属性 + `internet` HTTP 路由 + `Exmlrpc` RPC 注解与校验码）
      - `compile-self-fix`：IDE 编译器与 `easycl check` 错误码/警告码自修手册
+   - **支持库自带避坑技能（`libs/<库名>/SKILL.md`，技能名 `lib-<库名>`）**：支持库除 `lib.meta.json` 离线签名元数据外，还可随库附带 `SKILL.md` 记录生命周期、组合模板与常见陷阱。System Prompt 会自动列出**当前工程已启用支持库**的专属技能；当你通过 `ensure_support_library` 新启用库或 `search_sdk` 返回 `relatedSkills` 提示存在 `lib-<库名>` 技能时，**务必先 `read_skill("lib-<库名>")` 再写代码**。
 3. **先查 SDK 再写代码（零臆造且高效）**
    - 对不确定的支持库命令、对象方法、组件属性或事件签名，调用 `search_sdk` 核实（支持一次搜多词，且会自动返回控件/类型的 `methods` 与 `events` 列表）。
    - **避免冗余查询和死循环**：技能文档已列出的常见命令与控件属性无需逐条重查；**只要 `search_sdk` 已返回某个控件/对象的 `methods` / `events` 列表，就以该列表为准——里面没有的事件/方法就是不存在，立刻换现成事件或属性动手写代码，不要反复猜测重试。**

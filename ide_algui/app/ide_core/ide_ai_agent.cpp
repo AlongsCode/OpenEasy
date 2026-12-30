@@ -137,8 +137,59 @@ void scan_skills_dir(const fs::path& skills_dir,
         if (!is_safe_leaf_utf8(entry.name)) entry.name = dir_name;
         entry.source = source_label;
         entry.path_utf8 = fs_path_to_utf8(md.lexically_normal());
+        if (const auto prev = by_name.find(entry.name); prev != by_name.end() && !prev->second.library_stem.empty()) {
+            entry.library_stem = prev->second.library_stem;
+        }
         by_name[entry.name] = std::move(entry);
     }
+}
+
+void scan_library_skills_dir(const fs::path& libs_dir,
+                             std::map<std::string, AiSkillEntry>& by_name) {
+    std::error_code ec;
+    if (!fs::is_directory(libs_dir, ec) || ec) return;
+    for (fs::directory_iterator it(libs_dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code iec;
+        if (it->is_symlink(iec) || iec) continue;
+        if (!it->is_directory(iec) || iec) continue;
+        const std::string stem = fs_path_to_utf8(it->path().filename());
+        if (!is_safe_leaf_utf8(stem)) continue;
+        const fs::path md = it->path() / "SKILL.md";
+        std::string text;
+        if (!read_file_utf8_capped(md, 256u * 1024u, text)) continue;
+        AiSkillEntry entry;
+        entry.name = "lib-" + stem;
+        parse_skill_frontmatter(text, entry.name, entry.description);
+        if (!is_safe_leaf_utf8(entry.name)) entry.name = "lib-" + stem;
+        entry.source = "library";
+        entry.path_utf8 = fs_path_to_utf8(md.lexically_normal());
+        entry.library_stem = stem;
+        by_name[entry.name] = std::move(entry);
+    }
+}
+
+bool is_library_enabled_in_doc(const IdeProjectDoc& doc, std::string_view lib_stem) {
+    if (lib_stem.empty()) return false;
+    const std::string want = normalize_core_aware_lib_stem(lib_stem);
+    for (const auto& l : doc.raw.program.libraries) {
+        if (!l.file.empty() && normalize_core_aware_lib_stem(l.file) == want) return true;
+        if (!l.name.empty() && lower_ascii(l.name) == want) return true;
+    }
+    return false;
+}
+
+const AiSkillEntry* find_skill_for_library(const AiWorkspaceKnowledge& kb, std::string_view lib_stem) {
+    if (lib_stem.empty()) return nullptr;
+    const std::string want = normalize_core_aware_lib_stem(lib_stem);
+    const std::string want_low = lower_ascii(trim_copy(lib_stem));
+    for (const auto& s : kb.skills) {
+        if (s.library_stem.empty()) continue;
+        if (lower_ascii(s.library_stem) == want_low ||
+            normalize_core_aware_lib_stem(s.library_stem) == want) {
+            return &s;
+        }
+    }
+    return nullptr;
 }
 
 void add_str(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, std::string_view val) {
@@ -892,7 +943,10 @@ AiToolExecutionResult tool_read_form_ui(IdeProjectDoc& doc, const SdkMetadataInd
     return {true, false, dump_mut_doc(m.get())};
 }
 
-AiToolExecutionResult tool_search_sdk(IdeProjectDoc& doc, const SdkMetadataIndex& sdk, yyjson_val* args) {
+AiToolExecutionResult tool_search_sdk(IdeProjectDoc& doc,
+                                      const SdkMetadataIndex& sdk,
+                                      const AiWorkspaceKnowledge& kb,
+                                      yyjson_val* args) {
     const std::string query = trim_copy(get_arg_str(args, "query"));
     const std::string kind = lower_ascii(trim_copy(get_arg_str(args, "kind", "all")));
     const std::string lib_filter = lower_ascii(trim_copy(get_arg_str(args, "library")));
@@ -1283,24 +1337,69 @@ AiToolExecutionResult tool_search_sdk(IdeProjectDoc& doc, const SdkMetadataIndex
         add_str(m.get(), root, "hint", "未找到对应符号；若已查过控件定义，请以该控件的 methods/events 列表为准，不要反复猜测不存在的事件或命令。");
     }
     yyjson_mut_val* items = yyjson_mut_obj_add_arr(m.get(), root, "items");
+    std::vector<std::string> hit_libs;
+    auto push_hit_lib = [&](std::string_view l) {
+        if (l.empty()) return;
+        const std::string low = lower_ascii(trim_copy(l));
+        for (const auto& existing : hit_libs) {
+            if (lower_ascii(existing) == low) return;
+        }
+        hit_libs.emplace_back(l);
+    };
+    if (!lib_filter.empty()) push_hit_lib(lib_filter);
     for (const auto& h : hits) {
         yyjson_mut_val* o = yyjson_mut_arr_add_obj(m.get(), items);
         h.writer(m.get(), o);
+        if (yyjson_mut_val* lv = yyjson_mut_obj_get(o, "library"); lv && yyjson_mut_is_str(lv)) {
+            push_hit_lib(std::string_view(yyjson_mut_get_str(lv), yyjson_mut_get_len(lv)));
+        }
+    }
+    std::vector<const AiSkillEntry*> related_skills;
+    for (const auto& l : hit_libs) {
+        if (const AiSkillEntry* sk = find_skill_for_library(kb, l)) {
+            if (std::find(related_skills.begin(), related_skills.end(), sk) == related_skills.end()) {
+                related_skills.push_back(sk);
+            }
+        }
+    }
+    if (!related_skills.empty()) {
+        yyjson_mut_val* rs = yyjson_mut_obj_add_arr(m.get(), root, "relatedSkills");
+        for (const AiSkillEntry* sk : related_skills) {
+            yyjson_mut_val* so = yyjson_mut_arr_add_obj(m.get(), rs);
+            add_str(m.get(), so, "name", sk->name);
+            add_str(m.get(), so, "library", sk->library_stem);
+            add_str(m.get(), so, "description", sk->description);
+        }
     }
     return {true, false, dump_mut_doc(m.get())};
 }
 
-AiToolExecutionResult tool_list_skills(const AiWorkspaceKnowledge& kb) {
+AiToolExecutionResult tool_list_skills(const AiWorkspaceKnowledge& kb,
+                                       const IdeProjectDoc& doc,
+                                       yyjson_val* args) {
+    const bool only_enabled = get_arg_bool(args, "only_enabled").value_or(false);
+    const std::string lib_filter = lower_ascii(trim_copy(get_arg_str(args, "library")));
     MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
     yyjson_mut_val* root = yyjson_mut_obj(m.get());
     yyjson_mut_doc_set_root(m.get(), root);
     yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
     yyjson_mut_val* arr = yyjson_mut_obj_add_arr(m.get(), root, "skills");
     for (const auto& s : kb.skills) {
+        const bool is_lib = !s.library_stem.empty();
+        const bool enabled = is_lib ? is_library_enabled_in_doc(doc, s.library_stem) : true;
+        if (only_enabled && !enabled) continue;
+        if (!lib_filter.empty()) {
+            if (!is_lib) continue;
+            if (!contains_ci(s.library_stem, lib_filter) && !contains_ci(s.name, lib_filter)) continue;
+        }
         yyjson_mut_val* o = yyjson_mut_arr_add_obj(m.get(), arr);
         add_str(m.get(), o, "name", s.name);
         add_str(m.get(), o, "source", s.source);
         add_str(m.get(), o, "description", s.description);
+        if (is_lib) {
+            add_str(m.get(), o, "library", s.library_stem);
+            yyjson_mut_obj_add_bool(m.get(), o, "enabled", enabled);
+        }
     }
     return {true, false, dump_mut_doc(m.get())};
 }
@@ -2245,12 +2344,23 @@ AiToolExecutionResult tool_bind_event(IdeProjectDoc& doc,
 
 AiToolExecutionResult tool_ensure_support_library(IdeProjectDoc& doc,
                                                   const SdkMetadataIndex& sdk,
+                                                  const AiWorkspaceKnowledge& kb,
                                                   const AiHostHooks& hooks,
                                                   yyjson_val* args) {
     std::string stem = trim_copy(get_arg_str(args, "library"));
     if (stem.empty()) stem = trim_copy(get_arg_str(args, "stem"));
     std::string action = lower_ascii(trim_copy(get_arg_str(args, "action")));
     if (action.empty()) action = stem.empty() ? "list" : "enable";
+
+    auto attach_lib_skill = [&](yyjson_mut_doc* m, yyjson_mut_val* root, std::string_view lib_stem) {
+        if (const AiSkillEntry* sk = find_skill_for_library(kb, lib_stem)) {
+            yyjson_mut_obj_add_bool(m, root, "hasSkill", true);
+            add_str(m, root, "skillName", sk->name);
+            if (!sk->description.empty()) add_str(m, root, "skillDescription", sk->description);
+            add_str(m, root, "hint",
+                    "该支持库自带避坑技能，请调用 read_skill(\"" + sk->name + "\") 查看生命周期、模板与常见陷阱。");
+        }
+    };
 
     if (action == "list") {
         MutDocPtr m(yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
@@ -2265,11 +2375,20 @@ AiToolExecutionResult tool_ensure_support_library(IdeProjectDoc& doc,
             yyjson_mut_obj_add_uint(m.get(), lo, "slot", i);
             add_str(m.get(), lo, "file", l.file);
             add_str(m.get(), lo, "name", l.name);
+            if (const AiSkillEntry* sk = find_skill_for_library(kb, l.file)) {
+                add_str(m.get(), lo, "skillName", sk->name);
+            }
         }
         yyjson_mut_val* avail = yyjson_mut_obj_add_arr(m.get(), root, "available");
         if (hooks.list_available_libraries) {
             for (const auto& s : hooks.list_available_libraries()) {
                 yyjson_mut_arr_add_strncpy(m.get(), avail, s.data(), s.size());
+            }
+        }
+        yyjson_mut_val* with_skills = yyjson_mut_obj_add_arr(m.get(), root, "librariesWithSkills");
+        for (const auto& s : kb.skills) {
+            if (!s.library_stem.empty()) {
+                yyjson_mut_arr_add_strncpy(m.get(), with_skills, s.library_stem.data(), s.library_stem.size());
             }
         }
         return {true, false, dump_mut_doc(m.get())};
@@ -2287,6 +2406,7 @@ AiToolExecutionResult tool_ensure_support_library(IdeProjectDoc& doc,
                 yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
                 yyjson_mut_obj_add_bool(m.get(), root, "alreadyEnabled", true);
                 add_str(m.get(), root, "library", norm);
+                attach_lib_skill(m.get(), root, norm);
                 return {true, false, dump_mut_doc(m.get())};
             }
         }
@@ -2305,6 +2425,7 @@ AiToolExecutionResult tool_ensure_support_library(IdeProjectDoc& doc,
         yyjson_mut_obj_add_bool(m.get(), root, "ok", true);
         yyjson_mut_obj_add_bool(m.get(), root, "enabled", true);
         add_str(m.get(), root, "library", norm);
+        attach_lib_skill(m.get(), root, norm);
         return {true, true, dump_mut_doc(m.get())};
     }
 
@@ -3483,6 +3604,31 @@ AiWorkspaceKnowledge load_ai_workspace_knowledge(const std::string& install_root
     };
 
     const fs::path builtin_dir = find_builtin_ai_dir();
+    std::vector<fs::path> lib_skill_dirs;
+    {
+        std::error_code ec;
+        if (!install_root_utf8.empty()) {
+            const fs::path cand = utf8_to_fs_path(install_root_utf8) / "libs";
+            if (fs::is_directory(cand, ec)) lib_skill_dirs.push_back(cand);
+        } else if (const std::string exe_dir = get_exe_dir_utf8(); !exe_dir.empty()) {
+            fs::path cur = utf8_to_fs_path(exe_dir);
+            for (int i = 0; i < 5 && !cur.empty(); ++i) {
+                if (fs::is_directory(cur / "libs", ec)) {
+                    lib_skill_dirs.push_back(cur / "libs");
+                    break;
+                }
+                const bool has_bin_libs = fs::is_directory(cur / "bin" / "libs", ec);
+                const bool has_thirdrt = fs::is_directory(cur / "thirdrt", ec);
+                if (has_bin_libs || has_thirdrt) {
+                    if (has_bin_libs) lib_skill_dirs.push_back(cur / "bin" / "libs");
+                    if (has_thirdrt) lib_skill_dirs.push_back(cur / "thirdrt");
+                    break;
+                }
+                if (!cur.has_parent_path() || cur == cur.parent_path()) break;
+                cur = cur.parent_path();
+            }
+        }
+    }
     fs::path user_dir;
     if (!config_dir_utf8.empty()) {
         user_dir = utf8_to_fs_path(config_dir_utf8);
@@ -3491,6 +3637,11 @@ AiWorkspaceKnowledge load_ai_workspace_knowledge(const std::string& install_root
         if (sp.has_parent_path()) user_dir = sp.parent_path();
     }
     const fs::path proj_dir = resolve_ai_project_dir(project_dir_utf8);
+
+    // 1. 先加载各支持库随带技能 libs/<库名>/SKILL.md（可被 builtin/user/project 覆写）
+    for (const auto& ld : lib_skill_dirs) {
+        scan_library_skills_dir(ld, skills_by_name);
+    }
 
     struct Layer {
         const char* label;
@@ -3533,14 +3684,27 @@ bool read_ai_skill_content(const AiWorkspaceKnowledge& knowledge,
         out_error = "技能名称包含非法路径字符。";
         return false;
     }
+    const AiSkillEntry* matched = nullptr;
     for (const auto& s : knowledge.skills) {
-        if (s.name == name) {
-            if (read_file_utf8_capped(utf8_to_fs_path(s.path_utf8), 256u * 1024u, out_content)) {
-                return true;
+        if (s.name == name) { matched = &s; break; }
+    }
+    if (!matched) {
+        const std::string low = lower_ascii(name);
+        for (const auto& s : knowledge.skills) {
+            if (lower_ascii(s.name) == low ||
+                (!s.library_stem.empty() &&
+                 (lower_ascii(s.library_stem) == low || lower_ascii("lib-" + s.library_stem) == low))) {
+                matched = &s;
+                break;
             }
-            out_error = "无法读取技能文件：" + s.path_utf8;
-            return false;
         }
+    }
+    if (matched) {
+        if (read_file_utf8_capped(utf8_to_fs_path(matched->path_utf8), 256u * 1024u, out_content)) {
+            return true;
+        }
+        out_error = "无法读取技能文件：" + matched->path_utf8;
+        return false;
     }
     out_error = "未找到名为“" + name + "”的技能（请先调用 list_skills 查看可用列表）。";
     return false;
@@ -3572,13 +3736,13 @@ std::vector<AiToolDefinition> builtin_ai_tool_definitions() {
         },
         {
             "list_skills",
-            "列出所有可用内置/用户/工程级技能名称与简介。",
-            R"({"type":"object","properties":{}})"
+            "列出可用内置/用户/工程级技能与支持库随带避坑技能（lib-<库名>），可按 only_enabled 或 library 过滤。",
+            R"({"type":"object","properties":{"only_enabled":{"type":"boolean","description":"可选，为 true 时仅返回通用技能及当前工程已启用支持库的技能"},"library":{"type":"string","description":"可选，按支持库短名过滤（如 esql / internet / es3）"}}})"
         },
         {
             "read_skill",
-            "按技能名称按需读取完整 SKILL.md 规范文档。",
-            R"({"type":"object","properties":{"name":{"type":"string","description":"技能名称"}},"required":["name"]})"
+            "按技能名称或支持库短名按需读取完整 SKILL.md 规范文档（如 lib-esql 或 esql）。",
+            R"({"type":"object","properties":{"name":{"type":"string","description":"技能名称（如 algui-ui-design / lib-esql）或支持库短名"}},"required":["name"]})"
         },
         {
             "create_page_or_form",
@@ -3694,9 +3858,9 @@ AiToolExecutionResult execute_ai_tool(std::string_view tool_name,
         } else if (tool_name == "read_form_ui") {
             result = tool_read_form_ui(doc, sdk, hooks, args);
         } else if (tool_name == "search_sdk") {
-            result = tool_search_sdk(doc, sdk, args);
+            result = tool_search_sdk(doc, sdk, knowledge, args);
         } else if (tool_name == "list_skills") {
-            result = tool_list_skills(knowledge);
+            result = tool_list_skills(knowledge, doc, args);
         } else if (tool_name == "read_skill") {
             result = tool_read_skill(knowledge, args);
         } else if (tool_name == "create_page_or_form") {
@@ -3714,7 +3878,7 @@ AiToolExecutionResult execute_ai_tool(std::string_view tool_name,
         } else if (tool_name == "bind_event") {
             result = tool_bind_event(doc, sdk, hooks, args);
         } else if (tool_name == "ensure_support_library") {
-            result = tool_ensure_support_library(doc, sdk, hooks, args);
+            result = tool_ensure_support_library(doc, sdk, knowledge, hooks, args);
         } else if (tool_name == "manage_module") {
             result = tool_manage_module(doc, hooks, args);
         } else if (tool_name == "capture_designer_preview") {
@@ -4270,11 +4434,35 @@ std::string AiAgentSession::build_system_prompt(const IdeProjectDoc& doc, const 
     }
 
     if (!knowledge_.skills.empty()) {
-        out += "## 可用按需技能目录（调用 read_skill 按需读取完整文档）\n";
+        std::vector<const AiSkillEntry*> general_skills;
+        std::vector<const AiSkillEntry*> active_lib_skills;
+        size_t inactive_lib_skills = 0;
         for (const auto& s : knowledge_.skills) {
-            out += "- `" + s.name + "` (" + s.source + ")";
-            if (!s.description.empty()) out += ": " + s.description;
+            if (s.library_stem.empty()) {
+                general_skills.push_back(&s);
+            } else if (is_library_enabled_in_doc(doc, s.library_stem)) {
+                active_lib_skills.push_back(&s);
+            } else {
+                ++inactive_lib_skills;
+            }
+        }
+        out += "## 可用按需技能目录（调用 read_skill 按需读取完整文档）\n";
+        for (const auto* s : general_skills) {
+            out += "- `" + s->name + "` (" + s->source + ")";
+            if (!s->description.empty()) out += ": " + s->description;
             out += "\n";
+        }
+        if (!active_lib_skills.empty()) {
+            out += "\n### 当前工程已启用支持库专属避坑技能（强烈建议写入前 read_skill 读取）\n";
+            for (const auto* s : active_lib_skills) {
+                out += "- `" + s->name + "` (library: " + s->library_stem + ")";
+                if (!s->description.empty()) out += ": " + s->description;
+                out += "\n";
+            }
+        }
+        if (inactive_lib_skills > 0) {
+            out += "- （另有 " + std::to_string(inactive_lib_skills) +
+                   " 个已安装支持库自带专属技能；调用 `list_skills` 查看，或调用 `ensure_support_library` 启用后按提示 `read_skill` 读取）\n";
         }
         out += "\n";
     }

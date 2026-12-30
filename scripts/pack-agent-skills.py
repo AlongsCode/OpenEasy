@@ -96,7 +96,7 @@ def build_external_agents_md(version: str, builtin_skills: list[tuple[str, str]]
         "   - 修改现有工程前，先读 `<工程>.eproj`、`src/*.ez`（二进制 `.e` 工程先调 `openeasy_outline` / `openeasy_source` / `openeasy_search`）。",
         "2. **先读技能（`skills/*/SKILL.md`），再写代码**：",
         "   - 写代码前务必按需读取对应技能（若已接入 MCP 可直接调 `openeasy_read_skill`，离线直接读本包 `skills/<技能名>/SKILL.md`）；",
-        "   - 凡涉及扩展支持库（如 `esql`/`internet`/`Exmlrpc`/`emq`/`es3`/`eobs`/`redis`/`eproto`/`sqlite3`/`EDataStructure`），**先读 `lib-<库名>` 技能掌握生命周期与坑点**，细节参数再调 `openeasy_search_sdk` 核对离线 `lib.meta.json`，**严禁凭记忆瞎猜方法名或参数顺序**。",
+        "   - 凡涉及扩展支持库（如 `esql`/`internet`/`Exmlrpc`/`emq`/`es3`/`eobs`/`eonnx`/`redis`/`eproto`/`sqlite3`/`EDataStructure`），**先读 `lib-<库名>` 技能掌握生命周期与坑点**，细节参数再调 `openeasy_search_sdk` 核对离线 `lib.meta.json`，**严禁凭记忆瞎猜方法名或参数顺序**。",
         "3. **直接编辑纯文本 e26 工程（严格 UTF-8 无 BOM）**：",
         "   - 工程清单：`<工程名>.eproj`（JSONC），`\"standard\": \"e26\"`，`\"libraries\"` 显式声明真实依赖库（如 `[\"ert\", \"internet\", \"esql\", \"eobs\"]`）；",
         "   - 源码目录 `src/`：`*.ez`（普通程序集）、`*.cls.ez`（类模块）、`*.win.ez` + `*.ui.ez`（窗体）、`globals.global.ez`、`types.type.ez`、`consts.const.ez`、`extern.extern.ez`。",
@@ -115,7 +115,7 @@ def build_external_agents_md(version: str, builtin_skills: list[tuple[str, str]]
         "- **无栈协程与结构化并发**：",
         "  - `@异步, 真` 子程序内直接调用异步命令自动非阻塞挂起（**禁用**过时的 `等待 (...)`）；",
         "  - `.并发 ([超时毫秒]) ... .并发结束` 禁止同变量多写、禁止跨行读写依赖、禁止 `参考` 参数、禁止提前 `返回`/`返回错误`/嵌套 `.并发`/`.尝试`；带超时参数时外层必在 `@可错误, 真` 或 `.尝试/.出错` 内（超时码 `408`）；",
-        "  - `HTTP客户端` 异步方法仅 `Async`（不触发 `.出错`，需查 `取最后状态码 ()`），`Exmlrpc.协程连接/调用` 与 `es3.异步*` 为 `Async | Fallible`（进 `.出错`）；",
+        "  - `HTTP客户端.异步请求响应`、`Exmlrpc.协程连接/调用`、`es3.异步*`、`ONNX会话.异步推理` 为 `Async | Fallible`（进 `.出错`，并发安全）；旧 `HTTP客户端.异步GET/POST` 仅 `Async`（不触发 `.出错`，需查 `取最后状态码 ()`）；",
         "  - `eobs` 的 `置追踪ID` 为 OS 线程本地，HTTP/RPC/MQ 处理出口**必须** `清除追踪ID ()`；`sqlite::memory:` 强制单连接，事务未提交前禁止重入连接池。",
         "",
         "---",
@@ -145,13 +145,13 @@ def build_external_agents_md(version: str, builtin_skills: list[tuple[str, str]]
 def build_readme_md(version: str, builtin_skills: list[tuple[str, str]], lib_skills: list[tuple[str, str]]) -> str:
     return f"""# OpenEasy / e26 外部 AI Agent 技能与文档包（v{version}）
 
-本资源包将 OpenEasy（易语言 26 / e26）的 **MCP 接入模板、总纲规范（`AGENTS.md`）、18 套按需技能（`skills/`）、深度语言文档（`docs/`）与 5 套后端/全栈标杆工程（`examples/`）** 打包为开箱即用的纯文本目录，可直接喂给 **Claude Code、Cursor、Codex、Antigravity、Cline / Roo / OpenCode** 等外部 AI Agent，让外部 Agent 具备与易镜内置 AI 同等的后端高并发与全平台开发能力。
+本资源包将 OpenEasy（易语言 26 / e26）的 **MCP 接入模板、总纲规范（`AGENTS.md`）、{len(builtin_skills) + len(lib_skills)} 套按需技能（`skills/`）、深度语言文档（`docs/`）与 5 套后端/全栈标杆工程（`examples/`）** 打包为开箱即用的纯文本目录，可直接喂给 **Claude Code、Cursor、Codex、Antigravity、Cline / Roo / OpenCode** 等外部 AI Agent，让外部 Agent 具备与易镜内置 AI 同等的后端高并发与全平台开发能力。
 
 ---
 
 ## 一、推荐接入方式（2 分钟搞定）
 
-### 方式 1：MCP + Skills 完整体（强烈推荐，AI 可自动查 78 个支持库元数据、校验与编译）
+### 方式 1：MCP + Skills 完整体（强烈推荐，AI 可自动查全部官方支持库元数据、校验与编译）
 1. 复制本包里的 `AGENTS.md` 与 `skills/` 到你的目标工程根目录（或放入对应 Agent 的全局配置目录）：
    - **Claude Code**：`CLAUDE.md`（可直接使用本包 `AGENTS.md`）+ `.claude/skills/<技能名>/SKILL.md`
    - **Cursor**：`.cursor/rules/` 或项目根目录 `AGENTS.md` + `.cursor/skills/<技能名>/SKILL.md`

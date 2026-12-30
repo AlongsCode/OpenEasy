@@ -55,7 +55,7 @@ description: OpenEasy MCP 服务端（easycl mcp）与全系命令行工具链�
    - 先调 `openeasy_doctor` 确认目标平台（Win64 / Linux x64 / Android）工具链就绪；
    - 按任务类型调用 `openeasy_read_skill` 读取通用技能（`e26-modern-syntax`、`e26-attributes`、`e26-backend-concurrency`、`compile-self-fix`）。
 2. **先读支持库技能再查签名（零臆造 API）**：
-   - 凡涉及扩展支持库（如 `esql`、`internet`、`Exmlrpc`、`emq`、`es3`、`eobs`、`redis`、`eproto`、`sqlite3`、`EDataStructure`），先调 `openeasy_read_skill("<库短名>")` 读避坑手册；
+   - 凡涉及扩展支持库（如 `esql`、`internet`、`Exmlrpc`、`emq`、`es3`、`eobs`、`eonnx`、`redis`、`eproto`、`sqlite3`、`EDataStructure`），先调 `openeasy_read_skill("<库短名>")` 读避坑手册；
    - 细节签名不确定时再调 `openeasy_search_sdk(query, library="<库短名>")` 核对参数顺序与返回类型。
 3. **直接编写纯文本 e26 工程文件**：
    - 根目录创建 `<工程名>.eproj`（JSONC），`libraries` 中显式列出用到的支持库短名（如 `["ert", "internet", "esql", "eobs"]`）；

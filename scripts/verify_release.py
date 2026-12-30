@@ -235,7 +235,7 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
         check(root / name, check_ai_markdown)
     # 支持库随带 AI 避坑技能文档（libs/<name>/SKILL.md）：必选现代高频库 + 已随库同步的所有 SKILL.md
     required_lib_skills = (
-        "eobs", "es3", "emq", "esql", "internet",
+        "eobs", "es3", "emq", "esql", "internet", "eonnx",
         "Exmlrpc", "redis", "eproto", "sqlite3", "EDataStructure",
     )
     checked_lib_skills = set()

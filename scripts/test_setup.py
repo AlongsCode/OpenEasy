@@ -55,9 +55,11 @@ def smoke(setup, without_migration):
             raise RuntimeError(f"Unexpected desktop scan: {desktop.stdout}")
         llvm_lines = [line for line in desktop.stdout.splitlines() if "LLVM · Clang / LLD" in line]
         expected_llvm = (target / "tools/llvm/bin").resolve()
+        llvm_detail = llvm_lines[0].split("    ", 1)[1].strip() if (len(llvm_lines) == 1 and "    " in llvm_lines[0]) else ""
+        llvm_path_text = llvm_detail.rsplit("·", 1)[-1].strip()
         if (len(llvm_lines) != 1 or not llvm_lines[0].startswith("✓")
-                or "    " not in llvm_lines[0]
-                or Path(llvm_lines[0].split("    ", 1)[1].strip()).resolve() != expected_llvm):
+                or not llvm_path_text
+                or Path(llvm_path_text).resolve() != expected_llvm):
             raise RuntimeError(f"Expected bundled LLVM ready at {expected_llvm}: {desktop.stdout}")
         if check_tools("unknown").returncode != 2 or Path(env["ANDROID_HOME"]).exists():
             raise RuntimeError("Invalid platform accepted or read-only scan created SDK files")

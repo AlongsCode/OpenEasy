@@ -429,6 +429,29 @@ if ($thirdrt.example_projects) {
         }
     }
 }
+if ($thirdrt.example_dirs) {
+    foreach ($sample in $thirdrt.example_dirs.PSObject.Properties) {
+        $dirName = $sample.Value
+        if (!$dirName -or [IO.Path]::GetFileName($dirName) -ne $dirName -or $exampleNames.ContainsKey($dirName)) {
+            throw "Invalid or duplicate example dir name: $dirName"
+        }
+        $exampleNames[$dirName] = $true
+        $dirRoot = "$repoRoot\$($sample.Name)"
+        if (!(Test-Path -LiteralPath $dirRoot -PathType Container)) {
+            throw "Missing example dir: $dirRoot"
+        }
+        $dirBase = (Resolve-Path -LiteralPath $dirRoot).Path
+        Get-ChildItem -LiteralPath $dirBase -Recurse -File | ForEach-Object {
+            $rel = $_.FullName.Substring($dirBase.Length).TrimStart('\','/')
+            $relNorm = $rel.Replace('\', '/')
+            if ($relNorm -match '(^|/)(\.easy|\.openeasy_backup|debug_out|logs|out|build|target)(/|$)' -or
+                $relNorm -match '\.(bak|exe|pdb|obj|lib|db|sqlite|sqlite3|log)$') {
+                return
+            }
+            Copy-Artifact $_.FullName "examples\$dirName\$rel"
+        }
+    }
+}
 
 $gui = Join-Path $repoRoot 'ide_algui\algui'
 Copy-Artifact "$repoRoot\docs\ERT.md" 'ERT.md'

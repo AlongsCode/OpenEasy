@@ -206,5 +206,12 @@
   },
   "example_projects": {
     "examples/原版易语言IDE工作台.eproj": "原版易语言IDE工作台.eproj"
+  },
+  "example_dirs": {
+    "examples/可观测性演示": "可观测性演示",
+    "examples/对象存储演示": "对象存储演示",
+    "examples/微服务eRPC与消息队列演示": "微服务eRPC与消息队列演示",
+    "examples/数据库迁移与查询构造器演示": "数据库迁移与查询构造器演示",
+    "examples/易镜极简知识社区": "易镜极简知识社区"
   }
 }

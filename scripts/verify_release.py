@@ -339,6 +339,13 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
                 require(bool(src_files), f"empty example project sourceDir: {src_dir}")
                 for sf in src_files:
                     check(sf)
+    for dir_name in manifest.get("example_dirs", {}).values():
+        dir_root = root / "examples" / dir_name
+        require(dir_root.is_dir(), f"missing example dir: {dir_name}")
+        dir_files = sorted(p for p in dir_root.rglob("*") if p.is_file())
+        require(bool(dir_files), f"empty example dir: {dir_name}")
+        for df in dir_files:
+            check(df)
     android = ["ert", "algui", *manifest["android"]]
     require(len(set(android)) == len(android) and set(android) <= set(windows),
             "invalid Android library list or missing host FNE")

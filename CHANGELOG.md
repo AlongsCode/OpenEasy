@@ -4,6 +4,20 @@
 
 ---
 
+## Beta 0.3.2 (2026-12-30)
+
+1. **支持库随带 AI 避坑技能机制与首批 10 套现代支持库 `SKILL.md`**（`EasyLens` / `thirdrt` / `easy_pkg`）：
+   - 建立「一库一技能」标准布局（`libs/<库名>/SKILL.md`），随支持库组件包与 `easy_pkg` 一并分发，打破仅靠 `lib.meta.json` 签名元数据看不到生命周期与坑点的瓶颈；
+   - **零上下文膨胀的按需激活**：易镜内置 AI 的 System Prompt 仅自动注入当前工程已启用支持库的 `lib-<库名>` 技能；调用 `ensure_support_library` 启用新库或 `search_sdk` 命中带技能库时自动返回 `hasSkill` / `relatedSkills` 提示，`list_skills` 支持按 `only_enabled` / `library` 过滤，`read_skill` 支持传技能名或支持库短名；
+   - 完成首批 10 套源码级核验 + 实编译通过的避坑技能：**`eobs`、`es3`、`emq`、`esql`、`internet`、`Exmlrpc`、`redis`、`eproto`、`sqlite3`、`EDataStructure`**。
+2. **新增原生 `easycl mcp` 标准 stdio MCP 服务端**（`easycl`）：
+   - 通过 `easycl mcp [--toolchain <目录>]` 启动，同时兼容标准换行分隔 JSON-RPC 2.0 与 `Content-Length` 双帧协议，供 Cursor / Claude Code / Codex / Antigravity 等外部 AI 工具直接接入；
+   - 暴露 10 项核心工具：`openeasy_doctor`、`openeasy_list_libraries`、`openeasy_search_sdk`（自动附带 `relatedSkills`）、`openeasy_list_skills`、`openeasy_read_skill`、`openeasy_outline`、`openeasy_source`、`openeasy_search`、`openeasy_check`、`openeasy_compile`，与易镜内置 AI 共享同一套离线元数据与支持库技能。
+3. **全系 CLI `--help` 补齐修复与 `.eproj` 阅读能力增强**（`easycl` / `easy_toolchain` / `easy_migrate`）：
+   - `easycl --help` 改为 UTF-8 安全分组排版（彻底消除中文换行乱码）、版本号同步至 `branding/product.h`，新增子命令级帮助 `easycl help <子命令>` / `easycl <子命令> --help`；
+   - `easycl outline` / `source` / `search` 新增对纯文本 e26 `.eproj` 工程及 `--toolchain` 的原生支持；
+   - 补齐 `easy_toolchain --help` 与 `easy_migrate --help` 人类可读纯文本帮助（不破坏 `easy_migrate` 正常执行时的结构化 JSON 报告输出）。
+
 ## Beta 0.3.1 (2026-12-30)
 
 > 【新基准安装包】本版本提供最新全量基准安装包 `OpenEasySetup-0.3.1.exe`。低于 `0.3.0` 的旧版本请前往内测群下载并运行 `OpenEasySetup-0.3.1.exe` **直接覆盖安装**（自动保留个人文件、`ecom/` 模块与配置）；已在 `0.3.0` 的用户可直接通过易镜内置「检查更新」在线增量升级至 `0.3.1`。

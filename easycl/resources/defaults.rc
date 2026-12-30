@@ -11,7 +11,7 @@ END
 
 STRINGTABLE
 BEGIN
-    ID_DEFAULT_PROGRAM_NAME "易语言程序"
-    ID_DEFAULT_COPYRIGHT "作者版权所有 请尊重并使用正版"
-    ID_DEFAULT_COMMENTS "使用易码灵枢编译"
+    ID_DEFAULT_PROGRAM_NAME "OpenEasy 程序"
+    ID_DEFAULT_COPYRIGHT "OpenEasy 版权所有"
+    ID_DEFAULT_COMMENTS "使用 OpenEasy EasyCL 编译"
 END

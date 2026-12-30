@@ -466,7 +466,7 @@ impl AsyncExecutor {
                 .clamp(2, 16);
             for i in 0..n {
                 let _ = thread::Builder::new()
-                    .name(format!("krnln-async-{i}"))
+                    .name(format!("ert-async-{i}"))
                     .spawn(move || loop {
                         let job = {
                             let (lock, cv) = &self.coro_q;
@@ -499,7 +499,7 @@ impl AsyncExecutor {
                                     );
                                 } else {
                                     eprintln!(
-                                        "[krnln-async] coroutine worker caught panic (hdl={:#x}): {msg}",
+                                        "[ert-async] coroutine worker caught panic (hdl={:#x}): {msg}",
                                         job.hdl
                                     );
                                 }
@@ -514,7 +514,7 @@ impl AsyncExecutor {
         self.block_started.get_or_init(|| {
             for i in 0..8 {
                 let _ = thread::Builder::new()
-                    .name(format!("krnln-block-{i}"))
+                    .name(format!("ert-block-{i}"))
                     .spawn(move || loop {
                         let job = {
                             let (lock, cv) = &self.block_q;
@@ -641,7 +641,7 @@ impl AsyncExecutor {
     fn ensure_timer_thread(&'static self) {
         self.timer_started.get_or_init(|| {
             let _ = thread::Builder::new()
-                .name("krnln-async-timer".into())
+                .name("ert-async-timer".into())
                 .spawn(move || {
                     let (lock, cv) = &self.timers;
                     loop {
@@ -867,7 +867,7 @@ impl AsyncExecutor {
                     {
                         let msg = panic_payload_message(payload);
                         eprintln!(
-                            "[krnln-async] completion callback panicked for task {task_id}: {msg}"
+                            "[ert-async] completion callback panicked for task {task_id}: {msg}"
                         );
                     }
                 }

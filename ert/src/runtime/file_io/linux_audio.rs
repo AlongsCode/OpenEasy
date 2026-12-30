@@ -126,6 +126,7 @@ pub(super) fn state() -> i32 {
 }
 
 pub(crate) fn play(sources: Vec<Source>, count: i32, gap_ms: u64, mp3: bool) -> bool {
+    crate::runtime::core_app::register_teardown_hook(super::media::stop_all);
     if sources.is_empty() || count == 0 || count < -1 {
         return false;
     }
@@ -135,7 +136,7 @@ pub(crate) fn play(sources: Vec<Source>, count: i32, gap_ms: u64, mp3: bool) -> 
     let (tx, rx) = mpsc::channel();
     let (ready, started) = mpsc::channel();
     let Ok(thread) = std::thread::Builder::new()
-        .name("krnln-audio".into())
+        .name("ert-audio".into())
         .spawn(move || unsafe {
             if (api.open)(44100, 0x8010, 2, 1024) != 0 {
                 return;

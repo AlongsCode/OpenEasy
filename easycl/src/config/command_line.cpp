@@ -83,6 +83,8 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
         ("no-check-dead-loop", "关闭死循环检查", Bool())
         ("strict-archive", "校验不通过时拒绝（默认）", Bool(true))
         ("lenient-archive", "校验不通过时仅告警", Bool())
+        ("nxcompat", "Windows PE 启用 DEP/NX 保护（默认开，降低杀软误报）", Bool(true))
+        ("no-nxcompat", "关闭 Windows PE DEP/NX（兼容旧字节集机器码模块）", Bool())
         ("h,help", "显示帮助", Bool());
     if (hasDestPositional) {
         parser.parse_positional({"command", "source", "dest"});
@@ -322,6 +324,8 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
         parsed["check-dead-loop"].as<bool>() && !parsed["no-check-dead-loop"].as<bool>();
     line.options.strictArchive =
         parsed["strict-archive"].as<bool>() && !parsed["lenient-archive"].as<bool>();
+    line.options.nxCompat =
+        parsed["nxcompat"].as<bool>() && !parsed["no-nxcompat"].as<bool>();
     return line;
 }
 

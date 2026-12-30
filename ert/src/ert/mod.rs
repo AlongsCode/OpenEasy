@@ -6,11 +6,9 @@ pub(crate) fn on_notify(msg: NotifyLib, p1: NotifyParam, p2: NotifyParam) -> Not
         NotifyLib::NAS_GET_JSON_VTABLE => abi::notify_ptr(runtime::json::vtable()),
         NotifyLib::NAS_GET_ASYNC_VTABLE => abi::notify_ptr(runtime::async_rt::vtable()),
         NotifyLib::FREE_LIB_DATA => {
-            runtime::timer_rt::shutdown_all();
+            runtime::core_app::run_early_teardown_hooks();
             runtime::core_app::window_service::stop();
-            runtime::file_io::close_all();
-            runtime::edb::close_all();
-            crate::commands::fn_load_epk_file::unload_all();
+            runtime::core_app::run_teardown_hooks();
             abi::notify_result::OK
         }
         _ => runtime::core_app::window_service::notify_lib(msg, p1, p2),

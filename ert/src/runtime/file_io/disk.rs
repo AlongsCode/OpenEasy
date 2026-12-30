@@ -213,6 +213,7 @@ impl DirState {
 fn dir_state() -> &'static Mutex<DirState> {
     static STATE: OnceLock<Mutex<DirState>> = OnceLock::new();
     STATE.get_or_init(|| {
+        crate::runtime::core_app::register_teardown_hook(close_dir_search);
         Mutex::new(DirState {
             handle: ptr::null_mut(),
             filter_attr: 0,

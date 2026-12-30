@@ -367,7 +367,10 @@ impl FileTable {
 
 fn file_table() -> &'static Mutex<FileTable> {
     static TABLE: OnceLock<Mutex<FileTable>> = OnceLock::new();
-    TABLE.get_or_init(|| Mutex::new(FileTable::new()))
+    TABLE.get_or_init(|| {
+        crate::runtime::core_app::register_teardown_hook(close_all_files);
+        Mutex::new(FileTable::new())
+    })
 }
 
 fn get_stream(handle: i32) -> Option<Arc<Mutex<StreamEntry>>> {

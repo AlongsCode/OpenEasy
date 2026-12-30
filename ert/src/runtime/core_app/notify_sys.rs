@@ -653,6 +653,9 @@ pub unsafe extern "system" fn process_notify_sys(
                 let g = app_state().lock().unwrap_or_else(|e| e.into_inner());
                 g.libraries.clone()
             };
+            #[cfg(feature = "static-lib")]
+            let core_lib = libs.first().copied().unwrap_or(0);
+            #[cfg(not(feature = "static-lib"))]
             let core_lib = crate::edk_lib_info() as usize;
             let mut total: usize = 0;
             for &lib_addr in &libs {

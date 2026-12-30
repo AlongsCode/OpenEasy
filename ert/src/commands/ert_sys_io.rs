@@ -851,7 +851,7 @@ pub fn fn_sleep(
 
 #[edk::edk_cmd(
     name = "是否为调试版", eg = "IsDebugVer", category = 17, state = CommandState(OS_WL.raw() | CommandState::OS_UNIX.raw()), reserved = 44, symbol = "krnln_IsDebugVer", const_name = IS_DEBUG_VER,
-    explain = "如果当前 EXE 易程序执行文件为易语言编辑环境调试运行程序时编译出来的调试版本，返回真。否则表明为发布版本，返回假"
+    explain = "如果当前 EXE 易程序执行文件为易镜编辑环境调试运行程序时编译出来的调试版本，返回真。否则表明为发布版本，返回假"
 )]
 pub fn is_debug_ver() -> bool {
     edk::host::notify(NotifySys::NRS_GET_PRG_TYPE, 0, 0) == ProgramType::DEBUG_RUN_VER.raw() as usize
@@ -1577,7 +1577,7 @@ pub fn fnfgets(
 
 edk::edk_raw_cmd! {
     const_name: FN_WRITE_MEM, entry_name: fn_write_mem, name: "写到内存", eg: "WriteMem",
-    explain: "将数据写出到指定的内存区域，注意调用本命令前一定要确保所提供的内存区域真实有效。本命令的最佳使用场合就是在易语言回调子程序和易语言DLL公开子程序中用作对外输出数据",
+    explain: "将数据写出到指定的内存区域，注意调用本命令前一定要确保所提供的内存区域真实有效。本命令的最佳使用场合就是在易镜回调子程序和易镜DLL公开子程序中用作对外输出数据",
     category: 18, state: OS_WL, level: CommandLevel::HIGH, symbol: "krnln_fnWriteMem",
     args: [
         edk::edk_arg!("欲写到内存的数据", SDT_ALL, ArgState::RECEIVE_ALL_TYPE, "参数值只能为基本数据类型数据或字节数组"),
@@ -1793,7 +1793,7 @@ edk::edk_raw_cmd! {
     explain = "返回所指定类型的程序名称. 本命令为编译预处理命令."
 )]
 pub fn get_app_name(
-    #[arg(name = "欲取的程序名称类型", explain = "1:当前语句所处子程序名称; 2:当前语句所处程序集名称; 3:当前语句所处易语言程序的全路径文件名称(注意如果编译时易语言程序没有保存,将为空); 4:当前语句所处程序配置信息中的程序名称;  5:当前语句所处程序配置信息中的作者名称; 6:当前语句所处易语言程序的无路径和后缀文件名称(注意如果编译时易语言程序没有保存,将为空)")] arg1: i32,
+    #[arg(name = "欲取的程序名称类型", explain = "1:当前语句所处子程序名称; 2:当前语句所处程序集名称; 3:当前语句所处易镜程序的全路径文件名称(注意如果编译时易镜程序没有保存,将为空); 4:当前语句所处程序配置信息中的程序名称;  5:当前语句所处程序配置信息中的作者名称; 6:当前语句所处易镜程序的无路径和后缀文件名称(注意如果编译时易镜程序没有保存,将为空)")] arg1: i32,
 ) -> String {
     let Ok(exe) = std::env::current_exe() else {
         return String::new();
@@ -1849,7 +1849,7 @@ edk::edk_raw_cmd! {
     category: 15, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | OS_WL.raw()), ret: SDT_ALL,
     reserved: 52, symbol: "krnln_Macro",
     args: [
-        edk::edk_arg!("编译插件名称", SDT_TEXT, ArgState::NONE, "提供被安装到易语言系统目录的plugins子目录内的插件名称(不允许包括文件路径和后缀),譬如\"plugin1.dll\"文件,只能填入其\"plugin1\"部分,在载入该插件时系统将自动补齐其强制后缀\".dll\"."),
+        edk::edk_arg!("编译插件名称", SDT_TEXT, ArgState::NONE, "提供被安装到易镜系统目录的plugins子目录内的插件名称(不允许包括文件路径和后缀),譬如\"plugin1.dll\"文件,只能填入其\"plugin1\"部分,在载入该插件时系统将自动补齐其强制后缀\".dll\"."),
         edk::edk_arg!("相关常量参数", SDT_ALL, ArgState::RECEIVE_ALL_TYPE, "顺序提供被编译插件使用的所有常量参数数据"),
     ],
     noop,

@@ -1,5 +1,46 @@
 use super::*;
 
+// Lazy teardown hook registries so unused subsystems (EDB, media, EPK, timer_rt, file_io)
+// are never pulled into static binaries unless actually initialized at runtime.
+static EARLY_TEARDOWN_HOOKS: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
+static LATE_TEARDOWN_HOOKS: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
+
+pub fn register_early_teardown(hook: fn()) {
+    let mut g = EARLY_TEARDOWN_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    let addr = hook as usize;
+    if !g.iter().any(|&f| (f as usize) == addr) {
+        g.push(hook);
+    }
+}
+
+pub fn register_teardown_hook(hook: fn()) {
+    let mut g = LATE_TEARDOWN_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    let addr = hook as usize;
+    if !g.iter().any(|&f| (f as usize) == addr) {
+        g.push(hook);
+    }
+}
+
+pub fn run_early_teardown_hooks() {
+    let hooks: Vec<fn()> = {
+        let g = EARLY_TEARDOWN_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+        g.clone()
+    };
+    for hook in hooks.into_iter().rev() {
+        hook();
+    }
+}
+
+pub fn run_teardown_hooks() {
+    let hooks: Vec<fn()> = {
+        let g = LATE_TEARDOWN_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+        g.clone()
+    };
+    for hook in hooks.into_iter().rev() {
+        hook();
+    }
+}
+
 // 5. Program Configuration, Init, Shutdown, and Error Reporting
 
 /// Configures x86 static runtime metadata from `easycl`'s `@__eapp_info`.
@@ -28,6 +69,7 @@ pub fn set_static_eapp_info(info_ptr: *const EAppInfo) {
             g.libraries.push(p as usize);
         }
     }
+    #[cfg(not(feature = "static-lib"))]
     if g.libraries.is_empty() {
         g.libraries.push(crate::edk_lib_info() as usize);
     } else if g.libraries[0] == 0 {
@@ -64,6 +106,7 @@ pub fn set_static_program_info(
     g.forms_ptr = forms as usize;
     g.forms_size = forms_size as usize;
     ID_COUNTER.store(initial_id.wrapping_add(1), Ordering::Relaxed);
+    #[cfg(not(feature = "static-lib"))]
     if g.libraries.is_empty() {
         g.libraries.push(crate::edk_lib_info() as usize);
     }
@@ -129,6 +172,7 @@ pub fn configure_dynamic_app(cfg_ptr: *const EasyDynamicAppConfig) -> i32 {
         let p = unsafe { *cfg.libraries.add(i) };
         g.libraries.push(p as usize);
     }
+    #[cfg(not(feature = "static-lib"))]
     if g.libraries.is_empty() {
         g.libraries.push(crate::edk_lib_info() as usize);
     } else if g.libraries[0] == 0 {
@@ -207,6 +251,7 @@ pub fn init_user_program() {
             g.initialized = true;
         }
 
+        #[cfg(not(feature = "static-lib"))]
         if g.libraries.is_empty() {
             g.libraries.push(crate::edk_lib_info() as usize);
         }
@@ -240,9 +285,16 @@ pub fn init_user_program() {
     service_registry::ensure_builtins();
 
     // Third-party callbacks continue to return process-heap blocks on Windows.
-    let core_lib = unsafe { &*crate::edk_lib_info() };
-    let core_lib_addr = (core_lib as *const LibInfo) as usize;
-    let core_notify_fn = core_lib.notify;
+    #[cfg(feature = "static-lib")]
+    let (core_lib_addr, core_notify_fn) = (
+        libs_to_notify.first().copied().unwrap_or(0),
+        Some(crate::process_notify_lib as edk::abi::PfnNotifyLib),
+    );
+    #[cfg(not(feature = "static-lib"))]
+    let (core_lib_addr, core_notify_fn) = {
+        let core_lib = unsafe { &*crate::edk_lib_info() };
+        ((core_lib as *const LibInfo) as usize, core_lib.notify)
+    };
     for &lib_addr in &libs_to_notify {
         if lib_addr == 0 {
             continue;
@@ -328,14 +380,10 @@ pub fn shutdown_user_program() {
     if CLEANUP_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
-    // 0. Stop all cross-platform timers first so no callback fires during teardown.
-    crate::runtime::timer_rt::shutdown_all();
+    // 0-1. Stop any lazily-initialized timers and unload EPK modules while runtime is still live.
+    run_early_teardown_hooks();
     #[cfg(windows)]
     small_blocks::close();
-
-    // 1. Unload EPK modules first while runtime is still live.
-    #[cfg(not(feature = "win32-provider"))]
-    fn_load_epk_file::unload_all();
 
     // 2. Run program-registered free callbacks (`@easy_destroy`) in reverse registration order.
     let free_fns: Vec<usize> = {
@@ -427,8 +475,7 @@ pub fn shutdown_user_program() {
         }
     }
 
-    file_io::close_all();
-    edb::close_all();
+    run_teardown_hooks();
     #[cfg(not(feature = "ert"))]
     image::clear_all();
     #[cfg(not(feature = "ert"))]
@@ -530,7 +577,7 @@ pub fn report_error(text: &str, code: i32, line: u32, col: u32) {
                 let _ = std::io::stderr().write_all(msg.as_bytes());
             } else {
                 let w_msg = edk::ui::to_wide_nul(&msg);
-                let w_cap = edk::ui::to_wide_nul("易语言运行时错误");
+                let w_cap = edk::ui::to_wide_nul("易镜运行时错误");
                 unsafe {
                     let _ = win_sys::MessageBoxW(
                         ptr::null_mut(),
@@ -550,7 +597,7 @@ pub fn report_error(text: &str, code: i32, line: u32, col: u32) {
                 || std::env::var_os("EASY_NO_MSGBOX").is_some();
             if !use_stderr && !cfg!(test) {
                 let _ = win_sys::dynamic_message_box(
-                    "易语言运行时错误",
+                    "易镜运行时错误",
                     &msg,
                     win_sys::MB_OK | win_sys::MB_ICONERROR,
                 );
@@ -636,12 +683,18 @@ pub(super) fn get_lib_data_type_info_from_libs(
 
     let lib_ptr: *const LibInfo = if let Some(&addr) = libraries.get(lib_idx as usize) {
         addr as *const LibInfo
-    } else if lib_idx == 0 {
-        crate::edk_lib_info()
     } else {
+        #[cfg(not(feature = "static-lib"))]
+        if lib_idx == 0 {
+            crate::edk_lib_info()
+        } else {
+            ptr::null()
+        }
+        #[cfg(feature = "static-lib")]
         ptr::null()
     };
 
+    #[cfg(not(feature = "static-lib"))]
     let lib_ptr = if lib_ptr.is_null() && lib_idx == 0 {
         crate::edk_lib_info()
     } else {
@@ -657,8 +710,8 @@ pub(super) fn get_lib_data_type_info_from_libs(
     let lib = unsafe { &*lib_ptr };
     if !lib.data_type.is_null() && type_idx < lib.data_type_count {
         let entry = unsafe { lib.data_type.add(type_idx as usize) };
-        // In x86 static builds, easycl emits partial LibDataTypeInfo tables with null entries
-        // for unused types; fall back to krnln's built-in table for slot 0 when needed.
+        #[cfg(not(feature = "static-lib"))]
+        // In dynamic builds or fallback lookups, fill missing slot-0 entries from krnln's built-in table.
         if lib_idx == 0 && unsafe { (*entry).get_interface.is_none() && (*entry).name.is_null() } {
             let core_lib = unsafe { &*crate::edk_lib_info() };
             if !core_lib.data_type.is_null() && type_idx < core_lib.data_type_count {
@@ -668,6 +721,7 @@ pub(super) fn get_lib_data_type_info_from_libs(
         return entry;
     }
 
+    #[cfg(not(feature = "static-lib"))]
     if lib_idx == 0 {
         let core_lib = unsafe { &*crate::edk_lib_info() };
         if !core_lib.data_type.is_null() && type_idx < core_lib.data_type_count {

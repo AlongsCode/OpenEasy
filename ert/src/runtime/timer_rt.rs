@@ -78,16 +78,19 @@ struct Scheduler {
 static SCHEDULER: OnceLock<Scheduler> = OnceLock::new();
 
 fn scheduler() -> &'static Scheduler {
-    SCHEDULER.get_or_init(|| Scheduler {
-        state: Mutex::new(SchedulerState {
-            next_id: 1,
-            slots: HashMap::new(),
-            auto_keys: HashMap::new(),
-            heap: BinaryHeap::new(),
-            ui_host: None,
-            wheel_started: false,
-        }),
-        cv: Condvar::new(),
+    SCHEDULER.get_or_init(|| {
+        crate::runtime::core_app::register_early_teardown(shutdown_all);
+        Scheduler {
+            state: Mutex::new(SchedulerState {
+                next_id: 1,
+                slots: HashMap::new(),
+                auto_keys: HashMap::new(),
+                heap: BinaryHeap::new(),
+                ui_host: None,
+                wheel_started: false,
+            }),
+            cv: Condvar::new(),
+        }
     })
 }
 

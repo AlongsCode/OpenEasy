@@ -58,9 +58,12 @@ if ([string]::IsNullOrWhiteSpace($TargetDir)) {
 $TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 
-# 仅为目标三元组开启静态 CRT（+crt-static），避免影响宿主 proc-macro（edk-macros）。
-$env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
-$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
+# 仅为目标三元组开启静态 CRT（+crt-static）并映射构建机路径前缀，避免泄露本机路径且不影响宿主 proc-macro（edk-macros）。
+$cargoHomeForRemap = if ($RustRoot) { Join-Path $RustRoot 'cargo' } elseif ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+$remapFlags = "--remap-path-prefix=$repoRoot=/src --remap-path-prefix=$TargetDir=/build --remap-path-prefix=$cargoHomeForRemap=/cargo"
+$env:CARGO_TARGET_I686_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static $remapFlags"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static $remapFlags"
+$env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = $remapFlags
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 

@@ -1,5 +1,40 @@
 //! Optional allocator for results owned by the core runtime.
 
+#[cfg(feature = "win32-provider")]
+mod imp {
+    use core::{ffi::c_void, ptr};
+
+    #[inline]
+    pub(crate) fn enable_from_environment() -> bool {
+        false
+    }
+
+    #[inline]
+    pub(crate) fn owns(_p: *const c_void) -> bool {
+        false
+    }
+
+    #[inline]
+    pub(crate) fn owns_exact(_p: *const c_void) -> bool {
+        false
+    }
+
+    #[inline]
+    pub(crate) fn alloc(_bytes: u32, _zeroed: bool) -> *mut c_void {
+        ptr::null_mut()
+    }
+
+    #[inline]
+    pub(crate) unsafe fn free(_p: *mut c_void) {}
+
+    #[inline]
+    pub(crate) unsafe fn realloc(_p: *mut c_void, _bytes: u32) -> *mut c_void {
+        ptr::null_mut()
+    }
+}
+
+#[cfg(not(feature = "win32-provider"))]
+mod imp {
 use core::{ffi::c_void, ptr};
 use mimalloc_sys::mi_heap_t;
 use std::sync::{
@@ -29,7 +64,7 @@ fn header_magic(base: *const c_void) -> usize {
     if tag == 0 { HEADER_MAGIC } else { tag }
 }
 
-pub(super) fn enable_from_environment() -> bool {
+pub(crate) fn enable_from_environment() -> bool {
     INIT.call_once(|| {
         if std::env::var_os("KRNLN_ALLOCATOR").is_some_and(|mode| mode == "mimalloc") {
             HEAP.store(unsafe { mimalloc_sys::mi_heap_new() }, Ordering::Release);
@@ -39,7 +74,7 @@ pub(super) fn enable_from_environment() -> bool {
 }
 
 #[inline]
-pub(super) fn owns(p: *const c_void) -> bool {
+pub(crate) fn owns(p: *const c_void) -> bool {
     // Check this heap only. A static support library can link mimalloc for its
     // own allocations, which do not carry our size header.
     let heap = HEAP.load(Ordering::Acquire);
@@ -50,7 +85,7 @@ pub(super) fn owns(p: *const c_void) -> bool {
 /// from `HEAP`, rejecting unaligned/interior pointers, raw headers, foreign
 /// mimalloc heaps, and already-freed blocks.
 #[inline]
-pub(super) fn owns_exact(p: *const c_void) -> bool {
+pub(crate) fn owns_exact(p: *const c_void) -> bool {
     let heap = HEAP.load(Ordering::Acquire);
     unsafe { owns_exact_in(heap, p) }
 }
@@ -83,11 +118,11 @@ unsafe fn owns_exact_in(heap: *mut mi_heap_t, p: *const c_void) -> bool {
 }
 
 #[cfg(all(test, windows, not(feature = "ert")))]
-pub(super) fn swap_heap_for_test(next: *mut mi_heap_t) -> *mut mi_heap_t {
+pub(crate) fn swap_heap_for_test(next: *mut mi_heap_t) -> *mut mi_heap_t {
     HEAP.swap(next, Ordering::AcqRel)
 }
 
-pub(super) fn alloc(bytes: u32, zeroed: bool) -> *mut c_void {
+pub(crate) fn alloc(bytes: u32, zeroed: bool) -> *mut c_void {
     unsafe { alloc_in(HEAP.load(Ordering::Acquire), bytes, zeroed) }
 }
 
@@ -104,14 +139,14 @@ unsafe fn alloc_in(heap: *mut mi_heap_t, bytes: u32, zeroed: bool) -> *mut c_voi
     payload(base, bytes)
 }
 
-pub(super) unsafe fn free(p: *mut c_void) {
+pub(crate) unsafe fn free(p: *mut c_void) {
     let base = p.cast::<u8>().sub(ALIGNMENT).cast::<usize>();
     base.write(0);
     base.add(1).write(0);
     mimalloc_sys::mi_free(base.cast());
 }
 
-pub(super) unsafe fn realloc(p: *mut c_void, bytes: u32) -> *mut c_void {
+pub(crate) unsafe fn realloc(p: *mut c_void, bytes: u32) -> *mut c_void {
     // The owning heap remains alive for the whole runtime module lifetime.
     unsafe { realloc_in(HEAP.load(Ordering::Acquire), p, bytes) }
 }
@@ -246,3 +281,6 @@ mod tests {
         }
     }
 }
+}
+
+pub(super) use imp::*;

@@ -21,6 +21,9 @@ struct CompileOptions {
 
     // 归档严格度：校验和必须通过；关闭后只报告不拒绝（用于抢救畸形语料）。
     bool strictArchive = true;
+    // Windows PE 链接默认开启 DEP/NX（显著降低杀软误报）；旧易语言模块若通过
+    // CallWindowProcA 直接执行字节集机器码（如 Bzw/精易等），可传 --no-nxcompat 兼容。
+    bool nxCompat = true;
 };
 
 // 进程级只读选项：main 里设置一次，其余模块只读访问。

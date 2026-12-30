@@ -208,7 +208,10 @@ impl Workspace {
 pub(super) static WORKSPACE: OnceLock<Mutex<Workspace>> = OnceLock::new();
 
 pub(super) fn workspace_mutex() -> &'static Mutex<Workspace> {
-    WORKSPACE.get_or_init(|| Mutex::new(Workspace::default()))
+    WORKSPACE.get_or_init(|| {
+        crate::runtime::core_app::register_teardown_hook(close_all);
+        Mutex::new(Workspace::default())
+    })
 }
 
 pub fn with_workspace<R>(f: impl FnOnce(&mut Workspace) -> R) -> R {

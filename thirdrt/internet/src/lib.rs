@@ -85,6 +85,7 @@ mod tests {
         text: Option<String>,
         bin: Option<Vec<u8>>,
         i64_val: Option<i64>,
+        raw_ptr: Option<usize>,
         err: Option<(i32, String)>,
         cbs: Vec<(PfnTaskCompleteCb, usize)>,
     }
@@ -106,6 +107,7 @@ mod tests {
                     text: None,
                     bin: None,
                     i64_val: None,
+                    raw_ptr: None,
                     err: None,
                     cbs: Vec::new(),
                 },
@@ -119,7 +121,14 @@ mod tests {
         let map = MOCK_TASKS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
         if map.get(&tid).map(|t| t.done).unwrap_or(false) { 1 } else { 0 }
     }
-    unsafe extern "C" fn mock_complete_mdata(_tid: i64, _val: *const MDataInf) {}
+    unsafe extern "C" fn mock_complete_mdata(tid: i64, val: *const MDataInf) {
+        let p = if val.is_null() {
+            0usize
+        } else {
+            (*val).value.compound_data as usize
+        };
+        finish_mock_task(tid, |t| t.raw_ptr = Some(p));
+    }
 
     fn finish_mock_task(tid: i64, f: impl FnOnce(&mut MockTask)) {
         let cbs = {
@@ -379,8 +388,8 @@ mod tests {
         let info = unsafe { &*edk_lib_info() };
         let guid = unsafe { CStr::from_ptr(info.guid).to_str().unwrap() };
         assert_eq!(guid, "707ca37322474f6ca841f0e224f4b620");
-        assert_eq!(info.data_type_count, 15);
-        assert_eq!(info.cmd_count, 327);
+        assert_eq!(info.data_type_count, 16);
+        assert_eq!(info.cmd_count, 341);
         assert_eq!(info.cmd_count, commands::COMMANDS.len() as i32);
 
         // Verify original internet.fne slots 0 and 24 are untouched
@@ -416,14 +425,26 @@ mod tests {
             unsafe { CStr::from_ptr(commands::COMMANDS[324].symbol).to_str().unwrap() },
             "internet_fnHttpServerEnableRedisRateLimit"
         );
-        // Verify v3.2.1 appended slots 325..=326 strictly at end of table
+        // Verify v3.2.1 appended slots 325..=340 strictly at end of table
         assert_eq!(
             unsafe { CStr::from_ptr(commands::COMMANDS[325].symbol).to_str().unwrap() },
-            "internet_fnHttpClientAsyncRequestDetail"
+            "internet_fnHttpClientAsyncRequestResponse"
         );
         assert_eq!(
             unsafe { CStr::from_ptr(commands::COMMANDS[326].symbol).to_str().unwrap() },
             "internet_fnWsClientSetAutoHeartbeat"
+        );
+        assert_eq!(
+            unsafe { CStr::from_ptr(commands::COMMANDS[327].symbol).to_str().unwrap() },
+            "internet_fnHttpClientRespCtor"
+        );
+        assert_eq!(
+            unsafe { CStr::from_ptr(commands::COMMANDS[339].symbol).to_str().unwrap() },
+            "internet_fnHttpClientRespGetError"
+        );
+        assert_eq!(
+            unsafe { CStr::from_ptr(commands::COMMANDS[340].symbol).to_str().unwrap() },
+            "internet_fnHttpClientRequestResponse"
         );
 
         // Verify every data type's cmds_index stays within 25..320 and starts with ctor/dtor/copy
@@ -3089,8 +3110,31 @@ mod tests {
         let _ = stop_tx.send(true);
     }
 
+    fn wait_mock_task_arc_or_err<T>(tid: i64) -> Result<Arc<T>, (i32, String)> {
+        let map = MOCK_TASKS.get().unwrap();
+        let cond = MOCK_TASK_COND.get_or_init(Condvar::new);
+        let mut g = map.lock().unwrap();
+        while !g.get(&tid).map(|t| t.done).unwrap_or(true) {
+            g = cond.wait(g).unwrap();
+        }
+        let Some(t) = g.get(&tid) else {
+            return Err((-1, "missing task".to_string()));
+        };
+        if let Some((code, msg)) = &t.err {
+            return Err((*code, msg.clone()));
+        }
+        let box_addr = t.raw_ptr.unwrap_or(0);
+        assert!(box_addr != 0, "expected non-null compound box pointer");
+        unsafe {
+            let box_ptr = box_addr as *mut *mut c_void;
+            let raw_arc = core::ptr::read_unaligned(box_ptr) as *const T;
+            edk::host::free(box_ptr as *mut c_void);
+            Ok(Arc::from_raw(raw_arc))
+        }
+    }
+
     #[test]
-    fn test_http_client_concurrent_async_request_detail() {
+    fn test_http_client_concurrent_async_and_sync_request_response() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         edk::host::set_notify_sys(Some(mock_notify_sys));
@@ -3103,7 +3147,11 @@ mod tests {
             .expect("bind test http listener");
         let port = listener.local_addr().unwrap().port();
 
-        // Lightweight keep-alive HTTP/1.1 test responder returning distinct status/header/body per path
+        // Keep-alive HTTP/1.1 test server:
+        // - /item/<3k>   -> 200 OK JSON body
+        // - /item/<3k+1> -> 201 Created raw binary body with NUL & non-UTF8 bytes
+        // - /item/<3k+2> -> 404 Not Found text body (HTTP error, NOT transport error)
+        // - /slow        -> sleeps 600ms to test client timeout (408 FALLIBLE)
         rt.spawn(async move {
             loop {
                 tokio::select! {
@@ -3121,19 +3169,42 @@ mod tests {
                                 let req_str = String::from_utf8_lossy(&buf[..n]);
                                 let first_line = req_str.lines().next().unwrap_or("");
                                 let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                                if path == "/slow" {
+                                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                                    let _ = tcp
+                                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow")
+                                        .await;
+                                    break;
+                                }
                                 let id_str = path.trim_start_matches("/item/");
                                 let id: usize = id_str.parse().unwrap_or(0);
-                                let (code, reason) = match id % 3 {
-                                    0 => (200, "OK"),
-                                    1 => (201, "Created"),
-                                    _ => (404, "Not Found"),
+                                let (code, reason, ct, body): (u16, &str, &str, Vec<u8>) = match id % 3 {
+                                    0 => (
+                                        200,
+                                        "OK",
+                                        "application/json",
+                                        format!("{{\"id\":{id},\"ok\":true}}").into_bytes(),
+                                    ),
+                                    1 => (
+                                        201,
+                                        "Created",
+                                        "application/octet-stream",
+                                        vec![0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, (id & 0xFF) as u8],
+                                    ),
+                                    _ => (
+                                        404,
+                                        "Not Found",
+                                        "text/plain",
+                                        format!("not-found-{id}").into_bytes(),
+                                    ),
                                 };
-                                let body = format!("resp-{id}");
-                                let resp = format!(
-                                    "HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain\r\nX-Req-Id: {id}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                                let head = format!(
+                                    "HTTP/1.1 {code} {reason}\r\nContent-Type: {ct}\r\nX-Req-Id: {id}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
                                     body.len()
                                 );
-                                if tcp.write_all(resp.as_bytes()).await.is_err() {
+                                if tcp.write_all(head.as_bytes()).await.is_err()
+                                    || tcp.write_all(&body).await.is_err()
+                                {
                                     break;
                                 }
                             }
@@ -3143,7 +3214,7 @@ mod tests {
             }
         });
 
-        // Share ONE HttpClientInner across 64 concurrent requests -> zero state clobbering!
+        // 1. Share ONE HttpClientInner across 64 concurrent async requests -> zero clobbering, exact binary/JSON/404!
         let cli = Arc::new(http_client::HttpClientInner::new());
         cli.set_timeout(5000);
         cli.set_default_header("X-Client", "openeasy-test");
@@ -3152,69 +3223,297 @@ mod tests {
         let mut tids = Vec::with_capacity(N);
         for i in 0..N {
             let url = format!("http://127.0.0.1:{port}/item/{i}");
-            let tid = cli.request_detail_async("GET", &url, "", "", "");
+            let tid = cli.request_response_async("GET", &url, Vec::new(), "", "");
             assert!(tid > 0);
             tids.push((i, tid));
         }
 
         for (i, tid) in tids {
-            let raw = wait_mock_task_text(tid);
-            let v: serde_json::Value =
-                serde_json::from_str(&raw).unwrap_or_else(|e| panic!("bad json #{i}: {e} raw={raw}"));
-            let (expected_code, expected_ok) = match i % 3 {
-                0 => (200, true),
-                1 => (201, true),
-                _ => (404, false),
-            };
-            assert_eq!(v["status"].as_i64(), Some(expected_code), "req #{i} status mismatch");
-            assert_eq!(v["ok"].as_bool(), Some(expected_ok), "req #{i} ok mismatch");
-            assert_eq!(v["body"].as_str(), Some(format!("resp-{i}").as_str()), "req #{i} body mismatch");
-            assert_eq!(
-                v["headers"]["x-req-id"].as_str(),
-                Some(i.to_string().as_str()),
-                "req #{i} header mismatch"
-            );
-            assert_eq!(v["protocol"].as_str(), Some("HTTP/1.1"));
-            assert_eq!(v["error"].as_str(), Some(""));
+            let resp = wait_mock_task_arc_or_err::<http_client::HttpClientResponseInner>(tid)
+                .unwrap_or_else(|e| panic!("req #{i} unexpected transport err: {e:?}"));
+            assert_eq!(resp.header("X-Req-Id"), i.to_string());
+            assert_eq!(resp.protocol(), "HTTP/1.1");
+            assert_eq!(resp.error(), "");
+            match i % 3 {
+                0 => {
+                    assert!(resp.is_ok());
+                    assert_eq!(resp.status(), 200);
+                    let v: serde_json::Value = serde_json::from_slice(resp.bytes()).unwrap();
+                    assert_eq!(v["id"].as_u64(), Some(i as u64));
+                    assert_eq!(v["ok"].as_bool(), Some(true));
+                }
+                1 => {
+                    assert!(resp.is_ok());
+                    assert_eq!(resp.status(), 201);
+                    assert_eq!(
+                        resp.bytes(),
+                        &[0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, (i & 0xFF) as u8]
+                    );
+                }
+                _ => {
+                    // HTTP 404 is returned normally as HttpClientResponseInner (NOT a transport error!)
+                    assert!(!resp.is_ok());
+                    assert_eq!(resp.status(), 404);
+                    assert_eq!(resp.text().as_ref(), format!("not-found-{i}"));
+                }
+            }
         }
 
-        // Network error case -> ok=false, status=0, non-empty error
-        let err_tid = cli.request_detail_async("GET", "http://127.0.0.1:1/unreachable", "", "", "");
-        let err_v: serde_json::Value = serde_json::from_str(&wait_mock_task_text(err_tid)).unwrap();
-        assert_eq!(err_v["ok"].as_bool(), Some(false));
-        assert_eq!(err_v["status"].as_i64(), Some(0));
-        assert!(!err_v["error"].as_str().unwrap_or("").is_empty());
+        // 2. Transport failure (unreachable port) triggers FALLIBLE complete_error(503)
+        let err_tid = cli.request_response_async("GET", "http://127.0.0.1:1/unreachable", Vec::new(), "", "");
+        let (err_code, err_msg) =
+            wait_mock_task_arc_or_err::<http_client::HttpClientResponseInner>(err_tid)
+                .expect_err("unreachable port must trigger FALLIBLE error");
+        assert_eq!(err_code, 503);
+        assert!(!err_msg.is_empty());
 
-        // Verify EDK C ABI dispatch for slot 325 (异步请求详情)
+        // 3. Timeout triggers FALLIBLE complete_error(408)
+        let fast_cli = Arc::new(http_client::HttpClientInner::new());
+        fast_cli.set_timeout(180);
+        let to_tid = fast_cli.request_response_async("GET", &format!("http://127.0.0.1:{port}/slow"), Vec::new(), "", "");
+        let (to_code, to_msg) =
+            wait_mock_task_arc_or_err::<http_client::HttpClientResponseInner>(to_tid)
+                .expect_err("slow endpoint must trigger 408 timeout error");
+        assert_eq!(to_code, 408);
+        assert!(to_msg.contains("请求超时"), "unexpected timeout msg: {to_msg}");
+
+        // 4. Synchronous request_response_sync: OK + transport error without throwing
+        let sync_ok = cli.request_response_sync("GET", &format!("http://127.0.0.1:{port}/item/1"), Vec::new(), "", "");
+        assert!(sync_ok.is_ok());
+        assert_eq!(sync_ok.status(), 201);
+        assert_eq!(sync_ok.bytes(), &[0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, 1]);
+
+        let sync_err = cli.request_response_sync("GET", "http://127.0.0.1:1/unreachable", Vec::new(), "", "");
+        assert!(!sync_err.is_ok());
+        assert_eq!(sync_err.status(), 0);
+        assert!(!sync_err.error().is_empty());
+
+        // 5. Verify EDK C ABI dispatch for slots 340 (sync 请求响应) and 330..=339 (HTTP客户端响应 getters)
         unsafe {
-            let mut obj_slot: *mut c_void = core::ptr::null_mut();
-            let mut self_arg = MDataInf::zeroed();
-            self_arg.dt_data_type = 0x0001_0004; // HttpClient
-            self_arg.value.compound_data = (&mut obj_slot as *mut *mut c_void) as *mut c_void;
+            let mut cli_slot: *mut c_void = core::ptr::null_mut();
+            let mut cli_arg = MDataInf::zeroed();
+            cli_arg.dt_data_type = local_type(3); // HttpClient
+            cli_arg.value.compound_data = (&mut cli_slot as *mut *mut c_void) as *mut c_void;
             let mut ret = MDataInf::zeroed();
-            (commands::COMMANDS[66].func)(&mut ret, 1, &mut self_arg); // ctor
-            assert!(!obj_slot.is_null());
+            (commands::COMMANDS[66].func)(&mut ret, 1, &mut cli_arg); // ctor
+            assert!(!cli_slot.is_null());
 
             let p_m = edk::host::clone_text("GET");
             let p_u = edk::host::clone_text(&format!("http://127.0.0.1:{port}/item/0"));
-            let mut args_325 = [self_arg, MDataInf::zeroed(), MDataInf::zeroed()];
-            args_325[1].dt_data_type = SDT_TEXT;
-            args_325[1].value.text_ptr = p_m;
-            args_325[2].dt_data_type = SDT_TEXT;
-            args_325[2].value.text_ptr = p_u;
-            let mut ret_325 = MDataInf::zeroed();
-            (commands::COMMANDS[325].func)(&mut ret_325, 3, args_325.as_mut_ptr());
-            let abi_tid = { ret_325.value.int64_val };
-            assert!(abi_tid > 0);
-            let abi_v: serde_json::Value =
-                serde_json::from_str(&wait_mock_task_text(abi_tid)).unwrap();
-            assert_eq!(abi_v["status"].as_i64(), Some(200));
-            assert_eq!(abi_v["body"].as_str(), Some("resp-0"));
+            let mut args_340 = [cli_arg, MDataInf::zeroed(), MDataInf::zeroed()];
+            args_340[1].dt_data_type = SDT_TEXT;
+            args_340[1].value.text_ptr = p_m;
+            args_340[2].dt_data_type = SDT_TEXT;
+            args_340[2].value.text_ptr = p_u;
+            let mut ret_340 = MDataInf::zeroed();
+            (commands::COMMANDS[340].func)(&mut ret_340, 3, args_340.as_mut_ptr());
+            assert_eq!({ ret_340.dt_data_type }, http_client::HTTP_CLIENT_RESP_TYPE);
+            let resp_box = { ret_340.value.compound_data };
+            assert!(!resp_box.is_null());
 
-            (commands::COMMANDS[67].func)(&mut ret, 1, &mut self_arg); // dtor
+            let mut resp_arg = MDataInf::zeroed();
+            resp_arg.dt_data_type = http_client::HTTP_CLIENT_RESP_TYPE;
+            resp_arg.value.compound_data = resp_box;
+
+            // Slot 330: 是否成功 -> true
+            let mut r_ok = MDataInf::zeroed();
+            (commands::COMMANDS[330].func)(&mut r_ok, 1, &mut resp_arg);
+            assert_eq!({ r_ok.value.bool_val }, 1);
+
+            // Slot 331: 取状态码 -> 200
+            let mut r_st = MDataInf::zeroed();
+            (commands::COMMANDS[331].func)(&mut r_st, 1, &mut resp_arg);
+            assert_eq!({ r_st.value.int_val }, 200);
+
+            // Slot 332: 取正文 -> {"id":0,"ok":true}
+            let mut r_txt = MDataInf::zeroed();
+            (commands::COMMANDS[332].func)(&mut r_txt, 1, &mut resp_arg);
+            let s = CStr::from_ptr(r_txt.value.text_ptr).to_str().unwrap();
+            assert_eq!(s, "{\"id\":0,\"ok\":true}");
+            edk::host::free({ r_txt.value.text_ptr } as *mut c_void);
+
+            // Slot 335: 取响应头("x-req-id") -> "0"
+            let p_hk = edk::host::clone_text("x-req-id");
+            let mut args_335 = [resp_arg, MDataInf::zeroed()];
+            args_335[1].dt_data_type = SDT_TEXT;
+            args_335[1].value.text_ptr = p_hk;
+            let mut r_hv = MDataInf::zeroed();
+            (commands::COMMANDS[335].func)(&mut r_hv, 2, args_335.as_mut_ptr());
+            assert_eq!(CStr::from_ptr(r_hv.value.text_ptr).to_str().unwrap(), "0");
+            edk::host::free({ r_hv.value.text_ptr } as *mut c_void);
+            edk::host::free(p_hk as *mut c_void);
+
+            // Destruct response via slot 328 and free box + destruct client via slot 67
+            (commands::COMMANDS[328].func)(&mut ret, 1, &mut resp_arg);
+            edk::host::free(resp_box);
+            (commands::COMMANDS[67].func)(&mut ret, 1, &mut cli_arg);
             edk::host::free(p_m as *mut c_void);
             edk::host::free(p_u as *mut c_void);
         }
+
+        let _ = stop_tx.send(true);
+    }
+
+    #[test]
+    fn test_http_client_smart_headers_auto_content_type_and_form_encoding() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+        runtime::ensure_rustls_provider();
+
+        // 1. Unit-check parse_header_pairs (JSON & classic text) + encode_json_to_form_urlencoded
+        let j_pairs = runtime::parse_header_pairs(
+            r#"{"Authorization":"Bearer tok","X-Num":42,"X-Flag":true,"X-Skip":null}"#,
+        );
+        assert!(j_pairs.iter().any(|(k, v)| k == "Authorization" && v == "Bearer tok"));
+        assert!(j_pairs.iter().any(|(k, v)| k == "X-Num" && v == "42"));
+        assert!(j_pairs.iter().any(|(k, v)| k == "X-Flag" && v == "true"));
+        assert!(!j_pairs.iter().any(|(k, _)| k == "X-Skip"));
+
+        let t_pairs = runtime::parse_header_pairs("Authorization: Bearer raw\r\nX-One: 1\n");
+        assert_eq!(t_pairs.len(), 2);
+        assert_eq!(t_pairs[0], ("Authorization".to_string(), "Bearer raw".to_string()));
+
+        let form_bytes = runtime::encode_json_to_form_urlencoded(
+            r#"{"name":"张三","age":18,"tags":["a","b"],"skip":null}"#.as_bytes(),
+        )
+        .expect("encode json to form");
+        let form_str = String::from_utf8(form_bytes).unwrap();
+        assert!(form_str.contains("name=%E5%BC%A0%E4%B8%89"), "got {form_str}");
+        assert!(form_str.contains("age=18"), "got {form_str}");
+        assert!(form_str.contains("tags=a&tags=b"), "got {form_str}");
+        assert!(!form_str.contains("skip"), "got {form_str}");
+
+        // 2. Live HTTP echo server returning {"ct": ..., "x_hdr": ..., "body": ...}
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let rt = runtime::tokio_rt();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .expect("bind echo listener");
+        let port = listener.local_addr().unwrap().port();
+        rt.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    acc = listener.accept() => {
+                        let Ok((mut tcp, _)) = acc else { break };
+                        let _ = tcp.set_nodelay(true);
+                        tokio::spawn(async move {
+                            let mut raw = Vec::new();
+                            let mut tmp = [0u8; 2048];
+                            let mut header_end = None;
+                            let mut content_len = 0usize;
+                            while let Ok(n) = tcp.read(&mut tmp).await {
+                                if n == 0 { break; }
+                                raw.extend_from_slice(&tmp[..n]);
+                                if header_end.is_none() {
+                                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                        header_end = Some(pos + 4);
+                                        let hdr_str = String::from_utf8_lossy(&raw[..pos]);
+                                        for l in hdr_str.lines() {
+                                            if let Some((k, v)) = l.split_once(':') {
+                                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                                    content_len = v.trim().parse().unwrap_or(0);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(he) = header_end {
+                                    if raw.len() >= he + content_len {
+                                        break;
+                                    }
+                                }
+                            }
+                            let Some(he) = header_end else { return };
+                            let hdr_str = String::from_utf8_lossy(&raw[..he - 4]);
+                            let mut ct = String::new();
+                            let mut x_hdr = String::new();
+                            for l in hdr_str.lines().skip(1) {
+                                if let Some((k, v)) = l.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-type") {
+                                        ct = v.trim().to_string();
+                                    } else if k.trim().eq_ignore_ascii_case("x-custom") {
+                                        x_hdr = v.trim().to_string();
+                                    }
+                                }
+                            }
+                            let body_str = String::from_utf8_lossy(&raw[he..he + content_len]).into_owned();
+                            let json_out = serde_json::json!({
+                                "ct": ct,
+                                "x_custom": x_hdr,
+                                "body": body_str,
+                            })
+                            .to_string();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                json_out.len(),
+                                json_out
+                            );
+                            let _ = tcp.write_all(resp.as_bytes()).await;
+                        });
+                    }
+                }
+            }
+        });
+
+        let cli = Arc::new(http_client::HttpClientInner::new());
+        let url = format!("http://127.0.0.1:{port}/echo");
+
+        // A. Text body + JSON headers -> auto text/plain; charset=utf-8
+        let r_txt = cli.request_response_sync_kind(
+            "POST",
+            &url,
+            b"hello world".to_vec(),
+            runtime::BodyKind::Text,
+            "",
+            r#"{"X-Custom":"from-json-hdr"}"#,
+        );
+        let j_txt: serde_json::Value = serde_json::from_slice(r_txt.bytes()).unwrap();
+        assert_eq!(j_txt["ct"], "text/plain; charset=utf-8");
+        assert_eq!(j_txt["x_custom"], "from-json-hdr");
+        assert_eq!(j_txt["body"], "hello world");
+
+        // B. JSON body without CT -> auto application/json; charset=utf-8
+        let r_json = cli.request_response_sync_kind(
+            "POST",
+            &url,
+            br#"{"sku":"PRO"}"#.to_vec(),
+            runtime::BodyKind::Json,
+            "",
+            "X-Custom: from-text-hdr",
+        );
+        let j_json: serde_json::Value = serde_json::from_slice(r_json.bytes()).unwrap();
+        assert_eq!(j_json["ct"], "application/json; charset=utf-8");
+        assert_eq!(j_json["x_custom"], "from-text-hdr");
+        assert_eq!(j_json["body"], r#"{"sku":"PRO"}"#);
+
+        // C. Binary body without CT -> auto application/octet-stream
+        let r_bin = cli.request_response_sync_kind(
+            "POST",
+            &url,
+            vec![1u8, 2, 3, 4],
+            runtime::BodyKind::Binary,
+            "",
+            "",
+        );
+        let j_bin: serde_json::Value = serde_json::from_slice(r_bin.bytes()).unwrap();
+        assert_eq!(j_bin["ct"], "application/octet-stream");
+
+        // D. JSON body + Content-Type: application/x-www-form-urlencoded (passed via JSON headers!) -> auto & form encoding
+        let r_form = cli.request_response_sync_kind(
+            "POST",
+            &url,
+            r#"{"user":"张三","role":"admin"}"#.as_bytes().to_vec(),
+            runtime::BodyKind::Json,
+            "",
+            r#"{"Content-Type":"application/x-www-form-urlencoded","X-Custom":"form-mode"}"#,
+        );
+        let j_form: serde_json::Value = serde_json::from_slice(r_form.bytes()).unwrap();
+        assert_eq!(j_form["ct"], "application/x-www-form-urlencoded");
+        assert_eq!(j_form["x_custom"], "form-mode");
+        let b = j_form["body"].as_str().unwrap();
+        assert!(b.contains("user=%E5%BC%A0%E4%B8%89") && b.contains("role=admin"), "got {b}");
 
         let _ = stop_tx.send(true);
     }

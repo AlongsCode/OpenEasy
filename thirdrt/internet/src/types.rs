@@ -16,10 +16,10 @@ static HTTP_RESP_CMDS: [i32; 21] = [
     54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65,
     120, 121, 122, 123, 124, 125, 126, 127, 128,
 ];
-static HTTP_CLIENT_CMDS: [i32; 37] = [
+static HTTP_CLIENT_CMDS: [i32; 38] = [
     66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78,
     129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141,
-    142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 325,
+    142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 325, 340,
 ];
 static WS_SERVER_CMDS: [i32; 18] = [
     79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
@@ -57,6 +57,9 @@ static GRPC_SERVER_CMDS: [i32; 10] = [
 static GRPC_CLIENT_CMDS: [i32; 16] = [
     304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319,
 ];
+static HTTP_CLIENT_RESP_CMDS: [i32; 13] = [
+    327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339,
+];
 
 static HANDLE_ELEMENT: [LibDataTypeElement; 1] = [edk::edk_struct_field!(
     "内部句柄指针",
@@ -70,7 +73,7 @@ static HANDLE_ELEMENT: [LibDataTypeElement; 1] = [edk::edk_struct_field!(
 const OS_BOTH: DataTypeState =
     DataTypeState(DataTypeState::OS_WIN.raw() | DataTypeState::OS_LINUX.raw());
 
-pub static TYPES: [LibDataTypeInfo; 15] = [
+pub static TYPES: [LibDataTypeInfo; 16] = [
     LibDataTypeInfo {
         name: edk::cstr!("HTTP服务器"),
         eg_name: edk::cstr!("HttpServer"),
@@ -301,6 +304,22 @@ pub static TYPES: [LibDataTypeInfo; 15] = [
         explain: edk::cstr!("基于 Hyper 1.x HTTP/2 连接复用的跨平台 gRPC 客户端：支持 http:// (h2c) 与 https:// (TLS h2)、自定义 Metadata 请求头、同步/异步字节集一元调用（@异步 + @可错误）以及零样板结构体直调（调用结构）。"),
         cmd_count: GRPC_CLIENT_CMDS.len() as i32,
         cmds_index: GRPC_CLIENT_CMDS.as_ptr(),
+        state: OS_BOTH,
+        unit_bmp_id: 0,
+        event_count: 0,
+        event_begin: core::ptr::null(),
+        property_count: 0,
+        property_begin: core::ptr::null(),
+        get_interface: None,
+        element_count: 1,
+        element_begin: HANDLE_ELEMENT.as_ptr(),
+    },
+    LibDataTypeInfo {
+        name: edk::cstr!("HTTP客户端响应"),
+        eg_name: edk::cstr!("HttpClientResponse"),
+        explain: edk::cstr!("由 HTTP客户端.请求响应 / 异步请求响应 返回的不可变强类型响应对象：并发安全零串值，原始二进制响应体零转义保存，支持 是否成功、取状态码、取正文、取字节集、取JSON、取响应头、取所有响应头JSON、取最后网址、取协议 与 取错误。"),
+        cmd_count: HTTP_CLIENT_RESP_CMDS.len() as i32,
+        cmds_index: HTTP_CLIENT_RESP_CMDS.as_ptr(),
         state: OS_BOTH,
         unit_bmp_id: 0,
         event_count: 0,

@@ -89,6 +89,23 @@ pub unsafe fn drop_arc_slot<T>(self_arg: &MDataInf) {
     }
 }
 
+/// 将 `Arc<T>` 封装为宿主堆分配的 `SDT_INT_PTR` 对象盒并写入同步返回值槽（`easycl` 自动负责拷贝与析构释放）。
+pub fn write_arc_compound_ret<T>(ret: *mut MDataInf, type_id: DataType, val: Arc<T>) {
+    if ret.is_null() {
+        return;
+    }
+    let box_ptr = edk::host::alloc(size_of::<*mut c_void>()) as *mut *mut c_void;
+    let mut out = MDataInf::zeroed();
+    out.dt_data_type = type_id;
+    if !box_ptr.is_null() {
+        unsafe {
+            ptr::write_unaligned(box_ptr, Arc::into_raw(val) as *mut c_void);
+        }
+        out.value.compound_data = box_ptr as *mut c_void;
+    }
+    unsafe { ptr::write_unaligned(ret, out) };
+}
+
 pub unsafe fn clone_arc_slot<T>(self_arg: &MDataInf) -> Option<Arc<T>> {
     let slot = get_self_slot_ptr(self_arg);
     if slot.is_null() {
@@ -201,18 +218,143 @@ pub fn read_bin(args: &[MDataInf], idx: usize) -> Vec<u8> {
     }
 }
 
-/// Reads either `SDT_BIN` raw bytes, `SDT_TEXT` UTF-8 bytes, or `JSON_DATA_TYPE` JSON bytes.
-pub fn read_bytes_any(args: &[MDataInf], idx: usize) -> Vec<u8> {
+/// 请求体原始来源类型，用于未显式指定 `Content-Type` 时自动协商传输类型及表单编码。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyKind {
+    Empty,
+    Text,
+    Json,
+    Binary,
+}
+
+/// Reads either `SDT_BIN` raw bytes, `SDT_TEXT` UTF-8 bytes, or `JSON_DATA_TYPE` JSON bytes,
+/// along with its original `BodyKind`.
+pub fn read_body_payload(args: &[MDataInf], idx: usize) -> (Vec<u8>, BodyKind) {
     let Some(a) = slot_from_arg(args, idx) else {
-        return Vec::new();
+        return (Vec::new(), BodyKind::Empty);
     };
     let base = a.dt_data_type & !(DT_IS_VAR | DT_IS_ARY);
     match base {
-        SDT_BIN => read_bin(args, idx),
-        SDT_TEXT => read_text(args, idx).into_bytes(),
-        JSON_DATA_TYPE => read_json_text(args, idx).into_bytes(),
-        _ => Vec::new(),
+        SDT_NULL => (Vec::new(), BodyKind::Empty),
+        SDT_BIN => {
+            let b = read_bin(args, idx);
+            if b.is_empty() {
+                (b, BodyKind::Empty)
+            } else {
+                (b, BodyKind::Binary)
+            }
+        }
+        JSON_DATA_TYPE => {
+            let b = read_json_bytes(args, idx);
+            if b.is_empty() {
+                (b, BodyKind::Empty)
+            } else {
+                (b, BodyKind::Json)
+            }
+        }
+        SDT_TEXT => {
+            let b = read_text_bytes(args, idx).to_vec();
+            if b.is_empty() {
+                (b, BodyKind::Empty)
+            } else {
+                (b, BodyKind::Text)
+            }
+        }
+        _ => (Vec::new(), BodyKind::Empty),
     }
+}
+
+/// 解析请求头输入：自动兼容标准多行文本（`Key: Value\r\n...`）与 JSON 对象（`{"Key":"Value"}`）。
+pub fn parse_header_pairs(extra_headers: &str) -> Vec<(String, String)> {
+    let trimmed = extra_headers.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(trimmed)
+        {
+            let mut out = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                let key = k.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                let val = match v {
+                    serde_json::Value::Null => continue,
+                    serde_json::Value::String(s) => s,
+                    serde_json::Value::Bool(b) => if b { "true".to_string() } else { "false".to_string() },
+                    serde_json::Value::Number(n) => n.to_string(),
+                    other => other.to_string(),
+                };
+                out.push((key.to_string(), val));
+            }
+            return out;
+        }
+    }
+    let mut out = Vec::new();
+    for line in trimmed.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once(':') {
+            let key = k.trim();
+            if !key.is_empty() {
+                out.push((key.to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// 将 JSON 对象字节流按 `application/x-www-form-urlencoded` 规则编码为 `k=v&...` 表单字节流。
+/// 非 JSON 对象时返回 `None`（调用方保留原始字节流）。
+pub fn encode_json_to_form_urlencoded(json_bytes: &[u8]) -> Option<Vec<u8>> {
+    let trimmed = std::str::from_utf8(json_bytes).ok()?.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let serde_json::Value::Object(map) = serde_json::from_str::<serde_json::Value>(trimmed).ok()?
+    else {
+        return None;
+    };
+    let mut out = String::with_capacity(trimmed.len());
+    let mut push_pair = |k: &str, v: &str| {
+        if !out.is_empty() {
+            out.push('&');
+        }
+        out.push_str(&urlencoding::encode(k));
+        out.push('=');
+        out.push_str(&urlencoding::encode(v));
+    };
+    for (k, v) in map {
+        match v {
+            serde_json::Value::Null => {}
+            serde_json::Value::String(s) => push_pair(&k, &s),
+            serde_json::Value::Bool(b) => push_pair(&k, if b { "true" } else { "false" }),
+            serde_json::Value::Number(n) => push_pair(&k, &n.to_string()),
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    match item {
+                        serde_json::Value::Null => {}
+                        serde_json::Value::String(s) => push_pair(&k, &s),
+                        serde_json::Value::Bool(b) => {
+                            push_pair(&k, if b { "true" } else { "false" })
+                        }
+                        serde_json::Value::Number(n) => push_pair(&k, &n.to_string()),
+                        other => push_pair(&k, &other.to_string()),
+                    }
+                }
+            }
+            other => push_pair(&k, &other.to_string()),
+        }
+    }
+    Some(out.into_bytes())
+}
+
+/// Reads either `SDT_BIN` raw bytes, `SDT_TEXT` UTF-8 bytes, or `JSON_DATA_TYPE` JSON bytes.
+pub fn read_bytes_any(args: &[MDataInf], idx: usize) -> Vec<u8> {
+    read_body_payload(args, idx).0
 }
 
 /// Reads either a core-library `JSON` handle (`0x00010034`) or a UTF-8 `SDT_TEXT` JSON string directly into UTF-8 bytes.
@@ -525,9 +667,9 @@ pub fn write_bin(ret: *mut MDataInf, data: &[u8]) {
     }
 }
 
-/// Constructs a host-allocated core-library `JSON` (`0x00010034`) box from a JSON string
-/// via `edk::host::json_vtable()`. Returns null JSON box if parsing fails or vtable unavailable.
-pub fn write_json_from_str(ret: *mut MDataInf, json_text: &str) {
+/// Constructs a host-allocated core-library `JSON` (`0x00010034`) box from raw UTF-8 JSON bytes
+/// via `edk::host::json_vtable()` (zero intermediate `String` allocation).
+pub fn write_json_from_bytes(ret: *mut MDataInf, json_bytes: &[u8]) {
     if ret.is_null() {
         return;
     }
@@ -537,11 +679,11 @@ pub fn write_json_from_str(ret: *mut MDataInf, json_text: &str) {
         if !box_ptr.is_null() {
             *box_ptr = ptr::null_mut();
             if let Some(jvt) = edk::host::json_vtable().as_ref() {
-                if !json_text.is_empty() {
+                if !json_bytes.is_empty() {
                     let ok = (jvt.parse)(
                         box_ptr,
-                        json_text.as_ptr() as *const c_char,
-                        json_text.len(),
+                        json_bytes.as_ptr() as *const c_char,
+                        json_bytes.len(),
                         None,
                         ptr::null_mut(),
                     );
@@ -560,6 +702,12 @@ pub fn write_json_from_str(ret: *mut MDataInf, json_text: &str) {
         };
         ptr::write_unaligned(ret, out);
     }
+}
+
+/// Constructs a host-allocated core-library `JSON` (`0x00010034`) box from a JSON string
+/// via `edk::host::json_vtable()`. Returns null JSON box if parsing fails or vtable unavailable.
+pub fn write_json_from_str(ret: *mut MDataInf, json_text: &str) {
+    write_json_from_bytes(ret, json_text.as_bytes());
 }
 
 #[derive(Debug)]

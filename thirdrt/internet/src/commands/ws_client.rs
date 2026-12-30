@@ -16,7 +16,7 @@ crate::define_arc_lifecycle! {
 pub mod connect {
     use edk::abi::*;
     use super::ensure_ws_client;
-    use crate::runtime::{read_i32, read_text, write_bool};
+    use crate::runtime::{read_i32, read_json_text, read_text, write_bool};
 
     edk::edk_raw_cmd! {
         name: "连接",
@@ -28,7 +28,7 @@ pub mod connect {
         symbol: "internet_fnWsClientConnect",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "WebSocket URL，如 ws://127.0.0.1:8080/ws 或 wss://..."),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的握手请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选握手请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
             edk::edk_arg!("超时毫秒", SDT_INT, ArgState::OPTIONAL, "连接超时毫秒，默认 10000"),
         ],
         fn: implement,
@@ -40,7 +40,7 @@ pub mod connect {
             .map(|s| {
                 ensure_ws_client(s).connect_sync(
                     &read_text(args, 1),
-                    &read_text(args, 2),
+                    &read_json_text(args, 2),
                     read_i32(args, 3, 10_000).max(200) as u64,
                 )
             })
@@ -52,7 +52,7 @@ pub mod connect {
 pub mod connect_async {
     use edk::abi::*;
     use super::ensure_ws_client;
-    use crate::runtime::{read_i32, read_text, write_i64};
+    use crate::runtime::{read_i32, read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步连接",
@@ -64,7 +64,7 @@ pub mod connect_async {
         symbol: "internet_fnWsClientAsyncConnect",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "WebSocket URL"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的握手请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选握手请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
             edk::edk_arg!("超时毫秒", SDT_INT, ArgState::OPTIONAL, "连接超时毫秒，默认 10000"),
         ],
         fn: implement,
@@ -76,7 +76,7 @@ pub mod connect_async {
             .map(|s| {
                 ensure_ws_client(s).connect_async(
                     &read_text(args, 1),
-                    &read_text(args, 2),
+                    &read_json_text(args, 2),
                     read_i32(args, 3, 10_000).max(200) as u64,
                 )
             })

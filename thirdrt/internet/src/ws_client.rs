@@ -300,18 +300,12 @@ impl WsClientInner {
     ) -> Result<(), String> {
         self.close();
         let mut req = url.into_client_request().map_err(|e| e.to_string())?;
-        for line in extra_headers.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some((k, v)) = trimmed.split_once(':') {
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.trim().as_bytes()),
-                    HeaderValue::from_str(v.trim()),
-                ) {
-                    req.headers_mut().insert(hn, hv);
-                }
+        for (k, v) in crate::runtime::parse_header_pairs(&extra_headers) {
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(&v),
+            ) {
+                req.headers_mut().insert(hn, hv);
             }
         }
         let connector = self.build_connector();

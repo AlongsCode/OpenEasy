@@ -69,15 +69,28 @@ pub mod set_default_header {
     }
 }
 
+fn post_compat_ct(ct: &str, body: &[u8], kind: crate::runtime::BodyKind) -> String {
+    if !ct.is_empty() {
+        return ct.to_string();
+    }
+    if kind == crate::runtime::BodyKind::Text {
+        let trimmed = std::str::from_utf8(body).unwrap_or("").trim_start();
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            return "application/json; charset=utf-8".to_string();
+        }
+    }
+    String::new()
+}
+
 pub mod request_sync {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_text};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_text};
 
     edk::edk_raw_cmd! {
         name: "请求",
         eg: "Request",
-        explain: "发送同步 HTTP/1.1 请求并返回响应正文文本。",
+        explain: "发送同步 HTTP/HTTPS 请求并返回响应正文文本（未指定内容类型时自动按正文类型推断，指定表单类型时原生 JSON 自动转 & 编码）。",
         category: -1,
         state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_TEXT,
@@ -85,9 +98,9 @@ pub mod request_sync {
         args: [
             edk::edk_arg!("方法", SDT_TEXT, ArgState::NONE, "HTTP 方法，如 GET / POST / PUT / DELETE"),
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "完整 URL（如 http://127.0.0.1:8080/api）"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "请求体文本"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "Content-Type 头"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求体（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -97,21 +110,23 @@ pub mod request_sync {
             write_text(ret, "");
             return;
         };
-        let body = ensure_client(s).request_sync(
+        let (body, kind) = read_body_payload(args, 3);
+        let resp = ensure_client(s).request_payload_sync(
             &read_text(args, 1),
             &read_text(args, 2),
-            &read_text(args, 3),
+            body,
+            kind,
             &read_text(args, 4),
-            &read_text(args, 5),
+            &read_json_text(args, 5),
         );
-        write_text(ret, &body);
+        write_text(ret, &resp);
     }
 }
 
 pub mod get_sync {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_text};
+    use crate::runtime::{read_json_text, read_text, write_text};
 
     edk::edk_raw_cmd! {
         name: "GET",
@@ -123,7 +138,7 @@ pub mod get_sync {
         symbol: "internet_fnHttpClientGet",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -133,29 +148,29 @@ pub mod get_sync {
             write_text(ret, "");
             return;
         };
-        let body = ensure_client(s).request_sync("GET", &read_text(args, 1), "", "", &read_text(args, 2));
+        let body = ensure_client(s).request_sync("GET", &read_text(args, 1), "", "", &read_json_text(args, 2));
         write_text(ret, &body);
     }
 }
 
 pub mod post_sync {
     use edk::abi::*;
-    use super::ensure_client;
-    use crate::runtime::{read_text, write_text};
+    use super::{ensure_client, post_compat_ct};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_text};
 
     edk::edk_raw_cmd! {
         name: "POST",
         eg: "Post",
-        explain: "发送同步 HTTP POST 请求并返回响应文本。",
+        explain: "发送同步 HTTP POST 请求并返回响应文本（正文支持文本/原生JSON/字节集，附加请求头支持文本或原生JSON）。",
         category: -1,
         state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_TEXT,
         symbol: "internet_fnHttpClientPost",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "POST 请求正文"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "默认 application/json; charset=utf-8"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "POST 请求正文（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断，传表单类型时 JSON 自动转 & 编码）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -165,32 +180,29 @@ pub mod post_sync {
             write_text(ret, "");
             return;
         };
-        let ct = read_text(args, 3);
-        let ct_str = if ct.is_empty() {
-            "application/json; charset=utf-8"
-        } else {
-            &ct
-        };
-        let body = ensure_client(s).request_sync(
+        let (body, kind) = read_body_payload(args, 2);
+        let ct = post_compat_ct(&read_text(args, 3), &body, kind);
+        let resp = ensure_client(s).request_payload_sync(
             "POST",
             &read_text(args, 1),
-            &read_text(args, 2),
-            ct_str,
-            &read_text(args, 4),
+            body,
+            kind,
+            &ct,
+            &read_json_text(args, 4),
         );
-        write_text(ret, &body);
+        write_text(ret, &resp);
     }
 }
 
 pub mod request_async {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_i64};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步请求",
         eg: "AsyncRequest",
-        explain: "发起非阻塞异步 HTTP 请求并直接返回响应文本。",
+        explain: "发起非阻塞异步 HTTP 请求并直接返回响应文本（正文与附加请求头均支持文本/原生JSON）。",
         category: -1,
         state: CommandState(CommandState::ASYNC.raw() | CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_TEXT,
@@ -198,9 +210,9 @@ pub mod request_async {
         args: [
             edk::edk_arg!("方法", SDT_TEXT, ArgState::NONE, "HTTP 方法"),
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "完整 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "请求体文本"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "Content-Type 头"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求体（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -210,12 +222,14 @@ pub mod request_async {
             write_i64(ret, 0);
             return;
         };
-        let tid = ensure_client(s).request_async(
+        let (body, kind) = read_body_payload(args, 3);
+        let tid = ensure_client(s).request_payload_async(
             &read_text(args, 1),
             &read_text(args, 2),
-            &read_text(args, 3),
+            body,
+            kind,
             &read_text(args, 4),
-            &read_text(args, 5),
+            &read_json_text(args, 5),
         );
         write_i64(ret, tid);
     }
@@ -224,7 +238,7 @@ pub mod request_async {
 pub mod get_async {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_i64};
+    use crate::runtime::{read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步GET",
@@ -236,7 +250,7 @@ pub mod get_async {
         symbol: "internet_fnHttpClientAsyncGet",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -246,29 +260,29 @@ pub mod get_async {
             write_i64(ret, 0);
             return;
         };
-        let tid = ensure_client(s).request_async("GET", &read_text(args, 1), "", "", &read_text(args, 2));
+        let tid = ensure_client(s).request_async("GET", &read_text(args, 1), "", "", &read_json_text(args, 2));
         write_i64(ret, tid);
     }
 }
 
 pub mod post_async {
     use edk::abi::*;
-    use super::ensure_client;
-    use crate::runtime::{read_text, write_i64};
+    use super::{ensure_client, post_compat_ct};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步POST",
         eg: "AsyncPost",
-        explain: "发起非阻塞异步 HTTP POST 请求并直接返回响应文本。",
+        explain: "发起非阻塞异步 HTTP POST 请求并直接返回响应文本（正文支持文本/原生JSON/字节集，附加请求头支持文本或原生JSON）。",
         category: -1,
         state: CommandState(CommandState::ASYNC.raw() | CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_TEXT,
         symbol: "internet_fnHttpClientAsyncPost",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "POST 请求体"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "默认 application/json; charset=utf-8"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "POST 请求体（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断，传表单类型时 JSON 自动转 & 编码）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -278,18 +292,15 @@ pub mod post_async {
             write_i64(ret, 0);
             return;
         };
-        let ct = read_text(args, 3);
-        let ct_str = if ct.is_empty() {
-            "application/json; charset=utf-8"
-        } else {
-            &ct
-        };
-        let tid = ensure_client(s).request_async(
+        let (body, kind) = read_body_payload(args, 2);
+        let ct = post_compat_ct(&read_text(args, 3), &body, kind);
+        let tid = ensure_client(s).request_payload_async(
             "POST",
             &read_text(args, 1),
-            &read_text(args, 2),
-            ct_str,
-            &read_text(args, 4),
+            body,
+            kind,
+            &ct,
+            &read_json_text(args, 4),
         );
         write_i64(ret, tid);
     }
@@ -520,22 +531,22 @@ pub mod set_user_agent {
 
 pub mod put_sync {
     use edk::abi::*;
-    use super::ensure_client;
-    use crate::runtime::{read_text, write_text};
+    use super::{ensure_client, post_compat_ct};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_text};
 
     edk::edk_raw_cmd! {
         name: "PUT",
         eg: "Put",
-        explain: "发送同步 HTTP/HTTPS PUT 请求并返回响应文本。",
+        explain: "发送同步 HTTP/HTTPS PUT 请求并返回响应文本（正文与附加请求头均支持文本/原生JSON）。",
         category: -1,
         state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_TEXT,
         symbol: "internet_fnHttpClientPut",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "请求正文"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "默认 application/json; charset=utf-8"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "请求正文（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -545,31 +556,31 @@ pub mod put_sync {
             write_text(ret, "");
             return;
         };
-        let ct = read_text(args, 3);
-        let ct_str = if ct.is_empty() { "application/json; charset=utf-8" } else { &ct };
-        let body = ensure_client(s).request_sync("PUT", &read_text(args, 1), &read_text(args, 2), ct_str, &read_text(args, 4));
-        write_text(ret, &body);
+        let (body, kind) = read_body_payload(args, 2);
+        let ct = post_compat_ct(&read_text(args, 3), &body, kind);
+        let resp = ensure_client(s).request_payload_sync("PUT", &read_text(args, 1), body, kind, &ct, &read_json_text(args, 4));
+        write_text(ret, &resp);
     }
 }
 
 pub mod put_async {
     use edk::abi::*;
-    use super::ensure_client;
-    use crate::runtime::{read_text, write_i64};
+    use super::{ensure_client, post_compat_ct};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步PUT",
         eg: "AsyncPut",
-        explain: "发起非阻塞异步 PUT 请求并直接返回响应文本。",
+        explain: "发起非阻塞异步 PUT 请求并直接返回响应文本（正文与附加请求头均支持文本/原生JSON）。",
         category: -1,
         state: CommandState(CommandState::ASYNC.raw() | CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_TEXT,
         symbol: "internet_fnHttpClientAsyncPut",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "请求正文"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "默认 application/json; charset=utf-8"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "请求正文（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -579,9 +590,9 @@ pub mod put_async {
             write_i64(ret, 0);
             return;
         };
-        let ct = read_text(args, 3);
-        let ct_str = if ct.is_empty() { "application/json; charset=utf-8" } else { &ct };
-        let tid = ensure_client(s).request_async("PUT", &read_text(args, 1), &read_text(args, 2), ct_str, &read_text(args, 4));
+        let (body, kind) = read_body_payload(args, 2);
+        let ct = post_compat_ct(&read_text(args, 3), &body, kind);
+        let tid = ensure_client(s).request_payload_async("PUT", &read_text(args, 1), body, kind, &ct, &read_json_text(args, 4));
         write_i64(ret, tid);
     }
 }
@@ -589,7 +600,7 @@ pub mod put_async {
 pub mod delete_sync {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_text};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_text};
 
     edk::edk_raw_cmd! {
         name: "DELETE",
@@ -601,9 +612,9 @@ pub mod delete_sync {
         symbol: "internet_fnHttpClientDelete",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "可选请求正文"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "Content-Type 头"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求正文（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -613,15 +624,16 @@ pub mod delete_sync {
             write_text(ret, "");
             return;
         };
-        let body = ensure_client(s).request_sync("DELETE", &read_text(args, 1), &read_text(args, 2), &read_text(args, 3), &read_text(args, 4));
-        write_text(ret, &body);
+        let (body, kind) = read_body_payload(args, 2);
+        let resp = ensure_client(s).request_payload_sync("DELETE", &read_text(args, 1), body, kind, &read_text(args, 3), &read_json_text(args, 4));
+        write_text(ret, &resp);
     }
 }
 
 pub mod delete_async {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_i64};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步DELETE",
@@ -633,9 +645,9 @@ pub mod delete_async {
         symbol: "internet_fnHttpClientAsyncDelete",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "可选请求正文"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "Content-Type 头"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求正文（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -645,29 +657,30 @@ pub mod delete_async {
             write_i64(ret, 0);
             return;
         };
-        let tid = ensure_client(s).request_async("DELETE", &read_text(args, 1), &read_text(args, 2), &read_text(args, 3), &read_text(args, 4));
+        let (body, kind) = read_body_payload(args, 2);
+        let tid = ensure_client(s).request_payload_async("DELETE", &read_text(args, 1), body, kind, &read_text(args, 3), &read_json_text(args, 4));
         write_i64(ret, tid);
     }
 }
 
 pub mod patch_sync {
     use edk::abi::*;
-    use super::ensure_client;
-    use crate::runtime::{read_text, write_text};
+    use super::{ensure_client, post_compat_ct};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_text};
 
     edk::edk_raw_cmd! {
         name: "PATCH",
         eg: "Patch",
-        explain: "发送同步 HTTP/HTTPS PATCH 请求并返回响应文本。",
+        explain: "发送同步 HTTP/HTTPS PATCH 请求并返回响应文本（正文与附加请求头均支持文本/原生JSON）。",
         category: -1,
         state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_TEXT,
         symbol: "internet_fnHttpClientPatch",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "请求正文"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "默认 application/json; charset=utf-8"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "请求正文（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -677,31 +690,31 @@ pub mod patch_sync {
             write_text(ret, "");
             return;
         };
-        let ct = read_text(args, 3);
-        let ct_str = if ct.is_empty() { "application/json; charset=utf-8" } else { &ct };
-        let body = ensure_client(s).request_sync("PATCH", &read_text(args, 1), &read_text(args, 2), ct_str, &read_text(args, 4));
-        write_text(ret, &body);
+        let (body, kind) = read_body_payload(args, 2);
+        let ct = post_compat_ct(&read_text(args, 3), &body, kind);
+        let resp = ensure_client(s).request_payload_sync("PATCH", &read_text(args, 1), body, kind, &ct, &read_json_text(args, 4));
+        write_text(ret, &resp);
     }
 }
 
 pub mod patch_async {
     use edk::abi::*;
-    use super::ensure_client;
-    use crate::runtime::{read_text, write_i64};
+    use super::{ensure_client, post_compat_ct};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步PATCH",
         eg: "AsyncPatch",
-        explain: "发起非阻塞异步 PATCH 请求并直接返回响应文本。",
+        explain: "发起非阻塞异步 PATCH 请求并直接返回响应文本（正文与附加请求头均支持文本/原生JSON）。",
         category: -1,
         state: CommandState(CommandState::ASYNC.raw() | CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
         ret: SDT_TEXT,
         symbol: "internet_fnHttpClientAsyncPatch",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "请求正文"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "默认 application/json; charset=utf-8"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "请求正文（支持文本、原生 JSON 或字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -711,9 +724,9 @@ pub mod patch_async {
             write_i64(ret, 0);
             return;
         };
-        let ct = read_text(args, 3);
-        let ct_str = if ct.is_empty() { "application/json; charset=utf-8" } else { &ct };
-        let tid = ensure_client(s).request_async("PATCH", &read_text(args, 1), &read_text(args, 2), ct_str, &read_text(args, 4));
+        let (body, kind) = read_body_payload(args, 2);
+        let ct = post_compat_ct(&read_text(args, 3), &body, kind);
+        let tid = ensure_client(s).request_payload_async("PATCH", &read_text(args, 1), body, kind, &ct, &read_json_text(args, 4));
         write_i64(ret, tid);
     }
 }
@@ -721,7 +734,7 @@ pub mod patch_async {
 pub mod head_sync {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_i32};
+    use crate::runtime::{read_json_text, read_text, write_i32};
 
     edk::edk_raw_cmd! {
         name: "HEAD",
@@ -733,7 +746,7 @@ pub mod head_sync {
         symbol: "internet_fnHttpClientHead",
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "目标 URL"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -741,7 +754,7 @@ pub mod head_sync {
     fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
         let code = args
             .first()
-            .map(|s| ensure_client(s).head_sync(&read_text(args, 1), &read_text(args, 2)))
+            .map(|s| ensure_client(s).head_sync(&read_text(args, 1), &read_json_text(args, 2)))
             .unwrap_or(0);
         write_i32(ret, code);
     }
@@ -750,7 +763,7 @@ pub mod head_sync {
 pub mod request_bin_sync {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_bytes_any, read_text, write_bin};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_bin};
 
     edk::edk_raw_cmd! {
         name: "请求字节集",
@@ -763,9 +776,9 @@ pub mod request_bin_sync {
         args: [
             edk::edk_arg!("方法", SDT_TEXT, ArgState::NONE, "HTTP 方法"),
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "完整 URL"),
-            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求体（字节集或文本）"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "Content-Type 头"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求体（支持字节集、文本或原生 JSON）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -775,12 +788,14 @@ pub mod request_bin_sync {
             write_bin(ret, &[]);
             return;
         };
-        let bytes = ensure_client(s).request_bin_sync(
+        let (body, kind) = read_body_payload(args, 3);
+        let bytes = ensure_client(s).request_payload_bin_sync(
             &read_text(args, 1),
             &read_text(args, 2),
-            read_bytes_any(args, 3),
+            body,
+            kind,
             &read_text(args, 4),
-            &read_text(args, 5),
+            &read_json_text(args, 5),
         );
         write_bin(ret, &bytes);
     }
@@ -789,7 +804,7 @@ pub mod request_bin_sync {
 pub mod request_bin_async {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_bytes_any, read_text, write_i64};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步请求字节集",
@@ -802,9 +817,9 @@ pub mod request_bin_async {
         args: [
             edk::edk_arg!("方法", SDT_TEXT, ArgState::NONE, "HTTP 方法"),
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "完整 URL"),
-            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求体（字节集或文本）"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "Content-Type 头"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求体（支持字节集、文本或原生 JSON）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -814,12 +829,14 @@ pub mod request_bin_async {
             write_i64(ret, 0);
             return;
         };
-        let tid = ensure_client(s).request_bin_async(
+        let (body, kind) = read_body_payload(args, 3);
+        let tid = ensure_client(s).request_payload_bin_async(
             &read_text(args, 1),
             &read_text(args, 2),
-            read_bytes_any(args, 3),
+            body,
+            kind,
             &read_text(args, 4),
-            &read_text(args, 5),
+            &read_json_text(args, 5),
         );
         write_i64(ret, tid);
     }
@@ -843,7 +860,7 @@ pub mod upload_file_sync {
             edk::edk_arg!("字段名", SDT_TEXT, ArgState::NONE, "文件表单字段名（如 file）"),
             edk::edk_arg!("文件路径", SDT_TEXT, ArgState::NONE, "待上传本地文件路径"),
             edk::edk_arg!("附加表单", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选附加表单键值对（原生 JSON 或 JSON 文本）"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -858,7 +875,7 @@ pub mod upload_file_sync {
             &read_text(args, 2),
             &read_text(args, 3),
             &read_json_text(args, 4),
-            &read_text(args, 5),
+            &read_json_text(args, 5),
         );
         write_text(ret, &resp);
     }
@@ -882,7 +899,7 @@ pub mod upload_file_async {
             edk::edk_arg!("字段名", SDT_TEXT, ArgState::NONE, "文件表单字段名"),
             edk::edk_arg!("文件路径", SDT_TEXT, ArgState::NONE, "待上传本地文件路径"),
             edk::edk_arg!("附加表单", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选附加表单键值对（JSON）"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -897,7 +914,7 @@ pub mod upload_file_async {
             &read_text(args, 2),
             &read_text(args, 3),
             &read_json_text(args, 4),
-            &read_text(args, 5),
+            &read_json_text(args, 5),
         );
         write_i64(ret, tid);
     }
@@ -906,7 +923,7 @@ pub mod upload_file_async {
 pub mod download_file_sync {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_bool};
+    use crate::runtime::{read_json_text, read_text, write_bool};
 
     edk::edk_raw_cmd! {
         name: "下载文件",
@@ -919,7 +936,7 @@ pub mod download_file_sync {
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "远程文件 URL"),
             edk::edk_arg!("保存路径", SDT_TEXT, ArgState::NONE, "本地目标文件路径"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -931,7 +948,7 @@ pub mod download_file_sync {
                 ensure_client(s).download_file_sync(
                     &read_text(args, 1),
                     &read_text(args, 2),
-                    &read_text(args, 3),
+                    &read_json_text(args, 3),
                 )
             })
             .unwrap_or(false);
@@ -942,7 +959,7 @@ pub mod download_file_sync {
 pub mod download_file_async {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_i64};
+    use crate::runtime::{read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
         name: "异步下载文件",
@@ -955,7 +972,7 @@ pub mod download_file_async {
         args: [
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "远程文件 URL"),
             edk::edk_arg!("保存路径", SDT_TEXT, ArgState::NONE, "本地目标文件路径"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -967,7 +984,7 @@ pub mod download_file_async {
                 ensure_client(s).download_file_async(
                     &read_text(args, 1),
                     &read_text(args, 2),
-                    &read_text(args, 3),
+                    &read_json_text(args, 3),
                 )
             })
             .unwrap_or(0);
@@ -1070,25 +1087,31 @@ pub mod get_last_protocol {
     }
 }
 
-pub mod request_detail_async {
+pub mod request_response_async {
     use edk::abi::*;
     use super::ensure_client;
-    use crate::runtime::{read_text, write_i64};
+    use crate::http_client::HTTP_CLIENT_RESP_TYPE;
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_i64};
 
     edk::edk_raw_cmd! {
-        name: "异步请求详情",
-        eg: "AsyncRequestDetail",
-        explain: "并发安全的非阻塞异步 HTTP/HTTPS 请求，直接返回独立原生 JSON 对象（含 ok、status、body、headers、url、protocol、error），多协程共用同一客户端连接池时互不覆盖状态。",
+        name: "异步请求响应",
+        eg: "AsyncRequestResponse",
+        explain: "并发安全的非阻塞异步 HTTP/HTTPS 请求（@异步 + @可错误），直接返回独立强类型 HTTP客户端响应 对象（支持文本/二进制字节集/原生JSON/响应头/状态码，多协程共用连接池零串值）；未显式指定 Content-Type 时自动按正文类型推断（文本->text/plain、JSON->application/json、字节集->application/octet-stream），指定 application/x-www-form-urlencoded 时 JSON 正文自动 URL 编码拼接为 k=v&...；附加请求头同时兼容文本与原生 JSON；超时（408）、断网/DNS/TLS 失败（503）自动触发 .出错，收到服务器 HTTP 响应（含 2xx/4xx/5xx）正常返回响应对象。",
         category: -1,
-        state: CommandState(CommandState::ASYNC.raw() | CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
-        ret: JSON_DATA_TYPE,
-        symbol: "internet_fnHttpClientAsyncRequestDetail",
+        state: CommandState(
+            CommandState::ASYNC.raw()
+                | CommandState::FALLIBLE.raw()
+                | CommandState::OS_WIN.raw()
+                | CommandState::OS_LINUX.raw()
+        ),
+        ret: HTTP_CLIENT_RESP_TYPE,
+        symbol: "internet_fnHttpClientAsyncRequestResponse",
         args: [
             edk::edk_arg!("方法", SDT_TEXT, ArgState::NONE, "HTTP 方法，如 GET / POST / PUT / DELETE"),
             edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "完整 URL（支持 http:// 与 https://）"),
-            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "请求体文本"),
-            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "Content-Type 头"),
-            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求体（支持文本、原生 JSON 或原始字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断，传 application/x-www-form-urlencoded 时 JSON 自动转 & 表单）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
         ],
         fn: implement,
     }
@@ -1098,13 +1121,61 @@ pub mod request_detail_async {
             write_i64(ret, 0);
             return;
         };
-        let tid = ensure_client(s).request_detail_async(
+        let (body, kind) = read_body_payload(args, 3);
+        let tid = ensure_client(s).request_response_async_kind(
             &read_text(args, 1),
             &read_text(args, 2),
-            &read_text(args, 3),
+            body,
+            kind,
             &read_text(args, 4),
-            &read_text(args, 5),
+            &read_json_text(args, 5),
         );
         write_i64(ret, tid);
+    }
+}
+
+pub mod request_response_sync {
+    use edk::abi::*;
+    use super::ensure_client;
+    use crate::http_client::{HttpClientResponseInner, HTTP_CLIENT_RESP_TYPE};
+    use crate::runtime::{read_body_payload, read_json_text, read_text, write_arc_compound_ret};
+
+    edk::edk_raw_cmd! {
+        name: "请求响应",
+        eg: "RequestResponse",
+        explain: "同步发送 HTTP/HTTPS 请求并直接返回独立强类型 HTTP客户端响应 对象（正文自动推断 Content-Type 且支持表单自动 & 编码，附加请求头兼容文本与原生 JSON；传输层失败时 是否成功() 返回假，可通过 取错误() 获取原因）。",
+        category: -1,
+        state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
+        ret: HTTP_CLIENT_RESP_TYPE,
+        symbol: "internet_fnHttpClientRequestResponse",
+        args: [
+            edk::edk_arg!("方法", SDT_TEXT, ArgState::NONE, "HTTP 方法，如 GET / POST / PUT / DELETE"),
+            edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "完整 URL（支持 http:// 与 https://）"),
+            edk::edk_arg!("正文", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求体（支持文本、原生 JSON 或原始字节集）"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "可选 Content-Type（留空自动按正文类型推断，传 application/x-www-form-urlencoded 时 JSON 自动转 & 表单）"),
+            edk::edk_arg!("附加请求头", SDT_ALL, ArgState(ArgState::RECEIVE_ALL_TYPE.raw() | ArgState::OPTIONAL.raw()), "可选请求头（支持 Key: Value 换行文本或原生 JSON 对象）"),
+        ],
+        fn: implement,
+    }
+
+    fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+        let resp = match args.first() {
+            Some(s) => {
+                let (body, kind) = read_body_payload(args, 3);
+                ensure_client(s).request_response_sync_kind(
+                    &read_text(args, 1),
+                    &read_text(args, 2),
+                    body,
+                    kind,
+                    &read_text(args, 4),
+                    &read_json_text(args, 5),
+                )
+            }
+            None => std::sync::Arc::new(HttpClientResponseInner::from_err(
+                String::new(),
+                "HTTP客户端对象无效".to_string(),
+            )),
+        };
+        write_arc_compound_ret(ret, HTTP_CLIENT_RESP_TYPE, resp);
     }
 }

@@ -1,13 +1,14 @@
 //! 基于 reqwest/rustls 的 HTTP/1.1 + HTTP/2 客户端（HTTP客户端）。
 
-use core::ffi::{c_char, c_void};
+use core::ffi::c_void;
+use core::mem::size_of;
 use core::ptr;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use edk::abi::{AsyncVTable, JsonBox, JsonHandle, MDataInf, JSON_DATA_TYPE};
+use edk::abi::{local_type, AsyncVTable, DataType, MDataInf};
 use futures_util::StreamExt;
 use reqwest::cookie::Jar;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -15,7 +16,107 @@ use reqwest::redirect::Policy;
 use reqwest::{Client, Method, Version};
 use tokio::io::AsyncWriteExt;
 
-use crate::runtime::{ensure_rustls_provider, tokio_rt};
+use crate::runtime::{
+    encode_json_to_form_urlencoded, ensure_rustls_provider, parse_header_pairs, tokio_rt, BodyKind,
+};
+
+/// `HTTP客户端响应` 在 `internet` 支持库中的本库类型编号（索引 15，1-based ID 16）。
+pub const HTTP_CLIENT_RESP_TYPE: DataType = local_type(15);
+
+/// 不可变 HTTP 客户端响应快照（`HTTP客户端响应` 底层实现）。
+///
+/// 全字段只读无锁，支持多协程共享同一 `HTTP客户端` 连接池并发返回，
+/// 原始 `body: Vec<u8>` 零转义保存，按需读取 UTF-8 文本、原始二进制字节集或原生 `JSON`。
+#[derive(Debug, Default)]
+pub struct HttpClientResponseInner {
+    pub ok: bool,
+    pub status: i32,
+    pub body: Vec<u8>,
+    pub headers: HashMap<String, String>,
+    pub url: String,
+    pub protocol: String,
+    pub error: String,
+}
+
+impl HttpClientResponseInner {
+    pub fn new_empty() -> Self {
+        Self::default()
+    }
+
+    fn from_ok(meta: ResponseMeta, body: Vec<u8>) -> Self {
+        let status = meta.status as i32;
+        Self {
+            ok: (200..300).contains(&meta.status),
+            status,
+            body,
+            headers: meta.headers,
+            url: meta.final_url,
+            protocol: meta.protocol,
+            error: String::new(),
+        }
+    }
+
+    pub fn from_err(url: String, error: String) -> Self {
+        Self {
+            ok: false,
+            status: 0,
+            body: Vec::new(),
+            headers: HashMap::new(),
+            url,
+            protocol: String::new(),
+            error,
+        }
+    }
+
+    #[inline]
+    pub fn is_ok(&self) -> bool {
+        self.ok
+    }
+
+    #[inline]
+    pub fn status(&self) -> i32 {
+        self.status
+    }
+
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.body)
+    }
+
+    #[inline]
+    pub fn bytes(&self) -> &[u8] {
+        &self.body
+    }
+
+    pub fn header(&self, name: &str) -> &str {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(|s| s.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn headers_json(&self) -> String {
+        let mut obj = serde_json::Map::with_capacity(self.headers.len());
+        for (k, v) in &self.headers {
+            obj.insert(k.clone(), serde_json::Value::String(v.clone()));
+        }
+        serde_json::Value::Object(obj).to_string()
+    }
+
+    #[inline]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    #[inline]
+    pub fn protocol(&self) -> &str {
+        &self.protocol
+    }
+
+    #[inline]
+    pub fn error(&self) -> &str {
+        &self.error
+    }
+}
 
 #[derive(Debug)]
 pub struct HttpClientState {
@@ -229,7 +330,20 @@ impl HttpClientInner {
         content_type: &str,
         extra_headers: &str,
     ) -> String {
-        let bytes = self.request_bin_sync(method, url, body.as_bytes().to_vec(), content_type, extra_headers);
+        let kind = if body.is_empty() { BodyKind::Empty } else { BodyKind::Text };
+        self.request_payload_sync(method, url, body.as_bytes().to_vec(), kind, content_type, extra_headers)
+    }
+
+    pub fn request_payload_sync(
+        self: &Arc<Self>,
+        method: &str,
+        url: &str,
+        body: Vec<u8>,
+        body_kind: BodyKind,
+        content_type: &str,
+        extra_headers: &str,
+    ) -> String {
+        let bytes = self.request_payload_bin_sync(method, url, body, body_kind, content_type, extra_headers);
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
@@ -238,6 +352,19 @@ impl HttpClientInner {
         method: &str,
         url: &str,
         body: Vec<u8>,
+        content_type: &str,
+        extra_headers: &str,
+    ) -> Vec<u8> {
+        let kind = if body.is_empty() { BodyKind::Empty } else { BodyKind::Binary };
+        self.request_payload_bin_sync(method, url, body, kind, content_type, extra_headers)
+    }
+
+    pub fn request_payload_bin_sync(
+        self: &Arc<Self>,
+        method: &str,
+        url: &str,
+        body: Vec<u8>,
+        body_kind: BodyKind,
         content_type: &str,
         extra_headers: &str,
     ) -> Vec<u8> {
@@ -253,6 +380,7 @@ impl HttpClientInner {
             method.to_string(),
             url.to_string(),
             body,
+            body_kind,
             content_type.to_string(),
             extra_headers.to_string(),
             defaults,
@@ -271,7 +399,7 @@ impl HttpClientInner {
     }
 
     pub fn head_sync(self: &Arc<Self>, url: &str, extra_headers: &str) -> i32 {
-        let _ = self.request_bin_sync("HEAD", url, Vec::new(), "", extra_headers);
+        let _ = self.request_payload_bin_sync("HEAD", url, Vec::new(), BodyKind::Empty, "", extra_headers);
         self.last_status()
     }
 
@@ -283,10 +411,24 @@ impl HttpClientInner {
         content_type: &str,
         extra_headers: &str,
     ) -> i64 {
+        let kind = if body.is_empty() { BodyKind::Empty } else { BodyKind::Text };
+        self.request_payload_async(method, url, body.as_bytes().to_vec(), kind, content_type, extra_headers)
+    }
+
+    pub fn request_payload_async(
+        self: &Arc<Self>,
+        method: &str,
+        url: &str,
+        body: Vec<u8>,
+        body_kind: BodyKind,
+        content_type: &str,
+        extra_headers: &str,
+    ) -> i64 {
         self.spawn_async_request(
             method.to_string(),
             url.to_string(),
-            body.as_bytes().to_vec(),
+            body,
+            body_kind,
             content_type.to_string(),
             extra_headers.to_string(),
             false,
@@ -301,23 +443,98 @@ impl HttpClientInner {
         content_type: &str,
         extra_headers: &str,
     ) -> i64 {
+        let kind = if body.is_empty() { BodyKind::Empty } else { BodyKind::Binary };
+        self.request_payload_bin_async(method, url, body, kind, content_type, extra_headers)
+    }
+
+    pub fn request_payload_bin_async(
+        self: &Arc<Self>,
+        method: &str,
+        url: &str,
+        body: Vec<u8>,
+        body_kind: BodyKind,
+        content_type: &str,
+        extra_headers: &str,
+    ) -> i64 {
         self.spawn_async_request(
             method.to_string(),
             url.to_string(),
             body,
+            body_kind,
             content_type.to_string(),
             extra_headers.to_string(),
             true,
         )
     }
 
-    /// 并发安全的异步 HTTP/HTTPS 详情请求：不改写共享 `last_*` 状态，直接向当前协程返回独立原生 JSON 对象
-    /// `{"ok":bool,"status":i32,"body":text,"headers":{...},"url":text,"protocol":text,"error":text}`。
-    pub fn request_detail_async(
+    /// 同步发送 HTTP/HTTPS 请求并直接返回独立的 `HTTP客户端响应` 对象（零状态串值，支持文本/字节集/JSON/响应头；
+    /// 传输层失败时 `是否成功() = 假`、`取状态码() = 0`、`取错误()` 包含详细原因）。
+    pub fn request_response_sync(
         self: &Arc<Self>,
         method: &str,
         url: &str,
-        body: &str,
+        body: Vec<u8>,
+        content_type: &str,
+        extra_headers: &str,
+    ) -> Arc<HttpClientResponseInner> {
+        let kind = if body.is_empty() { BodyKind::Empty } else { BodyKind::Binary };
+        self.request_response_sync_kind(method, url, body, kind, content_type, extra_headers)
+    }
+
+    pub fn request_response_sync_kind(
+        self: &Arc<Self>,
+        method: &str,
+        url: &str,
+        body: Vec<u8>,
+        body_kind: BodyKind,
+        content_type: &str,
+        extra_headers: &str,
+    ) -> Arc<HttpClientResponseInner> {
+        let (cli, defaults, timeout) = match self.get_or_build_client() {
+            Ok(v) => v,
+            Err(e) => {
+                return Arc::new(HttpClientResponseInner::from_err(url.to_string(), e));
+            }
+        };
+        let url_owned = url.to_string();
+        let res = tokio_rt().block_on(execute_reqwest_classified(
+            cli,
+            method.to_string(),
+            url_owned.clone(),
+            body,
+            body_kind,
+            content_type.to_string(),
+            extra_headers.to_string(),
+            defaults,
+            timeout,
+        ));
+        match res {
+            Ok((meta, bytes)) => Arc::new(HttpClientResponseInner::from_ok(meta, bytes)),
+            Err((_code, msg)) => Arc::new(HttpClientResponseInner::from_err(url_owned, msg)),
+        }
+    }
+
+    /// 并发安全的非阻塞异步 HTTP/HTTPS 请求（`@异步 + @可错误`）：
+    /// - 收到服务器 HTTP 响应（含 2xx / 4xx / 5xx）时正常返回独立 `HTTP客户端响应` 对象，不改写共享 `last_*` 状态；
+    /// - 发生超时（408）、连接/DNS/TLS 失败（503）、无效 URL（400）等传输层异常时自动触发 `.出错`，绝不静默吞错。
+    pub fn request_response_async(
+        self: &Arc<Self>,
+        method: &str,
+        url: &str,
+        body: Vec<u8>,
+        content_type: &str,
+        extra_headers: &str,
+    ) -> i64 {
+        let kind = if body.is_empty() { BodyKind::Empty } else { BodyKind::Binary };
+        self.request_response_async_kind(method, url, body, kind, content_type, extra_headers)
+    }
+
+    pub fn request_response_async_kind(
+        self: &Arc<Self>,
+        method: &str,
+        url: &str,
+        body: Vec<u8>,
+        body_kind: BodyKind,
         content_type: &str,
         extra_headers: &str,
     ) -> i64 {
@@ -332,17 +549,17 @@ impl HttpClientInner {
         let client_inner = Arc::clone(self);
         let method = method.to_string();
         let url_orig = url.to_string();
-        let body = body.as_bytes().to_vec();
         let content_type = content_type.to_string();
         let extra_headers = extra_headers.to_string();
         tokio_rt().spawn(async move {
             let result = match client_inner.get_or_build_client() {
                 Ok((cli, defaults, timeout)) => {
-                    execute_reqwest(
+                    execute_reqwest_classified(
                         cli,
                         method,
-                        url_orig.clone(),
+                        url_orig,
                         body,
+                        body_kind,
                         content_type,
                         extra_headers,
                         defaults,
@@ -350,51 +567,47 @@ impl HttpClientInner {
                     )
                     .await
                 }
-                Err(e) => Err(e),
+                Err(e) => Err((400, format!("初始化 HTTP 客户端失败: {e}"))),
             };
-            let detail = match result {
-                Ok((meta, bytes)) => {
-                    let ok = (200..300).contains(&meta.status);
-                    let mut hdr_obj = serde_json::Map::with_capacity(meta.headers.len());
-                    for (k, v) in meta.headers {
-                        hdr_obj.insert(k, serde_json::Value::String(v));
-                    }
-                    let body_str = String::from_utf8_lossy(&bytes).into_owned();
-                    serde_json::json!({
-                        "ok": ok,
-                        "status": meta.status as i32,
-                        "body": body_str,
-                        "headers": serde_json::Value::Object(hdr_obj),
-                        "url": meta.final_url,
-                        "protocol": meta.protocol,
-                        "error": "",
-                    })
-                }
-                Err(e) => serde_json::json!({
-                    "ok": false,
-                    "status": 0,
-                    "body": "",
-                    "headers": {},
-                    "url": url_orig,
-                    "protocol": "",
-                    "error": e,
-                }),
-            };
-            let json_text = detail.to_string();
             if let Some(avt2) = unsafe { edk::host::async_vtable().as_ref() } {
-                unsafe {
-                    complete_task_json_bytes(avt2, task_id, json_text.as_bytes());
+                match result {
+                    Ok((meta, bytes)) => {
+                        let resp_arc = Arc::new(HttpClientResponseInner::from_ok(meta, bytes));
+                        unsafe {
+                            complete_arc_compound_task(
+                                avt2,
+                                task_id,
+                                HTTP_CLIENT_RESP_TYPE,
+                                resp_arc,
+                            );
+                        }
+                    }
+                    Err((code, msg)) => {
+                        let src = "HTTP客户端.异步请求响应";
+                        unsafe {
+                            (avt2.complete_error)(
+                                task_id,
+                                code,
+                                msg.as_ptr(),
+                                msg.len(),
+                                src.as_ptr(),
+                                src.len(),
+                            );
+                        }
+                    }
                 }
             }
         });
         task_id
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_async_request(
         self: &Arc<Self>,
         method: String,
         url: String,
         body: Vec<u8>,
+        body_kind: BodyKind,
         content_type: String,
         extra_headers: String,
         as_bin: bool,
@@ -411,7 +624,18 @@ impl HttpClientInner {
         tokio_rt().spawn(async move {
             let result = match client_inner.get_or_build_client() {
                 Ok((cli, defaults, timeout)) => {
-                    execute_reqwest(cli, method, url, body, content_type, extra_headers, defaults, timeout).await
+                    execute_reqwest(
+                        cli,
+                        method,
+                        url,
+                        body,
+                        body_kind,
+                        content_type,
+                        extra_headers,
+                        defaults,
+                        timeout,
+                    )
+                    .await
                 }
                 Err(e) => Err(e),
             };
@@ -650,30 +874,20 @@ fn extract_meta(resp: &reqwest::Response) -> ResponseMeta {
     }
 }
 
-unsafe fn complete_task_json_bytes(avt: &AsyncVTable, tid: i64, bytes: &[u8]) {
-    if let Some(jvt) = edk::host::json_vtable().as_ref() {
-        let mut h: *mut JsonHandle = ptr::null_mut();
-        let _ = (jvt.parse)(
-            &mut h as *mut *mut JsonHandle,
-            bytes.as_ptr() as *const c_char,
-            bytes.len(),
-            None,
-            ptr::null_mut(),
-        );
-        if h.is_null() {
-            h = (jvt.create_null)();
-        }
-        let jb = JsonBox { handle: h };
-        let mut out = MDataInf::zeroed();
-        out.dt_data_type = JSON_DATA_TYPE;
-        out.value.compound_data = &jb as *const JsonBox as *mut c_void;
-        (avt.complete_mdata)(tid, &out);
-        if !h.is_null() {
-            (jvt.release)(h);
-        }
-    } else {
-        (avt.complete_text_utf8)(tid, bytes.as_ptr(), bytes.len());
+unsafe fn complete_arc_compound_task<T>(
+    avt: &AsyncVTable,
+    tid: i64,
+    type_id: DataType,
+    val: Arc<T>,
+) {
+    let box_ptr = edk::host::alloc(size_of::<*mut c_void>()) as *mut *mut c_void;
+    let mut out = MDataInf::zeroed();
+    out.dt_data_type = type_id;
+    if !box_ptr.is_null() {
+        ptr::write_unaligned(box_ptr, Arc::into_raw(val) as *mut c_void);
+        out.value.compound_data = box_ptr as *mut c_void;
     }
+    (avt.complete_mdata)(tid, &out);
 }
 
 fn build_header_map(
@@ -684,7 +898,7 @@ fn build_header_map(
     if defaults.is_empty() && content_type.is_empty() && extra_headers.is_empty() {
         return HeaderMap::new();
     }
-    let mut map = HeaderMap::with_capacity(defaults.len() + 2);
+    let mut map = HeaderMap::with_capacity(defaults.len() + 4);
     for (k, v) in defaults {
         if let (Ok(hn), Ok(hv)) = (
             HeaderName::from_bytes(k.as_bytes()),
@@ -698,21 +912,96 @@ fn build_header_map(
             map.insert(reqwest::header::CONTENT_TYPE, hv);
         }
     }
-    for line in extra_headers.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            if let (Ok(hn), Ok(hv)) = (
-                HeaderName::from_bytes(k.trim().as_bytes()),
-                HeaderValue::from_str(v.trim()),
-            ) {
-                map.insert(hn, hv);
-            }
+    for (k, v) in parse_header_pairs(extra_headers) {
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) {
+            map.insert(hn, hv);
         }
     }
     map
+}
+
+fn is_form_urlencoded_ct(ct: &str) -> bool {
+    let main = ct.split(';').next().unwrap_or("").trim();
+    main.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+}
+
+fn prepare_headers_and_body(
+    defaults: &HashMap<String, String>,
+    content_type: &str,
+    extra_headers: &str,
+    mut body: Vec<u8>,
+    body_kind: BodyKind,
+) -> (HeaderMap, Vec<u8>) {
+    let mut hdrs = build_header_map(defaults, content_type, extra_headers);
+    if !body.is_empty() {
+        if !hdrs.contains_key(reqwest::header::CONTENT_TYPE) {
+            let inferred = match body_kind {
+                BodyKind::Json => Some("application/json; charset=utf-8"),
+                BodyKind::Text => Some("text/plain; charset=utf-8"),
+                BodyKind::Binary => Some("application/octet-stream"),
+                BodyKind::Empty => None,
+            };
+            if let Some(ct) = inferred {
+                hdrs.insert(reqwest::header::CONTENT_TYPE, HeaderValue::from_static(ct));
+            }
+        } else if matches!(body_kind, BodyKind::Json | BodyKind::Text) {
+            let wants_form = hdrs
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(is_form_urlencoded_ct)
+                .unwrap_or(false);
+            if wants_form {
+                if let Some(encoded) = encode_json_to_form_urlencoded(&body) {
+                    body = encoded;
+                }
+            }
+        }
+    }
+    (hdrs, body)
+}
+
+fn classify_reqwest_error(e: reqwest::Error) -> (i32, String) {
+    if e.is_timeout() {
+        (408, format!("请求超时: {e}"))
+    } else if e.is_builder() {
+        (400, format!("无效请求或URL: {e}"))
+    } else if e.is_redirect() {
+        (310, format!("重定向次数过多: {e}"))
+    } else if e.is_connect() {
+        (503, format!("网络连接失败: {e}"))
+    } else if e.is_body() || e.is_decode() {
+        (502, format!("读取响应体失败: {e}"))
+    } else {
+        (503, format!("HTTP请求失败: {e}"))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_reqwest_classified(
+    cli: Client,
+    method: String,
+    url: String,
+    body: Vec<u8>,
+    body_kind: BodyKind,
+    content_type: String,
+    extra_headers: String,
+    defaults: Arc<HashMap<String, String>>,
+    timeout: Duration,
+) -> Result<(ResponseMeta, Vec<u8>), (i32, String)> {
+    let m = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
+        .unwrap_or(Method::GET);
+    let (hdrs, body) = prepare_headers_and_body(&defaults, &content_type, &extra_headers, body, body_kind);
+    let mut req = cli.request(m, &url).headers(hdrs).timeout(timeout);
+    if !body.is_empty() {
+        req = req.body(body);
+    }
+    let resp = req.send().await.map_err(classify_reqwest_error)?;
+    let meta = extract_meta(&resp);
+    let bytes = resp.bytes().await.map_err(classify_reqwest_error)?.to_vec();
+    Ok((meta, bytes))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -721,22 +1010,25 @@ async fn execute_reqwest(
     method: String,
     url: String,
     body: Vec<u8>,
+    body_kind: BodyKind,
     content_type: String,
     extra_headers: String,
     defaults: Arc<HashMap<String, String>>,
     timeout: Duration,
 ) -> Result<(ResponseMeta, Vec<u8>), String> {
-    let m = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
-        .unwrap_or(Method::GET);
-    let hdrs = build_header_map(&defaults, &content_type, &extra_headers);
-    let mut req = cli.request(m, &url).headers(hdrs).timeout(timeout);
-    if !body.is_empty() {
-        req = req.body(body);
-    }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    let meta = extract_meta(&resp);
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-    Ok((meta, bytes))
+    execute_reqwest_classified(
+        cli,
+        method,
+        url,
+        body,
+        body_kind,
+        content_type,
+        extra_headers,
+        defaults,
+        timeout,
+    )
+    .await
+    .map_err(|(_code, msg)| msg)
 }
 
 #[allow(clippy::too_many_arguments)]

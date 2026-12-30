@@ -93,6 +93,7 @@ pub mod grpc_hook;
 pub mod grpc_server;
 pub mod html_parser;
 pub mod http_client;
+pub mod http_client_response;
 pub mod http_request;
 pub mod http_response;
 pub mod http_server;
@@ -104,7 +105,7 @@ pub mod ws_server;
 /// `_gRPC钩子注册` 命令在 `COMMANDS` 表中的固定槽位号（供 `attr_schema.rs` 的 `@gRPC方法` `hook_cmd_slot` 引用）。
 pub const GRPC_HOOK_CMD_SLOT: i32 = 320;
 
-pub const COMMANDS: [edk::CmdEntry; 327] = [
+pub const COMMANDS: [edk::CmdEntry; 341] = [
     // ---- 原版 internet.fne 兼容区：槽位 0..=24（严禁移动顺序）----
     fn_connect_smtp_server::CMD,
     fn_disconnect_smtp_server::CMD,
@@ -439,7 +440,21 @@ pub const COMMANDS: [edk::CmdEntry; 327] = [
     http_server::mount_openapi_docs::CMD,
     http_server::enable_redis_session::CMD,
     http_server::enable_redis_rate_limit::CMD,
-    // ---- v3.2.1 高并发客户端增强：并发安全异步详情请求 & WSS 原生定时心跳 (325..=326) ----
-    http_client::request_detail_async::CMD,
+    // ---- v3.2.1 高并发客户端增强：强类型 HTTP客户端响应（@异步+@可错误）& WSS 原生定时心跳 (325..=340) ----
+    http_client::request_response_async::CMD,
     ws_client::set_auto_heartbeat::CMD,
+    http_client_response::ctor::CMD,
+    http_client_response::dtor::CMD,
+    http_client_response::copy::CMD,
+    http_client_response::is_ok::CMD,
+    http_client_response::get_status::CMD,
+    http_client_response::get_text::CMD,
+    http_client_response::get_bytes::CMD,
+    http_client_response::get_json::CMD,
+    http_client_response::get_header::CMD,
+    http_client_response::get_headers_json::CMD,
+    http_client_response::get_url::CMD,
+    http_client_response::get_protocol::CMD,
+    http_client_response::get_error::CMD,
+    http_client::request_response_sync::CMD,
 ];

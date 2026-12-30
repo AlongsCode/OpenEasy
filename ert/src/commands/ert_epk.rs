@@ -278,7 +278,7 @@ pub(crate) fn load_data(pkg_name: &str, data: &[u8]) -> bool {
         static SEQ: AtomicU64 = AtomicU64::new(1);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let temp_path = std::env::temp_dir().join(format!("krnln_epk_{pid}_{seq}.epk"));
+        let temp_path = std::env::temp_dir().join(format!("oe_epk_{pid}_{seq}.epk"));
         if std::fs::write(&temp_path, data).is_err() {
             return false;
         }
@@ -315,7 +315,7 @@ pub(crate) fn load_data(pkg_name: &str, data: &[u8]) -> bool {
         static SEQ: AtomicU64 = AtomicU64::new(1);
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let temp_path = std::env::temp_dir().join(format!("krnln_epk_{pid}_{seq}.epk"));
+        let temp_path = std::env::temp_dir().join(format!("oe_epk_{pid}_{seq}.epk"));
         if std::fs::write(&temp_path, data).is_err() {
             return false;
         }
@@ -510,7 +510,7 @@ pub fn unload_all() {
     explain = "预先载入所指定的易包文件(如果文件名未提供后缀则默认为\".epk\"),防止系统以后在程序中调用到该易包内公开子程序时采用默认方法自动载入.成功返回真,失败返回假.所载入易包不需要刻意去释放,在程序退出时会自动被释放.本命令支持 Windows 与 Linux(glibc) 运行时动态载入,注意本命令不会对所提交易包数据进行过多校验,用户必须保证该数据的正确性."
 )]
 pub fn fn_load_epk_file(
-    #[arg(name = "易包文件名", explain = "指定所欲载入易包的文件名(易语言编译器所编译生成的易包数据文件)")] arg1: &str,
+    #[arg(name = "易包文件名", explain = "指定所欲载入易包的文件名(易镜编译器所编译生成的易包数据文件)")] arg1: &str,
     #[arg(name = "易包名称", explain = "指定所欲载入易包的名称,如果被省略,则默认为易包文件名去除后缀和路径后的部分")] arg2: Option<&str>,
 ) -> bool {
     load_file(arg1, arg2)
@@ -522,7 +522,7 @@ pub fn fn_load_epk_file(
 )]
 pub fn fn_load_epk_data(
     #[arg(name = "易包名称", explain = "指定欲操作易包的名称")] arg1: &str,
-    #[arg(name = "易包数据", explain = "指定所欲载入易包的数据(易语言编译器所编译生成的易包数据)")] arg2: &[u8],
+    #[arg(name = "易包数据", explain = "指定所欲载入易包的数据(易镜编译器所编译生成的易包数据)")] arg2: &[u8],
 ) -> bool {
     load_data(arg1, arg2)
 }

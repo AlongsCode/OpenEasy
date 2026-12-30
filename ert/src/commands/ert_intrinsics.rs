@@ -296,7 +296,7 @@ edk::edk_raw_cmd! {
 
 edk::edk_raw_cmd! {
     const_name: FN_REF, entry_name: fn_ref, name: "参考", eg: "ref",
-    explain: "自3.0版易语言起已经不再支持此命令，执行后将始终返回假",
+    explain: "自3.0版易镜起已经不再支持此命令，执行后将始终返回假",
     category: 5, state: CommandState(CommandState::HIDDEN.raw() | OS_WL.raw()), ret: SDT_BOOL, symbol: "krnln_fnRef",
     args: [
         edk::edk_arg!("欲参考到其它变量的变量", SDT_ALL, ArgState::RECEIVE_VAR, "参数值不能为自定义数据类型或者数组的成员，必须为单独定义的非数组变量"),

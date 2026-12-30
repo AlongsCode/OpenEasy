@@ -530,6 +530,22 @@ edk::bytes finalizeLinkedImage(const fs::path &stageOutputPath,
     if (!fs::is_regular_file(stageOutputPath))
         throw std::runtime_error("linker succeeded without producing output image");
     edk::bytes image = readFile(stageOutputPath);
+    // 清除 ERT 生成的构建机路径指纹（等长替换，避免泄露 build\krnln-* 源路径）
+    {
+        constexpr char kFrom[] = "build\\krnln-";
+        constexpr char kTo[] = "build\\ertgen";
+        constexpr size_t kLen = sizeof(kFrom) - 1;
+        for (size_t i = 0; i + kLen <= image.size(); ++i) {
+            bool match = true;
+            for (size_t j = 0; j < kLen; ++j) {
+                if (image[i + j] != static_cast<unsigned char>(kFrom[j])) { match = false; break; }
+            }
+            if (match) {
+                for (size_t j = 0; j < kLen; ++j)
+                    image[i + j] = static_cast<unsigned char>(kTo[j]);
+            }
+        }
+    }
     if (!publicExports.empty())
         FixDllExportNames(image, publicExports);
     return image;
@@ -1034,6 +1050,8 @@ edk::bytes LinkStaticArchive(const EncodedProgram &g,
         args.insert(args.end(), {
             L"/lib",
             L"/nologo",
+            L"/OPT:REF",
+            L"/OPT:ICF",
             L"/out:output.lib",
             L"program.obj",
         });
@@ -1268,10 +1286,10 @@ int main(void) {
             L"libcmt.lib", L"libvcruntime.lib", L"libucrt.lib",
             (stage.path / L"app.res").wstring(),
             L"/nologo",
+            L"/OPT:REF",
+            L"/OPT:ICF",
             L"/machine:I386",
-            L"/safeseh:no",
-            // 兼容旧易语言模块通过 CallWindowProcA 直接执行字节集机器码（如 Bzw/精易等）
-            L"/nxcompat:no",
+            L"/safeseh",
         });
         for (const auto &dir : staticLibDirs)
             args.push_back(L"/LIBPATH:" + dir.wstring());
@@ -1302,8 +1320,9 @@ int main(void) {
             L"libcmt.lib", L"libvcruntime.lib", L"libucrt.lib",
             L"app.res",
             L"/nologo",
+            L"/OPT:REF",
+            L"/OPT:ICF",
             L"/machine:x64",
-            L"/nxcompat:no",
         });
         for (const auto &dir : staticLibDirs)
             args.push_back(L"/LIBPATH:" + dir.wstring());
@@ -1408,8 +1427,9 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
         args.insert(args.end(), {
             L"app.res",
             L"/nologo",
+            L"/OPT:REF",
+            L"/OPT:ICF",
             L"/machine:x64",
-            L"/nxcompat:no",
         });
         if (isDll) {
             args.insert(args.end(), {L"/dll", L"/def:exports.def"});
@@ -1471,9 +1491,10 @@ edk::bytes LinkDynamic(const EncodedProgram &g, const config::CommandLine &line,
         args.insert(args.end(), {
             (stage.path / L"app.res").wstring(),
             L"/nologo",
+            L"/OPT:REF",
+            L"/OPT:ICF",
             L"/machine:I386",
-            L"/safeseh:no",
-            L"/nxcompat:no",
+            L"/safeseh",
         });
         if (isDll) {
             args.insert(args.end(), {L"/dll", L"/def:" + (stage.path / L"exports.def").wstring()});

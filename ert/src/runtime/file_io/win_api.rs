@@ -1939,7 +1939,7 @@ pub fn net_ping(host: &str, timeout_ms: u32) -> i32 {
         if h.is_null() || h == (-1isize as *mut c_void) {
             return -1;
         }
-        let mut payload = *b"krnln_rs_ping_echo_payload_32byt";
+        let mut payload = *b"openert_ping_echo_payload_32byte";
         let reply_len = size_of::<IcmpEchoReply>() + payload.len() + 64;
         let mut reply_buf = vec![0u8; reply_len];
         let count = icmp_send(

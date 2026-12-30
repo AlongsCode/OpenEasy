@@ -71,15 +71,15 @@ pub fn play_music_file(path: &str, loop_play: bool) -> bool {
     {
         let lower = path.to_ascii_lowercase();
         if lower.ends_with(".mid") || lower.ends_with(".midi") {
-            let _ = mci_cmd("close krnln_mid");
-            let open_cmd = format!("open \"{path}\" type sequencer alias krnln_mid");
+            let _ = mci_cmd("close oe_mid");
+            let open_cmd = format!("open \"{path}\" type sequencer alias oe_mid");
             if mci_cmd(&open_cmd).is_err() {
                 return false;
             }
             let play_cmd = if loop_play {
-                "play krnln_mid repeat"
+                "play oe_mid repeat"
             } else {
-                "play krnln_mid"
+                "play oe_mid"
             };
             if mci_cmd(play_cmd).is_ok() {
                 MIDI_ACTIVE.store(1, Ordering::Release);
@@ -121,15 +121,15 @@ pub fn play_music_bytes(data: &[u8], loop_play: bool) -> bool {
             if tmp.is_empty() || std::fs::write(&tmp, data).is_err() {
                 return false;
             }
-            let _ = mci_cmd("close krnln_mid");
-            let open_cmd = format!("open \"{tmp}\" type sequencer alias krnln_mid");
+            let _ = mci_cmd("close oe_mid");
+            let open_cmd = format!("open \"{tmp}\" type sequencer alias oe_mid");
             if mci_cmd(&open_cmd).is_err() {
                 return false;
             }
             let play_cmd = if loop_play {
-                "play krnln_mid repeat"
+                "play oe_mid repeat"
             } else {
-                "play krnln_mid"
+                "play oe_mid"
             };
             if mci_cmd(play_cmd).is_ok() {
                 MIDI_ACTIVE.store(1, Ordering::Release);
@@ -171,14 +171,14 @@ pub fn play_midi_items(count: i32, items: &[String]) {
     }
     #[cfg(windows)]
     {
-        let _ = mci_cmd("close krnln_mid");
+        let _ = mci_cmd("close oe_mid");
         let first = &items[0];
-        let open_cmd = format!("open \"{first}\" type sequencer alias krnln_mid");
+        let open_cmd = format!("open \"{first}\" type sequencer alias oe_mid");
         if mci_cmd(&open_cmd).is_ok() {
             let play_cmd = if count < 0 {
-                "play krnln_mid repeat"
+                "play oe_mid repeat"
             } else {
-                "play krnln_mid"
+                "play oe_mid"
             };
             let _ = mci_cmd(play_cmd);
         }
@@ -200,12 +200,12 @@ pub fn play_mp3(count: i32, files: &[String]) {
         if !Path::new(first).exists() {
             return;
         }
-        let open_cmd = format!("open \"{first}\" type mpegvideo alias krnln_mp3");
+        let open_cmd = format!("open \"{first}\" type mpegvideo alias oe_mp3");
         if mci_cmd(&open_cmd).is_ok() {
             let play_cmd = if count < 0 {
-                "play krnln_mp3 repeat"
+                "play oe_mp3 repeat"
             } else {
-                "play krnln_mp3"
+                "play oe_mp3"
             };
             if mci_cmd(play_cmd).is_ok() {
                 MP3_STATE.store(1, Ordering::Release);
@@ -229,21 +229,21 @@ pub fn sync_play_mp3(path: &str, start_pct: i32) {
     }
     #[cfg(windows)]
     {
-        let open_cmd = format!("open \"{path}\" type mpegvideo alias krnln_mp3");
+        let open_cmd = format!("open \"{path}\" type mpegvideo alias oe_mp3");
         if mci_cmd(&open_cmd).is_err() {
             return;
         }
-        let _ = mci_cmd("set krnln_mp3 time format milliseconds");
+        let _ = mci_cmd("set oe_mp3 time format milliseconds");
         if start_pct > 0 {
             let pct = start_pct.clamp(0, 100) as i64;
-            if let Ok(len_str) = mci_cmd("status krnln_mp3 length") {
+            if let Ok(len_str) = mci_cmd("status oe_mp3 length") {
                 if let Ok(total_ms) = len_str.trim().parse::<i64>() {
                     let start_ms = (total_ms * pct) / 100;
-                    let _ = mci_cmd(&format!("seek krnln_mp3 to {start_ms}"));
+                    let _ = mci_cmd(&format!("seek oe_mp3 to {start_ms}"));
                 }
             }
         }
-        if mci_cmd("play krnln_mp3").is_ok() {
+        if mci_cmd("play oe_mp3").is_ok() {
             MP3_STATE.store(1, Ordering::Release);
         }
     }
@@ -258,7 +258,7 @@ pub fn pause_mp3() {
     linux_audio::pause(true);
     #[cfg(windows)]
     {
-        if MP3_STATE.load(Ordering::Acquire) == 1 && mci_cmd("pause krnln_mp3").is_ok() {
+        if MP3_STATE.load(Ordering::Acquire) == 1 && mci_cmd("pause oe_mp3").is_ok() {
             MP3_STATE.store(-1, Ordering::Release);
         }
     }
@@ -269,7 +269,7 @@ pub fn unpause_mp3() {
     linux_audio::pause(false);
     #[cfg(windows)]
     {
-        if MP3_STATE.load(Ordering::Acquire) == -1 && mci_cmd("resume krnln_mp3").is_ok() {
+        if MP3_STATE.load(Ordering::Acquire) == -1 && mci_cmd("resume oe_mp3").is_ok() {
             MP3_STATE.store(1, Ordering::Release);
         }
     }
@@ -281,7 +281,7 @@ pub fn get_mp3_state() -> i32 {
         if MP3_STATE.load(Ordering::Acquire) == 0 {
             return 0;
         }
-        if let Ok(mode) = mci_cmd("status krnln_mp3 mode") {
+        if let Ok(mode) = mci_cmd("status oe_mp3 mode") {
             let m = mode.trim().to_ascii_lowercase();
             if m == "playing" {
                 MP3_STATE.store(1, Ordering::Release);
@@ -312,8 +312,8 @@ pub fn stop_mp3() {
     #[cfg(windows)]
     {
         if MP3_STATE.swap(0, Ordering::AcqRel) != 0 {
-            let _ = mci_cmd("stop krnln_mp3");
-            let _ = mci_cmd("close krnln_mp3");
+            let _ = mci_cmd("stop oe_mp3");
+            let _ = mci_cmd("close oe_mp3");
         }
     }
 }
@@ -339,8 +339,8 @@ pub fn stop_all() {
             }
         }
         if MIDI_ACTIVE.swap(0, Ordering::AcqRel) != 0 {
-            let _ = mci_cmd("stop krnln_mid");
-            let _ = mci_cmd("close krnln_mid");
+            let _ = mci_cmd("stop oe_mid");
+            let _ = mci_cmd("close oe_mid");
         }
         stop_mp3();
     }

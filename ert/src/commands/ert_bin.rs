@@ -529,7 +529,7 @@ fn fn_split_bin_impl(ret: *mut MDataInf, args: &[MDataInf]) {
 
 edk::edk_raw_cmd! {
     const_name: FNPSTR, entry_name: fnpstr, name: "指针到文本", eg: "pstr",
-    explain: "返回指定内存指针所指向地址处的文本，注意调用本命令前一定要确保所提供的内存指针真实有效，且指向一个以零字符结束的文本串。本命令的最佳使用场合就是在易语言回调子程序和易语言DLL公开子程序用作获取外部数据",
+    explain: "返回指定内存指针所指向地址处的文本，注意调用本命令前一定要确保所提供的内存指针真实有效，且指向一个以零字符结束的文本串。本命令的最佳使用场合就是在易镜回调子程序和易镜DLL公开子程序用作获取外部数据",
     category: 9, state: OS_WL, ret: SDT_TEXT, level: CommandLevel::HIGH, symbol: "krnln_fnpstr",
     args: [
         edk::edk_arg!("内存文本指针", SDT_INT_PTR, ArgState::NONE, "本参数提供指向一个以零字符结束的文本串内存指针值"),
@@ -647,7 +647,7 @@ fn fn_copy_text_to_ptr_impl(ret: *mut MDataInf, args: &[MDataInf]) {
 
 edk::edk_raw_cmd! {
     const_name: FNPBIN, entry_name: fnpbin, name: "指针到字节集", eg: "pbin",
-    explain: "返回指定内存指针所指向地址处的一段数据，注意调用本命令前一定要确保所提供的内存地址段真实有效。本命令的最佳使用场合就是在易语言回调子程序和易语言DLL公开子程序用作获取外部数据",
+    explain: "返回指定内存指针所指向地址处的一段数据，注意调用本命令前一定要确保所提供的内存地址段真实有效。本命令的最佳使用场合就是在易镜回调子程序和易镜DLL公开子程序用作获取外部数据",
     category: 10, state: OS_WL, ret: SDT_BIN, level: CommandLevel::HIGH, symbol: "krnln_fnpbin",
     args: [
         edk::edk_arg!("内存数据指针", SDT_INT_PTR, ArgState::NONE, "本参数提供指向一个内存地址的指针值"),

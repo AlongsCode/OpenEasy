@@ -3,6 +3,11 @@ project(algui_fne LANGUAGES C CXX)
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+  # 仅 MSVC 的常规体积优化：函数/数据级链接、内联冗余 COMDAT 消除；不影响其他平台
+  string(APPEND CMAKE_CXX_FLAGS_RELEASE " /Gy /Gw /Zc:inline")
+  string(APPEND CMAKE_C_FLAGS_RELEASE " /Gy /Gw")
+endif()
 if(WIN32)
   set(ALGUI_BACKEND d2d CACHE STRING "Windows renderer")
 endif()

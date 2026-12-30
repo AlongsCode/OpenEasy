@@ -19,7 +19,7 @@ constexpr abi::data_type_t kTypeSpring      = abi::local_type(2);
 constexpr abi::data_type_t kTypeCanvasImage = abi::local_type(3);
 
 // ----------------------------------------------------------------------------
-// 颜色与参数解码辅助（兼容易语言 COLORREF 0x00BBGGRR + RGBA 透明度）
+// 颜色与参数解码辅助（兼容易镜 COLORREF 0x00BBGGRR + RGBA 透明度）
 // ----------------------------------------------------------------------------
 
 inline alg_color decode_easy_color(int32_t raw) noexcept {
@@ -2324,7 +2324,7 @@ EDK_DEFINE_NAMED_RAW_CMD(Algui, 17, algui_ui_is_running, ui_is_running,
 EDK_DEFINE_NAMED_RAW_CMD(Algui, 18, algui_window_screenshot, window_screenshot,
     command("窗口截图", "WindowScreenshot", "将当前主界面无损离屏渲染保存为 PNG 图片（支持从 @异步 协程直接调用）。", abi::sdt_bool, 3, screenshot_args))
 EDK_DEFINE_NAMED_RAW_CMD(Algui, 19, algui_make_rgba, make_rgba_color,
-    command("取RGBA颜色", "MakeRgba", "合成带透明度的颜色值（r/g/b/a 均为 0..255，兼容易语言传统颜色常量）。", abi::sdt_int, 4, rgba_args))
+    command("取RGBA颜色", "MakeRgba", "合成带透明度的颜色值（r/g/b/a 均为 0..255，兼容易镜传统颜色常量）。", abi::sdt_int, 4, rgba_args))
 EDK_DEFINE_NAMED_RAW_CMD(Algui, 20, algui_lerp_color, lerp_color,
     command("颜色插值", "LerpColor", "在两种颜色之间按进度 [0..1] 平滑过渡。", abi::sdt_int, 3, lerp_color_args))
 EDK_DEFINE_NAMED_RAW_CMD(Algui, 21, algui_eval_easing, eval_easing,

@@ -114,6 +114,7 @@ Buffer MakeVersion(const eobjparse::sections::UserInfo& user) {
         return {};
     const std::wstring version = std::to_wstring(user.major) + L"." + std::to_wstring(user.minor) +
                                 L"." + std::to_wstring(user.build) + L"." + std::to_wstring(user.revision);
+    const auto programName = text::Utf8ToWide(user.programName);
     auto description = text::Utf8ToWide(user.programDescription);
     std::wstring comments;
     constexpr std::wstring_view separator = L"\r\n@备注:\r\n";
@@ -127,8 +128,8 @@ Buffer MakeVersion(const eobjparse::sections::UserInfo& user) {
         copyright = author.empty() ? defaultCopyright : author + L" 版权所有";
     const std::array<std::pair<std::wstring_view, std::wstring>, 7> strings{{
         {L"FileVersion", version},
-        {L"FileDescription", description.empty() ? defaultName : description},
-        {L"ProductName", user.programName.empty() ? defaultName : text::Utf8ToWide(user.programName)},
+        {L"FileDescription", description.empty() ? (programName.empty() ? defaultName : programName) : description},
+        {L"ProductName", programName.empty() ? defaultName : programName},
         {L"ProductVersion", version},
         {L"CompanyName", author},
         {L"LegalCopyright", copyright},

@@ -16,6 +16,8 @@
      - `ert-core-api`：ERT 核心库高频命令、内置 `JSON`/`定时器` 及扩展支持库指引
      - `e26-modern-syntax`：e26 文本工程规范、`@异步`/`.并发` 结构化并发、`@可错误`/`.尝试/.出错`、`@定时执行`、`@对齐长度` 与条件编译
      - `e26-attributes`：`.属性`/`@属性` 通用属性系统全量速查（15 项内置属性 + `internet` HTTP 路由 + `Exmlrpc` RPC 注解与校验码）
+     - `e26-backend-concurrency`：e26 后端服务、微服务与高并发架构实战（无栈协程、`.并发` 扇出聚合、连接池复用、`trace_id` 清理、Linux 静态部署）
+     - `openeasy-mcp-cli`：`easycl mcp` 服务端与全系 CLI 命令行自动化工作流（面向外部 AI Agent 与脚本集成）
      - `compile-self-fix`：IDE 编译器与 `easycl check` 错误码/警告码自修手册
    - **支持库自带避坑技能（`libs/<库名>/SKILL.md`，技能名 `lib-<库名>`）**：支持库除 `lib.meta.json` 离线签名元数据外，还可随库附带 `SKILL.md` 记录生命周期、组合模板与常见陷阱。System Prompt 会自动列出**当前工程已启用支持库**的专属技能；当你通过 `ensure_support_library` 新启用库或 `search_sdk` 返回 `relatedSkills` 提示存在 `lib-<库名>` 技能时，**务必先 `read_skill("lib-<库名>")` 再写代码**。
 3. **先查 SDK 再写代码（零臆造且高效）**

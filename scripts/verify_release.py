@@ -229,6 +229,8 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
         "ai/skills/compile-self-fix/SKILL.md",
         "ai/skills/e26-modern-syntax/SKILL.md",
         "ai/skills/e26-attributes/SKILL.md",
+        "ai/skills/e26-backend-concurrency/SKILL.md",
+        "ai/skills/openeasy-mcp-cli/SKILL.md",
     ):
         check(root / name, check_ai_markdown)
     # 支持库随带 AI 避坑技能文档（libs/<name>/SKILL.md）：必选现代高频库 + 已随库同步的所有 SKILL.md

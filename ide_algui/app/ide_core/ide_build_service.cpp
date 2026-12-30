@@ -502,7 +502,9 @@ bool parse_easycl_diagnostic_line(const std::string& line,
         recognized = true;
     }
 
-    if (!recognized && trimmed.find("的待编译语句") != std::string::npos && trimmed.find("出错") != std::string::npos) {
+    if (!recognized &&
+        ((trimmed.find("的待编译语句") != std::string::npos && trimmed.find("出错") != std::string::npos) ||
+         (trimmed.find("子程序“") != std::string::npos && trimmed.find("编译失败：") != std::string::npos))) {
         explicit_err = true;
         const size_t ep = trimmed.find("(error ");
         if (ep != std::string::npos) {
@@ -510,8 +512,52 @@ bool parse_easycl_diagnostic_line(const std::string& line,
             while (q < trimmed.size() && trimmed[q] >= '0' && trimmed[q] <= '9') num.push_back(trimmed[q++]);
             if (!num.empty()) out_diag.code = num;
         }
+        if (out_diag.code.empty()) {
+            constexpr std::string_view kCnErr = "（错误 ";
+            const size_t cp = trimmed.find(kCnErr);
+            if (cp != std::string::npos) {
+                size_t q = cp + kCnErr.size(); std::string num;
+                while (q < trimmed.size() && trimmed[q] >= '0' && trimmed[q] <= '9') num.push_back(trimmed[q++]);
+                if (!num.empty()) out_diag.code = num;
+            }
+        }
         if (out_diag.code.empty()) out_diag.code = "ECL";
         recognized = true;
+        // 快照 .e 编译没有 sourceMap，错误附带“字节偏移 N”；在可读性润色剥离偏移前先提取 handler_id + stmt_offset
+        // 实现精确行映射，避免多条相似语句退回前缀匹配时误定位到上一行（整合 PR #19）。
+        const size_t bp = trimmed.find("字节偏移 ");
+        if (bp != std::string::npos) {
+            constexpr std::string_view kSub = "子程序“";
+            const size_t sp = trimmed.find(kSub);
+            const size_t sq = sp == std::string::npos ? std::string::npos : trimmed.find("”", sp + kSub.size());
+            if (sq != std::string::npos && sq > sp + kSub.size()) {
+                const std::string sub_name = trimmed.substr(sp + kSub.size(), sq - sp - kSub.size());
+                uint32_t off = 0;
+                bool digits = false;
+                for (size_t i = bp + std::strlen("字节偏移 "); i < trimmed.size(); ++i) {
+                    if (trimmed[i] < '0' || trimmed[i] > '9') break;
+                    digits = true;
+                    off = off * 10u + static_cast<uint32_t>(trimmed[i] - '0');
+                }
+                if (digits) {
+                    const eobjparse::sections::Handler* fallback_h = nullptr;
+                    const eobjparse::sections::Handler* exact_h = nullptr;
+                    for (const auto& h : doc.raw.program.handlers) {
+                        if (h.name != sub_name) continue;
+                        if (!fallback_h) fallback_h = &h;
+                        if (std::ranges::find(h.code.offsets, off) != h.code.offsets.end()) {
+                            exact_h = &h;
+                            break;
+                        }
+                    }
+                    if (const auto* chosen = exact_h ? exact_h : fallback_h) {
+                        out_diag.handler_id = chosen->id;
+                        out_diag.target_kind = BuildDiagTargetKind::Statement;
+                        out_diag.stmt_offset = off;
+                    }
+                }
+            }
+        }
     }
     if (!recognized) {
         // 跳过 easycl check 的纯汇总行（例如 "语义: 程序集 1 / ... / 错误 0 / 警告 0" 或 "共 12 条警告/错误..."）
@@ -568,6 +614,89 @@ bool parse_easycl_diagnostic_line(const std::string& line,
     if (out_diag.code.empty()) out_diag.code = (out_diag.kind == 0) ? "ECL" : "ECW";
     out_diag.message = trim_ascii_ws(trimmed);
     if (out_diag.message.empty()) return false;
+
+    // 面向用户的报错/警告可读性润色：去掉底层字节偏移与英文内部异常，补全易懂中文提示
+    {
+        std::string& msg = out_diag.message;
+        auto replace_all = [](std::string& s, std::string_view from, std::string_view to) {
+            if (from.empty()) return;
+            size_t pos = 0;
+            while ((pos = s.find(from, pos)) != std::string::npos) {
+                s.replace(pos, from.size(), to);
+                pos += to.size();
+            }
+        };
+        // 1) 兼容旧版或外部工具输出的英文 "cannot compile saved statement in X (error N, symbol S)"
+        if (const size_t cc = msg.find("cannot compile saved statement in "); cc != std::string::npos) {
+            std::string sym;
+            if (const size_t sp = msg.find(", symbol ", cc); sp != std::string::npos) {
+                const size_t se = msg.find(')', sp + 9);
+                if (se != std::string::npos) sym = trim_ascii_ws(msg.substr(sp + 9, se - (sp + 9)));
+            }
+            const size_t end_paren = msg.find(')', cc);
+            std::string tail = (end_paren != std::string::npos) ? msg.substr(end_paren + 1) : std::string{};
+            std::string friendly;
+            if (out_diag.code == "27") {
+                friendly = sym.empty() ? "找不到指定的子程序名称（无法取子程序地址）"
+                                       : ("找不到子程序“" + sym + "”（无法取其地址，请检查拼写或所属程序集）");
+            } else if (out_diag.code == "30") {
+                friendly = sym.empty() ? "找不到指定的变量、窗口或组件"
+                                       : ("找不到变量、窗口或组件“" + sym + "”（请检查是否已定义）");
+            } else if (out_diag.code == "34") {
+                friendly = sym.empty() ? "找不到对象成员或属性"
+                                       : ("找不到对象成员或属性“" + sym + "”");
+            } else if (out_diag.code == "36") {
+                friendly = sym.empty() ? "找不到对象方法"
+                                       : ("找不到对象方法“" + sym + "”");
+            } else if (out_diag.code == "37") {
+                friendly = sym.empty() ? "找不到指定的命令、子程序或 DLL 命令"
+                                       : ("找不到命令、子程序或 DLL 命令“" + sym + "”（请检查拼写或支持库/模块引用）");
+            } else if (out_diag.code == "55") {
+                friendly = sym.empty() ? "找不到指定的常量或资源"
+                                       : ("找不到常量或资源“#" + sym + "”（请检查常量表、资源表或支持库）");
+            } else {
+                friendly = sym.empty() ? "该语句语法有误或无法编译" : ("语句中的符号“" + sym + "”无法解析");
+            }
+            msg = msg.substr(0, cc) + friendly + tail;
+        }
+        // 2) 精简“的待编译语句”与底层“字节偏移 N”为易懂中文
+        replace_all(msg, "的待编译语句（", "（");
+        replace_all(msg, "）出错，", "）：");
+        if (const size_t bp = msg.find("，字节偏移 "); bp != std::string::npos) {
+            size_t q = bp + std::strlen("，字节偏移 ");
+            while (q < msg.size() && msg[q] >= '0' && msg[q] <= '9') ++q;
+            msg.erase(bp, q - bp);
+        }
+        // 3) 重名变量警告润色（保留清晰语义）
+        if (out_diag.code == "D1008") {
+            replace_all(msg, "发现子程序“", "变量重名：子程序“");
+            replace_all(msg, "”中的参数或局部变量名称“", "”的参数或局部变量“");
+            replace_all(msg, "”与另一程序集变量重名", "”与程序集变量重名（子程序内将优先使用局部定义）");
+        }
+        // 4) 常见链接器英文错误补充人话说明
+        if (msg.find("LNK2019") != std::string::npos || msg.find("unresolved external symbol") != std::string::npos) {
+            if (msg.find("链接失败：") == std::string::npos) {
+                msg = "链接失败：找不到外部符号（通常缺少依赖静态库，或 DLL/静态库函数名、调用约定不匹配） — " + msg;
+            }
+        } else if (msg.find("LNK2005") != std::string::npos || msg.find("already defined in") != std::string::npos) {
+            if (msg.find("链接失败：") == std::string::npos) {
+                msg = "链接失败：符号重复定义（多个支持库或模块存在同名导出） — " + msg;
+            }
+        } else if (msg.find("LNK1104") != std::string::npos || msg.find("cannot open file") != std::string::npos) {
+            if (msg.find("链接失败：") == std::string::npos) {
+                msg = "链接失败：无法打开文件（请确认输出程序未在运行被占用，或静态库路径存在） — " + msg;
+            }
+        } else if (msg.find("LNK1120") != std::string::npos) {
+            if (msg.find("链接失败：") == std::string::npos) {
+                msg = "链接失败：存在未解析的外部符号，请先解决上方具体的 LNK2019 错误 — " + msg;
+            }
+        } else if (msg.find("undefined reference to") != std::string::npos) {
+            if (msg.find("链接失败：") == std::string::npos) {
+                msg = "链接失败：找不到引用的外部函数或符号（请检查静态库依赖与导出名） — " + msg;
+            }
+        }
+    }
+
     out_diag.project = doc.raw.userInfo.programName.empty() ? "新建程序" : doc.raw.userInfo.programName;
     resolve_diagnostic_location(doc, out_diag.handler_id, out_diag.stmt_offset, is_decl, out_diag);
     return true;

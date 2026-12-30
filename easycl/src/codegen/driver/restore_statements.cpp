@@ -172,11 +172,11 @@ void restoreHandler(const program::ProgramModel& model, program::Handler& handle
         if (!sourceBytes) return;
         try {
             if (sourceBytes > original.size() - at - 19)
-                throw std::runtime_error("invalid saved source length");
+                throw std::runtime_error("待编译语句文本长度损坏");
             const size_t comment = at + 13 + sourceBytes;
             const u32 commentBytes = ReadU32At(original, comment);
             if (commentBytes > original.size() - comment - 6)
-                throw std::runtime_error("invalid saved comment length");
+                throw std::runtime_error("待编译语句注释长度损坏");
             const size_t tokens = comment + 4 + commentBytes;
             if (original[tokens] != TokenByte(Token::NoCallTarget) ||
                 original[tokens + 1] != TokenByte(Token::ArgumentsEnd)) return;
@@ -208,18 +208,34 @@ void restoreHandler(const program::ProgramModel& model, program::Handler& handle
                     // Each saved row is compiled from its own text and the same declaration model.
                     const auto* loc = program::ResolveHandlerStatementLocation(
                         handler.id, static_cast<u32>(at), origins, sourceMap);
-                    const std::string where = loc ? loc->format() : ("字节偏移 " + std::to_string(at));
+                    std::string where;
+                    if (loc) {
+                        where = loc->format();
+                    } else {
+                        size_t stmtNo = 0;
+                        for (size_t idx = 0; idx < handler.code.offsets.size(); ++idx) {
+                            if (handler.code.offsets[idx] == static_cast<u32>(at)) {
+                                stmtNo = idx + 1;
+                                break;
+                            }
+                            if (handler.code.offsets[idx] < static_cast<u32>(at))
+                                stmtNo = idx + 1;
+                        }
+                        where = stmtNo > 0
+                            ? ("第 " + std::to_string(stmtNo) + " 条语句，字节偏移 " + std::to_string(at))
+                            : ("字节偏移 " + std::to_string(at));
+                    }
                     std::string stmt_text = utf8Source;
                     for (char& ch : stmt_text) { if (ch == 10 || ch == 13) ch = ' '; }
-                    errors.push_back("子程序“" + handler.name + "”的待编译语句（" +
-                                     where + "）出错，" + error.what() + "（语句：" + stmt_text + "）");
+                    errors.push_back("子程序“" + handler.name + "”（" + where + "）编译失败：" +
+                                     error.what() + "（语句：" + stmt_text + "）");
                     return;
                 }
             }
             edk::bytes::view result(record.data(), record.size());
             if (result.size() < 19 || result[0] != original[at] || EncodedRecordSize(result, 0) != result.size())
-                throw std::runtime_error("invalid compiled statement");
-            if (at < copied) throw std::runtime_error("overlapping saved statements");
+                throw std::runtime_error("语句编译输出结构无效");
+            if (at < copied) throw std::runtime_error("语句偏移重叠");
             rewritten.append(original.data() + copied, at - copied);
             const size_t begin = rewritten.size();
             if (pureComment || !commentBytes) {
@@ -236,8 +252,8 @@ void restoreHandler(const program::ProgramModel& model, program::Handler& handle
         } catch (const std::exception& e) {
             const auto* loc = program::ResolveHandlerStatementLocation(
                 handler.id, static_cast<u32>(at), origins, sourceMap);
-            const std::string where = loc ? (" at " + loc->format()) : (" at byte " + std::to_string(at));
-            throw std::runtime_error("saved statement in " + handler.name + where + ": " + e.what());
+            const std::string where = loc ? ("（" + loc->format() + "）") : ("（字节偏移 " + std::to_string(at) + "）");
+            throw std::runtime_error("子程序“" + handler.name + "”" + where + "语句数据异常：" + e.what());
         }
     };
 

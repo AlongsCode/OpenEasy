@@ -2015,9 +2015,18 @@ StatementTextError CheckStatementText(std::string_view rawText, bool assignmentA
             previous = Previous::Number;
         } else if (expectOperand && (name(ch) || ch == '#' || ch == '&')) {
             const auto start = at - 1;
-            while (at < source.size() && (name(source[at]) || digit(source[at])))
-                ++at;
+            while (at < source.size()) {
+                if (name(source[at]) || digit(source[at])) {
+                    ++at;
+                } else if (at + 1 < source.size() && source[at] == ':' && source[at + 1] == ':') {
+                    at += 2;
+                } else {
+                    break;
+                }
+            }
             const auto token = std::string_view(source).substr(start, at - start);
+            const auto qualSplit = token.find("::");
+            const auto bareToken = qualSplit == std::string_view::npos ? token : token.substr(qualSplit + 2);
             const bool logical = token == "真" || token == "假" || token == "true" || token == "false";
             const bool otherValue = ch == '#' || ch == '&' || logical;
             if (previous == Previous::MemberDot && memberBase != 0 && !otherValue) {
@@ -2056,11 +2065,11 @@ StatementTextError CheckStatementText(std::string_view rawText, bool assignmentA
                     if ((next != suffix.npos && suffix[next] == '(') ||
                         (next == suffix.npos && previous == Previous::Start && assignmentAllowed)) {
                         const bool declared = std::ranges::any_of(model.handlers, [&](const auto& handler) {
-                            return sameName(handler.name.c_str(), token);
+                            return sameName(handler.name.c_str(), bareToken);
                         }) || std::ranges::any_of(model.dllCommands, [&](const auto& dll) {
-                            return sameName(dll.name.c_str(), token);
+                            return sameName(dll.name.c_str(), bareToken);
                         });
-                        if (!declared && findLibraryName && findLibraryName(token, false, &nextCommand) == false)
+                        if (!declared && findLibraryName && findLibraryName(bareToken, false, &nextCommand) == false)
                             unresolved(37, token);
                     } else if (const auto* symbol = scope.FindBySourceName(token);
                         symbol && symbol->kind != SymbolKind::Type && symbol->kind != SymbolKind::Assembly) {
@@ -2078,12 +2087,14 @@ StatementTextError CheckStatementText(std::string_view rawText, bool assignmentA
                     }
                 } else if (ch == '#' && token.size() > 1 && resource && findLibraryName &&
                            std::ranges::none_of(resource->constants, [&](const auto& constant) {
-                               return sameName(constant.name.c_str(), token.substr(1));
-                           }) && findLibraryName(token.substr(1), true, nullptr) == false) {
+                               const auto cName = qualSplit == std::string_view::npos ? token.substr(1) : bareToken;
+                               return sameName(constant.name.c_str(), cName);
+                           }) && findLibraryName(qualSplit == std::string_view::npos ? token.substr(1) : bareToken, true, nullptr) == false) {
                     unresolved(55, token.substr(1));
                 } else if (ch == '&' && token.size() > 1 &&
                            std::ranges::none_of(model.handlers, [&](const auto& handler) {
-                               return sameName(handler.name.c_str(), token.substr(1));
+                               const auto sName = qualSplit == std::string_view::npos ? token.substr(1) : bareToken;
+                               return sameName(handler.name.c_str(), sName);
                            })) {
                     unresolved(27, token.substr(1));
                 }
@@ -2554,8 +2565,14 @@ void CheckStatements(const ProgramModel& model, const Handler& handler, const Sc
                 const char* category = unresolvedCode == 27 ? "子程序" : unresolvedCode == 30 ? "变量" :
                     unresolvedCode == 34 ? "对象成员" : unresolvedCode == 36 ? "对象成员命令" :
                     unresolvedCode == 55 ? "常量" : "命令／子程序／Dll命令调用";
+                const char* hint = unresolvedCode == 27 ? "（请检查子程序名称或所属程序集）" :
+                    unresolvedCode == 30 ? "（请检查变量是否已声明、作用域是否正确或拼写有误）" :
+                    unresolvedCode == 34 ? "（请检查数据类型成员名或组件属性名）" :
+                    unresolvedCode == 36 ? "（请检查对象类型或支持库）" :
+                    unresolvedCode == 55 ? "（请检查常量表、资源表或支持库引用）" :
+                    "（请检查拼写或所需支持库/模块引用）";
                 result.diagnostics.push_back(Error(std::to_string(unresolvedCode), where,
-                    std::string("找不到指定的") + category + "名称“" + unresolvedName + "”。"));
+                    std::string("找不到指定的") + category + "名称“" + unresolvedName + "”" + hint + "。"));
                 continue;
             }
         }
@@ -3351,8 +3368,8 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
             if (seenCmdErrors.emplace(handlerId, stmtOffset, slot, cmdId).second)
                 stmtDiags.push_back({handlerId, stmtOffset, true,
                     Diagnostic{Severity::Error, "10201",
-                        "命令" + cmdLabel + "在支持库“" + libDisplayName(slot, libMeta) +
-                        "”中不可用，请检查工程依赖和迁移结果。",
+                        "调用的命令" + cmdLabel + "在支持库“" + libDisplayName(slot, libMeta) +
+                        "”中不可用（支持库未加载、版本过旧或与 ERT 不兼容），请检查支持库配置和迁移结果。",
                         DiagnosticTargetKind::None, handlerId, 0, 0, -1}});
             return;
         }
@@ -3636,13 +3653,13 @@ std::vector<PlatformDiagnostic> CheckTargetPlatformSupport(
             return;
         }
         if (ert && findLibraryInfo && !libMeta) {
-            report("所属支持库“" + libDisplayName(slot, libMeta) + "”缺失或与 ERT 不兼容。");
+            report(" 所属的支持库“" + libDisplayName(slot, libMeta) + "”未加载、版本过旧或与 ERT 不兼容，请检查支持库配置。");
             return;
         }
         if (!dtMeta)
             return;
         if (dtMeta->state & edk::abi::Raw(edk::abi::DataTypeState::Error)) {
-            report("在支持库“" + libDisplayName(slot, libMeta) + "”中不可用，请检查工程依赖和迁移结果。");
+            report(" 在支持库“" + libDisplayName(slot, libMeta) + "”中不可用，请检查支持库依赖和迁移结果。");
             return;
         }
         if ((dtMeta->state & kWindowUnitFlag) && !availability.component(dtMeta->state)) {

@@ -1683,9 +1683,9 @@ int32_t ctx_menu_add(IdeApp& app, int32_t parent_id, const char* label, const ch
 ExtractedJumpSymbol extract_symbol_context_for_jump(std::string_view line, int32_t byte_pos, bool strict_hit);
 std::string extract_symbol_token_for_jump(std::string_view line, int32_t caret_byte);
 bool is_type_ref_decl_col(int32_t dk, int32_t col) noexcept;
-ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t explicit_byte, bool probe_only);
+ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t explicit_byte, bool probe_only, bool strict_click = false);
 bool probe_definition_at_row(const IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t explicit_byte = -1);
-bool jump_to_definition_at_row(IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t explicit_byte = -1);
+bool jump_to_definition_at_row(IdeApp& app, alg_widget ce, int32_t row, int32_t col, int32_t explicit_byte = -1, bool strict_click = false);
 std::string format_hover_tip_as_hint_doc(const core::HoverTipResult& res);
 bool show_context_help_cmd(IdeApp& app);
 // 按指定编辑器单元格/偏移显示上下文文档到提示面板（F1 与点击自动提示共用）

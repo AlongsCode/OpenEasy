@@ -213,7 +213,7 @@ namespace easyc::codegen
         void addCandidate(const T *&candidate, const T &found, std::string_view name)
         {
             if (candidate)
-                throw std::runtime_error("ambiguous saved-statement symbol: " + std::string(name));
+                throw std::runtime_error("名称“" + std::string(name) + "”存在多个同名定义，请使用 程序集名::名称 或 模块名::名称 明确指定");
             candidate = &found;
         }
 
@@ -457,8 +457,12 @@ namespace easyc::codegen
                 }
                 size_t selected = 0;
                 int command = -1;
+                size_t hiddenSelected = 0;
+                int hiddenCommand = -1;
                 size_t unavailableSlot = 0;
                 int unavailable = -1;
+                size_t hiddenUnavailableSlot = 0;
+                int hiddenUnavailable = -1;
                 for (size_t l = 0; l < ctx.libraries.size(); ++l)
                 {
                     if (!ctx.libraries[l]) continue;
@@ -468,9 +472,13 @@ namespace easyc::codegen
                     for (int i = 0; i < lib.m_nCmdCount; ++i)
                     {
                         const auto &c = lib.m_pBeginCmdInfo[i];
-                        // _尝试结束、_并发结束等结构化语句的尾命令在命令面板上隐藏。
+                        // _尝试结束、_并发结束等结构化语句的尾命令在命令面板上隐藏；
+                        // spec 已并入 ERT 的 9 个兼容隐藏命令在显式写 spec::命令 时允许兜底解析。
                         const bool structural = !l && c.m_wReserved && easyc::command::FindBuiltinCommand(0, static_cast<u32>(i));
-                        if (c.m_shtCategory == -1 || (!structural && abi::HasFlag(c.m_wState, abi::CommandState::Hidden)) ||
+                        const bool isHidden = abi::HasFlag(c.m_wState, abi::CommandState::Hidden);
+                        const bool isSpecCompatHidden = !qualifier.empty() && !structural && isHidden &&
+                            lib.m_szGuid && eobjparse::library_identity::matches(lib.m_szGuid, "A512548E76954B6E92C21055517615B0");
+                        if (c.m_shtCategory == -1 || (!structural && isHidden && !isSpecCompatHidden) ||
                             abi::HasFlag(c.m_wState, abi::CommandState::Error) || !sdkName(name, c, lib)) continue;
                         const auto unavailableType = [&](u32 type) {
                             const auto *dt = sdkRecord(ctx, project::TargetAvailability::signature_type(l, type));
@@ -482,8 +490,27 @@ namespace easyc::codegen
                             (c.m_nArgCount > 0 && c.m_pBeginArgInfo && std::any_of(c.m_pBeginArgInfo, c.m_pBeginArgInfo + c.m_nArgCount,
                                 [&](const auto &arg) { return unavailableType(arg.m_dtType); })))
                         {
-                            unavailableSlot = l;
-                            unavailable = unavailable == -1 ? i : -2;
+                            if (isSpecCompatHidden)
+                            {
+                                hiddenUnavailableSlot = l;
+                                hiddenUnavailable = hiddenUnavailable == -1 ? i : -2;
+                            }
+                            else
+                            {
+                                unavailableSlot = l;
+                                unavailable = unavailable == -1 ? i : -2;
+                            }
+                            continue;
+                        }
+                        if (isSpecCompatHidden)
+                        {
+                            if (hiddenCommand >= 0)
+                                hiddenCommand = -2;
+                            else
+                            {
+                                hiddenSelected = l;
+                                hiddenCommand = i;
+                            }
                             continue;
                         }
                         if (candidate || command >= 0)
@@ -494,9 +521,13 @@ namespace easyc::codegen
                 }
                 if (candidate)
                     return handlerCall(*candidate);
+                if (command < 0 && hiddenCommand >= 0)
+                    return sdkCall(ctx, hiddenSelected, hiddenCommand);
                 // 无可用候选时把唯一受限符号交给可达性检查，使诊断可以定位到使用它的语句。
                 if (command < 0 && unavailable >= 0)
                     return sdkCall(ctx, unavailableSlot, unavailable);
+                if (command < 0 && unavailable == -1 && hiddenUnavailable >= 0)
+                    return sdkCall(ctx, hiddenUnavailableSlot, hiddenUnavailable);
                 if (command < 0 && qualifier.empty())
                 {
                     // Classic window code can omit the receiver of a method on
@@ -677,6 +708,8 @@ namespace easyc::codegen
                 }
                 if (ctx.target.universal)
                     return std::nullopt;
+                // 先匹配所有可见顶层窗口名（0x52xxxxxx），再匹配当前窗口子控件/菜单，
+                // 避免“主窗口按钮与子窗口同名”（如 载入 (备份还原, , 假)）因窗体遍历顺序被误绑定到按钮。
                 for (const auto &f : ctx.resources.forms)
                 {
                     if (!callerIsImported && ctx.importedDecls && ctx.importedDecls->forms.contains(f.id))
@@ -688,6 +721,11 @@ namespace easyc::codegen
                         ref.type = f.id;
                         return ref;
                     }
+                }
+                for (const auto &f : ctx.resources.forms)
+                {
+                    if (!callerIsImported && ctx.importedDecls && ctx.importedDecls->forms.contains(f.id))
+                        continue;
                     if (f.record.assemblyId == ctx.handler.assembly || (a && a->owner == f.id))
                     {
                         for (const auto &u : f.units)
@@ -1137,33 +1175,39 @@ namespace easyc::codegen
                 const auto split = name_utf8.find("::");
                 const auto qualifier = split == std::string_view::npos ? std::string_view{} : name_utf8.substr(0, split);
                 const auto name = qualifier.empty() ? name_utf8 : name_utf8.substr(split + 2);
+                const bool callerIsImported = ctx.importedHandlers.contains(ctx.handler.id);
+                if (const auto *curAsm = ctx.program.FindAssembly(ctx.handler.assembly);
+                    curAsm && !curAsm->IsClass() &&
+                    (qualifier.empty() || (!callerIsImported && same(qualifier, curAsm->name))))
+                {
+                    for (const auto &h : ctx.program.handlers)
+                    {
+                        if (h.assembly == curAsm->id && same(name, h.name))
+                            return h.id;
+                    }
+                }
                 for (const auto &h : ctx.program.handlers)
                 {
                     if (!same(name, h.name)) continue;
                     const auto *a = ctx.program.FindAssembly(h.assembly);
-                    if (!a) continue;
+                    if (!a || (!a->IsOrdinary() && !a->IsWindow())) continue;
+                    const auto it = ctx.importedHandlers.find(h.id);
+                    const bool imported = (it != ctx.importedHandlers.end());
+                    const bool isPublic = imported && ctx.importedPublicHandlers
+                        ? ctx.importedPublicHandlers->contains(h.id)
+                        : h.IsPublic();
+                    if (imported && !isPublic && h.assembly != ctx.handler.assembly)
+                        continue;
                     if (qualifier.empty())
                     {
-                        if ((a->IsOrdinary() || (a->IsWindow() && h.assembly == ctx.handler.assembly)) &&
-                            (h.assembly == ctx.handler.assembly || h.IsPublic() || !ctx.importedHandlers.contains(h.id)))
-                            return h.id;
+                        return h.id;
                     }
-                    else if (a->IsOrdinary() || a->IsWindow())
-                    {
-                        const auto it = ctx.importedHandlers.find(h.id);
-                        const bool imported = (it != ctx.importedHandlers.end());
-                        const bool isPublic = imported && ctx.importedPublicHandlers
-                            ? ctx.importedPublicHandlers->contains(h.id)
-                            : h.IsPublic();
-                        if (imported && !isPublic)
-                            continue;
-                        if (imported
-                                ? matchesModuleQualifier(ctx, h.id, it->second,
-                                                         ctx.importedDecls ? &ctx.importedDecls->handlerAliases : nullptr,
-                                                         qualifier)
-                                : same(qualifier, a->name))
-                            return h.id;
-                    }
+                    if (imported
+                            ? matchesModuleQualifier(ctx, h.id, it->second,
+                                                     ctx.importedDecls ? &ctx.importedDecls->handlerAliases : nullptr,
+                                                     qualifier)
+                            : same(qualifier, a->name))
+                        return h.id;
                 }
                 return std::nullopt;
             }
@@ -1237,6 +1281,55 @@ namespace easyc::codegen
                 visit(visit, row.receiver);
                 for (const auto& arg : row.arguments) visit(visit, arg);
             }
+        }
+        std::string formatSavedStatementError(int errorCode, std::string_view symbol, std::string_view detail)
+        {
+            const std::string sym(symbol);
+            std::string msg;
+            switch (errorCode)
+            {
+            case 27:
+                msg = sym.empty()
+                    ? "找不到指定的子程序名称（无法获取子程序地址，请检查拼写或所属程序集）"
+                    : "找不到子程序“" + sym + "”（无法获取子程序地址，请检查拼写、所属程序集或模块引用）";
+                break;
+            case 30:
+                msg = sym.empty()
+                    ? "找不到指定的变量、窗口或组件名称（请检查是否已定义）"
+                    : "找不到变量、窗口或组件“" + sym + "”（请检查是否已声明、作用域是否正确或拼写有误）";
+                break;
+            case 34:
+                msg = sym.empty()
+                    ? "找不到指定的对象成员或属性"
+                    : "找不到对象成员或属性“" + sym + "”（请检查自定义数据类型成员名或组件属性名）";
+                break;
+            case 36:
+                msg = sym.empty()
+                    ? "找不到指定的对象方法"
+                    : "找不到对象方法“" + sym + "”（请检查对象类型或所属支持库）";
+                break;
+            case 37:
+                msg = sym.empty()
+                    ? "找不到指定的命令、子程序或 DLL 命令"
+                    : "找不到命令、子程序或 DLL 命令“" + sym + "”（请检查拼写，或确认所需支持库/模块已引用）";
+                break;
+            case 55:
+                msg = sym.empty()
+                    ? "找不到指定的常量或资源名称"
+                    : "找不到常量或资源“#" + sym + "”（请检查常量表、资源表或支持库引用）";
+                break;
+            default:
+                if (!detail.empty())
+                    msg = std::string(detail);
+                else if (!sym.empty())
+                    msg = "语句中的符号“" + sym + "”无法解析或语法有误";
+                else
+                    msg = "语句语法有误或无法编译";
+                break;
+            }
+            if (errorCode > 0)
+                msg += "（错误 " + std::to_string(errorCode) + "）";
+            return msg;
         }
     } // namespace
 
@@ -1380,7 +1473,7 @@ namespace easyc::codegen
                                        const ImportedDeclarationVisibility* importedDecls)
     {
         if (source.find('\0') != std::string_view::npos)
-            throw std::runtime_error("cannot compile saved statement in " + handler.name + " (error 0, symbol )");
+            throw std::runtime_error("语句包含非法空字符，无法编译");
 
         Names names{program, handler, resources, libraries, charset, importedHandlers, importedPublicHandlers, importedDecls, target, {}, controls};
         EasyclStatementCompileEnv env(names);
@@ -1406,13 +1499,12 @@ namespace easyc::codegen
                 throw std::runtime_error(std::string(target.android ? "Android" : "Linux") + " 目标下找不到名称“" + names.lastName +
                     "”。引用 Win32 窗口或组件时，请为代码设置 Windows 启用条件。");
             const std::string &symbol = !compiled.failing_symbol.empty() ? compiled.failing_symbol : names.lastName;
-            throw std::runtime_error("cannot compile saved statement in " + handler.name +
-                                     " (error " + std::to_string(compiled.error_code) + ", symbol " + symbol + ")");
+            throw std::runtime_error(formatSavedStatementError(compiled.error_code, symbol, compiled.error_message));
         }
 
         edk::bytes result = std::move(compiled.record);
         if (result.size() < 7)
-            throw std::runtime_error("cannot compile saved statement in " + handler.name + " (error 0, symbol )");
+            throw std::runtime_error("语句编译结果不完整，请检查该行语法");
         const u32 cmd = ReadU32At(result, 1);
         const u16 lib = ReadU16At(result, 5);
         u16 key = (lib == 0u) ? compiled.syntax_key : u16{0};
@@ -1421,7 +1513,7 @@ namespace easyc::codegen
             key = libraries[lib]->m_pBeginCmdInfo[cmd].m_wReserved;
         const u8 tag = (lib == 0u) ? easy_lang::statement_tag_for_syntax_key(key) : u8{0x6a};
         if (tag != originalTag)
-            throw std::runtime_error("saved statement changes block structure in " + handler.name);
+            throw std::runtime_error("该语句改变了原有代码块结构，请重新编辑并保存该行");
         if (names.referencedControl) lowerControlProperties(names, result, key);
         result[0] = tag;
         return result;

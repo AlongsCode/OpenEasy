@@ -227,6 +227,87 @@ int run_nonwin_projects_verify(IdeApp& app, const char* shot_dir_utf8) {
         req(cond_ok, "条件编译置灰切换、跨页 DLL 定义跳转与多定义歧义拦截");
     }
 
+    // 7. 代码页右键/偏移精准跳转到定义处（常量 / 图片资源 / 全局变量 / 局部变量 / 数据类型及成员 / 支持库常量）
+    {
+        core::IdeProjectDoc doc; core::CodeCommitResult cr;
+        bool ready = core::create_new_project(core::ProjectTemplateKind::WinConsole, "右键定义跳转", current_core_meta(app), doc) &&
+            core::commit_constants_source(doc.raw, edk::ids::ResourceKind::Constant, ".常量 常量_标题, \"你好\"\n", cr) &&
+            core::commit_globals_source(doc.raw, ".全局变量 全局_计数, 整数型\n", app.sdk_meta, cr) &&
+            core::commit_datatypes_source(doc.raw, ".数据类型 用户配置\n    .成员 端口, 整数型\n", app.sdk_meta, cr);
+        if (ready) {
+            eobjparse::sections::ResourceConstant pic;
+            pic.id = 0x18009901u;
+            pic.name = "图标_主";
+            pic.kind = edk::ids::ResourceKind::Picture;
+            pic.rawValue = {0x89u, 0x50u, 0x4Eu, 0x47u};
+            doc.raw.resource.constants.push_back(std::move(pic));
+            ready = core::commit_assembly_source(doc.raw, 0,
+                ".程序集 程序集1\n"
+                ".程序集变量 集_缓存, 文本型\n"
+                ".子程序 _启动子程序, 整数型\n"
+                ".局部变量 局_配置, 用户配置, , \"2\"\n"
+                ".局部变量 局_字节, 字节集\n"
+                "局_配置 [1].端口 ＝ 全局_计数\n"
+                "集_缓存 ＝ #常量_标题 ＋ #换行符\n"
+                "局_字节 ＝ #图标_主\n"
+                "返回 (0)\n", app.sdk_meta, cr);
+        }
+        bool jump_ok = false;
+        if (ready) {
+            install_project_doc(app, std::move(doc), true, false);
+            const auto main_ed = app.active_code_editor();
+            auto active_key = [&]() -> std::string {
+                const alg_widget aed = app.active_code_editor();
+                for (const auto& d : app.doc_list) {
+                    if (d.editor && d.editor == aed) return d.key;
+                }
+                return {};
+            };
+            auto find_row = [](alg_widget page, int kind, std::string_view needle) -> int32_t {
+                for (int32_t r = 0; r < algui_code_editor_row_count(page); ++r) {
+                    if (kind >= 0 && algui_code_editor_row_decl_kind(page, r) != kind) continue;
+                    const char* s = algui_code_editor_cell_text(page, r, 0);
+                    if (s && std::string_view(s).contains(needle)) return r;
+                }
+                return -1;
+            };
+            const int32_t r_local = find_row(main_ed, ALGUI_CODE_DECL_LOCAL, "局_配置");
+            const int32_t r_cfg = find_row(main_ed, ALGUI_CODE_DECL_NONE, "局_配置 [1].端口");
+            const int32_t r_const = find_row(main_ed, ALGUI_CODE_DECL_NONE, "#常量_标题");
+            const int32_t r_res = find_row(main_ed, ALGUI_CODE_DECL_NONE, "#图标_主");
+            if (r_local >= 0 && r_cfg >= 0 && r_const >= 0 && r_res >= 0) {
+                const std::string s_cfg = algui_code_editor_cell_text(main_ed, r_cfg, 0);
+                const std::string s_const = algui_code_editor_cell_text(main_ed, r_const, 0);
+                const std::string s_res = algui_code_editor_cell_text(main_ed, r_res, 0);
+                // 声明行类型列 -> 数据类型
+                const bool ok_type = jump_to_definition_at_row(app, main_ed, r_local, 1, -1, false) &&
+                                     active_key() == "code:datatypes";
+                open_doc_by_key(app, "code:main");
+                // 数组成员 a[1].端口 -> 数据类型成员
+                const bool ok_mem = jump_to_definition_at_row(app, main_ed, r_cfg, 0, static_cast<int32_t>(s_cfg.find("端口")), false) &&
+                                    active_key() == "code:datatypes";
+                open_doc_by_key(app, "code:main");
+                // 全局变量（非行首 token，右键精准偏移）
+                const bool ok_glob = jump_to_definition_at_row(app, main_ed, r_cfg, 0, static_cast<int32_t>(s_cfg.find("全局_计数")), false) &&
+                                     active_key() == "code:globals";
+                open_doc_by_key(app, "code:main");
+                // 工程常量 #常量_标题
+                const bool ok_const = jump_to_definition_at_row(app, main_ed, r_const, 0, static_cast<int32_t>(s_const.find("常量_标题")), false) &&
+                                      active_key() == "code:constants";
+                open_doc_by_key(app, "code:main");
+                // 图片资源 #图标_主 -> code:resources
+                const bool ok_res = jump_to_definition_at_row(app, main_ed, r_res, 0, static_cast<int32_t>(s_res.find("图标_主")), false) &&
+                                    active_key() == "code:resources";
+                open_doc_by_key(app, "code:main");
+                // 局部变量 & 支持库常量 #换行符
+                const bool ok_loc = jump_to_definition_at_row(app, main_ed, r_cfg, 0, static_cast<int32_t>(s_cfg.find("局_配置")), false);
+                const bool ok_sdk_c = jump_to_definition_at_row(app, main_ed, r_const, 0, static_cast<int32_t>(s_const.find("换行符")), false);
+                jump_ok = ok_type && ok_mem && ok_glob && ok_const && ok_res && ok_loc && ok_sdk_c;
+            }
+        }
+        req(jump_ok, "代码页右键精准跳转到定义处（常量/图片资源/全局变量/局部变量/数据类型及成员/支持库常量）");
+    }
+
     fs::remove_all(temp_dir, ec);
     std::printf("\n[verify-nonwin] RESULT=%s\n", ctx.ok ? "PASS" : "FAIL");
     return ctx.ok ? 0 : 1;

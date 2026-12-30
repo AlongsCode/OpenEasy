@@ -867,14 +867,18 @@ void apply_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab,
         }
         return false;
     });
+    auto is_saved_stmt_diag = [](const std::string& m) {
+        return m.find("的待编译语句") != std::string::npos ||
+               (m.find("子程序“") != std::string::npos && m.find("（语句：") != std::string::npos);
+    };
     std::vector<core::BuildDiagnostic> kept;
     kept.reserve(merged.size());
     for (auto& d : merged) {
-        if (d.message.find("的待编译语句") != std::string::npos) {
+        if (is_saved_stmt_diag(d.message)) {
             bool has_real = false;
             for (const auto& o : merged) {
                 if (&o != &d && o.kind == 0 && o.line == d.line &&
-                    o.message.find("的待编译语句") == std::string::npos) {
+                    !is_saved_stmt_diag(o.message)) {
                     has_real = true;
                     break;
                 }
@@ -967,7 +971,8 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
                 continue;
             }
         }
-        if (d.message.find("的待编译语句（") != std::string::npos) {
+        if (d.message.find("的待编译语句（") != std::string::npos ||
+            (d.message.find("子程序“") != std::string::npos && d.message.find("（语句：") != std::string::npos)) {
             auto map_stmt = [&](int32_t sl) -> int32_t {
                 if (sl > 0 && static_cast<size_t>(sl) < emap_cached.size() &&
                     emap_cached[static_cast<size_t>(sl)] > 0) {
@@ -1020,14 +1025,19 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
                     }
                     const std::string_view want = trimv(stmt_n);
                     if (sub_row >= 0 && !want.empty()) {
-                        for (int32_t r = sub_row + 1; r < sub_end; ++r) {
-                            if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) continue;
-                            const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
-                            if (!t) continue;
-                            std::string_view tv2 = trimv(t);
-                            if (tv2 == want || (want.size() >= 12 && tv2.size() >= 12 && tv2.substr(0, 12) == want.substr(0, 12))) {
-                                row = r;
-                                break;
+                        for (int32_t pass = 0; pass < 2 && row < 0; ++pass) {
+                            for (int32_t r = sub_row + 1; r < sub_end; ++r) {
+                                if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) continue;
+                                const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
+                                if (!t) continue;
+                                std::string_view tv2 = trimv(t);
+                                const bool exact = tv2 == want;
+                                const bool prefix = want.size() >= 12 && tv2.size() >= 12 &&
+                                                    tv2.substr(0, 12) == want.substr(0, 12);
+                                if ((pass == 0 && exact) || (pass == 1 && !exact && prefix)) {
+                                    row = r;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -2560,7 +2570,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
 
     algui_code_editor_on_ctrl_click(ce, [](alg_widget ed, int32_t row, int32_t col,
                                            int32_t byte_offset, void* u) -> int32_t {
-        return jump_to_definition_at_row(*static_cast<IdeApp*>(u), ed, row, col, byte_offset) ? 1 : 0;
+        return jump_to_definition_at_row(*static_cast<IdeApp*>(u), ed, row, col, byte_offset, true) ? 1 : 0;
     }, &app);
 }
 

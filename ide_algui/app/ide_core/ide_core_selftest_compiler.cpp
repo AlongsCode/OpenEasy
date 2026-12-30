@@ -154,10 +154,32 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
             }
         }
         BuildDiagnostic d; std::string clean;
-        req(all_ok &&
+        // 校验中文错误润色（新格式、旧英文格式与链接器错误）
+        BuildDiagnostic d_cn{}, d_en{}, d_lnk{};
+        std::string c_cn, c_en, c_lnk;
+        const bool p_cn = parse_easycl_diagnostic_line(
+            "子程序“导出函数”（第 2 条语句，字节偏移 80）编译失败：找不到子程序“DownCallback”（错误 27）（语句：调用 (&DownCallback)）",
+            ddoc, d_cn, c_cn);
+        const bool p_en = parse_easycl_diagnostic_line(
+            "子程序“导出函数”的待编译语句（字节偏移 80）出错，cannot compile saved statement in 导出函数 (error 27, symbol DownCallback)（语句：调用 (&DownCallback)）",
+            ddoc, d_en, c_en);
+        const bool p_lnk = parse_easycl_diagnostic_line(
+            "error LNK2019: unresolved external symbol _foo referenced in function _bar",
+            ddoc, d_lnk, c_lnk);
+        const bool human_ok =
+            p_cn && d_cn.kind == 0 && d_cn.code == "27" &&
+            d_cn.handler_id == 0x04010006u && d_cn.target_kind == BuildDiagTargetKind::Statement && d_cn.stmt_offset == 80u &&
+            d_cn.message.find("字节偏移") == std::string::npos &&
+            d_cn.message.find("找不到子程序") != std::string::npos &&
+            p_en && d_en.kind == 0 && d_en.code == "27" &&
+            d_en.handler_id == 0x04010006u && d_en.target_kind == BuildDiagTargetKind::Statement && d_en.stmt_offset == 80u &&
+            d_en.message.find("cannot compile saved statement") == std::string::npos &&
+            d_en.message.find("找不到子程序") != std::string::npos &&
+            p_lnk && d_lnk.kind == 0 && d_lnk.message.find("链接失败：") != std::string::npos;
+        req(all_ok && human_ok &&
             !parse_easycl_diagnostic_line("语义：程序集 1 / 子程序 7 / 语句 58 / 错误 0 / 警告 0", ddoc, d, clean) &&
             !parse_easycl_diagnostic_line("共 2 条错误，已显示 2 条。", ddoc, d, clean),
-            "easycl 诊断行解析（声明标签/偏移/汇总行过滤）");
+            "easycl 诊断行解析与可读性润色（声明标签/偏移/英文润色/汇总行过滤）");
     }
 
     // 0x0D PackageInfo1（易包完全由 .属性 易包 控制；备注中的逗号绝不误拆为易包）

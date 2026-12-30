@@ -231,5 +231,38 @@ int main() {
     if (!decF || decF->front().arguments[1].accessors.size() != 2 ||
         decF->front().arguments[1].accessors[1].owner != 0x00020004u) return 26;
 
+    // 6. 跨窗口程序集取子程序地址 (&DownCallback)、spec 隐藏兼容命令 (spec::延迟) 与中文错误提示
+    {
+        auto& wa2 = wm.assemblies.emplace_back(); wa2.id = 0x19000002u; wa2.owner = 0x52000002u; wa2.name = "窗口程序集_下载";
+        auto& cb = wm.handlers.emplace_back(); cb.id = 0x04000020u; cb.assembly = wa2.id; cb.name = "DownCallback";
+        auto& passAddr = wm.handlers.emplace_back(); passAddr.id = 0x04000021u; passAddr.assembly = wa2.id; passAddr.name = "下载文件";
+        passAddr.argumentVariables.push_back({.id = 0x05000010u, .type = abi::sdt_sub_ptr, .name = "回调"});
+        auto decAddr = program::DecodeStatementStream(cw("下载文件 (&DownCallback)"), text::Charset::Utf8);
+        if (!decAddr || decAddr->empty() || decAddr->front().arguments.empty() ||
+            decAddr->front().arguments[0].id != cb.id) return 27;
+
+        // spec 的隐藏兼容命令在显式写 spec::延迟 时允许解析，不带限定时不参与未限定解析
+        abi::cmd_info specWait{}; specWait.m_szName = "延迟"; specWait.m_shtCategory = 1;
+        specWait.m_wState = abi::CommandState::Hidden;
+        abi::lib_info specLib{}; specLib.m_szGuid = "A512548E76954B6E92C21055517615B0";
+        specLib.m_nLanguage = abi::lang::utf8; specLib.m_nCmdCount = 1; specLib.m_pBeginCmdInfo = &specWait;
+        wm.libraries.push_back({.file = "spec", .guid = "A512548E76954B6E92C21055517615B0"});
+        wLibs.push_back(&specLib);
+        const auto sp = cw("spec::延迟 ()");
+        if (ReadU16At(sp, 5) != 3 || ReadU32At(sp, 1) != 0) return 28;
+        bool unqualifiedRejected = false;
+        try { (void)cw("延迟 ()"); } catch (const std::runtime_error& e) {
+            const std::string_view msg(e.what());
+            unqualifiedRejected = msg.contains("找不到") && !msg.contains("cannot compile saved statement");
+        }
+        if (!unqualifiedRejected) return 29;
+        bool missingAddrCn = false;
+        try { (void)cw("下载文件 (&不存在的回调)"); } catch (const std::runtime_error& e) {
+            const std::string_view msg(e.what());
+            missingAddrCn = msg.contains("找不到子程序") && msg.contains("不存在的回调") && msg.contains("错误 27");
+        }
+        if (!missingAddrCn) return 30;
+    }
+
     std::cout << "saved_statement_tests PASS\n";
 }

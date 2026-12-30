@@ -861,7 +861,8 @@ const SdkCommandMeta* SdkMetadataIndex::find_global_command(std::string_view spe
                                                             bool* out_ambiguous) const {
     if (out_ambiguous) *out_ambiguous = false;
     const CallName key(spelling);
-    const auto [first, end] = global_commands_.equal_range(to_lower_ascii(key.name));
+    const std::string low_name = to_lower_ascii(key.name);
+    const auto [first, end] = global_commands_.equal_range(low_name);
     const SdkCommandMeta* match = nullptr;
     bool unavailable = false;
     for (auto it = first; it != end; ++it) {
@@ -874,6 +875,34 @@ const SdkCommandMeta* SdkMetadataIndex::find_global_command(std::string_view spe
             return nullptr;
         }
         match = &cmd;
+    }
+    if (!match && !key.source.empty()) {
+        // 显式指定 支持库名::命令（如 spec::调试输出、spec::延迟）时，兜底匹配该库中的隐藏兼容命令
+        auto hidden_os_available = [&](const SdkCommandMeta& cmd) {
+            if (cmd.ui_unavailable || cmd.category == -1 ||
+                edk::abi::HasFlag(cmd.state, edk::abi::CommandState::Error)) return false;
+            if (const auto* lib = find_library_info(cmd.library_slot); cmd.library_slot && lib) {
+                if (!library_supports_os(*lib, os)) return false;
+                if (!cmd.explicit_os_mask && !(cmd.state & edk::abi::cmd_os(edk::abi::os_all))) return true;
+            }
+            return is_command_supported_on_os(cmd, os, has_live_lib_info(cmd.library_slot));
+        };
+        for (const auto& cmd : commands_) {
+            if (!cmd.hidden || cmd.category == -1 ||
+                edk::abi::HasFlag(cmd.state, edk::abi::CommandState::Error)) continue;
+            const auto* lib = find_library_info(cmd.library_slot);
+            if (!lib || !eobjparse::library_identity::matches(lib->guid, "A512548E76954B6E92C21055517615B0")) continue;
+            if (!matches_library(cmd.library_slot, key.source)) continue;
+            if (to_lower_ascii(cmd.name) != low_name &&
+                (cmd.english.empty() || to_lower_ascii(cmd.english) != low_name)) continue;
+            if (!hidden_os_available(cmd)) { unavailable = true; continue; }
+            if (match) {
+                if (out_ambiguous) *out_ambiguous = true;
+                if (diagnostic) *diagnostic = "命令“" + std::string(spelling) + "”有多个定义，请使用 支持库名::命令。";
+                return nullptr;
+            }
+            match = &cmd;
+        }
     }
     if (!match && unavailable && diagnostic)
         *diagnostic = "命令「" + std::string(spelling) + "」不支持当前 " +
@@ -1029,7 +1058,8 @@ const SdkCommandMeta* SdkMetadataIndex::find_global_command_in_slot(uint16_t lib
     if (out_unavailable) *out_unavailable = false;
     const std::string_view bare = trim_ascii_sv(bare_name_utf8);
     if (bare.empty()) return nullptr;
-    const auto [first, end] = global_commands_.equal_range(to_lower_ascii(bare));
+    const std::string low_bare = to_lower_ascii(bare);
+    const auto [first, end] = global_commands_.equal_range(low_bare);
     for (auto it = first; it != end; ++it) {
         const auto& cmd = commands_[it->second];
         if (cmd.library_slot != lib_slot) continue;
@@ -1038,6 +1068,29 @@ const SdkCommandMeta* SdkMetadataIndex::find_global_command_in_slot(uint16_t lib
             continue;
         }
         return &cmd;
+    }
+    if (const auto* slot_lib = find_library_info(lib_slot);
+        slot_lib && eobjparse::library_identity::matches(slot_lib->guid, "A512548E76954B6E92C21055517615B0")) {
+        for (const auto& cmd : commands_) {
+            if (cmd.library_slot != lib_slot || !cmd.hidden || cmd.category == -1 ||
+                cmd.ui_unavailable || edk::abi::HasFlag(cmd.state, edk::abi::CommandState::Error)) {
+                continue;
+            }
+            if (to_lower_ascii(cmd.name) != low_bare &&
+                (cmd.english.empty() || to_lower_ascii(cmd.english) != low_bare)) {
+                continue;
+            }
+            bool avail = true;
+            if (!library_supports_os(*slot_lib, os)) avail = false;
+            else if (cmd.explicit_os_mask || (cmd.state & edk::abi::cmd_os(edk::abi::os_all))) {
+                avail = is_command_supported_on_os(cmd, os, has_live_lib_info(cmd.library_slot));
+            }
+            if (!avail) {
+                if (out_unavailable) *out_unavailable = true;
+                continue;
+            }
+            return &cmd;
+        }
     }
     return nullptr;
 }

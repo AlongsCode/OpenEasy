@@ -795,9 +795,13 @@ std::optional<easy_lang::ResolvedReference> IdeStatementCompileEnv::find_referen
                     }
                 }
             } else {
-                // 先匹配窗口名 f.name 返回 Form ID (0x52xxxxxx)，避免同名根单元 units[0] 抢先返回
-                // 0x06xxxxxx/窗口SDK类型 导致 `_启动窗口.子控件` / `_启动窗口.程序集变量` 无法走 Form 成员查找。
+                // 先匹配顶层窗口名返回 Form ID (0x52xxxxxx)，避免同名根单元 units[0] 或与子窗口同名的按钮
+                // （如主窗口按钮“备份还原”与子窗口“备份还原”）抢先返回控件类型导致 载入(备份还原,,假) 误绑定。
                 if (f.name == name_utf8) return easy_lang::ResolvedReference{f.id, f.id};
+                if (const auto vfit = sym.visible_forms_by_name.find(name_key);
+                    vfit != sym.visible_forms_by_name.end()) {
+                    return easy_lang::ResolvedReference{vfit->second->id, vfit->second->id};
+                }
                 if (const auto uit = fi.units_by_name.find(name_key); uit != fi.units_by_name.end()) {
                     return easy_lang::ResolvedReference{uit->second->id, uit->second->dataType};
                 }

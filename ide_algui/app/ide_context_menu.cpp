@@ -228,12 +228,24 @@ ExtractedJumpSymbol extract_symbol_context_for_jump(std::string_view line, int32
         out.display = "&" + out.bare;
     } else {
         out.display = out.bare;
-        // 检查左侧是否存在点号限定符 (lhs.rhs)
+        // 检查左侧是否存在点号限定符 (lhs.rhs 或 lhs[i].rhs)
         size_t q = beg;
         while (q > 0 && (line[q - 1] == ' ' || line[q - 1] == '\t')) --q;
         if (q > 0 && line[q - 1] == '.') {
             --q;
             while (q > 0 && (line[q - 1] == ' ' || line[q - 1] == '\t')) --q;
+            while (q > 0 && line[q - 1] == ']') {
+                int depth = 0;
+                while (q > 0) {
+                    --q;
+                    if (line[q] == ']') ++depth;
+                    else if (line[q] == '[') {
+                        --depth;
+                        if (depth == 0) break;
+                    }
+                }
+                while (q > 0 && (line[q - 1] == ' ' || line[q - 1] == '\t')) --q;
+            }
             if (q > 0) {
                 const size_t q_end = q;
                 size_t q_beg = q;
@@ -280,7 +292,8 @@ bool is_type_ref_decl_col(int32_t dk, int32_t col) noexcept {
 
 ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
                                             int32_t row, int32_t col,
-                                            int32_t explicit_byte, bool probe_only) {
+                                            int32_t explicit_byte, bool probe_only,
+                                            bool strict_click) {
     ResolvedDefTarget res{};
     if (!ce || row < 0) return res;
     const int32_t eff_col = std::max(0, col);
@@ -295,24 +308,40 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
     if (!raw_text) raw_text = algui_code_editor_cell_text(ce, row, eff_col);
     if (!raw_text || !raw_text[0]) return res;
 
+    const auto trim_ws = [](std::string_view sv) -> std::string_view {
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+            sv.remove_prefix(1);
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+            sv.remove_suffix(1);
+        return sv;
+    };
+    const auto same_name = [&](std::string_view a, std::string_view b) -> bool {
+        const auto ta = trim_ws(a);
+        const auto tb = trim_ws(b);
+        return !ta.empty() && !tb.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(ta, tb);
+    };
+
     const int32_t dk = algui_code_editor_row_decl_kind(ce, row);
-    const bool strict_hit = probe_only || (explicit_byte >= 0);
+    const bool strict_hit = probe_only || strict_click;
 
     ExtractedJumpSymbol sym{};
     bool type_ref_only = false;
     if (dk == ALGUI_CODE_DECL_NONE) {
-        sym = extract_symbol_context_for_jump(raw_text, caret_b, strict_hit);
+        if (caret_b >= 0) {
+            sym = extract_symbol_context_for_jump(raw_text, caret_b, /*strict_hit=*/true);
+            if (sym.bare.empty() && !strict_hit) {
+                sym = extract_symbol_context_for_jump(raw_text, caret_b, /*strict_hit=*/false);
+            }
+        } else {
+            sym = extract_symbol_context_for_jump(raw_text, -1, strict_hit);
+        }
     } else {
         if (is_type_ref_decl_col(dk, eff_col)) {
             type_ref_only = true;
-            sym.bare = raw_text;
-            while (!sym.bare.empty() && (sym.bare.front() == ' ' || sym.bare.front() == '\t')) sym.bare.erase(sym.bare.begin());
-            while (!sym.bare.empty() && (sym.bare.back() == ' ' || sym.bare.back() == '\t')) sym.bare.pop_back();
+            sym.bare.assign(trim_ws(raw_text));
             sym.display = sym.bare;
         } else if (!strict_hit) {
-            sym.bare = raw_text;
-            while (!sym.bare.empty() && (sym.bare.front() == ' ' || sym.bare.front() == '\t')) sym.bare.erase(sym.bare.begin());
-            while (!sym.bare.empty() && (sym.bare.back() == ' ' || sym.bare.back() == '\t')) sym.bare.pop_back();
+            sym.bare.assign(trim_ws(raw_text));
             sym.display = sym.bare;
         } else {
             return res; // Ctrl+悬停在声明名/备注/勾选列上不触发自跳转
@@ -360,11 +389,11 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
             if (rdk == ALGUI_CODE_DECL_SUB) break;
             if (rdk == ALGUI_CODE_DECL_PARAM || rdk == ALGUI_CODE_DECL_LOCAL) {
                 const char* c0 = algui_code_editor_cell_text(ce, r, 0);
-                if (c0 && name == c0) {
+                if (c0 && same_name(name, c0)) {
                     if (inactive(ce, r)) { excluded = true; continue; }
                     if (out_type) {
                         const char* c1 = algui_code_editor_cell_text(ce, r, 1);
-                        *out_type = c1 ? c1 : "";
+                        *out_type = c1 ? std::string(trim_ws(c1)) : "";
                     }
                     return r;
                 }
@@ -383,16 +412,16 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
             if (rdk == ALGUI_CODE_DECL_NONE || rdk == ALGUI_CODE_DECL_ATTRIBUTE ||
                 rdk == ALGUI_CODE_DECL_DLL_LIB || rdk == ALGUI_CODE_DECL_DLL_API ||
                 rdk == ALGUI_CODE_DECL_DLL_PARAM) continue;
-            if (const_only && rdk != ALGUI_CODE_DECL_CONSTANT) continue;
+            if (const_only && rdk != ALGUI_CODE_DECL_CONSTANT && rdk != ALGUI_CODE_DECL_RESOURCE) continue;
             if (sub_only && rdk != ALGUI_CODE_DECL_SUB) continue;
             if (skip_sub_locals && (rdk == ALGUI_CODE_DECL_PARAM || rdk == ALGUI_CODE_DECL_LOCAL)) continue;
             const char* c0 = algui_code_editor_cell_text(ed, r, 0);
-            if (c0 && name == c0) {
+            if (c0 && same_name(name, c0)) {
                 if (inactive(ed, r)) { excluded = true; continue; }
                 if (match >= 0) { conflict = true; return -1; }
                 if (out_type) {
                     const char* c1 = algui_code_editor_cell_text(ed, r, 1);
-                    *out_type = c1 ? c1 : "";
+                    *out_type = c1 ? std::string(trim_ws(c1)) : "";
                 }
                 if (rdk != ALGUI_CODE_DECL_SUB && rdk != ALGUI_CODE_DECL_DLL_CMD) return r;
                 match = r;
@@ -415,38 +444,7 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
 
     // 0) 声明行类型/基类列跳转（自定义数据类型 / 类模块 / 窗体）
     if (type_ref_only) {
-        if (app.has_loaded_project) {
-            const auto& prog = app.project_doc.raw.program;
-            for (const auto& dt : prog.dataTypes) {
-                if (dt.name == sym.bare && enabled(dt)) {
-                    res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
-                    res.tab_key = "code:datatypes";
-                    res.target_decl_name = sym.bare;
-                    res.status_label = "已跳转到数据类型: " + sym.display;
-                    return res;
-                }
-            }
-            for (size_t ai = 0; ai < prog.assemblies.size(); ++ai) {
-                if (prog.assemblies[ai].IsClass() && prog.assemblies[ai].name == sym.bare && enabled(prog.assemblies[ai])) {
-                    res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
-                    res.tab_key = (ai == 0) ? "code:main" : ("code:asm:" + std::to_string(ai));
-                    res.asm_index = static_cast<int32_t>(ai);
-                    res.target_decl_name = sym.bare;
-                    res.status_label = "已跳转到类模块: " + sym.display;
-                    return res;
-                }
-            }
-            const auto& forms = app.project_doc.raw.resource.forms;
-            for (size_t fi = 0; fi < forms.size(); ++fi) {
-                if (!forms[fi].name.empty() && forms[fi].name == sym.bare) {
-                    res.kind = ResolvedDefTarget::Kind::ProjectForm;
-                    res.form_index = fi;
-                    res.unit_name = sym.bare;
-                    res.status_label = "已跳转到窗体: " + sym.display;
-                    return res;
-                }
-            }
-        }
+        // 优先查找已打开的“自定义数据类型”页（覆盖尚未提交到 Project 的新建类型）
         for (size_t i = 0; i < app.doc_list.size(); ++i) {
             if (app.doc_list[i].kind != DocTabInfo::Kind::Code || !app.doc_list[i].editor) continue;
             if (app.doc_list[i].key == "code:datatypes") {
@@ -458,6 +456,48 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
                     res.status_label = "已跳转到数据类型: " + sym.display;
                     return res;
                 }
+            }
+        }
+        if (app.has_loaded_project) {
+            const auto& prog = app.project_doc.raw.program;
+            for (const auto& dt : prog.dataTypes) {
+                if (same_name(dt.name, sym.bare) && enabled(dt)) {
+                    res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
+                    res.tab_key = "code:datatypes";
+                    res.target_decl_name = dt.name;
+                    res.status_label = "已跳转到数据类型: " + sym.display;
+                    return res;
+                }
+            }
+            for (size_t ai = 0; ai < prog.assemblies.size(); ++ai) {
+                const auto& a = prog.assemblies[ai];
+                if (a.IsClass() && !(a.classFlags & 2u) && same_name(a.name, sym.bare) && enabled(a)) {
+                    res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
+                    res.tab_key = (ai == 0) ? "code:main" : ("code:asm:" + std::to_string(ai));
+                    res.asm_index = static_cast<int32_t>(ai);
+                    res.target_decl_name = a.name;
+                    res.status_label = "已跳转到类模块: " + sym.display;
+                    return res;
+                }
+            }
+            const auto& forms = app.project_doc.raw.resource.forms;
+            for (size_t fi = 0; fi < forms.size(); ++fi) {
+                if (!forms[fi].name.empty() && same_name(forms[fi].name, sym.bare)) {
+                    res.kind = ResolvedDefTarget::Kind::ProjectForm;
+                    res.form_index = fi;
+                    res.unit_name = forms[fi].name;
+                    res.status_label = "已跳转到窗体: " + sym.display;
+                    return res;
+                }
+            }
+        }
+        if (!probe_only) {
+            if (const auto* tm = app.sdk_meta.find_type_by_name(sym.bare)) {
+                res.kind = ResolvedDefTarget::Kind::SdkCommand;
+                res.target_decl_name = tm->name;
+                res.status_label = "[支持库数据类型] " + tm->name +
+                    (tm->explain.empty() ? "" : (" — " + tm->explain));
+                return res;
             }
         }
         return res;
@@ -617,29 +657,45 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
         }
     }
 
-    // 4) 常量引用 (#常量名) -> 工程常量表或已打开常量页
+    // 4) 常量与图片/声音资源引用 (#常量名 / #资源名) -> 已打开常量页/资源页或工程常量表/资源表
     if (sym.is_const_ref) {
-        for (size_t i = 0; i < app.doc_list.size(); ++i) {
-            if (app.doc_list[i].key == "code:constants" && app.doc_list[i].editor) {
-                const int32_t tr = find_decl_in_editor(app.doc_list[i].editor, sym.bare, true, false, true, nullptr);
-                if (tr >= 0) {
-                    res.kind = ResolvedDefTarget::Kind::OpenCodeTabRow;
-                    res.tab_index = static_cast<int32_t>(i);
-                    res.row = tr;
-                    res.status_label = "已跳转到常量定义: " + sym.display;
-                    return res;
+        const core::CallName ckey(sym.bare);
+        const std::string c_bare = ckey.name.empty() ? sym.bare : std::string(ckey.name);
+        if (ckey.source.empty()) {
+            for (size_t i = 0; i < app.doc_list.size(); ++i) {
+                if ((app.doc_list[i].key == "code:constants" || app.doc_list[i].key == "code:resources") &&
+                    app.doc_list[i].editor) {
+                    const int32_t tr = find_decl_in_editor(app.doc_list[i].editor, c_bare, true, false, true, nullptr);
+                    if (tr >= 0) {
+                        res.kind = ResolvedDefTarget::Kind::OpenCodeTabRow;
+                        res.tab_index = static_cast<int32_t>(i);
+                        res.row = tr;
+                        res.status_label = (app.doc_list[i].key == "code:resources"
+                                                ? "已跳转到资源定义: "
+                                                : "已跳转到常量定义: ") + sym.display;
+                        return res;
+                    }
                 }
             }
-        }
-        if (app.has_loaded_project) {
-            for (const auto& c : app.project_doc.raw.resource.constants) {
-                if (c.kind == edk::ids::ResourceKind::Constant && c.name == sym.bare) {
-                    res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
-                    res.tab_key = "code:constants";
-                    res.target_decl_name = sym.bare;
-                    res.target_const_only = true;
-                    res.status_label = "已跳转到常量定义: " + sym.display;
-                    return res;
+            if (app.has_loaded_project) {
+                for (const auto& c : app.project_doc.raw.resource.constants) {
+                    if (c.hidden || !same_name(c.name, c_bare)) continue;
+                    if (c.kind == edk::ids::ResourceKind::Constant) {
+                        res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
+                        res.tab_key = "code:constants";
+                        res.target_decl_name = c.name;
+                        res.target_const_only = true;
+                        res.status_label = "已跳转到常量定义: " + sym.display;
+                        return res;
+                    }
+                    if (c.kind == edk::ids::ResourceKind::Picture || c.kind == edk::ids::ResourceKind::Sound) {
+                        res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
+                        res.tab_key = "code:resources";
+                        res.target_decl_name = c.name;
+                        res.target_const_only = true;
+                        res.status_label = "已跳转到资源定义: " + sym.display;
+                        return res;
+                    }
                 }
             }
         }
@@ -666,29 +722,32 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
         const auto& prog = app.project_doc.raw.program;
         for (size_t ai = 0; ai < prog.assemblies.size(); ++ai) {
             const auto& a = prog.assemblies[ai];
+            if ((a.classFlags & 2u) != 0u) continue;
             if (live_page(ai == 0 ? "code:main" : "code:asm:" + std::to_string(ai)) || !enabled(a)) continue;
-            bool hit = (!sym.is_addr_of && !sym.is_const_ref && a.name == sym.bare);
+            bool hit = (!sym.is_addr_of && !sym.is_const_ref && same_name(a.name, sym.bare));
             bool hit_sub = false;
+            std::string hit_name = a.name;
             if (!hit && !sym.is_const_ref) {
                 for (uint32_t mid : a.members) {
-                    if (const auto* h = prog.FindHandler(mid); h && h->name == sym.bare) {
+                    if (const auto* h = prog.FindHandler(mid); h && same_name(h->name, sym.bare)) {
                         if (!enabled(*h)) { excluded = true; continue; }
                         if (hit_sub) return ambiguous();
                         hit = true;
                         hit_sub = true;
+                        hit_name = h->name;
                     }
                 }
             }
             if (!hit && !sym.is_addr_of && !sym.is_const_ref) {
                 for (const auto& v : a.variableList) {
-                    if (v.name == sym.bare && enabled(v)) { hit = true; break; }
+                    if (same_name(v.name, sym.bare) && enabled(v)) { hit = true; hit_name = v.name; break; }
                 }
             }
             if (hit) {
                 res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
                 res.tab_key = (ai == 0) ? "code:main" : ("code:asm:" + std::to_string(ai));
                 res.asm_index = static_cast<int32_t>(ai);
-                res.target_decl_name = sym.bare;
+                res.target_decl_name = hit_name;
                 res.target_sub_only = hit_sub;
                 res.status_label = "已跳转到工程定义: " + sym.display;
                 return res;
@@ -696,35 +755,35 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
         }
         if (!sym.is_addr_of && !sym.is_const_ref) {
             for (const auto& g : prog.globals) {
-                if (g.name == sym.bare && !live_page("code:globals") && enabled(g)) {
+                if (same_name(g.name, sym.bare) && !live_page("code:globals") && enabled(g)) {
                     res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
                     res.tab_key = "code:globals";
-                    res.target_decl_name = sym.bare;
+                    res.target_decl_name = g.name;
                     res.status_label = "已跳转到全局变量: " + sym.display;
                     return res;
                 }
             }
             for (const auto& dt : prog.dataTypes) {
-                if (dt.name == sym.bare && enabled(dt)) {
+                if (same_name(dt.name, sym.bare) && !live_page("code:datatypes") && enabled(dt)) {
                     res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
                     res.tab_key = "code:datatypes";
-                    res.target_decl_name = sym.bare;
+                    res.target_decl_name = dt.name;
                     res.status_label = "已跳转到数据类型: " + sym.display;
                     return res;
                 }
             }
             if (!live_page("code:dll")) {
-                bool found = false;
+                std::string found_name;
                 for (const auto& d : prog.dllCommands) {
-                    if (d.name != sym.bare) continue;
+                    if (d.IsHidden() || !same_name(d.name, sym.bare)) continue;
                     if (!enabled(d)) { excluded = true; continue; }
-                    if (found) return ambiguous();
-                    found = true;
+                    if (!found_name.empty()) return ambiguous();
+                    found_name = d.name;
                 }
-                if (found) {
+                if (!found_name.empty()) {
                     res.kind = ResolvedDefTarget::Kind::ProjectTabKey;
                     res.tab_key = "code:dll";
-                    res.target_decl_name = sym.bare;
+                    res.target_decl_name = found_name;
                     res.status_label = "已跳转到动态库命令: " + sym.display;
                     return res;
                 }
@@ -732,19 +791,19 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
             const auto& forms = app.project_doc.raw.resource.forms;
             for (size_t fi = 0; fi < forms.size(); ++fi) {
                 const auto& f = forms[fi];
-                if (!f.name.empty() && f.name == sym.bare) {
+                if (!f.name.empty() && same_name(f.name, sym.bare)) {
                     res.kind = ResolvedDefTarget::Kind::ProjectForm;
                     res.form_index = fi;
-                    res.unit_name = sym.bare;
+                    res.unit_name = f.name;
                     res.status_label = "已跳转到窗体/组件: " + sym.display;
                     return res;
                 }
                 for (const auto& u : f.units) {
-                    if (!u.name.empty() && u.name == sym.bare) {
+                    if (!u.name.empty() && same_name(u.name, sym.bare)) {
                         res.kind = ResolvedDefTarget::Kind::ProjectForm;
                         res.form_index = fi;
                         res.unit_id = u.id;
-                        res.unit_name = sym.bare;
+                        res.unit_name = u.name;
                         res.status_label = "已跳转到窗体/组件: " + sym.display;
                         return res;
                     }
@@ -755,10 +814,10 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
                app.fne_host.core_loaded() && !app.fne_host.live_units().empty()) {
         const auto& units = app.fne_host.live_units();
         for (size_t ui = 0; ui < units.size(); ++ui) {
-            if (!units[ui].name.empty() && units[ui].name == sym.bare) {
+            if (!units[ui].name.empty() && same_name(units[ui].name, sym.bare)) {
                 res.kind = ResolvedDefTarget::Kind::DemoFormUnit;
                 res.form_index = ui;
-                res.unit_name = sym.bare;
+                res.unit_name = units[ui].name;
                 res.status_label = "已跳转到窗体/组件: " + sym.display;
                 return res;
             }
@@ -770,7 +829,37 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
         return res;
     }
 
-    // 7) 支持库命令参考（仅键盘 Ctrl+B 命令触发，Ctrl+悬停不下划线外部库命令）
+    // 7) 支持库常量 / 支持库命令 / 易模块符号参考（仅键盘 Ctrl+B / 右键菜单触发，Ctrl+悬停不下划线外部库符号）
+    if (!probe_only && sym.is_const_ref && sym.qualifier.empty()) {
+        if (const auto* lc = app.sdk_meta.find_const(sym.bare)) {
+            res.kind = ResolvedDefTarget::Kind::SdkCommand;
+            res.target_decl_name = "#" + lc->name;
+            const auto* lib = app.sdk_meta.find_library_info(lc->library_slot);
+            std::string val;
+            if (lc->const_type == static_cast<int16_t>(edk::abi::ConstType::Text)) val = "“" + lc->text_value + "”";
+            else if (lc->const_type == static_cast<int16_t>(edk::abi::ConstType::Bool)) val = lc->num_value != 0.0 ? "真" : "假";
+            else {
+                char buf[64]{};
+                std::snprintf(buf, sizeof(buf), "%.15g", lc->num_value);
+                val = buf;
+            }
+            res.status_label = "[支持库常量] #" + lc->name + " = " + val +
+                (lib && !lib->name.empty() ? ("（" + lib->name + "）") : "") +
+                (lc->explain.empty() ? "" : (" — " + lc->explain));
+            return res;
+        }
+        if (app.has_loaded_project) {
+            for (const auto& c : app.project_doc.raw.resource.constants) {
+                if (c.hidden && same_name(c.name, sym.bare)) {
+                    res.kind = ResolvedDefTarget::Kind::SdkCommand;
+                    res.target_decl_name = "#" + c.name;
+                    res.status_label = "[易模块常量/资源] #" + c.name +
+                        (c.remark.empty() ? "（定义于已引用的易模块中）" : (" — " + c.remark));
+                    return res;
+                }
+            }
+        }
+    }
     if (!probe_only && !sym.is_const_ref && !sym.is_addr_of && sym.qualifier.empty()) {
         std::string diagnostic;
         const auto* cmd = app.sdk_meta.find_global_command(sym.bare, active_project_target_os(app), &diagnostic);
@@ -796,17 +885,17 @@ ResolvedDefTarget resolve_definition_target(const IdeApp& app, alg_widget ce,
 
 bool probe_definition_at_row(const IdeApp& app, alg_widget ce, int32_t row, int32_t col,
                              int32_t explicit_byte) {
-    const auto tgt = resolve_definition_target(app, ce, row, col, explicit_byte, /*probe_only=*/true);
+    const auto tgt = resolve_definition_target(app, ce, row, col, explicit_byte, /*probe_only=*/true, /*strict_click=*/true);
     return tgt.kind != ResolvedDefTarget::Kind::None;
 }
 
 
 bool jump_to_definition_at_row(IdeApp& app, alg_widget ce, int32_t row, int32_t col,
-                               int32_t explicit_byte) {
+                               int32_t explicit_byte, bool strict_click) {
     if (!ce || row < 0) return false;
-    const auto tgt = resolve_definition_target(app, ce, row, col, explicit_byte, /*probe_only=*/false);
+    const auto tgt = resolve_definition_target(app, ce, row, col, explicit_byte, /*probe_only=*/false, strict_click);
     if (tgt.kind == ResolvedDefTarget::Kind::None) {
-        if (explicit_byte < 0) {
+        if (!strict_click) {
             sync_status_and_title(app, tgt.status_label.empty() ?
                 "当前位置没有可跳转的符号定义" : tgt.status_label.c_str());
         }
@@ -819,6 +908,16 @@ bool jump_to_definition_at_row(IdeApp& app, alg_widget ce, int32_t row, int32_t 
         origin.col = std::max(0, col);
     }
 
+    auto same_cell = [](std::string_view target, const char* raw) -> bool {
+        if (!raw) return false;
+        std::string_view sv(raw);
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+            sv.remove_prefix(1);
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+            sv.remove_suffix(1);
+        return !sv.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(target, sv);
+    };
+
     auto find_target_row = [&](alg_widget ed) -> int32_t {
         if (!ed || tgt.target_decl_name.empty()) return -1;
         const int32_t erc = algui_code_editor_row_count(ed);
@@ -828,7 +927,7 @@ bool jump_to_definition_at_row(IdeApp& app, alg_widget ce, int32_t row, int32_t 
                 if (algui_code_editor_row_decl_kind(ed, r) == ALGUI_CODE_DECL_DATA_TYPE &&
                     !(algui_code_editor_row_flags(ed, r) & ALGUI_CODE_ROW_INACTIVE)) {
                     const char* c0 = algui_code_editor_cell_text(ed, r, 0);
-                    if (c0 && tgt.parent_decl_name == c0) { parent_r = r; break; }
+                    if (same_cell(tgt.parent_decl_name, c0)) { parent_r = r; break; }
                 }
             }
             if (parent_r >= 0) {
@@ -837,7 +936,7 @@ bool jump_to_definition_at_row(IdeApp& app, alg_widget ce, int32_t row, int32_t 
                     if (rdk == ALGUI_CODE_DECL_DATA_TYPE) break;
                     if (rdk == ALGUI_CODE_DECL_MEMBER) {
                         const char* c0 = algui_code_editor_cell_text(ed, r, 0);
-                        if (c0 && tgt.target_decl_name == c0) return r;
+                        if (same_cell(tgt.target_decl_name, c0)) return r;
                     }
                 }
             }
@@ -848,11 +947,11 @@ bool jump_to_definition_at_row(IdeApp& app, alg_widget ce, int32_t row, int32_t 
                 rdk == ALGUI_CODE_DECL_DLL_LIB || rdk == ALGUI_CODE_DECL_DLL_API ||
                 rdk == ALGUI_CODE_DECL_DLL_PARAM ||
                 (algui_code_editor_row_flags(ed, r) & ALGUI_CODE_ROW_INACTIVE)) continue;
-            if (tgt.target_const_only && rdk != ALGUI_CODE_DECL_CONSTANT) continue;
+            if (tgt.target_const_only && rdk != ALGUI_CODE_DECL_CONSTANT && rdk != ALGUI_CODE_DECL_RESOURCE) continue;
             if (tgt.target_sub_only && rdk != ALGUI_CODE_DECL_SUB) continue;
             if (rdk == ALGUI_CODE_DECL_PARAM || rdk == ALGUI_CODE_DECL_LOCAL) continue;
             const char* c0 = algui_code_editor_cell_text(ed, r, 0);
-            if (c0 && tgt.target_decl_name == c0) return r;
+            if (same_cell(tgt.target_decl_name, c0)) return r;
         }
         return -1;
     };
@@ -2361,12 +2460,35 @@ int32_t show_code_editor_context_menu(IdeApp& app, alg_widget ce, const algui_co
 
     const int32_t jump_row = info.row;
     const int32_t jump_col = info.column;
+    int32_t jump_byte = -1;
+    if (info.struct_size >= offsetof(algui_code_context_info, byte_offset) + sizeof(info.byte_offset)) {
+        jump_byte = info.byte_offset;
+    }
+    if (jump_byte < 0 && jump_row >= 0) {
+        int32_t ar = -1, ac = -1;
+        if (algui_code_editor_active_cell(ce, &ar, &ac) && ar == jump_row && ac == std::max(0, jump_col)) {
+            jump_byte = algui_code_editor_active_caret_byte(ce);
+        }
+    }
+    if (jump_byte < 0 && jump_row >= 0) {
+        algui_code_hover_info hi{};
+        hi.struct_size = sizeof(hi);
+        if (algui_code_editor_hit_test(ce, info.window_x - 2.0f, info.window_y - 2.0f, &hi) &&
+            hi.on_heading == 0 && hi.row == jump_row && hi.column == std::max(0, jump_col)) {
+            jump_byte = hi.byte_offset;
+        }
+    }
     ctx_menu_add(app, -1, "S.跳转到定义处", "Ctrl+B", jump_row < 0 ? ALGUI_MENU_ITEM_DISABLED : 0,
-        [&app, ce, jump_row, jump_col]() { (void)jump_to_definition_at_row(app, ce, jump_row, jump_col); });
+        [&app, ce, jump_row, jump_col, jump_byte]() {
+            (void)jump_to_definition_at_row(app, ce, jump_row, jump_col, jump_byte, false);
+        });
     ctx_menu_add(app, -1, "查看命令/符号说明", "F1", jump_row < 0 ? ALGUI_MENU_ITEM_DISABLED : 0,
-        [&app, ce, jump_row, jump_col]() {
-            if (jump_row >= 0) algui_code_editor_focus_cell(ce, jump_row, std::max(0, jump_col), 0);
-            (void)show_context_help_cmd(app);
+        [&app, ce, jump_row, jump_col, jump_byte]() {
+            if (jump_row >= 0) {
+                (void)show_context_help_at_cell(app, ce, jump_row, std::max(0, jump_col), jump_byte, true);
+            } else {
+                (void)show_context_help_cmd(app);
+            }
         });
     ctx_menu_add(app, -1, "J.到对应窗口", "Ctrl+U", 0,
         [&app]() { switch_form_and_code_cmd(app); });

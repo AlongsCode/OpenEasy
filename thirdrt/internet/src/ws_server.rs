@@ -16,14 +16,14 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::runtime::tokio_rt;
 
-/// WebSocket 事件回调签名（对齐易语言子程序 `文本型` 参数传槽指针 `char**` ABI）：
-/// `extern "system" fn(event_kind: i32, client_id: i64, text_slot: *const *const c_char)`
+/// WebSocket 事件回调签名（对齐 `easycl` `@easy_subptr_` 回调 thunk：`文本型` 参数传 `const char*`）：
+/// `extern "system" fn(event_kind: i32, client_id: i64, text: *const c_char)`
 /// - `event_kind = 1`: 客户连接
 /// - `event_kind = 2`: 收到文本消息
 /// - `event_kind = 3`: 客户断开
 /// - `event_kind = 4`: 收到二进制消息（text 传递 Base64 编码）
 pub type PfnWsEventCallback =
-    extern "system" fn(event_kind: i32, client_id: i64, text_slot: *const *const c_char);
+    extern "system" fn(event_kind: i32, client_id: i64, text: *const c_char);
 
 struct WsClientEntry {
     tx: mpsc::UnboundedSender<Message>,
@@ -294,7 +294,10 @@ async fn handle_ws_conn(
     stream: TcpStream,
     callback: Option<PfnWsEventCallback>,
 ) {
-    let Ok(ws_stream) = tokio_tungstenite::accept_async(stream).await else {
+    let Ok(ws_stream) =
+        tokio_tungstenite::accept_async_with_config(stream, Some(crate::ws_client::compact_ws_config()))
+            .await
+    else {
         return;
     };
 
@@ -316,8 +319,7 @@ async fn handle_ws_conn(
     if let Some(cb) = callback {
         let _ = tokio::task::spawn_blocking(move || {
             let empty = CString::new("").unwrap();
-            let ptr = empty.as_ptr();
-            cb(1, client_id, &ptr);
+            cb(1, client_id, empty.as_ptr());
         })
         .await;
     }
@@ -342,8 +344,7 @@ async fn handle_ws_conn(
                     let s = txt.to_string();
                     let _ = tokio::task::spawn_blocking(move || {
                         let c = CString::new(s.replace('\0', "")).unwrap_or_default();
-                        let ptr = c.as_ptr();
-                        cb(2, client_id, &ptr);
+                        cb(2, client_id, c.as_ptr());
                     })
                     .await;
                 }
@@ -353,8 +354,7 @@ async fn handle_ws_conn(
                     let b64 = B64_STD.encode(&bin);
                     let _ = tokio::task::spawn_blocking(move || {
                         let c = CString::new(b64).unwrap_or_default();
-                        let ptr = c.as_ptr();
-                        cb(4, client_id, &ptr);
+                        cb(4, client_id, c.as_ptr());
                     })
                     .await;
                 }
@@ -373,8 +373,7 @@ async fn handle_ws_conn(
     if let Some(cb) = callback {
         let _ = tokio::task::spawn_blocking(move || {
             let empty = CString::new("").unwrap();
-            let ptr = empty.as_ptr();
-            cb(3, client_id, &ptr);
+            cb(3, client_id, empty.as_ptr());
         })
         .await;
     }

@@ -14,9 +14,9 @@ use tokio::sync::watch;
 
 use crate::runtime::tokio_rt;
 
-/// 定时任务回调签名（对齐易语言子程序 `文本型` 参数传槽指针 `char**` ABI）：
-/// `extern "system" fn(job_name_slot: *const *const c_char)`
-pub type PfnCronCallback = extern "system" fn(job_name_slot: *const *const c_char);
+/// 定时任务回调签名（对齐 `easycl` `@easy_subptr_` 回调 thunk：`文本型` 参数传 `const char*`）：
+/// `extern "system" fn(job_name: *const c_char)`
+pub type PfnCronCallback = extern "system" fn(job_name: *const c_char);
 
 #[derive(Clone)]
 enum JobKind {
@@ -246,8 +246,7 @@ async fn invoke_cb(cb: PfnCronCallback, name: &str) {
     let owned = name.to_string();
     let _ = tokio::task::spawn_blocking(move || {
         let c = CString::new(owned.replace('\0', "")).unwrap_or_default();
-        let ptr = c.as_ptr();
-        cb(&ptr);
+        cb(c.as_ptr());
     })
     .await;
 }

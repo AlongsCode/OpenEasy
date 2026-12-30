@@ -1,10 +1,13 @@
 //! 基于 reqwest/rustls 的 HTTP/1.1 + HTTP/2 客户端（HTTP客户端）。
 
+use core::ffi::{c_char, c_void};
+use core::ptr;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use edk::abi::{AsyncVTable, JsonBox, JsonHandle, MDataInf, JSON_DATA_TYPE};
 use futures_util::StreamExt;
 use reqwest::cookie::Jar;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -17,7 +20,7 @@ use crate::runtime::{ensure_rustls_provider, tokio_rt};
 #[derive(Debug)]
 pub struct HttpClientState {
     pub timeout_ms: u64,
-    pub default_headers: HashMap<String, String>,
+    pub default_headers: Arc<HashMap<String, String>>,
     pub proxy_url: String,
     pub follow_redirects: bool,
     pub max_redirects: usize,
@@ -37,7 +40,7 @@ impl Default for HttpClientState {
     fn default() -> Self {
         Self {
             timeout_ms: 15_000,
-            default_headers: HashMap::new(),
+            default_headers: Arc::new(HashMap::new()),
             proxy_url: String::new(),
             follow_redirects: true,
             max_redirects: 10,
@@ -75,7 +78,7 @@ impl HttpClientInner {
 
     pub fn set_default_header(&self, name: &str, value: &str) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.default_headers.insert(name.to_string(), value.to_string());
+        Arc::make_mut(&mut st.default_headers).insert(name.to_string(), value.to_string());
     }
 
     pub fn set_proxy(&self, proxy_url: &str) -> bool {
@@ -161,11 +164,13 @@ impl HttpClientInner {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).last_error.clone()
     }
 
-    fn get_or_build_client(&self) -> Result<(Client, HashMap<String, String>, Duration), String> {
+    fn get_or_build_client(
+        &self,
+    ) -> Result<(Client, Arc<HashMap<String, String>>, Duration), String> {
         ensure_rustls_provider();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let timeout = Duration::from_millis(st.timeout_ms);
-        let defaults = st.default_headers.clone();
+        let defaults = Arc::clone(&st.default_headers);
         if let Some(cli) = &st.cached_client {
             return Ok((cli.clone(), defaults, timeout));
         }
@@ -173,6 +178,7 @@ impl HttpClientInner {
         let mut builder = Client::builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(Duration::from_secs(30)))
+            .tcp_nodelay(true)
             .danger_accept_invalid_certs(st.insecure_tls);
 
         if !st.user_agent.is_empty() {
@@ -303,6 +309,85 @@ impl HttpClientInner {
             extra_headers.to_string(),
             true,
         )
+    }
+
+    /// 并发安全的异步 HTTP/HTTPS 详情请求：不改写共享 `last_*` 状态，直接向当前协程返回独立原生 JSON 对象
+    /// `{"ok":bool,"status":i32,"body":text,"headers":{...},"url":text,"protocol":text,"error":text}`。
+    pub fn request_detail_async(
+        self: &Arc<Self>,
+        method: &str,
+        url: &str,
+        body: &str,
+        content_type: &str,
+        extra_headers: &str,
+    ) -> i64 {
+        let avt = unsafe { edk::host::async_vtable().as_ref() };
+        let Some(avt) = avt else {
+            return 0;
+        };
+        let task_id = unsafe { (avt.create_task)() };
+        if task_id <= 0 {
+            return 0;
+        }
+        let client_inner = Arc::clone(self);
+        let method = method.to_string();
+        let url_orig = url.to_string();
+        let body = body.as_bytes().to_vec();
+        let content_type = content_type.to_string();
+        let extra_headers = extra_headers.to_string();
+        tokio_rt().spawn(async move {
+            let result = match client_inner.get_or_build_client() {
+                Ok((cli, defaults, timeout)) => {
+                    execute_reqwest(
+                        cli,
+                        method,
+                        url_orig.clone(),
+                        body,
+                        content_type,
+                        extra_headers,
+                        defaults,
+                        timeout,
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            let detail = match result {
+                Ok((meta, bytes)) => {
+                    let ok = (200..300).contains(&meta.status);
+                    let mut hdr_obj = serde_json::Map::with_capacity(meta.headers.len());
+                    for (k, v) in meta.headers {
+                        hdr_obj.insert(k, serde_json::Value::String(v));
+                    }
+                    let body_str = String::from_utf8_lossy(&bytes).into_owned();
+                    serde_json::json!({
+                        "ok": ok,
+                        "status": meta.status as i32,
+                        "body": body_str,
+                        "headers": serde_json::Value::Object(hdr_obj),
+                        "url": meta.final_url,
+                        "protocol": meta.protocol,
+                        "error": "",
+                    })
+                }
+                Err(e) => serde_json::json!({
+                    "ok": false,
+                    "status": 0,
+                    "body": "",
+                    "headers": {},
+                    "url": url_orig,
+                    "protocol": "",
+                    "error": e,
+                }),
+            };
+            let json_text = detail.to_string();
+            if let Some(avt2) = unsafe { edk::host::async_vtable().as_ref() } {
+                unsafe {
+                    complete_task_json_bytes(avt2, task_id, json_text.as_bytes());
+                }
+            }
+        });
+        task_id
     }
 
     fn spawn_async_request(
@@ -565,14 +650,53 @@ fn extract_meta(resp: &reqwest::Response) -> ResponseMeta {
     }
 }
 
+unsafe fn complete_task_json_bytes(avt: &AsyncVTable, tid: i64, bytes: &[u8]) {
+    if let Some(jvt) = edk::host::json_vtable().as_ref() {
+        let mut h: *mut JsonHandle = ptr::null_mut();
+        let _ = (jvt.parse)(
+            &mut h as *mut *mut JsonHandle,
+            bytes.as_ptr() as *const c_char,
+            bytes.len(),
+            None,
+            ptr::null_mut(),
+        );
+        if h.is_null() {
+            h = (jvt.create_null)();
+        }
+        let jb = JsonBox { handle: h };
+        let mut out = MDataInf::zeroed();
+        out.dt_data_type = JSON_DATA_TYPE;
+        out.value.compound_data = &jb as *const JsonBox as *mut c_void;
+        (avt.complete_mdata)(tid, &out);
+        if !h.is_null() {
+            (jvt.release)(h);
+        }
+    } else {
+        (avt.complete_text_utf8)(tid, bytes.as_ptr(), bytes.len());
+    }
+}
+
 fn build_header_map(
     defaults: &HashMap<String, String>,
     content_type: &str,
     extra_headers: &str,
 ) -> HeaderMap {
-    let mut merged = defaults.clone();
+    if defaults.is_empty() && content_type.is_empty() && extra_headers.is_empty() {
+        return HeaderMap::new();
+    }
+    let mut map = HeaderMap::with_capacity(defaults.len() + 2);
+    for (k, v) in defaults {
+        if let (Ok(hn), Ok(hv)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
+            map.insert(hn, hv);
+        }
+    }
     if !content_type.is_empty() {
-        merged.insert("Content-Type".to_string(), content_type.to_string());
+        if let Ok(hv) = HeaderValue::from_str(content_type) {
+            map.insert(reqwest::header::CONTENT_TYPE, hv);
+        }
     }
     for line in extra_headers.lines() {
         let trimmed = line.trim();
@@ -580,16 +704,12 @@ fn build_header_map(
             continue;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
-            merged.insert(k.trim().to_string(), v.trim().to_string());
-        }
-    }
-    let mut map = HeaderMap::new();
-    for (k, v) in merged {
-        if let (Ok(hn), Ok(hv)) = (
-            HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(&v),
-        ) {
-            map.insert(hn, hv);
+            if let (Ok(hn), Ok(hv)) = (
+                HeaderName::from_bytes(k.trim().as_bytes()),
+                HeaderValue::from_str(v.trim()),
+            ) {
+                map.insert(hn, hv);
+            }
         }
     }
     map
@@ -603,7 +723,7 @@ async fn execute_reqwest(
     body: Vec<u8>,
     content_type: String,
     extra_headers: String,
-    defaults: HashMap<String, String>,
+    defaults: Arc<HashMap<String, String>>,
     timeout: Duration,
 ) -> Result<(ResponseMeta, Vec<u8>), String> {
     let m = Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
@@ -627,7 +747,7 @@ async fn execute_upload_file(
     file_path: String,
     extra_form_json: String,
     extra_headers: String,
-    defaults: HashMap<String, String>,
+    defaults: Arc<HashMap<String, String>>,
     timeout: Duration,
 ) -> Result<(ResponseMeta, String), String> {
     let data = tokio::fs::read(&file_path)
@@ -684,7 +804,7 @@ async fn execute_download_file(
     url: String,
     save_path: String,
     extra_headers: String,
-    defaults: HashMap<String, String>,
+    defaults: Arc<HashMap<String, String>>,
     timeout: Duration,
 ) -> Result<ResponseMeta, String> {
     let hdrs = build_header_map(&defaults, "", &extra_headers);

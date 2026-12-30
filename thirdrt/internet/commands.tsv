@@ -324,3 +324,5 @@
 322	挂载OpenAPI文档	MountOpenApiDocs	internet_fnHttpServerMountOpenApiDocs	src/commands/http_server.rs	0
 323	启用RedisSession	EnableRedisSession	internet_fnHttpServerEnableRedisSession	src/commands/http_server.rs	0
 324	启用Redis限流	EnableRedisRateLimit	internet_fnHttpServerEnableRedisRateLimit	src/commands/http_server.rs	0
+325	异步请求详情	AsyncRequestDetail	internet_fnHttpClientAsyncRequestDetail	src/commands/http_client.rs	3
+326	置自动心跳	SetAutoHeartbeat	internet_fnWsClientSetAutoHeartbeat	src/commands/ws_client.rs	5

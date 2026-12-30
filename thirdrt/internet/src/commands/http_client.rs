@@ -1069,3 +1069,42 @@ pub mod get_last_protocol {
         write_text(ret, &p);
     }
 }
+
+pub mod request_detail_async {
+    use edk::abi::*;
+    use super::ensure_client;
+    use crate::runtime::{read_text, write_i64};
+
+    edk::edk_raw_cmd! {
+        name: "异步请求详情",
+        eg: "AsyncRequestDetail",
+        explain: "并发安全的非阻塞异步 HTTP/HTTPS 请求，直接返回独立原生 JSON 对象（含 ok、status、body、headers、url、protocol、error），多协程共用同一客户端连接池时互不覆盖状态。",
+        category: -1,
+        state: CommandState(CommandState::ASYNC.raw() | CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
+        ret: JSON_DATA_TYPE,
+        symbol: "internet_fnHttpClientAsyncRequestDetail",
+        args: [
+            edk::edk_arg!("方法", SDT_TEXT, ArgState::NONE, "HTTP 方法，如 GET / POST / PUT / DELETE"),
+            edk::edk_arg!("网址", SDT_TEXT, ArgState::NONE, "完整 URL（支持 http:// 与 https://）"),
+            edk::edk_arg!("正文", SDT_TEXT, ArgState::OPTIONAL, "请求体文本"),
+            edk::edk_arg!("内容类型", SDT_TEXT, ArgState::OPTIONAL, "Content-Type 头"),
+            edk::edk_arg!("附加请求头", SDT_TEXT, ArgState::OPTIONAL, "按行分隔的 Key: Value 请求头"),
+        ],
+        fn: implement,
+    }
+
+    fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+        let Some(s) = args.first() else {
+            write_i64(ret, 0);
+            return;
+        };
+        let tid = ensure_client(s).request_detail_async(
+            &read_text(args, 1),
+            &read_text(args, 2),
+            &read_text(args, 3),
+            &read_text(args, 4),
+            &read_text(args, 5),
+        );
+        write_i64(ret, tid);
+    }
+}

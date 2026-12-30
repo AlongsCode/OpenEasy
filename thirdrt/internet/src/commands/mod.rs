@@ -104,7 +104,7 @@ pub mod ws_server;
 /// `_gRPC钩子注册` 命令在 `COMMANDS` 表中的固定槽位号（供 `attr_schema.rs` 的 `@gRPC方法` `hook_cmd_slot` 引用）。
 pub const GRPC_HOOK_CMD_SLOT: i32 = 320;
 
-pub const COMMANDS: [edk::CmdEntry; 325] = [
+pub const COMMANDS: [edk::CmdEntry; 327] = [
     // ---- 原版 internet.fne 兼容区：槽位 0..=24（严禁移动顺序）----
     fn_connect_smtp_server::CMD,
     fn_disconnect_smtp_server::CMD,
@@ -439,4 +439,7 @@ pub const COMMANDS: [edk::CmdEntry; 325] = [
     http_server::mount_openapi_docs::CMD,
     http_server::enable_redis_session::CMD,
     http_server::enable_redis_rate_limit::CMD,
+    // ---- v3.2.1 高并发客户端增强：并发安全异步详情请求 & WSS 原生定时心跳 (325..=326) ----
+    http_client::request_detail_async::CMD,
+    ws_client::set_auto_heartbeat::CMD,
 ];

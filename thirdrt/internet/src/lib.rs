@@ -380,7 +380,7 @@ mod tests {
         let guid = unsafe { CStr::from_ptr(info.guid).to_str().unwrap() };
         assert_eq!(guid, "707ca37322474f6ca841f0e224f4b620");
         assert_eq!(info.data_type_count, 15);
-        assert_eq!(info.cmd_count, 325);
+        assert_eq!(info.cmd_count, 327);
         assert_eq!(info.cmd_count, commands::COMMANDS.len() as i32);
 
         // Verify original internet.fne slots 0 and 24 are untouched
@@ -415,6 +415,15 @@ mod tests {
         assert_eq!(
             unsafe { CStr::from_ptr(commands::COMMANDS[324].symbol).to_str().unwrap() },
             "internet_fnHttpServerEnableRedisRateLimit"
+        );
+        // Verify v3.2.1 appended slots 325..=326 strictly at end of table
+        assert_eq!(
+            unsafe { CStr::from_ptr(commands::COMMANDS[325].symbol).to_str().unwrap() },
+            "internet_fnHttpClientAsyncRequestDetail"
+        );
+        assert_eq!(
+            unsafe { CStr::from_ptr(commands::COMMANDS[326].symbol).to_str().unwrap() },
+            "internet_fnWsClientSetAutoHeartbeat"
         );
 
         // Verify every data type's cmds_index stays within 25..320 and starts with ctor/dtor/copy
@@ -660,12 +669,12 @@ mod tests {
         static LAST_CID: AtomicI64 = AtomicI64::new(0);
         static LAST_SRV: OnceLock<Mutex<Option<Arc<ws_server::WsServerInner>>>> = OnceLock::new();
 
-        extern "system" fn ws_cb(kind: i32, cid: i64, text_slot: *const *const c_char) {
+        extern "system" fn ws_cb(kind: i32, cid: i64, text_ptr: *const c_char) {
             LAST_CID.store(cid, Ordering::SeqCst);
-            let msg = if text_slot.is_null() || unsafe { (*text_slot).is_null() } {
+            let msg = if text_ptr.is_null() {
                 String::new()
             } else {
-                unsafe { CStr::from_ptr(*text_slot).to_string_lossy().into_owned() }
+                unsafe { CStr::from_ptr(text_ptr).to_string_lossy().into_owned() }
             };
             if let Some(srv) = LAST_SRV.get().and_then(|m| m.lock().unwrap().clone()) {
                 if kind == 1 {
@@ -711,7 +720,7 @@ mod tests {
 
         // 2. CronScheduler (5-field + interval)
         static CRON_HITS: AtomicI32 = AtomicI32::new(0);
-        extern "system" fn on_tick(_name_slot: *const *const c_char) {
+        extern "system" fn on_tick(_name_ptr: *const c_char) {
             CRON_HITS.fetch_add(1, Ordering::SeqCst);
         }
         let sched = Arc::new(cron_sched::CronSchedulerInner::new());
@@ -2859,5 +2868,354 @@ mod tests {
         srv1.graceful_stop(1000);
         srv2.graceful_stop(1000);
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    fn wait_mock_task_i64(tid: i64) -> i64 {
+        let map = MOCK_TASKS.get().unwrap();
+        let cond = MOCK_TASK_COND.get_or_init(Condvar::new);
+        let mut g = map.lock().unwrap();
+        while !g.get(&tid).map(|t| t.done).unwrap_or(true) {
+            g = cond.wait(g).unwrap();
+        }
+        g.get(&tid).and_then(|t| t.i64_val).unwrap_or(0)
+    }
+
+    #[test]
+    fn test_ws_client_wss_auto_heartbeat_and_mass_concurrency() {
+        use futures_util::{SinkExt, StreamExt};
+        use std::sync::atomic::AtomicUsize;
+        use tokio_tungstenite::tungstenite::Message;
+
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+        runtime::ensure_rustls_provider();
+
+        // 1. Verify TLS ClientConfig global OnceLock caching (shared Arc pointer)
+        assert!(Arc::ptr_eq(
+            &ws_client::secure_tls_config(),
+            &ws_client::secure_tls_config()
+        ));
+        assert!(Arc::ptr_eq(
+            &ws_client::insecure_tls_config(),
+            &ws_client::insecure_tls_config()
+        ));
+
+        // 2. Spin up a local real TLS wss:// server using rcgen self-signed cert
+        let certified = rcgen::generate_simple_self_signed(vec![
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+        ])
+        .expect("generate self-signed cert");
+        let cert_der = certified.cert.der().clone();
+        let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            certified.key_pair.serialize_der().into(),
+        );
+        let tls_cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .expect("build ServerConfig");
+        let tls_acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
+
+        let ping_count = Arc::new(AtomicUsize::new(0));
+        let text_hb_count = Arc::new(AtomicUsize::new(0));
+        let active_conns = Arc::new(AtomicUsize::new(0));
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+
+        let rt = runtime::tokio_rt();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .expect("bind wss listener");
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("wss://127.0.0.1:{port}/ws");
+
+        let ping_srv = Arc::clone(&ping_count);
+        let text_srv = Arc::clone(&text_hb_count);
+        let active_srv = Arc::clone(&active_conns);
+        rt.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    acc = listener.accept() => {
+                        let Ok((tcp, _)) = acc else { break };
+                        let _ = tcp.set_nodelay(true);
+                        let acceptor = tls_acceptor.clone();
+                        let p_cnt = Arc::clone(&ping_srv);
+                        let t_cnt = Arc::clone(&text_srv);
+                        let a_cnt = Arc::clone(&active_srv);
+                        tokio::spawn(async move {
+                            let Ok(tls_stream) = acceptor.accept(tcp).await else { return };
+                            let Ok(mut ws) = tokio_tungstenite::accept_async_with_config(
+                                tls_stream,
+                                Some(ws_client::compact_ws_config()),
+                            ).await else { return };
+                            a_cnt.fetch_add(1, Ordering::Relaxed);
+                            while let Some(Ok(msg)) = ws.next().await {
+                                match msg {
+                                    Message::Ping(p) => {
+                                        p_cnt.fetch_add(1, Ordering::Relaxed);
+                                        if ws.send(Message::Pong(p)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Message::Text(t) => {
+                                        if t.as_str() == "{\"op\":\"ping\"}" {
+                                            t_cnt.fetch_add(1, Ordering::Relaxed);
+                                            if ws.send(Message::Text("{\"op\":\"pong\"}".into())).await.is_err() {
+                                                break;
+                                            }
+                                        } else if ws.send(Message::Text(t)).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Message::Close(_) => break,
+                                    _ => {}
+                                }
+                            }
+                            a_cnt.fetch_sub(1, Ordering::Relaxed);
+                        });
+                    }
+                }
+            }
+        });
+
+        // 3. Single wss:// connection: Ping auto-heartbeat -> live switch to Text heartbeat -> Drop auto-close
+        {
+            let cli = Arc::new(ws_client::WsClientInner::new());
+            cli.set_insecure_tls(true);
+            cli.set_auto_heartbeat(100, "hb-ping", false);
+            assert!(cli.connect_sync(&url, "", 5000), "wss connect failed: {}", cli.last_error());
+            assert!(cli.is_connected());
+
+            std::thread::sleep(std::time::Duration::from_millis(360));
+            assert!(
+                ping_count.load(Ordering::Relaxed) >= 2,
+                "expected >=2 Ping heartbeats, got {}",
+                ping_count.load(Ordering::Relaxed)
+            );
+
+            // Live hot-switch to JSON text heartbeat while connected
+            cli.set_auto_heartbeat(100, "{\"op\":\"ping\"}", true);
+            let reply = cli.recv_text_sync(1500);
+            assert_eq!(reply, "{\"op\":\"pong\"}");
+
+            // Drop without explicit close() -> Weak refcount must allow immediate shutdown
+            drop(cli);
+        }
+        for _ in 0..40 {
+            if active_conns.load(Ordering::Relaxed) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(
+            active_conns.load(Ordering::Relaxed),
+            0,
+            "dropping WsClientInner must cleanly close underlying wss task"
+        );
+
+        // 4. Mass concurrency stress: 256 concurrent wss:// connections with native auto-heartbeat
+        text_hb_count.store(0, Ordering::Relaxed);
+        const CONNS: usize = 256;
+        let mut clients = Vec::with_capacity(CONNS);
+        let mut connect_tids = Vec::with_capacity(CONNS);
+        for _ in 0..CONNS {
+            let cli = Arc::new(ws_client::WsClientInner::new());
+            cli.set_insecure_tls(true);
+            cli.set_auto_heartbeat(150, "{\"op\":\"ping\"}", true);
+            let tid = cli.connect_async(&url, "", 10_000);
+            assert!(tid > 0);
+            clients.push(cli);
+            connect_tids.push(tid);
+        }
+        for (i, tid) in connect_tids.into_iter().enumerate() {
+            assert_eq!(
+                wait_mock_task_i64(tid),
+                1,
+                "wss conn #{i} failed: {}",
+                clients[i].last_error()
+            );
+            assert!(clients[i].is_connected());
+        }
+
+        // Wait for native auto-heartbeats across all 256 wss connections, then read via recv_text_async
+        std::thread::sleep(std::time::Duration::from_millis(320));
+        let mut recv_tids = Vec::with_capacity(CONNS);
+        for cli in &clients {
+            recv_tids.push(cli.recv_text_async(3000));
+        }
+        for (i, tid) in recv_tids.into_iter().enumerate() {
+            assert_eq!(
+                wait_mock_task_text(tid),
+                "{\"op\":\"pong\"}",
+                "wss conn #{i} missing pong heartbeat reply"
+            );
+        }
+        assert!(
+            text_hb_count.load(Ordering::Relaxed) >= CONNS,
+            "expected >= {CONNS} text heartbeats, got {}",
+            text_hb_count.load(Ordering::Relaxed)
+        );
+
+        // Verify EDK C ABI dispatch for slot 326 (置自动心跳)
+        unsafe {
+            let mut obj_slot: *mut c_void = core::ptr::null_mut();
+            let mut self_arg = MDataInf::zeroed();
+            self_arg.dt_data_type = 0x0001_0006; // WsClient
+            self_arg.value.compound_data = (&mut obj_slot as *mut *mut c_void) as *mut c_void;
+            let mut ret = MDataInf::zeroed();
+            (commands::COMMANDS[157].func)(&mut ret, 1, &mut self_arg); // ctor
+            assert!(!obj_slot.is_null());
+
+            let p_hb = edk::host::clone_text("{\"op\":\"ping\"}");
+            let mut args_326 = [self_arg, MDataInf::zeroed(), MDataInf::zeroed(), MDataInf::zeroed()];
+            args_326[1].dt_data_type = SDT_INT;
+            args_326[1].value.int_val = 15000;
+            args_326[2].dt_data_type = SDT_TEXT;
+            args_326[2].value.text_ptr = p_hb;
+            args_326[3].dt_data_type = SDT_BOOL;
+            args_326[3].value.bool_val = 1;
+            let mut ret_326 = MDataInf::zeroed();
+            (commands::COMMANDS[326].func)(&mut ret_326, 4, args_326.as_mut_ptr());
+            assert_eq!({ ret_326.value.bool_val }, 1);
+
+            (commands::COMMANDS[158].func)(&mut ret, 1, &mut self_arg); // dtor
+            edk::host::free(p_hb as *mut c_void);
+        }
+
+        for cli in &clients {
+            cli.close();
+            assert!(!cli.is_connected());
+        }
+        drop(clients);
+        let _ = stop_tx.send(true);
+    }
+
+    #[test]
+    fn test_http_client_concurrent_async_request_detail() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        edk::host::set_notify_sys(Some(mock_notify_sys));
+        runtime::ensure_rustls_provider();
+
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let rt = runtime::tokio_rt();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .expect("bind test http listener");
+        let port = listener.local_addr().unwrap().port();
+
+        // Lightweight keep-alive HTTP/1.1 test responder returning distinct status/header/body per path
+        rt.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    acc = listener.accept() => {
+                        let Ok((mut tcp, _)) = acc else { break };
+                        let _ = tcp.set_nodelay(true);
+                        tokio::spawn(async move {
+                            let mut buf = vec![0u8; 4096];
+                            loop {
+                                let n = match tcp.read(&mut buf).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => n,
+                                };
+                                let req_str = String::from_utf8_lossy(&buf[..n]);
+                                let first_line = req_str.lines().next().unwrap_or("");
+                                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                                let id_str = path.trim_start_matches("/item/");
+                                let id: usize = id_str.parse().unwrap_or(0);
+                                let (code, reason) = match id % 3 {
+                                    0 => (200, "OK"),
+                                    1 => (201, "Created"),
+                                    _ => (404, "Not Found"),
+                                };
+                                let body = format!("resp-{id}");
+                                let resp = format!(
+                                    "HTTP/1.1 {code} {reason}\r\nContent-Type: text/plain\r\nX-Req-Id: {id}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                if tcp.write_all(resp.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        });
+
+        // Share ONE HttpClientInner across 64 concurrent requests -> zero state clobbering!
+        let cli = Arc::new(http_client::HttpClientInner::new());
+        cli.set_timeout(5000);
+        cli.set_default_header("X-Client", "openeasy-test");
+
+        const N: usize = 64;
+        let mut tids = Vec::with_capacity(N);
+        for i in 0..N {
+            let url = format!("http://127.0.0.1:{port}/item/{i}");
+            let tid = cli.request_detail_async("GET", &url, "", "", "");
+            assert!(tid > 0);
+            tids.push((i, tid));
+        }
+
+        for (i, tid) in tids {
+            let raw = wait_mock_task_text(tid);
+            let v: serde_json::Value =
+                serde_json::from_str(&raw).unwrap_or_else(|e| panic!("bad json #{i}: {e} raw={raw}"));
+            let (expected_code, expected_ok) = match i % 3 {
+                0 => (200, true),
+                1 => (201, true),
+                _ => (404, false),
+            };
+            assert_eq!(v["status"].as_i64(), Some(expected_code), "req #{i} status mismatch");
+            assert_eq!(v["ok"].as_bool(), Some(expected_ok), "req #{i} ok mismatch");
+            assert_eq!(v["body"].as_str(), Some(format!("resp-{i}").as_str()), "req #{i} body mismatch");
+            assert_eq!(
+                v["headers"]["x-req-id"].as_str(),
+                Some(i.to_string().as_str()),
+                "req #{i} header mismatch"
+            );
+            assert_eq!(v["protocol"].as_str(), Some("HTTP/1.1"));
+            assert_eq!(v["error"].as_str(), Some(""));
+        }
+
+        // Network error case -> ok=false, status=0, non-empty error
+        let err_tid = cli.request_detail_async("GET", "http://127.0.0.1:1/unreachable", "", "", "");
+        let err_v: serde_json::Value = serde_json::from_str(&wait_mock_task_text(err_tid)).unwrap();
+        assert_eq!(err_v["ok"].as_bool(), Some(false));
+        assert_eq!(err_v["status"].as_i64(), Some(0));
+        assert!(!err_v["error"].as_str().unwrap_or("").is_empty());
+
+        // Verify EDK C ABI dispatch for slot 325 (异步请求详情)
+        unsafe {
+            let mut obj_slot: *mut c_void = core::ptr::null_mut();
+            let mut self_arg = MDataInf::zeroed();
+            self_arg.dt_data_type = 0x0001_0004; // HttpClient
+            self_arg.value.compound_data = (&mut obj_slot as *mut *mut c_void) as *mut c_void;
+            let mut ret = MDataInf::zeroed();
+            (commands::COMMANDS[66].func)(&mut ret, 1, &mut self_arg); // ctor
+            assert!(!obj_slot.is_null());
+
+            let p_m = edk::host::clone_text("GET");
+            let p_u = edk::host::clone_text(&format!("http://127.0.0.1:{port}/item/0"));
+            let mut args_325 = [self_arg, MDataInf::zeroed(), MDataInf::zeroed()];
+            args_325[1].dt_data_type = SDT_TEXT;
+            args_325[1].value.text_ptr = p_m;
+            args_325[2].dt_data_type = SDT_TEXT;
+            args_325[2].value.text_ptr = p_u;
+            let mut ret_325 = MDataInf::zeroed();
+            (commands::COMMANDS[325].func)(&mut ret_325, 3, args_325.as_mut_ptr());
+            let abi_tid = { ret_325.value.int64_val };
+            assert!(abi_tid > 0);
+            let abi_v: serde_json::Value =
+                serde_json::from_str(&wait_mock_task_text(abi_tid)).unwrap();
+            assert_eq!(abi_v["status"].as_i64(), Some(200));
+            assert_eq!(abi_v["body"].as_str(), Some("resp-0"));
+
+            (commands::COMMANDS[67].func)(&mut ret, 1, &mut self_arg); // dtor
+            edk::host::free(p_m as *mut c_void);
+            edk::host::free(p_u as *mut c_void);
+        }
+
+        let _ = stop_tx.send(true);
     }
 }

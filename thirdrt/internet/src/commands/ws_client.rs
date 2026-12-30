@@ -368,3 +368,38 @@ pub mod set_insecure_tls {
         write_bool(ret, true);
     }
 }
+
+pub mod set_auto_heartbeat {
+    use edk::abi::*;
+    use super::ensure_ws_client;
+    use crate::runtime::{read_bool, read_i32, read_text, write_bool};
+
+    edk::edk_raw_cmd! {
+        name: "置自动心跳",
+        eg: "SetAutoHeartbeat",
+        explain: "开启或关闭底层 Tokio 原生定时心跳（零易语言协程开销，适配数千条 wss:// 长连接保活；连接前后均可动态修改）。间隔毫秒<=0 表示关闭；默认发送 RFC 6455 Ping 帧，文本模式=真 时发送自定义文本心跳帧（如 {\"op\":\"ping\"}）。",
+        category: -1,
+        state: CommandState(CommandState::OS_WIN.raw() | CommandState::OS_LINUX.raw()),
+        ret: SDT_BOOL,
+        symbol: "internet_fnWsClientSetAutoHeartbeat",
+        args: [
+            edk::edk_arg!("间隔毫秒", SDT_INT, ArgState::NONE, "心跳周期毫秒（<=0 关闭，>0 最小 100ms，推荐 15000~30000）"),
+            edk::edk_arg!("心跳内容", SDT_TEXT, ArgState::OPTIONAL, "可选心跳负载文本（Ping 帧负载或文本心跳正文）"),
+            edk::edk_arg!("文本模式", SDT_BOOL, ArgState::OPTIONAL, "假=发送 RFC 6455 Ping 帧（默认），真=发送文本帧"),
+        ],
+        fn: implement,
+    }
+
+    fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+        let Some(s) = args.first() else {
+            write_bool(ret, false);
+            return;
+        };
+        ensure_ws_client(s).set_auto_heartbeat(
+            read_i32(args, 1, 0),
+            &read_text(args, 2),
+            read_bool(args, 3, false),
+        );
+        write_bool(ret, true);
+    }
+}

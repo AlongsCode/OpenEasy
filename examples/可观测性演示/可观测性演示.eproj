@@ -1,0 +1,12 @@
+{
+  "standard": "e26",
+  "name": "可观测性演示",
+  "target": "WinConsole",
+  "sourceDir": "src",
+  "version": { "major": 1, "minor": 0, "build": 0, "revision": 0 },
+  "libraries": [
+    { "stem": "ert",      "guid": "87258059a3ac402492c639ed2c6c1fa3", "minVersion": "1.0" },
+    { "stem": "eobs",     "guid": "b4d7c2905f3a4e189a6c8e2d1b7f4a04", "minVersion": "1.0" },
+    { "stem": "internet", "guid": "707ca37322474f6ca841f0e224f4b620", "minVersion": "3.0" }
+  ]
+}

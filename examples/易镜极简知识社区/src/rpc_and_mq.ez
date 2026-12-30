@@ -1,0 +1,20 @@
+.版本 2
+.程序集 内部服务与队列
+    .属性 eRPC服务, "portal"
+
+.子程序 统计社区概况, JSON, 公开, 暴露为内部微服务 eRPC 方法 portal.stats
+    .属性 eRPC方法, "stats"
+.局部变量 帖子数, 长整数型
+.局部变量 用户数, 长整数型
+
+帖子数 ＝ 全局数据库.查询标量整数 (“SELECT COUNT(*) FROM posts”, , 0)
+用户数 ＝ 全局数据库.查询标量整数 (“SELECT COUNT(*) FROM users”, , 0)
+全局指标.计数器递增 (“portal_rpc_calls_total”, 1, { "method": "portal.stats" })
+返回 ({ "posts": 帖子数, "users": 用户数, "dialect": 全局数据库方言 })
+
+.子程序 消费新帖事件, , 公开, 声明式 @消费队列：异步索引/审计新发布文章
+    .属性 消费队列, "portal.post.created"
+    .属性 消费组, "portal_indexer"
+.参数 消息, 队列消息
+
+全局日志.信息 (“收到异步新帖队列事件”, { "subject": 消息.取主题 (), "payload": 消息.取文本 () })

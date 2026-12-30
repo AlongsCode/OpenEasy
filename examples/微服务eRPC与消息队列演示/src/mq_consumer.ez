@@ -1,0 +1,26 @@
+.版本 2
+.程序集 订单队列消费者
+
+.子程序 消费新订单事件, , 公开, NATS Core 队列组模式自动消费
+    .属性 消费队列, "orders.created"
+    .属性 消费组, "order_workers"
+.参数 消息, 队列消息
+
+标准输出行 (“[emq Core 消费] subject=” ＋ 消息.取主题 () ＋ “ body=” ＋ 消息.取文本 ())
+
+.子程序 消费已支付持久事件, , 公开, JetStream 持久化模式（成功自动 +ACK，@可错误失败自动 -NAK）
+    .属性 消费队列, "orders.paid"
+    .属性 消费流, "ORDERS"
+    .属性 消费组, "order_paid_worker"
+    .属性 异步, 真
+    .属性 可错误, 真
+.参数 消息, 队列消息
+.局部变量 载荷, JSON
+
+载荷 ＝ 消息.取JSON ()
+如果真 (载荷.取文本 (“order_id”, “”) ＝ “”)
+    返回错误 (“缺少 order_id，触发 JetStream 重投”, 422)
+如果真结束
+
+异步延时 (5)
+标准输出行 (“[emq JetStream 消费] seq=” ＋ 到文本 (消息.取序号 ()) ＋ “ order_id=” ＋ 载荷.取文本 (“order_id”, “”))

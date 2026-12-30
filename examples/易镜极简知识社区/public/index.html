@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>易镜极简知识社区 · OpenEasy v0.3.0 全栈例程</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <span class="logo">OE</span>
+        <div>
+          <div class="brand-title">易镜极简知识社区</div>
+          <div class="brand-sub">OpenEasy v0.3.0 · e26 全栈后端实战样板</div>
+        </div>
+      </div>
+      <nav class="nav-links">
+        <a href="/docs" target="_blank" class="nav-pill">OpenAPI 文档</a>
+        <a href="/metrics" target="_blank" class="nav-pill">Prometheus 指标</a>
+        <button id="btnNewPost" class="btn btn-primary">+ 发布文章</button>
+        <button id="btnAuth" class="btn btn-ghost">登录 / 注册</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container layout">
+    <section class="main-col">
+      <div class="card filter-bar">
+        <input id="searchInput" type="text" placeholder="搜索标题关键词（esql 模糊条件）..." />
+        <select id="categorySelect">
+          <option value="">全部分类</option>
+          <option value="announcement">官方公告</option>
+          <option value="database">数据库</option>
+          <option value="storage">对象存储</option>
+          <option value="architecture">架构设计</option>
+          <option value="general">综合讨论</option>
+        </select>
+        <select id="sortSelect">
+          <option value="latest">最新发布</option>
+          <option value="hot">浏览最热</option>
+        </select>
+        <button id="btnSearch" class="btn btn-primary">检索</button>
+      </div>
+
+      <div id="postsList" class="posts-list"></div>
+
+      <div class="pagination" id="pagination">
+        <button id="btnPrev" class="btn btn-ghost">上一页</button>
+        <span id="pageInfo" class="muted">第 1 页</span>
+        <button id="btnNext" class="btn btn-ghost">下一页</button>
+      </div>
+    </section>
+
+    <aside class="side-col">
+      <div class="card">
+        <h3>服务运行状态（eobs + eRPC）</h3>
+        <div id="healthBox" class="kv-list muted">正在检测服务状态...</div>
+        <button id="btnRefreshOps" class="btn btn-ghost full-w">刷新监控与迁移信息</button>
+      </div>
+
+      <div class="card">
+        <h3>云盘直传预签名（es3 SigV4）</h3>
+        <p class="muted small">离线或联调 MinIO/OSS/COS 生成临时直传链接</p>
+        <input id="s3Key" type="text" value="uploads/demo-doc.pdf" placeholder="对象路径，如 uploads/a.png" />
+        <input id="s3Mime" type="text" value="application/pdf" placeholder="Content-Type" />
+        <button id="btnPresign" class="btn btn-primary full-w">签发预签名 PUT / GET</button>
+        <div id="presignResult" class="code-box hidden"></div>
+      </div>
+
+      <div class="card">
+        <h3>数据库迁移历史（esql v1.1）</h3>
+        <div id="migrationsBox" class="small muted">加载中...</div>
+      </div>
+
+      <div class="card">
+        <h3>慢 SQL 监控（环形缓冲）</h3>
+        <div id="slowSqlBox" class="small muted">暂无慢查询记录</div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- 文章详情弹窗 -->
+  <div id="detailModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="detailTitle"></h2>
+        <button class="icon-btn" onclick="closeModal('detailModal')">✕</button>
+      </div>
+      <div id="detailMeta" class="muted small"></div>
+      <pre id="detailBody" class="detail-body"></pre>
+    </div>
+  </div>
+
+  <!-- 发布文章弹窗 -->
+  <div id="postModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>发布新文章</h2>
+        <button class="icon-btn" onclick="closeModal('postModal')">✕</button>
+      </div>
+      <div class="form-stack">
+        <input id="postTitle" type="text" placeholder="文章标题" />
+        <select id="postCategory">
+          <option value="general">综合讨论</option>
+          <option value="architecture">架构设计</option>
+          <option value="database">数据库</option>
+          <option value="storage">对象存储</option>
+          <option value="announcement">官方公告</option>
+        </select>
+        <input id="postSummary" type="text" placeholder="一句话摘要（选填）" />
+        <textarea id="postContent" rows="6" placeholder="正文内容..."></textarea>
+        <button id="btnSubmitPost" class="btn btn-primary">提交发布（需已登录 JWT）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 登录/注册弹窗 -->
+  <div id="authModal" class="modal hidden">
+    <div class="modal-card small-modal">
+      <div class="modal-head">
+        <h2>账号登录 / 注册</h2>
+        <button class="icon-btn" onclick="closeModal('authModal')">✕</button>
+      </div>
+      <p class="muted small">体验账号：<code>demo</code> / <code>123456</code>，或直接输入新用户名点注册。</p>
+      <div class="form-stack">
+        <input id="authUser" type="text" value="demo" placeholder="用户名" />
+        <input id="authPass" type="password" value="123456" placeholder="密码" />
+        <div class="row-gap">
+          <button id="btnDoLogin" class="btn btn-primary flex-1">登录</button>
+          <button id="btnDoRegister" class="btn btn-ghost flex-1">注册新号</button>
+        </div>
+        <button id="btnLogout" class="btn btn-danger hidden">退出当前登录</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

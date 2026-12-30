@@ -1,0 +1,16 @@
+{
+  "standard": "e26",
+  "name": "易镜极简社区",
+  "target": "WinConsole",
+  "sourceDir": "src",
+  "version": { "major": 1, "minor": 0, "build": 0, "revision": 0 },
+  "libraries": [
+    { "stem": "ert",      "guid": "87258059a3ac402492c639ed2c6c1fa3", "minVersion": "1.0" },
+    { "stem": "internet", "guid": "707ca37322474f6ca841f0e224f4b620", "minVersion": "3.2" },
+    { "stem": "esql",     "guid": "c9a3f7624e1b4d85a7291f0b63e8c403", "minVersion": "1.1" },
+    { "stem": "eobs",     "guid": "b4d7c2905f3a4e189a6c8e2d1b7f4a04", "minVersion": "1.0" },
+    { "stem": "es3",      "guid": "a8e1f4536b2c4d978c4a1d5e9f3b2c05", "minVersion": "1.0" },
+    { "stem": "emq",      "guid": "95c6b8147d0e4a62b3e94f7a2c8d1e06", "minVersion": "1.0" },
+    { "stem": "Exmlrpc",  "guid": "A36CFD538657479eBD7C0D287BBB3D95", "minVersion": "2.2" }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "standard": "e26",
+  "name": "对象存储演示",
+  "target": "WinConsole",
+  "sourceDir": "src",
+  "version": { "major": 1, "minor": 0, "build": 0, "revision": 0 },
+  "libraries": [
+    { "stem": "ert", "guid": "87258059a3ac402492c639ed2c6c1fa3", "minVersion": "1.0" },
+    { "stem": "es3", "guid": "a8e1f4536b2c4d978c4a1d5e9f3b2c05", "minVersion": "1.0" }
+  ]
+}

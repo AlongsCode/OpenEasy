@@ -1,0 +1,49 @@
+.版本 2
+.程序集 运维与监控接口
+
+.子程序 请求追踪与指标中间件, , 公开, 拦截 /api/* 自动注入 X-Trace-Id 并计入 Prometheus 计数器
+    .属性 中间件, "/api"
+.参数 请求, HTTP请求
+.参数 响应, HTTP响应
+.局部变量 追踪, 文本型
+
+追踪 ＝ 请求.取请求头 (“X-Trace-Id”)
+如果真 (追踪 ＝ “”)
+    追踪 ＝ 生成追踪ID ()
+如果真结束
+置追踪ID (追踪)
+响应.置响应头 (“X-Trace-Id”, 追踪)
+全局指标.计数器递增 (“portal_http_requests_total”, 1, { "method": 请求.取方法 (), "path": 请求.取路径 () })
+
+.子程序 服务健康状态, , 公开, GET /api/health 返回服务、数据库与消息队列状态
+    .属性 GET, "/api/health"
+    .属性 路由标签, "运维监控"
+.参数 请求, HTTP请求
+.参数 响应, HTTP响应
+
+响应.写出JSON对象 ({ "ok": 真, "service": "openeasy-fullstack-portal", "version": "0.3.0", "db_dialect": 全局数据库方言, "mq_connected": 全局队列已连, "mq_consumers": 全局队列.取自动消费数 (), "trace_id": 取追踪ID () })
+
+.子程序 查询迁移历史, , 公开, GET /api/ops/migrations 查看 esql 已应用的版本迁移记录
+    .属性 GET, "/api/ops/migrations"
+    .属性 路由标签, "运维监控"
+.参数 请求, HTTP请求
+.参数 响应, HTTP响应
+
+响应.写出JSON对象 (全局数据库.取已应用迁移 ())
+
+.子程序 查询慢SQL日志, , 公开, GET /api/ops/slow-sql 查看 esql 慢查询环形缓冲记录
+    .属性 GET, "/api/ops/slow-sql"
+    .属性 路由标签, "运维监控"
+.参数 请求, HTTP请求
+.参数 响应, HTTP响应
+
+响应.写出JSON对象 (全局数据库.取慢SQL日志 (20))
+
+.子程序 导出Prometheus指标, , 公开, GET /metrics 标准 Prometheus 0.0.4 文本采集端点
+    .属性 GET, "/metrics"
+    .属性 路由标签, "运维监控"
+.参数 请求, HTTP请求
+.参数 响应, HTTP响应
+
+响应.置状态码 (200)
+响应.写出文本 (全局指标.导出Prometheus文本 (), “text/plain; version=0.0.4; charset=utf-8”)

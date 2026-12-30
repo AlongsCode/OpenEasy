@@ -816,16 +816,60 @@ void populate_program_tree(IdeApp& app) {
         auto assembly_visible_in_tree = [&](size_t i) {
             return i < asm_visible.size() && asm_visible[i] != 0u;
         };
+        std::unordered_map<uint32_t, std::vector<const eobjparse::sections::Handler*>> handlers_by_asm;
+        handlers_by_asm.reserve(raw.program.assemblies.size());
+        for (const auto& h : raw.program.handlers) {
+            if (h.assembly != 0u) handlers_by_asm[h.assembly].push_back(&h);
+        }
+        std::unordered_map<size_t, alg_widget> open_editor_by_asm;
+        for (const auto& d : app.doc_list) {
+            if (d.kind == DocTabInfo::Kind::Code && d.editor && d.asm_index >= 0) {
+                open_editor_by_asm[static_cast<size_t>(d.asm_index)] = d.editor;
+            }
+        }
         auto add_asm_node = [&](int32_t parent_id, size_t i) {
             const auto& a = raw.program.assemblies[i];
             if (!assembly_visible_in_tree(i)) return;
             std::string label = a.name.empty() ? ("程序集" + std::to_string(i + 1)) : a.name;
             if (a.IsClass()) label += " (类)";
             const std::string key = (i == 0) ? "code:main" : ("code:asm:" + std::to_string(i));
-            app.prog_model.add(parent_id, label.c_str(),
-                               a.IsClass() ? CompIcon::ProgClass : CompIcon::ProgAsm,
-                               i == 0 ? 1 : -1, key.c_str(), static_cast<int32_t>(i),
-                               "", "", TreeNodeKind::Assembly);
+            const int32_t asm_node = app.prog_model.add(
+                parent_id, label.c_str(),
+                a.IsClass() ? CompIcon::ProgClass : CompIcon::ProgAsm,
+                i == 0 ? 1 : -1, key.c_str(), static_cast<int32_t>(i),
+                "", "", TreeNodeKind::Assembly, -1, 0, -1, 0u, /*init_expanded=*/false);
+
+            auto add_sub_child = [&](const std::string& sub_name, uint32_t hid) {
+                if (sub_name.empty()) return;
+                const int32_t sub_node = app.prog_model.add(
+                    asm_node, sub_name.c_str(), CompIcon::LibMethod,
+                    -1, key.c_str(), static_cast<int32_t>(i),
+                    "", "", TreeNodeKind::Subroutine);
+                app.prog_model.nodes[static_cast<size_t>(sub_node)].handler_id = hid;
+            };
+
+            const auto hit = handlers_by_asm.find(a.id);
+            if (const auto oit = open_editor_by_asm.find(i); oit != open_editor_by_asm.end()) {
+                alg_widget ed = oit->second;
+                const int32_t rc = algui_code_editor_row_count(ed);
+                for (int32_t r = 0; r < rc; ++r) {
+                    if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_SUB) continue;
+                    const char* ct = algui_code_editor_cell_text(ed, r, 0);
+                    const std::string sname = ct ? std::string(core::trim_ascii_sv(ct)) : std::string();
+                    if (sname.empty()) continue;
+                    uint32_t hid = 0u;
+                    if (hit != handlers_by_asm.end()) {
+                        for (const auto* ph : hit->second) {
+                            if (ph->name == sname) { hid = ph->id; break; }
+                        }
+                    }
+                    add_sub_child(sname, hid);
+                }
+            } else if (hit != handlers_by_asm.end()) {
+                for (const auto* ph : hit->second) {
+                    if (!ph->name.empty()) add_sub_child(ph->name, ph->id);
+                }
+            }
         };
         auto add_form_node = [&](int32_t parent_id, size_t fi) {
             const auto& f = raw.resource.forms[fi];
@@ -962,13 +1006,17 @@ void populate_program_tree(IdeApp& app) {
                                 const auto& v = raw.program.dataTypes[dit->second];
                                 if (!(v.flags & 0x02u) && !v.name.empty()) {
                                     if (fdt < 0) fdt = app.prog_model.add(fnode, "自定义数据类型", CompIcon::ProgDataType, -1, "code:datatypes");
-                                    app.prog_model.add(fdt, v.name.c_str(), CompIcon::ProgDataType, -1, "code:datatypes");
+                                    const int32_t dn = app.prog_model.add(fdt, v.name.c_str(), CompIcon::ProgDataType, -1, "code:datatypes");
+                                    app.prog_model.nodes[static_cast<size_t>(dn)].node_kind = TreeNodeKind::DataType;
+                                    app.prog_model.nodes[static_cast<size_t>(dn)].data_type_index = static_cast<int32_t>(dit->second);
                                 }
                             } else if (auto dlit = dll_by_id.find(mid); dlit != dll_by_id.end()) {
                                 const auto& v = raw.program.dllCommands[dlit->second];
                                 if (!(v.flags & 0x04u) && !v.name.empty()) {
                                     if (fdll < 0) fdll = app.prog_model.add(fnode, "动态库命令表", CompIcon::ProgDll, -1, "code:dll");
-                                    app.prog_model.add(fdll, v.name.c_str(), CompIcon::ProgDll, -1, "code:dll");
+                                    const int32_t dln = app.prog_model.add(fdll, v.name.c_str(), CompIcon::ProgDll, -1, "code:dll");
+                                    app.prog_model.nodes[static_cast<size_t>(dln)].node_kind = TreeNodeKind::DllCommand;
+                                    app.prog_model.nodes[static_cast<size_t>(dln)].dll_cmd_index = static_cast<int32_t>(dlit->second);
                                 }
                             } else if (auto cit = const_by_id.find(mid); cit != const_by_id.end()) {
                                 const auto& v = raw.resource.constants[cit->second];
@@ -1042,9 +1090,18 @@ void populate_program_tree(IdeApp& app) {
         for (const auto& d : raw.program.dllCommands) {
             if (!(d.flags & 0x04u)) ++visible_dll_count;
         }
-        app.prog_model.add(r_data,
+        const int32_t r_dll = app.prog_model.add(r_data,
             ("动态库命令表 (" + std::to_string(visible_dll_count) + ")").c_str(),
             CompIcon::ProgDll, -1, "code:dll");
+        for (size_t di = 0; di < raw.program.dllCommands.size(); ++di) {
+            const auto& d = raw.program.dllCommands[di];
+            if (d.flags & 0x04u) continue;
+            if (d.name.empty()) continue;
+            const int32_t dll_node = app.prog_model.add(
+                r_dll, d.name.c_str(), CompIcon::ProgDll, -1, "code:dll");
+            app.prog_model.nodes[static_cast<size_t>(dll_node)].node_kind = TreeNodeKind::DllCommand;
+            app.prog_model.nodes[static_cast<size_t>(dll_node)].dll_cmd_index = static_cast<int32_t>(di);
+        }
         size_t pure_const_count = 0;
         for (const auto& c : raw.resource.constants) {
             if (!c.hidden && edk::ids::ResourceKindOf(c.id) == edk::ids::ResourceKind::Constant) ++pure_const_count;

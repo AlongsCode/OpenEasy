@@ -1708,6 +1708,33 @@ bool make_debug_environment(const std::string& source_utf8, std::wstring& block)
     return true;
 }
 
+// 在 Windows Unicode 环境块（以 NUL 分隔、双 NUL 结尾，不区分大小写有序）中设置或移除单个环境变量。
+void set_env_block_var(std::wstring& block, std::wstring_view key, std::wstring_view value) {
+    if (key.empty()) return;
+    std::wstring rebuilt;
+    rebuilt.reserve(block.size() + key.size() + value.size() + 4u);
+    bool inserted = value.empty();
+    auto append_kv = [&] {
+        if (inserted) return;
+        rebuilt.append(key).append(L"=").append(value).push_back(L'\0');
+        inserted = true;
+    };
+    const wchar_t* p = block.c_str();
+    const wchar_t* const end = block.c_str() + block.size();
+    while (p < end && *p != L'\0') {
+        const std::wstring_view entry(p);
+        const auto name = entry.substr(0, entry.find(L'=', 1));
+        const int cmp = ::CompareStringOrdinal(name.data(), static_cast<int>(name.size()),
+                                               key.data(), static_cast<int>(key.size()), TRUE);
+        if (cmp == CSTR_GREATER_THAN) append_kv();
+        if (cmp != CSTR_EQUAL) rebuilt.append(entry).push_back(L'\0');
+        p += entry.size() + 1;
+    }
+    append_kv();
+    if (rebuilt.empty()) rebuilt.push_back(L'\0');
+    block = std::move(rebuilt);
+}
+
 std::string wide_to_utf8_win(std::wstring_view ws) {
     if (ws.empty()) return {};
     const int n = ::WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), nullptr, 0, nullptr, nullptr);
@@ -2230,6 +2257,9 @@ struct IdeDebugSession::Impl {
     std::atomic<uint64_t> pause_seq{0};
     std::atomic<uint64_t> resume_after_seq{0};
     std::atomic<bool>     stopping_link{false};
+    std::atomic<bool>     stop_requested{false};
+    std::atomic<bool>     target_exited{false};
+    size_t                pending_program_outputs = 0;
     std::thread           link_thread;
 
 #ifdef _WIN32
@@ -2243,6 +2273,7 @@ struct IdeDebugSession::Impl {
     void push_event(DebugEvent ev) {
         {
             std::lock_guard<std::mutex> lk(mu);
+            if (ev.kind == DebugEvent::Kind::ProgramOutput) ++pending_program_outputs;
             events.push_back(std::move(ev));
         }
         cv.notify_all();
@@ -2262,6 +2293,26 @@ struct IdeDebugSession::Impl {
         ev.kind = DebugEvent::Kind::ProgramOutput;
         ev.text = text;
         push_event(std::move(ev));
+    }
+
+    // stderr 管道读取线程专用：待 UI 消费的程序输出积压过多时暂停读管道，
+    // 利用 OS 管道缓冲自然形成背压，避免死循环刷屏拖死 IDE 界面。
+    void post_program_output_backpressured(std::string text) {
+        constexpr size_t kMaxPendingProgramOutputs = 2048u;
+        {
+            std::unique_lock<std::mutex> lk(mu);
+            cv.wait(lk, [&] {
+                return pending_program_outputs < kMaxPendingProgramOutputs ||
+                       stop_requested.load() || target_exited.load() || !active.load();
+            });
+            if (stop_requested.load()) return;
+            DebugEvent ev;
+            ev.kind = DebugEvent::Kind::ProgramOutput;
+            ev.text = std::move(text);
+            events.push_back(std::move(ev));
+            ++pending_program_outputs;
+        }
+        cv.notify_all();
     }
 
     DebugEvent state_event(bool finished = false) const {
@@ -2316,6 +2367,7 @@ struct IdeDebugSession::Impl {
     void prepare(const DebugStartOptions& opts, std::vector<RawDebugPoint> points, bool local) {
         std::lock_guard<std::mutex> lk(mu);
         events.clear();
+        pending_program_outputs = 0;
         selected = 0;
         editing = false;
         pending_edit = {};
@@ -2351,6 +2403,8 @@ struct IdeDebugSession::Impl {
         pending_step_mode.store(0u);
         pause_seq.store(0u);
         resume_after_seq.store(0u);
+        stop_requested.store(false);
+        target_exited.store(false);
         active.store(true);
     }
 
@@ -2756,11 +2810,12 @@ struct IdeDebugSession::Impl {
         STARTUPINFOW si{};
         PROCESS_INFORMATION pi{};
         si.cb = sizeof(si);
-        // 仅对非控制台（GUI）程序捕获 stderr：运行时“输出调试文本”同时写 stderr 与 OutputDebugStringW，
-        // 走管道可拿到任意长度；控制台程序若设置 STARTF_USESTDHANDLES 且置空 stdin/stdout 会破坏控制台标准输入输出。
+        // 仅对非控制台（GUI）程序捕获 stderr：运行时通过 EASYLENS_DEBUG_STDERR_PIPE=1 显式协商，
+        // 走管道传输完整调试输出并跳过重复的 OutputDebugStringW；控制台程序不重定向标准句柄以免破坏控制台 IO。
         HANDLE err_r = nullptr;
         HANDLE err_w = nullptr;
         const bool err_pipe = !r->new_console && ::CreatePipe(&err_r, &err_w, nullptr, 0) != FALSE;
+        set_env_block_var(r->environment, L"EASYLENS_DEBUG_STDERR_PIPE", err_pipe ? L"1" : L"");
         if (err_pipe) {
             ::SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
             ::SetHandleInformation(err_w, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
@@ -2826,30 +2881,32 @@ struct IdeDebugSession::Impl {
         if (err_pipe) {
             close_handle_safe(err_w);
             err_thread = std::thread([self, err_r]() {
-                constexpr size_t kMaxSingleLineBytes = 65536u;
+                // 控制单行切片不超过控制台控件 kConsoleTextCap (32KB)，避免超长行后半段被静默截断。
+                constexpr size_t kMaxSingleLineBytes = 16384u;
                 std::string line;
                 char buf[8192];
                 DWORD got = 0;
                 for (;;) {
+                    if (self->stop_requested.load()) break;
                     if (!::ReadFile(err_r, buf, sizeof(buf), &got, nullptr) || got == 0) break;
                     for (DWORD i = 0; i < got; ++i) {
                         const char c = buf[i];
                         if (c == '\n') {
                             if (!line.empty() && line.back() == '\r') line.pop_back();
-                            if (!line.empty()) self->post_program_output(line);
+                            if (!line.empty()) self->post_program_output_backpressured(std::move(line));
                             line.clear();
                         } else {
                             line.push_back(c);
                             if (line.size() >= kMaxSingleLineBytes) {
-                                self->post_program_output(line);
+                                self->post_program_output_backpressured(std::move(line));
                                 line.clear();
                             }
                         }
                     }
                 }
-                if (!line.empty()) {
+                if (!line.empty() && !self->stop_requested.load()) {
                     if (line.back() == '\r') line.pop_back();
-                    if (!line.empty()) self->post_program_output(line);
+                    if (!line.empty()) self->post_program_output_backpressured(std::move(line));
                 }
                 ::CloseHandle(err_r);
             });
@@ -2959,10 +3016,9 @@ struct IdeDebugSession::Impl {
                     if (!utf8_text.empty()) {
                         while (!utf8_text.empty() && (utf8_text.back() == '\r' || utf8_text.back() == '\n'))
                             utf8_text.pop_back();
-                        // stderr 管道启用时，运行时“输出调试文本”的 ODS 副本丢弃（同一行已从管道完整到达）；
-                        // 以 "* " 开头的调试器提示（调试输出/暂停/检查）仍保留。
-                        const bool from_trace = utf8_text.starts_with("* ");
-                        if (!utf8_text.empty() && (!err_pipe || from_trace)) {
+                        // ERT 在 err_pipe 模式下已通过 EASYLENS_DEBUG_STDERR_PIPE=1 跳过重复的 ODS 发送；
+                        // 此处保留全部 ODS（覆盖 暂停 / spec::调试输出 / 第三方直接调用 OutputDebugString）。
+                        if (!utf8_text.empty()) {
                             self->post_program_output(utf8_text);
                         }
                     }
@@ -3245,8 +3301,11 @@ struct IdeDebugSession::Impl {
         }
 
         if (stopping) {
+            self->stop_requested.store(true);
             ::WaitForSingleObject(pi.hProcess, 5000);
         }
+        self->target_exited.store(true);
+        self->cv.notify_all();
         close_handle_safe(pi.hProcess);
         close_handle_safe(job);
         if (err_thread.joinable()) {
@@ -3430,7 +3489,9 @@ bool IdeDebugSession::stop() {
         return false;
     }
     const bool was_active = impl_->active.load();
+    impl_->stop_requested.store(true);
     if (impl_->stop_event) ::SetEvent(impl_->stop_event);
+    impl_->cv.notify_all();
     ::WaitForSingleObject(impl_->thread_handle, 7000);
     impl_->release_handles();
     impl_->active.store(false);
@@ -3578,13 +3639,30 @@ std::vector<DebugVariableSnapshot> IdeDebugSession::latest_variables() const {
 }
 
 size_t IdeDebugSession::poll_events(std::vector<DebugEvent>& out_events) {
-    std::lock_guard<std::mutex> lk(impl_->mu);
-    const size_t n = impl_->events.size();
-    while (!impl_->events.empty()) {
-        out_events.push_back(std::move(impl_->events.front()));
-        impl_->events.pop_front();
+    constexpr size_t kMaxProgramOutputsPerPoll = 512u;
+    size_t popped = 0;
+    size_t prog_popped = 0;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        while (!impl_->events.empty()) {
+            const bool is_prog = (impl_->events.front().kind == DebugEvent::Kind::ProgramOutput);
+            if (is_prog && prog_popped >= kMaxProgramOutputsPerPoll) break;
+            if (is_prog) {
+                ++prog_popped;
+                if (impl_->pending_program_outputs > 0) --impl_->pending_program_outputs;
+            }
+            out_events.push_back(std::move(impl_->events.front()));
+            impl_->events.pop_front();
+            ++popped;
+        }
     }
-    return n;
+    if (prog_popped > 0) impl_->cv.notify_all();
+    return popped;
+}
+
+bool IdeDebugSession::has_pending_events() const noexcept {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return !impl_->events.empty();
 }
 
 bool IdeDebugSession::wait_for_paused(uint32_t timeout_ms) {

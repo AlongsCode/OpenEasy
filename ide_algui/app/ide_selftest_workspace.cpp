@@ -531,6 +531,64 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
         }
         req(bar_ok, "长文本查看框滑块条加宽且悬停变手型指针");
     }
+
+    // 左侧程序树：程序集/类下展开子程序、动态库命令表展开 DLL 命令并点击精准定位
+    {
+        const int32_t prev_sel = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
+        auto& raw = app.project_doc.raw;
+        const size_t prev_dlls = raw.program.dllCommands.size();
+        eobjparse::sections::DllCommand test_dll{};
+        test_dll.id = core::allocate_project_id(raw, edk::ids::kKindDllCommand);
+        test_dll.name = "自检动态库命令";
+        test_dll.library = "kernel32.dll";
+        test_dll.api = "GetTickCount";
+        test_dll.returnType = edk::abi::sdt_int;
+        raw.program.dllCommands.push_back(test_dll);
+        populate_program_tree(app);
+
+        int32_t sub_node_id = -1;
+        int32_t dll_node_id = -1;
+        for (int32_t i = 0; i < static_cast<int32_t>(app.prog_model.nodes.size()); ++i) {
+            const auto& nd = app.prog_model.nodes[static_cast<size_t>(i)];
+            if (sub_node_id < 0 && nd.node_kind == TreeNodeKind::Subroutine && nd.asm_index >= 0 && !nd.label.empty()) {
+                sub_node_id = i;
+            }
+            if (dll_node_id < 0 && nd.node_kind == TreeNodeKind::DllCommand && nd.label == "自检动态库命令") {
+                dll_node_id = i;
+            }
+        }
+        bool sub_jump_ok = false;
+        if (sub_node_id >= 0) {
+            const auto& sn = app.prog_model.nodes[static_cast<size_t>(sub_node_id)];
+            sub_jump_ok = focus_subroutine_decl(app, sn.asm_index, sn.handler_id, sn.label);
+            if (sub_jump_ok && app.active_code_editor()) {
+                int32_t ar = -1, ac = -1;
+                const char* ct = algui_code_editor_active_cell(app.active_code_editor(), &ar, &ac)
+                    ? algui_code_editor_cell_text(app.active_code_editor(), ar, 0) : nullptr;
+                sub_jump_ok = (ar >= 0 &&
+                               algui_code_editor_row_decl_kind(app.active_code_editor(), ar) == ALGUI_CODE_DECL_SUB &&
+                               ct && std::string_view(core::trim_ascii_sv(ct)) == sn.label);
+            }
+        }
+        bool dll_jump_ok = false;
+        if (dll_node_id >= 0) {
+            const auto& dn = app.prog_model.nodes[static_cast<size_t>(dll_node_id)];
+            dll_jump_ok = focus_dll_command_decl(app, dn.dll_cmd_index);
+            if (dll_jump_ok && app.active_code_editor()) {
+                int32_t ar = -1, ac = -1;
+                const char* ct = algui_code_editor_active_cell(app.active_code_editor(), &ar, &ac)
+                    ? algui_code_editor_cell_text(app.active_code_editor(), ar, 0) : nullptr;
+                dll_jump_ok = (ar >= 0 &&
+                               algui_code_editor_row_decl_kind(app.active_code_editor(), ar) == ALGUI_CODE_DECL_DLL_CMD &&
+                               ct && std::string_view(core::trim_ascii_sv(ct)) == "自检动态库命令");
+            }
+        }
+        raw.program.dllCommands.resize(prev_dlls);
+        populate_program_tree(app);
+        if (prev_sel >= 0) select_doc_tab(app, prev_sel);
+        req(sub_node_id >= 0 && sub_jump_ok && dll_node_id >= 0 && dll_jump_ok,
+            "程序树程序集/类子程序与动态库命令展开及精准跳转");
+    }
 }
 
 } // namespace easycore_ide::selftest_detail

@@ -2575,6 +2575,8 @@ int32_t show_code_editor_context_menu(IdeApp& app, alg_widget ce, const algui_co
         [exec_act]() { exec_act(ALGUI_CODE_ACT_UNFOLD_ENCLOSING, 0, "已展开当前块"); });
     ctx_menu_add(app, -1, "D.展开所有子程序", "", 0,
         [&app, ce]() { algui_code_editor_fold_all(ce, 0); sync_status_and_title(app, "已展开全部子程序与流程块"); });
+    ctx_menu_add(app, -1, "Q.收缩所有子程序", "", 0,
+        [&app, ce]() { algui_code_editor_fold_all(ce, 1); sync_status_and_title(app, "已收缩全部子程序与流程块"); });
     ctx_menu_add(app, -1, "G.屏蔽", "Ctrl+K", can_flag(ALGUI_CODE_ACT_COMMENT_LINES),
         [exec_act]() { exec_act(ALGUI_CODE_ACT_COMMENT_LINES, 0, "已屏蔽选中代码行"); });
     ctx_menu_add(app, -1, "B.解除屏蔽", "Ctrl+M", can_flag(ALGUI_CODE_ACT_UNCOMMENT_LINES),

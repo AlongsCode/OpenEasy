@@ -3836,6 +3836,14 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
                 (void)focus_datatype_decl(a, node.data_type_index);
                 return 1;
             }
+            if (node.node_kind == TreeNodeKind::Subroutine && node.asm_index >= 0) {
+                (void)focus_subroutine_decl(a, node.asm_index, node.handler_id, node.label);
+                return 1;
+            }
+            if (node.node_kind == TreeNodeKind::DllCommand && node.dll_cmd_index >= 0) {
+                (void)focus_dll_command_decl(a, node.dll_cmd_index);
+                return 1;
+            }
             if (node.doc_key == "dialog:module_manager") {
                 // 模块引用表双击才弹出系统多选模块对话框，单击仅选中
                 return 0;
@@ -4283,8 +4291,8 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     auto& d_out = mount(app.slot_output, kOutputPanelJson);
     app.out_console = d_out.find("out_console");
     if (app.out_console) {
-        // 调试输出可能一次打印上万行，提高保留上限避免被默认 2000 行环形缓冲截断。
-        alg_widget_set_style_number(app.out_console, ALGUI_STYLE_CONSOLE_MAX_LINES, 50000.0f, ALG_STYLE_ANY_STATE);
+        // 调试输出可能一次打印上万行，提高保留上限并兼顾窗口改宽时的折行重测开销。
+        alg_widget_set_style_number(app.out_console, ALGUI_STYLE_CONSOLE_MAX_LINES, 20000.0f, ALG_STYLE_ANY_STATE);
         algui_console_on_context_menu(app.out_console, [](alg_widget, float wx, float wy, void* u) -> int32_t {
             return show_output_console_context_menu(*static_cast<IdeApp*>(u), wx, wy);
         }, &app);

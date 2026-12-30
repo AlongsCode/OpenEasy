@@ -188,8 +188,9 @@ public:
     std::vector<DebugStackFrame>       latest_frames() const;
     std::vector<DebugVariableSnapshot> latest_variables() const;
 
-    // 非阻塞取出所有待处理 UI 事件（供 UI 定时器/Tick 消费）
+    // 非阻塞取出待处理 UI 事件（供 UI 定时器/Tick 消费，对高频程序输出做分帧限流）
     size_t poll_events(std::vector<DebugEvent>& out_events);
+    bool   has_pending_events() const noexcept;
 
     // 同步等待辅助
     bool wait_for_paused(uint32_t timeout_ms);

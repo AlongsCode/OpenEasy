@@ -2500,15 +2500,26 @@ void edit_clipboard_cut(IdeApp& app) {
 
 
 void edit_clipboard_paste(IdeApp& app) {
+    const auto* tab = current_editor_tab(app);
     if (app.window) {
         alg_widget focused = alg_window_focused_widget(app.window);
         if (focused != 0 && alg_widget_kind_of(focused) == ALG_WIDGET_EDIT_BOX) {
-            (void)algui_edit_box_paste(focused);
-            return;
+            bool in_code_editor = false;
+            if (tab && tab->editor) {
+                for (alg_widget cur = focused; cur != 0; cur = alg_widget_parent(cur)) {
+                    if (cur == tab->editor) {
+                        in_code_editor = true;
+                        break;
+                    }
+                }
+            }
+            if (!in_code_editor) {
+                (void)algui_edit_box_paste(focused);
+                return;
+            }
         }
     }
     if (app.debug_readonly || app.safe_view_only) return;
-    const auto* tab = current_editor_tab(app);
     if (!tab && !is_active_tab_form(app)) return;
     if (!tab) { (void)paste_designer_units(app); return; }
     const alg_widget ce = tab->editor;

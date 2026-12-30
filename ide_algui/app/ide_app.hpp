@@ -104,6 +104,8 @@ enum class TreeNodeKind : uint8_t {
     Folder,
     ModuleSymbol,
     DataType,
+    Subroutine,
+    DllCommand,
 };
 
 struct TreeNode {
@@ -131,6 +133,8 @@ struct TreeNode {
     std::string  hint_name;           // 属性 / 事件 / 常量名
     std::string  hint_owner;          // 方法所属数据类型名
     int32_t      data_type_index = -1; // 自定义数据类型在 raw.program.dataTypes 中的下标
+    uint32_t     handler_id = 0;       // 子程序/类方法在 raw.program.handlers 中的 ID
+    int32_t      dll_cmd_index = -1;   // 动态库命令在 raw.program.dllCommands 中的下标
 };
 
 struct TreeModelData {
@@ -1639,6 +1643,8 @@ void refresh_welcome_recent_list(IdeApp& app);
 void exit_empty_workspace(IdeApp& app);
 void enter_empty_workspace(IdeApp& app, const char* status_msg = nullptr);
 bool focus_datatype_decl(IdeApp& app, int32_t data_type_index);
+bool focus_subroutine_decl(IdeApp& app, int32_t asm_index, uint32_t handler_id, const std::string& sub_name);
+bool focus_dll_command_decl(IdeApp& app, int32_t dll_cmd_index);
 void close_current_project_cmd(IdeApp& app);
 bool rename_selected_prog_tree_item_cmd(IdeApp& app);
 bool delete_selected_prog_tree_item_cmd(IdeApp& app);

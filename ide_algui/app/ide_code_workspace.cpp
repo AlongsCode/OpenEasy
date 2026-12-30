@@ -2684,6 +2684,9 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
             } else if (dk == ALGUI_CODE_DECL_LOCAL || dk == ALGUI_CODE_DECL_PARAM ||
                        dk == ALGUI_CODE_DECL_ASSEMBLY_VAR || dk == ALGUI_CODE_DECL_SUB) {
                 revalidate_errored_statement_rows(a, ed);
+                if (dk == ALGUI_CODE_DECL_SUB && a.has_loaded_project) {
+                    populate_program_tree(a);
+                }
             }
         }
         if (!is_smart_var_busy() && is_assembly_code_tab(a, ed)) {

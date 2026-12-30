@@ -280,6 +280,10 @@ int32_t ALG_CALL debug_ticker_proc(alg_widget self, int32_t ev,
             alg_widget_request_frame(self, 16.0f);
             return 1;
         }
+        if (app.debug_session.has_pending_events()) {
+            alg_widget_request_frame(self, 16.0f);
+            return 1;
+        }
         if (app.debug_session.is_active() || app.debug_readonly || app.android_build.active()) {
             alg_widget_request_frame(self, 35.0f);
             return 1;

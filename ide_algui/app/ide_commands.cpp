@@ -2119,6 +2119,89 @@ bool focus_datatype_decl(IdeApp& app, int32_t data_type_index) {
 }
 
 
+bool focus_subroutine_decl(IdeApp& app, int32_t asm_index, uint32_t handler_id, const std::string& sub_name) {
+    if (!app.has_loaded_project) return false;
+    const auto& asms = app.project_doc.raw.program.assemblies;
+    if (asm_index < 0 || static_cast<size_t>(asm_index) >= asms.size()) return false;
+    const std::string key = (asm_index == 0) ? "code:main" : ("code:asm:" + std::to_string(asm_index));
+    open_doc_by_key(app, key, asm_index);
+    alg_widget ed = app.active_code_editor();
+    if (!ed) return false;
+
+    int32_t expected_ordinal = -1;
+    if (handler_id != 0u) {
+        const uint32_t asm_id = asms[static_cast<size_t>(asm_index)].id;
+        int32_t seen = 0;
+        for (const auto& h : app.project_doc.raw.program.handlers) {
+            if (h.assembly != asm_id) continue;
+            if (h.id == handler_id) { expected_ordinal = seen; break; }
+            ++seen;
+        }
+    }
+
+    const int32_t rc = algui_code_editor_row_count(ed);
+    int32_t target_row = -1;
+    int32_t row_ordinal = 0;
+    for (int32_t r = 0; r < rc; ++r) {
+        if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_SUB) continue;
+        const char* nm = algui_code_editor_cell_text(ed, r, 0);
+        const std::string cell = nm ? std::string(core::trim_ascii_sv(nm)) : std::string();
+        if (!sub_name.empty() && cell == sub_name) { target_row = r; break; }
+        if (target_row < 0 && expected_ordinal >= 0 && row_ordinal == expected_ordinal) target_row = r;
+        ++row_ordinal;
+    }
+    if (target_row < 0) {
+        sync_status_and_title(app, ("未在当前程序集找到子程序: " + sub_name).c_str());
+        return false;
+    }
+    algui_code_editor_scroll_to_row(ed, target_row);
+    algui_code_editor_focus_cell(ed, target_row, 0, 0);
+    algui_code_editor_select_row(ed, target_row);
+    sync_status_and_title(app, ("已定位到子程序: " + sub_name).c_str());
+    return true;
+}
+
+
+bool focus_dll_command_decl(IdeApp& app, int32_t dll_cmd_index) {
+    if (!app.has_loaded_project) return false;
+    const auto& dlls = app.project_doc.raw.program.dllCommands;
+    if (dll_cmd_index < 0 || static_cast<size_t>(dll_cmd_index) >= dlls.size()) return false;
+    const auto& d = dlls[static_cast<size_t>(dll_cmd_index)];
+    if (d.flags & 0x04u) return false;
+    open_doc_by_key(app, "code:dll");
+    alg_widget ed = app.active_code_editor();
+    if (!ed) return false;
+
+    int32_t visible_ordinal = -1;
+    int32_t seen_visible = 0;
+    for (size_t i = 0; i < dlls.size(); ++i) {
+        if (dlls[i].flags & 0x04u) continue;
+        if (static_cast<int32_t>(i) == dll_cmd_index) { visible_ordinal = seen_visible; break; }
+        ++seen_visible;
+    }
+    const int32_t rc = algui_code_editor_row_count(ed);
+    int32_t target_row = -1;
+    int32_t row_ordinal = 0;
+    for (int32_t r = 0; r < rc; ++r) {
+        if (algui_code_editor_row_decl_kind(ed, r) != ALGUI_CODE_DECL_DLL_CMD) continue;
+        const char* nm = algui_code_editor_cell_text(ed, r, 0);
+        const std::string cell = nm ? std::string(core::trim_ascii_sv(nm)) : std::string();
+        if (!d.name.empty() && cell == d.name) { target_row = r; break; }
+        if (target_row < 0 && row_ordinal == visible_ordinal) target_row = r;
+        ++row_ordinal;
+    }
+    if (target_row < 0) {
+        sync_status_and_title(app, ("未在动态库命令表找到: " + d.name).c_str());
+        return false;
+    }
+    algui_code_editor_scroll_to_row(ed, target_row);
+    algui_code_editor_focus_cell(ed, target_row, 0, 0);
+    algui_code_editor_select_row(ed, target_row);
+    sync_status_and_title(app, ("已定位到动态库命令: " + d.name).c_str());
+    return true;
+}
+
+
 void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     persist_ide_workspace_state(app);
     app.prog_tree_expanded.clear();

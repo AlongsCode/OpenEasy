@@ -2229,12 +2229,20 @@ fn emit_debug_line(line: &str) {
     let _ = std::io::stderr().flush();
     #[cfg(windows)]
     {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn OutputDebugStringW(lpOutputString: *const u16);
+        // EasyLens 调试窗口程序时启用 stderr 管道接收完整调试输出并设置该标记，
+        // 此时跳过 OutputDebugStringW，避免同一条日志被管道和调试事件各采集一遍。
+        static SUPPRESS_ODS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let suppress_ods = *SUPPRESS_ODS.get_or_init(|| {
+            std::env::var_os("EASYLENS_DEBUG_STDERR_PIPE").is_some_and(|v| v == "1")
+        });
+        if !suppress_ods {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn OutputDebugStringW(lpOutputString: *const u16);
+            }
+            let w = value::utf8_to_wide_null(&buf);
+            unsafe { OutputDebugStringW(w.as_ptr()) };
         }
-        let w = value::utf8_to_wide_null(&buf);
-        unsafe { OutputDebugStringW(w.as_ptr()) };
     }
 }
 

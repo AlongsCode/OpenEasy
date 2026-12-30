@@ -251,6 +251,39 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
                     count_asm_headers(after_with_sub) == 1 &&
                     pos_var != std::string::npos && pos_sub != std::string::npos && pos_var < pos_sub,
                     "程序集页粘贴 .程序集 头不产生重复程序集且粘贴子程序保持在程序集变量之后");
+
+                // 回归：已有程序集页内粘贴不含 .程序集 头的普通多行语句，绝不能因 strip_pasted_assembly_headers 提前返回而被清空成空白行
+                algui_code_editor_load_source(app.code_editor,
+                    ".版本 2\n\n.程序集 窗口程序集_启动窗口\n\n.子程序 _按钮1_被单击\n    \n    \n", &el);
+                const int32_t blank_r = algui_code_editor_row_count(app.code_editor) - 1;
+                algui_code_editor_focus_cell(app.code_editor, blank_r, 0, 0);
+                alg_clipboard_set_text(app.window,
+                    "a = 宏 (\"宏DLL\", \"文本\")\nb = 宏 (\"宏DLL\", { 1 })\nc = 宏 (\"宏DLL\", 1111)\n调试输出 (到文本 (a), 到文本 (b), c)");
+                const int32_t paste_rc = algui_code_editor_paste_selection(app.code_editor);
+                const std::string after_plain_multi = export_code_editor_source_utf8(app.code_editor);
+                const bool plain_multi_ok =
+                    algui_code_editor_row_decl_kind(app.code_editor, blank_r) == ALGUI_CODE_DECL_NONE &&
+                    paste_rc == 1 &&
+                    after_plain_multi.find("a = 宏 (\"宏DLL\", \"文本\")") != std::string::npos &&
+                    after_plain_multi.find("b = 宏 (\"宏DLL\", { 1 })") != std::string::npos &&
+                    after_plain_multi.find("c = 宏 (\"宏DLL\", 1111)") != std::string::npos &&
+                    after_plain_multi.find("调试输出 (到文本 (a), 到文本 (b), c)") != std::string::npos;
+
+                // 同时验证行内编辑态（光标在语句行 edit_box 内）调用 edit_clipboard_paste 也能完整粘贴多行
+                select_doc_tab(app, 1);
+                algui_code_editor_load_source(app.code_editor,
+                    ".版本 2\n\n.程序集 窗口程序集_启动窗口\n\n.子程序 _按钮1_被单击\n    \n    \n", &el);
+                const int32_t edit_r = algui_code_editor_row_count(app.code_editor) - 1;
+                algui_code_editor_focus_cell(app.code_editor, edit_r, 0, 1);
+                alg_clipboard_set_text(app.window, "调试输出 (1)\n调试输出 (2)");
+                edit_clipboard_paste(app);
+                const std::string after_inline_multi = export_code_editor_source_utf8(app.code_editor);
+                const bool inline_multi_ok =
+                    algui_code_editor_row_decl_kind(app.code_editor, edit_r) == ALGUI_CODE_DECL_NONE &&
+                    after_inline_multi.find("调试输出 (1)") != std::string::npos &&
+                    after_inline_multi.find("调试输出 (2)") != std::string::npos;
+                req(plain_multi_ok && inline_multi_ok,
+                    "程序集页粘贴普通多行语句（非编辑态与行内编辑态）完整保留内容不变空白");
             }
 
             if (!ctx.saved_src.empty()) {

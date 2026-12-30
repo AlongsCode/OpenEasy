@@ -1020,14 +1020,19 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
                     }
                     const std::string_view want = trimv(stmt_n);
                     if (sub_row >= 0 && !want.empty()) {
-                        for (int32_t r = sub_row + 1; r < sub_end; ++r) {
-                            if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) continue;
-                            const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
-                            if (!t) continue;
-                            std::string_view tv2 = trimv(t);
-                            if (tv2 == want || (want.size() >= 12 && tv2.size() >= 12 && tv2.substr(0, 12) == want.substr(0, 12))) {
-                                row = r;
-                                break;
+                        for (int32_t pass = 0; pass < 2 && row < 0; ++pass) {
+                            for (int32_t r = sub_row + 1; r < sub_end; ++r) {
+                                if (algui_code_editor_row_decl_kind(tab.editor, r) != ALGUI_CODE_DECL_NONE) continue;
+                                const char* t = algui_code_editor_cell_text(tab.editor, r, 0);
+                                if (!t) continue;
+                                std::string_view tv2 = trimv(t);
+                                const bool exact = tv2 == want;
+                                const bool prefix = want.size() >= 12 && tv2.size() >= 12 &&
+                                                    tv2.substr(0, 12) == want.substr(0, 12);
+                                if ((pass == 0 && exact) || (pass == 1 && !exact && prefix)) {
+                                    row = r;
+                                    break;
+                                }
                             }
                         }
                     }

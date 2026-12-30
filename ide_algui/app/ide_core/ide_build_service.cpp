@@ -512,6 +512,32 @@ bool parse_easycl_diagnostic_line(const std::string& line,
         }
         if (out_diag.code.empty()) out_diag.code = "ECL";
         recognized = true;
+        // 快照 .e 编译没有 sourceMap，只报“子程序“X”的待编译语句（字节偏移 N）”。
+        // 解析出子程序与语句流偏移，交给 handler_id/stmt_offset 精确映射，避免退回文本前缀匹配错行。
+        const size_t bp = trimmed.find("字节偏移 ");
+        if (bp != std::string::npos) {
+            constexpr std::string_view kSub = "子程序“";
+            const size_t sp = trimmed.find(kSub);
+            const size_t sq = sp == std::string::npos ? std::string::npos : trimmed.find("”", sp + kSub.size());
+            if (sq != std::string::npos && sq > sp + kSub.size()) {
+                const std::string sub_name = trimmed.substr(sp + kSub.size(), sq - sp - kSub.size());
+                for (const auto& h : doc.raw.program.handlers) {
+                    if (h.name != sub_name) continue;
+                    uint32_t off = 0; bool digits = false;
+                    for (size_t i = bp + std::strlen("字节偏移 "); i < trimmed.size(); ++i) {
+                        if (trimmed[i] < '0' || trimmed[i] > '9') break;
+                        digits = true;
+                        off = off * 10u + static_cast<uint32_t>(trimmed[i] - '0');
+                    }
+                    if (digits) {
+                        out_diag.handler_id = h.id;
+                        out_diag.target_kind = BuildDiagTargetKind::Statement;
+                        out_diag.stmt_offset = off;
+                    }
+                    break;
+                }
+            }
+        }
     }
     if (!recognized) {
         // 跳过 easycl check 的纯汇总行（例如 "语义: 程序集 1 / ... / 错误 0 / 警告 0" 或 "共 12 条警告/错误..."）

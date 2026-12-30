@@ -4,6 +4,16 @@
 
 ---
 
+## Beta 0.3.5 (2026-12-31)
+
+1. **新增跨平台 ONNX AI 推理与视觉前后处理支持库 `eonnx`（v1.0）**（`thirdrt/eonnx` / `bin/libs/eonnx`）：
+   - 原生支持 Windows（x86/x64）、Linux（x64-glibc）与 Android（`arm64-v8a` / `armeabi-v7a` / `x86_64`），按需动态加载官方 `onnxruntime.dll` / `libonnxruntime.so`（支持 CPU / DirectML / CUDA / NNAPI / XNNPACK / `auto` 硬件加速与安全回退），兼容纯静态编译；
+   - 提供 `ONNX会话`（含 `@异步 + @可错误` 非阻塞 `异步推理`）、`ONNX张量`、`ONNX输入集`、`ONNX输出集`（共 57 条命令）及纯 Rust 视觉前后处理（EXIF 自动转正、`letterbox`/`stretch`/`topdown_affine` 预处理、YOLOv8/11 与 RTMDet 检测解码、RTMPose Halpe26/COCO17 SimCC 姿态解码、YOLO-Pose 解码、人像掩码抠图与抗锯齿骨骼叠加绘制）；
+   - 同步上线 `lib-eonnx` 在线增量包与 `easy_pkg` 支持库索引。
+2. **AI 技能与支持库避坑手册同步升级**（`thirdrt/eonnx` / `thirdrt/internet` / `tools/ai`）：
+   - 新增 `eonnx` 专属避坑技能 `lib-eonnx`（`libs/eonnx/SKILL.md`）并纳入发布校验与 MCP 技能发现；
+   - 同步更新 `lib-internet`（`HTTP客户端响应`、`@异步 + @可错误` `异步请求响应` 与智能 JSON/表单编码）、`e26-backend-concurrency` 与 `openeasy-mcp-cli` 技能文档。
+
 ## Beta 0.3.4 (2026-12-31)
 
 1. **修复代码编辑器多行粘贴变空白回归与剪贴板体验**（`AlGUI` / `EasyLens`）：

@@ -1115,14 +1115,24 @@ std::unique_ptr<DialogSession> open_deps_ask_dialog(IdeApp& app, bool show) {
 }
 
 /// Enter 确认，Esc 取消。多行模式下 Shift+Enter 交给编辑框插入换行。
+void clear_variable_draft(alg_widget edit) {
+    if (!edit) return;
+    // 走编辑框的删除记录，清空可以撤销，不触碰剪贴板或被调试程序。
+    algui_edit_box_select_all(edit);
+    algui_edit_box_delete(edit);
+    algui_edit_box_focus(edit);
+}
+
 std::unique_ptr<DialogSession> open_ide_text_input_dialog(
     IdeApp& app, const char* win_title, const char* prompt,
     const std::string& initial_value,
     std::function<void(const std::string&)> on_ok,
-    bool show, alg_window owner, bool multiline) {
+    bool show, alg_window owner, bool multiline, bool variable_tools) {
     auto sess = create_modal_dialog_shell(app.engine, owner ? owner : app.window,
                                           (win_title && win_title[0]) ? win_title : "输入名称",
-                                          multiline ? 520 : 420, multiline ? 260 : 152, false);
+                                          variable_tools ? (multiline ? 660 : 520) : (multiline ? 520 : 420),
+                                          variable_tools ? (multiline ? 360 : 180) : (multiline ? 260 : 152),
+                                          variable_tools);
     if (!sess) return nullptr;
 
     struct Ctx {
@@ -1132,6 +1142,7 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
         std::function<void(const std::string&)> on_ok;
         bool multiline;
         bool done = false;
+        alg_widget clear = 0;
 
         static void commit(Ctx* c) {
             if (!c || c->done) return;
@@ -1184,11 +1195,40 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
         alg_widget_set_style_number(ed, ALGUI_STYLE_WORD_WRAP, 1.0f, ALG_STYLE_ANY_STATE);
     }
     alg_widget_set_text(ed, initial_value.c_str());
-    algui::layout_item(ed).height(multiline ? 136.0f : 28.0f);
+    if (variable_tools && multiline) algui::layout_item(ed).flex_grow(1.0f);
+    else algui::layout_item(ed).height(multiline ? 136.0f : (variable_tools ? 34.0f : 28.0f));
     ctx->edit = ed;
+    if (variable_tools && !multiline) {
+        auto gap = algui::row(algui::Ui(col.handle()));
+        algui::layout_item(gap.handle()).flex_grow(1.0f);
+    }
 
     auto btn_row = algui::row(algui::Ui(col.handle())).gap(8.0f);
     algui::layout_item(btn_row.handle()).height(28.0f);
+    if (variable_tools) {
+        attach_edit_box_context_menu(app, ed);
+        alg_widget_set_style_color_all(ed, ALGUI_STYLE_SELECTION_BLURRED_COLOR, sel_bg);
+        auto clear = ctx->clear = alg_button_create(btn_row.handle(), &zr, "清空");
+        alg_widget_set_font_size(clear, 12.5f);
+        alg_widget_set_style_color_all(clear, ALG_STYLE_BACKGROUND, bg);
+        alg_widget_set_style_color(clear, ALG_STYLE_BACKGROUND, lt ? alg_color{255,234,234,255} : alg_color{68,43,48,255}, ALG_STATE_HOVER);
+        alg_widget_set_style_color(clear, ALG_STYLE_BACKGROUND, lt ? alg_color{251,216,218,255} : alg_color{85,48,54,255}, ALG_STATE_PRESSED);
+        alg_widget_set_style_color_all(clear, ALG_STYLE_TEXT_COLOR, lt ? alg_color{164,49,60,255} : alg_color{247,161,164,255});
+        alg_widget_set_style_color(clear, ALG_STYLE_TEXT_COLOR, lt ? alg_color{136,136,147,255} : alg_color{137,137,147,255}, ALG_STATE_DISABLED);
+        alg_widget_set_style_color_all(clear, ALG_STYLE_BORDER_COLOR, inp_bd);
+        alg_widget_set_style_number(clear, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(clear, ALG_STYLE_BORDER_RADIUS, 4.0f, ALG_STYLE_ANY_STATE);
+        algui::layout_item(clear).width(76.0f).height(28.0f);
+        alg_widget_set_enabled(clear, !initial_value.empty());
+        algui_edit_box_on_change(ed, [](alg_widget w, void* u) {
+            const auto* value = alg_widget_get_text(w);
+            alg_widget_set_enabled(static_cast<Ctx*>(u)->clear, value && *value);
+        }, ctx);
+        alg_widget_on_click(clear, [](alg_widget, void* u) {
+            auto* c = static_cast<Ctx*>(u);
+            if (!c->done) clear_variable_draft(c->edit);
+        }, ctx);
+    }
     auto spacer = algui::row(algui::Ui(btn_row.handle()));
     algui::layout_item(spacer.handle()).flex_grow(1.0f);
 
@@ -1240,7 +1280,7 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
             }
             if (key == ALG_KEY_ENTER) {
                 const alg_widget foc = (c->sess && c->sess->win) ? alg_window_focused_widget(c->sess->win) : 0;
-                if (foc == c->btn_cancel || (foc == c->edit && c->multiline && shift)) return 0;
+                if ((c->clear && foc == c->clear) || foc == c->btn_cancel || (foc == c->edit && c->multiline && shift)) return 0;
                 Ctx::commit(c);
                 return 1;
             }
@@ -1248,6 +1288,12 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
         },
         ctx);
 
+    if (variable_tools) {
+
+        alg_window_on_resize(sess->win, [](alg_window win, float, float, void*) {
+            algui_layout_apply(alg_window_root(win));
+        }, nullptr);
+    }
     algui_layout_apply(root);
     alg_widget_set_focus(ed);
     algui_edit_box_select_all(ed);

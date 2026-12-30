@@ -1110,7 +1110,7 @@ void activate_variable(IdeApp& app, int32_t row) {
                 std::string error;
                 if (!app.debug_session.set_variable(snapshot, value, error))
                     show_ide_toast(app, error, 2);
-            }, true, app.window, /*multiline=*/text);
+            }, true, app.window, /*multiline=*/text, /*variable_tools=*/true);
     } else {
         show_ide_toast(app, "当前变量只读", 0);
     }

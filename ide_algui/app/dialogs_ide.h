@@ -87,7 +87,9 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
     IdeApp& app, const char* win_title, const char* prompt,
     const std::string& initial_value,
     std::function<void(const std::string&)> on_ok = nullptr,
-    bool show = true, alg_window owner = 0, bool multiline = false);
+    bool show = true, alg_window owner = 0, bool multiline = false, bool variable_tools = false);
+
+void clear_variable_draft(alg_widget edit);
 
 std::unique_ptr<DialogSession> open_plugin_insert_template_dialog(
     IdeApp& app, const core::IdePluginInsertEntry& entry, bool show = true);

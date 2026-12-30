@@ -1,3 +1,5 @@
+#include <algui/algui_desktop.h>
+#include <cmath>
 #include "ide_selftest_common.hpp"
 
 namespace easycore_ide::selftest_detail {
@@ -5,6 +7,55 @@ namespace easycore_ide::selftest_detail {
 void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
     IdeApp& app = ctx.app;
     auto& req = ctx;
+    {
+        bool committed = false;
+        const std::string original = "第一行：保留这段文字\n第二行：清空后可用 Ctrl+Z 撤销";
+        auto dlg = open_ide_text_input_dialog(app, "修改变量值", "全局变量1  ·  文本型（无需引号，Shift+Enter 换行）",
+            original, [&](const std::string&) { committed=true; }, false, app.window, true, true);
+        const auto ed = dlg ? alg_window_focused_widget(dlg->win) : 0;
+        req(ed && alg_widget_kind_of(ed)==ALG_WIDGET_EDIT_BOX,"修改变量值编辑框默认焦点");
+        if (ed && alg_widget_kind_of(ed)==ALG_WIDGET_EDIT_BOX) {
+            const auto dump=ec::platform::env_get("EASY_HOVER_CASES");
+            algui_edit_box_set_selection_utf8(ed, 0, 9);
+            if (!dump.empty()) alg_window_render_to_png(dlg->win,(dump+"/variable.png").c_str(),0,0);
+            const auto before = alg_widget_get_bounds(ed);
+            req(before.w>=600 && before.h>=220,"变量多行编辑框默认加大");
+#if defined(_WIN32)
+            alg_desktop_rect saved{};
+            if (alg_window_get_bounds_px(dlg->win,&saved)) {
+                auto bigger=saved;
+                bigger.w+=120; bigger.h+=96;
+                req(alg_window_restore_bounds(dlg->win,&bigger)!=0,"调整变量窗口大小");
+                const auto after=alg_widget_get_bounds(ed);
+                if (!dump.empty()) {
+                    std::fprintf(stderr,"VAR_SIZE %.0fx%.0f -> %.0fx%.0f\n",before.w,before.h,after.w,after.h);
+                    alg_window_render_to_png(dlg->win,(dump+"/variable-resized.png").c_str(),0,0);
+                }
+                req(after.w>before.w && after.h>before.h && original==alg_widget_get_text(ed),"编辑框跟随窗口宽高且保留文本");
+                alg_window_restore_bounds(dlg->win,&saved);
+                const auto back=alg_widget_get_bounds(ed);
+                req(std::abs(back.w-before.w)<2 && std::abs(back.h-before.h)<2,"缩小恢复编辑框尺寸");
+            }
+#endif
+            clear_variable_draft(ed);
+            req(!*alg_widget_get_text(ed) && !committed && algui_edit_box_can_undo(ed),"清空全部草稿不提交，可撤销");
+            req(algui_edit_box_undo(ed) && original==alg_widget_get_text(ed),"恢复多行变量草稿");
+            req(algui_edit_box_redo(ed) && !*alg_widget_get_text(ed),"重做清空");
+            algui_edit_box_undo(ed);
+            algui_edit_box_set_selection_utf8(ed,0,9);
+            const auto opened=show_edit_box_context_menu(app,ed,92,56);
+            const auto menu=app.win_ctx_menus.find(dlg->win);
+            int32_t anchor=0,caret=0;
+            algui_edit_box_selection_utf8(ed,&anchor,&caret);
+            req(opened && menu!=app.win_ctx_menus.end() && menu->second.actions.size()>=5 && anchor==0 && caret==9,"变量菜单保留中文选区和文本命令");
+            if (!dump.empty()) alg_window_render_to_png(dlg->win,(dump+"/variable-menu.png").c_str(),0,0);
+            if (menu!=app.win_ctx_menus.end()) {
+                algui_menu_close(menu->second.menu);
+                app.win_ctx_menus.erase(menu);
+            }
+            req(!committed && original==alg_widget_get_text(ed),"关闭菜单不写回变量");
+        }
+    }
 
     // 活跃编辑态透明前景保留语法着色 + 语句调用参数 `+`/`-` 展开、实时编辑、嵌套中缀/JSON 回写
     {

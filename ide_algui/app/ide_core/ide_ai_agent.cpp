@@ -4505,7 +4505,7 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
         }
     }
 
-    const int32_t max_steps = std::clamp(settings.max_turns, 1, 40);
+    const int32_t max_steps = std::clamp(settings.max_turns, 1, 1000);
     const IdeAiModelProfile* active_prof = active_ai_profile(settings);
     const int32_t ctx_window = active_prof ? std::clamp(active_prof->context_window, 4096, 2000000) : 128000;
     const int32_t max_out_tokens = active_prof ? std::clamp(active_prof->max_tokens, 16, 65536) : 4096;

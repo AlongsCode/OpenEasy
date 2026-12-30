@@ -49,15 +49,17 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
         IdeAiSettings ai_in;
         ai_in.protocol = "anthropic"; ai_in.base_url = "  https://api.anthropic.com/v1  ";
         ai_in.api_key = "sk-ant-test"; ai_in.model = "claude-sonnet-4-5";
-        ai_in.max_turns = 99; ai_in.temperature = -0.5; ai_in.auto_check = false;
+        ai_in.reasoning_effort = "high";
+        ai_in.max_turns = 2500; ai_in.temperature = -0.5; ai_in.auto_check = false;
         std::string serr;
         req(save_ide_editor_settings(ed_in, &serr, cfg) && save_ide_ai_settings(ai_in, &serr, cfg), "保存 AI 配置");
         const auto ai_out = load_ide_ai_settings(cfg);
         const auto ed_out = load_ide_editor_settings(cfg);
         req(ai_out.protocol == "anthropic" && ai_out.base_url == "https://api.anthropic.com/v1" &&
-            ai_out.max_turns == 40 && std::fabs(ai_out.temperature) < 1e-6 &&
+            ai_out.max_turns == 1000 && ai_out.reasoning_effort == "high" &&
+            std::fabs(ai_out.temperature) < 1e-6 &&
             ed_out.font_size == 15 && ed_out.color_scheme == "ocean_blue",
-            "AI 配置往返钳制且保留现有配置节");
+            "AI 配置往返钳制（含 maxTurns 1000 与 reasoningEffort）且保留现有配置节");
 
         IdeAiSettings bad = ai_in;
         bad.api_key = "sk-abc\r\nX-Injected: evil";
@@ -1171,6 +1173,36 @@ void run_core_tests_ai_wave3(CoreTestContext& ctx) {
             cot_body.find("\"reasoning_content\":\"当前轮思考内容\"") != std::string::npos &&
             ac_err.empty() && cc_count == 3u,
             "跨轮 CoT 自动剥离与 Anthropic 3 处 ephemeral Prompt Cache 断点");
+
+        // 6.5b2) 3 协议思考强度（reasoning_effort）编码：OpenAiCompat / Responses / Anthropic 预算与温度互斥
+        auto build_effort_body = [](const char* proto, const char* model, const char* eff, int32_t max_tok = 4096) {
+            AiCompletionRequest rq;
+            rq.settings.protocol = proto;
+            rq.settings.model = model;
+            rq.settings.reasoning_effort = eff;
+            rq.settings.temperature = 0.4;
+            rq.max_tokens = max_tok;
+            rq.messages = {{AiMessageRole::User, "hi", "", {}, "", ""}};
+            return build_ai_request_body_json(rq);
+        };
+        const std::string eff_oa_auto = build_effort_body("openai_compat", "gpt-4o", "auto");
+        const std::string eff_oa_hi   = build_effort_body("openai_compat", "o3-mini", "high");
+        const std::string eff_oa_off  = build_effort_body("openai_compat", "deepseek-chat", "off");
+        const std::string eff_rs_xh   = build_effort_body("openai_responses", "gpt-5-codex", "xhigh");
+        const std::string eff_rs_off  = build_effort_body("openai_responses", "gpt-5", "off");
+        const std::string eff_an_hi   = build_effort_body("anthropic", "claude-sonnet-4-5", "high", 4096);
+        const std::string eff_an_off  = build_effort_body("anthropic", "claude-sonnet-4-5", "off", 4096);
+        req(eff_oa_auto.find("reasoning_effort") == std::string::npos &&
+            eff_oa_hi.find("\"reasoning_effort\":\"high\"") != std::string::npos &&
+            eff_oa_off.find("\"reasoning_effort\":\"none\"") != std::string::npos &&
+            eff_rs_xh.find("\"reasoning\":{\"effort\":\"xhigh\",\"summary\":\"auto\"}") != std::string::npos &&
+            eff_rs_off.find("\"reasoning\":{\"effort\":\"none\"}") != std::string::npos &&
+            eff_an_hi.find("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16384}") != std::string::npos &&
+            eff_an_hi.find("\"max_tokens\":20480") != std::string::npos &&
+            eff_an_hi.find("\"temperature\"") == std::string::npos &&
+            eff_an_off.find("\"thinking\":{\"type\":\"disabled\"}") != std::string::npos &&
+            eff_an_off.find("\"temperature\":") != std::string::npos,
+            "3 协议思考强度（auto/off/low/medium/high/xhigh）序列化与 Anthropic 预算提升/温度互斥");
 
         // 6.5c) Tier-1 UTF-8 截断 + Tier-2 免模型工具结果剪枝与旧图卸载 + 重复工具调用循环守卫
         std::string big_zh;

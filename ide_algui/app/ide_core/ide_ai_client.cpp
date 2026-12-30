@@ -92,6 +92,25 @@ bool effective_allow_insecure_http(const IdeAiSettings& settings) noexcept {
     return active && active->allow_insecure_http;
 }
 
+std::string normalize_reasoning_effort_local(std::string_view raw) {
+    const std::string p = lower_ascii(trim_copy(raw));
+    if (p == "off" || p == "none" || p == "disabled") return "off";
+    if (p == "low" || p == "minimal") return "low";
+    if (p == "medium" || p == "med") return "medium";
+    if (p == "high") return "high";
+    if (p == "xhigh" || p == "max") return "xhigh";
+    return "auto";
+}
+
+std::string effective_reasoning_effort(const IdeAiSettings& settings) {
+    const std::string flat = normalize_reasoning_effort_local(settings.reasoning_effort);
+    if (flat != "auto") return flat;
+    if (const IdeAiModelProfile* active = active_ai_profile(settings)) {
+        return normalize_reasoning_effort_local(active->reasoning_effort);
+    }
+    return "auto";
+}
+
 bool has_forbidden_url_char(std::string_view sv) noexcept {
     for (unsigned char c : sv) {
         if (c <= 0x20u || c == 0x7Fu) return true;
@@ -977,15 +996,53 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
     const double temp = std::isfinite(req.settings.temperature)
                             ? std::clamp(req.settings.temperature, 0.0, 2.0)
                             : 0.2;
-    const int32_t max_tokens = std::clamp(req.max_tokens, 16, 65536);
+    int32_t max_tokens = std::clamp(req.max_tokens, 16, 65536);
+    const std::string effort = effective_reasoning_effort(req.settings);
     if (proto == AiProtocol::OpenAiResponses) {
         if (!responses_model_rejects_temperature(model)) {
             yyjson_mut_obj_add_real(mdoc.get(), root, "temperature", temp);
         }
         yyjson_mut_obj_add_int(mdoc.get(), root, "max_output_tokens", max_tokens);
+        if (effort != "auto") {
+            yyjson_mut_val* r_obj = yyjson_mut_obj_add_obj(mdoc.get(), root, "reasoning");
+            const char* eff_val = (effort == "off") ? "none" : effort.c_str();
+            yyjson_mut_obj_add_str(mdoc.get(), r_obj, "effort", eff_val);
+            if (effort != "off") {
+                yyjson_mut_obj_add_str(mdoc.get(), r_obj, "summary", "auto");
+            }
+        }
+    } else if (proto == AiProtocol::Anthropic) {
+        const bool enable_thinking = (effort == "low" || effort == "medium" || effort == "high" || effort == "xhigh");
+        if (enable_thinking) {
+            int32_t budget = 8192;
+            if (effort == "low") budget = 2048;
+            else if (effort == "medium") budget = 8192;
+            else if (effort == "high") budget = 16384;
+            else if (effort == "xhigh") budget = 32768;
+            // Anthropic 强制要求 max_tokens > budget_tokens，且启用 thinking 时禁止传非 1.0 的 temperature
+            if (max_tokens <= budget) {
+                max_tokens = std::min<int32_t>(65536, budget + std::max<int32_t>(2048, req.max_tokens));
+            }
+            budget = std::clamp<int32_t>(budget, 1024, std::max<int32_t>(1024, max_tokens - 1024));
+            yyjson_mut_obj_add_int(mdoc.get(), root, "max_tokens", max_tokens);
+            yyjson_mut_val* th = yyjson_mut_obj_add_obj(mdoc.get(), root, "thinking");
+            yyjson_mut_obj_add_str(mdoc.get(), th, "type", "enabled");
+            yyjson_mut_obj_add_int(mdoc.get(), th, "budget_tokens", budget);
+        } else {
+            yyjson_mut_obj_add_real(mdoc.get(), root, "temperature", temp);
+            yyjson_mut_obj_add_int(mdoc.get(), root, "max_tokens", max_tokens);
+            if (effort == "off") {
+                yyjson_mut_val* th = yyjson_mut_obj_add_obj(mdoc.get(), root, "thinking");
+                yyjson_mut_obj_add_str(mdoc.get(), th, "type", "disabled");
+            }
+        }
     } else {
         yyjson_mut_obj_add_real(mdoc.get(), root, "temperature", temp);
         yyjson_mut_obj_add_int(mdoc.get(), root, "max_tokens", max_tokens);
+        if (effort != "auto") {
+            const char* eff_val = (effort == "off") ? "none" : effort.c_str();
+            yyjson_mut_obj_add_str(mdoc.get(), root, "reasoning_effort", eff_val);
+        }
     }
 
     auto add_parsed_schema = [&](yyjson_mut_val* parent, const char* key, const std::string& json_str) {

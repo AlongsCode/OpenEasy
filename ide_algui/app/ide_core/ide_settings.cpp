@@ -1926,6 +1926,16 @@ void write_mcp_servers_to_mut_obj(yyjson_mut_doc* doc,
     }
 }
 
+std::string normalize_ai_reasoning_effort_str(std::string_view raw) {
+    const std::string p = lower_ascii_copy(trim_copy(raw));
+    if (p == "off" || p == "none" || p == "disabled") return "off";
+    if (p == "low" || p == "minimal") return "low";
+    if (p == "medium" || p == "med") return "medium";
+    if (p == "high") return "high";
+    if (p == "xhigh" || p == "max") return "xhigh";
+    return "auto";
+}
+
 IdeAiModelProfile sanitize_ai_profile(IdeAiModelProfile p) {
     p.id = trim_copy(p.id);
     p.name = trim_copy(p.name);
@@ -1936,6 +1946,7 @@ IdeAiModelProfile sanitize_ai_profile(IdeAiModelProfile p) {
     p.model = trim_copy(p.model);
     p.context_window = (p.context_window <= 0) ? 128000 : std::clamp(p.context_window, 4096, 2000000);
     p.max_tokens = (p.max_tokens <= 0) ? 8192 : std::clamp(p.max_tokens, 16, 65536);
+    p.reasoning_effort = normalize_ai_reasoning_effort_str(p.reasoning_effort);
     return p;
 }
 
@@ -1945,7 +1956,8 @@ IdeAiSettings sanitize_ai_settings(IdeAiSettings s) {
     s.api_key = trim_copy(s.api_key);
     if (contains_header_control_chars(s.api_key)) s.api_key.clear();
     s.model = trim_copy(s.model);
-    s.max_turns = std::clamp(s.max_turns, 1, 40);
+    s.reasoning_effort = normalize_ai_reasoning_effort_str(s.reasoning_effort);
+    s.max_turns = std::clamp(s.max_turns, 1, 1000);
     if (!std::isfinite(s.temperature)) {
         s.temperature = 0.2;
     } else {
@@ -1982,6 +1994,7 @@ IdeAiSettings sanitize_ai_settings(IdeAiSettings s) {
         def.model = s.model;
         def.context_window = 128000;
         def.max_tokens = 8192;
+        def.reasoning_effort = s.reasoning_effort;
         def.supports_vision = false;
         def.allow_insecure_http = s.allow_insecure_http;
         s.profiles.push_back(std::move(def));
@@ -2138,6 +2151,7 @@ void sync_ai_settings_active_fields(IdeAiSettings& settings) {
     settings.base_url = active->base_url;
     settings.api_key = active->api_key;
     settings.model = active->model;
+    settings.reasoning_effort = active->reasoning_effort;
     settings.allow_insecure_http = active->allow_insecure_http;
 }
 
@@ -2196,6 +2210,7 @@ IdeAiSettings load_ide_ai_settings(const std::string& path_override_utf8) {
         read_str(ai, "baseUrl", out.base_url);
         read_str(ai, "apiKey", out.api_key);
         read_str(ai, "model", out.model);
+        read_str(ai, "reasoningEffort", out.reasoning_effort);
         int max_turns = out.max_turns;
         read_int(ai, "maxTurns", max_turns);
         out.max_turns = max_turns;
@@ -2224,6 +2239,7 @@ IdeAiSettings load_ide_ai_settings(const std::string& path_override_utf8) {
                 int max_tok = prof.max_tokens;
                 read_int(item, "maxTokens", max_tok);
                 prof.max_tokens = max_tok;
+                read_str(item, "reasoningEffort", prof.reasoning_effort);
                 read_bool(item, "supportsVision", prof.supports_vision);
                 read_bool(item, "allowInsecureHttp", prof.allow_insecure_http);
                 out.profiles.push_back(std::move(prof));
@@ -2303,6 +2319,11 @@ bool save_ide_ai_settings(const IdeAiSettings& raw_settings,
     put_or_replace_str(mdoc.get(), ai, "baseUrl", s.base_url);
     put_or_replace_str(mdoc.get(), ai, "apiKey", s.api_key);
     put_or_replace_str(mdoc.get(), ai, "model", s.model);
+    if (s.reasoning_effort != "auto") {
+        put_or_replace_str(mdoc.get(), ai, "reasoningEffort", s.reasoning_effort);
+    } else {
+        yyjson_mut_obj_remove_key(ai, "reasoningEffort");
+    }
     put_or_replace_int(mdoc.get(), ai, "maxTurns", s.max_turns);
     yyjson_mut_obj_remove_key(ai, "temperature");
     yyjson_mut_obj_add_real(mdoc.get(), ai, "temperature", s.temperature);
@@ -2322,6 +2343,9 @@ bool save_ide_ai_settings(const IdeAiSettings& raw_settings,
         put_or_replace_str(mdoc.get(), item, "model", p.model);
         put_or_replace_int(mdoc.get(), item, "contextWindow", p.context_window);
         put_or_replace_int(mdoc.get(), item, "maxTokens", p.max_tokens);
+        if (p.reasoning_effort != "auto") {
+            put_or_replace_str(mdoc.get(), item, "reasoningEffort", p.reasoning_effort);
+        }
         put_or_replace_bool(mdoc.get(), item, "supportsVision", p.supports_vision);
         if (p.allow_insecure_http) {
             put_or_replace_bool(mdoc.get(), item, "allowInsecureHttp", true);

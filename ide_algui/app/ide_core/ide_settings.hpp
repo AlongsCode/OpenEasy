@@ -368,6 +368,7 @@ struct IdeAiModelProfile {
     std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"
     int32_t     context_window = 128000;    // 上下文窗口上限（token），限制 4096..2000000
     int32_t     max_tokens = 8192;          // 单次最大输出 token，限制 16..65536
+    std::string reasoning_effort = "auto";  // 思考强度："auto" | "off" | "low" | "medium" | "high" | "xhigh"
     bool        supports_vision = false;    // 是否支持多模态图片输入
     bool        allow_insecure_http = false;// 允许公网明文 http://（localhost 与局域网/私网地址已默认放行）
 
@@ -379,7 +380,8 @@ struct IdeAiSettings {
     std::string base_url;                   // 例如 "https://api.deepseek.com/v1" 或 "http://192.168.1.x:11434/v1"
     std::string api_key;                    // 留空时运行期回退环境变量 EASYCORE_AI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY
     std::string model;                      // 例如 "deepseek-chat" / "qwen-plus" / "claude-sonnet-4-5"
-    int32_t     max_turns = 32;             // 限制 1..40
+    std::string reasoning_effort = "auto";  // 与当前激活预设镜像同步："auto" | "off" | "low" | "medium" | "high" | "xhigh"
+    int32_t     max_turns = 32;             // 限制 1..1000
     double      temperature = 0.2;          // 限制 0.0..2.0
     bool        auto_check = true;          // 写完代码/UI 后自动提示/执行编译校验
     bool        allow_insecure_http = false;// 与当前激活预设镜像同步

@@ -343,7 +343,7 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
         {
           "type": "column",
           "class": "dlg-card",
-          "style": { "height": "392px", "gap": "8px", "padding": "12px" },
+          "style": { "height": "426px", "gap": "8px", "padding": "12px" },
           "children": [
             {
               "type": "row",
@@ -420,9 +420,17 @@ inline constexpr const char* kAiSettingsDialogJson = R"JSON({
               "type": "row",
               "class": "dlg-row",
               "children": [
+                { "type": "label", "class": "dlg-label", "text": "思考强度：", "style": { "width": "84px" } },
+                { "type": "combo_box", "id": "ai_reasoning_effort", "class": "dlg-combo", "style": { "flex": "1" } }
+              ]
+            },
+            {
+              "type": "row",
+              "class": "dlg-row",
+              "children": [
                 { "type": "label", "class": "dlg-label", "text": "最大轮次：", "style": { "width": "84px" } },
                 { "type": "edit_box", "id": "ai_max_turns", "class": "dlg-input", "style": { "width": "88px" } },
-                { "type": "label", "class": "dlg-hint", "text": "(1~40)", "style": { "width": "48px" } },
+                { "type": "label", "class": "dlg-hint", "text": "(1~1000)", "style": { "width": "60px" } },
                 { "type": "label", "class": "dlg-label", "text": "温度：", "style": { "width": "46px" } },
                 { "type": "edit_box", "id": "ai_temp", "class": "dlg-input", "style": { "width": "88px" } },
                 { "type": "label", "class": "dlg-hint", "text": "(0.0~2.0)", "style": { "flex": "1" } }
@@ -3430,8 +3438,11 @@ void refresh_ai_panel_header(IdeApp& app) {
                               "\n模型：" + (ap->model.empty() ? std::string("未设置") : ap->model) +
                               "\n协议：" + ap->protocol +
                               " · 上下文上限：" + format_compact_tokens(ap->context_window) +
-                              (ap->supports_vision ? " · 支持视觉" : " · 仅文本") +
-                              "\n下拉可直接切换模型且保留对话历史。";
+                              (ap->supports_vision ? " · 支持视觉" : " · 仅文本");
+            if (!ap->reasoning_effort.empty() && ap->reasoning_effort != "auto") {
+                tip += " · 思考强度：" + ap->reasoning_effort;
+            }
+            tip += "\n下拉可直接切换模型且保留对话历史。";
             algui_tooltip_attach(st.model_combo, tip.c_str());
         }
     }
@@ -4488,7 +4499,7 @@ void open_ai_mcp_config_dialog(IdeApp& app,
 // AI 模型设置弹窗（open_ai_settings_dialog · 多预设管理 + 拉取 /models + 上下文与视觉开关 + 内网/公网 HTTP + MCP 工具）
 
 std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
-    auto sess = create_modal_dialog_shell(app.engine, app.window, "AI 模型设置", 624, 576, false);
+    auto sess = create_modal_dialog_shell(app.engine, app.window, "AI 模型设置", 624, 610, false);
     if (!sess) return nullptr;
 
     alg_widget root = alg_window_root(sess->win);
@@ -4502,6 +4513,14 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             "通用流式接口 (/v1/chat/completions · DeepSeek/Qwen/智谱/Ollama)",
             "Anthropic 流式接口 (/v1/messages · Claude)",
             "Responses 流式接口 (/v1/responses · GPT-5/Codex/通用网关)",
+        };
+        std::vector<std::string> effort_labels{
+            "默认（跟随模型自身设置）",
+            "关闭思考 (off / none · 最低延迟)",
+            "低 (low · 快速推理 / Claude 2K)",
+            "中 (medium · 均衡推理 / Claude 8K)",
+            "高 (high · 深度推理 / Claude 16K)",
+            "极高 (xhigh · 最强推理 / Claude 32K)",
         };
         std::vector<std::string> profile_labels;
         std::vector<std::string> fetched_models;
@@ -4523,6 +4542,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
         alg_widget w_ctx_window = 0;
         alg_widget w_max_tokens = 0;
         alg_widget w_vision = 0;
+        alg_widget w_reasoning_effort = 0;
         alg_widget w_max_turns = 0;
         alg_widget w_temp = 0;
         alg_widget w_auto_check = 0;
@@ -4591,6 +4611,26 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
         static int32_t proto_index_from_enum(core::AiProtocol p) noexcept {
             if (p == core::AiProtocol::Anthropic) return 1;
             if (p == core::AiProtocol::OpenAiResponses) return 2;
+            return 0;
+        }
+
+        static const char* effort_id_from_index(int32_t idx) noexcept {
+            switch (idx) {
+                case 1: return "off";
+                case 2: return "low";
+                case 3: return "medium";
+                case 4: return "high";
+                case 5: return "xhigh";
+                default: return "auto";
+            }
+        }
+
+        static int32_t effort_index_from_str(std::string_view s) noexcept {
+            if (s == "off" || s == "none") return 1;
+            if (s == "low" || s == "minimal") return 2;
+            if (s == "medium" || s == "med") return 3;
+            if (s == "high") return 4;
+            if (s == "xhigh" || s == "max") return 5;
             return 0;
         }
 
@@ -4666,10 +4706,12 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
                 p.max_tokens = 4096;
             }
             p.supports_vision = w_vision ? (algui_check_box_is_checked(w_vision) != 0) : false;
+            p.reasoning_effort = effort_id_from_index(
+                w_reasoning_effort ? algui_combo_box_selected(w_reasoning_effort) : 0);
             p.allow_insecure_http = w_allow_http ? (algui_check_box_is_checked(w_allow_http) != 0) : false;
 
             try {
-                draft_settings.max_turns = std::clamp(std::stoi(mt ? mt : "32"), 1, 40);
+                draft_settings.max_turns = std::clamp(std::stoi(mt ? mt : "32"), 1, 1000);
             } catch (...) {
                 draft_settings.max_turns = 32;
             }
@@ -4729,6 +4771,9 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             }
             if (w_vision) {
                 algui_check_box_set_checked(w_vision, p.supports_vision ? 1 : 0);
+            }
+            if (w_reasoning_effort) {
+                algui_combo_box_set_selected(w_reasoning_effort, effort_index_from_str(p.reasoning_effort));
             }
             if (w_allow_http) {
                 algui_check_box_set_checked(w_allow_http, p.allow_insecure_http ? 1 : 0);
@@ -4794,6 +4839,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
     dst->w_ctx_window = sess->find("ai_ctx_window");
     dst->w_max_tokens = sess->find("ai_max_tokens");
     dst->w_vision = sess->find("ai_vision");
+    dst->w_reasoning_effort = sess->find("ai_reasoning_effort");
     dst->w_max_turns = sess->find("ai_max_turns");
     dst->w_temp = sess->find("ai_temp");
     dst->w_auto_check = sess->find("ai_auto_check");
@@ -4820,6 +4866,10 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
             if (!d || d->syncing_ui) return;
             d->refresh_env_key_hint();
         }, dst);
+    }
+    if (dst->w_reasoning_effort) {
+        const alg_item_model em = make_string_vec_model(&dst->effort_labels);
+        algui_combo_box_set_model(dst->w_reasoning_effort, &em);
     }
     if (dst->w_profile_cb) {
         algui_combo_box_on_change(dst->w_profile_cb, [](alg_widget, int32_t id, void* u) {
@@ -4860,7 +4910,7 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
     }
     if (dst->w_max_turns) {
         algui_edit_box_set_placeholder(dst->w_max_turns, "32");
-        const std::string s = std::to_string(std::clamp(dst->draft_settings.max_turns, 1, 40));
+        const std::string s = std::to_string(std::clamp(dst->draft_settings.max_turns, 1, 1000));
         alg_widget_set_text(dst->w_max_turns, s.c_str());
     }
     if (dst->w_temp) {

@@ -525,6 +525,7 @@ struct IdeApp {
     alg_widget tb_list =  0;
     alg_widget hint_memo =  0;
     alg_widget hint_table_view = 0;
+    alg_widget hint_table_overlay = 0;
     std::string hint_raw_text; // 最近一次提示文本（UTF-8），表格模式数据源
     core::HintTableDoc hint_doc; // 最近一次提示的真实结构表格文档（空则回退文本解析）
     alg_widget err_list =  0;
@@ -761,6 +762,7 @@ struct IdeApp {
     int32_t                           last_caret_row = -1;
     int32_t                           last_caret_col = -1;
     int32_t                           last_caret_param_idx = -1;
+    bool                              last_caret_param_label = false;
     std::string                       last_caret_param_callee;
     bool                              skip_next_caret_overlay = false;
     core::IdeNavHistory               nav_history;

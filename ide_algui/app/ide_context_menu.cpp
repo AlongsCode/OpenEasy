@@ -1072,12 +1072,20 @@ bool show_context_help_at_cell(IdeApp& app, alg_widget ce, int32_t row, int32_t 
          active_param.callee_utf8[0] != '\0' &&
          active_param.is_key == 0);
     const char* raw_text = nullptr;
-    if (caret_b < 0) caret_b = algui_code_editor_active_caret_byte(ce);
-    {
-        int32_t ar = -1, ac = -1;
-        if (algui_code_editor_active_cell(ce, &ar, &ac) && ar == row && ac == std::max(0, col)) {
-            if (alg_widget fw = app.window ? alg_window_focused_widget(app.window) : 0; fw && fw != ce) {
-                raw_text = alg_widget_get_text(fw);
+    const bool expanded_value = in_expanded_param && active_param.label_hit == 0;
+    if (expanded_value) {
+        // 展开参数的实参值格：用值文本和值内光标解析符号（#常量/变量/命令等），不能用整条语句文本。
+        raw_text = algui_code_editor_active_text(ce);
+        const int32_t value_caret = algui_code_editor_active_caret_byte(ce);
+        caret_b = value_caret >= 0 ? value_caret : 0;
+    } else {
+        if (caret_b < 0) caret_b = algui_code_editor_active_caret_byte(ce);
+        {
+            int32_t ar = -1, ac = -1;
+            if (algui_code_editor_active_cell(ce, &ar, &ac) && ar == row && ac == std::max(0, col)) {
+                if (alg_widget fw = app.window ? alg_window_focused_widget(app.window) : 0; fw && fw != ce) {
+                    raw_text = alg_widget_get_text(fw);
+                }
             }
         }
     }
@@ -1110,91 +1118,155 @@ bool show_context_help_at_cell(IdeApp& app, alg_widget ce, int32_t row, int32_t 
     detect_live_editor_context(ce, row, col, app.project_doc.raw, ed_asm, ctx);
     collect_live_extra_sources(app, ce, extra_storage, extra_views);
 
-    // 处于展开参数行时（对齐原版易语言）：底部提示栏立即展示所属调用文档并置顶高亮当前形参
-    if (in_expanded_param && dk == ALGUI_CODE_DECL_NONE) {
-        const std::string callee(active_param.callee_utf8);
-        std::string cur_param_line = "第 " + std::to_string(active_param.param_index + 1) + " 个参数";
-        if (active_param.meta.name_utf8[0] != '\0') {
-            cur_param_line += " “";
-            cur_param_line += active_param.meta.name_utf8;
-            cur_param_line += "”";
-        }
-        if (active_param.meta.type_utf8[0] != '\0' || active_param.meta.flags_utf8[0] != '\0') {
-            cur_param_line += "（";
-            cur_param_line += active_param.meta.type_utf8;
-            if (active_param.meta.type_utf8[0] != '\0' && active_param.meta.flags_utf8[0] != '\0') {
-                cur_param_line += "，";
+    // 点击展开参数行：参数名/前缀，以及普通实参值（非 #常量）都绘制当前参数的注释表；
+    // 点击 #常量 引用（如 #喜报）仍走符号解析显示常量表。
+    if (in_expanded_param && dk == ALGUI_CODE_DECL_NONE &&
+        (active_param.label_hit != 0 || !is_const_ref)) {
+        const std::string pname = active_param.meta.name_utf8[0] != '\0'
+            ? std::string(active_param.meta.name_utf8)
+            : ("参数" + std::to_string(active_param.param_index + 1));
+        const std::string ptype = active_param.meta.type_utf8[0] != '\0'
+            ? std::string(active_param.meta.type_utf8) : std::string("—");
+        const std::string callee = active_param.callee_utf8[0] != '\0'
+            ? std::string(active_param.callee_utf8) : std::string("—");
+        const std::string pflags = active_param.meta.flags_utf8[0] != '\0'
+            ? std::string(active_param.meta.flags_utf8) : std::string("—");
+        const std::string premark = active_param.meta.remark_utf8[0] != '\0'
+            ? std::string(active_param.meta.remark_utf8) : std::string("—");
+        std::vector<std::pair<std::string, std::string>> pattrs;
+        for (int32_t ai = 0; ai < active_param.meta.attr_count && ai < ALGUI_CODE_PARAM_ATTR_MAX; ++ai) {
+            const char* an = active_param.meta.attrs[ai].name_utf8;
+            const char* av = active_param.meta.attrs[ai].value_utf8;
+            if ((an && an[0]) || (av && av[0])) {
+                pattrs.emplace_back(an ? an : "", av ? av : "");
             }
-            cur_param_line += active_param.meta.flags_utf8;
-            cur_param_line += "）";
         }
-        if (active_param.meta.remark_utf8[0] != '\0') {
-            cur_param_line += "：";
-            cur_param_line += active_param.meta.remark_utf8;
-        }
-        auto emit_param_doc = [&](std::string body_text, core::HintTableDoc tbl) {
-            std::string full_text = "    ▶ 当前参数：" + cur_param_line + "\n";
-            if (!body_text.empty()) full_text += body_text;
-            core::HintSeg banner;
-            banner.weights = {0.16f, 0.84f};
-            banner.col_roles = {core::kHintRoleCmd, core::kHintRoleParam};
-            core::HintRow r;
-            r.kind = 3;
-            r.cells.push_back({"当前参数", 1, core::kHintRoleCmd});
-            r.cells.push_back({cur_param_line, 1, core::kHintRoleParam});
-            banner.rows.push_back(std::move(r));
-            tbl.segs.insert(tbl.segs.begin(), std::move(banner));
-            app.dock_status_visible = true;
-            show_ide_hint_doc(app, full_text, std::move(tbl), activate_tab);
-        };
-
-        core::HoverTipRequest preq;
-        preq.project = app.has_loaded_project ? &app.project_doc.raw : nullptr;
-        preq.assembly = ed_asm;
-        preq.sdk = &app.sdk_meta;
-        preq.handler = ctx.handler;
-        preq.live_active_source = ctx.live_active_source;
-        preq.live_active_sub = ctx.live_active_sub;
-        preq.live_extra_sources = extra_views;
-        preq.decl_kind = core::HoverDeclKind::None;
-        preq.column = 0;
-        preq.line_utf8 = callee + " ()";
-        preq.hover_byte = callee.empty() ? 0u : callee.size() - 1u;
-        core::HoverTipResult pres = core::resolve_ide_hover_tip(preq);
-
-        if (pres.active && pres.title.find('.') != std::string::npos) {
-            const size_t dot = pres.title.rfind('.');
-            const std::string_view owner_sv(pres.title.data(), dot);
-            const std::string_view mem_sv(pres.title.data() + dot + 1, pres.title.size() - dot - 1);
-            const core::SdkTypeMeta* owner_tm = app.sdk_meta.find_type_by_name(owner_sv);
-            if (!owner_tm) {
-                const std::string_view tag = "所属类型: ";
-                if (const size_t pos = pres.meta_line.find(tag); pos != std::string::npos) {
-                    std::string_view tname = std::string_view(pres.meta_line).substr(pos + tag.size());
-                    if (const size_t sep = tname.find(" · "); sep != std::string_view::npos) {
-                        tname = tname.substr(0, sep);
+        const bool has_attrs = !pattrs.empty();
+        // 修饰属性拆成独立列：只有参数实际带 参考/可空/数组 时才绘制该列，值打对勾。
+        std::vector<std::string> flag_cols;
+        {
+            std::vector<std::string> tokens;
+            const char* fl = active_param.meta.flags_utf8;
+            std::string_view fs = fl ? std::string_view(fl) : std::string_view();
+            size_t pos = 0;
+            while (pos < fs.size()) {
+                while (pos < fs.size() && (fs[pos] == ' ' || fs[pos] == '\t' ||
+                       fs[pos] == ',' || fs.substr(pos).starts_with("，") ||
+                       fs.substr(pos).starts_with("、") || fs[pos] == '/' ||
+                       fs.substr(pos).starts_with("／") || fs[pos] == '|' ||
+                       fs.substr(pos).starts_with("；") || fs[pos] == ';')) {
+                    if (static_cast<unsigned char>(fs[pos]) < 0x80) ++pos;
+                    else {
+                        size_t adv = 1;
+                        while (adv < 3 && pos + adv < fs.size() &&
+                               (static_cast<unsigned char>(fs[pos + adv]) & 0xC0) == 0x80) ++adv;
+                        pos += adv;
                     }
-                    owner_tm = app.sdk_meta.find_type_by_name(tname);
                 }
-            }
-            if (owner_tm) {
-                if (const auto* mc = app.sdk_meta.find_method(owner_tm->type_id, mem_sv)) {
-                    emit_param_doc(core::format_lib_command_hint(*mc, app.sdk_meta, owner_tm->name),
-                                   core::build_lib_command_table(*mc, app.sdk_meta, owner_tm->name));
-                    return true;
+                const size_t st = pos;
+                while (pos < fs.size() && fs[pos] != ' ' && fs[pos] != '\t' &&
+                       fs[pos] != ',' && !fs.substr(pos).starts_with("，") &&
+                       !fs.substr(pos).starts_with("、") && fs[pos] != '/' &&
+                       !fs.substr(pos).starts_with("／") && fs[pos] != '|' &&
+                       !fs.substr(pos).starts_with("；") && fs[pos] != ';') {
+                    if (static_cast<unsigned char>(fs[pos]) < 0x80) ++pos;
+                    else {
+                        size_t adv = 1;
+                        while (adv < 3 && pos + adv < fs.size() &&
+                               (static_cast<unsigned char>(fs[pos + adv]) & 0xC0) == 0x80) ++adv;
+                        pos += adv;
+                    }
                 }
+                if (pos > st) tokens.emplace_back(fs.substr(st, pos - st));
+            }
+            auto has_flag = [&](const char* name) {
+                if (std::string_view(name) == "可空" && active_param.meta.optional) return true;
+                for (const auto& t : tokens) if (t == name) return true;
+                return false;
+            };
+            for (const char* f : {"参考", "可空", "数组"}) {
+                if (has_flag(f)) flag_cols.emplace_back(f);
             }
         }
-        if (const auto* cmd = app.sdk_meta.find_global_command(callee, active_project_target_os(app))) {
-            emit_param_doc(core::format_lib_command_hint(*cmd, app.sdk_meta),
-                           core::build_lib_command_table(*cmd, app.sdk_meta));
-            return true;
+        const int base_cols = 3;
+        const int flag_cols_n = static_cast<int>(flag_cols.size());
+        const int ncols = base_cols + flag_cols_n + (has_attrs ? 2 : 0) + 1;
+        core::HintTableDoc doc;
+        doc.fixed_cols = ncols - 1;
+        core::HintSeg seg;
+        seg.weights.reserve(static_cast<size_t>(ncols));
+        seg.weights.push_back(0.16f);
+        seg.weights.push_back(0.13f);
+        seg.weights.push_back(0.15f);
+        for (int i = 0; i < flag_cols_n; ++i) seg.weights.push_back(0.08f);
+        if (has_attrs) {
+            seg.weights.push_back(0.13f);
+            seg.weights.push_back(0.14f);
         }
-        if (pres.active) {
-            emit_param_doc(format_hover_tip_as_hint_doc(pres), pres.table_doc);
-            return true;
+        float used_w = 0.0f;
+        for (float w : seg.weights) used_w += w;
+        seg.weights.push_back(std::max(0.15f, 1.0f - used_w));
+        seg.col_roles = {core::kHintRoleParam, core::kHintRoleType, core::kHintRoleCmd};
+        for (int i = 0; i < flag_cols_n; ++i) seg.col_roles.push_back(core::kHintRoleVar);
+        if (has_attrs) { seg.col_roles.push_back(core::kHintRoleVar); seg.col_roles.push_back(core::kHintRoleText); }
+        seg.col_roles.push_back(core::kHintRoleNote);
+        auto add_cell = [](std::string text, int32_t role) {
+            core::HintCell c;
+            c.text = std::move(text);
+            c.span = 1;
+            c.role = role;
+            return c;
+        };
+        core::HintRow head;
+        head.kind = 1;
+        head.cells.push_back(add_cell("参数名称为", core::kHintRoleCmd));
+        head.cells.push_back(add_cell("数据类型", core::kHintRoleCmd));
+        head.cells.push_back(add_cell("所处语句", core::kHintRoleCmd));
+        for (const auto& f : flag_cols) head.cells.push_back(add_cell(f, core::kHintRoleCmd));
+        if (has_attrs) {
+            head.cells.push_back(add_cell("属性名", core::kHintRoleCmd));
+            head.cells.push_back(add_cell("属性值", core::kHintRoleCmd));
         }
-        emit_param_doc("    所属调用：" + callee + "\n", {});
+        head.cells.push_back(add_cell("注释", core::kHintRoleCmd));
+        seg.rows.push_back(std::move(head));
+        core::HintRow data;
+        data.kind = 0;
+        data.cells.push_back(add_cell(pname, core::kHintRoleParam));
+        data.cells.push_back(add_cell(ptype, core::kHintRoleType));
+        data.cells.push_back(add_cell(callee, core::kHintRoleCmd));
+        for (int i = 0; i < flag_cols_n; ++i) data.cells.push_back(add_cell("✓", core::kHintRoleVar));
+        if (has_attrs) {
+            data.cells.push_back(add_cell(pattrs[0].first, core::kHintRoleVar));
+            data.cells.push_back(add_cell(pattrs[0].second, core::kHintRoleText));
+        }
+        data.cells.push_back(add_cell(premark, core::kHintRoleNote));
+        seg.rows.push_back(std::move(data));
+        for (size_t ai = 1; ai < pattrs.size(); ++ai) {
+            core::HintRow extra;
+            extra.kind = 0;
+            extra.cells.push_back(add_cell("", core::kHintRoleParam));
+            extra.cells.push_back(add_cell("", core::kHintRoleType));
+            extra.cells.push_back(add_cell("", core::kHintRoleCmd));
+            for (int i = 0; i < flag_cols_n; ++i) extra.cells.push_back(add_cell("", core::kHintRoleVar));
+            extra.cells.push_back(add_cell(pattrs[ai].first, core::kHintRoleVar));
+            extra.cells.push_back(add_cell(pattrs[ai].second, core::kHintRoleText));
+            extra.cells.push_back(add_cell("", core::kHintRoleNote));
+            seg.rows.push_back(std::move(extra));
+        }
+        doc.segs.push_back(std::move(seg));
+        std::string full_text = "参数名称为“" + pname + "”，数据类型为“" + ptype +
+                                "”，所处语句为“" + callee + "”，属性为“" + pflags +
+                                "”，注释为“" + premark + "”。";
+        if (has_attrs) {
+            full_text += "扩展属性：";
+            for (size_t ai = 0; ai < pattrs.size(); ++ai) {
+                if (ai) full_text += "；";
+                full_text += pattrs[ai].first + "=" + pattrs[ai].second;
+            }
+            full_text += "。";
+        }
+        app.dock_status_visible = true;
+        show_ide_hint_doc(app, full_text, std::move(doc), activate_tab);
         return true;
     }
 
@@ -1247,7 +1319,9 @@ bool show_context_help_at_cell(IdeApp& app, alg_widget ce, int32_t row, int32_t 
     };
     if (dk == ALGUI_CODE_DECL_NONE) {
         hreq.line_utf8 = line_str;
-        hreq.hover_byte = caret_b >= 0 ? static_cast<size_t>(caret_b) : 0u;
+        size_t hb = caret_b >= 0 ? static_cast<size_t>(caret_b) : 0u;
+        if (!line_str.empty() && hb >= line_str.size()) hb = line_str.size() - 1;
+        hreq.hover_byte = hb;
     } else {
         for (int32_t c = 0; c < 8; ++c) {
             const char* ct = algui_code_editor_cell_text(ce, row, c);

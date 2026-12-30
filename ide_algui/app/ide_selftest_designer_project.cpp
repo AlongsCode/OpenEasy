@@ -471,6 +471,95 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
                 "大尺寸设计窗体(>1280x960)保存重开不回弹截断，整体搜寻替换输入框与复选框正常展开无重叠");
         }
 
+        // 运行时错误位置定位（DLG 627）：多格式解析、整段弹窗粘贴提取、剪贴板按钮与真实跳转源码行
+        {
+            uint32_t ph = 0, po = 0;
+            const bool parse_plain = detail::parse_runtime_error_location("67108885", "91", ph, po) &&
+                                     ph == 67108885u && po == 91u;
+            const bool parse_pair_cn = detail::parse_runtime_error_location("67108885，91", "", ph, po) &&
+                                       ph == 67108885u && po == 91u;
+            const bool parse_hex = detail::parse_runtime_error_location("0x04000015", "0x5B", ph, po) &&
+                                   ph == 67108885u && po == 91u;
+            const std::string full_dump =
+                "运行时出错!\r\n\r\n错误代码：4\r\n\r\n错误信息：数组成员引用下标必须大于等于1\r\n\r\n错误位置：67108885, 91（单击即可复制）\r\n";
+            const bool parse_full = detail::parse_runtime_error_location(full_dump, "", ph, po) &&
+                                    ph == 67108885u && po == 91u;
+            const bool reject_time = !detail::extract_runtime_error_pair("20:35:41 192.168.1.1", ph, po);
+
+            create_new_project_in_workspace(app, core::ProjectTemplateKind::WinConsole, "错误定位自检");
+            int32_t el_re = 0;
+            if (auto ed = app.active_code_editor()) {
+                algui_code_editor_load_source(ed,
+                    ".版本 2\n\n.程序集 程序集1\n\n.子程序 _启动子程序, 整数型\n.局部变量 甲, 整数型\n"
+                    "甲 ＝ 1\n甲 ＝ 甲 ＋ 2\n返回 (甲)\n", &el_re);
+            }
+            const std::string re_path = core::fs_path_to_utf8(dir / "runtime_err_loc.e");
+            core::IdeProjectDoc re_doc;
+            std::string re_err;
+            const bool re_saved = save_current_project(app, false, re_path) &&
+                                  core::load_project_from_file(re_path, "", re_doc, re_err);
+            bool jump_ok = false;
+            bool paste_btn_ok = false;
+            bool bad_id_stays_open = false;
+            if (re_saved) {
+                install_project_doc(app, std::move(re_doc), true, true);
+                uint32_t target_hid = 0, target_off = 0;
+                for (const auto& h : app.project_doc.raw.program.handlers) {
+                    const auto rows = core::collect_handler_statement_rows(h, app.project_doc.raw.Charset());
+                    if (rows.size() >= 2u) {
+                        target_hid = h.id;
+                        target_off = rows[1].offset;
+                        break;
+                    }
+                }
+                if (target_hid != 0u) {
+                    alg_widget cur_ed = app.active_code_editor();
+                    if (cur_ed) algui_code_editor_focus_cell(cur_ed, 0, 0, 0);
+                    bool zd_re = false;
+                    auto dlg = open_runtime_error_loc_dialog(app, false, &zd_re);
+                    if (dlg && zd_re && dlg->on_command) {
+                        // 1) 无效 ID 不关闭对话框且提示错误
+                        if (auto e1 = dlg->find("re_v1")) alg_widget_set_text(e1, "99999999");
+                        if (auto e2 = dlg->find("re_v2")) alg_widget_set_text(e2, "12");
+                        dlg->on_command(*dlg, "ok", "");
+                        const char* st_bad = dlg->find("re_status") ? alg_widget_get_text(dlg->find("re_status")) : "";
+                        bad_id_stays_open = !dlg->closing && st_bad && std::strstr(st_bad, "未找到") != nullptr;
+
+                        // 2) 剪贴板粘贴按钮可从整段报错文本中提取 (handler_id, offset)
+                        const std::string clip_dump =
+                            "运行时出错!\n错误代码：4\n错误信息：数组成员引用下标必须大于等于1\n" +
+                            std::to_string(target_hid) + ", " + std::to_string(target_off) + "\n";
+                        alg_clipboard_set_text(app.window, clip_dump.c_str());
+                        dlg->on_command(*dlg, "paste_clip", "");
+                        const std::string pasted_v1 = dlg->find("re_v1") ? alg_widget_get_text(dlg->find("re_v1")) : "";
+                        const std::string pasted_v2 = dlg->find("re_v2") ? alg_widget_get_text(dlg->find("re_v2")) : "";
+                        paste_btn_ok = (pasted_v1 == std::to_string(target_hid)) &&
+                                       (pasted_v2 == std::to_string(target_off));
+
+                        // 3) 直接把 "id, offset" 贴进信息值 1 并定位，精准跳到目标语句行
+                        if (auto e1 = dlg->find("re_v1")) {
+                            const std::string pair = std::to_string(target_hid) + ", " + std::to_string(target_off);
+                            alg_widget_set_text(e1, pair.c_str());
+                        }
+                        if (auto e2 = dlg->find("re_v2")) alg_widget_set_text(e2, "");
+                        dlg->on_command(*dlg, "ok", "");
+                        alg_widget jumped_ed = app.active_code_editor();
+                        int32_t ar = -1, ac = -1;
+                        if (jumped_ed) algui_code_editor_active_cell(jumped_ed, &ar, &ac);
+                        const char* line_txt = (jumped_ed && ar >= 0) ? algui_code_editor_cell_text(jumped_ed, ar, 0) : "";
+                        jump_ok = dlg->closing &&
+                                  app.debug_err_handler == target_hid &&
+                                  app.debug_err_source == target_off &&
+                                  line_txt && std::strstr(line_txt, "甲 ＋ 2") != nullptr;
+                    }
+                    dlg.reset();
+                }
+            }
+            req(parse_plain && parse_pair_cn && parse_hex && parse_full && reject_time &&
+                re_saved && bad_id_stays_open && paste_btn_ok && jump_ok,
+                "DLG 627 运行时错误位置多格式解析、剪贴板提取与源码精准定位跳转");
+        }
+
         // 空工作区、LinuxConsole 无幽灵窗体、目标平台切换刷新支持库树、快速编译工具条与关闭回空工作区
         enter_empty_workspace(app);
         const bool empty_ok = app.empty_workspace && alg_widget_is_visible(app.welcome_panel) != 0 &&

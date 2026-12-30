@@ -43,6 +43,7 @@ struct HintTableDoc {
     // 前 fixed_cols 列按内容（表头/名称/类型等文字实测宽度）定宽，各段同列等宽对齐；
     // 其余列再按 weights 比例分掉剩余宽度。0 = 全部按 weights。
     int fixed_cols = 0;
+    std::string source_library; // 命令所属库，直接取 SDK 元数据，不从摘要反推。
     bool empty() const { return segs.empty(); }
 };
 

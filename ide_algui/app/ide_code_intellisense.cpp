@@ -1,5 +1,7 @@
 #include "ide_app.hpp"
 #include "ide_core/ide_text_utils.hpp"
+#include "ide_core/ide_lib_hint_table.hpp"
+#include "ide_core/ide_user_hint_table.hpp"
 
 namespace easycore_ide {
 
@@ -419,36 +421,45 @@ void refresh_editor_overlays(IdeApp& app,
             }
         }
     }
-    if (may_need_sig) {
-        app.sig_help.update_for_draft(app.window, ed, app.project_doc.raw, app.active_assembly(),
-                                      &app.sdk_meta, row, col, draft, app.light_theme,
-                                      force_anchor_fallback, extra_views, caret_byte, &app.intellisense);
+    if (app.editor_settings.auto_signature_help) {
+        if (may_need_sig) {
+            app.sig_help.update_for_draft(app.window, ed, app.project_doc.raw, app.active_assembly(),
+                                          &app.sdk_meta, row, col, draft, app.light_theme,
+                                          force_anchor_fallback, extra_views, caret_byte, &app.intellisense);
+        } else {
+            app.sig_help.hide();
+        }
+        if (in_expanded_param && !app.sig_help.is_visible()) {
+            std::string syn = std::string(active_param.callee_utf8) + "(";
+            for (int32_t pi = 0; pi < active_param.param_index; ++pi) syn += ", ";
+            app.sig_help.update_for_draft(app.window, ed, app.project_doc.raw, app.active_assembly(),
+                                          &app.sdk_meta, row, 0, syn, app.light_theme,
+                                          force_anchor_fallback, extra_views,
+                                          static_cast<int32_t>(syn.size()), &app.intellisense);
+        }
     } else {
         app.sig_help.hide();
     }
-    if (in_expanded_param && !app.sig_help.is_visible()) {
-        std::string syn = std::string(active_param.callee_utf8) + "(";
-        for (int32_t pi = 0; pi < active_param.param_index; ++pi) syn += ", ";
-        app.sig_help.update_for_draft(app.window, ed, app.project_doc.raw, app.active_assembly(),
-                                      &app.sdk_meta, row, 0, syn, app.light_theme,
-                                      force_anchor_fallback, extra_views,
-                                      static_cast<int32_t>(syn.size()), &app.intellisense);
-    }
     if (app.intellisense.is_visible() || app.sig_help.is_visible()) {
         app.hover_tip.hide();
+        hint_table_overlay_hide(app);
     }
 }
 
 bool show_code_editor_hover_tip(IdeApp& app, alg_widget ed, const algui_code_hover_info& info) {
     if (!app.window || !ed || !info.active || info.row < 0) {
         app.hover_tip.hide();
+        if (!app.editor_settings.auto_signature_help) app.sig_help.hide();
+        hint_table_overlay_hide(app);
         return false;
     }
-    if (app.intellisense.is_visible() || (app.sig_help.is_visible() && info.on_heading != 2)) {
+    if (app.intellisense.is_visible() || app.sig_help.is_visible()) {
         app.hover_tip.hide();
+        hint_table_overlay_hide(app);
         return false;
     }
 
+    const bool modern_hover = (app.editor_settings.hover_tip_style == 1);
     const eobjparse::sections::Assembly* ed_asm = resolve_editor_assembly(app, ed);
     const DocTabInfo* ed_tab = find_doc_tab_for_editor(app, ed);
 
@@ -468,6 +479,7 @@ bool show_code_editor_hover_tip(IdeApp& app, alg_widget ed, const algui_code_hov
     }
 
     if (info.on_heading == 3) {
+        hint_table_overlay_hide(app);
         if (row_diag_banner.empty()) {
             app.hover_tip.hide();
             return false;
@@ -480,43 +492,66 @@ bool show_code_editor_hover_tip(IdeApp& app, alg_widget ed, const algui_code_hov
         return true;
     }
 
+    app.hover_tip.hide();
+    if (!app.editor_settings.auto_signature_help) app.sig_help.hide();
+    const auto editor_bounds = alg_widget_get_bounds(ed);
+    auto anchor = info.anchor_rect;
+    float x{}, y{};
+    // 命中框可能覆盖整格或只有一个字形。实际停留点用窗口逻辑坐标，不以格中心定位。
+    if (alg_window_pointer_pos(app.window, &x, &y) &&
+        x >= editor_bounds.x && x < editor_bounds.x + editor_bounds.w &&
+        y >= editor_bounds.y && y < editor_bounds.y + editor_bounds.h) {
+        anchor = {x, y, 0, 0};
+    }
+
     if (info.on_heading == 2) {
-        // 展开调用参数表行悬停：直接从 sdk_meta / 工程符号取该参数的完整无截断说明（不受 192B ABI 限制）
         LiveCompletionScope scope;
-        prepare_live_completion_scope(app, ed, info.row, 0, scope,
-                                      /*require_loaded_project=*/true, false, false,
-                                      /*force_statement_role=*/true);
-        core::SignatureHelpResult sig = core::resolve_call_signature(scope.req, info.heading_utf8);
-        if (!sig.active || sig.params.empty()) {
-            app.hover_tip.hide();
+        prepare_live_completion_scope(app, ed, info.row, 0, scope, false);
+        const auto sig = core::resolve_call_signature(scope.req, info.heading_utf8);
+        // 展开行索引是实参序号；可变参数的追加行复用最后一个形参。
+        constexpr auto param_index = [](int column, size_t count, bool variadic) {
+            if (column < 0 || !count) return count;
+            const auto index = static_cast<size_t>(column);
+            return index < count ? index : (variadic ? count - 1 : count);
+        };
+        static_assert(param_index(5, 2, true) == 1 && param_index(5, 2, false) == 2 &&
+                      param_index(0, 0, true) == 0 && param_index(-1, 2, true) == 2);
+        const auto index = param_index(info.column, sig.params.size(), sig.variadic);
+        if (!sig.active || index >= sig.params.size()) {
+            hint_table_overlay_hide(app);
             return false;
         }
-        const int32_t raw_idx = std::max<int32_t>(0, info.column);
-        const size_t pidx = (static_cast<size_t>(raw_idx) < sig.params.size())
-            ? static_cast<size_t>(raw_idx)
-            : (sig.variadic ? (sig.params.size() - 1u) : sig.params.size());
-        if (pidx >= sig.params.size()) {
-            app.hover_tip.hide();
-            return false;
+        const auto& p = sig.params[index];
+        if (modern_hover) {
+            hint_table_overlay_hide(app);
+            core::HoverTipResult pres;
+            pres.active = true;
+            pres.kind = core::CompletionKind::Param;
+            pres.kind_tag = "参数说明";
+            pres.title = p.name.empty() ? ("参数" + std::to_string(std::max(0, info.column) + 1)) : p.name;
+            pres.return_type = p.type_name;
+            pres.meta_line = sig.callee_name + "  ·  第 " + std::to_string(std::max(0, info.column) + 1) + " 个参数";
+            if (!p.flags.empty()) pres.meta_line += "  ·  " + p.flags;
+            pres.description = p.remark.empty() ? "（该参数无附加说明）" : p.remark;
+            show_hover_tip_card(app, ed, pres, info.anchor_rect);
+            return true;
         }
-        const auto& sp = sig.params[pidx];
-        core::HoverTipResult pres;
-        pres.active = true;
-        pres.kind = core::CompletionKind::Param;
-        pres.kind_tag = "参数说明";
-        pres.title = sp.name.empty() ? ("参数" + std::to_string(raw_idx + 1)) : sp.name;
-        pres.return_type = sp.type_name;
-        pres.meta_line = sig.callee_name + "  ·  第 " + std::to_string(raw_idx + 1) + " 个参数";
-        if (!sp.flags.empty()) pres.meta_line += "  ·  " + sp.flags;
-        pres.description = sp.remark.empty() ? "（该参数无附加说明）" : sp.remark;
-        show_hover_tip_card(app, ed, pres, info.anchor_rect);
-        return true;
+        core::UserVarInfo v;
+        v.name = p.name; v.type_text = p.type_name; v.attrs = p.attrs;
+        v.attr_name = p.attr_name; v.attr_value = p.attr_value;
+        v.tag = "参数"; v.owner_label = info.heading_utf8; v.remark = p.remark;
+        v.is_ref = p.flags.find("参考") != std::string::npos;
+        v.is_array = p.flags.find("数组") != std::string::npos;
+        v.is_optional = p.optional || p.flags.find("可空") != std::string::npos;
+        hint_table_overlay_show(app, {}, core::build_user_var_table(v), anchor, v.tag, editor_bounds.y);
+        return hint_table_overlay_visible(app);
     }
 
     core::HoverTipRequest hreq;
     hreq.project = app.has_loaded_project ? &app.project_doc.raw : nullptr;
     hreq.assembly = ed_asm;
     hreq.sdk = &app.sdk_meta;
+    hreq.compact_table = !modern_hover;
 
     LiveCompletionScope scope;
     if (info.on_heading == 1) {
@@ -547,6 +582,20 @@ bool show_code_editor_hover_tip(IdeApp& app, alg_widget ed, const algui_code_hov
                 const char* ct = algui_code_editor_cell_text(ed, info.row, c);
                 if (!ct) break;
                 hreq.row_cells.emplace_back(ct);
+            }
+            const auto role = hreq.decl_kind;
+            if (role == core::HoverDeclKind::Param || role == core::HoverDeclKind::Local ||
+                role == core::HoverDeclKind::Global || role == core::HoverDeclKind::Member ||
+                role == core::HoverDeclKind::AssemblyVar) {
+                const int slot = role == core::HoverDeclKind::Param ? 3 : 4;
+                auto& attrs = hreq.param_attrs_list.emplace_back();
+                const int end = algui_code_editor_row_count(ed);
+                for (int r = info.row; r < end && (r == info.row ||
+                        algui_code_editor_row_decl_kind(ed, r) == ALGUI_CODE_DECL_ATTRIBUTE); ++r) {
+                    const auto read = [&](int c) { const char* t = algui_code_editor_cell_text(ed, r, c); return std::string(t ? t : ""); };
+                    auto name = read(slot), value = read(slot + 1);
+                    if (!name.empty() || !value.empty()) attrs.emplace_back(name, value);
+                }
             }
             if (dk == ALGUI_CODE_DECL_SUB) {
                 auto cell_sv = [&](int32_t r, int32_t c) -> std::string {
@@ -587,61 +636,6 @@ bool show_code_editor_hover_tip(IdeApp& app, alg_widget ed, const algui_code_hov
     if (info.on_heading != 0 || info.byte_offset >= 0 ||
         algui_code_editor_row_decl_kind(ed, info.row) != ALGUI_CODE_DECL_NONE) {
         res = core::resolve_ide_hover_tip(hreq);
-        // 代码里引用用户子程序：从打开的子程序声明行采集属性后重新生成表格
-        if (algui_code_editor_row_decl_kind(ed, info.row) == ALGUI_CODE_DECL_NONE &&
-            res.active && hreq.sub_attrs.empty() && !res.title.empty()) {
-            const std::string want = res.title;
-            auto try_find = [&](alg_widget e2) -> bool {
-                if (!e2) return false;
-                const int32_t rc = algui_code_editor_row_count(e2);
-                for (int32_t r = 0; r < rc && r < 20000; ++r) {
-                    if (algui_code_editor_row_decl_kind(e2, r) != ALGUI_CODE_DECL_SUB) continue;
-                    const char* nm = algui_code_editor_cell_text(e2, r, 0);
-                    if (!nm || want != nm) continue;
-                    auto cell_sv2 = [&](int32_t rr, int32_t cc) -> std::string {
-                        const char* t = algui_code_editor_cell_text(e2, rr, cc);
-                        return t ? std::string(t) : std::string();
-                    };
-                    {
-                        std::string an = cell_sv2(r, 3), av = cell_sv2(r, 4);
-                        if (!an.empty() || !av.empty()) hreq.sub_attrs.emplace_back(an, av);
-                    }
-                    int32_t cp = -1;
-                    for (int32_t rr = r + 1; rr < r + 200; ++rr) {
-                        const int32_t k = algui_code_editor_row_decl_kind(e2, rr);
-                        if (k == ALGUI_CODE_DECL_PARAM) {
-                            std::string an = cell_sv2(rr, 3), av = cell_sv2(rr, 4);
-                            hreq.param_attr_names.push_back(an);
-                            hreq.param_attr_values.push_back(av);
-                            std::vector<std::pair<std::string, std::string>> list;
-                            if (!an.empty() || !av.empty()) list.emplace_back(an, av);
-                            hreq.param_attrs_list.push_back(std::move(list));
-                            cp = static_cast<int32_t>(hreq.param_attrs_list.size()) - 1;
-                            continue;
-                        }
-                        if (k == ALGUI_CODE_DECL_ATTRIBUTE) {
-                            std::string an = cell_sv2(rr, 3), av = cell_sv2(rr, 4);
-                            if (an.empty() && av.empty()) continue;
-                            if (cp < 0) hreq.sub_attrs.emplace_back(an, av);
-                            else hreq.param_attrs_list[static_cast<size_t>(cp)].emplace_back(an, av);
-                            continue;
-                        }
-                        break;
-                    }
-                    return true;
-                }
-                return false;
-            };
-            bool found = try_find(ed);
-            if (!found) {
-                for (const auto& d : app.doc_list) {
-                    if (d.editor && d.editor != ed && try_find(d.editor)) { found = true; break; }
-                }
-            }
-            if (found && (!hreq.sub_attrs.empty() || !hreq.param_attrs_list.empty())) {
-                res = core::resolve_ide_hover_tip(hreq);
-            }
-        }
     }
     if (!info.on_heading && info.byte_offset >= 0 && app.debug_session.is_paused() && !app.debug_variables.empty()) {
         std::string var_query;
@@ -682,12 +676,159 @@ bool show_code_editor_hover_tip(IdeApp& app, alg_widget ed, const algui_code_hov
         res.diag_severity = row_diag_sev;
         res.diag_banner = std::move(row_diag_banner);
     }
-    if (!res.active) {
+
+    if (modern_hover) {
+        hint_table_overlay_hide(app);
+        if (!res.active) {
+            app.hover_tip.hide();
+            return false;
+        }
+        show_hover_tip_card(app, ed, res, info.anchor_rect);
+        return true;
+    }
+
+    // 传统视觉悬停：用与「提示」面板/点击提示一致的结构化文档，带自定义属性自动切表，无属性用经典精简框。
+    std::string hint_text;
+    core::HintTableDoc hint_doc;
+    bool got_doc = false;
+    if (res.kind == core::CompletionKind::Keyword && res.table_doc.empty() && info.on_heading == 0) {
+        if (const auto* cmd = app.sdk_meta.find_global_command(res.title, active_project_target_os(app))) {
+            res.table_doc = core::build_lib_command_table(*cmd, app.sdk_meta);
+            res.kind_tag = "支持库命令";
+        }
+    }
+
+    if (res.active) {
+        if (res.title.find('.') != std::string::npos) {
+            const size_t dot = res.title.rfind('.');
+            const std::string_view owner_sv(res.title.data(), dot);
+            const std::string_view mem_sv(res.title.data() + dot + 1, res.title.size() - dot - 1);
+            const core::SdkTypeMeta* owner_tm = app.sdk_meta.find_type_by_name(owner_sv);
+            if (!owner_tm) {
+                const std::string_view tag = "所属类型: ";
+                if (const size_t pos = res.meta_line.find(tag); pos != std::string::npos) {
+                    std::string_view tname = std::string_view(res.meta_line).substr(pos + tag.size());
+                    if (const size_t sep = tname.find(" · "); sep != std::string_view::npos) {
+                        tname = tname.substr(0, sep);
+                    }
+                    owner_tm = app.sdk_meta.find_type_by_name(tname);
+                }
+            }
+            if (owner_tm) {
+                if (const auto* prop = app.sdk_meta.find_property(owner_tm->type_id, mem_sv)) {
+                    hint_text = core::format_lib_property_hint(*owner_tm, *prop, app.sdk_meta);
+                    hint_doc = core::build_lib_property_table(*owner_tm, *prop, app.sdk_meta);
+                    got_doc = true;
+                } else if (const auto* mc = app.sdk_meta.find_method(owner_tm->type_id, mem_sv)) {
+                    hint_text = core::format_lib_command_hint(*mc, app.sdk_meta, owner_tm->name);
+                    hint_doc = core::build_lib_command_table(*mc, app.sdk_meta, owner_tm->name);
+                    got_doc = true;
+                } else {
+                    const auto& events = owner_tm->events;
+                    const auto ev = std::find_if(events.begin(), events.end(), [&](const auto& v) { return v.name == mem_sv; });
+                    if (ev != events.end()) {
+                        hint_doc = core::build_lib_event_table(*owner_tm, *ev, app.sdk_meta);
+                        res.kind_tag = "组件事件";
+                        got_doc = true;
+                    }
+                }
+            }
+        }
+        if (!got_doc) {
+            hint_doc = std::move(res.table_doc);
+            if (hint_doc.empty() && !res.title.empty()) {
+                core::HintSeg sg;
+                sg.rows.push_back(core::ht::head({core::ht::cell("名称"), core::ht::cell("类型"), core::ht::cell("备注")}));
+                sg.rows.push_back(core::ht::row({core::ht::cell(res.title), core::ht::cell(res.return_type), core::ht::cell(res.description)}));
+                if (!res.signature.empty()) sg.rows.push_back(core::ht::row({core::ht::cell("签名"), core::ht::cell(res.signature)}));
+                if (!res.meta_line.empty()) sg.rows.push_back(core::ht::row({core::ht::cell("所属"), core::ht::cell(res.meta_line)}));
+                hint_doc.segs.push_back(std::move(sg));
+            }
+            got_doc = !hint_doc.empty();
+        }
+    }
+    if (!got_doc && info.on_heading == 0) {
+        const int32_t hb = info.byte_offset >= 0 ? info.byte_offset : 0;
+        std::string tok = extract_symbol_token_for_jump(hreq.line_utf8, hb);
+        while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.erase(tok.begin());
+        while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t')) tok.pop_back();
+        const bool is_const_ref = !tok.empty() && tok.front() == '#';
+        const std::string bare = is_const_ref ? tok.substr(1) : tok;
+        if (is_const_ref && !bare.empty()) {
+            if (const auto* c = app.sdk_meta.find_const(bare)) {
+                hint_text = core::format_lib_constant_hint(*c);
+                hint_doc = core::build_lib_constant_table(*c);
+                got_doc = true;
+            }
+        }
+        if (!got_doc && !bare.empty()) {
+            if (const auto* cmd = app.sdk_meta.find_global_command(bare, active_project_target_os(app))) {
+                hint_text = core::format_lib_command_hint(*cmd, app.sdk_meta);
+                hint_doc = core::build_lib_command_table(*cmd, app.sdk_meta);
+                got_doc = true;
+            }
+            if (!got_doc) {
+                for (const auto& mc : app.sdk_meta.module_commands()) {
+                    if (mc.name != bare) continue;
+                    hint_text = "易模块命令：" + mc.name;
+                    if (!mc.signature.empty()) hint_text += " " + mc.signature;
+                    if (!mc.source.empty()) hint_text += " - " + mc.source;
+                    if (!mc.remark.empty()) hint_text += "\n" + mc.remark;
+                    core::HintTableDoc d;
+                    d.fixed_cols = 1;
+                    core::HintSeg sg;
+                    sg.weights = {0.22f, 0.78f};
+                    sg.col_roles = {core::kHintRoleText, core::kHintRoleText};
+                    auto mk = [](const std::string& t) {
+                        core::HintCell c;
+                        c.text = t;
+                        c.span = 1;
+                        c.role = -1;
+                        return c;
+                    };
+                    core::HintRow hr;
+                    hr.kind = 1;
+                    hr.cells = {mk("项目"), mk("内容")};
+                    sg.rows.push_back(std::move(hr));
+                    auto add_row = [&](const char* k, const std::string& v) {
+                        core::HintRow r;
+                        r.kind = 0;
+                        r.cells = {mk(k), mk(v.empty() ? "—" : v)};
+                        sg.rows.push_back(std::move(r));
+                    };
+                    add_row("命令名", mc.name);
+                    add_row("参数", mc.signature);
+                    add_row("所属模块", mc.source);
+                    add_row("备注", mc.remark);
+                    d.segs.push_back(std::move(sg));
+                    hint_doc = std::move(d);
+                    got_doc = true;
+                    break;
+                }
+            }
+            if (!got_doc) {
+                if (const auto* dt = app.sdk_meta.find_type_by_name(bare)) {
+                    hint_text = core::format_lib_datatype_hint(*dt, app.sdk_meta);
+                    hint_doc = core::build_lib_datatype_table(*dt, app.sdk_meta);
+                    got_doc = true;
+                } else if (!is_const_ref) {
+                    if (const auto* c = app.sdk_meta.find_const(bare)) {
+                        hint_text = core::format_lib_constant_hint(*c);
+                        hint_doc = core::build_lib_constant_table(*c);
+                        got_doc = true;
+                    }
+                }
+            }
+        }
+    }
+    if (!got_doc) {
         app.hover_tip.hide();
+        if (!app.editor_settings.auto_signature_help) app.sig_help.hide();
+        hint_table_overlay_hide(app);
         return false;
     }
-    show_hover_tip_card(app, ed, res, info.anchor_rect);
-    return true;
+    hint_table_overlay_show(app, hint_text, hint_doc, anchor, res.kind_tag, editor_bounds.y);
+    return hint_table_overlay_visible(app);
 }
 
 std::string format_sdk_default_call_parens(const core::CompletionRequest& req,

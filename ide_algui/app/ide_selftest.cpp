@@ -80,7 +80,7 @@ int run_self_test(IdeApp& app) {
     // 全部 47 个声明式对话框零诊断构建 + 关键对话框内容 + 日夜主题开关无窗口泄漏
     static constexpr const char* kAllDlgs[] = {
         "file_open", "file_save", "find", "find_replace", "font", "about", "deps_ask",
-        "menu_editor", "sys_config", "program_config", "compile_cond",
+        "menu_editor", "sys_config", "first_run_setup", "program_config", "compile_cond",
         "phrase_editor", "lib_config", "global_search", "missing_var", "new_variable",
         "missing_const", "eval_expr", "cond_breakpoint", "runtime_error_loc", "bookmark_jump",
         "lib_module_search", "module_manager", "module_info",
@@ -213,7 +213,14 @@ int run_self_test(IdeApp& app) {
         app.intellisense.hide();
         algui_code_editor_set_active_text(app.code_editor, "");
         alg_window_inject_text(app.window, "信息框 (\"hi\", 0, ");
-        const bool sig_p2 = app.sig_help.is_visible() && app.sig_help.current().active_param == 2;
+        core::CompletionRequest sig_req;
+        sig_req.sdk = &app.sdk_meta;
+        sig_req.project = &app.project_doc.raw;
+        const char* draft = algui_code_editor_active_text(app.code_editor);
+        sig_req.line_utf8 = draft ? draft : "";
+        sig_req.caret_byte = sig_req.line_utf8.size();
+        const auto signature = core::resolve_signature_help(sig_req);
+        const bool sig_p2 = signature.active && signature.active_param == 2 && !app.sig_help.is_visible();
         alg_window_inject_text(app.window, ")");
         req(type_silent && type_pt && bare_hash && bare_dot && sig_p2 && !app.sig_help.is_visible(),
             "实时未保存局部变量结构体成员补全、裸 # 与 SigHelp 参数推进");
@@ -290,7 +297,7 @@ int run_self_test(IdeApp& app) {
             alg_window_inject_key_ex(app.window, ALG_KEY_SPACE, 0, 0, 0);
             alg_window_inject_text(app.window, " ");
             const char* lx = algui_code_editor_active_text(app.code_editor);
-            const bool sp_exp = lx && std::string_view(lx) == "信息框 (, 0, , )" && app.sig_help.is_visible();
+            const bool sp_exp = lx && std::string_view(lx) == "信息框 (, 0, , )" && !app.sig_help.is_visible() && !hint_table_overlay_visible(app);
             alg_window_inject_text(app.window, "\"测试\"");
             // 首参位输入完毕后直接按 Enter，自动提交整行（不把 `, 0, , )` 拆到下一行）
             alg_window_inject_key_ex(app.window, ALG_KEY_ENTER, 0, 0, 0);
@@ -1509,6 +1516,7 @@ int main(int argc, char** argv) {
     };
     reg_cls("easycore.designer", sizeof(easycore_ide::DesignerCanvasState),
             ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE, &easycore_ide::designer_canvas_proc);
+    reg_cls("easycore.hint_table", sizeof(easycore_ide::HintTableState), 0, &easycore_ide::hint_table_proc);
     reg_cls("easycore.sig_tip", sizeof(easycore_ide::SignatureTipState), 0, &easycore_ide::signature_tip_proc);
     reg_cls("easycore.hover_tip", sizeof(easycore_ide::HoverTipState), 0, &easycore_ide::hover_tip_proc);
     reg_cls("easycore.debug_ticker", sizeof(easycore_ide::DebugTickerState), 0, &easycore_ide::debug_ticker_proc);

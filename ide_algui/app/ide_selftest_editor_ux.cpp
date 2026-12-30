@@ -1,3 +1,5 @@
+#include <algui/algui_desktop.h>
+#include <cmath>
 #include "ide_selftest_common.hpp"
 
 namespace easycore_ide::selftest_detail {
@@ -5,6 +7,55 @@ namespace easycore_ide::selftest_detail {
 void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
     IdeApp& app = ctx.app;
     auto& req = ctx;
+    {
+        bool committed = false;
+        const std::string original = "第一行：保留这段文字\n第二行：清空后可用 Ctrl+Z 撤销";
+        auto dlg = open_ide_text_input_dialog(app, "修改变量值", "全局变量1  ·  文本型（无需引号，Shift+Enter 换行）",
+            original, [&](const std::string&) { committed=true; }, false, app.window, true, true);
+        const auto ed = dlg ? alg_window_focused_widget(dlg->win) : 0;
+        req(ed && alg_widget_kind_of(ed)==ALG_WIDGET_EDIT_BOX,"修改变量值编辑框默认焦点");
+        if (ed && alg_widget_kind_of(ed)==ALG_WIDGET_EDIT_BOX) {
+            const auto dump=ec::platform::env_get("EASY_HOVER_CASES");
+            algui_edit_box_set_selection_utf8(ed, 0, 9);
+            if (!dump.empty()) alg_window_render_to_png(dlg->win,(dump+"/variable.png").c_str(),0,0);
+            const auto before = alg_widget_get_bounds(ed);
+            req(before.w>=600 && before.h>=220,"变量多行编辑框默认加大");
+#if defined(_WIN32)
+            alg_desktop_rect saved{};
+            if (alg_window_get_bounds_px(dlg->win,&saved)) {
+                auto bigger=saved;
+                bigger.w+=120; bigger.h+=96;
+                req(alg_window_restore_bounds(dlg->win,&bigger)!=0,"调整变量窗口大小");
+                const auto after=alg_widget_get_bounds(ed);
+                if (!dump.empty()) {
+                    std::fprintf(stderr,"VAR_SIZE %.0fx%.0f -> %.0fx%.0f\n",before.w,before.h,after.w,after.h);
+                    alg_window_render_to_png(dlg->win,(dump+"/variable-resized.png").c_str(),0,0);
+                }
+                req(after.w>before.w && after.h>before.h && original==alg_widget_get_text(ed),"编辑框跟随窗口宽高且保留文本");
+                alg_window_restore_bounds(dlg->win,&saved);
+                const auto back=alg_widget_get_bounds(ed);
+                req(std::abs(back.w-before.w)<2 && std::abs(back.h-before.h)<2,"缩小恢复编辑框尺寸");
+            }
+#endif
+            clear_variable_draft(ed);
+            req(!*alg_widget_get_text(ed) && !committed && algui_edit_box_can_undo(ed),"清空全部草稿不提交，可撤销");
+            req(algui_edit_box_undo(ed) && original==alg_widget_get_text(ed),"恢复多行变量草稿");
+            req(algui_edit_box_redo(ed) && !*alg_widget_get_text(ed),"重做清空");
+            algui_edit_box_undo(ed);
+            algui_edit_box_set_selection_utf8(ed,0,9);
+            const auto opened=show_edit_box_context_menu(app,ed,92,56);
+            const auto menu=app.win_ctx_menus.find(dlg->win);
+            int32_t anchor=0,caret=0;
+            algui_edit_box_selection_utf8(ed,&anchor,&caret);
+            req(opened && menu!=app.win_ctx_menus.end() && menu->second.actions.size()>=5 && anchor==0 && caret==9,"变量菜单保留中文选区和文本命令");
+            if (!dump.empty()) alg_window_render_to_png(dlg->win,(dump+"/variable-menu.png").c_str(),0,0);
+            if (menu!=app.win_ctx_menus.end()) {
+                algui_menu_close(menu->second.menu);
+                app.win_ctx_menus.erase(menu);
+            }
+            req(!committed && original==alg_widget_get_text(ed),"关闭菜单不写回变量");
+        }
+    }
 
     // 活跃编辑态透明前景保留语法着色 + 语句调用参数 `+`/`-` 展开、实时编辑、嵌套中缀/JSON 回写
     {
@@ -38,7 +89,12 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
             alg_window_render_to_png(app.window, nullptr, 0, 0);
             const int32_t vis_back = algui_code_editor_visible_row_count(app.code_editor);
 
-            // 原版展开参数提示逻辑 + 函数提示浮层默认置于当前行下方不遮挡上方代码
+            // 1) 传统视觉风格（默认）：经典简单展开 + 不弹签名卡 + 传统悬停表（700ms）+ 展开参数底部提示
+            const auto orig_visual_es = app.editor_settings;
+            app.editor_settings.apply_visual_interaction_preset(0);
+            apply_code_editor_settings(app);
+            const bool classic_dwell_ok =
+                std::fabs(alg_widget_style_number(app.code_editor, ALGUI_CODE_HOVER_DWELL_MS, 0.0f, ALG_STATE_NORMAL) - 700.0f) < 1.0f;
             algui_code_editor_focus_param_cell(app.code_editor, msg_r, 1, 1);
             algui_code_active_param_info ap{}; ap.struct_size = sizeof(ap);
             const bool ap_ok = algui_code_editor_active_param_info(app.code_editor, &ap) == 1 &&
@@ -47,47 +103,74 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
                                std::string_view(ap.meta.name_utf8) == "按钮";
             alg_rect p_caret{};
             const bool got_pc = algui_code_editor_caret_rect(app.code_editor, &p_caret) != 0;
+            algui_code_hover_info param_hi{};
+            param_hi.struct_size = sizeof(param_hi);
+            param_hi.active = 1;
+            param_hi.row = msg_r;
+            param_hi.column = 1;
+            param_hi.on_heading = 2;
+            std::snprintf(param_hi.heading_utf8, sizeof(param_hi.heading_utf8), "%s", "信息框");
+            param_hi.anchor_rect = p_caret;
+            const bool classic_no_sig = !app.sig_help.is_visible();
+            const bool classic_hover_ok = show_code_editor_hover_tip(app, app.code_editor, param_hi) &&
+                                          hint_table_overlay_visible(app) && !app.hover_tip.is_visible();
+            hint_table_overlay_hide(app);
+            algui_code_editor_focus_param_cell(app.code_editor, msg_r, 2, 1);
+            algui_code_param_meta hm{};
+            hm.struct_size = sizeof(hm);
+            algui_code_editor_get_param_item(app.code_editor, msg_r, 2, &hm, nullptr, 0);
+            const bool hint_param_ok = show_context_help_at_cell(app, app.code_editor, msg_r, 0, 0, false) &&
+                                       app.hint_raw_text.find("参数名称为") != std::string::npos &&
+                                       app.hint_raw_text.find(hm.name_utf8) != std::string::npos &&
+                                       app.hint_raw_text.find("所处语句") != std::string::npos &&
+                                       app.hint_raw_text.find('\r') == std::string::npos;
+
+            // 2) 现代视觉风格（VS 风格）：智能参数表 + 320ms 现代悬停卡 + 自动弹出签名提示且悬停不重叠
+            alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
+            app.editor_settings.apply_visual_interaction_preset(1);
+            apply_code_editor_settings(app);
+            const bool modern_dwell_ok =
+                std::fabs(alg_widget_style_number(app.code_editor, ALGUI_CODE_HOVER_DWELL_MS, 0.0f, ALG_STATE_NORMAL) - 320.0f) < 1.0f;
+            algui_code_editor_focus_param_cell(app.code_editor, msg_r, 1, 1);
+            alg_rect p_caret_mod{};
+            const bool got_pc_mod = algui_code_editor_caret_rect(app.code_editor, &p_caret_mod) != 0;
             const bool sig_below = app.sig_help.is_visible() &&
                                    app.sig_help.current().active_param == 1 &&
-                                   got_pc && app.sig_help.bounds().y >= p_caret.y + p_caret.h;
-            const bool hint_param_ok = show_context_help_at_cell(app, app.code_editor, msg_r, 0, 0, false) &&
-                                       app.hint_raw_text.find("当前参数") != std::string::npos &&
-                                       app.hint_raw_text.find("按钮") != std::string::npos &&
-                                       app.hint_raw_text.find('\r') == std::string::npos;
-            if (const std::string dump_dir = ec::platform::env_get("EASY_IDE_DUMP_PARAM_DIR"); !dump_dir.empty()) {
-                const bool prev_light = app.light_theme;
-                alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
-                // 先滚到底部让全部 4 个展开参数都进入视口，再聚焦第 2 个参数（按钮）
-                algui_code_editor_focus_param_cell(app.code_editor, msg_r, 3, 1);
-                algui_code_editor_focus_param_cell(app.code_editor, msg_r, 1, 1);
-                app.sig_help.hide();
-                show_context_help_at_cell(app, app.code_editor, msg_r, 0, 0, true);
-                app.light_theme = false;
-                apply_ide_theme(app);
-                alg_window_render_to_png(app.window, (dump_dir + "/mfc_param_dark.png").c_str(), 0, 0);
-                app.light_theme = true;
-                apply_ide_theme(app);
-                alg_window_render_to_png(app.window, (dump_dir + "/mfc_param_light.png").c_str(), 0, 0);
-                app.light_theme = prev_light;
-                apply_ide_theme(app);
-            }
+                                   got_pc_mod && app.sig_help.bounds().y >= p_caret_mod.y + p_caret_mod.h;
+            param_hi.anchor_rect = p_caret_mod;
+            const bool hover_blocked_when_sig =
+                !show_code_editor_hover_tip(app, app.code_editor, param_hi) &&
+                !app.hover_tip.is_visible() && !hint_table_overlay_visible(app);
+
+            alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
+            app.sig_help.hide();
+            const bool hover_restored_after_sig =
+                show_code_editor_hover_tip(app, app.code_editor, param_hi) &&
+                app.hover_tip.is_visible() && !hint_table_overlay_visible(app);
+            app.hover_tip.hide();
+
+            // 恢复编辑器设置
+            app.editor_settings = orig_visual_es;
+            apply_code_editor_settings(app);
+
             const bool new_ux_ok = msg_pc >= 3 && vis_simple == vis0 + msg_pc &&
                                    vis_smart == vis0 + msg_pc + 1 && vis_back == vis_simple &&
-                                   ap_ok && sig_below && hint_param_ok;
+                                   classic_dwell_ok && ap_ok && got_pc && classic_no_sig &&
+                                   classic_hover_ok && hint_param_ok &&
+                                   modern_dwell_ok && sig_below &&
+                                   hover_blocked_when_sig && hover_restored_after_sig;
             if (!new_ux_ok) {
                 std::fprintf(stderr,
                     "  [param_ux] msg_pc=%d vis0=%d vis_simple=%d vis_smart=%d vis_back=%d "
-                    "ap_ok=%d(row=%d,idx=%d,callee='%s',name='%s') sig_vis=%d sig_p=%d "
-                    "got_pc=%d sig_y=%.1f caret_bot=%.1f hint_ok=%d\n",
+                    "cdwell=%d ap=%d got_pc=%d cnosig=%d chov=%d hint=%d mdwell=%d sig_below=%d blk=%d rest=%d\n",
                     msg_pc, vis0, vis_simple, vis_smart, vis_back,
-                    ap_ok ? 1 : 0, ap.row, ap.param_index, ap.callee_utf8, ap.meta.name_utf8,
-                    app.sig_help.is_visible() ? 1 : 0, app.sig_help.current().active_param,
-                    got_pc ? 1 : 0, app.sig_help.bounds().y, p_caret.y + p_caret.h,
-                    hint_param_ok ? 1 : 0);
+                    classic_dwell_ok ? 1 : 0, ap_ok ? 1 : 0, got_pc ? 1 : 0,
+                    classic_no_sig ? 1 : 0, classic_hover_ok ? 1 : 0, hint_param_ok ? 1 : 0,
+                    modern_dwell_ok ? 1 : 0, sig_below ? 1 : 0,
+                    hover_blocked_when_sig ? 1 : 0, hover_restored_after_sig ? 1 : 0);
             }
-            alg_window_inject_key_ex(app.window, ALG_KEY_ESCAPE, 0, 0, 0);
             req(new_ux_ok,
-                "默认经典简单展开、可切智能参数表格、原版参数提示联动与函数提示置于行下不挡上方");
+                "传统视觉风格(700ms精简悬停/无签名卡)与现代视觉风格(320ms卡片/自动签名防重叠)均可切换生效");
 
             algui_code_param_meta pm1{}; pm1.struct_size = sizeof(pm1); char v1[128]{};
             const bool got_m = algui_code_editor_get_param_item(app.code_editor, msg_r, 1, &pm1, v1, sizeof(v1)) == 1;
@@ -130,6 +213,45 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
                 std::string_view(algui_code_editor_cell_text(app.code_editor, jr, 0)).find("\"name\": \"Bob\"") != std::string_view::npos &&
                 core::commit_assembly_source(cdoc.raw, 0, exp_s, app.sdk_meta, ccr) && ccr.ok,
                 "嵌套括号表达式与 JSON 表格展开回写后可直接编译");
+
+            // 回归：已有程序集页内粘贴 .程序集 声明行（单独或带 .子程序）严禁出现第二个 .程序集 头
+            {
+                auto count_asm_headers = [](std::string_view src) -> size_t {
+                    size_t cnt = 0, pos = 0;
+                    while (pos <= src.size()) {
+                        size_t nl = src.find('\n', pos);
+                        if (nl == std::string_view::npos) nl = src.size();
+                        std::string_view ln = src.substr(pos, nl - pos);
+                        if (!ln.empty() && ln.back() == '\r') ln.remove_suffix(1);
+                        while (!ln.empty() && (ln.front() == ' ' || ln.front() == '\t')) ln.remove_prefix(1);
+                        if (ln.starts_with(".程序集") &&
+                            (ln.size() == 10 || ln[10] == ' ' || ln[10] == '\t' || ln[10] == ',')) {
+                            ++cnt;
+                        }
+                        if (nl == src.size()) break;
+                        pos = nl + 1;
+                    }
+                    return cnt;
+                };
+                algui_code_editor_load_source(app.code_editor,
+                    ".版本 2\n\n.程序集 优化_写到文件\n.程序集变量 计数, 整数型\n\n.子程序 _启动子程序, 整数型\n返回 (0)\n", &el);
+                algui_code_editor_focus_cell(app.code_editor, 0, 0, 0);
+                alg_clipboard_set_text(app.window, ".程序集 优化_写到文件");
+                algui_code_editor_paste_selection(app.code_editor);
+                const std::string after_only_asm = export_code_editor_source_utf8(app.code_editor);
+
+                algui_code_editor_focus_cell(app.code_editor, 0, 0, 0);
+                alg_clipboard_set_text(app.window,
+                    ".版本 2\n\n.程序集 别的程序集\n\n.子程序 粘贴自检子程序\n返回 ()\n");
+                algui_code_editor_paste_selection(app.code_editor);
+                const std::string after_with_sub = export_code_editor_source_utf8(app.code_editor);
+                const size_t pos_var = after_with_sub.find(".程序集变量 计数");
+                const size_t pos_sub = after_with_sub.find(".子程序 粘贴自检子程序");
+                req(count_asm_headers(after_only_asm) == 1 &&
+                    count_asm_headers(after_with_sub) == 1 &&
+                    pos_var != std::string::npos && pos_sub != std::string::npos && pos_var < pos_sub,
+                    "程序集页粘贴 .程序集 头不产生重复程序集且粘贴子程序保持在程序集变量之后");
+            }
 
             if (!ctx.saved_src.empty()) {
                 algui_code_editor_load_source(app.code_editor, ctx.saved_src.c_str(), &el);
@@ -287,11 +409,19 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
                     hi.row == r && !hi.on_heading && hi.byte_offset >= static_cast<int32_t>(pos)) { hit = true; break; }
             }
         }
-        req(hit && show_code_editor_hover_tip(app, app.code_editor, hi) &&
-            app.hover_tip.current().title == "计算校验值" &&
-            algui_code_editor_hit_test(app.code_editor, eb.x + 12.0f, eb.y + 80.0f, &hg) == 0,
-            "悬停 QuickInfo 命中语句符号且装订栏不误触发");
+        const auto orig_h_es = app.editor_settings;
+        app.editor_settings.hover_tip_style = 0;
+        const bool classic_qi_ok = hit && show_code_editor_hover_tip(app, app.code_editor, hi) &&
+                                   hint_table_overlay_visible(app);
+        hint_table_overlay_hide(app);
+        app.editor_settings.hover_tip_style = 1;
+        const bool modern_qi_ok = hit && show_code_editor_hover_tip(app, app.code_editor, hi) &&
+                                  app.hover_tip.current().title == "计算校验值";
         app.hover_tip.hide();
+        app.editor_settings = orig_h_es;
+        req(classic_qi_ok && modern_qi_ok &&
+            algui_code_editor_hit_test(app.code_editor, eb.x + 12.0f, eb.y + 80.0f, &hg) == 0,
+            "悬停 QuickInfo 命中语句符号（传统/现代双风格）且装订栏不误触发");
 
         const auto orig_es = app.editor_settings;
         app.editor_settings.profiles.push_back({"测配色", "classic_dark", {}, {"", 23, 2}});
@@ -383,6 +513,109 @@ void run_selftest_editor_ux(IdeSelfTestContext& ctx) {
 
         req(two_state_ok && upgraded_ok && picked_dark && picked_light && reverted_ok,
             "标题栏主题切换器按主题数自动在日夜开关与 Motion180 蠕虫分段条之间切换");
+    }
+
+    // 首次启动视觉与交互风格向导：零诊断、主题实时预览与跳过回滚、传统/现代联动且不改动左侧树图标、settings.json 往返
+    {
+        const auto orig_es = app.editor_settings;
+        const auto orig_gs = app.general_settings;
+        const bool orig_lt = app.light_theme;
+
+        app.light_theme = false;
+        app.general_settings.onboarding_done = false;
+        app.general_settings.tree_icon_style = "phosphor";
+        app.editor_settings.apply_visual_interaction_preset(0);
+        apply_ide_theme(app);
+        apply_code_editor_settings(app);
+
+        bool zd_fr = false;
+        auto fr = open_first_run_setup_dialog(app, false, &zd_fr);
+        bool skip_rollback_ok = false;
+        if (fr && zd_fr && fr->win) {
+            alg_window_render_to_png(fr->win, nullptr, 0, 0);
+            if (const std::string dump_png = ec::platform::env_get("EASY_IDE_DUMP_ONBOARDING_PNG"); !dump_png.empty()) {
+                alg_window_render_to_png(fr->win, dump_png.c_str(), 0, 0);
+            }
+            // 点击浅色单选按钮应实时预览主窗浅色，跳过关闭后回滚为深色并标记 onboarding_done
+            if (auto rl = fr->find("fr_theme_light")) {
+                const alg_rect rb = alg_widget_get_bounds(rl);
+                alg_window_inject_mouse(fr->win, 1, rb.x + 8.0f, rb.y + rb.h * 0.5f);
+                alg_window_inject_mouse(fr->win, 2, rb.x + 8.0f, rb.y + rb.h * 0.5f);
+            }
+            const bool previewed_light = app.light_theme;
+            if (fr->on_command) fr->on_command(*fr, "skip", "");
+            fr.reset();
+            skip_rollback_ok = previewed_light && !app.light_theme &&
+                               app.general_settings.onboarding_done &&
+                               app.general_settings.tree_icon_style == "phosphor";
+        }
+
+        // 第二次打开：切换为现代视觉风格 + 浅色并点击开始使用，验证全量生效且不影响 tree_icon_style
+        app.general_settings.onboarding_done = false;
+        bool zd_fr2 = false;
+        auto fr2 = open_first_run_setup_dialog(app, false, &zd_fr2);
+        bool commit_modern_ok = false;
+        if (fr2 && zd_fr2 && fr2->win) {
+            alg_window_render_to_png(fr2->win, nullptr, 0, 0);
+            if (auto rl = fr2->find("fr_theme_light")) {
+                const alg_rect rb = alg_widget_get_bounds(rl);
+                alg_window_inject_mouse(fr2->win, 1, rb.x + 8.0f, rb.y + rb.h * 0.5f);
+                alg_window_inject_mouse(fr2->win, 2, rb.x + 8.0f, rb.y + rb.h * 0.5f);
+            }
+            if (auto rm = fr2->find("fr_style_modern")) {
+                const alg_rect rb = alg_widget_get_bounds(rm);
+                alg_window_inject_mouse(fr2->win, 1, rb.x + 8.0f, rb.y + rb.h * 0.5f);
+                alg_window_inject_mouse(fr2->win, 2, rb.x + 8.0f, rb.y + rb.h * 0.5f);
+            }
+            const bool radio_synced =
+                algui_combo_box_selected(fr2->find("fr_param_expand")) == 1 &&
+                algui_combo_box_selected(fr2->find("fr_hover_style")) == 1 &&
+                algui_check_box_is_checked(fr2->find("fr_auto_sig")) != 0;
+            if (fr2->on_command) fr2->on_command(*fr2, "ok", "");
+            fr2.reset();
+            commit_modern_ok = radio_synced && app.light_theme &&
+                               app.general_settings.onboarding_done &&
+                               app.general_settings.tree_icon_style == "phosphor" &&
+                               app.editor_settings.visual_interaction_preset() == 1 &&
+                               app.editor_settings.param_expand_style == 1 &&
+                               app.editor_settings.hover_tip_style == 1 &&
+                               app.editor_settings.auto_signature_help;
+        }
+
+        // 验证新设置字段 settings.json 独立往返落盘（隔离临时文件）
+        bool settings_rt_ok = false;
+        {
+            std::error_code ec;
+            const auto tmp_cfg = std::filesystem::temp_directory_path(ec) / "easylens_visual_style_rt.json";
+            std::filesystem::remove(tmp_cfg, ec);
+            const std::string cfg_utf8 = core::fs_path_to_utf8(tmp_cfg);
+            core::IdeEditorSettings ed_save;
+            ed_save.apply_visual_interaction_preset(1);
+            core::IdeGeneralSettings gn_save;
+            gn_save.onboarding_done = true;
+            gn_save.light_theme = true;
+            gn_save.light_theme_explicit = true;
+            if (core::save_ide_editor_settings(ed_save, nullptr, cfg_utf8) &&
+                core::save_ide_general_settings(gn_save, nullptr, cfg_utf8)) {
+                const auto ed_back = core::load_ide_editor_settings(cfg_utf8);
+                const auto gn_back = core::load_ide_general_settings(cfg_utf8);
+                settings_rt_ok = ed_back.visual_interaction_preset() == 1 &&
+                                 ed_back.param_expand_style == 1 &&
+                                 ed_back.hover_tip_style == 1 &&
+                                 ed_back.auto_signature_help &&
+                                 gn_back.onboarding_done &&
+                                 gn_back.light_theme;
+            }
+            std::filesystem::remove(tmp_cfg, ec);
+        }
+
+        app.editor_settings = orig_es;
+        app.general_settings = orig_gs;
+        app.light_theme = orig_lt;
+        apply_ide_theme(app);
+        apply_code_editor_settings(app);
+        req(zd_fr && zd_fr2 && skip_rollback_ok && commit_modern_ok && settings_rt_ok,
+            "首次启动外观与交互风格向导实时预览、跳过回滚、传统/现代联动（独立于程序树图标）及设置落盘");
     }
 }
 

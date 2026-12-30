@@ -99,6 +99,446 @@ pub fn dynamic_message_box(caption: &str, text: &str, flags: u32) -> bool {
     shown
 }
 
+const TD_BTN_COPY_LOC: i32 = 1001;
+const TD_BTN_COPY_ALL: i32 = 1002;
+const TD_IDOK: i32 = 1;
+const TDF_ENABLE_HYPERLINKS: u32 = 0x0001;
+const TDF_ALLOW_DIALOG_CANCELLATION: u32 = 0x0008;
+const TDCBF_OK_BUTTON: i32 = 0x0001;
+const TDN_BUTTON_CLICKED: u32 = 2;
+const TDN_HYPERLINK_CLICKED: u32 = 3;
+const TDM_SET_ELEMENT_TEXT: u32 = 0x0400 + 108;
+const TDE_FOOTER: usize = 2;
+const TD_S_OK: i32 = 0;
+const TD_S_FALSE: i32 = 1;
+const TD_ERROR_ICON: *const u16 = 0xFFFEusize as *const u16;
+const TD_CF_UNICODETEXT: u32 = 13;
+const TD_GMEM_MOVEABLE: u32 = 0x0002;
+
+type PfnTaskDialogCallback = unsafe extern "system" fn(
+    hwnd: *mut c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    ref_data: isize,
+) -> i32;
+
+type PfnSendMessageW = unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize;
+
+#[repr(C, packed(1))]
+#[derive(Copy, Clone)]
+struct TaskDialogButton {
+    n_button_id: i32,
+    psz_button_text: *const u16,
+}
+
+#[repr(C, packed(1))]
+struct TaskDialogConfig {
+    cb_size: u32,
+    hwnd_parent: *mut c_void,
+    h_instance: *mut c_void,
+    dw_flags: u32,
+    dw_common_buttons: i32,
+    psz_window_title: *const u16,
+    psz_main_icon: *const u16,
+    psz_main_instruction: *const u16,
+    psz_content: *const u16,
+    c_buttons: u32,
+    p_buttons: *const TaskDialogButton,
+    n_default_button: i32,
+    c_radio_buttons: u32,
+    p_radio_buttons: *const TaskDialogButton,
+    n_default_radio_button: i32,
+    psz_verification_text: *const u16,
+    psz_expanded_information: *const u16,
+    psz_expanded_control_text: *const u16,
+    psz_collapsed_control_text: *const u16,
+    psz_footer_icon: *const u16,
+    psz_footer: *const u16,
+    pf_callback: Option<PfnTaskDialogCallback>,
+    lp_callback_data: isize,
+    cx_width: u32,
+}
+
+struct RuntimeErrorDialogCtx {
+    loc_text: String,
+    full_text: String,
+    send_message_w: Option<PfnSendMessageW>,
+}
+
+fn copy_text_to_clipboard_dynamic(hwnd_owner: *mut c_void, text: &str) -> bool {
+    let k32_name = edk::ui::to_wide_nul("kernel32.dll");
+    let h_k32 = unsafe { GetModuleHandleW(k32_name.as_ptr()) };
+    if h_k32.is_null() {
+        return false;
+    }
+    let u32_name = edk::ui::to_wide_nul("user32.dll");
+    let h_u32 = unsafe { LoadLibraryW(u32_name.as_ptr()) };
+    if h_u32.is_null() {
+        return false;
+    }
+
+    let ok = (|| -> bool {
+        let p_alloc = unsafe { GetProcAddress(h_k32, b"GlobalAlloc\0".as_ptr()) };
+        let p_lock = unsafe { GetProcAddress(h_k32, b"GlobalLock\0".as_ptr()) };
+        let p_unlock = unsafe { GetProcAddress(h_k32, b"GlobalUnlock\0".as_ptr()) };
+        let p_free = unsafe { GetProcAddress(h_k32, b"GlobalFree\0".as_ptr()) };
+        let p_open = unsafe { GetProcAddress(h_u32, b"OpenClipboard\0".as_ptr()) };
+        let p_empty = unsafe { GetProcAddress(h_u32, b"EmptyClipboard\0".as_ptr()) };
+        let p_set = unsafe { GetProcAddress(h_u32, b"SetClipboardData\0".as_ptr()) };
+        let p_close = unsafe { GetProcAddress(h_u32, b"CloseClipboard\0".as_ptr()) };
+        if p_alloc.is_null()
+            || p_lock.is_null()
+            || p_unlock.is_null()
+            || p_free.is_null()
+            || p_open.is_null()
+            || p_empty.is_null()
+            || p_set.is_null()
+            || p_close.is_null()
+        {
+            return false;
+        }
+
+        let global_alloc: unsafe extern "system" fn(u32, usize) -> *mut c_void =
+            unsafe { core::mem::transmute(p_alloc) };
+        let global_lock: unsafe extern "system" fn(*mut c_void) -> *mut c_void =
+            unsafe { core::mem::transmute(p_lock) };
+        let global_unlock: unsafe extern "system" fn(*mut c_void) -> i32 =
+            unsafe { core::mem::transmute(p_unlock) };
+        let global_free: unsafe extern "system" fn(*mut c_void) -> *mut c_void =
+            unsafe { core::mem::transmute(p_free) };
+        let open_cb: unsafe extern "system" fn(*mut c_void) -> i32 =
+            unsafe { core::mem::transmute(p_open) };
+        let empty_cb: unsafe extern "system" fn() -> i32 =
+            unsafe { core::mem::transmute(p_empty) };
+        let set_cb: unsafe extern "system" fn(u32, *mut c_void) -> *mut c_void =
+            unsafe { core::mem::transmute(p_set) };
+        let close_cb: unsafe extern "system" fn() -> i32 =
+            unsafe { core::mem::transmute(p_close) };
+
+        let wide = edk::ui::to_wide_nul(text);
+        let bytes = wide.len().saturating_mul(2);
+        let hmem = unsafe { global_alloc(TD_GMEM_MOVEABLE, bytes) };
+        if hmem.is_null() {
+            return false;
+        }
+        let dst = unsafe { global_lock(hmem) as *mut u16 };
+        if dst.is_null() {
+            unsafe {
+                let _ = global_free(hmem);
+            }
+            return false;
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+            let _ = global_unlock(hmem);
+        }
+
+        let opened = unsafe {
+            open_cb(hwnd_owner) != 0 || (!hwnd_owner.is_null() && open_cb(ptr::null_mut()) != 0)
+        };
+        if !opened {
+            unsafe {
+                let _ = global_free(hmem);
+            }
+            return false;
+        }
+        unsafe {
+            let _ = empty_cb();
+            let res = set_cb(TD_CF_UNICODETEXT, hmem);
+            let _ = close_cb();
+            if res.is_null() {
+                let _ = global_free(hmem);
+                return false;
+            }
+        }
+        true
+    })();
+
+    unsafe {
+        let _ = FreeLibrary(h_u32);
+    }
+    ok
+}
+
+fn sanitize_syslink_text(s: &str) -> String {
+    // TaskDialog SysLink parses `<a ...>` / `</a>` tags; guard raw error text so user/runtime
+    // messages containing `<a` cannot break the clickable location link.
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let next = bytes.get(i + 1).copied().unwrap_or(0);
+            if next == b'a' || next == b'A' || next == b'/' {
+                out.push('‹');
+                i += 1;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn format_task_dialog_content(code: i32, text: &str, line: u32, col: u32) -> String {
+    let mut out = String::new();
+    if code != 0 {
+        out.push_str(&format!("错误代码：{code}\r\n"));
+    }
+    if !text.is_empty() {
+        out.push_str(&format!("错误信息：{}\r\n", sanitize_syslink_text(text)));
+    }
+    if line != 0 || col != 0 {
+        if !out.is_empty() {
+            out.push_str("\r\n");
+        }
+        out.push_str(&format!(
+            "错误位置：<a href=\"copy_loc\">{line}, {col}</a>（单击即可复制）"
+        ));
+    } else {
+        if !out.is_empty() {
+            out.push_str("\r\n");
+        }
+        out.push_str("错误位置：0, 0");
+    }
+    out
+}
+
+unsafe extern "system" fn runtime_error_td_callback(
+    hwnd: *mut c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    ref_data: isize,
+) -> i32 {
+    if ref_data == 0 {
+        return TD_S_OK;
+    }
+    let ctx = &*(ref_data as *const RuntimeErrorDialogCtx);
+    let update_footer = |tip: &str| {
+        if let Some(send_msg) = ctx.send_message_w {
+            let w_tip = edk::ui::to_wide_nul(tip);
+            let _ = send_msg(
+                hwnd,
+                TDM_SET_ELEMENT_TEXT,
+                TDE_FOOTER,
+                w_tip.as_ptr() as isize,
+            );
+        }
+    };
+
+    match msg {
+        TDN_HYPERLINK_CLICKED => {
+            let href = if lparam != 0 {
+                let mut len = 0usize;
+                let p = lparam as *const u16;
+                while len < 64 && *p.add(len) != 0 {
+                    len += 1;
+                }
+                String::from_utf16_lossy(core::slice::from_raw_parts(p, len))
+            } else {
+                String::new()
+            };
+            if href == "copy_all" {
+                if copy_text_to_clipboard_dynamic(hwnd, &ctx.full_text) {
+                    update_footer("已复制完整错误信息到剪贴板。");
+                } else {
+                    update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+                }
+            } else if copy_text_to_clipboard_dynamic(hwnd, &ctx.loc_text) {
+                update_footer(&format!(
+                    "已复制错误位置码：{}（可在易镜 IDE「运行 → 跳到指定的运行时错误位置」直接粘贴定位）",
+                    ctx.loc_text
+                ));
+            } else {
+                update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+            }
+            TD_S_OK
+        }
+        TDN_BUTTON_CLICKED => {
+            let btn_id = wparam as i32;
+            if btn_id == TD_BTN_COPY_LOC {
+                if copy_text_to_clipboard_dynamic(hwnd, &ctx.loc_text) {
+                    update_footer(&format!(
+                        "已复制错误位置码：{}（可在易镜 IDE「运行 → 跳到指定的运行时错误位置」直接粘贴定位）",
+                        ctx.loc_text
+                    ));
+                } else {
+                    update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+                }
+                return TD_S_FALSE;
+            }
+            if btn_id == TD_BTN_COPY_ALL {
+                if copy_text_to_clipboard_dynamic(hwnd, &ctx.full_text) {
+                    update_footer("已复制完整错误信息到剪贴板。");
+                } else {
+                    update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+                }
+                return TD_S_FALSE;
+            }
+            TD_S_OK
+        }
+        _ => TD_S_OK,
+    }
+}
+
+pub fn show_runtime_error_dialog(
+    caption: &str,
+    code: i32,
+    text: &str,
+    line: u32,
+    col: u32,
+    full_msg: &str,
+) -> bool {
+    let comctl_name = edk::ui::to_wide_nul("comctl32.dll");
+    let h_comctl = unsafe { LoadLibraryW(comctl_name.as_ptr()) };
+    if !h_comctl.is_null() {
+        let p_td = unsafe { GetProcAddress(h_comctl, b"TaskDialogIndirect\0".as_ptr()) };
+        if !p_td.is_null() {
+            let u32_name = edk::ui::to_wide_nul("user32.dll");
+            let h_u32 = unsafe { LoadLibraryW(u32_name.as_ptr()) };
+            let send_message_w: Option<PfnSendMessageW> = if !h_u32.is_null() {
+                let p = unsafe { GetProcAddress(h_u32, b"SendMessageW\0".as_ptr()) };
+                if !p.is_null() {
+                    Some(unsafe { core::mem::transmute(p) })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let task_dialog_indirect: unsafe extern "system" fn(
+                *const TaskDialogConfig,
+                *mut i32,
+                *mut i32,
+                *mut i32,
+            ) -> i32 = unsafe { core::mem::transmute(p_td) };
+
+            let has_loc = line != 0 || col != 0;
+            let w_cap = edk::ui::to_wide_nul(caption);
+            let w_inst = edk::ui::to_wide_nul("运行时出错！");
+            let content = format_task_dialog_content(code, text, line, col);
+            let w_content = edk::ui::to_wide_nul(&content);
+            let w_footer = edk::ui::to_wide_nul(if has_loc {
+                "单击上方位置码可直接复制；在易镜 IDE「运行 → 跳到指定的运行时错误位置」粘贴即可定位。"
+            } else {
+                "可点击「复制全部信息」或按 Ctrl+C 复制完整报错内容。"
+            });
+            let w_btn_loc = edk::ui::to_wide_nul("复制位置码");
+            let w_btn_all = edk::ui::to_wide_nul("复制全部信息");
+
+            let buttons_with_loc = [
+                TaskDialogButton {
+                    n_button_id: TD_BTN_COPY_LOC,
+                    psz_button_text: w_btn_loc.as_ptr(),
+                },
+                TaskDialogButton {
+                    n_button_id: TD_BTN_COPY_ALL,
+                    psz_button_text: w_btn_all.as_ptr(),
+                },
+            ];
+            let buttons_no_loc = [TaskDialogButton {
+                n_button_id: TD_BTN_COPY_ALL,
+                psz_button_text: w_btn_all.as_ptr(),
+            }];
+            let (c_buttons, p_buttons) = if has_loc {
+                (buttons_with_loc.len() as u32, buttons_with_loc.as_ptr())
+            } else {
+                (buttons_no_loc.len() as u32, buttons_no_loc.as_ptr())
+            };
+
+            let ctx = RuntimeErrorDialogCtx {
+                loc_text: format!("{line}, {col}"),
+                full_text: full_msg.to_owned(),
+                send_message_w,
+            };
+
+            let cfg = TaskDialogConfig {
+                cb_size: size_of::<TaskDialogConfig>() as u32,
+                hwnd_parent: ptr::null_mut(),
+                h_instance: ptr::null_mut(),
+                dw_flags: TDF_ENABLE_HYPERLINKS | TDF_ALLOW_DIALOG_CANCELLATION,
+                dw_common_buttons: TDCBF_OK_BUTTON,
+                psz_window_title: w_cap.as_ptr(),
+                psz_main_icon: TD_ERROR_ICON,
+                psz_main_instruction: w_inst.as_ptr(),
+                psz_content: w_content.as_ptr(),
+                c_buttons,
+                p_buttons,
+                n_default_button: TD_IDOK,
+                c_radio_buttons: 0,
+                p_radio_buttons: ptr::null(),
+                n_default_radio_button: 0,
+                psz_verification_text: ptr::null(),
+                psz_expanded_information: ptr::null(),
+                psz_expanded_control_text: ptr::null(),
+                psz_collapsed_control_text: ptr::null(),
+                psz_footer_icon: ptr::null(),
+                psz_footer: w_footer.as_ptr(),
+                pf_callback: Some(runtime_error_td_callback),
+                lp_callback_data: (&ctx as *const RuntimeErrorDialogCtx) as isize,
+                cx_width: 0,
+            };
+
+            let mut clicked: i32 = 0;
+            let hr = unsafe {
+                task_dialog_indirect(&cfg, &mut clicked, ptr::null_mut(), ptr::null_mut())
+            };
+            if !h_u32.is_null() {
+                unsafe {
+                    let _ = FreeLibrary(h_u32);
+                }
+            }
+            unsafe {
+                let _ = FreeLibrary(h_comctl);
+            }
+            if hr >= 0 {
+                return true;
+            }
+        } else {
+            unsafe {
+                let _ = FreeLibrary(h_comctl);
+            }
+        }
+    }
+
+    dynamic_message_box(caption, full_msg, MB_OK | MB_ICONERROR)
+}
+
+#[cfg(test)]
+mod runtime_error_dialog_tests {
+    use super::*;
+
+    #[test]
+    fn task_dialog_abi_sizes_match_commctrl_pshpack1() {
+        assert_eq!(
+            size_of::<TaskDialogButton>(),
+            if cfg!(target_pointer_width = "64") { 12 } else { 8 }
+        );
+        assert_eq!(
+            size_of::<TaskDialogConfig>(),
+            if cfg!(target_pointer_width = "64") { 160 } else { 96 }
+        );
+    }
+
+    #[test]
+    fn runtime_error_content_formats_hyperlink_and_guards_tags() {
+        let s = format_task_dialog_content(4, "数组成员引用下标必须大于等于1", 67108885, 91);
+        assert!(s.contains("错误代码：4"));
+        assert!(s.contains("错误信息：数组成员引用下标必须大于等于1"));
+        assert!(s.contains("<a href=\"copy_loc\">67108885, 91</a>"));
+
+        let g = sanitize_syslink_text("bad <a href=\"x\">tag</a> and 1 < 2");
+        assert!(!g.contains("<a"));
+        assert!(!g.contains("</a>"));
+        assert!(g.contains("1 < 2"));
+    }
+}
+
 #[cfg(not(feature = "ert"))]
 pub use window::*;
 

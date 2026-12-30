@@ -63,6 +63,7 @@ struct CompletionRequest {
     bool                                 manual_trigger = false; // Ctrl+Space 显式呼出时关闭精确匹配静默抑制
     edk::attrs::TargetMask               attr_target = edk::attrs::TargetMask::All; // AttrName 过滤目标
     std::string_view                     attr_name;                                 // AttrValue 当前行的属性名
+    bool                                 compact_table = false;                     // 悬停浮层紧凑表格
 };
 
 struct CompletionResult {
@@ -211,6 +212,7 @@ struct HoverTipRequest {
     // 多条属性（声明行 + 紧随的 .属性 续行，按真实顺序）
     std::vector<std::pair<std::string, std::string>> sub_attrs;
     std::vector<std::vector<std::pair<std::string, std::string>>> param_attrs_list;
+    bool                                 compact_table = false; // 悬停浮层用紧凑表格
 };
 
 struct HoverTipResult {

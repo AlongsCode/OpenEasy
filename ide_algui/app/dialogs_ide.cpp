@@ -1115,14 +1115,24 @@ std::unique_ptr<DialogSession> open_deps_ask_dialog(IdeApp& app, bool show) {
 }
 
 /// Enter 确认，Esc 取消。多行模式下 Shift+Enter 交给编辑框插入换行。
+void clear_variable_draft(alg_widget edit) {
+    if (!edit) return;
+    // 走编辑框的删除记录，清空可以撤销，不触碰剪贴板或被调试程序。
+    algui_edit_box_select_all(edit);
+    algui_edit_box_delete(edit);
+    algui_edit_box_focus(edit);
+}
+
 std::unique_ptr<DialogSession> open_ide_text_input_dialog(
     IdeApp& app, const char* win_title, const char* prompt,
     const std::string& initial_value,
     std::function<void(const std::string&)> on_ok,
-    bool show, alg_window owner, bool multiline) {
+    bool show, alg_window owner, bool multiline, bool variable_tools) {
     auto sess = create_modal_dialog_shell(app.engine, owner ? owner : app.window,
                                           (win_title && win_title[0]) ? win_title : "输入名称",
-                                          multiline ? 520 : 420, multiline ? 260 : 152, false);
+                                          variable_tools ? (multiline ? 660 : 520) : (multiline ? 520 : 420),
+                                          variable_tools ? (multiline ? 360 : 180) : (multiline ? 260 : 152),
+                                          variable_tools);
     if (!sess) return nullptr;
 
     struct Ctx {
@@ -1132,6 +1142,7 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
         std::function<void(const std::string&)> on_ok;
         bool multiline;
         bool done = false;
+        alg_widget clear = 0;
 
         static void commit(Ctx* c) {
             if (!c || c->done) return;
@@ -1184,11 +1195,40 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
         alg_widget_set_style_number(ed, ALGUI_STYLE_WORD_WRAP, 1.0f, ALG_STYLE_ANY_STATE);
     }
     alg_widget_set_text(ed, initial_value.c_str());
-    algui::layout_item(ed).height(multiline ? 136.0f : 28.0f);
+    if (variable_tools && multiline) algui::layout_item(ed).flex_grow(1.0f);
+    else algui::layout_item(ed).height(multiline ? 136.0f : (variable_tools ? 34.0f : 28.0f));
     ctx->edit = ed;
+    if (variable_tools && !multiline) {
+        auto gap = algui::row(algui::Ui(col.handle()));
+        algui::layout_item(gap.handle()).flex_grow(1.0f);
+    }
 
     auto btn_row = algui::row(algui::Ui(col.handle())).gap(8.0f);
     algui::layout_item(btn_row.handle()).height(28.0f);
+    if (variable_tools) {
+        attach_edit_box_context_menu(app, ed);
+        alg_widget_set_style_color_all(ed, ALGUI_STYLE_SELECTION_BLURRED_COLOR, sel_bg);
+        auto clear = ctx->clear = alg_button_create(btn_row.handle(), &zr, "清空");
+        alg_widget_set_font_size(clear, 12.5f);
+        alg_widget_set_style_color_all(clear, ALG_STYLE_BACKGROUND, bg);
+        alg_widget_set_style_color(clear, ALG_STYLE_BACKGROUND, lt ? alg_color{255,234,234,255} : alg_color{68,43,48,255}, ALG_STATE_HOVER);
+        alg_widget_set_style_color(clear, ALG_STYLE_BACKGROUND, lt ? alg_color{251,216,218,255} : alg_color{85,48,54,255}, ALG_STATE_PRESSED);
+        alg_widget_set_style_color_all(clear, ALG_STYLE_TEXT_COLOR, lt ? alg_color{164,49,60,255} : alg_color{247,161,164,255});
+        alg_widget_set_style_color(clear, ALG_STYLE_TEXT_COLOR, lt ? alg_color{136,136,147,255} : alg_color{137,137,147,255}, ALG_STATE_DISABLED);
+        alg_widget_set_style_color_all(clear, ALG_STYLE_BORDER_COLOR, inp_bd);
+        alg_widget_set_style_number(clear, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(clear, ALG_STYLE_BORDER_RADIUS, 4.0f, ALG_STYLE_ANY_STATE);
+        algui::layout_item(clear).width(76.0f).height(28.0f);
+        alg_widget_set_enabled(clear, !initial_value.empty());
+        algui_edit_box_on_change(ed, [](alg_widget w, void* u) {
+            const auto* value = alg_widget_get_text(w);
+            alg_widget_set_enabled(static_cast<Ctx*>(u)->clear, value && *value);
+        }, ctx);
+        alg_widget_on_click(clear, [](alg_widget, void* u) {
+            auto* c = static_cast<Ctx*>(u);
+            if (!c->done) clear_variable_draft(c->edit);
+        }, ctx);
+    }
     auto spacer = algui::row(algui::Ui(btn_row.handle()));
     algui::layout_item(spacer.handle()).flex_grow(1.0f);
 
@@ -1240,7 +1280,7 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
             }
             if (key == ALG_KEY_ENTER) {
                 const alg_widget foc = (c->sess && c->sess->win) ? alg_window_focused_widget(c->sess->win) : 0;
-                if (foc == c->btn_cancel || (foc == c->edit && c->multiline && shift)) return 0;
+                if ((c->clear && foc == c->clear) || foc == c->btn_cancel || (foc == c->edit && c->multiline && shift)) return 0;
                 Ctx::commit(c);
                 return 1;
             }
@@ -1248,6 +1288,12 @@ std::unique_ptr<DialogSession> open_ide_text_input_dialog(
         },
         ctx);
 
+    if (variable_tools) {
+
+        alg_window_on_resize(sess->win, [](alg_window win, float, float, void*) {
+            algui_layout_apply(alg_window_root(win));
+        }, nullptr);
+    }
     algui_layout_apply(root);
     alg_widget_set_focus(ed);
     algui_edit_box_select_all(ed);
@@ -2702,6 +2748,15 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_param_expand_style")) {
             algui_combo_box_set_selected(w, std::clamp(es.param_expand_style, 0, 1));
         }
+        if (auto w = sess.find("sc_hover_tip_style")) {
+            algui_combo_box_set_selected(w, std::clamp(es.hover_tip_style, 0, 1));
+        }
+        if (auto w = sess.find("sc_auto_sig_help")) {
+            algui_check_box_set_checked(w, es.auto_signature_help ? 1 : 0);
+        }
+        if (auto w = sess.find("sc_visual_style")) {
+            algui_combo_box_set_selected(w, std::clamp(es.visual_interaction_preset(), 0, 2));
+        }
 
         if (auto w = sess.find("sc_design_grid"))    algui_check_box_set_checked(w, app.show_grid ? 1 : 0);
         if (auto w = sess.find("sc_snap_grid"))      algui_check_box_set_checked(w, g.snap_to_grid ? 1 : 0);
@@ -2794,6 +2849,12 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         }
         if (auto w = sess.find("sc_param_expand_style")) {
             editor.param_expand_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+        }
+        if (auto w = sess.find("sc_hover_tip_style")) {
+            editor.hover_tip_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+        }
+        if (auto w = sess.find("sc_auto_sig_help")) {
+            editor.auto_signature_help = (algui_check_box_is_checked(w) != 0);
         }
         const std::string prev_scheme = app.editor_settings.color_scheme;
         SysCfgState::copy_colors(st->draft, editor);
@@ -2956,7 +3017,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
     };
 
     return open_json_dialog(
-        app.engine, app.window, "sys_config", "系统配置", 672, 612, false,
+        app.engine, app.window, "sys_config", "系统配置", 672, 646, false,
         [&app, st, init_idx, refresh_font_summary, populate_general_widgets, sync_manifest_input_state, rebuild_action_list, edit_action_at](DialogSession& sess) {
             st->dlg_win = sess.win;
             sess.cleanup = [st] {
@@ -3060,6 +3121,82 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 if (auto r = sess.find(rid)) algui_radio_on_change(r, on_manifest_radio, sp_manifest);
             }
             (void)sync_manifest_input_state;
+
+            // 视觉交互风格预设 <-> 参数展开 / 悬停提示 / 自动签名提示 双向联动（不含左侧程序树图标）
+            struct VisualSync {
+                DialogSession* sess = nullptr;
+                bool busy = false;
+            };
+            auto vsync = std::make_shared<VisualSync>();
+            vsync->sess = &sess;
+            auto sync_visual_preset_label = [](VisualSync* v) {
+                if (!v || !v->sess || v->busy) return;
+                v->busy = true;
+                core::IdeEditorSettings probe;
+                if (auto w = v->sess->find("sc_param_expand_style")) probe.param_expand_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+                if (auto w = v->sess->find("sc_hover_tip_style")) probe.hover_tip_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+                if (auto w = v->sess->find("sc_auto_sig_help")) probe.auto_signature_help = algui_check_box_is_checked(w) != 0;
+                if (auto w = v->sess->find("sc_visual_style")) algui_combo_box_set_selected(w, probe.visual_interaction_preset());
+                v->busy = false;
+            };
+            if (auto w = sess.find("sc_visual_style")) {
+                algui_combo_box_on_change(w, [](alg_widget, int32_t idx, void* u) {
+                    auto* v = static_cast<VisualSync*>(u);
+                    if (!v || !v->sess || v->busy || (idx != 0 && idx != 1)) return;
+                    v->busy = true;
+                    core::IdeEditorSettings probe;
+                    probe.apply_visual_interaction_preset(idx);
+                    if (auto p = v->sess->find("sc_param_expand_style")) algui_combo_box_set_selected(p, probe.param_expand_style);
+                    if (auto h = v->sess->find("sc_hover_tip_style")) algui_combo_box_set_selected(h, probe.hover_tip_style);
+                    if (auto s = v->sess->find("sc_auto_sig_help")) algui_check_box_set_checked(s, probe.auto_signature_help ? 1 : 0);
+                    v->busy = false;
+                }, vsync.get());
+            }
+            if (auto w = sess.find("sc_param_expand_style")) {
+                algui_combo_box_on_change(w, [](alg_widget, int32_t, void* u) {
+                    auto* v = static_cast<VisualSync*>(u);
+                    if (!v || !v->sess || v->busy) return;
+                    v->busy = true;
+                    core::IdeEditorSettings probe;
+                    if (auto p = v->sess->find("sc_param_expand_style")) probe.param_expand_style = std::clamp(algui_combo_box_selected(p), 0, 1);
+                    if (auto h = v->sess->find("sc_hover_tip_style")) probe.hover_tip_style = std::clamp(algui_combo_box_selected(h), 0, 1);
+                    if (auto s = v->sess->find("sc_auto_sig_help")) probe.auto_signature_help = algui_check_box_is_checked(s) != 0;
+                    if (auto vs = v->sess->find("sc_visual_style")) algui_combo_box_set_selected(vs, probe.visual_interaction_preset());
+                    v->busy = false;
+                }, vsync.get());
+            }
+            if (auto w = sess.find("sc_hover_tip_style")) {
+                algui_combo_box_on_change(w, [](alg_widget, int32_t, void* u) {
+                    auto* v = static_cast<VisualSync*>(u);
+                    if (!v || !v->sess || v->busy) return;
+                    v->busy = true;
+                    core::IdeEditorSettings probe;
+                    if (auto p = v->sess->find("sc_param_expand_style")) probe.param_expand_style = std::clamp(algui_combo_box_selected(p), 0, 1);
+                    if (auto h = v->sess->find("sc_hover_tip_style")) probe.hover_tip_style = std::clamp(algui_combo_box_selected(h), 0, 1);
+                    if (auto s = v->sess->find("sc_auto_sig_help")) probe.auto_signature_help = algui_check_box_is_checked(s) != 0;
+                    if (auto vs = v->sess->find("sc_visual_style")) algui_combo_box_set_selected(vs, probe.visual_interaction_preset());
+                    v->busy = false;
+                }, vsync.get());
+            }
+            if (auto w = sess.find("sc_auto_sig_help")) {
+                alg_widget_on_click(w, [](alg_widget, void* u) {
+                    auto* v = static_cast<VisualSync*>(u);
+                    if (!v || !v->sess || v->busy) return;
+                    v->busy = true;
+                    core::IdeEditorSettings probe;
+                    if (auto p = v->sess->find("sc_param_expand_style")) probe.param_expand_style = std::clamp(algui_combo_box_selected(p), 0, 1);
+                    if (auto h = v->sess->find("sc_hover_tip_style")) probe.hover_tip_style = std::clamp(algui_combo_box_selected(h), 0, 1);
+                    if (auto s = v->sess->find("sc_auto_sig_help")) probe.auto_signature_help = algui_check_box_is_checked(s) != 0;
+                    if (auto vs = v->sess->find("sc_visual_style")) algui_combo_box_set_selected(vs, probe.visual_interaction_preset());
+                    v->busy = false;
+                }, vsync.get());
+            }
+            (void)sync_visual_preset_label;
+            auto prev_cleanup_vs = std::move(sess.cleanup);
+            sess.cleanup = [prev_cleanup_vs = std::move(prev_cleanup_vs), vsync]() mutable {
+                if (vsync) vsync->sess = nullptr;
+                if (prev_cleanup_vs) prev_cleanup_vs();
+            };
 
             st->cmb_scheme = sess.find("sc_scheme");
             st->cmb_syntax_scheme = sess.find("sc_syntax_scheme");
@@ -3366,6 +3503,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
                 app.general_settings = core::IdeGeneralSettings{};
                 app.general_settings.light_theme = app.light_theme;
                 app.general_settings.light_theme_explicit = true;
+                app.general_settings.onboarding_done = true;
                 app.general_settings.noise_level = 0;
                 app.general_settings.module_dirs_explicit = true;
                 app.general_settings.build_actions_explicit = true;
@@ -3445,6 +3583,214 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
             } else if (std::strcmp(cmd, "edit_phrases") == 0) {
                 open_phrase_editor_dialog(app, true, nullptr, sess.win);
             } else if (std::strcmp(cmd, "cancel") == 0) {
+                sess.request_close();
+            }
+        },
+        show, out_zero_diag);
+}
+
+/// 首次启动视觉与交互风格向导（类 VS 引导：外观主题 + 传统/现代参数展开与悬停风格，支持实时预览与单次落盘）
+std::unique_ptr<DialogSession> open_first_run_setup_dialog(
+    IdeApp& app, bool show, bool* out_zero_diag) {
+    struct State {
+        IdeApp* app = nullptr;
+        DialogSession* sess = nullptr;
+        bool orig_light = false;
+        bool working_light = false;
+        bool committed = false;
+        bool persist_to_disk = false;
+        bool busy = false;
+    };
+    auto st = std::make_shared<State>();
+    st->app = &app;
+    st->orig_light = app.light_theme;
+    st->working_light = app.light_theme;
+    st->persist_to_disk = show || !ec::platform::env_get("EASYCORE_CONFIG").empty();
+
+    auto sync_preset_radios = [](State* s) {
+        if (!s || !s->sess || s->busy) return;
+        s->busy = true;
+        core::IdeEditorSettings probe;
+        if (auto p = s->sess->find("fr_param_expand")) probe.param_expand_style = std::clamp(algui_combo_box_selected(p), 0, 1);
+        if (auto h = s->sess->find("fr_hover_style")) probe.hover_tip_style = std::clamp(algui_combo_box_selected(h), 0, 1);
+        if (auto a = s->sess->find("fr_auto_sig")) probe.auto_signature_help = algui_check_box_is_checked(a) != 0;
+        const int preset = probe.visual_interaction_preset();
+        if (auto rc = s->sess->find("fr_style_classic")) algui_radio_set_checked(rc, preset == 0 ? 1 : 0);
+        if (auto rm = s->sess->find("fr_style_modern")) algui_radio_set_checked(rm, preset == 1 ? 1 : 0);
+        s->busy = false;
+    };
+
+    return open_json_dialog(
+        app.engine, app.window, "first_run_setup", "欢迎使用易镜 — 选择外观与交互风格", 560, 446, false,
+        [st, sync_preset_radios](DialogSession& sess) {
+            st->sess = &sess;
+            auto& a = *st->app;
+            const auto& es = a.editor_settings;
+            if (auto r = sess.find("fr_theme_dark")) {
+                algui_radio_set_group(r, 200);
+                algui_radio_set_checked(r, !st->working_light ? 1 : 0);
+                algui_radio_on_change(r, [](alg_widget, int32_t checked, void* u) {
+                    auto* s = static_cast<State*>(u);
+                    if (!s || !checked || s->busy) return;
+                    s->working_light = false;
+                    if (s->app->light_theme) {
+                        s->app->light_theme = false;
+                        apply_ide_theme(*s->app);
+                    }
+                }, st.get());
+            }
+            if (auto r = sess.find("fr_theme_light")) {
+                algui_radio_set_group(r, 200);
+                algui_radio_set_checked(r, st->working_light ? 1 : 0);
+                algui_radio_on_change(r, [](alg_widget, int32_t checked, void* u) {
+                    auto* s = static_cast<State*>(u);
+                    if (!s || !checked || s->busy) return;
+                    s->working_light = true;
+                    if (!s->app->light_theme) {
+                        s->app->light_theme = true;
+                        apply_ide_theme(*s->app);
+                    }
+                }, st.get());
+            }
+            if (auto p = sess.find("fr_param_expand")) {
+                algui_combo_box_set_selected(p, std::clamp(es.param_expand_style, 0, 1));
+                algui_combo_box_on_change(p, [](alg_widget, int32_t, void* u) {
+                    auto* s = static_cast<State*>(u);
+                    if (!s || !s->sess || s->busy) return;
+                    s->busy = true;
+                    core::IdeEditorSettings probe;
+                    if (auto w = s->sess->find("fr_param_expand")) probe.param_expand_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+                    if (auto w = s->sess->find("fr_hover_style")) probe.hover_tip_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+                    if (auto w = s->sess->find("fr_auto_sig")) probe.auto_signature_help = algui_check_box_is_checked(w) != 0;
+                    const int preset = probe.visual_interaction_preset();
+                    if (auto rc = s->sess->find("fr_style_classic")) algui_radio_set_checked(rc, preset == 0 ? 1 : 0);
+                    if (auto rm = s->sess->find("fr_style_modern")) algui_radio_set_checked(rm, preset == 1 ? 1 : 0);
+                    s->busy = false;
+                }, st.get());
+            }
+            if (auto h = sess.find("fr_hover_style")) {
+                algui_combo_box_set_selected(h, std::clamp(es.hover_tip_style, 0, 1));
+                algui_combo_box_on_change(h, [](alg_widget, int32_t, void* u) {
+                    auto* s = static_cast<State*>(u);
+                    if (!s || !s->sess || s->busy) return;
+                    s->busy = true;
+                    core::IdeEditorSettings probe;
+                    if (auto w = s->sess->find("fr_param_expand")) probe.param_expand_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+                    if (auto w = s->sess->find("fr_hover_style")) probe.hover_tip_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+                    if (auto w = s->sess->find("fr_auto_sig")) probe.auto_signature_help = algui_check_box_is_checked(w) != 0;
+                    const int preset = probe.visual_interaction_preset();
+                    if (auto rc = s->sess->find("fr_style_classic")) algui_radio_set_checked(rc, preset == 0 ? 1 : 0);
+                    if (auto rm = s->sess->find("fr_style_modern")) algui_radio_set_checked(rm, preset == 1 ? 1 : 0);
+                    s->busy = false;
+                }, st.get());
+            }
+            if (auto chk = sess.find("fr_auto_sig")) {
+                algui_check_box_set_checked(chk, es.auto_signature_help ? 1 : 0);
+                alg_widget_on_click(chk, [](alg_widget, void* u) {
+                    auto* s = static_cast<State*>(u);
+                    if (!s || !s->sess || s->busy) return;
+                    s->busy = true;
+                    core::IdeEditorSettings probe;
+                    if (auto w = s->sess->find("fr_param_expand")) probe.param_expand_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+                    if (auto w = s->sess->find("fr_hover_style")) probe.hover_tip_style = std::clamp(algui_combo_box_selected(w), 0, 1);
+                    if (auto w = s->sess->find("fr_auto_sig")) probe.auto_signature_help = algui_check_box_is_checked(w) != 0;
+                    const int preset = probe.visual_interaction_preset();
+                    if (auto rc = s->sess->find("fr_style_classic")) algui_radio_set_checked(rc, preset == 0 ? 1 : 0);
+                    if (auto rm = s->sess->find("fr_style_modern")) algui_radio_set_checked(rm, preset == 1 ? 1 : 0);
+                    s->busy = false;
+                }, st.get());
+            }
+            auto apply_radio_preset = [](State* s, int preset) {
+                if (!s || !s->sess || s->busy) return;
+                s->busy = true;
+                core::IdeEditorSettings probe;
+                probe.apply_visual_interaction_preset(preset);
+                if (auto p = s->sess->find("fr_param_expand")) algui_combo_box_set_selected(p, probe.param_expand_style);
+                if (auto h = s->sess->find("fr_hover_style")) algui_combo_box_set_selected(h, probe.hover_tip_style);
+                if (auto chk = s->sess->find("fr_auto_sig")) algui_check_box_set_checked(chk, probe.auto_signature_help ? 1 : 0);
+                s->busy = false;
+            };
+            (void)apply_radio_preset;
+            if (auto r = sess.find("fr_style_classic")) {
+                algui_radio_set_group(r, 201);
+                algui_radio_on_change(r, [](alg_widget, int32_t checked, void* u) {
+                    auto* s = static_cast<State*>(u);
+                    if (!s || !s->sess || !checked || s->busy) return;
+                    s->busy = true;
+                    core::IdeEditorSettings probe;
+                    probe.apply_visual_interaction_preset(0);
+                    if (auto p = s->sess->find("fr_param_expand")) algui_combo_box_set_selected(p, probe.param_expand_style);
+                    if (auto h = s->sess->find("fr_hover_style")) algui_combo_box_set_selected(h, probe.hover_tip_style);
+                    if (auto chk = s->sess->find("fr_auto_sig")) algui_check_box_set_checked(chk, probe.auto_signature_help ? 1 : 0);
+                    s->busy = false;
+                }, st.get());
+            }
+            if (auto r = sess.find("fr_style_modern")) {
+                algui_radio_set_group(r, 201);
+                algui_radio_on_change(r, [](alg_widget, int32_t checked, void* u) {
+                    auto* s = static_cast<State*>(u);
+                    if (!s || !s->sess || !checked || s->busy) return;
+                    s->busy = true;
+                    core::IdeEditorSettings probe;
+                    probe.apply_visual_interaction_preset(1);
+                    if (auto p = s->sess->find("fr_param_expand")) algui_combo_box_set_selected(p, probe.param_expand_style);
+                    if (auto h = s->sess->find("fr_hover_style")) algui_combo_box_set_selected(h, probe.hover_tip_style);
+                    if (auto chk = s->sess->find("fr_auto_sig")) algui_check_box_set_checked(chk, probe.auto_signature_help ? 1 : 0);
+                    s->busy = false;
+                }, st.get());
+            }
+            sync_preset_radios(st.get());
+
+            auto prev_cleanup = std::move(sess.cleanup);
+            sess.cleanup = [prev_cleanup = std::move(prev_cleanup), st]() mutable {
+                if (st && st->app && !st->committed) {
+                    if (st->app->light_theme != st->orig_light) {
+                        st->app->light_theme = st->orig_light;
+                        apply_ide_theme(*st->app);
+                    }
+                    if (!st->app->general_settings.onboarding_done) {
+                        st->app->general_settings.onboarding_done = true;
+                        if (st->persist_to_disk) {
+                            (void)core::save_ide_general_settings(st->app->general_settings);
+                        }
+                    }
+                }
+                if (st) st->sess = nullptr;
+                if (prev_cleanup) prev_cleanup();
+            };
+        },
+        [st](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "ok") == 0) {
+                auto& a = *st->app;
+                if (auto p = sess.find("fr_param_expand")) {
+                    a.editor_settings.param_expand_style = std::clamp(algui_combo_box_selected(p), 0, 1);
+                }
+                if (auto h = sess.find("fr_hover_style")) {
+                    a.editor_settings.hover_tip_style = std::clamp(algui_combo_box_selected(h), 0, 1);
+                }
+                if (auto chk = sess.find("fr_auto_sig")) {
+                    a.editor_settings.auto_signature_help = algui_check_box_is_checked(chk) != 0;
+                }
+                a.light_theme = st->working_light;
+                a.general_settings.light_theme = a.light_theme;
+                a.general_settings.light_theme_explicit = true;
+                a.general_settings.onboarding_done = true;
+                st->committed = true;
+                apply_ide_theme(a);
+                apply_code_editor_settings(a);
+                sync_title_theme_switcher(a);
+                if (st->persist_to_disk) {
+                    (void)core::save_ide_editor_settings(a.editor_settings);
+                    (void)core::save_ide_general_settings(a.general_settings);
+                }
+                log_out(a, ALG_CONSOLE_INFO,
+                        std::string("已应用外观与交互风格：") +
+                            (a.light_theme ? "浅色主题" : "深色主题") + " · " +
+                            (a.editor_settings.visual_interaction_preset() == 0 ? "传统视觉风格"
+                           : a.editor_settings.visual_interaction_preset() == 1 ? "现代视觉风格"
+                                                                                : "自定义风格"));
+                sess.request_close();
+            } else if (std::strcmp(cmd, "skip") == 0 || std::strcmp(cmd, "cancel") == 0) {
                 sess.request_close();
             }
         },
@@ -3710,6 +4056,7 @@ std::unique_ptr<DialogSession> open_dialog_by_name(IdeApp& app, const char* name
     if (std::strcmp(name, "deps_ask") == 0)           return open_deps_ask_dialog(app, show);
     if (std::strcmp(name, "menu_editor") == 0)        return open_menu_editor_dialog(app, show, out_zero_diag);
     if (std::strcmp(name, "sys_config") == 0)         return open_sys_config_dialog(app, show, out_zero_diag);
+    if (std::strcmp(name, "first_run_setup") == 0)    return open_first_run_setup_dialog(app, show, out_zero_diag);
     if (std::strcmp(name, "sys_config_colors") == 0) {
         auto s = open_sys_config_dialog(app, false, out_zero_diag);
         if (s) {

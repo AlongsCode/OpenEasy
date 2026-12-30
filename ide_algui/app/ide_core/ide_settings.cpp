@@ -119,6 +119,7 @@ IdeEditorSettings sanitize_editor_settings(IdeEditorSettings s) {
         s.statement_lead = 4;
     s.code_header_position = std::clamp(s.code_header_position, 0, 1);
     s.param_expand_style = std::clamp(s.param_expand_style, 0, 1);
+    s.hover_tip_style = std::clamp(s.hover_tip_style, 0, 1);
     s.color_scheme = trim_copy(s.color_scheme);
     std::unordered_map<std::string, bool> names;
     std::erase_if(s.profiles, [&](IdeCodeProfile& p) {
@@ -423,6 +424,8 @@ IdeEditorSettings load_ide_editor_settings(const std::string& path_override_utf8
         read_int(ed, "statementLead", out.statement_lead);
         read_int(ed, "codeHeaderPosition", out.code_header_position);
         read_int(ed, "paramExpandStyle", out.param_expand_style);
+        read_int(ed, "hoverTipStyle", out.hover_tip_style);
+        read_bool(ed, "autoSignatureHelp", out.auto_signature_help);
         read_bool(ed, "dottedBranchLines", out.dotted_branch_lines);
         read_bool(ed, "showBlockLines", out.show_block_lines);
         read_bool(ed, "showArgumentLines", out.show_argument_lines);
@@ -520,6 +523,8 @@ bool save_ide_editor_settings(const IdeEditorSettings& raw_settings,
     put_or_replace_int(mdoc.get(), ed, "statementLead", s.statement_lead);
     put_or_replace_int(mdoc.get(), ed, "codeHeaderPosition", s.code_header_position);
     put_or_replace_int(mdoc.get(), ed, "paramExpandStyle", s.param_expand_style);
+    put_or_replace_int(mdoc.get(), ed, "hoverTipStyle", s.hover_tip_style);
+    put_or_replace_bool(mdoc.get(), ed, "autoSignatureHelp", s.auto_signature_help);
     put_or_replace_bool(mdoc.get(), ed, "dottedBranchLines", s.dotted_branch_lines);
     put_or_replace_bool(mdoc.get(), ed, "showBlockLines", s.show_block_lines);
     put_or_replace_bool(mdoc.get(), ed, "showArgumentLines", s.show_argument_lines);
@@ -978,6 +983,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
                 out.light_theme_explicit = true;
             }
         }
+        read_bool_v(ui, "onboardingDone", out.onboarding_done);
         read_bool_v(ui, "dslCollapsed", out.dsl_source_collapsed);
         read_str_v(ui, "toolboxViewMode", out.toolbox_view_mode);
         std::string low = out.toolbox_view_mode;
@@ -1265,6 +1271,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
         yyjson_mut_obj_get(ui, "lightTheme") != nullptr) {
         put_or_replace_bool(mdoc.get(), ui, "lightTheme", settings.light_theme);
     }
+    put_or_replace_bool(mdoc.get(), ui, "onboardingDone", settings.onboarding_done);
     put_or_replace_bool(mdoc.get(), ui, "dslCollapsed", settings.dsl_source_collapsed);
     put_or_replace_str(mdoc.get(), ui, "toolboxViewMode", settings.toolbox_view_mode == "icon" ? "icon"
                                                        : settings.toolbox_view_mode == "tile" ? "tile" : "list");

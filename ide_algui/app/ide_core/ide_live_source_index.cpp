@@ -1,4 +1,5 @@
 #include "ide_live_source_index.hpp"
+#include <cstdio>
 #include "ide_completion_internal.hpp"
 #include "ide_window_types.hpp"
 #include "ide_universal_symbols.hpp"
@@ -78,6 +79,7 @@ void parse_source_into_live(std::string_view src,
     if (hide_windows && is_active && opts.assembly && opts.assembly->IsWindow()) return;
     bool assembly_enabled = true;
     enum class AttrOwner { None, Assembly, Sub, Dll } attr_owner = AttrOwner::None;
+    LiveVarDecl* attr_variable = nullptr;
     size_t cur_class_idx = std::string::npos;
     size_t cur_sub_idx = std::string::npos; // index into idx.subs (if !cur_is_class) or idx.classes[cur_class_idx].methods
     bool cur_sub_in_class = false;
@@ -127,6 +129,22 @@ void parse_source_into_live(std::string_view src,
 
         std::string_view rest;
         if (starts_with_decl_kw(ln, ".属性", rest)) {
+            if (attr_variable) {
+                const auto af = split_live_decl_fields(rest, 2, false);
+                const std::string an = af.size() > 0 ? af[0] : std::string{};
+                const std::string av = af.size() > 1 ? af[1] : std::string{};
+                if (!an.empty() || !av.empty()) attr_variable->attrs.emplace_back(an, av);
+            } else if (attr_owner == AttrOwner::Dll && cur_dll_idx < idx.dll_cmds.size()) {
+                const auto af = split_live_decl_fields(rest, 2, false);
+                if (!af.empty()) idx.dll_cmds[cur_dll_idx].attrs.emplace_back(af[0], af.size()>1 ? af[1] : std::string{});
+            } else if (attr_owner == AttrOwner::Sub) {
+                if (auto* sub = current_sub_ptr()) {
+                    const auto af = split_live_decl_fields(rest, 2, false);
+                    const std::string an = af.size() > 0 ? af[0] : std::string{};
+                    const std::string av = af.size() > 1 ? af[1] : std::string{};
+                    if (!an.empty() || !av.empty()) sub->attrs.emplace_back(an, av);
+                }
+            }
             if (!opts.respect_compile_conditions || !opts.project ||
                 !opts.project->compileConditions.target) {
                 continue;
@@ -140,6 +158,9 @@ void parse_source_into_live(std::string_view src,
                 trim_easy_ws_sv(rest.substr(comma + 1))).value_or(false);
             if (attr_owner == AttrOwner::Dll && cur_dll_idx < idx.dll_cmds.size()) {
                 idx.dll_cmds[cur_dll_idx].enabled &= enabled;
+            } else if (attr_owner == AttrOwner::Dll && cur_dll_idx < idx.dll_cmds.size()) {
+                const auto af = split_live_decl_fields(rest, 2, false);
+                if (!af.empty()) idx.dll_cmds[cur_dll_idx].attrs.emplace_back(af[0], af.size()>1 ? af[1] : std::string{});
             } else if (attr_owner == AttrOwner::Sub) {
                 if (auto* sub = current_sub_ptr()) sub->enabled &= enabled;
             } else if (attr_owner == AttrOwner::Assembly) {
@@ -148,6 +169,7 @@ void parse_source_into_live(std::string_view src,
             continue;
         }
         attr_owner = AttrOwner::None;
+        attr_variable = nullptr;
         if (starts_with_decl_kw(ln, ".程序集", rest) || starts_with_decl_kw(ln, ".类", rest)) {
             assembly_enabled = true;
             attr_owner = AttrOwner::Assembly;
@@ -202,6 +224,7 @@ void parse_source_into_live(std::string_view src,
                     f.size() > 3 ? normalize_live_array_spec(f[3]) : std::string{},
                     f.size() > 4 ? f[4] : std::string{}
                 });
+                attr_variable = &idx.active_asm_vars.back();
             }
         } else if (starts_with_decl_kw(ln, ".全局变量", rest)) {
             const auto f = split_live_decl_fields(rest, 5, true);
@@ -213,11 +236,13 @@ void parse_source_into_live(std::string_view src,
                     f.size() > 3 ? normalize_live_array_spec(f[3]) : std::string{},
                     f.size() > 4 ? f[4] : std::string{}
                 });
+                attr_variable = &idx.globals.back();
             }
         } else if (starts_with_decl_kw(ln, ".常量", rest) ||
+                   starts_with_decl_kw(ln, ".资源文件", rest) ||
                    starts_with_decl_kw(ln, ".图片资源", rest) ||
                    starts_with_decl_kw(ln, ".声音资源", rest)) {
-            const uint8_t rk = ln.starts_with(".图片资源") ? 1u : (ln.starts_with(".声音资源") ? 2u : 0u);
+            const uint8_t rk = (ln.starts_with(".图片资源") || ln.starts_with(".资源文件")) ? 1u : (ln.starts_with(".声音资源") ? 2u : 0u);
             const auto f = split_live_decl_fields(rest, 4, true);
             if (!f.empty() && !f[0].empty()) {
                 const bool is_pub = f.size() > 2 && f[2].find("公开") != std::string::npos;
@@ -254,6 +279,7 @@ void parse_source_into_live(std::string_view src,
                         f.size() > 3 ? normalize_live_array_spec(f[3]) : std::string{},
                         f.size() > 4 ? f[4] : std::string{}
                     });
+                    attr_variable = &idx.structs[cur_struct_idx].members.back();
                 }
             }
         } else if (starts_with_decl_kw(ln, ".DLL命令", rest)) {
@@ -289,6 +315,7 @@ void parse_source_into_live(std::string_view src,
                         f.size() > 3 ? f[3] : std::string{},
                         f.size() > 4 ? f[4] : std::string{}
                     });
+                    attr_variable = &idx.dll_cmds[cur_dll_idx].params.back();
                 }
             }
         } else if (starts_with_decl_kw(ln, ".子程序", rest)) {
@@ -339,6 +366,7 @@ void parse_source_into_live(std::string_view src,
                         {},
                         f.size() > 3 ? f[3] : std::string{}
                     });
+                    attr_variable = &sub->params.back();
                 }
             }
         } else if (starts_with_decl_kw(ln, ".局部变量", rest)) {
@@ -353,6 +381,7 @@ void parse_source_into_live(std::string_view src,
                             f.size() > 3 ? normalize_live_array_spec(f[3]) : std::string{},
                             f.size() > 4 ? f[4] : std::string{}
                         });
+                        attr_variable = &sub->locals.back();
                     }
                 }
             }

@@ -352,6 +352,7 @@ int main(int argc, char** argv) {
 #endif
     easycore_ide::build_ide(app, start_code, start_icon_mode, start_light);
     alg_window_on_close_request(win, [](alg_window, void* user) -> int32_t {
+        easycore_ide::hint_table_overlay_hide(*static_cast<easycore_ide::IdeApp*>(user));
         // 原生关闭与标题栏、菜单共用保存确认，获准后由 request_exit_ide 发起关闭。
         easycore_ide::request_exit_ide(*static_cast<easycore_ide::IdeApp*>(user));
         return 0;
@@ -422,6 +423,10 @@ int main(int argc, char** argv) {
         easycore_ide::sync_native_form(app);
         easycore_ide::sync_auto_save_timer(app);
         easycore_ide::sync_mouse_gesture_timer(app);
+        if (!app.general_settings.onboarding_done && !open_e_path &&
+            ec::platform::env_get("EASY_IDE_SKIP_ONBOARDING").empty()) {
+            (void)easycore_ide::open_first_run_setup_dialog(app, true);
+        }
         rc = alg_run(engine);
 #ifdef _WIN32
         if (auto snapshot = placement.capture(hwnd); !snapshot.empty())

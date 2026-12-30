@@ -67,6 +67,13 @@ struct HintTableState {
     bool    sb_dragging = false;
     bool    sb_hover = false;
     float   sb_drag_offset = 0.0f;
+
+    // 悬停浮层模式：复用同一套 HintTableDoc 绘制，自适应用户窗口大小。
+    bool          overlay = false;
+    bool          attribute_grid = false; // 仅命令/参数存在自定义属性时用 09 网格
+    alg_window    detached = 0; // 仅主窗的测量控件持有跨界提示窗
+    alg_rect      overlay_anchor{0, 0, 0, 0};
+    alg_size      overlay_size{-1, -1};
 };
 
 int32_t ALG_CALL hint_table_proc(alg_widget self, int32_t event,
@@ -78,5 +85,11 @@ void hint_table_set_doc(IdeApp& app, const std::string& hint_utf8, const core::H
 void hint_table_refresh_settings(IdeApp& app);
 bool hint_table_mode_active(const IdeApp& app);
 void apply_hint_view_mode(IdeApp& app, bool table_mode, bool persist);
+// 悬停时以浮层形式显示与「提示」面板一致的表格（复用同一表格绘制与配色）。
+void hint_table_overlay_show(IdeApp& app, const std::string& hint_utf8,
+                             const core::HintTableDoc& doc, const alg_rect& anchor_rect,
+                             std::string kind = {}, float editor_top = 0.0f);
+void hint_table_overlay_hide(IdeApp& app);
+bool hint_table_overlay_visible(const IdeApp& app);
 
 } // namespace easycore_ide

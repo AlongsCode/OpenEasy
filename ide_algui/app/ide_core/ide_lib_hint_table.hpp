@@ -172,18 +172,60 @@ inline std::string datatype_summary(const SdkTypeMeta& dt) {
 inline HintTableDoc build_lib_command_table(const SdkCommandMeta& cmd,
                                             const SdkMetadataIndex& sdk,
                                             std::string_view owner_type_name = {}) {
+    // 参数段修饰符动态列：按全部参数实际出现的 参考/可空/数组 分别出列，行内打勾。
+    // 所有段保持同一列数/权重，沿用原版的固定列 + 末列自然宽度布局，避免上下表宽度错位。
+    struct ArgFlags {
+        bool ref = false;
+        bool opt = false;
+        bool arr = false;
+    };
+    std::vector<ArgFlags> arg_flags;
+    arg_flags.reserve(cmd.args.size());
+    bool any_ref = false, any_opt = false, any_arr = false;
+    for (const auto& a : cmd.args) {
+        const auto astate = static_cast<edk::abi::ArgState>(a.state);
+        ArgFlags f;
+        f.ref = edk::abi::HasFlag(astate, edk::abi::ArgState::ReceiveVar) ||
+                edk::abi::HasFlag(astate, edk::abi::ArgState::ReceiveVarArray) ||
+                edk::abi::HasFlag(astate, edk::abi::ArgState::ReceiveVarOrArray);
+        f.arr = edk::abi::HasFlag(astate, edk::abi::ArgState::ReceiveArrayData) ||
+                edk::abi::HasFlag(astate, edk::abi::ArgState::ReceiveVarArray);
+        f.opt = edk::abi::HasFlag(astate, edk::abi::ArgState::DefaultValueEmpty) ||
+                edk::abi::HasFlag(astate, edk::abi::ArgState::HasDefaultValue);
+        any_ref = any_ref || f.ref;
+        any_opt = any_opt || f.opt;
+        any_arr = any_arr || f.arr;
+        arg_flags.push_back(f);
+    }
+    std::vector<std::string> flag_cols;
+    if (any_ref) flag_cols.emplace_back("参考");
+    if (any_opt) flag_cols.emplace_back("可空");
+    if (any_arr) flag_cols.emplace_back("数组");
+    const int nflag = static_cast<int>(flag_cols.size());
+    // 列：参数名/类型 + nflag 个修饰符列 + 备注；所有段共用这一列网格。
+    const int table_cols = 3 + nflag;
+    const int top_span = 1 + nflag; // 信息段末列跨过 nflag 个修饰符列 + 备注列
+    std::vector<float> w(table_cols, 0.0f);
+    w[0] = 0.28f;
+    w[1] = 0.16f;
+    for (int k = 0; k < nflag; ++k) w[2 + k] = 0.08f;
+    w[2 + nflag] = 0.48f;
+    std::vector<int32_t> top_roles = {kHintRoleCmd, kHintRoleRet};
+    for (int k = 0; k < nflag; ++k) top_roles.push_back(kHintRoleVar);
+    top_roles.push_back(kHintRoleNote);
+
     HintTableDoc doc;
-    doc.fixed_cols = 3;
-    const std::vector<float> w = {0.28f, 0.16f, 0.08f, 0.48f};
+    doc.fixed_cols = table_cols - 1;
+    if (const auto* lib = sdk.find_library_info(cmd.library_slot)) doc.source_library = lib->name;
     const bool is_member = (cmd.category == -1) || !owner_type_name.empty();
     const auto cstate = static_cast<edk::abi::CommandState>(cmd.state);
 
     {
         HintSeg sg;
         sg.weights = w;
-        sg.col_roles = {kHintRoleCmd, kHintRoleRet, kHintRoleNote, kHintRoleNote};
+        sg.col_roles = top_roles;
         sg.rows.push_back(ht::head({ht::cell("子程序名"), ht::cell("返回值类型"),
-                                    ht::cell("备注", 2)}));
+                                    ht::cell("备注", top_span)}));
         std::string ret = "无返回值";
         if (cmd.return_type != 0u) {
             const std::string cn = ht::sys_type_disp(sdk, cmd.return_type, false);
@@ -201,39 +243,55 @@ inline HintTableDoc build_lib_command_table(const SdkCommandMeta& cmd,
         if (edk::abi::HasFlag(cstate, edk::abi::CommandState::Error)) desc += " 注意：本命令在其现行所在的支持库中不被支持！";
         if (edk::abi::HasFlag(cstate, edk::abi::CommandState::DisabledInRelease)) desc += " 本命令仅在易程序的调试版本中被执行，在发布版本中将被直接跳过。";
         sg.rows.push_back(ht::row({ht::cell((is_member ? "对象." : "") + cmd.name), ht::cell(ret),
-                                   ht::cell(desc.empty() ? "—" : desc, 2)}));
+                                   ht::cell(desc.empty() ? "—" : desc, top_span)}));
         doc.segs.push_back(std::move(sg));
     }
     {
         HintSeg sg;
         sg.weights = w;
-        sg.col_roles = {kHintRoleText, kHintRoleVar, kHintRoleCmd, kHintRoleCmd};
-        sg.rows.push_back(ht::head({ht::cell("英文名称"), ht::cell("系统需求"), ht::cell("命令所属", 2)}));
+        sg.col_roles = top_roles;
+        sg.rows.push_back(ht::head({ht::cell("英文名称"), ht::cell("系统需求"), ht::cell("命令所属", top_span)}));
         sg.rows.push_back(ht::row({ht::cell(cmd.english.empty() ? "—" : cmd.english),
                                    ht::cell(ht::os_command(cmd)),
-                                   ht::cell(ht::command_owner(cmd, sdk, owner_type_name), 2)}));
+                                   ht::cell(ht::command_owner(cmd, sdk, owner_type_name), top_span)}));
         doc.segs.push_back(std::move(sg));
     }
     {
         HintSeg sg;
         sg.weights = w;
-        sg.col_roles = {kHintRoleParam, kHintRoleType, kHintRoleVar, kHintRoleNote};
-        sg.rows.push_back(ht::head({ht::cell("参数名"), ht::cell("类型"), ht::cell("可空"),
-                                    ht::cell("备注")}));
+        sg.col_roles = {kHintRoleParam, kHintRoleType};
+        for (int k = 0; k < nflag; ++k) sg.col_roles.push_back(kHintRoleVar);
+        sg.col_roles.push_back(kHintRoleNote);
+        std::vector<HintCell> hdr;
+        hdr.push_back(ht::cell("参数名"));
+        hdr.push_back(ht::cell("类型"));
+        for (const auto& fc : flag_cols) hdr.push_back(ht::cell(fc));
+        hdr.push_back(ht::cell("备注"));
+        sg.rows.push_back(ht::head(std::move(hdr)));
         if (cmd.args.empty()) {
-            sg.rows.push_back(ht::row({ht::cell("—"), ht::cell("—"), ht::cell(""), ht::cell("本命令没有参数")}));
+            std::vector<HintCell> rc;
+            rc.push_back(ht::cell("—"));
+            rc.push_back(ht::cell("—"));
+            for (size_t k = 0; k < flag_cols.size(); ++k) rc.push_back(ht::cell(""));
+            rc.push_back(ht::cell("本命令没有参数"));
+            sg.rows.push_back(ht::row(std::move(rc)));
         } else {
             for (size_t i = 0; i < cmd.args.size(); ++i) {
                 const auto& a = cmd.args[i];
-                const auto astate = static_cast<edk::abi::ArgState>(a.state);
-                const bool opt = edk::abi::HasFlag(astate, edk::abi::ArgState::DefaultValueEmpty) ||
-                                 edk::abi::HasFlag(astate, edk::abi::ArgState::HasDefaultValue);
+                const ArgFlags& f = arg_flags[i];
                 std::string type = ht::sys_type_disp(sdk, a.type, true);
                 const std::string name = a.name.empty() ? ("参数" + std::to_string(i + 1)) : a.name;
                 std::string note = a.explain;
                 if (!note.empty() && !detail::ends_with_sentence_punct(note)) note += "。";
-                sg.rows.push_back(ht::row({ht::cell(name), ht::cell(type), ht::cell(opt ? "√" : ""),
-                                           ht::cell(note.empty() ? "—" : note)}));
+                std::vector<HintCell> rc;
+                rc.push_back(ht::cell(name));
+                rc.push_back(ht::cell(type));
+                for (const auto& fc : flag_cols) {
+                    const bool on = (fc == "参考") ? f.ref : (fc == "可空") ? f.opt : f.arr;
+                    rc.push_back(ht::cell(on ? "✓" : ""));
+                }
+                rc.push_back(ht::cell(note.empty() ? "—" : note));
+                sg.rows.push_back(ht::row(std::move(rc)));
             }
         }
         doc.segs.push_back(std::move(sg));
@@ -498,8 +556,10 @@ inline HintTableDoc build_lib_root_table(const SdkLibraryInfo& info,
 inline HintTableDoc build_sig_hint_table(const SignatureHelpResult& sig,
                                          const std::string& owner_text,
                                          const std::string& desc_override = {},
-                                         bool is_public = false) {
+                                         bool is_public = false,
+                                         bool compact = false) {
     HintTableDoc doc;
+    if (sig.is_sdk || sig.kind_tag == "易模块") doc.source_library = sig.library_name;
     const bool any_ref = std::any_of(sig.params.begin(), sig.params.end(),
         [](const SignatureParam& p) { return p.flags.find("参考") != std::string::npos; });
     const bool any_opt = std::any_of(sig.params.begin(), sig.params.end(),
@@ -520,7 +580,12 @@ inline HintTableDoc build_sig_hint_table(const SignatureHelpResult& sig,
             }
         }
         if (out.empty() && (!n.empty() || !val.empty())) out.push_back({n, val});
-        return out;
+        // 去重，避免声明行属性与 .属性 续行重复绘制
+        std::vector<std::pair<std::string, std::string>> uniq;
+        for (const auto& pr : out) {
+            if (std::find(uniq.begin(), uniq.end(), pr) == uniq.end()) uniq.push_back(pr);
+        }
+        return uniq;
     };
 
     // 参数属性列顺序：参考、可空、数组
@@ -596,12 +661,19 @@ inline HintTableDoc build_sig_hint_table(const SignatureHelpResult& sig,
             rc.push_back(ht::cell("", rem_span));
             sg.rows.push_back(ht::row(std::move(rc)));
         }
+        if (compact && !owner_text.empty()) {
+            // 紧凑悬停表：把所属折叠成一行，避免「英文名称/系统需求」空列。
+            std::vector<HintCell> ro;
+            ro.push_back(ht::cell("所属"));
+            ro.push_back(ht::cell(owner_text, ncols - 1));
+            sg.rows.push_back(ht::row(std::move(ro)));
+        }
         // 表头行
         sg.rows[0].kind = 1;
         doc.segs.push_back(std::move(sg));
     }
-    // ② 来源行：英文名称 | 系统需求 | 命令所属（跨剩余列）
-    {
+    // ② 来源行：英文名称 | 系统需求 | 命令所属（跨剩余列）；紧凑模式不加这一整段
+    if (!compact) {
         HintSeg sg;
         sg.weights = w;
         sg.col_roles = {kHintRoleText, kHintRoleVar};
@@ -627,7 +699,7 @@ inline HintTableDoc build_sig_hint_table(const SignatureHelpResult& sig,
         doc.segs.push_back(std::move(sg));
     }
     // ③ 参数行：参数名 | 类型 | [参考|可空|数组] | [属性名 属性值] | 备注
-    {
+    if (!(compact && sig.params.empty())) {
         HintSeg sg;
         sg.weights = w;
         sg.col_roles.push_back(kHintRoleParam);
@@ -664,7 +736,7 @@ inline HintTableDoc build_sig_hint_table(const SignatureHelpResult& sig,
                 const bool is_arr = p.flags.find("数组") != std::string::npos;
                 const bool opt = p.optional || p.flags.find("可空") != std::string::npos;
                 std::string note = p.remark;
-                if (!note.empty() && !detail::ends_with_sentence_punct(note)) note += "。";
+                if (!compact && !note.empty() && !detail::ends_with_sentence_punct(note)) note += "。";
                 const auto p_pairs = attr_pairs_of(p.attrs, p.attr_name, p.attr_value);
                 std::vector<HintCell> rc;
                 rc.push_back(ht::cell(p.name.empty() ? "—" : p.name));

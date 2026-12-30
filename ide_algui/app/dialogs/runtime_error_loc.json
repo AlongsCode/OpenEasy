@@ -4,13 +4,13 @@
       "type": "column",
       "class": "dlg-root",
       "children": [
-        { "type": "label", "class": "dlg-hint", "text": "请输入运行时错误提示对话框中给出的相关信息值：", "style": { "height": "22px" } },
+        { "type": "label", "class": "dlg-hint", "text": "请输入运行时错误提示对话框中给出的信息值（支持直接粘贴 67108885, 91 或整段报错）：", "wrap": true, "valign": "top", "style": { "height": "36px" } },
         {
           "type": "row",
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "信息值 1：", "style": { "width": "74px" } },
-            { "type": "edit_box", "id": "re_v1", "class": "dlg-input", "text": "0", "style": { "flex": "1", "placeholder": "错误定位码 1" } }
+            { "type": "edit_box", "id": "re_v1", "class": "dlg-input", "text": "", "style": { "flex": "1", "placeholder": "子程序 ID，或直接粘贴 67108885, 91" } }
           ]
         },
         {
@@ -18,16 +18,19 @@
           "class": "dlg-row",
           "children": [
             { "type": "label", "class": "dlg-label", "text": "信息值 2：", "style": { "width": "74px" } },
-            { "type": "edit_box", "id": "re_v2", "class": "dlg-input", "text": "12", "style": { "flex": "1", "placeholder": "错误定位码 2" } }
+            { "type": "edit_box", "id": "re_v2", "class": "dlg-input", "text": "", "style": { "flex": "1", "placeholder": "语句偏移（可留空）" } }
           ]
         },
+        { "type": "label", "id": "re_status", "class": "dlg-hint", "text": "", "style": { "height": "20px" } },
         { "type": "box", "style": { "flex": "1" } },
         { "type": "box", "class": "dlg-sep" },
         {
           "type": "row",
           "class": "dlg-footer",
           "children": [
-            { "type": "button", "class": "dlg-btn-primary", "text": "确定(&O)", "command": "ok", "style": { "width": "84px" } },
+            { "type": "button", "class": "dlg-btn", "text": "粘贴剪贴板(&P)", "command": "paste_clip", "style": { "width": "116px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "定位(&O)", "command": "ok", "style": { "width": "84px" } },
             { "type": "button", "class": "dlg-btn", "text": "取消(&C)", "command": "cancel", "style": { "width": "84px" } }
           ]
         }

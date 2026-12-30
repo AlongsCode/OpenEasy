@@ -16,6 +16,7 @@ struct LiveVarDecl {
     std::string flags;
     std::string array_spec;
     std::string remark;
+    std::vector<std::pair<std::string, std::string>> attrs;
 };
 
 struct LiveConstDecl {
@@ -31,6 +32,7 @@ struct LiveSubDecl {
     std::string              return_type;
     std::string              flags;
     std::string              remark;
+    std::vector<std::pair<std::string, std::string>> attrs; // 子程序 .属性 列表
     std::string              owner_class; // 非空表示属于某类模块
     std::string              owner_assembly;
     int32_t                  start_line = -1;
@@ -53,6 +55,7 @@ struct LiveDllDecl {
     std::string              remark;
     std::vector<LiveVarDecl> params;
     bool                     enabled = true;
+    std::vector<std::pair<std::string,std::string>> attrs;
 };
 
 struct LiveStructDecl {

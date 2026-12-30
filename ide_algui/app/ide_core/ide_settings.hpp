@@ -124,7 +124,9 @@ struct IdeEditorSettings {
     bool               font_italic = false;
     int                statement_lead = 4;
     int                code_header_position = 0; // 0=文档标签栏在上方(默认)，1=在下方
-    int                param_expand_style = 0;   // 0=经典简单展开(原版默认)，1=智能参数表格展开
+    int                param_expand_style = 0;   // 0=传统经典简单展开(原版默认)，1=现代智能参数表格展开
+    int                hover_tip_style = 0;      // 0=传统视觉悬停(精简框+带自定义属性自动切表, 700ms)，1=现代视觉卡片(VS圆角卡, 320ms)
+    bool               auto_signature_help = false; // 输入/编辑参数时是否自动弹出签名提示浮层（传统=关闭，现代=开启）
     bool               dotted_branch_lines = true;
     bool               show_block_lines = true;
     bool               show_argument_lines = true;
@@ -140,6 +142,24 @@ struct IdeEditorSettings {
 
     const IdeCodeProfile* active_profile() const;
     const IdeCodeBackdrop& backdrop(bool light) const;
+
+    // 视觉交互风格预设（不涉及左侧程序树图标）：0 = 传统视觉风格，1 = 现代视觉风格，2 = 自定义混搭
+    int visual_interaction_preset() const noexcept {
+        if (param_expand_style == 0 && hover_tip_style == 0 && !auto_signature_help) return 0;
+        if (param_expand_style == 1 && hover_tip_style == 1 && auto_signature_help) return 1;
+        return 2;
+    }
+    void apply_visual_interaction_preset(int preset) noexcept {
+        if (preset == 1) {
+            param_expand_style = 1;
+            hover_tip_style = 1;
+            auto_signature_help = true;
+        } else if (preset == 0) {
+            param_expand_style = 0;
+            hover_tip_style = 0;
+            auto_signature_help = false;
+        }
+    }
 };
 
 // 解析十六进制颜色串 ("#RRGGBB" / "#RRGGBBAA" / "RRGGBB")，成功返回 true
@@ -207,6 +227,7 @@ struct IdeGeneralSettings {
     // ui
     bool        light_theme = false;                      // 界面明暗主题（false = VS 2026 暗色，true = VS 2026 亮色）
     bool        light_theme_explicit = false;             // settings.json 中是否显式保存过 ui.lightTheme
+    bool        onboarding_done = false;                  // 首次启动视觉风格与主题引导是否已完成（ui.onboardingDone）
     bool        dsl_source_collapsed = false;             // .ui.ez 源码侧栏是否收起（跨启动记住）
     std::string toolbox_view_mode = "list";               // 窗口组件箱视图："list" / "icon" / "tile"
     std::string tree_icon_style = "classic";              // 程序树与页签图标风格："classic" (彩色经典默认) / "phosphor" (单色线框)

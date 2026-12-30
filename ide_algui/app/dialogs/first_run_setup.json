@@ -1,0 +1,80 @@
+{
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "style": { "padding": "16px 18px 14px 18px", "gap": "10px" },
+      "children": [
+        { "type": "label", "class": "dlg-label", "text": "欢迎使用易镜 IDE", "style": { "height": "24px", "font-size": "16px", "font-weight": "700" } },
+        { "type": "label", "class": "dlg-hint", "text": "首次使用可快速选择外观主题与代码交互风格，之后随时可在「工具 → 系统配置」或「外观与风格向导」中自由调整。", "wrap": true, "valign": "top", "style": { "height": "34px" } },
+        {
+          "type": "group_box",
+          "class": "dlg-group",
+          "text": "1. 外观主题（点选实时预览）",
+          "style": { "height": "70px" },
+          "children": [
+            {
+              "type": "column",
+              "class": "dlg-group-inner",
+              "style": { "padding": "18px 12px 8px 12px", "gap": "4px" },
+              "children": [
+                {
+                  "type": "row",
+                  "class": "dlg-row",
+                  "style": { "height": "26px", "gap": "16px", "align-items": "center" },
+                  "children": [
+                    { "type": "radio", "id": "fr_theme_dark", "class": "dlg-radio", "checked": true, "text": "深色主题（VS 2026 暗黑）", "style": { "flex": "1" } },
+                    { "type": "radio", "id": "fr_theme_light", "class": "dlg-radio", "checked": false, "text": "浅色主题（经典亮色）", "style": { "flex": "1" } }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "group_box",
+          "class": "dlg-group",
+          "text": "2. 参数展开与悬停提示风格",
+          "style": { "height": "204px" },
+          "children": [
+            {
+              "type": "column",
+              "class": "dlg-group-inner",
+              "style": { "padding": "18px 12px 10px 12px", "gap": "6px" },
+              "children": [
+                { "type": "radio", "id": "fr_style_classic", "class": "dlg-radio", "checked": true, "text": "传统视觉风格（原版易语言习惯）", "style": { "height": "22px" } },
+                { "type": "label", "class": "dlg-hint", "text": "    经典简单参数展开 · 传统精简悬停（带扩展属性自动切表，700ms）· 不弹签名框", "style": { "height": "18px" } },
+                { "type": "radio", "id": "fr_style_modern", "class": "dlg-radio", "checked": false, "text": "现代视觉风格（VS / 现代 IDE 习惯）", "style": { "height": "22px" } },
+                { "type": "label", "class": "dlg-hint", "text": "    智能参数表格展开 · 现代圆角卡片悬停（320ms）· 输入括号自动弹签名提示", "style": { "height": "18px" } },
+                { "type": "box", "class": "dlg-sep" },
+                {
+                  "type": "row",
+                  "class": "dlg-row",
+                  "style": { "height": "26px", "gap": "8px", "align-items": "center" },
+                  "children": [
+                    { "type": "label", "class": "dlg-label", "text": "参数展开：", "style": { "width": "68px" } },
+                    { "type": "combo_box", "id": "fr_param_expand", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["经典简单展开", "智能参数表格"], "selected": 0 },
+                    { "type": "label", "class": "dlg-label", "text": "悬停提示：", "style": { "width": "68px" } },
+                    { "type": "combo_box", "id": "fr_hover_style", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["传统精简/属性表", "现代圆角卡片"], "selected": 0 }
+                  ]
+                },
+                { "type": "check_box", "id": "fr_auto_sig", "class": "dlg-check", "checked": false, "text": "输入或展开参数时自动弹出签名提示浮层", "style": { "height": "24px" } }
+              ]
+            }
+          ]
+        },
+        { "type": "box", "style": { "flex": "1" } },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer",
+          "children": [
+            { "type": "button", "class": "dlg-btn", "text": "保持默认并跳过(&S)", "command": "skip", "style": { "width": "136px" } },
+            { "type": "box", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "开始使用(&O)", "command": "ok", "style": { "width": "104px" } }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -576,16 +576,14 @@ pub fn report_error(text: &str, code: i32, line: u32, col: u32) {
                 use std::io::Write;
                 let _ = std::io::stderr().write_all(msg.as_bytes());
             } else {
-                let w_msg = edk::ui::to_wide_nul(&msg);
-                let w_cap = edk::ui::to_wide_nul("易镜运行时错误");
-                unsafe {
-                    let _ = win_sys::MessageBoxW(
-                        ptr::null_mut(),
-                        w_msg.as_ptr(),
-                        w_cap.as_ptr(),
-                        win_sys::MB_OK | win_sys::MB_ICONERROR,
-                    );
-                }
+                let _ = win_sys::show_runtime_error_dialog(
+                    "易镜运行时错误",
+                    code,
+                    text,
+                    line,
+                    col,
+                    &msg,
+                );
             }
         }
         #[cfg(all(windows, feature = "ert"))]
@@ -596,10 +594,13 @@ pub fn report_error(text: &str, code: i32, line: u32, col: u32) {
                 || unsafe { !win_sys::GetConsoleWindow().is_null() }
                 || std::env::var_os("EASY_NO_MSGBOX").is_some();
             if !use_stderr && !cfg!(test) {
-                let _ = win_sys::dynamic_message_box(
+                let _ = win_sys::show_runtime_error_dialog(
                     "易镜运行时错误",
+                    code,
+                    text,
+                    line,
+                    col,
                     &msg,
-                    win_sys::MB_OK | win_sys::MB_ICONERROR,
                 );
             }
         }

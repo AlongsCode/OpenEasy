@@ -17,6 +17,13 @@ std::string format_ec_module_detail(const core::EcModuleSummary& s);
 std::string format_ec_password_prompt(const std::string& ec_path,
                                       const core::EcModuleSummary& sum,
                                       int attempt);
+bool extract_runtime_error_pair(const std::string& text,
+                                uint32_t& out_handler_id,
+                                uint32_t& out_stmt_offset);
+bool parse_runtime_error_location(const std::string& raw_v1,
+                                  const std::string& raw_v2,
+                                  uint32_t& out_handler_id,
+                                  uint32_t& out_stmt_offset);
 } // namespace detail
 
 std::unique_ptr<DialogSession> open_missing_var_dialog(

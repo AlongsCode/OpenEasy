@@ -6,6 +6,7 @@
 #include "edk/ids.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <unordered_set>
 
 namespace easycore_ide::core {
@@ -62,6 +63,8 @@ void fill_sig_from_live_sub(const LiveSubDecl& s, std::string kind_tag, Signatur
     out.callee_name = s.name;
     out.return_type = s.return_type;
     out.kind_tag = std::move(kind_tag);
+    out.explain = s.remark;
+    out.attrs = s.attrs;
     out.params.clear();
     for (const auto& p : s.params) {
         SignatureParam sp;
@@ -70,6 +73,11 @@ void fill_sig_from_live_sub(const LiveSubDecl& s, std::string kind_tag, Signatur
         sp.flags = p.flags;
         sp.remark = p.remark;
         sp.optional = (p.flags.find("可空") != std::string::npos);
+        sp.attrs = p.attrs;
+        if (!sp.attrs.empty()) {
+            sp.attr_name = sp.attrs[0].first;
+            sp.attr_value = sp.attrs[0].second;
+        }
         out.params.push_back(std::move(sp));
     }
 }
@@ -101,6 +109,18 @@ void fill_sig_from_handler(const eobjparse::sections::Handler& h,
         }
         sp.flags = std::move(fl);
         sp.remark = a.remark;
+        if (proj) {
+            for (const auto* ea : proj->extendedAttributes.FindForTarget(a.id, h.id)) {
+                if (!ea) continue;
+                if (!ea->name.empty() || !ea->value.empty()) {
+                    sp.attrs.emplace_back(ea->name, ea->value);
+                }
+            }
+        }
+        if (!sp.attrs.empty()) {
+            sp.attr_name = sp.attrs[0].first;
+            sp.attr_value = sp.attrs[0].second;
+        }
         out.params.push_back(std::move(sp));
     }
 }
@@ -474,6 +494,7 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
                 out.callee_name = d.name;
                 out.return_type = d.return_type;
                 out.english = d.api;
+                out.attrs = d.attrs;
                 out.kind_tag = "动态库";
                 for (const auto& p : d.params) {
                     std::string fl = p.flags;
@@ -483,6 +504,7 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
                     }
                     const bool opt = (fl.find("可空") != std::string::npos);
                     out.params.push_back(SignatureParam{p.name, p.type_name, std::move(fl), p.remark, opt});
+                    out.params.back().attrs = p.attrs;
                 }
                 return true;
             }

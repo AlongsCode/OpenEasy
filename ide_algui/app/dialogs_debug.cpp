@@ -136,18 +136,269 @@ std::unique_ptr<DialogSession> open_cond_breakpoint_dialog(IdeApp& app, bool sho
         show, out_zero_diag);
 }
 
+namespace detail {
+
+static bool parse_u32_token(std::string_view tok, uint32_t& out) {
+    while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t' || tok.front() == '\r' || tok.front() == '\n')) {
+        tok.remove_prefix(1);
+    }
+    while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t' || tok.back() == '\r' || tok.back() == '\n')) {
+        tok.remove_suffix(1);
+    }
+    if (tok.empty()) return false;
+    int base = 10;
+    if (tok.size() > 2 && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'X')) {
+        base = 16;
+        tok.remove_prefix(2);
+    }
+    if (tok.empty()) return false;
+    uint64_t val = 0;
+    for (unsigned char ch : tok) {
+        uint32_t d = 0;
+        if (ch >= '0' && ch <= '9') d = ch - '0';
+        else if (base == 16 && ch >= 'a' && ch <= 'f') d = 10u + (ch - 'a');
+        else if (base == 16 && ch >= 'A' && ch <= 'F') d = 10u + (ch - 'A');
+        else return false;
+        val = val * static_cast<uint64_t>(base) + d;
+        if (val > 0xFFFFFFFFull) return false;
+    }
+    out = static_cast<uint32_t>(val);
+    return true;
+}
+
+static bool is_pair_separator_only(std::string_view gap) {
+    if (gap.empty()) return false;
+    size_t i = 0;
+    while (i < gap.size()) {
+        const unsigned char c = static_cast<unsigned char>(gap[i]);
+        if (c == ' ' || c == '\t' || c == ',' || c == ';') {
+            ++i;
+            continue;
+        }
+        // UTF-8 全角逗号 "，" (EF BC 8C) / 全角分号 "；" (EF BC 9B) / 全角空格 "　" (E3 80 80)
+        if (i + 2 < gap.size() &&
+            ((c == 0xEF && static_cast<unsigned char>(gap[i + 1]) == 0xBC &&
+              (static_cast<unsigned char>(gap[i + 2]) == 0x8C || static_cast<unsigned char>(gap[i + 2]) == 0x9B)) ||
+             (c == 0xE3 && static_cast<unsigned char>(gap[i + 1]) == 0x80 &&
+              static_cast<unsigned char>(gap[i + 2]) == 0x80))) {
+            i += 3;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool extract_runtime_error_pair(const std::string& text,
+                                uint32_t& out_handler_id,
+                                uint32_t& out_stmt_offset) {
+    bool has_any = false;
+    uint32_t best_h = 0, best_o = 0;
+    bool has_preferred = false;
+    uint32_t pref_h = 0, pref_o = 0;
+
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string_view line(text.data() + pos, eol - pos);
+        pos = (eol < text.size()) ? (eol + 1) : text.size();
+
+        struct NumTok { size_t begin = 0, end = 0; uint32_t val = 0; };
+        std::vector<NumTok> nums;
+        size_t i = 0;
+        while (i < line.size()) {
+            const unsigned char c = static_cast<unsigned char>(line[i]);
+            if (c >= '0' && c <= '9') {
+                // Avoid splitting numbers embedded inside ASCII identifiers (e.g. v1, x64)
+                if (i > 0) {
+                    const unsigned char prev = static_cast<unsigned char>(line[i - 1]);
+                    if ((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || prev == '_') {
+                        while (i < line.size() && ((line[i] >= '0' && line[i] <= '9') ||
+                               (line[i] >= 'a' && line[i] <= 'z') || (line[i] >= 'A' && line[i] <= 'Z') || line[i] == '_')) {
+                            ++i;
+                        }
+                        continue;
+                    }
+                }
+                const size_t start = i;
+                if (i + 2 < line.size() && line[i] == '0' && (line[i + 1] == 'x' || line[i + 1] == 'X')) {
+                    i += 2;
+                    while (i < line.size() &&
+                           ((line[i] >= '0' && line[i] <= '9') ||
+                            (line[i] >= 'a' && line[i] <= 'f') ||
+                            (line[i] >= 'A' && line[i] <= 'F'))) {
+                        ++i;
+                    }
+                } else {
+                    while (i < line.size() && line[i] >= '0' && line[i] <= '9') ++i;
+                }
+                uint32_t parsed = 0;
+                const char prev_ch = (start > 0) ? line[start - 1] : '\0';
+                const char prev2_ch = (start > 1) ? line[start - 2] : '\0';
+                const char next_ch = (i < line.size()) ? line[i] : '\0';
+                const bool glued_composite =
+                    prev_ch == '.' || prev_ch == '-' ||
+                    (prev_ch == ':' && prev2_ch >= '0' && prev2_ch <= '9') ||
+                    next_ch == '.' || next_ch == '-' || next_ch == ':';
+                if (!glued_composite && parse_u32_token(line.substr(start, i - start), parsed)) {
+                    nums.push_back({start, i, parsed});
+                }
+            } else {
+                ++i;
+            }
+        }
+        for (size_t k = 0; k + 1 < nums.size(); ++k) {
+            const std::string_view gap = line.substr(nums[k].end, nums[k + 1].begin - nums[k].end);
+            if (!is_pair_separator_only(gap)) continue;
+            if (nums[k].val == 0u) continue;
+            has_any = true;
+            best_h = nums[k].val;
+            best_o = nums[k + 1].val;
+            if ((nums[k].val & 0xFF000000u) == 0x04000000u) {
+                has_preferred = true;
+                pref_h = nums[k].val;
+                pref_o = nums[k + 1].val;
+            }
+        }
+    }
+
+    if (has_preferred) {
+        out_handler_id = pref_h;
+        out_stmt_offset = pref_o;
+        return true;
+    }
+    if (has_any) {
+        out_handler_id = best_h;
+        out_stmt_offset = best_o;
+        return true;
+    }
+    return false;
+}
+
+bool parse_runtime_error_location(const std::string& raw_v1,
+                                  const std::string& raw_v2,
+                                  uint32_t& out_handler_id,
+                                  uint32_t& out_stmt_offset) {
+    if (extract_runtime_error_pair(raw_v1, out_handler_id, out_stmt_offset)) {
+        return out_handler_id != 0u;
+    }
+    uint32_t h = 0;
+    if (!parse_u32_token(raw_v1, h) || h == 0u) return false;
+    uint32_t o = 0;
+    std::string_view s2(raw_v2);
+    while (!s2.empty() && (s2.front() == ' ' || s2.front() == '\t' || s2.front() == '\r' || s2.front() == '\n')) s2.remove_prefix(1);
+    while (!s2.empty() && (s2.back() == ' ' || s2.back() == '\t' || s2.back() == '\r' || s2.back() == '\n')) s2.remove_suffix(1);
+    if (!s2.empty() && !parse_u32_token(s2, o)) return false;
+    out_handler_id = h;
+    out_stmt_offset = o;
+    return true;
+}
+
+} // namespace detail
+
 /// DLG 627：跳到所指定的运行时错误位置
 std::unique_ptr<DialogSession> open_runtime_error_loc_dialog(IdeApp& app, bool show,
                                                                     bool* out_zero_diag) {
+    auto read_clipboard_utf8 = [&app]() -> std::string {
+        if (!app.window) return {};
+        const int32_t need = alg_clipboard_get_text(app.window, nullptr, 0);
+        if (need <= 0 || need > 65536) return {};
+        std::string clip(static_cast<size_t>(need) + 1u, '\0');
+        const int32_t got = alg_clipboard_get_text(app.window, clip.data(), static_cast<int32_t>(clip.size()));
+        if (got <= 0) return {};
+        clip.resize(static_cast<size_t>(got));
+        return clip;
+    };
+
     return open_json_dialog(
-        app.engine, app.window, "runtime_error_loc", "跳到运行时错误位置", 424, 218, false, nullptr,
-        [&app](DialogSession& sess, const char* cmd, const char*) {
+        app.engine, app.window, "runtime_error_loc", "跳到指定的运行时错误位置", 468, 248, false,
+        [&app, show, read_clipboard_utf8](DialogSession& sess) {
+            uint32_t pre_h = 0, pre_o = 0;
+            bool from_clip = false;
+            if (show) {
+                const std::string clip = read_clipboard_utf8();
+                uint32_t ch = 0, co = 0;
+                if (!clip.empty() && detail::extract_runtime_error_pair(clip, ch, co)) {
+                    const bool looks_like_handler =
+                        ((ch & 0xFF000000u) == 0x04000000u) ||
+                        (app.has_loaded_project && app.project_doc.raw.program.FindHandler(ch) != nullptr);
+                    if (looks_like_handler) {
+                        pre_h = ch;
+                        pre_o = co;
+                        from_clip = true;
+                    }
+                }
+            }
+            if (pre_h == 0u && app.debug_err_handler != 0u) {
+                pre_h = app.debug_err_handler;
+                pre_o = app.debug_err_source;
+            }
+            if (pre_h != 0u) {
+                if (auto e1 = sess.find("re_v1")) alg_widget_set_text(e1, std::to_string(pre_h).c_str());
+                if (auto e2 = sess.find("re_v2")) alg_widget_set_text(e2, std::to_string(pre_o).c_str());
+                if (auto st = sess.find("re_status")) {
+                    const std::string tip = from_clip
+                        ? ("已自动识别剪贴板位置码：" + std::to_string(pre_h) + ", " + std::to_string(pre_o))
+                        : ("已填入最近一次运行时错误位置：" + std::to_string(pre_h) + ", " + std::to_string(pre_o));
+                    alg_widget_set_text(st, tip.c_str());
+                }
+            }
+            if (auto e1 = sess.find("re_v1")) {
+                alg_widget_set_focus(e1);
+                algui_edit_box_select_all(e1);
+            }
+        },
+        [&app, read_clipboard_utf8](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "paste_clip") == 0) {
+                const std::string clip = read_clipboard_utf8();
+                uint32_t ch = 0, co = 0;
+                if (!clip.empty() && detail::extract_runtime_error_pair(clip, ch, co)) {
+                    if (auto e1 = sess.find("re_v1")) alg_widget_set_text(e1, std::to_string(ch).c_str());
+                    if (auto e2 = sess.find("re_v2")) alg_widget_set_text(e2, std::to_string(co).c_str());
+                    if (auto st = sess.find("re_status")) {
+                        const std::string tip = "已从剪贴板识别：" + std::to_string(ch) + ", " + std::to_string(co);
+                        alg_widget_set_text(st, tip.c_str());
+                    }
+                } else if (auto st = sess.find("re_status")) {
+                    alg_widget_set_text(st, "剪贴板中未识别到错误位置码（格式示例：67108885, 91）");
+                }
+                return;
+            }
             if (std::strcmp(cmd, "ok") == 0) {
                 const std::string v1 = sess.find("re_v1") ? alg_widget_get_text(sess.find("re_v1")) : "";
                 const std::string v2 = sess.find("re_v2") ? alg_widget_get_text(sess.find("re_v2")) : "";
-                log_out(app, ALG_CONSOLE_INFO, "已定位到运行时错误位置 (信息值1=" + v1 + ", 信息值2=" + v2 + ")");
-                select_doc_tab(app, 1);
-                sess.request_close();
+                uint32_t handler_id = 0, stmt_offset = 0;
+                if (!detail::parse_runtime_error_location(v1, v2, handler_id, stmt_offset)) {
+                    if (auto st = sess.find("re_status")) {
+                        alg_widget_set_text(st, "格式无效：请输入整数或直接粘贴 “67108885, 91”");
+                    }
+                    return;
+                }
+                if (!app.has_loaded_project) {
+                    if (auto st = sess.find("re_status")) {
+                        alg_widget_set_text(st, "当前未打开工程，无法定位源码位置");
+                    }
+                    return;
+                }
+                if (locate_debug_source(app, handler_id, stmt_offset, false)) {
+                    app.debug_err_handler = handler_id;
+                    app.debug_err_source = stmt_offset;
+                    const auto* h = app.project_doc.raw.program.FindHandler(handler_id);
+                    const std::string where = h ? h->name : std::to_string(handler_id);
+                    log_out(app, ALG_CONSOLE_INFO,
+                            "已定位到运行时错误位置：" + where +
+                            " (信息值1=" + std::to_string(handler_id) +
+                            ", 信息值2=" + std::to_string(stmt_offset) + ")");
+                    const std::string status_msg = "已定位到运行时错误位置：" + where;
+                    sync_status_and_title(app, status_msg.c_str());
+                    sess.request_close();
+                } else {
+                    const std::string msg = "未找到位置 (" + std::to_string(handler_id) + ", " +
+                                            std::to_string(stmt_offset) + ")，请确认打开了对应版本源码";
+                    if (auto st = sess.find("re_status")) alg_widget_set_text(st, msg.c_str());
+                    log_out(app, ALG_CONSOLE_WARN, msg);
+                }
             } else if (std::strcmp(cmd, "cancel") == 0) {
                 sess.request_close();
             }

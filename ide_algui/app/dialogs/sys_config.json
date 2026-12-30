@@ -198,8 +198,8 @@
                     {
                       "type": "group_box",
                       "class": "dlg-group",
-                      "text": "代码编辑器显示与引导线",
-                      "style": { "height": "166px" },
+                      "text": "代码编辑器显示、展开与悬停",
+                      "style": { "height": "196px" },
                       "children": [
                         {
                           "type": "column",
@@ -255,8 +255,20 @@
                               "class": "dlg-row",
                               "style": { "height": "24px", "gap": "8px", "align-items": "center" },
                               "children": [
+                                { "type": "label", "class": "dlg-label", "text": "视觉交互风格：", "style": { "width": "98px" } },
+                                { "type": "combo_box", "id": "sc_visual_style", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["传统视觉风格（原版易语言）", "现代视觉风格（VS 风格）", "自定义"], "selected": 0 },
+                                { "type": "check_box", "id": "sc_auto_sig_help", "class": "dlg-check", "checked": false, "text": "输入/展开参数自动弹签名提示", "style": { "flex": "1" } }
+                              ]
+                            },
+                            {
+                              "type": "row",
+                              "class": "dlg-row",
+                              "style": { "height": "24px", "gap": "8px", "align-items": "center" },
+                              "children": [
                                 { "type": "label", "class": "dlg-label", "text": "参数展开样式：", "style": { "width": "98px" } },
-                                { "type": "combo_box", "id": "sc_param_expand_style", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["经典简单展开（原版默认）", "智能参数表格展开"], "selected": 0 }
+                                { "type": "combo_box", "id": "sc_param_expand_style", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["经典简单展开", "智能参数表格"], "selected": 0 },
+                                { "type": "label", "class": "dlg-label", "text": "悬停提示：", "style": { "width": "68px" } },
+                                { "type": "combo_box", "id": "sc_hover_tip_style", "class": "dlg-combo", "style": { "flex": "1" }, "items": ["传统精简/属性表 (700ms)", "现代圆角卡片 (320ms)"], "selected": 0 }
                               ]
                             }
                           ]

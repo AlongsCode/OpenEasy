@@ -635,7 +635,8 @@ bool EdkFneHost::move_unit(size_t, int32_t, int32_t, int32_t, int32_t) { return 
 bool EdkFneHost::move_units_batch(const std::vector<UnitMoveSpec>&) { return false; }
 bool EdkFneHost::set_units_zorder(const std::vector<size_t>&, bool) { return false; }
 bool EdkFneHost::add_unit_with_data(uint32_t, const std::string&, int32_t, int32_t, int32_t, int32_t,
-                                    const std::vector<uint8_t>&, std::string& out_error, uint32_t) {
+                                    const std::vector<uint8_t>&, std::string& out_error, uint32_t,
+                                    const UnitBaseProps*) {
     out_error = "POSIX/Linux 宿主未启用原生窗体设计器";
     return false;
 }

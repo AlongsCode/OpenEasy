@@ -167,10 +167,55 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
         std::vector<FnePropertyItem> bp;
         (void)app.fne_host.read_unit_properties(1, bp);
         for (const auto& p : bp) if (p.name == "标题") { (void)app.fne_host.set_unit_property(1, p.index, "立即登录", ALGUI_PROP_COLOR_UNSET); break; }
+        (void)app.fne_host.set_unit_property(1, 4, "login_btn_tag", ALGUI_PROP_COLOR_UNSET);
+        (void)app.fne_host.set_unit_property(1, 5, "假", ALGUI_PROP_COLOR_UNSET);
+        (void)app.fne_host.set_unit_property(1, 6, "真", ALGUI_PROP_COLOR_UNSET);
+        (void)app.fne_host.set_unit_property(1, 7, "手型", ALGUI_PROP_COLOR_UNSET);
+        auto find_prop_val = [&](size_t uidx, const char* pname) -> std::string {
+            std::vector<FnePropertyItem> items;
+            if (!app.fne_host.read_unit_properties(uidx, items)) return {};
+            for (const auto& item : items) {
+                if (item.name == pname) return item.value_utf8;
+            }
+            return {};
+        };
         select_designer_units(app, {1}, 1);
-        const bool cp_ok = copy_selected_designer_units(app, false) && paste_designer_units(app) &&
-                           app.fne_host.live_units().size() == 5 && delete_selected_designer_units(app) &&
-                           app.fne_host.live_units().size() == 4;
+        bool cp_ok = copy_selected_designer_units(app, false) && paste_designer_units(app) &&
+                     app.fne_host.live_units().size() == 5;
+        if (cp_ok) {
+            const size_t pidx = app.fne_host.live_units().size() - 1u;
+            // 同窗体复制：保留自定义前缀递增编号 + 完整保留标题与全部宿主公共属性（标记/可视/禁止/鼠标指针）
+            cp_ok = (app.fne_host.live_units()[pidx].name == "登录按钮1") &&
+                    (find_prop_val(pidx, "标题") == "立即登录") &&
+                    (find_prop_val(pidx, "标记") == "login_btn_tag") &&
+                    (find_prop_val(pidx, "可视") == "假") &&
+                    (find_prop_val(pidx, "禁止") == "真") &&
+                    (find_prop_val(pidx, "鼠标指针") == "手型");
+            // 剪切再粘贴：原名空闲时原样保留名称与全部基础属性
+            if (cp_ok) {
+                (void)app.fne_host.set_unit_property(pidx, -1, "确定提交", ALGUI_PROP_COLOR_UNSET);
+                select_designer_units(app, {pidx}, pidx);
+                cp_ok = copy_selected_designer_units(app, true) &&
+                        app.fne_host.live_units().size() == 4 &&
+                        paste_designer_units(app) &&
+                        app.fne_host.live_units().size() == 5;
+                if (cp_ok) {
+                    const size_t cut_idx = app.fne_host.live_units().size() - 1u;
+                    cp_ok = (app.fne_host.live_units()[cut_idx].name == "确定提交") &&
+                            (find_prop_val(cut_idx, "标题") == "立即登录") &&
+                            (find_prop_val(cut_idx, "标记") == "login_btn_tag") &&
+                            (find_prop_val(cut_idx, "可视") == "假") &&
+                            (find_prop_val(cut_idx, "禁止") == "真") &&
+                            (find_prop_val(cut_idx, "鼠标指针") == "手型");
+                }
+            }
+            cp_ok = cp_ok && delete_selected_designer_units(app) &&
+                    app.fne_host.live_units().size() == 4;
+        }
+        (void)app.fne_host.set_unit_property(1, 4, "", ALGUI_PROP_COLOR_UNSET);
+        (void)app.fne_host.set_unit_property(1, 5, "真", ALGUI_PROP_COLOR_UNSET);
+        (void)app.fne_host.set_unit_property(1, 6, "假", ALGUI_PROP_COLOR_UNSET);
+        (void)app.fne_host.set_unit_property(1, 7, "默认型", ALGUI_PROP_COLOR_UNSET);
 
         // Z 序：到最顶层 (Ctrl+T) / 到最底层 + 撤销还原
         const uint32_t u1_id = app.fne_host.live_units()[1].id;
@@ -214,6 +259,17 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
         std::vector<FnePropertyItem> gbp; (void)app.fne_host.read_unit_properties(gbi, gbp);
         for (const auto& p : gbp) if (p.name == "对齐方式") { (void)app.fne_host.set_unit_property(gbi, p.index, "居中", ALGUI_PROP_COLOR_UNSET); break; }
         const bool rec_keep = app.fne_host.live_units().size() == n0 + 2 && app.fne_host.live_units()[chi].parent_id == gbid;
+        select_designer_units(app, {gbi}, gbi);
+        bool gb_cp_ok = copy_selected_designer_units(app, false);
+        select_designer_units(app, {}, 0);
+        gb_cp_ok = gb_cp_ok && paste_designer_units(app) && app.fne_host.live_units().size() == n0 + 4;
+        if (gb_cp_ok) {
+            const auto& u_gb2 = app.fne_host.live_units()[n0 + 2];
+            const auto& u_ch2 = app.fne_host.live_units()[n0 + 3];
+            gb_cp_ok = (u_ch2.parent_id == u_gb2.id) && (u_ch2.left == 24) && (u_ch2.top == 32) &&
+                       delete_selected_designer_units(app) && app.fne_host.live_units().size() == n0 + 2;
+        }
+        req(gb_cp_ok, "窗体设计器分组框容器含子组件级联复制粘贴与父子坐标保持");
         select_designer_units(app, {gbi}, gbi);
         const bool cascade = delete_selected_designer_units(app) && app.fne_host.live_units().size() == n0;
 

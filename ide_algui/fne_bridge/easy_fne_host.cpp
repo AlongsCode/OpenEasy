@@ -2438,11 +2438,20 @@ void install_nonvisual_icon_if_needed(HWND chwnd, uint32_t data_type, const abi:
     }
 }
 
+struct UnitBasePropsInput {
+    std::string          tag;
+    bool                 visible = true;
+    bool                 disabled = false;
+    std::vector<uint8_t> cursor_data;
+    int32_t              tab_page = -1;
+};
+
 bool add_unit_to_form(LiveForm& form, uint32_t data_type, int32_t x, int32_t y, int32_t w, int32_t h,
                       std::string& out_err,
                       const std::string& preferred_name = {},
                       const std::vector<uint8_t>* prop_blob = nullptr,
-                      uint32_t requested_parent_id = 0) {
+                      uint32_t requested_parent_id = 0,
+                      const UnitBasePropsInput* base_props = nullptr) {
     if (form.units.empty() || !form.host_hwnd) {
         out_err = "尚未创建设计窗体";
         return false;
@@ -2466,7 +2475,9 @@ bool add_unit_to_form(LiveForm& form, uint32_t data_type, int32_t x, int32_t y, 
                 parent_hwnd = cand.hwnd;
                 actual_parent_id = cand.id;
                 if (abi::HasFlag(cdt->m_dwState, abi::DataTypeState::TabUnit)) {
-                    new_tab_page = std::max<int32_t>(0, query_tab_cur_sel(cand));
+                    new_tab_page = (base_props && base_props->tab_page >= 0)
+                                       ? base_props->tab_page
+                                       : std::max<int32_t>(0, query_tab_cur_sel(cand));
                 }
                 ensure_container_clip_children(parent_hwnd, cdt, cand.data_type);
                 break;
@@ -2508,14 +2519,38 @@ bool add_unit_to_form(LiveForm& form, uint32_t data_type, int32_t x, int32_t y, 
     lu.parent_id = actual_parent_id;
     lu.data_type = data_type;
     lu.type_name = decode_lib_str(dt->m_szName, lang_for_data_type(data_type));
+    auto ascii_ieq = [](const std::string& a, const std::string& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            unsigned char ca = static_cast<unsigned char>(a[i]);
+            unsigned char cb = static_cast<unsigned char>(b[i]);
+            if (ca >= 'A' && ca <= 'Z') ca = static_cast<unsigned char>(ca + 32);
+            if (cb >= 'A' && cb <= 'Z') cb = static_cast<unsigned char>(cb + 32);
+            if (ca != cb) return false;
+        }
+        return true;
+    };
     auto name_used = [&](const std::string& cand) {
         for (const auto& existing : form.units) {
-            if (existing.name == cand) return true;
+            if (ascii_ieq(existing.name, cand)) return true;
         }
         return false;
     };
-    if (!preferred_name.empty() && !name_used(preferred_name)) {
-        lu.name = preferred_name;
+    if (!preferred_name.empty()) {
+        if (!name_used(preferred_name)) {
+            lu.name = preferred_name;
+        } else {
+            // 对齐原版易语言：保留自定义前缀，剥离尾部数字后递增最小可用编号
+            std::string base = preferred_name;
+            while (!base.empty() && base.back() >= '0' && base.back() <= '9') {
+                base.pop_back();
+            }
+            if (base.empty()) base = lu.type_name;
+            for (int n = 1;; ++n) {
+                std::string cand = base + std::to_string(n);
+                if (!name_used(cand)) { lu.name = std::move(cand); break; }
+            }
+        }
     } else {
         for (int n = 1;; ++n) {
             std::string cand = lu.type_name + std::to_string(n);
@@ -2528,6 +2563,14 @@ bool add_unit_to_form(LiveForm& form, uint32_t data_type, int32_t x, int32_t y, 
     lu.top = y;
     lu.width = w;
     lu.height = h;
+    if (base_props) {
+        lu.tag = base_props->tag;
+        lu.visible = base_props->visible;
+        lu.disabled = base_props->disabled;
+        lu.cursor_data = base_props->cursor_data.empty()
+                             ? std::vector<uint8_t>(4u, 0u)
+                             : base_props->cursor_data;
+    }
     lu.tab_page = new_tab_page;
     if (is_tab_unit_type(data_type)) {
         lu.tab_page_count = std::max<int32_t>(1, query_tab_count(lu));
@@ -3868,13 +3911,28 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 const int32_t h = rd.i32();
                 const std::vector<uint8_t> prop_blob = rd.blob();
                 const uint32_t parent_id = (rd.remaining() >= 4) ? rd.u32() : 0u;
+                UnitBasePropsInput base_props{};
+                const UnitBasePropsInput* base_ptr = nullptr;
+                if (rd.ok() && rd.remaining() > 0) {
+                    const bool has_base = rd.b();
+                    if (has_base && rd.ok()) {
+                        base_props.tag = rd.str();
+                        base_props.visible = rd.b();
+                        base_props.disabled = rd.b();
+                        base_props.cursor_data = rd.blob();
+                        if (rd.ok() && rd.remaining() >= 4) {
+                            base_props.tab_page = rd.i32();
+                        }
+                        base_ptr = &base_props;
+                    }
+                }
                 LiveForm* form = state.find_form(form_id);
                 if (!rd.ok() || !form) {
                     send_error(pipe, hdr.op, hdr.seq, -1, elapsed_us(), "设计窗体不存在");
                     break;
                 }
                 std::string err;
-                if (!add_unit_to_form(*form, data_type, x, y, w, h, err, pref_name, &prop_blob, parent_id)) {
+                if (!add_unit_to_form(*form, data_type, x, y, w, h, err, pref_name, &prop_blob, parent_id, base_ptr)) {
                     send_error(pipe, hdr.op, hdr.seq, -2, elapsed_us(), err);
                     break;
                 }

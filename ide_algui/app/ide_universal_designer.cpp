@@ -1472,7 +1472,22 @@ bool paste(IdeApp& app) {
     auto tag = prop(item, "type");
     auto* meta = component(app, tag);
     if (!meta) return false;
-    unique_name(tree, item, tag, meta->name);
+    const std::string orig_name = prop(item, "name");
+    auto name_taken = [&](const std::string& cand) {
+        if (cand.empty() || tree.find(cand)) return true;
+        return std::ranges::any_of(tree.nodes(), [&](const Node& x) {
+            return prop(x.object, "name") == cand || x.id == cand;
+        });
+    };
+    if (!orig_name.empty() && !name_taken(orig_name)) {
+        yyjson_mut_obj_remove_key(item, "id");
+        yyjson_mut_obj_remove_key(item, "command");
+        tree.set(item, "name", orig_name);
+    } else {
+        std::string base = orig_name;
+        while (!base.empty() && base.back() >= '0' && base.back() <= '9') base.pop_back();
+        unique_name(tree, item, tag, base.empty() ? meta->name : base);
+    }
     auto r = rect(item);
     r.x += 12; r.y += 12;
     tree.rect(item, r);

@@ -1852,7 +1852,8 @@ bool EdkFneHost::add_unit_by_type(uint32_t data_type, int32_t x, int32_t y, int3
 bool EdkFneHost::add_unit_with_data(uint32_t data_type, const std::string& preferred_name,
                                     int32_t x, int32_t y, int32_t w, int32_t h,
                                     const std::vector<uint8_t>& prop_blob,
-                                    std::string& out_error, uint32_t parent_id) {
+                                    std::string& out_error, uint32_t parent_id,
+                                    const UnitBaseProps* base_props) {
     if (!bridge_ || live_units_.empty()) {
         out_error = "尚未创建设计窗体";
         return false;
@@ -1867,6 +1868,15 @@ bool EdkFneHost::add_unit_with_data(uint32_t data_type, const std::string& prefe
     wr.i32(h);
     wr.blob(prop_blob.empty() ? nullptr : prop_blob.data(), prop_blob.size());
     wr.u32(parent_id);
+    if (base_props) {
+        wr.b(true);
+        wr.str(base_props->tag);
+        wr.b(base_props->visible);
+        wr.b(base_props->disabled);
+        wr.blob(base_props->cursor_data.empty() ? nullptr : base_props->cursor_data.data(),
+                base_props->cursor_data.size());
+        wr.i32(base_props->tab_page);
+    }
     fb::RpcReplyHeader rh{};
     std::vector<uint8_t> rp;
     if (!bridge_->call_raw(fb::RpcOp::AddUnitWithData, wr.data(), wr.size(), rh, rp, &out_error)) {

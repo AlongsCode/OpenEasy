@@ -492,13 +492,79 @@ bool Win32DesignerProvider::copy_selected(IdeApp& app, bool cut) const {
     if (sel.empty()) return false;
     std::vector<core::FormUnitSnapshot> snaps;
     if (!app.fne_host.export_form_snapshot(snaps)) return false;
-    app.designer_clipboard.clear();
+
+    // 级联收集选中容器的所有后代组件（对齐原版易语言，避免剪切/复制容器丢失子控件）
+    std::unordered_set<uint32_t> picked_ids;
     for (size_t idx : sel) {
-        if (idx == 0 || idx >= snaps.size()) continue;
-        const auto& s = snaps[idx];
-        app.designer_clipboard.push_back(DesignerClipUnit{
-            s.data_type, s.name, s.left, s.top, s.width, s.height, s.properties
-        });
+        if (idx > 0 && idx < snaps.size() && snaps[idx].id != 0u) {
+            picked_ids.insert(snaps[idx].id);
+        }
+    }
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (size_t k = 1; k < snaps.size(); ++k) {
+            const auto& s = snaps[k];
+            if (s.id != 0u && picked_ids.count(s.id) == 0u &&
+                s.parent_id != 0u && picked_ids.count(s.parent_id) != 0u) {
+                picked_ids.insert(s.id);
+                grew = true;
+            }
+        }
+    }
+    std::unordered_map<uint32_t, int32_t> child_tab_page;
+    for (const auto& s : snaps) {
+        if (!s.has_tab_child_ids || s.child_ids.empty()) continue;
+        int32_t page = 0;
+        for (uint32_t cid : s.child_ids) {
+            if (cid == 0u) ++page;
+            else child_tab_page[cid] = page;
+        }
+    }
+
+    // 父容器优先拓扑序入剪贴板，保证粘贴时先建容器再建子组件
+    std::vector<size_t> picked_indices;
+    for (size_t k = 1; k < snaps.size(); ++k) {
+        if (picked_ids.count(snaps[k].id) != 0u) picked_indices.push_back(k);
+    }
+    app.designer_clipboard.clear();
+    std::unordered_set<uint32_t> emitted;
+    std::vector<bool> done(picked_indices.size(), false);
+    for (size_t pass = 0; pass < picked_indices.size(); ++pass) {
+        bool progressed = false;
+        const bool force = (pass + 1 == picked_indices.size());
+        for (size_t i = 0; i < picked_indices.size(); ++i) {
+            if (done[i]) continue;
+            const auto& s = snaps[picked_indices[i]];
+            const bool parent_in_clip = (s.parent_id != 0u && picked_ids.count(s.parent_id) != 0u);
+            if (parent_in_clip && !force && emitted.count(s.parent_id) == 0u) continue;
+            done[i] = true;
+            progressed = true;
+            emitted.insert(s.id);
+            DesignerClipUnit cu;
+            cu.orig_id = s.id;
+            cu.orig_parent_id = s.parent_id;
+            cu.data_type = s.data_type;
+            cu.name = s.name;
+            cu.left = s.left;
+            cu.top = s.top;
+            cu.width = s.width;
+            cu.height = s.height;
+            cu.properties = s.properties;
+            cu.tag = s.tag;
+            cu.visible = s.visible;
+            cu.disabled = s.disabled;
+            cu.cursor_data = s.cursor_data;
+            if (auto pit = child_tab_page.find(s.id); pit != child_tab_page.end()) {
+                cu.tab_page = pit->second;
+            }
+            app.designer_clipboard.push_back(std::move(cu));
+        }
+        if (!progressed && !force) {
+            bool any_left = false;
+            for (bool d : done) if (!d) { any_left = true; break; }
+            if (!any_left) break;
+            pass = picked_indices.size() - 2u;
+        }
     }
     if (app.designer_clipboard.empty()) return false;
     const size_t n = app.designer_clipboard.size();
@@ -521,32 +587,81 @@ bool Win32DesignerProvider::paste(IdeApp& app) const {
     {
         const auto cur_sel = current_designer_child_selection(app);
         const auto& live = units(app);
+        const uint32_t root_id = live.empty() ? 0u : live.front().id;
         if (cur_sel.size() == 1u && cur_sel.front() > 0u && cur_sel.front() < live.size() &&
             app.fne_host.is_unit_type_container(live[cur_sel.front()].data_type)) {
             paste_parent_id = live[cur_sel.front()].id;
+        } else if (!cur_sel.empty()) {
+            // 若当前选中项同属于某个容器，直接复制粘贴时留在同一容器内（点击窗体空白再粘贴则落到主窗体）
+            uint32_t shared_parent = 0u;
+            bool same = true;
+            for (size_t idx : cur_sel) {
+                if (idx == 0u || idx >= live.size()) { same = false; break; }
+                const uint32_t pid = live[idx].parent_id;
+                if (pid == 0u || pid == root_id) { same = false; break; }
+                if (shared_parent == 0u) shared_parent = pid;
+                else if (shared_parent != pid) { same = false; break; }
+            }
+            if (same && shared_parent != 0u) {
+                for (size_t k = 1; k < live.size(); ++k) {
+                    if (live[k].id == shared_parent &&
+                        app.fne_host.is_unit_type_container(live[k].data_type)) {
+                        paste_parent_id = shared_parent;
+                        break;
+                    }
+                }
+            }
         }
+    }
+    std::unordered_set<uint32_t> clip_ids;
+    for (const auto& cu : app.designer_clipboard) {
+        if (cu.orig_id != 0u) clip_ids.insert(cu.orig_id);
     }
     core::DesignerFormState before_st;
     const bool has_before = capture_undo(app, "粘贴组件", before_st);
-    std::vector<size_t> added_indices;
+    std::unordered_map<uint32_t, uint32_t> old_to_new_id;
+    std::vector<size_t> top_added_indices;
+    std::vector<size_t> all_added_indices;
     for (auto& cu : app.designer_clipboard) {
-        cu.left += 16;
-        cu.top  += 16;
+        const bool has_clip_parent =
+            (cu.orig_parent_id != 0u && clip_ids.count(cu.orig_parent_id) != 0u);
+        if (!has_clip_parent) {
+            cu.left += 16;
+            cu.top  += 16;
+        }
+        uint32_t pid = 0u;
+        if (!app.fne_host.is_unit_type_function_provider(cu.data_type)) {
+            if (has_clip_parent) {
+                auto mit = old_to_new_id.find(cu.orig_parent_id);
+                pid = (mit != old_to_new_id.end()) ? mit->second : paste_parent_id;
+            } else {
+                pid = paste_parent_id;
+            }
+        }
+        EdkFneHost::UnitBaseProps bp;
+        bp.tag = cu.tag;
+        bp.visible = cu.visible;
+        bp.disabled = cu.disabled;
+        bp.cursor_data = cu.cursor_data;
+        bp.tab_page = has_clip_parent ? cu.tab_page : -1;
         std::string err;
-        const uint32_t pid = app.fne_host.is_unit_type_function_provider(cu.data_type) ? 0u : paste_parent_id;
-        if (app.fne_host.add_unit_with_data(cu.data_type, "", cu.left, cu.top,
-                                            std::max<int32_t>(8, cu.width),
-                                            std::max<int32_t>(8, cu.height),
-                                            cu.properties, err, pid)) {
-            added_indices.push_back(units(app).size() - 1u);
+        if (app.fne_host.add_unit_with_data(cu.data_type, cu.name, cu.left, cu.top,
+                                            std::max<int32_t>(1, cu.width),
+                                            std::max<int32_t>(1, cu.height),
+                                            cu.properties, err, pid, &bp)) {
+            const size_t new_idx = units(app).size() - 1u;
+            if (cu.orig_id != 0u) old_to_new_id[cu.orig_id] = units(app)[new_idx].id;
+            all_added_indices.push_back(new_idx);
+            if (!has_clip_parent) top_added_indices.push_back(new_idx);
         }
     }
-    if (added_indices.empty()) return false;
+    if (all_added_indices.empty()) return false;
+    const auto& sel_added = top_added_indices.empty() ? all_added_indices : top_added_indices;
     if (has_before) push_captured_designer_undo(app, std::move(before_st));
     mark_active_form_tab_unsaved(app);
-    select_designer_units(app, added_indices, added_indices.front());
+    select_designer_units(app, sel_added, sel_added.front());
     refresh_designer_frame(app);
-    const std::string msg = "已粘贴 " + std::to_string(added_indices.size()) + " 个组件到设计窗";
+    const std::string msg = "已粘贴 " + std::to_string(all_added_indices.size()) + " 个组件到设计窗";
     log_out(app, ALG_CONSOLE_INFO, msg);
     sync_status_and_title(app, msg.c_str());
     return true;

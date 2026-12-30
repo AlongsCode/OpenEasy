@@ -168,10 +168,18 @@ public:
                           const std::string& title_utf8);
     bool add_unit_by_type(uint32_t data_type, int32_t x, int32_t y, int32_t w, int32_t h,
                           std::string& out_error, uint32_t parent_id = 0);
+    struct UnitBaseProps {
+        std::string          tag;
+        bool                 visible = true;
+        bool                 disabled = false;
+        std::vector<uint8_t> cursor_data;
+        int32_t              tab_page = -1;
+    };
     bool add_unit_with_data(uint32_t data_type, const std::string& preferred_name,
                             int32_t x, int32_t y, int32_t w, int32_t h,
                             const std::vector<uint8_t>& prop_blob,
-                            std::string& out_error, uint32_t parent_id = 0);
+                            std::string& out_error, uint32_t parent_id = 0,
+                            const UnitBaseProps* base_props = nullptr);
     struct UnitMoveSpec {
         size_t  unit_index = 0;
         int32_t left = 0;

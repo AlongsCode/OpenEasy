@@ -239,10 +239,17 @@ struct DesignerCanvasState {
 };
 
 struct DesignerClipUnit {
+    uint32_t             orig_id = 0;
+    uint32_t             orig_parent_id = 0;
     uint32_t             data_type = 0;
     std::string          name;
     int32_t              left = 0, top = 0, width = 0, height = 0;
     std::vector<uint8_t> properties;
+    std::string          tag;
+    bool                 visible = true;
+    bool                 disabled = false;
+    std::vector<uint8_t> cursor_data;
+    int32_t              tab_page = -1;
 };
 
 struct PropGridRowBinding {

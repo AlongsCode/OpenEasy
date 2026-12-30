@@ -125,8 +125,12 @@ Command ToCommand(const std::string& text) {
         return Command::ExportEz;
     if (text == "doctor")
         return Command::Doctor;
+    if (text == "mcp")
+        return Command::Mcp;
     if (text == "version")
         return Command::Version;
+    if (text == "help")
+        return Command::Help;
     return Command::None;
 }
 
@@ -134,6 +138,27 @@ Command ToCommand(const std::string& text) {
 
 std::expected<CommandLine, Diagnostic> ParseCommandLine(
     const std::vector<std::string>& args) {
+    // 优先处理 `easycl help [subcommand]` 与 `easycl <subcommand> --help/-h`
+    if (!args.empty()) {
+        if (args.front() == "help") {
+            CommandLine line;
+            line.command = Command::Help;
+            if (args.size() >= 2 && !args[1].empty() && args[1][0] != '-') {
+                line.commandText = args[1];
+            }
+            return line;
+        }
+        for (const auto& a : args) {
+            if (a == "-h" || a == "--help") {
+                CommandLine line;
+                line.command = Command::Help;
+                if (!args.front().empty() && args.front()[0] != '-') {
+                    line.commandText = args.front();
+                }
+                return line;
+            }
+        }
+    }
     const bool isExportEz = !args.empty() && args.front() == "export-ez";
     cxxopts::Options parser = MakeParser(
         std::ranges::find(args, "--linux-x64") != args.end(), isExportEz);
@@ -154,6 +179,7 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     CommandLine line;
     if (parsed["help"].as<bool>()) {
         line.command = Command::Help;
+        line.commandText = parsed["command"].as<std::string>();
         return line;
     }
 
@@ -213,10 +239,10 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     line.command = ToCommand(line.commandText);
     if (line.command == Command::None)
         return std::unexpected(MakeError("C0002", "未知命令：" + line.commandText +
-                                                       "（可用：compile / doctor / export-ez / outline / source / search / "
-                                                       "dump / check / info / ast / refs / "
-                                                       "scan / reach / merge / version）"));
-    if (line.command != Command::Version && line.command != Command::Doctor && line.source.empty())
+                                                       "（可用：compile / check / doctor / mcp / export-ez / outline / source / search / "
+                                                       "dump / info / ast / refs / scan / reach / merge / version / help）"));
+    if (line.command != Command::Version && line.command != Command::Doctor &&
+        line.command != Command::Mcp && line.source.empty())
         return std::unexpected(MakeError("C0003", "命令 " + line.commandText + " 需要源文件（.e）、.eproj 清单或 e26 工程目录"));
     if (line.command == Command::ExportEz) {
         if (!destPositional.empty() && !line.output.empty())
@@ -289,8 +315,11 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
         return std::unexpected(MakeError("C0005", "--source-origin 用于 compile/check 和非空工程路径"));
     if (line.staticLink && !targetAware)
         return std::unexpected(MakeError("C0005", "--static 用于 compile/check/reach"));
-    if (!line.toolchain.empty() && !targetAware && line.command != Command::ExportEz && line.command != Command::Doctor)
-        return std::unexpected(MakeError("C0005", "--toolchain 用于 compile/check/reach/export-ez/doctor"));
+    if (!line.toolchain.empty() && !targetAware && line.command != Command::ExportEz &&
+        line.command != Command::Doctor && line.command != Command::Mcp &&
+        line.command != Command::Outline && line.command != Command::Source &&
+        line.command != Command::Search)
+        return std::unexpected(MakeError("C0005", "--toolchain 用于 compile/check/reach/export-ez/outline/source/search/doctor/mcp"));
     if (line.command == Command::Compile && line.output.empty())
         return std::unexpected(MakeError("C0003", "compile 需要 -o 指定输出文件"));
     if (line.command != Command::Compile && line.command != Command::ExportEz && !line.output.empty())
@@ -329,29 +358,122 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     return line;
 }
 
-std::string UsageText() {
-    cxxopts::Options parser = MakeParser();
-    return "easycl " + std::string(kVersion) + " —— 易语言编译器（重写版）\n\n"
-           "命令:\n"
-           "  easycl compile <file.e|file.eproj|ez_dir> -o <out.exe|out.dll|out.ec|out.epk|out.so|out.aar>  按目标架构编译\n"
-           "  easycl export-ez <file.e> <out.eproj|out_dir>                将 .e 工程导出为 e26 工程（*.eproj + .ez 源码）\n"
-           "  easycl outline <file.e> [--json] [--merge-modules]           AI/CLI 工程大纲（程序集/类/子程序/窗体/声明）\n"
-           "  easycl source  <file.e> [--assembly <名|id>] [--handler <名|id>] [--forms] [--json] [--merge-modules]\n"
-           "                                                               导出可读易语言源码文本或结构化 JSON\n"
-           "  easycl search  <file.e> -q <文本> [--json] [--merge-modules] 全文检索源码、注释与声明符号\n"
-           "  easycl dump  <file.e> [--tables] [-v]   打印段链；--tables 解析声明表\n"
-           "  easycl info  <file.e> [-v]             打印工程配置/用户信息/入口/统计\n"
-           "  easycl ast   <file.e> --handler <名字|id> [--merge-modules]  打印子程序语句流\n"
-           "  easycl refs  <file.e> --handler <name|id>   list static call sites\n"
-           "  easycl scan  <file.e> [-v]             全量解码语句流，报告失败\n"
-           "  easycl ir    <file.e> [--handler <名字|id>] [--merge-modules]  打印共享发射操作流\n"
-           "  easycl reach <file.e> [-v] [--merge-modules]  可达性分析（入口/事件/类模型）\n"
-           "  easycl merge <file.e> [-v]             易模块签名声明 → 模块真实声明合并分析\n"
-           "  easycl check <file.e|file.eproj|ez_dir> [--merge-modules]  校验归档/e26 工程与语义\n"
-           "  easycl version                         打印版本\n\n"
-           "  --merge-modules：check/ast/ir/reach 先把宿主里的易模块签名声明换成 .ec 里的真实声明\n"
-           "                   （按需加载模块；默认关闭，行为与基线一致）\n\n" +
-           parser.help();
+std::string UsageText(std::string_view topic) {
+    const std::string header = "easycl " + std::string(kVersion) + " —— OpenEasy 易语言 / e26 编译器\n\n";
+    if (topic == "compile") {
+        return header +
+               "用法:\n"
+               "  easycl compile <file.e|file.eproj|ez_dir> -o <输出文件> [选项]\n\n"
+               "目标架构（默认 Windows x86 动态链接）:\n"
+               "  --x64                     Windows x64（默认动态链接；配 --static 静态链接）\n"
+               "  --static                  静态链接（x86 / --x64）\n"
+               "  --static-lib              编译为静态库归档（Windows .lib / Linux·Android .a，仅导出公开子程序）\n"
+               "  --linux-x64               Linux x64 (glibc 2.28) 静态交叉链接\n"
+               "  --android-arm64           Android arm64-v8a .so / .aar (API 28)\n"
+               "  --android-x64             Android x86_64 .so / .aar (API 28)\n"
+               "  --android-armv7a          Android armeabi-v7a .so / .aar (API 28)\n\n"
+               "常用编译选项:\n"
+               "  -o, --output <路径>       输出文件（.exe / .dll / .ec / .epk / .so / .aar / .lib / .a）\n"
+               "  --toolchain <目录>        指定 OpenEasy 安装根目录（含 libs/ 与 tools/）\n"
+               "  --debug                   生成 IDE 调试载体与同名 .debug.bin 源码映射\n"
+               "  --source-debug [令牌]     启用源码调试（Linux 无参，Android 需 32 位十六进制令牌）\n"
+               "  --icon <路径>             覆盖 EXE 图标（.ico）\n"
+               "  --manifest <路径>         指定 EXE 清单文件；--no-manifest 不写清单\n"
+               "  --nxcompat / --no-nxcompat 启用或关闭 Windows PE DEP/NX（默认开启）\n"
+               "  --entry-preference <1|2>  启动入口优先级（1 窗口，2 子程序）\n"
+               "  --noise-level <0..10>     原生代码噪声等级\n"
+               "  --password <密码>         加密源码（WTLE）访问密码\n"
+               "  --module-password <名=密> 加密易模块密码（可重复）\n"
+               "  --protect-password <密码> 编译加密 .ec/.epk 的保护密码；--protect-hint <提示>\n"
+               "  --max-errors <N>          错误显示上限（默认 20，-v 全部）；--max-warnings <N>\n"
+               "  --no-bounds-check / --no-check-byref / --no-dll-stack-check / --no-check-dead-loop\n";
+    }
+    if (topic == "check") {
+        return header +
+               "用法:\n"
+               "  easycl check <file.e|file.eproj|ez_dir> [选项]\n\n"
+               "常用选项:\n"
+               "  --toolchain <目录>        指定 OpenEasy 安装根目录\n"
+               "  --x64 / --linux-x64 / --android-arm64 / --android-x64 / --android-armv7a\n"
+               "  --static                  按静态链接目标校验\n"
+               "  --merge-modules           先将宿主易模块签名声明合并为 .ec 真实声明\n"
+               "  --max-errors <N>          错误显示上限（默认 20）；--max-warnings <N>\n"
+               "  -v, --verbose             输出全部错误与警告\n"
+               "  --password <密码>         加密源码访问密码；--module-password <名=密>\n"
+               "  --lenient-archive         归档校验不通过时仅告警\n";
+    }
+    if (topic == "mcp") {
+        return header +
+               "用法:\n"
+               "  easycl mcp [--toolchain <OpenEasy安装根目录>]\n\n"
+               "说明:\n"
+               "  以标准 MCP stdio（JSON-RPC 2.0，兼容换行分隔与 Content-Length 帧）启动 OpenEasy MCP 服务端，\n"
+               "  供 Cursor / Claude Code / Codex / Antigravity 等外部 AI 工具直接接入。\n\n"
+               "暴露工具:\n"
+               "  openeasy_doctor           诊断工具链与支持库就绪状态\n"
+               "  openeasy_list_libraries   列出已安装支持库及是否自带 SKILL.md\n"
+               "  openeasy_search_sdk       检索离线 lib.meta.json（命令/类型/方法/常量/扩展属性）并附带 relatedSkills\n"
+               "  openeasy_list_skills      列出通用 AI 技能（ai/skills）与支持库避坑技能（libs/*/SKILL.md）\n"
+               "  openeasy_read_skill       读取完整 SKILL.md 文档（支持技能名或支持库短名）\n"
+               "  openeasy_outline          读取工程结构大纲\n"
+               "  openeasy_source           导出可读易语言源码\n"
+               "  openeasy_search           全文检索工程源码、注释与声明\n"
+               "  openeasy_check            执行工程语义与类型校验\n"
+               "  openeasy_compile          编译工程产物\n\n"
+               "客户端 mcp.json 配置示例:\n"
+               "  {\"mcpServers\":{\"openeasy\":{\"command\":\"easycl.exe\",\"args\":[\"mcp\"]}}}\n";
+    }
+    if (topic == "outline" || topic == "source" || topic == "search") {
+        return header +
+               "用法:\n"
+               "  easycl outline <file.e|file.eproj> [--json] [--merge-modules]\n"
+               "  easycl source  <file.e|file.eproj> [--assembly <名|id>] [--handler <名|id>] [--forms] [--json] [--merge-modules]\n"
+               "  easycl search  <file.e|file.eproj> -q <关键字> [--json] [--merge-modules]\n\n"
+               "说明:\n"
+               "  面向 CLI 与 AI Agent 的结构化源码阅读与检索命令，支持 --json 输出 UTF-8 JSON。\n";
+    }
+    if (topic == "export-ez") {
+        return header +
+               "用法:\n"
+               "  easycl export-ez <file.e> <out.eproj|out_dir> [--toolchain <目录>] [--password <密码>]\n\n"
+               "说明:\n"
+               "  将传统二进制 .e 工程导出为纯文本 UTF-8 e26 工程（*.eproj + *.ez 源码目录）。\n";
+    }
+    if (topic == "doctor") {
+        return header +
+               "用法:\n"
+               "  easycl doctor [--toolchain <目录>]\n\n"
+               "说明:\n"
+               "  诊断安装根目录、ERT 核心库、Clang/LLD、MSVC/WinSDK、Linux glibc sysroot、Android JDK/NDK 与 Git 就绪状态。\n";
+    }
+    return header +
+           "用法:\n"
+           "  easycl <command> [source.e|file.eproj|ez_dir] [options]\n"
+           "  easycl help <command>                  查看指定子命令详细帮助（如 easycl help compile / easycl mcp --help）\n\n"
+           "核心命令:\n"
+           "  compile   <工程> -o <输出> [目标选项]  按目标架构编译（exe/dll/ec/epk/so/aar/lib/a）\n"
+           "  check     <工程> [选项]                校验归档/e26 工程与语义类型\n"
+           "  doctor    [--toolchain <目录>]         诊断安装目录、支持库与各平台编译工具链状态\n"
+           "  mcp       [--toolchain <目录>]         启动标准 stdio MCP 服务端（供外部 AI 工具接入）\n"
+           "  export-ez <file.e> <out.eproj|dir>     将二进制 .e 工程导出为纯文本 e26 工程\n"
+           "  version                                打印编译器版本\n\n"
+           "源码阅读与分析命令（支持 --merge-modules 合并 .ec 模块真实声明）:\n"
+           "  outline   <工程> [--json]              输出工程大纲（程序集/类/子程序/窗体/声明）\n"
+           "  source    <工程> [--assembly ...] [--handler ...] [--forms] [--json]\n"
+           "                                         导出可读易语言源码文本或结构化 JSON\n"
+           "  search    <工程> -q <关键字> [--json]  全文检索源码、注释与声明符号\n"
+           "  info      <工程> [--tables] [-v]       打印工程配置/用户信息/入口/统计\n"
+           "  dump      <工程> [--tables] [--preview N] [-v]  打印段链与声明表\n"
+           "  ast       <工程> --handler <名|id> [--hex]      打印子程序语句流\n"
+           "  refs      <工程> --handler <名|id>     列出静态调用点\n"
+           "  scan      <工程> [-v]                  全量解码语句流并报告失败\n"
+           "  reach     <工程> [-v]                  可达性分析（入口/事件/类模型）\n"
+           "  merge     <工程> [-v]                  易模块签名声明 → 模块真实声明合并分析\n\n"
+           "常用选项分组（完整说明请运行 easycl help compile）:\n"
+           "  目标架构:   --x64 | --static | --static-lib | --linux-x64 | --android-arm64 | --android-x64 | --android-armv7a\n"
+           "  路径与产物: -o/--output <文件> | --toolchain <目录> | --icon <ico> | --manifest <xml> | --no-manifest\n"
+           "  调试与安全: --debug | --source-debug [令牌] | --nxcompat / --no-nxcompat | --password <密码> | --module-password <名=密>\n"
+           "  检查与输出: -v/--verbose | --max-errors <N> | --max-warnings <N> | --merge-modules | --json | -h/--help\n";
 }
 
 }  // namespace easyc::config

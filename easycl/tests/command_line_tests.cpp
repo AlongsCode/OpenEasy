@@ -128,7 +128,7 @@ void TestInvalidCombinationsAndErrorCodes() {
         {"compile", "c.e", "--android-x64", "--android-arm64", "-o", "c.so"},
         {"compile", "c.e", "--android-armv7a", "--android-arm64", "-o", "c.so"},
         {"compile", "c.e", "--android-armv7a", "--x64", "-o", "c.so"},
-        {"source", "b.e", "--toolchain", "tc"},
+        {"info", "b.e", "--toolchain", "tc"},
         {"check", "a.e", "--max-errors=-1"},
         {"check", "a.e", "--max-warnings=1x"},
         {"dump", "a.e", "--max-errors=0"},

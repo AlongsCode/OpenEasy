@@ -183,7 +183,7 @@ add_library(easyc_driver STATIC
 set_property(SOURCE src/codegen/driver/static_link.cpp APPEND PROPERTY OBJECT_DEPENDS "${EASYCL_DYN_HEADER}")
 target_include_directories(easyc_driver PRIVATE src resources src/codegen "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(easyc_driver PUBLIC easyc_core PRIVATE easyc_codegen ole32 advapi32)
-add_executable(easycl src/cli/main.cpp src/cli/source_export.cpp)
+add_executable(easycl src/cli/main.cpp src/cli/source_export.cpp src/cli/mcp_server.cpp)
 target_link_libraries(easycl PRIVATE easyc_driver)
 
 find_program(EASYCL_RC rc REQUIRED)

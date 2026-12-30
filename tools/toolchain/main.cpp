@@ -446,6 +446,39 @@ struct App {
     }
 };
 
+void write_cli_stdout(std::string_view data) {
+    HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+    bool attached = false;
+    if (!h || h == INVALID_HANDLE_VALUE || GetFileType(h) == FILE_TYPE_UNKNOWN) {
+        attached = AttachConsole(ATTACH_PARENT_PROCESS) != 0;
+        if (attached) {
+            SetConsoleOutputCP(CP_UTF8);
+            h = GetStdHandle(STD_OUTPUT_HANDLE);
+        }
+    }
+    if (h && h != INVALID_HANDLE_VALUE) {
+        DWORD written{};
+        WriteFile(h, data.data(), DWORD(data.size()), &written, nullptr);
+    }
+    if (attached) FreeConsole();
+}
+
+std::string toolchain_usage_utf8() {
+    return std::string(OE_PRODUCT " 工具链管理器 (easy_toolchain " OE_VERSION ")\n") +
+           "用法:\n"
+           "  easy_toolchain                                   启动图形界面检查与安装工具链\n"
+           "  easy_toolchain --check [--select <目标>] [--root <目录>]\n"
+           "                                                   命令行只读探测各平台工具链就绪状态（0=全就绪，1=存在缺失）\n"
+           "  easy_toolchain --install [--select <目标>] [--root <目录>]\n"
+           "                                                   打开界面并自动开始安装所选平台缺失组件\n"
+           "  easy_toolchain --preview <输出.png> [--root <目录>]\n"
+           "                                                   离线渲染界面预览图并退出\n"
+           "选项:\n"
+           "  --select <目标>   逗号分隔：windows,linux,android,git（--check 默认全部；界面默认 windows,git）\n"
+           "  --root <目录>     指定 OpenEasy 安装根目录（默认自动按程序位置推导）\n"
+           "  -h, --help        显示本帮助信息\n";
+}
+
 int start(int argc, wchar_t **argv) {
     App app;
     wchar_t path[32768]{};
@@ -456,6 +489,10 @@ int start(int argc, wchar_t **argv) {
     bool hasSelect = false;
     for (int i = 1; i < argc; ++i) {
         std::wstring_view arg = argv[i];
+        if (arg == L"-h" || arg == L"--help" || arg == L"/?") {
+            write_cli_stdout(toolchain_usage_utf8());
+            return 0;
+        }
         if (arg == L"--check")
             opt.check = true;
         else if (arg == L"--select" && i + 1 < argc) {
@@ -476,9 +513,7 @@ int start(int argc, wchar_t **argv) {
     if (!opt.selected || (int(opt.install) + opt.check + !opt.preview.empty() > 1)) return 2;
     app.items = scan(opt.root);
     if (opt.check) {
-        auto data = utf8(report(app.items, opt.selected, false));
-        DWORD written{};
-        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), data.data(), DWORD(data.size()), &written, nullptr);
+        write_cli_stdout(utf8(report(app.items, opt.selected, false)));
         return std::ranges::any_of(app.items,
                                    [&](auto &item) { return (item.platforms & opt.selected) && !item.ready; })
                    ? 1

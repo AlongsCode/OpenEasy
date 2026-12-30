@@ -336,6 +336,28 @@ Result process(const Options& opts, Report& report) {
 
 int wmain(int argc, wchar_t** argv) {
     using namespace migrate;
+    if (argc == 1 || (argc >= 2 && (std::wstring_view(argv[1]) == L"-h" ||
+                                    std::wstring_view(argv[1]) == L"--help" ||
+                                    std::wstring_view(argv[1]) == L"help" ||
+                                    std::wstring_view(argv[1]) == L"/?"))) {
+        SetConsoleOutputCP(CP_UTF8);
+        std::fputs(
+            "OpenEasy 旧工程升级与格式转换工具 (easy_migrate)\n\n"
+            "用法:\n"
+            "  easy_migrate inspect <工程> [--legacy-dir <旧库目录>] [--report <报告.json>]\n"
+            "      扫描旧 .e/.ec 工程的依赖、边界编码与迁移问题（只读）\n"
+            "  easy_migrate layout <工程> --legacy-dir <旧库目录> --report <布局草稿.json>\n"
+            "      生成窗口控件与属性布局映射草稿\n"
+            "  easy_migrate convert <工程> --legacy-dir <旧库目录> --target-dir <新库目录> --out <副本> [--report <报告.json>]\n"
+            "      将旧 krnln 工程转换为 ERT 工程副本（不修改原件）\n"
+            "  easy_migrate to-ez <工程> [--out <工程.eproj|新目录>] [--legacy-dir <旧库目录> --target-dir <新库目录>] [--report <报告.json>]\n"
+            "      将 .e 工程导出/升级为 e26 文本工程（*.eproj + *.ez）\n\n"
+            "选项:\n"
+            "  -h, --help      显示本帮助信息\n"
+            "说明: 正常执行子命令时 stdout 会输出结构化 UTF-8 JSON 报告。\n",
+            stdout);
+        return 0;
+    }
     Options opts;
     Report report;
     report.put(report.root, "converterVersion", "1.0");

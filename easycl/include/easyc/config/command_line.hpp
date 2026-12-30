@@ -38,8 +38,9 @@ enum class Command {
     Search,   // AI/CLI 源码与符号全文搜索（--query，支持 --json）
     ExportEz, // 将 .e 工程导出为 e26 .ez 目录工程
     Doctor,   // 诊断安装目录、支持库与各平台工具链就绪状态
+    Mcp,      // 以标准 stdio JSON-RPC 2.0 运行 OpenEasy MCP 服务端
     Version,  // 版本
-    Help,     // --help
+    Help,     // --help / help [command]
 };
 
 struct CommandLine {
@@ -103,7 +104,7 @@ struct CommandLine {
 [[nodiscard]] std::expected<CommandLine, Diagnostic> ParseCommandLine(
     const std::vector<std::string>& args);
 
-// 用法说明（标题 + cxxopts 生成的选项表）。
-[[nodiscard]] std::string UsageText();
+// 用法说明（传入子命令名可打印对应子命令的详细帮助，空串打印总览）。
+[[nodiscard]] std::string UsageText(std::string_view topic = {});
 
 }  // namespace easyc::config

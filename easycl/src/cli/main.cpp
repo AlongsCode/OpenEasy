@@ -7,6 +7,7 @@
 #include "easyc/project/ez_bridge.hpp"
 #include "eobjparse/project.hpp"
 #include "eobjparse/universal_controls.hpp"
+#include "mcp_server.hpp"
 #include "source_export.hpp"
 // easyc —— 易语言编译器（重写版）的命令行入口。
 //
@@ -2584,6 +2585,39 @@ int CommandScan(const CommandLine& line) {
 
 int CommandSourceExport(const CommandLine& line, Command cmd) {
     std::string password = line.password;
+    if (easyc::project::IsEzProjectInput(PathFromUtf8(line.source))) {
+        easyc::project::EzLoadOptions ezOpts;
+        if (!line.toolchain.empty()) {
+            ezOpts.supportLibraryDir =
+                easyc::text::WideToUtf8(easyc::codegen::SupportLibraryDirectory(line).wstring());
+        }
+        ezOpts.modulePassword = password;
+        ezOpts.modulePasswords = line.modulePasswords;
+        easyc::project::LoadedEzProject loadedEz;
+        if (!easyc::project::LoadEzProject(PathFromUtf8(line.source), loadedEz, ezOpts)) {
+            PrintEzLoadDiagnostics(loadedEz.diagnostics, line.ErrorLimit());
+            return 1;
+        }
+        easyc::cli::ExportProjectView view;
+        view.sourcePath = AbsoluteSourcePath(line.source);
+        view.charset = loadedEz.project.system.charset;
+        view.systemInfo = &loadedEz.project.system;
+        view.userInfo = &loadedEz.project.user;
+        view.model = &loadedEz.project.program;
+        view.resource = &loadedEz.project.resource;
+        view.savedNames = &loadedEz.project.names;
+        view.modules = &loadedEz.project.modules;
+        switch (cmd) {
+            case Command::Outline:
+                return easyc::cli::RunOutlineCommand(line, view);
+            case Command::Source:
+                return easyc::cli::RunSourceCommand(line, view);
+            case Command::Search:
+                return easyc::cli::RunSearchCommand(line, view);
+            default:
+                return 2;
+        }
+    }
     auto loaded = LoadProgram(line, password);
     if (!loaded)
         return 1;
@@ -2762,7 +2796,7 @@ int Run(const std::vector<std::string>& args) {
     const CommandLine& line = *parsed;
     switch (line.command) {
         case Command::Help:
-            std::cout << easyc::config::UsageText();
+            std::cout << easyc::config::UsageText(line.commandText);
             return 0;
         case Command::None:
             std::cout << easyc::config::UsageText();
@@ -2772,6 +2806,8 @@ int Run(const std::vector<std::string>& args) {
             return 0;
         case Command::Doctor:
             return CommandDoctor(line);
+        case Command::Mcp:
+            return easyc::cli::RunMcpServer(line.toolchain);
         case Command::Dump:
             easyc::SetGlobalOptions(line.options);
             return CommandDump(line);

@@ -1,4 +1,5 @@
 #include "easyc/semantics/preprocess.hpp"
+#include "easyc/semantics/macro_plugin.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -925,7 +926,20 @@ std::optional<Diagnostic> PreprocessHandlerStatements(std::vector<program::State
     const std::string label(context.label);
     for (auto& statement : statements)
         ExpandCompileTimeExpressions(statement, context);
-    return SelectReleaseStatements(statements, label, context.input);
+    if (auto err = SelectReleaseStatements(statements, label, context.input))
+        return err;
+    if (context.evaluateMacros) {
+        bool anyExpanded = false;
+        if (auto err = ExpandMacroStatements(statements, context, &anyExpanded))
+            return err;
+        if (anyExpanded) {
+            for (auto& statement : statements)
+                ExpandCompileTimeExpressions(statement, context);
+            if (auto err = SelectReleaseStatements(statements, label, context.input))
+                return err;
+        }
+    }
+    return std::nullopt;
 }
 
 }  // namespace easyc::semantics

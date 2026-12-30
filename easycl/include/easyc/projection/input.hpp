@@ -49,6 +49,8 @@ struct Input {
 
     // 源文件路径（原版会把路径写进产物；字节对拍时路径要固定，否则产物必有差异）。
     std::string sourcePath;
+    // 宏(...) 编译期插件搜索目录（按优先级排列，查找 <dir>\<插件名>.dll）。
+    std::vector<std::string> pluginSearchDirs;
     const program::SourceMap* sourceMap = nullptr;
 
     Settings settings;

@@ -1788,6 +1788,35 @@ void TestBatchRealWorldCompatibilityFixes() {
             got10161 = Has(err.what(), "10161") && Has(err.what(), "Ling");
         }
         CHECK(got10161);
+
+        // 非法插件名（路径穿越）报 10161；非常量实参报 10160
+        auto mBadName = env.makeBaseModel();
+        SetStatements(mBadName.handlers[0], {
+            CallStmt(1u, 0u, {CallExpr(672u, 0u, {TextArg("../evil")})}),
+        });
+        bool gotBadName10161 = false;
+        try {
+            const auto outB = Emit(mBadName, env.libs(), {mainId});
+            gotBadName10161 = std::ranges::any_of(outB.diagnostics, [](const auto& d) { return Has(d, "10161"); });
+        } catch (const std::exception& err) {
+            gotBadName10161 = Has(err.what(), "10161");
+        }
+        CHECK(gotBadName10161);
+
+        auto mVarArg = env.makeBaseModel();
+        constexpr u32 kLocalX = 0x250A0079u;
+        mVarArg.handlers[0].localVariables = {MakeVar(kLocalX, "x", abi::sdt_int)};
+        SetStatements(mVarArg.handlers[0], {
+            CallStmt(1u, 0u, {CallExpr(672u, 0u, {TextArg("Ling"), VarRef(kLocalX)})}),
+        });
+        bool got10160 = false;
+        try {
+            const auto outV = Emit(mVarArg, env.libs(), {mainId});
+            got10160 = std::ranges::any_of(outV.diagnostics, [](const auto& d) { return Has(d, "10160"); });
+        } catch (const std::exception& err) {
+            got10160 = Has(err.what(), "10160");
+        }
+        CHECK(got10160);
     }
 
     // 12. 置入代码仅含 mov eax, [ebp+0]; mov [ebp-4], eax 时由 MOV-only 优雅回退至影子帧；

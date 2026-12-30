@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace easycore_ide::core {
 
@@ -57,5 +59,23 @@ SymbolRenameResult rename_symbol_in_assembly_source(std::string_view source_utf8
 SymbolRenameResult rename_type_in_decl_table_source(std::string_view source_utf8,
                                                     std::string_view old_type,
                                                     std::string_view new_type);
+
+struct FormUnitRenameResult {
+    bool    changed = false;
+    int32_t event_handlers_renamed = 0;
+    int32_t ref_replacements = 0;
+    std::string source_utf8;
+    std::vector<std::pair<std::string, std::string>> renamed_handlers;
+};
+
+// 在程序集源码中同步重命名窗口组件：
+// - 所属窗口程序集内：重命名该组件的事件处理子程序（_旧名_<事件名> -> _新名_<事件名>）、
+//   裸引用（旧名.属性/方法/对象）与带窗体前缀引用（窗口名.旧名），并同步已改名事件子程序的调用点；
+// - 其他程序集内：同步重命名带窗体前缀引用（窗口名.旧名）。
+FormUnitRenameResult rename_form_unit_in_assembly_source(std::string_view source_utf8,
+                                                         std::string_view form_name,
+                                                         std::string_view old_unit_name,
+                                                         std::string_view new_unit_name,
+                                                         bool is_owner_form_assembly);
 
 } // namespace easycore_ide::core

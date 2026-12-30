@@ -1228,6 +1228,7 @@ bool apply_property(IdeApp& app, int row, const std::string& value, uint32_t col
     if (!tree.valid()) return false;
 
     uint32_t renamed_id = 0;
+    std::string renamed_old_name;
     for (auto [i, ignored_idx] : bind.targets) {
         (void)ignored_idx;
         if (i >= u.units.size()) return false;
@@ -1246,6 +1247,7 @@ bool apply_property(IdeApp& app, int row, const std::string& value, uint32_t col
             if (!identifier(value) || bind.targets.size() > 1 ||
                 std::ranges::any_of(u.units, [&](const auto& other) { return other.id != u.units[i].id && other.name == value; }))
                 return fail(app, "组件名称无效或重复");
+            renamed_old_name = u.units[i].name;
             tree.set(obj, "name", value);
             renamed_id = u.units[i].id;
         } else if ((is_window || cur_tag == "page_host") && prop_key == "initialPage") {
@@ -1370,7 +1372,14 @@ bool apply_property(IdeApp& app, int row, const std::string& value, uint32_t col
     }
 
     if (!commit_layout(app, tree.serialize(), "修改属性", nullptr, nullptr, renamed_id, value)) return false;
-    if (renamed_id) refresh_prop_target_combo(app, app.selected_live_unit);
+    if (renamed_id) {
+        if (app.active_form_index >= 0 && !renamed_old_name.empty() && renamed_old_name != value) {
+            (void)synchronize_renamed_form_unit(
+                app, static_cast<size_t>(app.active_form_index), renamed_id, renamed_old_name, value);
+        }
+        refresh_prop_target_combo(app, app.selected_live_unit);
+        refresh_prop_event_combo(app);
+    }
     else populate_fne_property_grid(app, app.selected_live_unit);
     refresh_locate_toolbar(app);
     return true;

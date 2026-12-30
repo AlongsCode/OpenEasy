@@ -122,6 +122,8 @@ struct CoreUnitRecord {
     unit_id: u32,
     in_design_mode: bool,
     kind_tag: u32,
+    is_container: bool,
+    initial_parent: usize,
     state_ptr: usize,
     msg_handler: Option<UnitMsgHandler>,
     wants_dialog_key: Option<UnitWantsKeyFn>,
@@ -138,10 +140,33 @@ struct DispatchSnapshot {
     unit_id: u32,
     in_design_mode: bool,
     kind_tag: u32,
+    is_container: bool,
     state_ptr: *mut c_void,
     msg_handler: Option<UnitMsgHandler>,
     wants_dialog_key: Option<UnitWantsKeyFn>,
     has_reflect_guard: bool,
+}
+
+#[inline]
+fn default_is_container(tag: u32) -> bool {
+    tag == kind_tag::WIN_FORM
+}
+
+#[inline]
+fn capture_initial_parent(hwnd: Handle) -> usize {
+    #[cfg(windows)]
+    {
+        if hwnd.is_null() {
+            0
+        } else {
+            unsafe { w32::GetParent(hwnd) as usize }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        0
+    }
 }
 
 #[derive(Default)]
@@ -264,6 +289,7 @@ unsafe extern "system" fn core_common_subclass_proc(
             unit_id: rec.unit_id,
             in_design_mode: rec.in_design_mode,
             kind_tag: rec.kind_tag,
+            is_container: rec.is_container,
             state_ptr: rec.state_ptr as *mut c_void,
             msg_handler: rec.msg_handler,
             wants_dialog_key: rec.wants_dialog_key,
@@ -287,6 +313,15 @@ unsafe extern "system" fn core_common_subclass_proc(
             snap.form_id = pf;
             snap.unit_id = pu;
             snap.in_design_mode = pd;
+        }
+    }
+
+    // 0. Unified container reflection + runtime SetParent forwarding for any unit marked with
+    //    `DataTypeState::CONTAINER` (0x80) that lacks a built-in `msg_handler` (e.g., third-party
+    //    FNE containers; built-in containers invoke `handle_container_reflect` in their handler).
+    if snap.is_container && snap.msg_handler.is_none() {
+        if let Some(lr) = ui_common::handle_container_reflect(hwnd, msg, wparam, lparam) {
+            return lr;
         }
     }
 
@@ -539,6 +574,8 @@ pub fn register_native_unit<T>(
                 unit_id,
                 in_design_mode,
                 kind_tag: tag,
+                is_container: default_is_container(tag),
+                initial_parent: capture_initial_parent(hwnd),
                 state_ptr: state_raw as usize,
                 msg_handler,
                 wants_dialog_key,
@@ -655,6 +692,33 @@ pub fn bind_foreign_unit_id(
         None,
         None,
     )
+}
+
+/// Marks whether a live `HUNIT` acts as a container (`DataTypeState::CONTAINER` / `0x80`),
+/// enabling unified container message reflection and `SetParent` notification forwarding.
+pub fn set_unit_is_container(hunit: HUnit, is_container: bool) {
+    if hunit == 0 {
+        return;
+    }
+    let mut g = registry().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(rec) = g.live.get_mut(&hunit) {
+        rec.is_container = is_container;
+    }
+}
+
+/// Returns the initial parent `HWND` recorded when `hwnd` was registered in `ui_host`.
+pub fn initial_parent_of_hwnd(hwnd: Handle) -> Handle {
+    if hwnd.is_null() {
+        return ptr::null_mut();
+    }
+    let g = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(&hunit) = g.by_hwnd.get(&(hwnd as usize)) else {
+        return ptr::null_mut();
+    };
+    g.live
+        .get(&hunit)
+        .map(|rec| rec.initial_parent as Handle)
+        .unwrap_or(ptr::null_mut())
 }
 
 /// Updates adaptive reflection guards after `SetParent` reparenting (`WM_SHOWWINDOW` / `置父窗口`).
@@ -919,6 +983,8 @@ pub fn create_from_hwnd_with_meta(hwnd: Handle, meta: Option<ForeignUnitMeta>) -
                 unit_id,
                 in_design_mode,
                 kind_tag: kind_tag::FOREIGN,
+                is_container: false,
+                initial_parent: capture_initial_parent(hwnd),
                 state_ptr: 0,
                 msg_handler: None,
                 wants_dialog_key: None,
@@ -1088,6 +1154,9 @@ pub fn attach_cwnd_object(hwnd: Handle, hunit: HUnit) -> bool {
             return false;
         }
         rec.hwnd = raw;
+        if rec.initial_parent == 0 {
+            rec.initial_parent = capture_initial_parent(hwnd);
+        }
         unsafe {
             (*rec.wrapper.0).set_hwnd(raw);
         }

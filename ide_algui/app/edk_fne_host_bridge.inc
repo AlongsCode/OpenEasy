@@ -290,6 +290,8 @@ struct FneBridgeImpl {
     bool     has_rendered_frame = false;
 
     std::string                                        core_path_utf8;
+    std::wstring                                       staged_run_dir;
+    std::wstring                                       staged_exe_path;
     std::unordered_map<uint32_t, BridgedFormCache>     forms;
 
     ~FneBridgeImpl() { shutdown(true); }
@@ -394,7 +396,10 @@ struct FneBridgeImpl {
             return false;
         }
 
-        // JobObject 沙盒限制：随宿主退出、禁止派生子进程（ACTIVE_PROCESS=1）、512MB 内存上限、禁止访问宿主剪贴板/桌面
+        // JobObject 沙盒限制：随宿主退出、512MB 单进程内存上限；
+        // 探测沙盒严格禁止派生子进程（ACTIVE_PROCESS=1）及访问宿主剪贴板/桌面；
+        // 交互设计宿主仅加载用户已授信支持库，放宽至有界上限（ACTIVE_PROCESS=8），
+        // 以支持第三方支持库外部属性编辑器（如 ExuiAttributeEditor.exe）受控启动并在宿主退出时一并回收。
         sandboxed = false;
         job = ::CreateJobObjectW(nullptr, nullptr);
         if (job) {
@@ -403,7 +408,7 @@ struct FneBridgeImpl {
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
                 JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
                 JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-            jeli.BasicLimitInformation.ActiveProcessLimit = 1;
+            jeli.BasicLimitInformation.ActiveProcessLimit = is_probe_only ? 1u : 8u;
             jeli.ProcessMemoryLimit = 512u * 1024u * 1024u;
             if (::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
                 sandboxed = true;
@@ -424,7 +429,38 @@ struct FneBridgeImpl {
             }
         }
 
-        std::wstring cmd = L"\"" + exe + L"\" --pipe \"" + pipe_name + L"\" --shm \"" + shm_name + L"\"";
+        std::wstring launch_exe = exe;
+        bool staged_exe_dir = false;
+        if (!is_probe_only) {
+            // 为交互式设计宿主准备独立临时运行目录（仅含宿主可执行文件硬链接/拷贝），
+            // 使依赖 <宿主运行目录>\lib\<库名>\... 的第三方支持库插件（如 ExuiPlugin.dll ->
+            // ExuiAttributeEditor.exe）可在任意支持库目录布局（libs/、libs/<pkg>/native/win32/、
+            // 外置 lib/、工程目录）及只读安装目录下零污染解析伴生编辑器。
+            wchar_t tmp_buf[MAX_PATH]{};
+            const DWORD tmp_len = ::GetTempPathW(MAX_PATH, tmp_buf);
+            if (tmp_len > 0 && tmp_len < MAX_PATH) {
+                namespace fs = std::filesystem;
+                const fs::path run_dir = fs::path(tmp_buf) /
+                    (L"easy_fne_run_" + std::to_wstring(pid) + L"_" + std::to_wstring(inst));
+                if (::CreateDirectoryW(run_dir.c_str(), nullptr) || ::GetLastError() == ERROR_ALREADY_EXISTS) {
+                    const fs::path dst_exe = run_dir / fs::path(exe).filename();
+                    if (::CreateHardLinkW(dst_exe.c_str(), exe.c_str(), nullptr) != FALSE ||
+                        ::CopyFileW(exe.c_str(), dst_exe.c_str(), FALSE) != FALSE) {
+                        staged_run_dir = run_dir.wstring();
+                        staged_exe_path = dst_exe.wstring();
+                        launch_exe = staged_exe_path;
+                        staged_exe_dir = true;
+                    } else {
+                        ::RemoveDirectoryW(run_dir.c_str());
+                    }
+                }
+            }
+        }
+
+        std::wstring cmd = L"\"" + launch_exe + L"\" --pipe \"" + pipe_name + L"\" --shm \"" + shm_name + L"\"";
+        if (staged_exe_dir) {
+            cmd += L" --staged-exe-dir";
+        }
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -641,6 +677,31 @@ struct FneBridgeImpl {
         if (shm) {
             ::CloseHandle(shm);
             shm = nullptr;
+        }
+        if (!staged_run_dir.empty()) {
+            // 仅对直接子项调用 RemoveDirectoryW 解除目录联接，绝不递归遍历联接目标目录
+            const std::wstring lib_dir = staged_run_dir + L"\\lib";
+            WIN32_FIND_DATAW fd{};
+            HANDLE hfind = ::FindFirstFileW((lib_dir + L"\\*").c_str(), &fd);
+            if (hfind != INVALID_HANDLE_VALUE) {
+                do {
+                    if (std::wcscmp(fd.cFileName, L".") == 0 || std::wcscmp(fd.cFileName, L"..") == 0) continue;
+                    const std::wstring child = lib_dir + L"\\" + fd.cFileName;
+                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                        ::RemoveDirectoryW(child.c_str());
+                    } else {
+                        ::DeleteFileW(child.c_str());
+                    }
+                } while (::FindNextFileW(hfind, &fd));
+                ::FindClose(hfind);
+            }
+            ::RemoveDirectoryW(lib_dir.c_str());
+            if (!staged_exe_path.empty()) {
+                ::DeleteFileW(staged_exe_path.c_str());
+            }
+            ::RemoveDirectoryW(staged_run_dir.c_str());
+            staged_run_dir.clear();
+            staged_exe_path.clear();
         }
     }
 };
@@ -2368,6 +2429,8 @@ bool EdkFneHost::invoke_customize_dialog(size_t unit_index, int32_t prop_index, 
     if (bridge_->child_pid != 0) {
         ::AllowSetForegroundWindow(bridge_->child_pid);
     }
+    // 第三方支持库可能派生独立外部属性编辑器进程（如 ExuiAttributeEditor.exe），允许其平滑置前
+    ::AllowSetForegroundWindow(ASFW_ANY);
     fb::WireWriter wr;
     wr.u32(form_id_);
     wr.u32(static_cast<uint32_t>(unit_index));

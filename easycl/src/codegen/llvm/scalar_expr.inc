@@ -393,6 +393,11 @@
         if (!a.accessors.empty() || a.receiver.size() > 1 || (!a.receiver.empty() && a.library >= libraries.size() && a.library != 0xfffe))
             throw Incomplete{};
         if (a.token == static_cast<u8>(Token::ArrayLiteralBegin)) {
+            if (a.owner != 0u && a.owner != abi::sdt_byte)
+                throw CompilationError({std::format(
+                    "错误(10044): 不能将“{} 数组”数据转换到标量数据。 {}",
+                    program::BuiltinTypeName(a.owner),
+                    currentRow ? statementLocation(currentRow->offset) : std::string())});
             string bytes;
             for (const auto &item : a.args) {
                 auto n = consoleInteger(item);
@@ -478,10 +483,19 @@
                 throw Incomplete{};
             return {u32(abi::sdt_int), to_string(desc->m_pElementBegin[a.id - 1].m_nDefault)};
         }
-        if (a.kind == Argument::Kind::UInt64)
-            return {program::WideLiteralType(a.integer), to_string(a.integer)};
+        if (a.kind == Argument::Kind::UInt64) {
+            if (a.owner == abi::sdt_int64)
+                return {static_cast<u32>(abi::sdt_int64), to_string(std::bit_cast<i64>(a.integer))};
+            return {a.owner ? a.owner : program::WideLiteralType(a.integer), to_string(a.integer)};
+        }
         if (a.kind == Argument::Kind::Boolean)
             return {static_cast<u32>(abi::sdt_bool), a.number ? "1" : "0"};
+        if (a.kind == Argument::Kind::Number && a.owner == abi::sdt_float) {
+            const double exactFloat = static_cast<double>(static_cast<float>(a.number));
+            return {static_cast<u32>(abi::sdt_float), std::format("0x{:016X}", std::bit_cast<uint64_t>(exactFloat))};
+        }
+        if (a.kind == Argument::Kind::Number && a.owner == abi::sdt_double)
+            return {static_cast<u32>(abi::sdt_double), std::format("0x{:016X}", std::bit_cast<uint64_t>(a.number))};
         if (auto i = consoleInteger(a))
             return {static_cast<u32>(abi::sdt_int), to_string(*i)};
         if (a.kind == Argument::Kind::Number || a.kind == Argument::Kind::DateTime)
@@ -524,7 +538,7 @@
                                      ? std::string(a.args.front().text.c_str())
                                      : std::string();
             throw CompilationError({std::format(
-                "错误(10161): 无法载入宏命令中所指定名称“{}”的编译器插件（当前暂不支持原版易语言外部 plugins\\*.dll 编译插件）。 {}",
+                "错误(10161): 无法载入宏命令中所指定名称“{}”的编译器插件。 {}",
                 plugin, currentRow ? statementLocation(currentRow->offset) : std::string())});
         }
         if (keyword(a, ReservedCode::FindFile)) return findFile(a.args);

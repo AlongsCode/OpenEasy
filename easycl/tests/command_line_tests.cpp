@@ -44,6 +44,8 @@ void TestValidCommandsAndOptions() {
     CHECK(comp && comp->command == Command::Compile && !comp->staticLink && comp->SourceOrigin() == "blank.e");
     const auto stat = ParseCommandLine({"compile", "blank.e", "--static", "--toolchain", "VC6", "-o", "demo.exe"});
     CHECK(stat && stat->staticLink && stat->toolchain == "VC6");
+    const auto pdir = ParseCommandLine({"compile", "blank.e", "--plugin-dir", "p1", "--plugin-dir", "p2", "-o", "demo.exe"});
+    CHECK(pdir && pdir->pluginDirs.size() == 2 && pdir->pluginDirs[0] == "p1" && pdir->pluginDirs[1] == "p2");
     const auto snap = ParseCommandLine({"compile", "s.e", "--source-origin", "项目/原.e",
                                         "--entry-preference", "2", "--noise-level=10", "-o", "o.exe"});
     CHECK(snap && snap->SourceOrigin() == "项目/原.e" && snap->options.entryPreference == 2 &&
@@ -113,6 +115,7 @@ void TestInvalidCombinationsAndErrorCodes() {
     constexpr auto kTicket = "0123456789abcdef0123456789abcdef";
     const std::vector<std::vector<std::string>> badCases = {
         {"info", "s.e", "--source-origin", "p.e"},
+        {"check", "s.e", "--plugin-dir", "p1"},
         {"compile", "s.e", "-o", "o.exe", "--entry-preference=3"},
         {"compile", "s.e", "-o", "o.exe", "--noise-level=-1"},
         {"info", "b.e", "--static"},

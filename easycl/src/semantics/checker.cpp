@@ -810,7 +810,8 @@ void CheckCallOperands(const ProgramModel& model, u16 library, u32 id, std::opti
                 using Kind = Argument::Kind;
                 return argument.kind == Kind::Number || argument.kind == Kind::Text ||
                     argument.kind == Kind::Boolean || argument.kind == Kind::DateTime ||
-                    argument.kind == Kind::UInt64;
+                    argument.kind == Kind::UInt64 || argument.kind == Kind::ByteSet ||
+                    argument.token == eobjparse::program::TokenByte(eobjparse::program::Token::ArrayLiteralBegin);
             })) {
             const std::string_view name(args.front().text.c_str());
             const auto isDigit = [](unsigned char ch) { return ch >= '0' && ch <= '9'; };
@@ -3231,12 +3232,11 @@ bool IsAlwaysCrossPlatformCompilerIntrinsic(u16 library, u32 commandId, u16 sdkR
         return false;
     using command::ReservedCode;
     using command::ReservedValue;
-    // 寻找文件依赖核心库运行时实现；置入代码为 x86 专用指令；宏为 Windows 插件机制。
-    // 其余编译器保留码（流程控制/算术/比较/数组操作/取数据类型标准尺寸/取地址/调用子程序等）
-    // 均由 easycl LLVM 后端直接跨平台生成。
+    // 寻找文件依赖核心库运行时实现；置入代码为 x86 专用指令；
+    // 宏(...) 在宿主编译期执行并折叠为常量（若返回 MDT_CODE 则展开为置入代码并在非 x86 目标拦截）；
+    // 其余编译器保留码均由 easycl LLVM 后端直接跨平台生成。
     if (reserved == ReservedValue(ReservedCode::FindFile) ||
-        reserved == ReservedValue(ReservedCode::MachineCode) ||
-        reserved == ReservedValue(ReservedCode::Macro))
+        reserved == ReservedValue(ReservedCode::MachineCode))
         return false;
     return true;
 }

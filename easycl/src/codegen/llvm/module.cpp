@@ -5,6 +5,7 @@
 #include "llvm/saved_references.hpp"
 #include "sdk/eapp_info.h"
 #include "edk/dynamic_runtime_abi.h"
+#include "easyc/semantics/macro_plugin.hpp"
 #include "easyc/util/text.hpp"
 #include "easyc/program/calls.hpp"
 #include "easyc/project/core_identity.hpp"
@@ -275,6 +276,9 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
                      const std::vector<const abi::lib_info *> &libs, bool checkBounds, EncodedProgram &p,
                      const config::TargetSpec &target, bool checkX64,
                      const std::map<u32, std::string> *epkHandlerPackages) {
+    struct MacroPluginGuard {
+        ~MacroPluginGuard() { semantics::UnloadMacroPlugins(); }
+    } macroPluginGuard;
     using namespace llvm_ir;
     const auto &system = *input.systemInfo;
     p.kind = system.target;
@@ -387,7 +391,7 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
         if (!rows)
             return bodies.emplace(method.id, MethodBody{{}, {}, std::move(rows.error()), false}).first->second;
         references.resolve(*rows,method,*owner);
-        const semantics::CompileEvalContext context{&method, owner, &input, method.name};
+        const semantics::CompileEvalContext context{&method, owner, &input, method.name, /*evaluateMacros=*/true};
         if (auto error = semantics::PreprocessHandlerStatements(*rows, context))
             return bodies.emplace(method.id, MethodBody{{}, {}, std::move(error), false}).first->second;
         // Bit 0 is ignored by native release statement dispatch; bit 2 marks an editor breakpoint.

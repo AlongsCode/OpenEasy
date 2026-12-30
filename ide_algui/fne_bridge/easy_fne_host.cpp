@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winioctl.h>
 #include <objbase.h>
 #include <commctrl.h>
 #include <shellapi.h>
@@ -28,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -279,6 +281,216 @@ struct DesignFormMap {
 };
 DesignFormMap g_empty_form_map{};
 HWND g_ide_main_hwnd = nullptr;
+// 同进程主窗口代理句柄：供支持库通过 NES_GET_MAIN_HWND 获取并执行 SetWindowLong(GWL_WNDPROC) 子类化
+// 及接收外部属性编辑器进程（如 ExuiPlugin.dll -> ExuiAttributeEditor.exe）的回传消息；
+// 跨进程的 EasyLens 主窗口句柄无法被 32 位宿主内支持库子类化。
+HWND g_host_main_proxy_hwnd = nullptr;
+constexpr wchar_t kHostMainProxyClass[] = L"EasyCoreFneMainProxy";
+
+struct StagedLibCwd {
+    std::wstring junction_dir;
+    std::wstring lib_dir;
+    std::wstring root_dir;
+};
+std::vector<StagedLibCwd> g_staged_lib_cwds;
+bool g_staged_exe_dir = false;
+
+bool create_ntfs_directory_junction(const std::wstring& junction_dir, const std::wstring& target_dir) {
+    wchar_t full_buf[4096]{};
+    const DWORD full_len = ::GetFullPathNameW(target_dir.c_str(), static_cast<DWORD>(std::size(full_buf)), full_buf, nullptr);
+    if (full_len == 0 || full_len >= std::size(full_buf)) return false;
+    std::wstring target(full_buf, full_len);
+    while (target.size() > 3 && (target.back() == L'\\' || target.back() == L'/')) {
+        target.pop_back();
+    }
+    const std::wstring sub_name = L"\\??\\" + target;
+    const std::wstring print_name = target;
+
+    if (!::CreateDirectoryW(junction_dir.c_str(), nullptr) && ::GetLastError() != ERROR_ALREADY_EXISTS) {
+        return false;
+    }
+    HANDLE h = ::CreateFileW(
+        junction_dir.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        ::RemoveDirectoryW(junction_dir.c_str());
+        return false;
+    }
+
+    const size_t sub_bytes = sub_name.size() * sizeof(wchar_t);
+    const size_t print_bytes = print_name.size() * sizeof(wchar_t);
+    const size_t data_bytes = 8u + sub_bytes + sizeof(wchar_t) + print_bytes + sizeof(wchar_t);
+    const size_t total_bytes = 8u + data_bytes;
+    std::vector<uint8_t> buf(total_bytes, 0u);
+
+    auto write_u16 = [&](size_t off, uint16_t v) { std::memcpy(buf.data() + off, &v, sizeof(v)); };
+    auto write_u32 = [&](size_t off, uint32_t v) { std::memcpy(buf.data() + off, &v, sizeof(v)); };
+    write_u32(0, IO_REPARSE_TAG_MOUNT_POINT);
+    write_u16(4, static_cast<uint16_t>(data_bytes));
+    write_u16(6, 0u);
+    write_u16(8, 0u);
+    write_u16(10, static_cast<uint16_t>(sub_bytes));
+    write_u16(12, static_cast<uint16_t>(sub_bytes + sizeof(wchar_t)));
+    write_u16(14, static_cast<uint16_t>(print_bytes));
+    std::memcpy(buf.data() + 16, sub_name.data(), sub_bytes);
+    std::memcpy(buf.data() + 16 + sub_bytes + sizeof(wchar_t), print_name.data(), print_bytes);
+
+    DWORD bytes_ret = 0;
+    const BOOL ok = ::DeviceIoControl(
+        h, FSCTL_SET_REPARSE_POINT, buf.data(), static_cast<DWORD>(buf.size()),
+        nullptr, 0, &bytes_ret, nullptr);
+    ::CloseHandle(h);
+    if (!ok) {
+        ::RemoveDirectoryW(junction_dir.c_str());
+        return false;
+    }
+    return true;
+}
+
+void cleanup_staged_lib_cwds() {
+    // 切换工作目录离开临时目录后再移除目录联接（RemoveDirectoryW 仅解除联接，不会删目标目录内容）
+    wchar_t tmp[MAX_PATH]{};
+    if (::GetTempPathW(MAX_PATH, tmp) > 0) {
+        ::SetCurrentDirectoryW(tmp);
+    }
+    for (auto it = g_staged_lib_cwds.rbegin(); it != g_staged_lib_cwds.rend(); ++it) {
+        if (!it->junction_dir.empty()) ::RemoveDirectoryW(it->junction_dir.c_str());
+        if (!it->lib_dir.empty()) ::RemoveDirectoryW(it->lib_dir.c_str());
+        if (!it->root_dir.empty()) ::RemoveDirectoryW(it->root_dir.c_str());
+    }
+    g_staged_lib_cwds.clear();
+}
+
+// 部分传统 32 位支持库（如 ExuiKrnln.fne）在 DllMain 中以相对工作目录的路径
+// `"lib\\<stem>\\..."` 载入伴生插件 DLL。加载前确保工作目录满足该约定：
+//   1. 若库位于 `<root>\\lib\\<stem>.fne`，直接切换 CWD 到 `<root>`；
+//   2. 若库位于 `libs\\`、`libs\\<pkg>\\native\\win32\\` 或工程目录且存在伴生文件，
+//      在 %TEMP% 下创建仅当前宿主进程存活的只读目录联接 `<stage>\\lib` 指向库目录并切入。
+void prepare_library_cwd_for_load(const std::wstring& fne_wpath, uint16_t slot) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path fne_path(fne_wpath);
+    const fs::path fne_dir = fne_path.parent_path();
+    const std::wstring stem = fne_path.stem().wstring();
+    if (fne_dir.empty() || stem.empty()) return;
+
+    const fs::path sibling_companion_dir = fne_dir / stem;
+    const bool has_sibling_companion_dir = fs::is_directory(sibling_companion_dir, ec) && !ec;
+    bool has_flat_companion_files = false;
+    if (!has_sibling_companion_dir) {
+        const fs::path parent_dir = fne_dir.parent_path();
+        if (!parent_dir.empty() && _wcsicmp(parent_dir.filename().c_str(), L"native") == 0) {
+            ec.clear();
+            for (const auto& entry : fs::directory_iterator(fne_dir, ec)) {
+                if (ec) break;
+                std::error_code fec;
+                if (!entry.is_regular_file(fec) || fec) continue;
+                const std::wstring ext = entry.path().extension().wstring();
+                if (_wcsicmp(ext.c_str(), L".dll") == 0 || _wcsicmp(ext.c_str(), L".exe") == 0) {
+                    has_flat_companion_files = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // 优先使用交互宿主的独立临时运行目录（--staged-exe-dir）：
+    // 将 <exe_dir>\lib\<stem> 联接到伴生目录并切 CWD 到 <exe_dir>，
+    // 同时满足支持库对相对 CWD 的 "lib\<stem>\..." 与相对宿主运行目录的 "<exe_dir>\lib\<stem>\..." 访问。
+    if (g_staged_exe_dir && (has_sibling_companion_dir || has_flat_companion_files)) {
+        wchar_t exe_buf[MAX_PATH]{};
+        const DWORD exe_len = ::GetModuleFileNameW(nullptr, exe_buf, MAX_PATH);
+        if (exe_len > 0 && exe_len < MAX_PATH) {
+            const fs::path exe_dir = fs::path(exe_buf).parent_path();
+            const fs::path lib_dir = exe_dir / L"lib";
+            if (::CreateDirectoryW(lib_dir.c_str(), nullptr) || ::GetLastError() == ERROR_ALREADY_EXISTS) {
+                const fs::path jdir = lib_dir / stem;
+                const fs::path target_dir = has_sibling_companion_dir ? sibling_companion_dir : fne_dir;
+                ::RemoveDirectoryW(jdir.c_str());
+                if (create_ntfs_directory_junction(jdir.wstring(), target_dir.wstring())) {
+                    g_staged_lib_cwds.push_back(StagedLibCwd{jdir.wstring(), lib_dir.wstring(), {}});
+                    ::SetCurrentDirectoryW(exe_dir.c_str());
+                    return;
+                }
+            }
+        }
+    }
+
+    const std::wstring dir_name = fne_dir.filename().wstring();
+    if (_wcsicmp(dir_name.c_str(), L"lib") == 0 && fne_dir.has_parent_path()) {
+        ::SetCurrentDirectoryW(fne_dir.parent_path().c_str());
+        return;
+    }
+
+    if (!has_sibling_companion_dir && !has_flat_companion_files) {
+        return;
+    }
+
+    wchar_t tmp_buf[MAX_PATH]{};
+    const DWORD tmp_len = ::GetTempPathW(MAX_PATH, tmp_buf);
+    if (tmp_len == 0 || tmp_len >= MAX_PATH) return;
+
+    const fs::path stage_root = fs::path(tmp_buf) /
+        (L"easy_fne_cwd_" + std::to_wstring(::GetCurrentProcessId()) + L"_" +
+         std::to_wstring(slot) + L"_" + std::to_wstring(g_staged_lib_cwds.size()));
+    if (!::CreateDirectoryW(stage_root.c_str(), nullptr) && ::GetLastError() != ERROR_ALREADY_EXISTS) {
+        return;
+    }
+
+    if (has_sibling_companion_dir) {
+        const fs::path jdir = stage_root / L"lib";
+        if (create_ntfs_directory_junction(jdir.wstring(), fne_dir.wstring())) {
+            g_staged_lib_cwds.push_back(StagedLibCwd{jdir.wstring(), {}, stage_root.wstring()});
+            ::SetCurrentDirectoryW(stage_root.c_str());
+            return;
+        }
+    } else if (has_flat_companion_files) {
+        const fs::path ldir = stage_root / L"lib";
+        if (::CreateDirectoryW(ldir.c_str(), nullptr) || ::GetLastError() == ERROR_ALREADY_EXISTS) {
+            const fs::path jdir = ldir / stem;
+            if (create_ntfs_directory_junction(jdir.wstring(), fne_dir.wstring())) {
+                g_staged_lib_cwds.push_back(StagedLibCwd{jdir.wstring(), ldir.wstring(), stage_root.wstring()});
+                ::SetCurrentDirectoryW(stage_root.c_str());
+                return;
+            }
+            ::RemoveDirectoryW(ldir.c_str());
+        }
+    }
+    ::RemoveDirectoryW(stage_root.c_str());
+}
+
+HWND ensure_host_main_proxy_window(HINSTANCE hinst) {
+    if (g_host_main_proxy_hwnd && ::IsWindow(g_host_main_proxy_hwnd)) {
+        return g_host_main_proxy_hwnd;
+    }
+    WNDCLASSW wc{};
+    if (!::GetClassInfoW(hinst, kHostMainProxyClass, &wc)) {
+        wc.lpfnWndProc = ::DefWindowProcW;
+        wc.hInstance = hinst;
+        wc.lpszClassName = kHostMainProxyClass;
+        ::RegisterClassW(&wc);
+    }
+    g_host_main_proxy_hwnd = ::CreateWindowExW(
+        WS_EX_TOOLWINDOW,
+        kHostMainProxyClass,
+        L"EasyLens",
+        WS_POPUP,
+        0, 0, 1, 1,
+        nullptr, nullptr, hinst, nullptr);
+    return g_host_main_proxy_hwnd;
+}
+
+void destroy_host_main_proxy_window() {
+    if (g_host_main_proxy_hwnd && ::IsWindow(g_host_main_proxy_hwnd)) {
+        ::DestroyWindow(g_host_main_proxy_hwnd);
+    }
+    g_host_main_proxy_hwnd = nullptr;
+}
 
 const abi::lib_data_type_info* core_type_for(uint32_t data_type) {
     const auto* lib = lib_for_data_type(data_type);
@@ -477,6 +689,9 @@ abi::notify_ret_t notify_window(abi::NotifyLib code, abi::notify_param_t a0, abi
 abi::notify_ret_t WINAPI host_notify_sys(abi::NotifySys cmd, abi::notify_param_t a0, abi::notify_param_t a1) {
     switch (cmd) {
         case abi::NotifySys::NesGetMainHwnd:
+            if (g_host_main_proxy_hwnd && ::IsWindow(g_host_main_proxy_hwnd)) {
+                return abi::NotifyPtr(g_host_main_proxy_hwnd);
+            }
             return abi::NotifyPtr(g_ide_main_hwnd);
         case abi::NotifySys::NasGetFormObjectMap:
             return abi::NotifyPtr(&g_empty_form_map);
@@ -792,6 +1007,7 @@ struct LiveForm {
     bool                      client_changed = false;
     bool                      flushing_children = false;
     bool                      syncing_tab_vis = false;
+    LONG_PTR                  base_wndproc = 0;
     std::string               title;
     std::vector<std::wstring> design_menu_titles;
 
@@ -894,6 +1110,9 @@ void install_or_refresh_design_menu_bar(LiveForm& form, bool repaint = true) {
     HWND fhwnd = form.units.front().hwnd;
     ::SetWindowSubclass(fhwnd, design_form_menu_subclass_proc, kDesignMenuSubclassId,
                         reinterpret_cast<DWORD_PTR>(&form));
+    if (form.base_wndproc == 0) {
+        form.base_wndproc = ::GetWindowLongPtrW(fhwnd, GWLP_WNDPROC);
+    }
     const UINT swp_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED |
                            (repaint ? 0u : SWP_NOREDRAW);
     ::SetWindowPos(fhwnd, nullptr, 0, 0, 0, 0, swp_flags);
@@ -1294,7 +1513,8 @@ uint64_t hash_dib_rect(const uint32_t* dib, int32_t dib_w, int32_t dib_h,
 void paint_children_pure_gdi_rec(HWND parent, const RECT& form_wr, const RECT& clip_screen,
                                  HDC mem_dc, const uint32_t* dib,
                                  HDC fb_dc, const uint32_t* fb_bits, bool fb_valid,
-                                 int32_t dib_w, int32_t dib_h, int depth = 0) {
+                                 int32_t dib_w, int32_t dib_h, int depth = 0,
+                                 bool skip_transparent_children = false) {
     if (!parent || depth > 16) return;
     HWND first = ::GetWindow(parent, GW_CHILD);
     if (!first) return;
@@ -1331,22 +1551,26 @@ void paint_children_pure_gdi_rec(HWND parent, const RECT& form_wr, const RECT& c
             }
         }
 
-        const uint64_t before_hash = hash_dib_rect(dib, dib_w, dib_h, cx0, cy0, cx1, cy1);
-        const int saved = ::SaveDC(mem_dc);
-        ::IntersectClipRect(mem_dc, x0, y0, x1, y1);
-        ::SetViewportOrgEx(mem_dc, wr.left - form_wr.left, wr.top - form_wr.top, nullptr);
-        ::SendMessageW(hw, WM_PRINT, reinterpret_cast<WPARAM>(mem_dc),
-                       PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CLIENT);
-        if (saved) ::RestoreDC(mem_dc, saved);
-        ::GdiFlush();
+        const bool is_transparent_proxy =
+            skip_transparent_children && ((::GetWindowLongPtrW(hw, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0);
+        if (!is_transparent_proxy) {
+            const uint64_t before_hash = hash_dib_rect(dib, dib_w, dib_h, cx0, cy0, cx1, cy1);
+            const int saved = ::SaveDC(mem_dc);
+            ::IntersectClipRect(mem_dc, x0, y0, x1, y1);
+            ::SetViewportOrgEx(mem_dc, wr.left - form_wr.left, wr.top - form_wr.top, nullptr);
+            ::SendMessageW(hw, WM_PRINT, reinterpret_cast<WPARAM>(mem_dc),
+                           PRF_NONCLIENT | PRF_ERASEBKGND | PRF_CLIENT);
+            if (saved) ::RestoreDC(mem_dc, saved);
+            ::GdiFlush();
 
-        const uint64_t after_hash = hash_dib_rect(dib, dib_w, dib_h, cx0, cy0, cx1, cy1);
-        if (after_hash == before_hash && fb_valid && fb_dc && fb_bits) {
-            if (!is_dib_rect_all_black(fb_bits, dib_w, dib_h, cx0, cy0, cx1, cy1)) {
-                const uint64_t fb_hash = hash_dib_rect(fb_bits, dib_w, dib_h, cx0, cy0, cx1, cy1);
-                if (fb_hash != before_hash) {
-                    ::BitBlt(mem_dc, cx0, cy0, cx1 - cx0, cy1 - cy0, fb_dc, cx0, cy0, SRCCOPY);
-                    ::GdiFlush();
+            const uint64_t after_hash = hash_dib_rect(dib, dib_w, dib_h, cx0, cy0, cx1, cy1);
+            if (after_hash == before_hash && fb_valid && fb_dc && fb_bits) {
+                if (!is_dib_rect_all_black(fb_bits, dib_w, dib_h, cx0, cy0, cx1, cy1)) {
+                    const uint64_t fb_hash = hash_dib_rect(fb_bits, dib_w, dib_h, cx0, cy0, cx1, cy1);
+                    if (fb_hash != before_hash) {
+                        ::BitBlt(mem_dc, cx0, cy0, cx1 - cx0, cy1 - cy0, fb_dc, cx0, cy0, SRCCOPY);
+                        ::GdiFlush();
+                    }
                 }
             }
         }
@@ -1354,7 +1578,8 @@ void paint_children_pure_gdi_rec(HWND parent, const RECT& form_wr, const RECT& c
         // 严格按底到顶 Z 序递归绘制容器内子控件以及原生复合子控件（如表头 SysHeader32、组合框 EDIT、农历框按钮）
         if (::GetWindow(hw, GW_CHILD) != nullptr && !::IsRectEmpty(&child_clip_screen)) {
             paint_children_pure_gdi_rec(hw, form_wr, child_clip_screen, mem_dc, dib,
-                                        fb_dc, fb_bits, fb_valid, dib_w, dib_h, depth + 1);
+                                        fb_dc, fb_bits, fb_valid, dib_w, dib_h, depth + 1,
+                                        skip_transparent_children);
         }
     }
 }
@@ -1366,7 +1591,7 @@ bool render_form_pure_gdi(LiveForm& form, HWND target, HDC mem_dc, void* dib_raw
     const auto* fb_bits = static_cast<const uint32_t*>(fb_raw);
 
     // 1. 先用 PrintWindow(target) 采集一份到 fb_dc：保留激活态蓝色标题栏、边框、设计菜单栏，
-    //    同时为极少数仅处理 WM_PAINT 的第三方自定义控件（如农历日期框/图形）保留客户区回退快照。
+    //    同时为第三方自绘/换肤窗体（如 Exui 窗口Ex）和仅处理 WM_PAINT 的自定义控件保留整帧快照。
     bool fb_valid = false;
     if (fb_dc && fb_raw) {
         std::memset(fb_raw, 0x00, static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
@@ -1403,10 +1628,17 @@ bool render_form_pure_gdi(LiveForm& form, HWND target, HDC mem_dc, void* dib_raw
         cli_h = static_cast<int32_t>(cr.bottom - cr.top);
     }
 
-    // 2. 用纯 CPU WM_PRINTCLIENT 重刷窗体客户区干净底色与 8x8 网格点：
+    // 若第三方界面库（如 Exui 窗口Ex）子类化了设计窗体并接管 WM_PAINT/WM_NCCALCSIZE，
+    // 其子类通常不处理 WM_PRINTCLIENT，发送 WM_PRINTCLIENT 会穿透回底层 WTWindow 并用灰底+8x8点阵
+    // 冲掉整个自绘标题栏、皮肤和画布。此时直接保留第 1 步 PrintWindow 采集的完整自绘画布，
+    // 并仅对非 WS_EX_TRANSPARENT 的原生 Win32 子控件继续走纯 CPU WM_PRINT 叠加。
+    const LONG_PTR cur_wndproc = ::GetWindowLongPtrW(target, GWLP_WNDPROC);
+    const bool form_subclassed = (form.base_wndproc != 0 && cur_wndproc != form.base_wndproc);
+
+    // 2. 对未被第三方子类化的标准 Win32 窗体，用纯 CPU WM_PRINTCLIENT 重刷干净底色与 8x8 网格点：
     //    保留第 1 步的激活蓝标题栏与设计菜单栏，同时彻底清除多屏下 PrintWindow 留下的
     //    WS_CLIPCHILDREN 纯黑镂空或旧帧残留，为透明标签/分组框/圆角按钮提供干净画布。
-    if (cli_w > 0 && cli_h > 0) {
+    if (!(form_subclassed && fb_valid) && cli_w > 0 && cli_h > 0) {
         const bool prev_flush = form.flushing_children;
         form.flushing_children = true;
         const int saved = ::SaveDC(mem_dc);
@@ -1421,7 +1653,8 @@ bool render_form_pure_gdi(LiveForm& form, HWND target, HDC mem_dc, void* dib_raw
     // 3. 严格按底到顶 Z 序对所有可见子控件执行纯 CPU WM_PRINT，
     //    彻底摆脱多屏/混合 DPI 离屏 DWM 重定向依赖（新增/拖动/重载全部实时清晰可见）。
     paint_children_pure_gdi_rec(target, form_wr, form_clip, mem_dc, dib,
-                                fb_dc, fb_bits, fb_valid, w, h, 0);
+                                fb_dc, fb_bits, fb_valid, w, h, 0,
+                                form_subclassed && fb_valid);
     return true;
 }
 
@@ -1444,6 +1677,10 @@ LRESULT CALLBACK offscreen_form_host_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
                 form->flushing_children = false;
             }
             if (!form->show_grid) return 0;
+            if (form->base_wndproc != 0 &&
+                ::GetWindowLongPtrW(form->units.front().hwnd, GWLP_WNDPROC) != form->base_wndproc) {
+                return 0;
+            }
             HDC dc = reinterpret_cast<HDC>(lp);
             RECT clip{};
             if (wp != 0) ::CopyRect(&clip, reinterpret_cast<const RECT*>(wp));
@@ -2325,6 +2562,8 @@ uint32_t find_window_type_by_name(std::string_view name_utf8) {
 void ensure_container_clip_children(HWND hwnd, const abi::lib_data_type_info* dt, uint32_t data_type) {
     if (!hwnd || !::IsWindow(hwnd) || !dt || data_type == window_root_type()) return;
     if (!abi::HasFlag(dt->m_dwState, abi::DataTypeState::Container)) return;
+    // 跳过 WS_EX_TRANSPARENT 自绘/直绘透明容器（如 Exui 选择夹Ex/分组框Ex），避免 WS_CLIPCHILDREN 裁切透明子控件
+    if ((::GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) return;
     const LONG_PTR style = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
     if ((style & WS_CLIPCHILDREN) == 0) {
         ::SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN);
@@ -3091,9 +3330,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
     LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
     std::wstring pipe_name;
     std::wstring shm_name;
-    for (int i = 1; i + 1 < argc; ++i) {
-        if (std::wcscmp(argv[i], L"--pipe") == 0) pipe_name = argv[++i];
-        else if (std::wcscmp(argv[i], L"--shm") == 0) shm_name = argv[++i];
+    for (int i = 1; i < argc; ++i) {
+        if (std::wcscmp(argv[i], L"--pipe") == 0 && i + 1 < argc) pipe_name = argv[++i];
+        else if (std::wcscmp(argv[i], L"--shm") == 0 && i + 1 < argc) shm_name = argv[++i];
+        else if (std::wcscmp(argv[i], L"--staged-exe-dir") == 0) g_staged_exe_dir = true;
     }
     if (argv) ::LocalFree(argv);
     if (pipe_name.empty() || shm_name.empty()) return 2;
@@ -3135,6 +3375,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
     state.hinst = hinst;
     state.shm_base = shm_base;
     g_server_state = &state;
+    ensure_host_main_proxy_window(hinst);
     std::vector<uint8_t> req_buf;
     WireWriter rep;
     bool running = true;
@@ -3324,10 +3565,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                         break;
                     }
                     if (is_win32_provider(it->second.info)) state.forms.clear();
+                    destroy_host_main_proxy_window();
+                    ensure_host_main_proxy_window(state.hinst);
                     if (it->second.module) ::FreeLibrary(it->second.module);
                     g_extra_libs.erase(it);
                 }
                 const std::wstring wpath = utf8_to_wide(path_utf8);
+                prepare_library_cwd_for_load(wpath, slot);
                 HMODULE mod = ::LoadLibraryExW(wpath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
                 if (!mod) {
                     send_error(pipe, hdr.op, hdr.seq, -2, elapsed_us(),
@@ -3386,6 +3630,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 }
                 if (auto it = g_extra_libs.find(slot); it != g_extra_libs.end()) {
                     if (is_win32_provider(it->second.info)) state.forms.clear();
+                    // 销毁并重建主窗口代理，使待卸载支持库挂在代理窗体上的 WndProc 子类在 FreeLibrary 前安全解绑
+                    destroy_host_main_proxy_window();
+                    ensure_host_main_proxy_window(state.hinst);
                     if (it->second.module) ::FreeLibrary(it->second.module);
                     g_extra_libs.erase(it);
                 }
@@ -3683,15 +3930,15 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                     }
                     tab_sep_pages[src.id] = page + 1;
                 }
-                // 按父容器优先拓扑序创建子组件（避免 .e 文件中子组件排在容器前导致挂错父窗口），
-                // 同时保持 form->units 与 .e 原始索引一一对应，创建完成后按 .e 序（units[1] 最顶层，
-                // units[N-1] 最底层）统一同步 Win32 同级 Z 序，与原版 e.exe 及 ert 运行时完全一致。
+                // 按父容器优先且由底层到顶层（逆序，对齐原版 e.exe：units[N-1] 最底层先创建、
+                // units[1] 最顶层后创建）的拓扑序创建子组件，保证如 Exui 窗口Ex 等底盘组件先于同级子控件
+                // 初始化窗体宿主，同时保持 form->units 与 .e 原始索引一一对应；创建完成后统一同步 Win32 Z 序。
                 std::vector<bool> created(in_units.size(), false);
                 if (!created.empty()) created[0] = true;
                 for (size_t pass = 0; pass < in_units.size(); ++pass) {
                     bool progressed = false;
                     const bool force_remaining = (pass + 1 == in_units.size());
-                    for (size_t i = 1; i < in_units.size(); ++i) {
+                    for (size_t i = in_units.size(); i-- > 1;) {
                         if (created[i]) continue;
                         const auto& src = in_units[i];
                         const bool needs_parent = (src.parent != 0 && src.parent != root_id);
@@ -4689,6 +4936,16 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 }
                 HWND owner_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(owner_raw));
                 g_ide_main_hwnd = (owner_hwnd && ::IsWindow(owner_hwnd)) ? owner_hwnd : nullptr;
+                ensure_host_main_proxy_window(state.hinst);
+                if (g_host_main_proxy_hwnd && g_ide_main_hwnd) {
+                    RECT orc{};
+                    if (::GetWindowRect(g_ide_main_hwnd, &orc)) {
+                        const int ow = std::max<int>(1, static_cast<int>(orc.right - orc.left));
+                        const int oh = std::max<int>(1, static_cast<int>(orc.bottom - orc.top));
+                        ::SetWindowPos(g_host_main_proxy_hwnd, nullptr, orc.left, orc.top, ow, oh,
+                                       SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+                    }
+                }
                 abi::bool_t modified = 0;
                 if (dlg_fn) {
                     if (!seh_invoke_customize(dlg_fn, u.hunit, prop_index - kHostPublicPropCount, &modified)) {
@@ -5566,6 +5823,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
 
     g_server_state = nullptr;
     state.forms.clear();
+    destroy_host_main_proxy_window();
     for (auto& kv : g_extra_libs) {
         if (kv.second.module) ::FreeLibrary(kv.second.module);
     }
@@ -5574,6 +5832,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
         ::FreeLibrary(g_core.module);
         g_core = {};
     }
+    cleanup_staged_lib_cwds();
     ::CloseHandle(pipe);
     ::UnmapViewOfFile(shm_base);
     ::CloseHandle(shm);

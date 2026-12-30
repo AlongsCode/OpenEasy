@@ -273,7 +273,9 @@ struct PrevContext {
     bool after_hash = false;       // 紧邻 '#' 或 '#' 后接本标识符
     bool after_amp = false;        // '&' 取子程序地址
     bool after_scope_op = false;   // "::" 作用域限定
+    bool dot_prefix_chained = false; // dot_prefix 自身前接 '.' / '#' / '&' / '::'
     std::string_view scope_prefix; // 若 after_scope_op，为 "::" 左侧的程序集/模块标识符
+    std::string_view dot_prefix;   // 若 after_dot，为 '.' / '．' 左侧紧邻标识符
 };
 
 PrevContext analyze_prev_context(std::string_view s, size_t tok_start) noexcept {
@@ -285,19 +287,9 @@ PrevContext analyze_prev_context(std::string_view s, size_t tok_start) noexcept 
     while (p > 0 && (s[p - 1] == ' ' || s[p - 1] == '\t')) --p;
     if (p == 0) return ctx;
 
-    const char ch = s[p - 1];
-    if (ch == '.') {
-        ctx.after_dot = true;
-    } else if (ch == '#') {
-        ctx.after_hash = true;
-    } else if (ch == '&') {
-        ctx.after_amp = true;
-    } else if (ch == ':' && p >= 2 && s[p - 2] == ':') {
-        ctx.after_scope_op = true;
-        size_t q = p - 2;
+    auto extract_left_ident = [&](size_t end_pos, size_t& out_start) noexcept -> std::string_view {
+        size_t q = end_pos;
         while (q > 0 && (s[q - 1] == ' ' || s[q - 1] == '\t')) --q;
-        // 向前扫描左侧标识符起始位置
-        size_t id_start = q;
         size_t scan = 0;
         size_t last_ident_start = q;
         bool last_was_ident = false;
@@ -312,9 +304,39 @@ PrevContext analyze_prev_context(std::string_view s, size_t tok_start) noexcept 
             }
         }
         if (last_was_ident) {
-            id_start = last_ident_start;
-            ctx.scope_prefix = s.substr(id_start, q - id_start);
+            out_start = last_ident_start;
+            return s.substr(last_ident_start, q - last_ident_start);
         }
+        out_start = q;
+        return {};
+    };
+
+    const char ch = s[p - 1];
+    const bool fullwidth_dot = (p >= 3 && s.substr(p - 3, 3) == "．");
+    if (ch == '.' || fullwidth_dot) {
+        ctx.after_dot = true;
+        size_t dp_start = 0;
+        ctx.dot_prefix = extract_left_ident(fullwidth_dot ? (p - 3) : (p - 1), dp_start);
+        if (!ctx.dot_prefix.empty()) {
+            size_t b = dp_start;
+            while (b > 0 && (s[b - 1] == ' ' || s[b - 1] == '\t')) --b;
+            if (b > 0) {
+                const char bc = s[b - 1];
+                if (bc == '.' || bc == '#' || bc == '&' ||
+                    (bc == ':' && b >= 2 && s[b - 2] == ':') ||
+                    (b >= 3 && s.substr(b - 3, 3) == "．")) {
+                    ctx.dot_prefix_chained = true;
+                }
+            }
+        }
+    } else if (ch == '#') {
+        ctx.after_hash = true;
+    } else if (ch == '&') {
+        ctx.after_amp = true;
+    } else if (ch == ':' && p >= 2 && s[p - 2] == ':') {
+        ctx.after_scope_op = true;
+        size_t id_start = 0;
+        ctx.scope_prefix = extract_left_ident(p - 2, id_start);
     }
     return ctx;
 }
@@ -728,6 +750,269 @@ SymbolRenameResult rename_type_in_decl_table_source(std::string_view source_utf8
         res.changed = true;
         res.replacements = total_repl;
         res.source_utf8 = std::move(out);
+    }
+    return res;
+}
+
+namespace {
+
+int32_t rename_form_unit_in_statement(std::string_view stmt_utf8,
+                                      std::string_view form_name,
+                                      std::string_view old_unit_name,
+                                      std::string_view new_unit_name,
+                                      bool allow_bare,
+                                      bool unit_shadowed,
+                                      bool form_shadowed,
+                                      std::string& out_stmt) {
+    out_stmt.clear();
+    if (old_unit_name.empty() || new_unit_name.empty() || old_unit_name == new_unit_name ||
+        !contains_icase(stmt_utf8, old_unit_name)) {
+        out_stmt.assign(stmt_utf8);
+        return 0;
+    }
+
+    int32_t count = 0;
+    out_stmt.reserve(stmt_utf8.size() + 16);
+    size_t copy_from = 0;
+    size_t pos = 0;
+
+    while (pos < stmt_utf8.size()) {
+        const char c = stmt_utf8[pos];
+        if (c == '\'') break;
+        if (c == '"') {
+            ++pos;
+            while (pos < stmt_utf8.size() && stmt_utf8[pos] != '"') ++pos;
+            if (pos < stmt_utf8.size()) ++pos;
+            continue;
+        }
+        if (pos + 3 <= stmt_utf8.size() && stmt_utf8.substr(pos, 3) == "“") {
+            pos += 3;
+            while (pos < stmt_utf8.size()) {
+                if (pos + 3 <= stmt_utf8.size() && stmt_utf8.substr(pos, 3) == "”") {
+                    pos += 3;
+                    break;
+                }
+                ++pos;
+            }
+            continue;
+        }
+
+        size_t next_pos = pos;
+        const uint32_t cp = decode_utf8(stmt_utf8, next_pos);
+        if (!is_eyuyan_ident_cp(cp)) {
+            pos = next_pos;
+            continue;
+        }
+
+        const size_t tok_start = pos;
+        pos = next_pos;
+        while (pos < stmt_utf8.size()) {
+            size_t probe = pos;
+            const uint32_t ncp = decode_utf8(stmt_utf8, probe);
+            if (!is_eyuyan_ident_cp(ncp)) break;
+            pos = probe;
+        }
+        const size_t tok_end = pos;
+        const std::string_view tok = stmt_utf8.substr(tok_start, tok_end - tok_start);
+        if (!rename_ident_equals(tok, old_unit_name)) continue;
+
+        const PrevContext prev = analyze_prev_context(stmt_utf8, tok_start);
+        const NextContext next = analyze_next_context(stmt_utf8, tok_end);
+        if (next.before_scope_op || next.before_lparen) continue;
+
+        bool should_replace = false;
+        if (prev.after_dot) {
+            should_replace = !prev.dot_prefix_chained && !form_name.empty() && !form_shadowed &&
+                             rename_ident_equals(prev.dot_prefix, form_name);
+        } else if (allow_bare && !unit_shadowed && !prev.after_hash && !prev.after_scope_op && !prev.after_amp) {
+            should_replace = true;
+        }
+
+        if (should_replace) {
+            out_stmt.append(stmt_utf8.substr(copy_from, tok_start - copy_from));
+            out_stmt.append(new_unit_name);
+            copy_from = tok_end;
+            ++count;
+        }
+    }
+
+    out_stmt.append(stmt_utf8.substr(copy_from));
+    return count;
+}
+
+} // namespace
+
+FormUnitRenameResult rename_form_unit_in_assembly_source(std::string_view source_utf8,
+                                                         std::string_view form_name,
+                                                         std::string_view old_unit_name,
+                                                         std::string_view new_unit_name,
+                                                         bool is_owner_form_assembly) {
+    FormUnitRenameResult res;
+    if (old_unit_name.empty() || new_unit_name.empty() || old_unit_name == new_unit_name) {
+        return res;
+    }
+    if (!contains_icase(source_utf8, old_unit_name)) {
+        return res;
+    }
+    if (!is_owner_form_assembly && (form_name.empty() || !contains_icase(source_utf8, form_name))) {
+        return res;
+    }
+
+    const auto lines = split_line_slices(source_utf8);
+    if (lines.empty()) return res;
+
+    struct SubRange {
+        size_t      start_line = 0;
+        size_t      end_line = 0;
+        std::string name;
+        bool        unit_shadow = false;
+        bool        form_shadow = false;
+    };
+    bool asm_unit_shadow = false;
+    bool asm_form_shadow = false;
+    std::vector<SubRange> subs;
+    for (size_t li = 0; li < lines.size(); ++li) {
+        const std::string_view ln = source_utf8.substr(lines[li].start, lines[li].content_end - lines[li].start);
+        const std::string_view trimmed = trim_sv(ln);
+        if (starts_with_directive_kw(trimmed, ".程序集变量")) {
+            const std::string_view vname = decl_field_sv(ln, ".程序集变量", 0);
+            if (!vname.empty()) {
+                if (rename_ident_equals(vname, old_unit_name)) asm_unit_shadow = true;
+                if (!form_name.empty() && rename_ident_equals(vname, form_name)) asm_form_shadow = true;
+            }
+        } else if (starts_with_directive_kw(trimmed, ".子程序")) {
+            if (!subs.empty()) subs.back().end_line = li;
+            SubRange sr;
+            sr.start_line = li;
+            sr.end_line = lines.size();
+            sr.name = std::string(decl_field_sv(ln, ".子程序", 0));
+            subs.push_back(std::move(sr));
+        } else if (!subs.empty()) {
+            std::string_view vname;
+            if (starts_with_directive_kw(trimmed, ".参数")) {
+                vname = decl_field_sv(ln, ".参数", 0);
+            } else if (starts_with_directive_kw(trimmed, ".局部变量")) {
+                vname = decl_field_sv(ln, ".局部变量", 0);
+            }
+            if (!vname.empty()) {
+                if (rename_ident_equals(vname, old_unit_name)) subs.back().unit_shadow = true;
+                if (!form_name.empty() && rename_ident_equals(vname, form_name)) subs.back().form_shadow = true;
+            }
+        }
+    }
+
+    auto sub_name_exists = [&](std::string_view candidate, size_t skip_sub_idx) noexcept {
+        for (size_t i = 0; i < subs.size(); ++i) {
+            if (i == skip_sub_idx) continue;
+            if (rename_ident_equals(subs[i].name, candidate)) return true;
+        }
+        return false;
+    };
+
+    std::vector<int> line_sub_idx(lines.size(), -1);
+    for (size_t si = 0; si < subs.size(); ++si) {
+        for (size_t li = subs[si].start_line; li < subs[si].end_line; ++li) {
+            line_sub_idx[li] = static_cast<int>(si);
+        }
+    }
+
+    const std::string old_event_prefix = "_" + std::string(old_unit_name) + "_";
+    const std::string new_event_prefix = "_" + std::string(new_unit_name) + "_";
+
+    std::string out;
+    out.reserve(source_utf8.size() + 64);
+    std::string replaced_line;
+
+    for (size_t li = 0; li < lines.size(); ++li) {
+        const auto& sl = lines[li];
+        const std::string_view ln = source_utf8.substr(sl.start, sl.content_end - sl.start);
+        const std::string_view eol = source_utf8.substr(sl.content_end, sl.eol_end - sl.content_end);
+        const std::string_view trimmed = trim_sv(ln);
+        const int si = line_sub_idx[li];
+
+        // 1. 所属窗口程序集内的组件事件子程序声明：.子程序 _旧名_<事件名> -> .子程序 _新名_<事件名>
+        if (is_owner_form_assembly && si >= 0 && li == subs[static_cast<size_t>(si)].start_line &&
+            starts_with_directive_kw(trimmed, ".子程序")) {
+            size_t s = 0, e = 0;
+            if (find_decl_field_range(ln, ".子程序", 0, s, e) && e > s) {
+                const std::string_view cur_sub = ln.substr(s, e - s);
+                if (cur_sub.size() > old_event_prefix.size() &&
+                    rename_ident_equals(cur_sub.substr(0, old_event_prefix.size()), old_event_prefix)) {
+                    const std::string_view ev_suffix = cur_sub.substr(old_event_prefix.size());
+                    const std::string target_sub = new_event_prefix + std::string(ev_suffix);
+                    if (!sub_name_exists(target_sub, static_cast<size_t>(si))) {
+                        out.append(ln.substr(0, s));
+                        out.append(target_sub);
+                        out.append(ln.substr(e));
+                        out.append(eol);
+                        res.renamed_handlers.emplace_back(std::string(cur_sub), target_sub);
+                        ++res.event_handlers_renamed;
+                        continue;
+                    }
+                }
+            }
+            out.append(ln);
+            out.append(eol);
+            continue;
+        }
+
+        if (si < 0 || trimmed.empty()) {
+            out.append(ln);
+            out.append(eol);
+            continue;
+        }
+
+        const SubRange& sub = subs[static_cast<size_t>(si)];
+        const bool unit_shadowed = asm_unit_shadow || sub.unit_shadow;
+        const bool form_shadowed = asm_form_shadow || sub.form_shadow;
+
+        if (is_dot_directive_line(ln)) {
+            const size_t expr_off = flow_expr_start_offset(ln);
+            if (expr_off != std::string_view::npos && expr_off < ln.size()) {
+                const int32_t n = rename_form_unit_in_statement(
+                    ln.substr(expr_off), form_name, old_unit_name, new_unit_name,
+                    is_owner_form_assembly, unit_shadowed, form_shadowed, replaced_line);
+                if (n > 0) {
+                    out.append(ln.substr(0, expr_off));
+                    out.append(replaced_line);
+                    out.append(eol);
+                    res.ref_replacements += n;
+                    continue;
+                }
+            }
+            out.append(ln);
+            out.append(eol);
+            continue;
+        }
+
+        const int32_t n = rename_form_unit_in_statement(
+            ln, form_name, old_unit_name, new_unit_name,
+            is_owner_form_assembly, unit_shadowed, form_shadowed, replaced_line);
+        if (n > 0) {
+            out.append(replaced_line);
+            out.append(eol);
+            res.ref_replacements += n;
+        } else {
+            out.append(ln);
+            out.append(eol);
+        }
+    }
+
+    if (res.event_handlers_renamed > 0 || res.ref_replacements > 0) {
+        res.changed = true;
+        res.source_utf8 = std::move(out);
+        // 同步更新本程序集内对已改名事件子程序的直接调用（如 _按钮111_被单击 () / &_按钮111_被单击）
+        for (const auto& [old_h, new_h] : res.renamed_handlers) {
+            SymbolRenameRequest sreq;
+            sreq.kind = SymbolRenameKind::Subroutine;
+            sreq.old_name = old_h;
+            sreq.new_name = new_h;
+            const auto sr = rename_symbol_in_assembly_source(res.source_utf8, sreq, true);
+            if (sr.changed && sr.replacements > 0) {
+                res.source_utf8 = sr.source_utf8;
+                res.ref_replacements += sr.replacements;
+            }
+        }
     }
     return res;
 }

@@ -2035,6 +2035,214 @@ std::string synchronize_renamed_symbol(IdeApp& app, alg_widget owner_ed,
 
 } // namespace
 
+std::string synchronize_renamed_form_unit(IdeApp& app, size_t form_idx, uint32_t unit_id,
+                                          const std::string& old_name, const std::string& new_name) {
+    if (!app.project_doc.loaded || app.safe_view_only || app.debug_readonly) return {};
+    if (old_name.empty() || new_name.empty() || old_name == new_name) return {};
+    if (!core::is_valid_rename_identifier(old_name) || !core::is_valid_rename_identifier(new_name)) return {};
+
+    auto& raw = app.project_doc.raw;
+    if (form_idx >= raw.resource.forms.size()) return {};
+    auto& form = raw.resource.forms[form_idx];
+    const std::string form_name = form.name;
+
+    // 同步内存工程中的组件名称（即使设计器尚未 flush 也能保证与已保存项一致）
+    for (auto& u : form.units) {
+        if ((unit_id != 0u && u.id == unit_id) || (unit_id == 0u && core::rename_ident_equals(u.name, old_name))) {
+            u.name = new_name;
+            break;
+        }
+    }
+
+    const size_t win_asm_idx = core::assembly_index_for_form(raw, form);
+    const uint32_t win_asm_id =
+        (win_asm_idx < raw.program.assemblies.size()) ? raw.program.assemblies[win_asm_idx].id : 0u;
+    const std::string win_asm_name =
+        (win_asm_idx < raw.program.assemblies.size()) ? raw.program.assemblies[win_asm_idx].name : std::string{};
+
+    struct BusyGuard {
+        bool& flag;
+        explicit BusyGuard(bool& f) : flag(f) { flag = true; }
+        ~BusyGuard() { flag = false; }
+    } guard(s_symbol_rename_busy);
+
+    int32_t total_handlers = 0;
+    int32_t total_refs = 0;
+    int32_t touched_docs = 0;
+    std::vector<std::pair<std::string, std::string>> renamed_handlers;
+    auto record_handler_rename = [&](const std::string& oh, const std::string& nh) {
+        for (const auto& [a, b] : renamed_handlers) {
+            if (core::rename_ident_equals(a, oh)) return;
+        }
+        renamed_handlers.emplace_back(oh, nh);
+    };
+
+    // 1. 先同步已打开的所属窗口代码页（含尚未提交到 raw 的新生成事件子程序）
+    std::unordered_set<size_t> open_asm_indices;
+    bool owner_tab_open = false;
+    for (size_t i = 0; i < app.doc_list.size(); ++i) {
+        auto& d = app.doc_list[i];
+        if (d.kind != DocTabInfo::Kind::Code || !d.editor || d.asm_index < 0) continue;
+        const auto ai = static_cast<size_t>(d.asm_index);
+        open_asm_indices.insert(ai);
+        if (ai != win_asm_idx) continue;
+        owner_tab_open = true;
+
+        const std::string src = export_code_editor_utf8(d.editor);
+        const auto r = core::rename_form_unit_in_assembly_source(src, form_name, old_name, new_name, true);
+        if (r.changed && replace_editor_source_preserving_marks(d.editor, r.source_utf8)) {
+            mark_code_editor_unsaved(app, d.editor);
+            total_handlers += r.event_handlers_renamed;
+            total_refs += r.ref_replacements;
+            ++touched_docs;
+            for (const auto& [oh, nh] : r.renamed_handlers) record_handler_rename(oh, nh);
+        }
+    }
+
+    // 2. 同步内存工程模型 raw.program.handlers 中的事件子程序名（覆盖未打开窗口代码页及已提交模型）
+    if (win_asm_id != 0u) {
+        const std::string old_prefix = "_" + old_name + "_";
+        const std::string new_prefix = "_" + new_name + "_";
+        auto raw_sub_exists = [&](std::string_view cand, uint32_t self_id) {
+            for (const auto& other : raw.program.handlers) {
+                if (other.assembly == win_asm_id && other.id != self_id &&
+                    core::rename_ident_equals(other.name, cand)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (auto& h : raw.program.handlers) {
+            if (h.assembly != win_asm_id) continue;
+            if (h.name.size() > old_prefix.size() &&
+                core::rename_ident_equals(std::string_view(h.name).substr(0, old_prefix.size()), old_prefix)) {
+                const std::string target = new_prefix + h.name.substr(old_prefix.size());
+                if (!raw_sub_exists(target, h.id)) {
+                    const std::string old_h = h.name;
+                    h.name = target;
+                    record_handler_rename(old_h, target);
+                    if (!owner_tab_open) ++total_handlers;
+                }
+            }
+        }
+    }
+
+    // 3. 同步其余已打开的代码页中的跨窗体引用（窗口名.旧组件名）及对已改名事件子程序的调用
+    for (size_t i = 0; i < app.doc_list.size(); ++i) {
+        auto& d = app.doc_list[i];
+        if (d.kind != DocTabInfo::Kind::Code || !d.editor || d.asm_index < 0) continue;
+        if (static_cast<size_t>(d.asm_index) == win_asm_idx) continue;
+
+        std::string cur = export_code_editor_utf8(d.editor);
+        bool doc_changed = false;
+        int32_t doc_refs = 0;
+        const auto r = core::rename_form_unit_in_assembly_source(cur, form_name, old_name, new_name, false);
+        if (r.changed) {
+            cur = r.source_utf8;
+            doc_changed = true;
+            doc_refs += r.ref_replacements;
+        }
+        for (const auto& [oh, nh] : renamed_handlers) {
+            core::SymbolRenameRequest sreq;
+            sreq.kind = core::SymbolRenameKind::Subroutine;
+            sreq.old_name = oh;
+            sreq.new_name = nh;
+            sreq.owner_assembly = win_asm_name;
+            const auto sr = core::rename_symbol_in_assembly_source(cur, sreq, false);
+            if (sr.changed && sr.replacements > 0) {
+                cur = sr.source_utf8;
+                doc_changed = true;
+                doc_refs += sr.replacements;
+            }
+        }
+        if (doc_changed && replace_editor_source_preserving_marks(d.editor, cur)) {
+            mark_code_editor_unsaved(app, d.editor);
+            total_refs += doc_refs;
+            ++touched_docs;
+        }
+    }
+
+    // 4. 同步未打开的惰性 e26 程序集或含待预编译语句(0x6A)的程序集
+    const auto& asms = raw.program.assemblies;
+    for (size_t ai = 0; ai < asms.size(); ++ai) {
+        if (open_asm_indices.count(ai) > 0u) continue;
+        const uint32_t asm_id = asms[ai].id;
+        const bool deferred = core::is_deferred_ez_assembly(app.project_doc.path_utf8, asm_id);
+        bool has_pending = deferred;
+        if (!has_pending) {
+            for (const auto& h : raw.program.handlers) {
+                if (h.assembly == asm_id && core::count_pending_statements(h) > 0u) {
+                    has_pending = true;
+                    break;
+                }
+            }
+        }
+        if (!has_pending) continue;
+
+        const bool is_owner = (ai == win_asm_idx);
+        std::string cur = ec::core::format_assembly_source(raw, ai, &app.sdk_meta);
+        bool asm_changed = false;
+        int32_t asm_refs = 0;
+        const auto r = core::rename_form_unit_in_assembly_source(cur, form_name, old_name, new_name, is_owner);
+        if (r.changed) {
+            cur = r.source_utf8;
+            asm_changed = true;
+            asm_refs += r.ref_replacements;
+            if (is_owner) {
+                for (const auto& [oh, nh] : r.renamed_handlers) record_handler_rename(oh, nh);
+                if (total_handlers == 0) total_handlers += r.event_handlers_renamed;
+            }
+        }
+        for (const auto& [oh, nh] : renamed_handlers) {
+            core::SymbolRenameRequest sreq;
+            sreq.kind = core::SymbolRenameKind::Subroutine;
+            sreq.old_name = oh;
+            sreq.new_name = nh;
+            sreq.owner_assembly = win_asm_name;
+            const auto sr = core::rename_symbol_in_assembly_source(cur, sreq, is_owner);
+            if (sr.changed && sr.replacements > 0) {
+                cur = sr.source_utf8;
+                asm_changed = true;
+                asm_refs += sr.replacements;
+            }
+        }
+        if (asm_changed) {
+            core::CodeCommitResult cres;
+            const bool committed = core::commit_assembly_source(
+                raw, ai, cur, app.sdk_meta, cres, core::StatementPolicy::PreservePending);
+            if (committed && cres.ok && deferred) {
+                core::clear_deferred_ez_assembly(app.project_doc.path_utf8, asm_id);
+            }
+            total_refs += asm_refs;
+            ++touched_docs;
+        }
+    }
+
+    app.project_doc.dirty = true;
+    refresh_prop_event_combo(app);
+    refresh_locate_toolbar(app);
+    populate_program_tree(app);
+    sync_global_word_list(app);
+
+    if (total_handlers > 0 || total_refs > 0) {
+        std::string msg = "已同步重命名组件「" + old_name + "」→「" + new_name + "」（";
+        if (total_handlers > 0) {
+            msg += "事件子程序 " + std::to_string(total_handlers) + " 个";
+            if (total_refs > 0) msg += "，";
+        }
+        if (total_refs > 0) {
+            msg += "引用 " + std::to_string(total_refs) + " 处";
+        }
+        if (touched_docs > 1) {
+            msg += "，涉及 " + std::to_string(touched_docs) + " 个代码页";
+        }
+        msg += "）";
+        log_out(app, ALG_CONSOLE_INFO, msg);
+        return msg;
+    }
+    return {};
+}
+
 void configure_code_editor(IdeApp& app, alg_widget ce) {
     if (!ce) return;
     algui_code_editor_set_readonly(ce, app.debug_readonly || app.safe_view_only);

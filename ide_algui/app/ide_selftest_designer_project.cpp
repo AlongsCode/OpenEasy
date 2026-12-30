@@ -147,12 +147,37 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
             app.fne_host.set_unit_property(1, 2, "104", ALGUI_PROP_COLOR_UNSET) &&
             app.fne_host.set_unit_property(1, 3, "32", ALGUI_PROP_COLOR_UNSET);
 
-        // 事件生成去重
+        // 事件生成去重 + 组件改名同步事件子程序（不残留旧事件、不重复生成新事件）
         select_designer_units(app, {1}, 1);
         const bool ev1 = open_default_unit_event(app, 1);
         const std::string a1 = active_form_assembly_source_utf8(app);
         const bool ev2 = open_default_unit_event(app, 1);
-        const bool ev_dedup = ev1 && ev2 && a1 == active_form_assembly_source_utf8(app) &&
+        bool ev_rename_ok = false;
+        {
+            select_doc_tab(app, 0);
+            select_designer_units(app, {1}, 1);
+            int32_t name_row = -1;
+            for (size_t ri = 0; ri < app.live_prop_bindings.size(); ++ri) {
+                if (app.live_prop_bindings[ri].item.index == -1) { name_row = static_cast<int32_t>(ri); break; }
+            }
+            const bool r1 = (name_row >= 0) &&
+                active_designer(app).apply_property(app, name_row, "登录按钮2", ALGUI_PROP_COLOR_UNSET);
+            const bool ev3 = r1 && open_default_unit_event(app, 1);
+            const std::string a2 = active_form_assembly_source_utf8(app);
+            const size_t p_first = a2.find(".子程序 _登录按钮2_被单击");
+            const bool single_new = (p_first != std::string::npos) &&
+                                    (a2.find(".子程序 _登录按钮2_被单击", p_first + 1) == std::string::npos);
+            const bool no_old = (a2.find(".子程序 _登录按钮_被单击") == std::string::npos);
+            select_doc_tab(app, 0);
+            select_designer_units(app, {1}, 1);
+            const bool r2 = (name_row >= 0) &&
+                active_designer(app).apply_property(app, name_row, "登录按钮", ALGUI_PROP_COLOR_UNSET);
+            const std::string a3 = active_form_assembly_source_utf8(app);
+            ev_rename_ok = r1 && ev3 && single_new && no_old && r2 &&
+                           a3.find(".子程序 _登录按钮_被单击") != std::string::npos &&
+                           a3.find(".子程序 _登录按钮2_被单击") == std::string::npos;
+        }
+        const bool ev_dedup = ev1 && ev2 && ev_rename_ok &&
                               a1.find(".子程序 _登录按钮_被单击") != std::string::npos;
 
         // 对齐 + 带标题复制粘贴删除

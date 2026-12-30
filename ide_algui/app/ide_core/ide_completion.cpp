@@ -1636,6 +1636,38 @@ CompletionResult collect_ide_completions(const CompletionRequest& req) {
             c.match_kind = m.kind;
             push_unique_candidate(res.items, seen, std::move(c));
         }
+
+        // 7) 经典窗口程序集内补全当前根窗口的方法（如 销毁 / 移动 / 弹出菜单 / 取用户区宽度 等），
+        //    便于裸调发现；提交与编译时仍按既定规则产生 W2001/D1011 隐式根窗口调用警告。
+        if (req.project && req.assembly && req.assembly->IsWindow() && req.assembly->owner != 0u &&
+            req.project->systemInfo.target != eobjparse::sections::CompileTarget::UniversalApp && windows_on) {
+            if (const uint32_t root_type = window_root_type(req.sdk); root_type != 0u) {
+                const SdkTypeMeta* root_tm = req.sdk->find_type_by_id(root_type);
+                if (root_tm && sdk_type_allowed(req, *root_tm)) {
+                    std::string form_label = "当前窗口";
+                    for (const auto& f : visible_forms(*req.project)) {
+                        if (f.id == req.assembly->owner) {
+                            if (!f.name.empty()) form_label = f.name;
+                            break;
+                        }
+                    }
+                    const std::string tag = "窗口方法 · " + form_label;
+                    for (uint32_t cid : root_tm->method_cmd_ids) {
+                        const auto* cmd = req.sdk->find_command_by_id(root_tm->library_slot, cid);
+                        if (!cmd || cmd->name.empty() ||
+                            edk::abi::HasFlag(cmd->state, edk::abi::CommandState::Hidden | edk::abi::CommandState::Error)) {
+                            continue;
+                        }
+                        if (!sdk_cmd_allowed(req, *cmd)) continue;
+                        if (emitted_keywords.contains(cmd->name)) continue;
+                        if (callable_sources.contains(fold_ident_key(cmd->name))) continue;
+                        try_add(cmd->name, cmd->english, format_sdk_cmd_detail(*cmd),
+                                describe_type(req.project, req.sdk, cmd->return_type),
+                                tag, CompletionKind::Command, true, -2);
+                    }
+                }
+            }
+        }
     }
 
     finalize_candidates(res.items, req.max_items, raw_q.empty());

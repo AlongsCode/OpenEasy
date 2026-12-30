@@ -147,15 +147,53 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
 
         let mut list = Vec::new();
         let n = form.units.len();
-        // Order: index 0 (main form) first, then 1..n in forward order so Win32
-        // CreateWindowExW (which appends new children to the bottom of Z-order)
-        // preserves original e.exe Z-order & Tab order: unit 1 on top, unit n-1 at bottom.
+        // Order: index 0 (main form) first, then containers before their children while
+        // preserving original 1..n sibling order. Creating each unit directly with its real
+        // parent HWND ensures third-party FNE controls that subclass `parent` inside CreateUnit
+        // (e.g., SuperBtn/RichEdit/third-party Win32 controls inside ShapeBox/Tab/GroupBox)
+        // receive WM_COMMAND/WM_NOTIFY immediately without losing them across SetParent.
         let mut order = Vec::with_capacity(n);
         if n > 0 {
             order.push(0usize);
-            for i in 1..n {
-                order.push(i);
+            let mut id_to_idx = std::collections::HashMap::with_capacity(n);
+            for (idx, u) in form.units.iter().enumerate() {
+                if !u.is_menu {
+                    id_to_idx.insert(u.id, idx);
+                }
             }
+            let mut depth_cache = vec![u32::MAX; n];
+            depth_cache[0] = 0;
+            for i in 1..n {
+                if form.units[i].is_menu {
+                    continue;
+                }
+                let mut cur = i;
+                let mut steps = 0u32;
+                let mut depth = 1u32;
+                while steps < n as u32 {
+                    let pid = form.units[cur].parent_id();
+                    if pid == 0 {
+                        break;
+                    }
+                    let Some(&pidx) = id_to_idx.get(&pid) else {
+                        break;
+                    };
+                    if pidx == 0 || pidx == cur {
+                        break;
+                    }
+                    if depth_cache[pidx] != u32::MAX {
+                        depth += depth_cache[pidx];
+                        break;
+                    }
+                    depth += 1;
+                    cur = pidx;
+                    steps += 1;
+                }
+                depth_cache[i] = depth;
+            }
+            let mut children: Vec<usize> = (1..n).filter(|&i| !form.units[i].is_menu).collect();
+            children.sort_by_key(|&i| (depth_cache[i], i));
+            order.extend(children);
         }
         for idx in order {
             let u = &form.units[idx];
@@ -179,6 +217,7 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
 
     // 3. Create main window and every child unit (outside mutex!).
     let mut created: Vec<(usize, u32, HUnit, bool, bool, u32, Vec<u32>, Vec<u8>)> = Vec::new();
+    let mut created_hwnds: std::collections::HashMap<u32, Handle> = std::collections::HashMap::new();
     let mut main_hunit: HUnit = 0;
     let mut main_hwnd: Handle = ptr::null_mut();
     let mut child_ctrl_id: u32 = 100;
@@ -251,16 +290,26 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
             }
             main_hunit = h;
             main_hwnd = hwnd;
+            created_hwnds.insert(item.unit_id, hwnd);
             h
         } else {
             let cid = child_ctrl_id;
             child_ctrl_id += 10;
+            let initial_parent = if item.parent_id != 0 {
+                created_hwnds
+                    .get(&item.parent_id)
+                    .copied()
+                    .filter(|&w| !w.is_null() && unsafe { w32::IsWindow(w) != 0 })
+                    .unwrap_or(main_hwnd)
+            } else {
+                main_hwnd
+            };
             let h = unsafe {
                 pfn_create(
                     props_ptr,
                     props_len,
                     style,
-                    main_hwnd,
+                    initial_parent,
                     cid,
                     ptr::null_mut(),
                     item.rect.0,
@@ -277,8 +326,16 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
                 failed = true;
                 break;
             }
+            let hwnd = ui_host::get_hwnd_of_cwnd_object(h);
+            if !hwnd.is_null() && unsafe { w32::IsWindow(hwnd) != 0 } {
+                created_hwnds.insert(item.unit_id, hwnd);
+            }
             h
         };
+
+        if item.idx == 0 || dt_state.contains(DataTypeState::CONTAINER) {
+            ui_host::set_unit_is_container(hnew, true);
+        }
 
         if item.idx == 0 && (item.flags & UNIT_FLAG_VISIBLE) != 0 {
             vis = true;
@@ -347,10 +404,13 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
         let child_hwnd = ui_host::get_hwnd_of_cwnd_object(h);
         let parent_w = ui_host::get_hwnd_of_cwnd_object(target_parent);
         if !child_hwnd.is_null() && !parent_w.is_null() && target_parent != main_hunit {
-            unsafe {
-                w32::SetParent(child_hwnd, parent_w);
+            let cur_parent = unsafe { w32::GetParent(child_hwnd) };
+            if cur_parent != parent_w {
+                unsafe {
+                    w32::SetParent(child_hwnd, parent_w);
+                }
+                ui_host::check_parent_change_for_hwnd(child_hwnd);
             }
-            ui_host::check_parent_change_for_hwnd(child_hwnd);
         }
         // Tab (`选择夹`) initial page 0 visible; items after first `0` separator hidden.
         if is_tab {

@@ -71,6 +71,7 @@ struct CommandLine {
     [[nodiscard]] bool Android() const noexcept { return targetAndroidArm64 || targetAndroidArmv7a || targetAndroidX64; }
     bool emitX64Ir = false;
     std::string toolchain;
+    std::vector<std::string> pluginDirs;
     bool omitManifest = false;
     std::string password;
     std::vector<std::pair<std::string, std::string>> modulePasswords;

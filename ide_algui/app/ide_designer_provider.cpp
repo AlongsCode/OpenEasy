@@ -239,9 +239,32 @@ bool Win32DesignerProvider::apply_property(IdeApp& app, int32_t row, const std::
         return true;
     }
 
+    // 根窗口改名走 apply_rename_form，保持窗口/程序集/页签/事件子程序完全联动
+    if (p.index == -1 && bind.targets.size() == 1u && bind.targets[0].first == 0u &&
+        app.active_form_index >= 0 &&
+        static_cast<size_t>(app.active_form_index) < app.project_doc.raw.resource.forms.size()) {
+        std::string err;
+        if (apply_rename_form(app, static_cast<size_t>(app.active_form_index), v, &err)) {
+            refresh_prop_event_combo(app);
+            return true;
+        }
+        if (!err.empty()) {
+            log_out(app, ALG_CONSOLE_WARN, "窗口重命名失败: " + err);
+            sync_status_and_title(app, err.c_str());
+        }
+        return false;
+    }
+
     const std::string action_lbl = (bind.targets.size() > 1u ? "批量修改属性 " : "修改属性 ") + p.name;
     core::DesignerFormState before_st;
     const bool has_before = capture_undo(app, action_lbl.c_str(), before_st);
+
+    struct RenamedUnitRec {
+        uint32_t    id = 0u;
+        std::string old_name;
+        std::string new_name;
+    };
+    std::vector<RenamedUnitRec> renamed_units;
 
     const bool is_geom_prop = (p.index >= 0 && p.index <= 3);
     size_t applied = 0;
@@ -255,6 +278,12 @@ bool Win32DesignerProvider::apply_property(IdeApp& app, int32_t row, const std::
             ++skipped_locked;
             continue;
         }
+        uint32_t prev_id = 0u;
+        std::string prev_name;
+        if (pidx == -1 && uidx > 0 && uidx < app.fne_host.live_units().size()) {
+            prev_id = app.fne_host.live_units()[uidx].id;
+            prev_name = app.fne_host.live_units()[uidx].name;
+        }
         std::string tip;
         bool rec = false;
         if (app.fne_host.set_unit_property(uidx, pidx, v, col, &tip, &rec)) {
@@ -262,6 +291,12 @@ bool Win32DesignerProvider::apply_property(IdeApp& app, int32_t row, const std::
             if (uidx == 0) root_touched = true;
             recreated_any = recreated_any || rec;
             if (!tip.empty()) last_tip = tip;
+            if (pidx == -1 && uidx > 0 && uidx < app.fne_host.live_units().size()) {
+                const std::string cur_name = app.fne_host.live_units()[uidx].name;
+                if (!prev_name.empty() && !cur_name.empty() && prev_name != cur_name) {
+                    renamed_units.push_back({prev_id, std::move(prev_name), cur_name});
+                }
+            }
         }
     }
 
@@ -300,7 +335,14 @@ bool Win32DesignerProvider::apply_property(IdeApp& app, int32_t row, const std::
     if (!last_tip.empty()) msg += " 提示: " + last_tip;
     log_out(app, ALG_CONSOLE_INFO, msg);
     if (p.index == -1) {
+        if (app.active_form_index >= 0) {
+            for (const auto& ru : renamed_units) {
+                (void)synchronize_renamed_form_unit(
+                    app, static_cast<size_t>(app.active_form_index), ru.id, ru.old_name, ru.new_name);
+            }
+        }
         refresh_prop_target_combo(app, app.selected_live_unit);
+        refresh_prop_event_combo(app);
     } else if (is_geom_prop && !recreated_any && !root_touched) {
         refresh_fne_property_grid_geometry(app);
     } else {

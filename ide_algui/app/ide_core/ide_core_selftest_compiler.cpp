@@ -749,6 +749,47 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
 
             req(valid_ok && sub_ok && loc_ok && av_ok && const_ok && dt_ok && tbl_ok,
                 "符号声明改名同步引擎（子程序/参数/局部/程序集变量遮蔽/#常量/数据类型列与字面量注释保护）");
+
+            // 窗口组件改名同步：事件处理子程序 + 窗内裸引用/限定引用 + 事件自调用 + 跨程序集窗体限定引用
+            const std::string form_src =
+                ".版本 2\n"
+                ".程序集 窗口程序集_启动窗口\n\n"
+                ".子程序 _按钮111_被单击\n"
+                "按钮111.标题 ＝ “按钮111” ' 按钮111\n"
+                "_启动窗口.按钮111.禁止 ＝ 假\n\n"
+                ".子程序 _按钮111_鼠标左键被按下, 逻辑型\n"
+                ".参数 横向位置, 整数型\n"
+                "_按钮111_被单击 ()\n"
+                "返回 (真)\n\n"
+                ".子程序 局部遮蔽\n"
+                ".局部变量 按钮111, 整数型\n"
+                "按钮111 ＝ 1\n"
+                "_启动窗口.按钮111.可视 ＝ 真\n";
+            const auto fu_own = rename_form_unit_in_assembly_source(
+                form_src, "_启动窗口", "按钮111", "按钮122", true);
+            const std::string other_src =
+                ".版本 2\n"
+                ".程序集 程序集1\n"
+                ".子程序 跨窗改标题\n"
+                "_启动窗口.按钮111.标题 ＝ \"ok\"\n"
+                "其他窗.按钮111.标题 ＝ \"keep\"\n"
+                "按钮111 ＝ 1\n";
+            const auto fu_other = rename_form_unit_in_assembly_source(
+                other_src, "_启动窗口", "按钮111", "按钮122", false);
+            const bool fu_ok =
+                fu_own.changed && fu_own.event_handlers_renamed == 2 &&
+                fu_own.source_utf8.find(".子程序 _按钮122_被单击") != std::string::npos &&
+                fu_own.source_utf8.find(".子程序 _按钮111_被单击") == std::string::npos &&
+                fu_own.source_utf8.find(".子程序 _按钮122_鼠标左键被按下, 逻辑型") != std::string::npos &&
+                fu_own.source_utf8.find("按钮122.标题 ＝ “按钮111” ' 按钮111") != std::string::npos &&
+                fu_own.source_utf8.find("_启动窗口.按钮122.禁止 ＝ 假") != std::string::npos &&
+                fu_own.source_utf8.find("_按钮122_被单击 ()") != std::string::npos &&
+                fu_own.source_utf8.find(".局部变量 按钮111, 整数型\n按钮111 ＝ 1\n_启动窗口.按钮122.可视 ＝ 真") != std::string::npos &&
+                fu_other.changed && fu_other.ref_replacements == 1 &&
+                fu_other.source_utf8.find("_启动窗口.按钮122.标题 ＝ \"ok\"") != std::string::npos &&
+                fu_other.source_utf8.find("其他窗.按钮111.标题 ＝ \"keep\"") != std::string::npos &&
+                fu_other.source_utf8.find("按钮111 ＝ 1") != std::string::npos;
+            req(fu_ok, "窗口组件改名同步（事件子程序改名、窗内/跨窗引用、遮蔽与字符串注释保护）");
         }
     }
 }

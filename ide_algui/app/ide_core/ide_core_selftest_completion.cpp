@@ -680,6 +680,61 @@ void run_core_tests_completion(CoreTestContext& ctx) {
                 val("未定义变量 ＝ 1").code == "E1002" && val("甲 ＝ 1").ok &&
                 val("信息框 (错误.信息, 0, , )").ok && val("实时全局值 ＝ 1").ok,
             "SDK 参数槽规范化、格式化往返与实时语句校验(W1005/E1001/E1002/E1004)");
+
+        // 经典窗口程序集内根窗口方法（如 销毁 / 移动）补全、签名、悬停，且普通程序集不泄漏、提交仍保 W2001 警告
+        {
+            auto wreq = [&](std::string_view ln, bool manual = false) {
+                CompletionRequest r;
+                r.project = &md.raw;
+                r.assembly = &md.raw.program.assemblies[ai];
+                r.sdk = &sdk;
+                r.line_utf8 = ln;
+                r.caret_byte = ln.size();
+                r.live_active_source = live;
+                r.live_active_sub = "_测试";
+                r.manual_trigger = manual;
+                return r;
+            };
+            const auto win_c_prefix = collect_ide_completions(wreq("销"));
+            const auto win_c_manual = collect_ide_completions(wreq("销毁", true));
+            const auto win_c_py = collect_ide_completions(wreq("xh"));
+            const auto win_expand = resolve_exact_auto_expand(wreq("销毁"));
+            const auto win_sig = resolve_signature_help(wreq("移动 ("));
+            HoverTipRequest hreq;
+            hreq.project = &md.raw;
+            hreq.assembly = &md.raw.program.assemblies[ai];
+            hreq.sdk = &sdk;
+            hreq.line_utf8 = "销毁 ()";
+            hreq.hover_byte = 1;
+            const auto win_hover = resolve_ide_hover_tip(hreq);
+
+            IdeProjectDoc ord_doc;
+            (void)create_new_project(ProjectTemplateKind::WinConsole, "普通程序集", {}, ord_doc);
+            CompletionRequest oreq;
+            oreq.project = &ord_doc.raw;
+            oreq.assembly = &ord_doc.raw.program.assemblies[0];
+            oreq.sdk = &sdk;
+            oreq.line_utf8 = "销毁";
+            oreq.caret_byte = oreq.line_utf8.size();
+            oreq.manual_trigger = true;
+            const auto ord_c_destroy = collect_ide_completions(oreq);
+
+            CodeCommitResult wcr;
+            const bool w_ok = commit_assembly_source(
+                md.raw, ai, ".程序集 窗口程序集_启动窗口\n.子程序 _测试\n销毁 ()\n", sdk, wcr);
+            const bool has_w2001 = std::any_of(wcr.diagnostics.begin(), wcr.diagnostics.end(), [](const auto& d) {
+                return d.kind == 1 && d.code == "W2001" && d.message.find("销毁") != std::string::npos;
+            });
+            req(has_completion_label(win_c_prefix, "销毁") &&
+                    has_completion_label(win_c_manual, "销毁") &&
+                    has_completion_label(win_c_py, "销毁") &&
+                    win_expand.active && win_expand.label == "销毁" && win_expand.is_callable &&
+                    win_sig.active && win_sig.callee_name == "移动" &&
+                    win_hover.active && win_hover.title == "销毁" &&
+                    !has_completion_label(ord_c_destroy, "销毁") &&
+                    w_ok && wcr.ok && has_w2001,
+                "窗口程序集根窗口方法补全/签名/悬停(含 销毁)且保留 W2001 隐式调用警告");
+        }
     }
 }
 

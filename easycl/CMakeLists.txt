@@ -49,6 +49,7 @@ add_library(easyc_core STATIC
   src/config/options.cpp
   src/config/settings.cpp
   src/config/target_spec.cpp
+  src/semantics/macro_plugin.cpp
   src/semantics/preprocess.cpp
   src/program/calls.cpp
   src/program/classes.cpp

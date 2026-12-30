@@ -21,6 +21,7 @@ struct CompileEvalContext {
     const program::Assembly* assembly = nullptr;
     const projection::Input* input = nullptr;
     std::string_view label = {};
+    bool evaluateMacros = false;
 };
 
 struct Constant {

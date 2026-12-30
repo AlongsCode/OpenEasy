@@ -1743,6 +1743,15 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     input.extendedAttributes = &activeAttributes;
     input.findLibraryCommand = [&](u16 slot, u32 id) { return session.findCommand(slot, id); };
     input.findLibraryConstant = [&](u16 slot, u16 ordinal) { return session.findConstant(slot, ordinal); };
+    input.findEnumElement = [&](u16 slot, u16 typeOrd, u32 elemOrd) -> std::optional<i32> {
+        const auto *info = session.ensureLoaded(slot);
+        if (!info || !info->m_pDataType || typeOrd == 0u || static_cast<int>(typeOrd) > info->m_nDataTypeCount)
+            return std::nullopt;
+        const auto &dt = info->m_pDataType[typeOrd - 1u];
+        if (!dt.m_pElementBegin || elemOrd == 0u || static_cast<int>(elemOrd) > dt.m_nElementCount)
+            return std::nullopt;
+        return static_cast<i32>(dt.m_pElementBegin[elemOrd - 1u].m_nDefault);
+    };
     input.sourcePath = text::WideToUtf8(source.wstring());
     input.sourceMap = project.sourceMap;
     input.settings.entryPreference = line.options.entryPreference;
@@ -1829,6 +1838,31 @@ void Compile(const project::Project &project, const config::CommandLine &line,
     }();
     const fs::path tcRoot = line.toolchain.empty() ? fs::path{} : fs::path(Utf8ToWide(line.toolchain));
     const fs::path libInstallRoot = rt::InstallRootForLibraries(libDir);
+    {
+        auto addPluginDir = [&](const fs::path &dir) {
+            if (dir.empty()) return;
+            input.pluginSearchDirs.push_back(text::WideToUtf8(dir.wstring()));
+        };
+        for (const auto &dir : line.pluginDirs)
+            addPluginDir(fs::absolute(Utf8ToWide(dir)));
+        const fs::path projectDir = source.parent_path();
+        if (!projectDir.empty())
+            addPluginDir(projectDir / L"plugins");
+        if (!tcRoot.empty())
+            addPluginDir(tcRoot / L"plugins");
+        if (!libInstallRoot.empty())
+            addPluginDir(libInstallRoot / L"plugins");
+        if (!exeDir.empty()) {
+            addPluginDir(exeDir / L"plugins");
+            addPluginDir(exeDir.parent_path() / L"plugins");
+        }
+        wchar_t envBuf[4096]{};
+        const DWORD envLen = GetEnvironmentVariableW(L"EASY_PLUGIN_DIR", envBuf, static_cast<DWORD>(std::size(envBuf)));
+        if (envLen > 0 && envLen < std::size(envBuf))
+            addPluginDir(fs::path(envBuf, envBuf + envLen));
+        if (!projectDir.empty())
+            addPluginDir(projectDir);
+    }
     const auto findX64LibraryFile = [&](const fs::path &fname) -> fs::path {
         const fs::path candidate =
             edk::pkg::find_fne_in_root(libInstallRoot, text::WideToUtf8(fname.wstring()), "win64");

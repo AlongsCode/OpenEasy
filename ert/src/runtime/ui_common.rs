@@ -1385,8 +1385,33 @@ struct ReflectFrame {
 }
 
 #[cfg(windows)]
+struct ForwardFrame {
+    child: usize,
+    msg: u32,
+    prev: *mut ForwardFrame,
+}
+
+#[cfg(windows)]
 thread_local! {
     static CURRENT_REFLECT_FRAME: Cell<*mut ReflectFrame> = const { Cell::new(ptr::null_mut()) };
+    static CURRENT_FORWARD_FRAME: Cell<*mut ForwardFrame> = const { Cell::new(ptr::null_mut()) };
+}
+
+#[cfg(windows)]
+fn is_forwarding_to_initial_parent(h_child: Handle, msg: u32) -> bool {
+    let target = h_child as usize;
+    CURRENT_FORWARD_FRAME.with(|cell| {
+        let mut cur = cell.get();
+        while !cur.is_null() {
+            unsafe {
+                if (*cur).child == target && (*cur).msg == msg {
+                    return true;
+                }
+                cur = (*cur).prev;
+            }
+        }
+        false
+    })
 }
 
 /// Marks the currently executing reflected message on `hwnd` as explicitly handled by the child
@@ -1501,6 +1526,9 @@ pub unsafe fn handle_container_reflect(
     if h_child.is_null() || h_child == h_container || w32::IsWindow(h_child) == 0 {
         return None;
     }
+    if is_forwarding_to_initial_parent(h_child, msg) {
+        return None;
+    }
     let rmsg = reflect_msg(msg);
     let mut frame = ReflectFrame {
         target: h_child as usize,
@@ -1526,6 +1554,36 @@ pub unsafe fn handle_container_reflect(
     } else if frame.child_handled || lr != 0 {
         Some(lr)
     } else {
+        // Unified runtime SetParent fallback: if a child control (e.g. a classic Win32 or
+        // third-party FNE that subclassed its creation parent without `rebind_parent`) was
+        // reparented into this container after creation, forward unhandled child notifications
+        // back to its recorded `initial_parent` so parent-subclass handlers still fire.
+        let orig_parent = crate::runtime::ui_host::initial_parent_of_hwnd(h_child);
+        if !orig_parent.is_null()
+            && orig_parent != h_container
+            && w32::IsWindow(orig_parent) != 0
+        {
+            struct ForwardGuard(*mut ForwardFrame);
+            impl Drop for ForwardGuard {
+                fn drop(&mut self) {
+                    CURRENT_FORWARD_FRAME.with(|cell| cell.set(self.0));
+                }
+            }
+            let mut fframe = ForwardFrame {
+                child: h_child as usize,
+                msg,
+                prev: ptr::null_mut(),
+            };
+            let _guard = CURRENT_FORWARD_FRAME.with(|cell| {
+                fframe.prev = cell.get();
+                cell.set(&mut fframe as *mut ForwardFrame);
+                ForwardGuard(fframe.prev)
+            });
+            let flr = w32::SendMessageW(orig_parent, msg, wparam, lparam);
+            if flr != 0 {
+                return Some(flr);
+            }
+        }
         None
     }
 }

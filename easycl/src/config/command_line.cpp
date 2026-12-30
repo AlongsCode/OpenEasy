@@ -39,6 +39,8 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
         ("static", "使用静态链接（默认 x86）", Bool())
         ("static-lib", "编译为静态库归档（Windows 输出 .lib，Linux/Android 输出 .a，仅导出公开子程序）", Bool())
         ("toolchain", "支持库、静态库与链接配置的安装根目录", cxxopts::value<std::string>()->default_value(""))
+        ("plugin-dir", "宏(...) 编译插件（plugins\\*.dll）附加搜索目录（可重复指定）",
+         cxxopts::value<std::vector<std::string>>())
         ("icon", "覆盖工程图标的 ICO 文件", cxxopts::value<std::string>()->default_value(""))
         ("manifest", "指定 EXE 清单文件", cxxopts::value<std::string>()->default_value(""))
         ("no-manifest", "不写 EXE 清单", Bool())
@@ -203,6 +205,8 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
     line.emitX64Ir = parsed["emit-x64-ir"].as<bool>();
     line.checkX64 = parsed["check-x64"].as<bool>();
     line.toolchain = parsed["toolchain"].as<std::string>();
+    if (parsed.count("plugin-dir"))
+        line.pluginDirs = parsed["plugin-dir"].as<std::vector<std::string>>();
     line.icon = parsed["icon"].as<std::string>();
     line.manifest = parsed["manifest"].as<std::string>();
     line.omitManifest = parsed["no-manifest"].as<bool>();
@@ -320,6 +324,8 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
         line.command != Command::Outline && line.command != Command::Source &&
         line.command != Command::Search)
         return std::unexpected(MakeError("C0005", "--toolchain 用于 compile/check/reach/export-ez/outline/source/search/doctor/mcp"));
+    if (!line.pluginDirs.empty() && line.command != Command::Compile)
+        return std::unexpected(MakeError("C0005", "--plugin-dir 仅用于 compile"));
     if (line.command == Command::Compile && line.output.empty())
         return std::unexpected(MakeError("C0003", "compile 需要 -o 指定输出文件"));
     if (line.command != Command::Compile && line.command != Command::ExportEz && !line.output.empty())
@@ -375,6 +381,7 @@ std::string UsageText(std::string_view topic) {
                "常用编译选项:\n"
                "  -o, --output <路径>       输出文件（.exe / .dll / .ec / .epk / .so / .aar / .lib / .a）\n"
                "  --toolchain <目录>        指定 OpenEasy 安装根目录（含 libs/ 与 tools/）\n"
+               "  --plugin-dir <目录>       宏(...) 编译插件附加搜索目录（默认搜索工程/系统 plugins\\ 目录，可重复）\n"
                "  --debug                   生成 IDE 调试载体与同名 .debug.bin 源码映射\n"
                "  --source-debug [令牌]     启用源码调试（Linux 无参，Android 需 32 位十六进制令牌）\n"
                "  --icon <路径>             覆盖 EXE 图标（.ico）\n"

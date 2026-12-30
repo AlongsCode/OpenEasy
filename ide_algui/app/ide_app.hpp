@@ -1485,6 +1485,8 @@ void insert_subprogram_cmd(IdeApp& app);
 void insert_assembly_cmd(IdeApp& app, bool is_class);
 void insert_new_form_cmd(IdeApp& app, bool page = false);
 bool apply_rename_form(IdeApp& app, size_t form_idx, const std::string& new_name_utf8, std::string* out_err = nullptr);
+std::string synchronize_renamed_form_unit(IdeApp& app, size_t form_idx, uint32_t unit_id,
+                                          const std::string& old_name, const std::string& new_name);
 bool apply_delete_form(IdeApp& app, size_t form_idx, std::string* out_err = nullptr);
 bool apply_rename_assembly(IdeApp& app, size_t asm_idx, const std::string& new_name_utf8, std::string* out_err = nullptr);
 bool apply_delete_assembly(IdeApp& app, size_t asm_idx, std::string* out_err = nullptr);

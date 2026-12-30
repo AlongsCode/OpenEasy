@@ -430,6 +430,7 @@
                magnitude.integer >= (u64{1} << 53) && magnitude.integer <= (u64{1} << 63);
     }
     u32 literalArrayType(const Argument &literal) {
+        if (literal.owner != 0u) return literal.owner;
         u32 type = 0;
         for (const auto &item : literal.args) {
             u32 element = 0;
@@ -438,7 +439,8 @@
             if (item.kind == Argument::Kind::DateTime) element = abi::sdt_date_time;
             else if (item.kind == Argument::Kind::Boolean) element = abi::sdt_bool;
             else if (item.kind == Argument::Kind::ByteSet) element = abi::sdt_bin;
-            else if (item.kind == Argument::Kind::UInt64) element = program::WideLiteralType(item.integer);
+            else if (item.kind == Argument::Kind::UInt64) element = item.owner ? item.owner : program::WideLiteralType(item.integer);
+            else if (item.kind == Argument::Kind::Number && item.owner) element = item.owner;
             else if (negativeWideLiteral(item)) element = abi::sdt_int64;
             else {
                 const auto value = semantics::FoldConstant(item,method.name,0,&input);

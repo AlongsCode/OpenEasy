@@ -683,6 +683,22 @@ bool resolve_callee_signature_impl(const CompletionRequest& req,
         }
     }
 
+    // 经典窗口程序集内允许省略窗口名调用当前根窗口方法（如 销毁 / 移动 / 弹出菜单），
+    // 与 IdeStatementCompileEnv::find_call 保持一致（提交时仍触发 W2001 警告）。
+    if (req.sdk && req.project && req.assembly && key.source.empty() && windows_on &&
+        req.assembly->IsWindow() && req.assembly->owner != 0u &&
+        req.project->systemInfo.target != eobjparse::sections::CompileTarget::UniversalApp) {
+        if (const uint32_t root_type = window_root_type(req.sdk); root_type != 0u) {
+            const SdkTypeMeta* root_tm = req.sdk->find_type_by_id(root_type);
+            const SdkCommandMeta* method = (root_tm && sdk_type_allowed(req, *root_tm))
+                ? req.sdk->find_method(root_type, key.name) : nullptr;
+            if (method && sdk_cmd_allowed(req, *method)) {
+                fill_sig_from_sdk_cmd(*method, req.project, req.sdk, "窗口方法", out);
+                return true;
+            }
+        }
+    }
+
     // 回退：跨窗口非公开子程序在唯一命中时允许裸调（与 IdeStatementCompileEnv::find_call 保持一致）
     if (req.project && key.source.empty() && windows_on) {
         const eobjparse::sections::Handler* win_fallback = nullptr;

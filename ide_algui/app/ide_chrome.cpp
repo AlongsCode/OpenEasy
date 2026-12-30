@@ -4455,6 +4455,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     }
     // 窗口切回前台时即时刷新剪贴板/粘贴等工具条状态（替代空闲代码页 150ms 常驻轮询）
     alg_window_on_activate(app.window, [](alg_window, int32_t active, void* u) {
+        if (!active && u) hint_table_overlay_hide(*static_cast<IdeApp*>(u));
         if (active != 0 && u) {
             sync_toolbar_state(*static_cast<IdeApp*>(u));
         }
@@ -4519,6 +4520,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
     }, &app);
     layout_title_theme_switch(app);
     alg_window_on_resize(app.window, [](alg_window, float, float, void* u) {
+        hint_table_overlay_hide(*static_cast<IdeApp*>(u));
         auto& a = *static_cast<IdeApp*>(u);
         layout_title_theme_switch(a);
         layout_ide_find_bar(a);

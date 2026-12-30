@@ -1,4 +1,6 @@
 #include "ide_hint_table.hpp"
+#include <algui/algui_desktop.h>
+#include "../algui/extras/shared/window_services.h"
 
 #include "ide_app.hpp"
 #include "ide_core/ide_settings.hpp"
@@ -1160,12 +1162,12 @@ void ht_paint(alg_canvas* cv, alg_widget self, HintTableState& st, IdeApp& app, 
 
     st.scroll = std::clamp(st.scroll, 0.0f, std::max(0.0f, st.content_h - b.h));
     const float off = st.scroll;
-    const alg_color line_col = ht_hex_color(g.hint_table_line_color, alg_color{82, 91, 104, 255});
-    const float line_w = static_cast<float>(std::clamp(g.hint_table_line_width, 1, 4));
-    const int style = (g.hint_table_line_style == "dashed") ? 1
-                    : (g.hint_table_line_style == "dotted") ? 2
-                    : (g.hint_table_line_style == "dashdot") ? 3 : 0;
     const bool lt = app.light_theme;
+    alg_color line_col = ht_hex_color(g.hint_table_line_color, alg_color{82, 91, 104, 255});
+    float line_w = static_cast<float>(std::clamp(g.hint_table_line_width, 1, 4));
+    int style = (g.hint_table_line_style == "dashed") ? 1
+              : (g.hint_table_line_style == "dotted") ? 2
+              : (g.hint_table_line_style == "dashdot") ? 3 : 0;
 
     for (const auto& lr : st.rows) {
         const float ry = b.y + lr.y - off;
@@ -1206,9 +1208,7 @@ void ht_paint(alg_canvas* cv, alg_widget self, HintTableState& st, IdeApp& app, 
                 const alg_rect tr{cr.x + kHintCellPadX, cr.y + kHintCellPadY,
                                   std::max(8.0f, cr.w - 2.0f * kHintCellPadX),
                                   std::max(8.0f, cr.h - 2.0f * kHintCellPadY)};
-                const int weight = (row.kind >= 1 && row.kind <= 3)
-                                       ? (g.hint_table_font_bold ? 700 : 600)
-                                       : 400;
+                const int weight = (row.kind >= 1 && row.kind <= 3) ? (g.hint_table_font_bold ? 700 : 600) : 400;
                 alg_canvas_draw_text_weighted(cv, self, cell.text.c_str(), &tr, ink,
                                               ALG_ALIGN_LEFT, ALG_VALIGN_TOP, weight);
             }
@@ -1255,6 +1255,429 @@ bool ht_hit_cell(const HintTableState& st, const alg_rect&, float lx, float ly,
     return false;
 }
 
+// 自定义属性按所属对象和实际值判定；公开、参考、可空、数组等不是自定义属性。
+static bool use_attribute_grid(const HintTableDoc& doc, std::string_view kind) {
+    for (const auto& segment : doc.segs) {
+        int attr=-1;
+        for (const auto& row : segment.rows) {
+            const auto& cells=row.cells;
+            if (cells.empty()) continue;
+            if (row.kind==1) {
+                attr=-1;
+                const auto& name=cells.front().text;
+                if (name!="子程序名" && name!="命令名" && name!="命令名称" && name!="参数名" && name!="参数名称" &&
+                    !(name=="变量名" && kind.ends_with("参数"))) continue;
+                for (size_t j=1;j+1<cells.size();++j)
+                    if (cells[j].text=="属性名" && cells[j+1].text=="属性值") attr=static_cast<int>(j);
+            } else if (attr>=0 && static_cast<size_t>(attr+1)<cells.size()) {
+                const auto present=[](const HintCell& c){return !c.text.empty() && c.text!="—";};
+                if (present(cells[attr]) || present(cells[attr+1])) return true;
+            }
+        }
+    }
+    return false;
+}
+
+static constexpr alg_color kLightTipBg{231,239,250,255};
+static constexpr alg_color kLightTipOutline{105,127,155,255};
+static constexpr alg_color kLightTipText{27,42,63,255};
+static constexpr alg_color kLightTipSecondary{59,78,101,255};
+
+// 独立的悬停视图：只消费结构化单元格，不解析给人看的说明文字。
+// 首行名称、类型、种类；参数共享列宽，属性续行紧跟所属参数。
+static HintTableDoc classic_info_rows(const HintTableDoc& input, std::string kind) {
+    HintTableDoc doc;
+    auto& out = doc.segs.emplace_back().rows;
+    auto add = [&](int style, std::string left, std::string mid = {}, std::string right = {}) {
+        if (left.empty() && mid.empty() && right.empty()) return;
+        HintRow r; r.kind = style;
+        for (const auto* v : {&left, &mid, &right}) { HintCell c; c.text = *v; r.cells.push_back(std::move(c)); }
+        r.cells.resize(6);
+        out.push_back(std::move(r));
+    };
+    const bool single_param = kind == "参数" || kind == "子程序参数" || kind == "动态库参数";
+    struct Attribute { std::string subject, name, value; };
+    std::vector<Attribute> attrs;
+    std::string subject;
+    const auto check = [](HintRow& row,const std::string& flags) {
+        const char* names[] = {"参考","可空","数组"};
+        for (int i=0;i<3;++i) if (flags.find(names[i])!=std::string::npos) row.cells[3+i].text="✓";
+    };
+    std::string owner;
+    for (const auto& sg : input.segs) {
+        const HintRow* header = nullptr;
+        for (const auto& r : sg.rows) {
+            if (r.cells.empty()) continue;
+            if (r.kind == 1) { header = &r; continue; }
+            auto at = [&](size_t i) -> std::string {
+                return i >= r.cells.size() || r.cells[i].text == "—" ? std::string{} : r.cells[i].text;
+            };
+            const auto key = at(0);
+            if (r.cells.size() == 2 && (key == "所属" || key == "来源" || key == "所属模块" || key == "所属程序集")) { owner = at(1); continue; }
+            if (r.cells.size() == 2 && key == "类型" && !header) continue;
+            if (!header || header->cells.front().text == "项目") {
+                if (key == "命令名") add(1, at(1), {}, "模块命令");
+                else if (at(1).empty() && r.cells.size() == 2) continue;
+                else if (key == "备注") add(0, at(1));
+                else add(out.empty() ? 1 : 2, key, at(1), at(2));
+                continue;
+            }
+            const auto& head = header->cells.front().text;
+            if (head == "英文名称") { if (!at(2).empty()) owner = at(2); continue; }
+            const bool child = head == "参数名" || head == "参数名称" || head == "成员名称" || head == "成员名";
+            const bool first = out.empty();
+            if (head == "属性名" && first) { add(1,key,at(1),"属性"); continue; }
+            std::string type, note, attr, value, flags, detail;
+            auto join = [](std::string& dst, const std::string& s){ if (!dst.empty()) dst += "  "; dst += s; };
+            for (size_t i = 1; i < header->cells.size() && i < r.cells.size(); ++i) {
+                const auto& h = header->cells[i].text;
+                auto v = at(i); if (v.empty()) continue;
+                if (h == "备注" || h == "说明" || h == "注释") note = v;
+                else if (h == "属性名") attr = v;
+                else if (h == "属性值") value = v;
+                else if (h == "类型" || h == "数据类型" || h.starts_with("返回值")) type = v;
+                else if (v == "✓" || v == "√") join(flags, h == "传址" ? "参考" : h);
+                else if (h.starts_with("所属") || h == "命令所属") owner = v;
+                else if (h != "英文名称") join(detail, h + "  " + v);
+            }
+            if (!key.empty()) subject = child ? key : (head == "子程序名" ? "子程序" : key);
+            if (single_param && first && !key.empty()) {
+                add(4, "参数名", "数据类型", "备注");
+                add(2,key,type,note); check(out.back(),flags);
+            } else if (!key.empty()) {
+                if (first) {
+                    if (kind.empty()) kind = head == "子程序名" ? "支持库命令" : head;
+                    if (head.starts_with("子程序") || head.starts_with("命令")) type = "返回值类型：" + (type.empty() || type == "无返回值" ? std::string("无") : type);
+                    add(1, key, type, input.source_library.empty() ? kind : input.source_library);
+                    if (!note.starts_with("本命令为初级") && !note.starts_with("本命令为中级") && !note.starts_with("本命令为高级")) add(0, note);
+                    if (flags.find("公开")!=std::string::npos) out.front().cells[2].text += "  ·  公开";
+                    if (flags.find("静态")!=std::string::npos) out.front().cells[2].text += "  ·  静态";
+                    if (flags.find("参考")!=std::string::npos || flags.find("数组")!=std::string::npos || flags.find("可空")!=std::string::npos) {
+                        add(4,"变量名","数据类型"); add(2,key,type); check(out.back(),flags);
+                    }
+                } else {
+                    if (child && &r == &sg.rows[1]) add(4, head.starts_with("参数") ? "参数名" : "成员名", "数据类型", "");
+                    add(2, key, type, note);
+                    check(out.back(), flags);
+                }
+            }
+            if (!attr.empty() || !value.empty()) {
+                attrs.push_back({subject,attr,value});
+            }
+            add(3, detail);
+        }
+    }
+    if (const auto pos=owner.find(" -> "); pos!=std::string::npos) {
+        auto next=owner.find_first_not_of("0123456789",pos+4);
+        if (next!=std::string::npos) owner.replace(pos,next-pos,"  /  ");
+    }
+    if (!attrs.empty()) {
+        const bool grouped = std::any_of(attrs.begin(), attrs.end(), [&](const auto& v){ return v.subject != attrs.front().subject; });
+        add(6,grouped ? "所属" : "", "属性名", "属性值");
+        std::string prior;
+        for (const auto& v : attrs) {
+            add(7, grouped && v.subject != prior ? v.subject : "", v.name, v.value);
+            prior = v.subject;
+        }
+    }
+    if (!input.source_library.empty() && owner.starts_with(input.source_library)) {
+        owner.erase(0,input.source_library.size());
+        if (owner.starts_with("  /  ")) owner.erase(0,5);
+        else if (owner.starts_with("->")) owner.erase(0,2);
+    }
+    if (!owner.empty() && owner != kind) add(5, owner);
+    return doc;
+}
+
+static alg_size measure_classic_info(IdeApp& app, alg_widget w, HintTableState& st, float maxw, float maxh) {
+    st.rows.clear(); st.content_h=0;
+    const auto& src = st.doc.segs.front().rows;
+    const float cap = std::max(32.f, maxw - 28.f);
+    auto measure = [&](const std::string& s, float wrap = 16384.f) { return alg_window_measure_text(app.window, w, s.c_str(), wrap); };
+    const float line = std::ceil(measure("国Ag").h) + 4.f;
+    float width = std::min(210.f, cap), col[3]{}, ac[3]{};
+    auto& rows = st.doc.segs.front().rows;
+    const bool has_notes = std::any_of(rows.begin(),rows.end(),[](const auto& r){ return r.kind == 2 && !r.cells[2].text.empty(); });
+    float check_width[3]{}, checks = 0;
+    const char* names[] = {"参考","可空","数组"};
+    for (int i=0;i<3;++i) {
+        if (std::none_of(rows.begin(),rows.end(),[i](const auto& r){return !r.cells[i+3].text.empty();})) continue;
+        check_width[i] = std::ceil(measure(names[i]).w)+6;
+        checks += check_width[i]+12;
+        for (auto& r: rows) if (r.kind == 4) r.cells[i+3].text=names[i];
+    }
+    if (has_notes) for (auto& r : rows) if (r.kind == 4) r.cells[2].text = "备注";
+    for (const auto& r : src) {
+        float total = 0;
+        for (int i = 0; i < 3; ++i) {
+            const auto& s = r.cells[i].text;
+            const float n = s.empty() ? 0.f : std::ceil(measure(s).w * (r.kind == 1 ? 1.08f : 1.f)) + 4.f;
+            if (r.kind == 2 || r.kind == 4) col[i] = std::max(col[i], n);
+            if (r.kind == 6 || r.kind == 7) ac[i] = std::max(ac[i], n);
+            if (n) total += n + (total ? 16.f : 0.f);
+        }
+        width = std::max(width, total + (r.kind == 7 ? 20.f : 0.f));
+    }
+    width = std::max(width, ac[0]+ac[1]+ac[2]+40);
+    width = std::min(cap, std::max(width, col[0] + col[1] + col[2] + checks + 32.f));
+    float y = 10;
+    for (size_t j = 0; j < src.size(); ++j) {
+        const auto& r = src[j];
+        HintTableState::LaidRow row; row.row = static_cast<int>(j); row.y = y; row.h = line;
+        const bool grid = r.kind == 2 || r.kind == 4;
+        float start[6]{}, end[6]{width,width,width,width,width,width};
+        if (r.kind == 6 || r.kind == 7) {
+            end[0] = std::min(width*.30f,ac[0]);
+            start[1] = ac[0] ? end[0]+20 : 0;
+            end[1] = start[1] + std::min(ac[1],width*.36f);
+            start[2] = end[1]+20;
+        }
+        if (grid) {
+            const float room = std::max(64.f,width-checks-32.f);
+            end[0] = std::min(col[0],room*.45f);
+            start[1] = end[0]+16;
+            end[1] = start[1]+std::min(col[1], (room-end[0])*(col[2] ? .65f : 1.f));
+            float cursor = end[1]+12;
+            for(int i=0;i<3;++i) if(check_width[i]) {
+                start[i+3]=cursor; end[i+3]=cursor+check_width[i]; cursor=end[i+3]+12;
+            }
+            start[2]=cursor+4;
+        } else if (r.kind == 1) {
+            const auto& values = r.cells;
+            const auto natural = [&](int i){return values[i].text.empty()?0.f:std::ceil(measure(values[i].text).w*1.08f)+4;};
+            const float tail = std::min(natural(2),width*.46f);
+            start[2] = width-tail;
+            end[1] = start[2]-(tail>0?16:0);
+            end[0] = natural(1)>0 ? std::min(natural(0),std::max(24.f,end[1]-natural(1)-16)) : end[1];
+            start[1] = end[0]+16;
+        }
+        if ((r.kind == 4 || r.kind == 5 || r.kind == 6) && j>0) row.y += 11;
+        if (r.kind == 7 && j && src[j-1].kind == 7 && !r.cells[0].text.empty()) row.y += 4;
+        for (int i = 0; i < 6; ++i) {
+            const auto& s = r.cells[i].text; if (s.empty()) continue;
+            const float avail = std::max(8.f, end[i] - start[i]);
+            row.h = std::max(row.h, std::ceil(measure(s, avail).h) + 4.f);
+            row.cells.push_back({i, 1, 14.f + start[i], avail});
+        }
+        if (row.y + row.h + 10 > maxh && !st.rows.empty()) { st.content_h=maxh+1; break; }
+        y = row.y + row.h + (r.kind == 1 ? 4.f : 1.f);
+        st.rows.push_back(std::move(row));
+    }
+    st.laid_out = true;
+    return {width + 28, std::min(maxh, y + 8)};
+}
+
+static void paint_classic_info(alg_canvas* cv, alg_widget w, const HintTableState& st, alg_rect b, bool light) {
+    const alg_color bg = light ? kLightTipBg : alg_color{35,37,42,255};
+    const alg_color ink = light ? kLightTipText : alg_color{237,238,241,255};
+    const alg_color muted = light ? kLightTipSecondary : alg_color{183,189,200,255};
+    const alg_color edge = light ? alg_color{178,195,215,255} : alg_color{72,76,84,255};
+    alg_canvas_fill_round_rect(cv, &b, 7.f, bg);
+    alg_canvas_stroke_round_rect(cv, &b, 7.f, light ? kLightTipOutline : edge, 1.f);
+    alg_canvas_push_clip_rect(cv, &b);
+    for (const auto& lr : st.rows) {
+        const auto& r = st.doc.segs.front().rows[lr.row];
+        if ((r.kind == 4 || r.kind == 5 || r.kind == 6) && lr.row>0) {
+            const alg_rect rule{b.x+14,b.y+lr.y-7,b.w-28,1};
+            alg_canvas_fill_rect(cv, &rule, edge);
+        }
+        for (const auto& cell : lr.cells) {
+            const alg_rect area{b.x+cell.x,b.y+lr.y,cell.w,lr.h};
+            const bool strong = r.kind == 1 && cell.col == 0;
+            const bool secondary = (r.kind >= 3 && r.kind != 7) || (cell.col == 2 && r.kind != 7);
+            alg_canvas_draw_text_weighted(cv,w,r.cells[cell.col].text.c_str(),&area,
+                secondary ? muted : ink,cell.col >= 3 ? ALG_ALIGN_CENTER : ALG_ALIGN_LEFT,ALG_VALIGN_TOP,strong ? 600 : 400);
+        }
+    }
+    alg_canvas_pop_clip(cv);
+}
+
+static bool qi_check(const std::string& h) {
+    return h=="公开" || h=="可空" || h=="数组" || h=="参考" || h=="静态" || h=="传址";
+}
+// 悬停专用视图：保留声明行及它的属性续行，不更改点击提示的段和跨度。
+// kind 1 表头，2 声明，3 同一声明的后续属性，5 来源，6 字段/值。
+static HintTableDoc quick_info_rows(const HintTableDoc& input, std::string kind) {
+    HintTableDoc doc;
+    auto& out=doc.segs.emplace_back().rows;
+    std::string owner;
+    for (const auto& sg : input.segs) {
+        bool meta=false;
+        int header=-1;
+        for (auto r : sg.rows) {
+            if (r.cells.empty()) continue;
+            auto& c=r.cells;
+            const auto key=c[0].text;
+            if (r.kind==1) {
+                meta=key=="英文名称";
+                if (meta) continue;
+                if (key=="常量名" && kind.find("资源")!=std::string::npos) c[0].text="资源名";
+                if (key=="变量名") {
+                    if (kind.find("参数")!=std::string::npos) c[0].text="参数名";
+                    else if (kind.ends_with("变量")) c[0].text=kind;
+                }
+                if (key=="子程序名" && !input.source_library.empty()) c[0].text="命令名";
+                for (auto& h:c) if (h.text=="类型") h.text="数据类型";
+                header=static_cast<int>(out.size());
+            } else if (meta) {
+                if (c.size()>2) owner=c[2].text;
+                continue;
+            } else if (c.size()==2 && (key=="所属" || key=="来源" || key=="所属模块" || key=="所属程序集")) {
+                owner=c[1].text; continue;
+            } else if (header<0) {
+                if (key=="类型" && c.size()==2 && (c[1].text==kind || kind.find("参数")!=std::string::npos)) continue;
+                r.kind=6;
+            } else {
+                const auto& h=out[header].cells;
+                r.kind=key.empty() && out.size()>static_cast<size_t>(header+1) ? 3 : 2;
+                c.resize(h.size());
+                for (size_t j=0;j<c.size();++j) {
+                    if (qi_check(h[j].text) && c[j].text=="—") c[j].text.clear();
+                    if (c[j].text=="√") c[j].text="✓";
+                    if (c[j].text=="—" && h[j].text=="备注") c[j].text.clear();
+                }
+            }
+            out.push_back(std::move(r));
+        }
+    }
+    if (!input.source_library.empty()) {
+        const auto sep=owner.find(" -> ");
+        if (sep!=std::string::npos) {
+            const auto digits=owner.find_first_not_of("0123456789",sep+4);
+            owner.replace(sep,digits==sep+8 ? 8 : 4," / ");
+        }
+    }
+    if (!input.source_library.empty() && !owner.starts_with(input.source_library))
+        owner=input.source_library+(owner.empty()?std::string{}:"  ·  "+owner);
+    if (!owner.empty()) { HintRow r; r.kind=5; r.cells.push_back({owner}); out.push_back(std::move(r)); }
+    return doc;
+}
+
+static bool qi_note(const std::string& h) { return h=="备注" || h=="注释" || h=="说明"; }
+static alg_size measure_quick_info(IdeApp& app, alg_widget w, HintTableState& st,float maxw,float maxh) {
+    if (!st.attribute_grid) return measure_classic_info(app,w,st,maxw,maxh);
+    const auto& src=st.doc.segs.front().rows;
+    st.rows.clear();
+    const auto measure=[&](const std::string& s,float max=65536.f){return alg_window_measure_text(app.window,w,s.c_str(),max);};
+    const float line=std::ceil(measure("国Ag").h), step=std::max(16.f,line+1), pad=5, margin=5;
+    struct Band { std::vector<float> widths; int attr=-1, note=-1; float prefix=0; };
+    std::vector<Band> bands(src.size());
+    std::vector<int> head(src.size());
+    float prefix=0,ak=0,av=0,note=0,other=0;
+    int group=0;
+    for (size_t i=0;i<src.size();++i) {
+        const auto& r=src[i];
+        if (r.kind==1 || r.kind>=5) group=static_cast<int>(i);
+        head[i]=group;
+        auto& m=bands[group];
+        const auto& h=src[group].cells;
+        if (r.kind==5) {other=std::max(other,measure(r.cells[0].text).w+2*pad);continue;}
+        m.widths.resize(h.size());
+        for (size_t j=0;j<r.cells.size();++j) {
+            const auto& label=h[j].text;
+            if (label=="属性名" && j+1<h.size() && h[j+1].text=="属性值") m.attr=static_cast<int>(j);
+            if (qi_note(label) && j+1==h.size()) m.note=static_cast<int>(j);
+            const auto& text=r.cells[j].text;
+            if (!text.empty()) m.widths[j]=std::max(m.widths[j],std::ceil(measure(text).w*(j==0?1.09f:1.f))+(qi_check(label)?8.f:2*pad)+3.f);
+        }
+    }
+    for (auto& m:bands) {
+        for (int j=0;j<static_cast<int>(m.widths.size());++j) {
+            const float size=m.widths[j];
+            if (j==m.note) note=std::max(note,size);
+            else if (j==m.attr) ak=std::max(ak,size);
+            else if (m.attr>=0 && j==m.attr+1) av=std::max(av,size);
+            else m.prefix+=size;
+        }
+        prefix=std::max(prefix,m.prefix);
+    }
+    const float fixed=prefix+ak+av;
+    const float cap=maxw-2*margin;
+    const float width=std::ceil(std::max({other,fixed+std::min(note,std::max(64.f,cap-fixed)),130.f}));
+    for(auto& m:bands) {
+        if(m.widths.empty()) continue;
+        if(m.attr>=0){m.widths[m.attr]=ak;m.widths[m.attr+1]=av;}
+        const float left=m.attr>=0 ? prefix : fixed;
+        m.widths[0]+=left-m.prefix;
+        if(m.note>=0) m.widths[m.note]=width-fixed;
+        else m.widths.back()+=width-fixed;
+    }
+    float y=4,block=0;
+    for (size_t i=0;i<src.size();++i) {
+        const auto& r=src[i]; const auto& m=bands[head[i]];
+        HintTableState::LaidRow lr; lr.seg=head[i]; lr.row=static_cast<int>(i); lr.y=y;
+        if (r.kind==5) {lr.h=line+6;lr.cells.push_back({0,1,margin,width});}
+        else {
+            size_t end=i+1;
+            if (r.kind==2) {
+                const auto next=std::find_if(src.begin()+end,src.end(),[](const auto& row){return row.kind!=3;});
+                end=static_cast<size_t>(next-src.begin());
+            }
+            const float stack=step*static_cast<float>(end-i);
+            lr.h=r.kind==1 ? line+5 : stack+4;
+            if (r.kind==3) {lr.h=step;lr.y=block;block+=step;}
+            else {
+                if (m.note>=0 && r.kind!=1 && !r.cells[m.note].text.empty())
+                    lr.h=std::max(lr.h,std::ceil(measure(r.cells[m.note].text,m.widths[m.note]-2*pad).h)+4);
+                block=y+(lr.h-stack)*.5f+step;
+            }
+            float x=margin;
+            for(int j=0;j<static_cast<int>(m.widths.size());++j) {
+                if(r.kind!=3 || j==m.attr || (m.attr>=0 && j==m.attr+1)) lr.cells.push_back({j,1,x,m.widths[j]});
+                x+=m.widths[j];
+            }
+        }
+        if (r.kind!=3) y+=lr.h;
+        st.rows.push_back(std::move(lr));
+    }
+    st.content_h=y; st.laid_out=true;
+    return {width+2*margin,std::min(maxh,y)};
+}
+
+static void paint_quick_info(alg_canvas* cv,alg_widget w,const HintTableState& st,alg_rect b,bool light) {
+    if (!st.attribute_grid) { paint_classic_info(cv,w,st,b,light); return; }
+    const alg_color bg=light?kLightTipBg:alg_color{35,37,42,255};
+    const alg_color ink=light?kLightTipText:alg_color{232,234,238,255};
+    const alg_color text=light?alg_color{51,57,65,255}:alg_color{217,220,226,255};
+    const alg_color muted=light?kLightTipSecondary:alg_color{179,186,197,255};
+    const alg_color index=light?alg_color{217,229,245,255}:alg_color{40,42,48,255};
+    const alg_color title=light?alg_color{202,218,238,255}:alg_color{48,51,58,255};
+    const alg_color rule=light?alg_color{190,205,224,255}:alg_color{52,55,62,255};
+    const alg_color minor=light?alg_color{202,215,232,255}:alg_color{48,51,58,255};
+    const alg_color major=light?alg_color{164,185,211,255}:alg_color{68,72,80,255};
+    alg_canvas_fill_round_rect(cv,&b,6.f,bg);
+    alg_canvas_stroke_round_rect(cv,&b,6.f,light?kLightTipOutline:major,1.f);
+    alg_canvas_push_clip_rect(cv,&b);
+    auto fill=[&](float x,float y,float width,float height,alg_color col){const alg_rect box{b.x+x,b.y+y,width,height};alg_canvas_fill_rect(cv,&box,col);};
+    const auto& src=st.doc.segs.front().rows;
+    for (const auto& lr:st.rows) {
+        const auto& r=src[lr.row];const auto& h=src[lr.seg].cells;
+        const bool header=r.kind==1,footer=r.kind==5,cont=r.kind==3;
+        const auto* next=static_cast<size_t>(lr.row+1)<st.rows.size()?&st.rows[lr.row+1]:nullptr;
+        const bool more=next && src[next->row].kind==3;
+        if (!footer && !cont && !lr.cells.empty()) fill(5,lr.y,lr.cells.front().w,lr.h,header?title:index);
+        if (cont && lr.cells.size()==2) fill(lr.cells.front().x+9,lr.y,lr.cells.front().w+lr.cells.back().w-18,.7f,rule);
+        else if(lr.row>0 && !cont) fill(5,lr.y,b.w-10,1,header||src[lr.row-1].kind==1?major:rule);
+        for (const auto& cell:lr.cells) {
+            const int j=cell.col; const auto& label=h[j].text;
+            if (!cont && j>0) fill(cell.x,lr.y+4,1,lr.h-8,minor);
+            const auto& value=r.cells[j].text;
+            if (value.empty()) continue;
+            const bool attr=label=="属性名" || label=="属性值";
+            const bool check=qi_check(label);
+            const float pad=check?3.f:5.f;
+            const bool firstPart=attr && more && !cont;
+            const float y=firstPart ? next->y-next->h : lr.y;
+            const float height=firstPart ? next->h : lr.h;
+            const alg_rect area{b.x+cell.x+pad,b.y+y,cell.w-2*pad,height};
+            const bool name=j==0 && !footer;
+            alg_canvas_draw_text_weighted(cv,w,value.c_str(),&area,name?ink:(footer||header||qi_note(label)?muted:text),
+                footer?ALG_ALIGN_RIGHT:check?ALG_ALIGN_CENTER:ALG_ALIGN_LEFT,ALG_VALIGN_MIDDLE,name?600:400);
+        }
+    }
+    alg_canvas_pop_clip(cv);
+}
+
 } // namespace
 
 HintTableDoc build_hint_table_doc(const std::string& hint_utf8) {
@@ -1278,6 +1701,21 @@ int32_t ALG_CALL hint_table_proc(alg_widget self, int32_t event,
     if (st->magic != kHintTableMagic || !st->app) return 0;
     IdeApp& app = *st->app;
     const alg_rect b = alg_widget_get_bounds(self);
+
+    if (st->overlay) {
+        if (event == ALG_WE_POINTER_MOVE || event == ALG_WE_POINTER_LEAVE ||
+            event == ALG_WE_POINTER_DOWN || event == ALG_WE_POINTER_DOWN_RIGHT ||
+            event == ALG_WE_DOUBLE_CLICK) {
+            // 悬停浮层：鼠标一动就立刻收起，不抢编辑区操作。
+            hint_table_overlay_hide(app);
+            return 1;
+        }
+        if (event == ALG_WE_PAINT) {
+            if (!info || !info->canvas) return 0;
+            paint_quick_info(info->canvas, self, *st, b, app.light_theme);
+            return 1;
+        }
+    }
 
     switch (event) {
     case ALG_WE_WHEEL: {
@@ -1474,6 +1912,162 @@ void apply_hint_view_mode(IdeApp& app, bool table_mode, bool persist) {
         alg_widget_invalidate(app.hint_table_view);
     }
     if (app.window) alg_widget_invalidate(alg_window_root(app.window));
+}
+
+
+static alg_widget hint_table_overlay_widget(IdeApp& app) {
+    if (!app.window) return 0;
+    alg_widget root = alg_window_root(app.window);
+    if (!root) return 0;
+    if (app.hint_table_overlay) {
+        // AlGUI 按子控件创建顺序绘制。新文档后仅重建一次浮层，不在 MOVE/PAINT 调整树。
+        const auto count = alg_widget_child_count(root);
+        if (count > 0 && alg_widget_child_at(root, count-1) == app.hint_table_overlay)
+            return app.hint_table_overlay;
+        hint_table_overlay_hide(app);
+        alg_widget_destroy(app.hint_table_overlay);
+        app.hint_table_overlay = 0;
+    }
+    const alg_rect zero{0, 0, 0, 0};
+    app.hint_table_overlay = alg_widget_create_ex(root, "easycore.hint_table", &zero);
+    if (!app.hint_table_overlay) return 0;
+    alg_widget_set_visible(app.hint_table_overlay, 0);
+    alg_widget_set_focusable(app.hint_table_overlay, 0);
+    if (auto* st = static_cast<HintTableState*>(alg_widget_user_data(app.hint_table_overlay));
+        st && st->magic == kHintTableMagic) {
+        st->app = &app;
+        st->overlay = true;
+    }
+    return app.hint_table_overlay;
+}
+
+void hint_table_overlay_show(IdeApp& app, const std::string& hint_utf8,
+                             const core::HintTableDoc& doc, const alg_rect& anchor_rect,
+                             std::string kind, float /*editor_top*/) {
+    hint_table_overlay_hide(app);
+    alg_widget w = hint_table_overlay_widget(app);
+    if (!w) return;
+    auto* st = static_cast<HintTableState*>(alg_widget_user_data(w));
+    if (!st || st->magic != kHintTableMagic) return;
+    st->app = &app;
+    st->overlay = true;
+    (void)hint_utf8;
+    st->attribute_grid = use_attribute_grid(doc,kind);
+    st->doc = st->attribute_grid ? quick_info_rows(doc,std::move(kind)) : classic_info_rows(doc,std::move(kind));
+    if (st->doc.segs.front().rows.empty()) { hint_table_overlay_hide(app); return; }
+    st->doc_dirty = false;
+    st->laid_out = false;
+    st->lay_w = -1.0f;
+    st->scroll = 0.0f;
+    st->content_h = 0.0f;
+    st->table_w = 0.0f;
+    st->rows.clear();
+    st->sel_seg = st->sel_row = st->sel_col = -1;
+    st->sb_dragging = st->sb_hover = false;
+    st->overlay_anchor = anchor_rect;
+    st->overlay_size = alg_size{-1, -1};
+    // 字体跟随编辑器字体设置。
+    const auto& es = app.editor_settings;
+    const std::string& fam = es.font_family.empty() ? std::string(core::default_ide_code_font_family()) : es.font_family;
+    alg_widget_set_font_family(w, fam.c_str());
+    alg_widget_set_font_size(w, static_cast<float>(std::clamp(es.font_size, 11, 20)));
+    alg_widget_set_font_weight(w, 400);
+    alg_widget_set_text_wrap(w, 1);
+    const auto ws = alg_window_client_size(app.window);
+    if (ws.w <= 0 || ws.h <= 0) return;
+    // 仅在显示器边界转换坐标。所有排版、字号、间距都保持 AlGUI 逻辑单位。
+    const float scale = alg_window_dpi_scale(app.window);
+    const auto origin = algui_dock_client_to_screen(app.window,{0,0});
+    const float ax = anchor_rect.x;
+    alg_rect work{0,0,ws.w,ws.h};
+    alg_monitor_info screens[16]{};
+    const int count = std::min(16, alg_window_monitors(app.window,screens,16));
+    for (int i=0; i<count && scale>0; ++i) {
+        const auto& m = screens[i]; const auto& r = m.work_area;
+        const float px = (origin.x+ax)*scale, py = (origin.y+anchor_rect.y+anchor_rect.h*.5f)*scale;
+        if (px<m.bounds.x || px>=m.bounds.x+m.bounds.w || py<m.bounds.y || py>=m.bounds.y+m.bounds.h || r.w<1 || r.h<1) continue;
+        work={r.x/scale-origin.x,r.y/scale-origin.y,r.w/scale,r.h/scale};
+        break;
+    }
+    auto layout = [&](alg_rect area) {
+        const float above=anchor_rect.y-area.y-18, below=area.y+area.h-anchor_rect.y-anchor_rect.h-26;
+        const float limit=std::max(42.f,std::max(above,below));
+        auto size=measure_quick_info(app,w,*st,area.w-16,limit);
+        if (st->content_h>limit && area.h-16>limit)
+            size=measure_quick_info(app,w,*st,area.w-16,area.h-16);
+        const bool placeBelow=below>=size.h || (above<size.h && below>=above);
+        const float x=std::clamp(ax,area.x+8,std::max(area.x+8,area.x+area.w-size.w-8));
+        const float y=std::clamp(placeBelow ? anchor_rect.y+anchor_rect.h+18 : anchor_rect.y-size.h-10,
+                                 area.y+8,std::max(area.y+8,area.y+area.h-size.h-8));
+        return alg_rect{std::floor(x),std::floor(y),size.w,size.h};
+    };
+    auto box=layout(work);
+    if (scale>0 && (box.x<0 || box.y<0 || box.x+box.w>ws.w || box.y+box.h>ws.h)) {
+        // 不使用菜单弹层：它会安装全窗鼠标捕获板，导致编辑器收不到移动事件。
+        alg_window_desc wd{}; wd.struct_size=sizeof(wd); wd.flags=ALG_WINDOW_FRAMELESS|ALG_WINDOW_POPUP;
+        wd.width=static_cast<int>(std::ceil(box.w)); wd.height=static_cast<int>(std::ceil(box.h));
+        if (auto win=alg_window_create(app.engine,&wd)) {
+            alg_window_set_background_color(win,app.light_theme ? kLightTipBg : alg_color{35,37,42,255});
+            const auto place=[&](){
+                const alg_desktop_rect target{static_cast<int>(std::lround((origin.x+box.x)*scale)),
+                    static_cast<int>(std::lround((origin.y+box.y)*scale)),static_cast<int>(std::ceil(box.w*scale)),
+                    static_cast<int>(std::ceil(box.h*scale))};
+                return alg_window_restore_bounds(win,&target)!=0;
+            };
+            bool placed=place();
+            const float actual=alg_window_dpi_scale(win);
+            if (placed && actual>0 && std::abs(actual-scale)>.001f) {
+                const float k=scale/actual;
+                const auto logical=[&](float v,float base){return base+(v-base)*k;};
+                box=layout({logical(work.x,ax),logical(work.y,anchor_rect.y),work.w*k,work.h*k});
+                box.x= ax+(box.x-ax)/k; box.y=anchor_rect.y+(box.y-anchor_rect.y)/k;
+                box.w/=k; box.h/=k; placed=place();
+            }
+            const auto size=alg_window_client_size(win);
+            const alg_rect local{0,0,size.w,size.h};
+            if (placed && size.w>0 && size.h>0) {
+                const auto child=alg_widget_create_ex(alg_window_root(win),"easycore.hint_table",&local);
+                auto* copy=child ? static_cast<HintTableState*>(alg_widget_user_data(child)) : nullptr;
+                if (copy && copy->magic==kHintTableMagic) {
+                    *copy=*st; copy->detached=0;
+                    alg_widget_set_font_family(child,fam.c_str());
+                    alg_widget_set_font_size(child,static_cast<float>(std::clamp(es.font_size,11,20)));
+                    alg_widget_set_font_weight(child,400); alg_widget_set_text_wrap(child,1);
+                    alg_widget_set_focusable(child,0); alg_widget_set_visible(child,1);
+                    alg_widget_set_bounds(w,&box); st->detached=win;
+                    algui_dock_show_drag_window(win); alg_widget_invalidate(child); return;
+                }
+            }
+            alg_window_destroy(win);
+        }
+        box=layout({0,0,ws.w,ws.h});
+    }
+    alg_widget_set_bounds(w,&box);
+    alg_widget_set_visible(w, 1);
+    alg_widget_invalidate(w);
+}
+
+void hint_table_overlay_hide(IdeApp& app) {
+    const auto w=app.hint_table_overlay;
+    if (!w) return;
+    if (alg_widget_is_visible(w)) {
+        // set_visible 只改变命中与绘制状态。移动或销毁前提交完整旧矩形，
+        // 否则编辑器局部刷新只能擦掉交叠部分，侧栏和其他面板会留下旧像素。
+        alg_widget_invalidate(w);
+        alg_widget_set_visible(w,0);
+    }
+    auto* st=static_cast<HintTableState*>(alg_widget_user_data(w));
+    if (st && st->magic==kHintTableMagic && st->detached) {
+        const auto popup=st->detached; st->detached=0;
+        alg_window_destroy(popup);
+    }
+}
+
+bool hint_table_overlay_visible(const IdeApp& app) {
+    const auto w=app.hint_table_overlay;
+    if (!w) return false;
+    const auto* st=static_cast<const HintTableState*>(alg_widget_user_data(w));
+    return alg_widget_is_visible(w) || (st && st->magic==kHintTableMagic && st->detached);
 }
 
 } // namespace easycore_ide

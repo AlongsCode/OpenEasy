@@ -681,7 +681,11 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
             ci.tag = out.kind_tag;
             ci.is_public = c.is_public;
             ci.is_long_text = live_long_text;
-            if (c.res_kind == 1u || c.res_kind == 2u) ci.type_name = "字节集";
+            if (c.res_kind == 1u || c.res_kind == 2u) {
+                ci.type_name = "字节集";
+                if (c.value.ends_with("字节")) ci.length_text = c.value;
+                ci.value.clear();
+            }
             out.table_doc = build_user_constant_table(ci);
         }
         return true;
@@ -736,7 +740,11 @@ bool build_constant_hover_tip(const CompletionRequest& creq,
                 ci.tag = out.kind_tag;
                 ci.is_public = !mod_name.empty() || eobjparse::sections::IsConstantPublic(c.type);
                 ci.is_long_text = saved_long_text;
-                if (is_pic || is_snd) ci.type_name = "字节集";
+                if (is_pic || is_snd) {
+                    ci.type_name = "字节集";
+                    ci.length_text = std::to_string(ec::core::binary_payload_size(c)) + " 字节";
+                    ci.value.clear();
+                }
                 else if (saved_long_text) ci.type_name = "文本型";
                 else if (!out.return_type.empty()) {
                     if (out.return_type == "双精度小数型" || out.return_type == "整数型") ci.type_name = "数值型";
@@ -990,7 +998,7 @@ bool build_callable_hover_tip(const CompletionRequest& creq,
                                               : (sig.library_name + "->" + sig.category_name);
         }
         if (!meta_a.empty() && meta_a != "公开") owner += owner.empty() ? meta_a : ("（" + meta_a + "）");
-        out.table_doc = build_sig_hint_table(sig, owner, base_desc, table_public);
+        out.table_doc = build_sig_hint_table(sig, owner, base_desc, table_public, creq.compact_table);
     }
     return true;
 }
@@ -1012,6 +1020,7 @@ bool build_simple_var_hover_tip(const CompletionRequest& creq,
         vi.name = v.name;
         vi.type_text = out.return_type;
         vi.remark = v.remark;
+        vi.attrs = v.attrs;
         vi.tag = tag;
         vi.owner_label = std::string(scope_extra);
         vi.is_static = ut::flags_has(v.flags, "静态");
@@ -1539,7 +1548,7 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                         std::string a = (creq.assembly->IsClass() ? "所属类: " : "所属程序集: ") + creq.assembly->name;
                         owner = owner.empty() ? a : (a + "（" + owner + "）");
                     }
-                    out.table_doc = build_sig_hint_table(sig, owner, remark_s, !c2.empty() && c2 != "—");
+                    out.table_doc = build_sig_hint_table(sig, owner, remark_s, !c2.empty() && c2 != "—", req.compact_table);
                 }
                 return true;
             }
@@ -1650,6 +1659,7 @@ bool resolve_decl_cell_hover(const HoverTipRequest& req,
                     if (req.row_cells.size() >= 7) {
                         vi.attr_name = std::string(cell_sv(4));
                         vi.attr_value = std::string(cell_sv(5));
+                        if (!req.param_attrs_list.empty()) vi.attrs = req.param_attrs_list.front();
                     }
                     out.table_doc = build_user_var_table(vi);
                 }
@@ -1913,6 +1923,7 @@ HoverTipResult resolve_ide_hover_tip(const HoverTipRequest& req) {
     creq.live_active_source = req.live_active_source;
     creq.live_active_sub = req.live_active_sub;
     creq.live_extra_sources = req.live_extra_sources;
+    creq.compact_table = req.compact_table;
     const LiveSymbolIndex live = build_live_index(creq);
 
     // B) 声明表数据单元格悬停（程序集/类/子程序/参数/变量/数据类型/DLL/常量/资源）
@@ -1937,6 +1948,10 @@ HoverTipResult resolve_ide_hover_tip(const HoverTipRequest& req) {
         out.expr_matched.clear();
         return out;
     }
+
+    // 流控命令也优先使用 SDK 的结构化参数，找不到才用关键字说明。
+    if (req.compact_table && followed_by_paren && find_flow_keyword_doc(expr) &&
+        build_callable_hover_tip(creq, live, expr, false, out)) return out;
 
     // C2) `&子程序` 子程序指针
     if (expr.front() == '&') {

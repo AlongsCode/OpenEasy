@@ -735,9 +735,51 @@ std::string validate_editor_statement_row(IdeApp& app, alg_widget ed, int32_t ro
     std::vector<std::string_view> extra_views;
     collect_live_extra_sources(app, ed, extra_storage, extra_views);
 
+    // 当前行是否位于 .尝试 块内：单行实时校验没有块栈，需按缩进向上找所属块头，
+    // 否则 .尝试 内调用 @可错误 子程序会误报 E1001。
+    bool inside_try = false;
+    {
+        auto leading_indent = [](std::string_view sv) {
+            int n = 0;
+            for (char c : sv) {
+                if (c == ' ') n += 1;
+                else if (c == '\t') n += 4;
+                else break;
+            }
+            return n;
+        };
+        auto dir_is = [](std::string_view sv, std::string_view name) {
+            while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+            if (!sv.empty() && sv.front() == '.') sv.remove_prefix(1);
+            return sv.starts_with(name);
+        };
+        int cur_indent = leading_indent(stmt);
+        for (int32_t r = row - 1; r >= 0; --r) {
+            if (algui_code_editor_row_decl_kind(ed, r) == ALGUI_CODE_DECL_SUB) break;
+            const char* t = algui_code_editor_cell_text(ed, r, 0);
+            if (!t) continue;
+            std::string_view sv(t);
+            const int ind = leading_indent(sv);
+            while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) sv.remove_prefix(1);
+            while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) sv.remove_suffix(1);
+            if (sv.empty() || sv.front() == '\'' || sv.starts_with("//")) continue;
+            if (ind >= cur_indent) continue;
+            if (dir_is(sv, "尝试结束") || dir_is(sv, "尝试")) {
+                inside_try = dir_is(sv, "尝试") && !dir_is(sv, "尝试结束");
+                break;
+            }
+            if (dir_is(sv, "出错")) { inside_try = false; break; }
+            if (dir_is(sv, "如果结束") || dir_is(sv, "如果真结束") || dir_is(sv, "判断结束") ||
+                dir_is(sv, "并发结束") || dir_is(sv, "条件判断结束")) {
+                inside_try = false;
+                break;
+            }
+            cur_indent = ind;
+        }
+    }
     const auto outcome = core::validate_live_statement(
         app.project_doc.raw, ed_asm, app.sdk_meta,
-        live_src, sub_name, stmt, extra_views);
+        live_src, sub_name, stmt, extra_views, false, inside_try, false);
     if (!outcome.ok || outcome.is_warning) {
         return record_editor_row_live_diag(
             app, ed, row, cur_fl, tab_title, !outcome.ok, outcome.code, outcome.message,
@@ -2059,13 +2101,16 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         ap.struct_size = sizeof(ap);
         const bool in_param = (algui_code_editor_active_param_info(ed, &ap) != 0 && ap.row == row && ap.param_index >= 0);
         const int32_t cur_param_idx = in_param ? ap.param_index : -1;
+        const bool cur_param_label = in_param && ap.label_hit != 0;
         const std::string_view cur_param_callee = in_param ? std::string_view(ap.callee_utf8) : std::string_view{};
         const bool entered_new_cell = (row != a.last_caret_row || col != a.last_caret_col ||
                                        cur_param_idx != a.last_caret_param_idx ||
+                                       cur_param_label != a.last_caret_param_label ||
                                        cur_param_callee != a.last_caret_param_callee);
         a.last_caret_row = row;
         a.last_caret_col = col;
         a.last_caret_param_idx = cur_param_idx;
+        a.last_caret_param_label = cur_param_label;
         a.last_caret_param_callee.assign(cur_param_callee.data(), cur_param_callee.size());
 
         const bool skip_dup = !entered_new_cell && a.skip_next_caret_overlay;
@@ -2195,8 +2240,8 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
             a.sig_help.hide();
             return 1;
         }
-        if (key == ALG_KEY_ESCAPE && !shift && !ctrl && !alt && a.hover_tip.is_visible()) {
-            a.hover_tip.hide();
+        if (key == ALG_KEY_ESCAPE && !shift && !ctrl && !alt && (a.hover_tip.is_visible() || hint_table_overlay_visible(a))) {
+            hint_table_overlay_hide(a); a.hover_tip.hide();
             return 1;
         }
         return 0;
@@ -2205,7 +2250,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
     algui_code_editor_on_hover(ce, [](alg_widget ed, const algui_code_hover_info* info, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
         if (!info || !info->active) {
-            a.hover_tip.hide();
+            hint_table_overlay_hide(a); a.hover_tip.hide();
             return;
         }
         (void)show_code_editor_hover_tip(a, ed, *info);
@@ -2326,7 +2371,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         auto& a = *static_cast<IdeApp*>(u);
         if (s_pending_symbol_rename.editor == ed) s_pending_symbol_rename = {};
         a.sig_help.hide();
-        a.hover_tip.hide();
+        hint_table_overlay_hide(a); a.hover_tip.hide();
         a.last_caret_row = -1;
         a.last_caret_col = -1;
         if (!a.intellisense.is_visible()) return;
@@ -2342,7 +2387,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
 
         a.intellisense.hide();
         a.sig_help.hide();
-        a.hover_tip.hide();
+        hint_table_overlay_hide(a); a.hover_tip.hide();
 
         // 若本次回车新增了语句行，顺移下方既有实时诊断的 1 基行号
         if (s_pending_enter_ed == ed && s_pending_enter_prev_rows >= 0) {
@@ -2440,7 +2485,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         auto& a = *static_cast<IdeApp*>(u);
         a.intellisense.hide();
         a.sig_help.hide();
-        a.hover_tip.hide();
+        hint_table_overlay_hide(a); a.hover_tip.hide();
         if (zone == ALGUI_CODE_GUTTER_MARKS) {
             const uint32_t cur = algui_code_editor_row_flags(ed, row);
             const bool already_set = (cur & ALGUI_CODE_ROW_BREAKPOINT) != 0;
@@ -2553,6 +2598,15 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                 copy_utf8(dst.flags_utf8, sizeof(dst.flags_utf8), sp.flags);
                 copy_utf8(dst.remark_utf8, sizeof(dst.remark_utf8), sanitize_remark(sp.remark));
                 dst.optional = sp.optional ? 1 : 0;
+                int32_t an = 0;
+                for (const auto& pr : sp.attrs) {
+                    if (an >= ALGUI_CODE_PARAM_ATTR_MAX) break;
+                    if (pr.first.empty() && pr.second.empty()) continue;
+                    copy_utf8(dst.attrs[an].name_utf8, sizeof(dst.attrs[an].name_utf8), pr.first);
+                    copy_utf8(dst.attrs[an].value_utf8, sizeof(dst.attrs[an].value_utf8), sanitize_remark(pr.second));
+                    ++an;
+                }
+                dst.attr_count = an;
             }
         }
         return total;

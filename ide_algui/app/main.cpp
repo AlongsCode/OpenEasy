@@ -352,6 +352,7 @@ int main(int argc, char** argv) {
 #endif
     easycore_ide::build_ide(app, start_code, start_icon_mode, start_light);
     alg_window_on_close_request(win, [](alg_window, void* user) -> int32_t {
+        easycore_ide::hint_table_overlay_hide(*static_cast<easycore_ide::IdeApp*>(user));
         // 原生关闭与标题栏、菜单共用保存确认，获准后由 request_exit_ide 发起关闭。
         easycore_ide::request_exit_ide(*static_cast<easycore_ide::IdeApp*>(user));
         return 0;

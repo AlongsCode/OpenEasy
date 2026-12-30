@@ -877,6 +877,7 @@ async fn run_session_supervisor(
 pub struct MqClientInner {
     session: RwLock<Option<Arc<NatsSession>>>,
     last_error: Mutex<String>,
+    has_error: AtomicBool,
     imperative_subs: DashMap<u64, Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<NatsMessage>>>>,
     auto_consumer: Mutex<Option<Arc<AutoConsumerHandle>>>,
 }
@@ -892,24 +893,36 @@ impl MqClientInner {
         Self {
             session: RwLock::new(None),
             last_error: Mutex::new(String::new()),
+            has_error: AtomicBool::new(false),
             imperative_subs: DashMap::new(),
             auto_consumer: Mutex::new(None),
         }
     }
 
     pub fn set_last_error(&self, msg: impl Into<String>) {
+        let msg = msg.into();
         if let Ok(mut g) = self.last_error.lock() {
-            *g = msg.into();
+            let non_empty = !msg.is_empty();
+            *g = msg;
+            self.has_error.store(non_empty, Ordering::Release);
         }
     }
 
+    #[inline]
     pub fn clear_last_error(&self) {
+        if !self.has_error.load(Ordering::Acquire) {
+            return;
+        }
         if let Ok(mut g) = self.last_error.lock() {
             g.clear();
+            self.has_error.store(false, Ordering::Release);
         }
     }
 
     pub fn last_error(&self) -> String {
+        if !self.has_error.load(Ordering::Acquire) {
+            return String::new();
+        }
         self.last_error
             .lock()
             .map(|g| g.clone())

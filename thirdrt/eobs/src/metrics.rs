@@ -62,11 +62,43 @@ impl AtomicF64 {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LabelSet(pub Vec<(String, String)>);
 
+/// 无状态零 serde_json 快速解析简单对象标签（如 `{}` 或 `{"ep":"json-async"}`）。
+/// 遇到转义字符、多字段、数值/布尔值或任意非简单格式时返回 `None`，回退到完整 `serde_json` 解析。
+fn try_parse_simple_label_json(text: &str, strip_le: bool) -> Option<LabelSet> {
+    let inner = text.strip_prefix('{')?.strip_suffix('}')?.trim();
+    if inner.is_empty() {
+        return Some(LabelSet::default());
+    }
+    // Single-entry fast path: `"key":"val"` with no backslash escapes or nested quotes/braces
+    if inner.as_bytes().iter().any(|&b| b == b'\\' || b == b',') {
+        return None;
+    }
+    let bytes = inner.as_bytes();
+    if *bytes.first()? != b'"' || *bytes.last()? != b'"' {
+        return None;
+    }
+    let key_end = bytes[1..].iter().position(|&b| b == b'"')? + 1;
+    let key = &inner[1..key_end];
+    let rest = inner[key_end + 1..].trim_start();
+    let val_part = rest.strip_prefix(':')?.trim_start();
+    let val = val_part.strip_prefix('"')?.strip_suffix('"')?;
+    if val.as_bytes().contains(&b'"') || val.as_bytes().iter().any(|&b| b < 0x20) {
+        return None;
+    }
+    if !is_valid_label_name(key) || (strip_le && key == "le") {
+        return Some(LabelSet::default());
+    }
+    Some(LabelSet(vec![(key.to_owned(), val.to_owned())]))
+}
+
 impl LabelSet {
     pub fn from_json(raw: Option<&str>, strip_le: bool) -> Self {
         let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
             return Self::default();
         };
+        if let Some(fast) = try_parse_simple_label_json(text, strip_le) {
+            return fast;
+        }
         let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) else {
             return Self::default();
         };

@@ -2,13 +2,14 @@
 
 use core::convert::Infallible;
 use core::ffi::c_void;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -17,7 +18,8 @@ use edk::abi::{MDataInf, SDT_BOOL, SDT_NULL};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use futures_util::stream;
-use http::{HeaderName, HeaderValue, StatusCode, Version};
+use http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
+use http::{HeaderName, HeaderValue, Method, StatusCode, Version};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Frame, Incoming};
@@ -32,15 +34,15 @@ use tokio_rustls::TlsAcceptor;
 use crate::openapi::{generate_openapi_spec, render_openapi_docs_html, OpenApiDocsConfig};
 use crate::redis_store::{check_distributed_rate_limit, run_async_blocking, RedisClient};
 use crate::runtime::{
-    ensure_rustls_provider, insert_http_ctx, match_route_pattern, parse_cookies,
-    parse_query_string, remove_http_ctx, snapshot_auto_middlewares, snapshot_auto_routes, tokio_rt,
-    HttpRequestInner, HttpResponseInner, PfnAutoRouteThunk, PfnManualRouteHandler,
-    RedisSessionBackend, SessionStore, SseStreamInit, UploadedFile,
+    ensure_rustls_provider, insert_http_ctx, match_route_pattern, parse_query_string,
+    remove_http_ctx, snapshot_auto_middlewares, snapshot_auto_routes, tokio_rt, HttpRequestInner,
+    HttpResponseInner, PfnAutoRouteThunk, PfnManualRouteHandler, RedisSessionBackend, SessionStore,
+    SseStreamInit, UploadedFile,
 };
 
 type RespBody = BoxBody<Bytes, Infallible>;
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub enum RouteHandler {
     Manual(PfnManualRouteHandler),
     Auto {
@@ -77,6 +79,7 @@ pub struct MiddlewareDef {
 pub struct StaticMount {
     pub prefix: String,
     pub root_dir: PathBuf,
+    pub canon_root: PathBuf,
     pub index_file: String,
 }
 
@@ -160,20 +163,32 @@ pub struct RedisRateLimitConfig {
 
 pub struct HttpServerInner {
     pub routes: RwLock<Vec<RouteDef>>,
+    pub exact_routes: RwLock<HashMap<String, Vec<(Method, RouteHandler)>>>,
+    pub has_dynamic_routes: AtomicBool,
+    pub routes_version: AtomicU64,
     pub middlewares: RwLock<Vec<MiddlewareDef>>,
+    pub has_middlewares: AtomicBool,
     pub static_mounts: RwLock<Vec<StaticMount>>,
+    pub has_static_mounts: AtomicBool,
     pub openapi_docs: RwLock<Option<OpenApiDocsConfig>>,
+    pub openapi_enabled: AtomicBool,
+    pub openapi_spec_cache: RwLock<Option<(u64, Bytes)>>,
     pub cors: RwLock<CorsConfig>,
+    pub cors_enabled: AtomicBool,
     pub gzip: RwLock<GzipConfig>,
+    pub gzip_enabled: AtomicBool,
     pub session_cfg: RwLock<SessionConfig>,
+    pub session_enabled: AtomicBool,
     pub session_store: Arc<SessionStore>,
     pub rate_limit: RwLock<RateLimitConfig>,
+    pub rate_limit_enabled: AtomicBool,
     pub redis_rate_limit: RwLock<Option<RedisRateLimitConfig>>,
     pub rate_buckets: DashMap<String, (f64, Instant)>,
     pub max_body_bytes: AtomicUsize,
     pub code_key: RwLock<String>,
     pub msg_key: RwLock<String>,
     pub data_key: RwLock<String>,
+    pub custom_feedback_keys: AtomicBool,
     pub running: AtomicBool,
     pub bound_port: AtomicU16,
     pub active_conns: AtomicUsize,
@@ -181,24 +196,64 @@ pub struct HttpServerInner {
     pub stop_tx: Mutex<Option<watch::Sender<bool>>>,
 }
 
+#[inline]
+fn normalize_exact_path(path: &str) -> &str {
+    if path.len() <= 1 {
+        return if path.is_empty() { "/" } else { path };
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/"
+    } else {
+        trimmed
+    }
+}
+
+fn is_exact_static_pattern(pattern: &str) -> bool {
+    if !pattern.starts_with('/') {
+        return false;
+    }
+    for seg in pattern.split('/').filter(|s| !s.is_empty()) {
+        if seg.starts_with(':')
+            || seg.starts_with('*')
+            || (seg.starts_with('{') && seg.ends_with('}') && seg.len() > 2)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 impl HttpServerInner {
     pub fn new() -> Self {
         Self {
             routes: RwLock::new(Vec::new()),
+            exact_routes: RwLock::new(HashMap::new()),
+            has_dynamic_routes: AtomicBool::new(false),
+            routes_version: AtomicU64::new(1),
             middlewares: RwLock::new(Vec::new()),
+            has_middlewares: AtomicBool::new(false),
             static_mounts: RwLock::new(Vec::new()),
+            has_static_mounts: AtomicBool::new(false),
             openapi_docs: RwLock::new(None),
+            openapi_enabled: AtomicBool::new(false),
+            openapi_spec_cache: RwLock::new(None),
             cors: RwLock::new(CorsConfig::default()),
+            cors_enabled: AtomicBool::new(false),
             gzip: RwLock::new(GzipConfig::default()),
+            gzip_enabled: AtomicBool::new(false),
             session_cfg: RwLock::new(SessionConfig::default()),
+            session_enabled: AtomicBool::new(false),
             session_store: Arc::new(SessionStore::new()),
             rate_limit: RwLock::new(RateLimitConfig::default()),
+            rate_limit_enabled: AtomicBool::new(false),
             redis_rate_limit: RwLock::new(None),
             rate_buckets: DashMap::new(),
             max_body_bytes: AtomicUsize::new(64 * 1024 * 1024),
             code_key: RwLock::new("code".to_string()),
             msg_key: RwLock::new("msg".to_string()),
             data_key: RwLock::new("data".to_string()),
+            custom_feedback_keys: AtomicBool::new(false),
             running: AtomicBool::new(false),
             bound_port: AtomicU16::new(0),
             active_conns: AtomicUsize::new(0),
@@ -207,16 +262,35 @@ impl HttpServerInner {
         }
     }
 
+    fn index_route(&self, method: &str, pattern: &str, handler: RouteHandler) {
+        if method != "ANY" && method != "*" && is_exact_static_pattern(pattern) {
+            if let Ok(m) = Method::from_bytes(method.as_bytes()) {
+                let norm = normalize_exact_path(pattern).to_string();
+                let mut exact = self.exact_routes.write().unwrap_or_else(|e| e.into_inner());
+                let list = exact.entry(norm).or_default();
+                if !list.iter().any(|(em, _)| em == &m) {
+                    list.push((m, handler));
+                }
+                return;
+            }
+        }
+        self.has_dynamic_routes.store(true, Ordering::Release);
+    }
+
     pub fn set_feedback_keys(&self, code: &str, msg: &str, data: &str) {
         if !code.is_empty() {
             *self.code_key.write().unwrap_or_else(|e| e.into_inner()) = code.to_string();
+            self.custom_feedback_keys.store(true, Ordering::Release);
         }
         if !msg.is_empty() {
             *self.msg_key.write().unwrap_or_else(|e| e.into_inner()) = msg.to_string();
+            self.custom_feedback_keys.store(true, Ordering::Release);
         }
         if !data.is_empty() {
             *self.data_key.write().unwrap_or_else(|e| e.into_inner()) = data.to_string();
+            self.custom_feedback_keys.store(true, Ordering::Release);
         }
+        self.routes_version.fetch_add(1, Ordering::Release);
     }
 
     pub fn set_max_body_size(&self, bytes: usize) {
@@ -241,6 +315,7 @@ impl HttpServerInner {
             c.allow_headers = headers.to_string();
         }
         c.allow_credentials = credentials;
+        self.cors_enabled.store(true, Ordering::Release);
     }
 
     pub fn enable_session(&self, cookie_name: &str, ttl_secs: u64) {
@@ -251,6 +326,7 @@ impl HttpServerInner {
             s.cookie_name = cookie_name.to_string();
         }
         s.ttl_secs = if ttl_secs == 0 { 3600 } else { ttl_secs };
+        self.session_enabled.store(true, Ordering::Release);
     }
 
     pub fn enable_redis_session(
@@ -296,6 +372,7 @@ impl HttpServerInner {
             key_prefix: eff_prefix,
             default_ttl_secs: eff_ttl,
         }));
+        self.session_enabled.store(true, Ordering::Release);
         true
     }
 
@@ -303,6 +380,7 @@ impl HttpServerInner {
         let mut g = self.gzip.write().unwrap_or_else(|e| e.into_inner());
         g.enabled = enabled;
         g.min_bytes = min_bytes.max(64);
+        self.gzip_enabled.store(enabled, Ordering::Release);
     }
 
     pub fn enable_rate_limit(&self, rate_per_sec: f64, burst: f64) {
@@ -313,10 +391,12 @@ impl HttpServerInner {
         let mut rl = self.rate_limit.write().unwrap_or_else(|e| e.into_inner());
         if rate_per_sec <= 0.0 {
             rl.enabled = false;
+            self.rate_limit_enabled.store(false, Ordering::Release);
         } else {
             rl.enabled = true;
             rl.rate_per_sec = rate_per_sec;
             rl.burst = if burst < 1.0 { rate_per_sec.max(1.0) } else { burst };
+            self.rate_limit_enabled.store(true, Ordering::Release);
         }
         self.rate_buckets.clear();
     }
@@ -335,6 +415,7 @@ impl HttpServerInner {
                 .unwrap_or_else(|e| e.into_inner()) = None;
             let mut rl = self.rate_limit.write().unwrap_or_else(|e| e.into_inner());
             rl.enabled = false;
+            self.rate_limit_enabled.store(false, Ordering::Release);
             self.rate_buckets.clear();
             return true;
         }
@@ -380,6 +461,7 @@ impl HttpServerInner {
             rl.rate_per_sec = rate_per_sec;
             rl.burst = eff_burst;
         }
+        self.rate_limit_enabled.store(true, Ordering::Release);
         self.rate_buckets.clear();
         true
     }
@@ -422,6 +504,8 @@ impl HttpServerInner {
     ) -> bool {
         let cfg = OpenApiDocsConfig::new(doc_path, title, version, description);
         *self.openapi_docs.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+        self.openapi_enabled.store(true, Ordering::Release);
+        self.routes_version.fetch_add(1, Ordering::Release);
         true
     }
 
@@ -442,14 +526,17 @@ impl HttpServerInner {
         } else {
             index_file.to_string()
         };
+        let canon_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let mut mounts = self.static_mounts.write().unwrap_or_else(|e| e.into_inner());
         mounts.push(StaticMount {
             prefix: norm_prefix,
             root_dir: root,
+            canon_root,
             index_file: idx,
         });
         // Sort longest prefix first
         mounts.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
+        self.has_static_mounts.store(true, Ordering::Release);
         true
     }
 
@@ -460,13 +547,19 @@ impl HttpServerInner {
         handler: PfnManualRouteHandler,
         tags: &str,
     ) {
-        let mut routes = self.routes.write().unwrap_or_else(|e| e.into_inner());
-        routes.push(RouteDef {
-            method: method.to_ascii_uppercase(),
-            pattern: pattern.to_string(),
-            handler: RouteHandler::Manual(handler),
-            tags: tags.to_string(),
-        });
+        let up_method = method.to_ascii_uppercase();
+        let rh = RouteHandler::Manual(handler);
+        {
+            let mut routes = self.routes.write().unwrap_or_else(|e| e.into_inner());
+            routes.push(RouteDef {
+                method: up_method.clone(),
+                pattern: pattern.to_string(),
+                handler: rh,
+                tags: tags.to_string(),
+            });
+        }
+        self.index_route(&up_method, pattern, rh);
+        self.routes_version.fetch_add(1, Ordering::Release);
     }
 
     pub fn add_middleware(&self, handler: PfnManualRouteHandler, prefix: &str) {
@@ -476,6 +569,8 @@ impl HttpServerInner {
             handler: MiddlewareHandler::Manual(handler),
             tags: String::new(),
         });
+        self.has_middlewares.store(true, Ordering::Release);
+        self.routes_version.fetch_add(1, Ordering::Release);
     }
 
     pub fn mount_auto_routes(&self) -> usize {
@@ -500,35 +595,46 @@ impl HttpServerInner {
         };
 
         let auto = snapshot_auto_routes();
-        let mut routes = self.routes.write().unwrap_or_else(|e| e.into_inner());
         let mut added = 0usize;
-        for entry in auto {
-            if !matches_tag(&entry.tags) {
-                continue;
-            }
-            let dup = routes.iter().any(|r| {
-                r.method == entry.method
-                    && r.pattern == entry.pattern
-                    && matches!(r.handler, RouteHandler::Auto { thunk, .. } if thunk as usize == entry.thunk as usize)
-            });
-            if !dup {
-                routes.push(RouteDef {
-                    method: entry.method,
-                    pattern: entry.pattern,
-                    handler: RouteHandler::Auto {
+        let mut to_index: Vec<(String, String, RouteHandler)> = Vec::new();
+        {
+            let mut routes = self.routes.write().unwrap_or_else(|e| e.into_inner());
+            for entry in auto {
+                if !matches_tag(&entry.tags) {
+                    continue;
+                }
+                let dup = routes.iter().any(|r| {
+                    r.method == entry.method
+                        && r.pattern == entry.pattern
+                        && matches!(r.handler, RouteHandler::Auto { thunk, .. } if thunk as usize == entry.thunk as usize)
+                });
+                if !dup {
+                    let rh = RouteHandler::Auto {
                         thunk: entry.thunk,
                         is_async: entry.is_async,
-                    },
-                    tags: entry.tags,
-                });
-                added += 1;
+                    };
+                    to_index.push((entry.method.clone(), entry.pattern.clone(), rh));
+                    routes.push(RouteDef {
+                        method: entry.method,
+                        pattern: entry.pattern,
+                        handler: rh,
+                        tags: entry.tags,
+                    });
+                    added += 1;
+                }
             }
         }
-        drop(routes);
+        for (m, pat, rh) in to_index {
+            self.index_route(&m, &pat, rh);
+        }
+        if added > 0 {
+            self.routes_version.fetch_add(1, Ordering::Release);
+        }
 
         // Also mount auto-middlewares collected by compiler `@中间件`
         let auto_mws = snapshot_auto_middlewares();
         let mut mws = self.middlewares.write().unwrap_or_else(|e| e.into_inner());
+        let mut mw_added = false;
         for entry in auto_mws {
             if !entry.tags.is_empty() && !matches_tag(&entry.tags) {
                 continue;
@@ -546,7 +652,14 @@ impl HttpServerInner {
                     },
                     tags: entry.tags,
                 });
+                mw_added = true;
             }
+        }
+        if !mws.is_empty() {
+            self.has_middlewares.store(true, Ordering::Release);
+        }
+        if mw_added {
+            self.routes_version.fetch_add(1, Ordering::Release);
         }
         added
     }
@@ -820,19 +933,19 @@ fn route_specificity_score(method: &str, pattern: &str) -> (u8, u8, usize, usize
     (exact_method, no_wildcard, static_segs, total_segs)
 }
 
-fn version_label(v: Version) -> String {
+fn version_label(v: Version) -> &'static str {
     match v {
-        Version::HTTP_09 => "HTTP/0.9".to_string(),
-        Version::HTTP_10 => "HTTP/1.0".to_string(),
-        Version::HTTP_11 => "HTTP/1.1".to_string(),
-        Version::HTTP_2 => "HTTP/2.0".to_string(),
-        Version::HTTP_3 => "HTTP/3.0".to_string(),
-        _ => "HTTP/1.1".to_string(),
+        Version::HTTP_09 => "HTTP/0.9",
+        Version::HTTP_10 => "HTTP/1.0",
+        Version::HTTP_11 => "HTTP/1.1",
+        Version::HTTP_2 => "HTTP/2.0",
+        Version::HTTP_3 => "HTTP/3.0",
+        _ => "HTTP/1.1",
     }
 }
 
 fn apply_cors_headers(
-    headers: &mut Vec<(String, String)>,
+    headers: &mut Vec<(Cow<'static, str>, Cow<'static, str>)>,
     cors: &CorsConfig,
     req_origin: &str,
 ) {
@@ -844,37 +957,77 @@ fn apply_cors_headers(
     } else {
         cors.allow_origin.clone()
     };
-    let set_if_missing = |hdrs: &mut Vec<(String, String)>, k: &str, v: &str| {
+    let set_if_missing = |hdrs: &mut Vec<(Cow<'static, str>, Cow<'static, str>)>,
+                          k: &'static str,
+                          v: Cow<'static, str>| {
         if !hdrs.iter().any(|(ek, _)| ek.eq_ignore_ascii_case(k)) {
-            hdrs.push((k.to_string(), v.to_string()));
+            hdrs.push((Cow::Borrowed(k), v));
         }
     };
-    set_if_missing(headers, "Access-Control-Allow-Origin", &origin_val);
-    set_if_missing(headers, "Access-Control-Allow-Methods", &cors.allow_methods);
-    set_if_missing(headers, "Access-Control-Allow-Headers", &cors.allow_headers);
+    set_if_missing(headers, "Access-Control-Allow-Origin", Cow::Owned(origin_val));
+    set_if_missing(
+        headers,
+        "Access-Control-Allow-Methods",
+        Cow::Owned(cors.allow_methods.clone()),
+    );
+    set_if_missing(
+        headers,
+        "Access-Control-Allow-Headers",
+        Cow::Owned(cors.allow_headers.clone()),
+    );
     if cors.allow_credentials {
-        set_if_missing(headers, "Access-Control-Allow-Credentials", "true");
+        set_if_missing(
+            headers,
+            "Access-Control-Allow-Credentials",
+            Cow::Borrowed("true"),
+        );
+    }
+}
+
+#[inline]
+fn fast_header_name(k: &str) -> Option<HeaderName> {
+    if k == "Content-Type" || k.eq_ignore_ascii_case("content-type") {
+        return Some(CONTENT_TYPE);
+    }
+    if k == "Cache-Control" || k.eq_ignore_ascii_case("cache-control") {
+        return Some(CACHE_CONTROL);
+    }
+    if k == "Content-Length" || k.eq_ignore_ascii_case("content-length") {
+        return Some(CONTENT_LENGTH);
+    }
+    HeaderName::from_bytes(k.as_bytes()).ok()
+}
+
+#[inline]
+fn fast_header_value(v: &str) -> Option<HeaderValue> {
+    match v {
+        "application/json; charset=utf-8" => Some(HeaderValue::from_static("application/json; charset=utf-8")),
+        "text/plain" => Some(HeaderValue::from_static("text/plain")),
+        "text/plain; charset=utf-8" => Some(HeaderValue::from_static("text/plain; charset=utf-8")),
+        "text/html; charset=utf-8" => Some(HeaderValue::from_static("text/html; charset=utf-8")),
+        "no-cache" => Some(HeaderValue::from_static("no-cache")),
+        "bytes" => Some(HeaderValue::from_static("bytes")),
+        "gzip" => Some(HeaderValue::from_static("gzip")),
+        "Accept-Encoding" => Some(HeaderValue::from_static("Accept-Encoding")),
+        other => HeaderValue::from_str(other).ok(),
     }
 }
 
 fn build_hyper_response(
     status: u16,
-    headers: Vec<(String, String)>,
+    headers: Vec<(Cow<'static, str>, Cow<'static, str>)>,
     body: RespBody,
 ) -> Response<RespBody> {
-    let mut builder = Response::builder()
-        .status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK));
+    let mut resp = Response::new(body);
+    *resp.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    let hmap = resp.headers_mut();
     for (k, v) in headers {
-        if let (Ok(hn), Ok(hv)) = (
-            HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(&v),
-        ) {
-            builder = builder.header(hn, hv);
+        if let (Some(hn), Some(hv)) = (fast_header_name(k.as_ref()), fast_header_value(v.as_ref()))
+        {
+            hmap.append(hn, hv);
         }
     }
-    builder
-        .body(body)
-        .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()).boxed()))
+    resp
 }
 
 async fn handle_hyper_request(
@@ -882,104 +1035,168 @@ async fn handle_hyper_request(
     hyper_req: Request<Incoming>,
     peer: SocketAddr,
 ) -> Response<RespBody> {
-    let method = hyper_req.method().as_str().to_ascii_uppercase();
-    let version = version_label(hyper_req.version());
-    let path = hyper_req.uri().path().to_string();
-    let raw_query = hyper_req.uri().query().unwrap_or("").to_string();
+    let (parts, incoming) = hyper_req.into_parts();
+    let version = version_label(parts.version);
+    let is_get = parts.method == Method::GET;
+    let is_head = parts.method == Method::HEAD;
+    let is_get_or_head = is_get || is_head;
 
-    let mut headers = HashMap::new();
-    for (k, v) in hyper_req.headers() {
-        if let Ok(s) = v.to_str() {
-            let key = k.as_str().to_ascii_lowercase();
-            headers
-                .entry(key)
-                .and_modify(|existing: &mut String| {
-                    existing.push_str(", ");
-                    existing.push_str(s);
-                })
-                .or_insert_with(|| s.to_string());
-        }
-    }
-
-    let req_origin = headers.get("origin").cloned().unwrap_or_default();
-    let accept_encoding = headers.get("accept-encoding").cloned().unwrap_or_default();
-    let if_none_match = headers.get("if-none-match").cloned().unwrap_or_default();
-    let range_hdr = headers.get("range").cloned().unwrap_or_default();
+    let cors_enabled = server.cors_enabled.load(Ordering::Acquire);
+    let cors_cfg = if cors_enabled {
+        server.cors.read().unwrap_or_else(|e| e.into_inner()).clone()
+    } else {
+        CorsConfig::default()
+    };
+    let req_origin = if cors_enabled {
+        parts
+            .headers
+            .get(http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
+    } else {
+        String::new()
+    };
 
     // CORS preflight OPTIONS fast-path
-    let cors_cfg = server.cors.read().unwrap_or_else(|e| e.into_inner()).clone();
-    if cors_cfg.enabled && method == "OPTIONS" && headers.contains_key("access-control-request-method") {
-        let mut hdrs = Vec::new();
+    if cors_cfg.enabled
+        && parts.method == Method::OPTIONS
+        && parts.headers.contains_key("access-control-request-method")
+    {
+        let mut hdrs = Vec::with_capacity(5);
         apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
-        hdrs.push(("Access-Control-Max-Age".to_string(), "86400".to_string()));
+        hdrs.push((
+            Cow::Borrowed("Access-Control-Max-Age"),
+            Cow::Borrowed("86400"),
+        ));
         return build_hyper_response(204, hdrs, Full::new(Bytes::new()).boxed());
     }
 
-    // Build basic client IP for rate limiting before reading body
-    let client_ip = headers
-        .get("x-forwarded-for")
-        .and_then(|s| s.split(',').next())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| headers.get("x-real-ip").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| peer.ip().to_string());
+    // Rate limit fast-path (skip IP allocation & lock when disabled)
+    if server.rate_limit_enabled.load(Ordering::Acquire) {
+        let client_ip = parts
+            .headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                parts
+                    .headers
+                    .get("x-real-ip")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| peer.ip().to_string());
 
-    let (allowed, retry_after) = server.check_rate_limit_async(&client_ip).await;
-    if !allowed {
-        let mut hdrs = vec![
-            ("Content-Type".to_string(), "text/plain; charset=utf-8".to_string()),
-            ("Retry-After".to_string(), retry_after.max(1).to_string()),
-        ];
-        apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
-        return build_hyper_response(
-            429,
-            hdrs,
-            Full::new(Bytes::from_static(b"429 Too Many Requests")).boxed(),
-        );
+        let (allowed, retry_after) = server.check_rate_limit_async(&client_ip).await;
+        if !allowed {
+            let mut hdrs = vec![
+                (
+                    Cow::Borrowed("Content-Type"),
+                    Cow::Borrowed("text/plain; charset=utf-8"),
+                ),
+                (
+                    Cow::Borrowed("Retry-After"),
+                    Cow::Owned(retry_after.max(1).to_string()),
+                ),
+            ];
+            apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
+            return build_hyper_response(
+                429,
+                hdrs,
+                Full::new(Bytes::from_static(b"429 Too Many Requests")).boxed(),
+            );
+        }
     }
 
+    let path_str = parts.uri.path();
+
     // OpenAPI 3.0.3 Spec (/openapi.json) & Interactive Docs Viewer (<doc_path>)
-    if method == "GET" || method == "HEAD" {
-        let oa_opt = server
-            .openapi_docs
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(oa) = oa_opt {
-            if path == oa.spec_path {
-                let spec_json = server.generate_openapi_json(
-                    &oa.title,
-                    &oa.version,
-                    &oa.description,
-                    "",
-                );
-                let body_bytes = spec_json.into_bytes();
-                let mut hdrs = vec![
-                    ("Content-Type".to_string(), "application/json; charset=utf-8".to_string()),
-                    ("Cache-Control".to_string(), "no-cache".to_string()),
-                ];
-                apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
-                if method == "HEAD" {
-                    hdrs.push(("Content-Length".to_string(), body_bytes.len().to_string()));
-                    return build_hyper_response(200, hdrs, Full::new(Bytes::new()).boxed());
-                }
-                return build_hyper_response(200, hdrs, Full::new(Bytes::from(body_bytes)).boxed());
+    // Zero-allocation check on non-matching paths!
+    if is_get_or_head && server.openapi_enabled.load(Ordering::Acquire) {
+        let oa_match = {
+            let guard = server.openapi_docs.read().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(oa) if path_str == oa.spec_path => 1u8,
+                Some(oa) if path_str == oa.doc_path || path_str == oa.doc_path_trailing => 2u8,
+                _ => 0u8,
             }
-            let doc_trailing = if oa.doc_path == "/" {
-                "/".to_string()
-            } else {
-                format!("{}/", oa.doc_path)
+        };
+        if oa_match == 1 {
+            let ver = server.routes_version.load(Ordering::Acquire);
+            let cached = server
+                .openapi_spec_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|(v, b)| if *v == ver { Some(b.clone()) } else { None });
+            let body_bytes = match cached {
+                Some(b) => b,
+                None => {
+                    let oa = server
+                        .openapi_docs
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    if let Some(oa) = oa {
+                        let spec_json = server.generate_openapi_json(
+                            &oa.title,
+                            &oa.version,
+                            &oa.description,
+                            "",
+                        );
+                        let b = Bytes::from(spec_json.into_bytes());
+                        *server
+                            .openapi_spec_cache
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner()) = Some((ver, b.clone()));
+                        b
+                    } else {
+                        Bytes::from_static(b"{}")
+                    }
+                }
             };
-            if path == oa.doc_path || path == doc_trailing {
+            let mut hdrs = vec![
+                (
+                    Cow::Borrowed("Content-Type"),
+                    Cow::Borrowed("application/json; charset=utf-8"),
+                ),
+                (Cow::Borrowed("Cache-Control"), Cow::Borrowed("no-cache")),
+            ];
+            apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
+            if is_head {
+                hdrs.push((
+                    Cow::Borrowed("Content-Length"),
+                    Cow::Owned(body_bytes.len().to_string()),
+                ));
+                return build_hyper_response(200, hdrs, Full::new(Bytes::new()).boxed());
+            }
+            return build_hyper_response(200, hdrs, Full::new(body_bytes).boxed());
+        } else if oa_match == 2 {
+            let oa = server
+                .openapi_docs
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(oa) = oa {
                 let html = render_openapi_docs_html(&oa.title, &oa.spec_path);
                 let body_bytes = html.into_bytes();
                 let mut hdrs = vec![
-                    ("Content-Type".to_string(), "text/html; charset=utf-8".to_string()),
-                    ("Cache-Control".to_string(), "no-cache".to_string()),
+                    (
+                        Cow::Borrowed("Content-Type"),
+                        Cow::Borrowed("text/html; charset=utf-8"),
+                    ),
+                    (Cow::Borrowed("Cache-Control"), Cow::Borrowed("no-cache")),
                 ];
                 apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
-                if method == "HEAD" {
-                    hdrs.push(("Content-Length".to_string(), body_bytes.len().to_string()));
+                if is_head {
+                    hdrs.push((
+                        Cow::Borrowed("Content-Length"),
+                        Cow::Owned(body_bytes.len().to_string()),
+                    ));
                     return build_hyper_response(200, hdrs, Full::new(Bytes::new()).boxed());
                 }
                 return build_hyper_response(200, hdrs, Full::new(Bytes::from(body_bytes)).boxed());
@@ -987,94 +1204,59 @@ async fn handle_hyper_request(
         }
     }
 
-    // Read body up to max_body_bytes
-    let max_body = server.max_body_bytes.load(Ordering::Acquire);
-    let body_bytes = match collect_body_limited(hyper_req.into_body(), max_body).await {
-        Ok(b) => b,
-        Err(_) => {
-            let mut hdrs = vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())];
-            apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
-            return build_hyper_response(
-                413,
-                hdrs,
-                Full::new(Bytes::from_static(b"413 Payload Too Large")).boxed(),
-            );
-        }
+    // Route matching BEFORE constructing HttpRequestInner:
+    // 1. O(1) exact static route lookup (zero-alloc & zero match_route_pattern calls)
+    let norm_path = normalize_exact_path(path_str);
+    let mut matched: Option<(RouteHandler, HashMap<String, String>)> = {
+        let exact = server.exact_routes.read().unwrap_or_else(|e| e.into_inner());
+        exact.get(norm_path).and_then(|list| {
+            list.iter()
+                .find(|(m, _)| *m == parts.method)
+                .map(|(_, h)| (*h, HashMap::new()))
+        })
     };
 
-    let query_params = parse_query_string(&raw_query);
-    let cookies = headers
-        .get("cookie")
-        .map(|v| parse_cookies(v))
-        .unwrap_or_default();
-
-    let mut form_params = HashMap::new();
-    let mut files = Vec::new();
-    if let Some(ct) = headers.get("content-type").cloned() {
-        let ct_low = ct.to_ascii_lowercase();
-        if ct_low.contains("application/x-www-form-urlencoded") {
-            form_params = parse_query_string(&String::from_utf8_lossy(&body_bytes));
-        } else if ct_low.contains("multipart/form-data") {
-            if let Ok(boundary) = multer::parse_boundary(&ct) {
-                parse_multipart(&body_bytes, boundary, &mut form_params, &mut files).await;
-            }
-        }
-    }
-
-    let sess_cfg = server.session_cfg.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut req_data = HttpRequestInner {
-        method,
-        path,
-        raw_query,
-        version,
-        path_params: HashMap::new(),
-        query_params,
-        form_params,
-        files,
-        headers,
-        cookies,
-        body: body_bytes,
-        remote_addr: peer.to_string(),
-        attrs: RwLock::new(HashMap::new()),
-        session_store: if sess_cfg.enabled {
-            Some(Arc::clone(&server.session_store))
-        } else {
-            None
-        },
-        session_cookie_name: sess_cfg.cookie_name.clone(),
-        session_ttl_secs: sess_cfg.ttl_secs,
-        session_id: RwLock::new(String::new()),
-        session_created: AtomicBool::new(false),
-        session_destroyed: AtomicBool::new(false),
-    };
-
-    // Route matching (specificity scored)
-    let matched = {
+    // 2. Fallback to dynamic / wildcard / ANY route scan only when needed (also handle non-normalized `//` paths)
+    if matched.is_none()
+        && (server.has_dynamic_routes.load(Ordering::Acquire) || path_str.contains("//"))
+    {
+        let method_str = parts.method.as_str();
         let routes = server.routes.read().unwrap_or_else(|e| e.into_inner());
-        let mut best: Option<((u8, u8, usize, usize), RouteDef, HashMap<String, String>)> = None;
+        let mut best: Option<((u8, u8, usize, usize), RouteHandler, HashMap<String, String>)> =
+            None;
         for r in routes.iter() {
-            if r.method != "ANY" && r.method != "*" && r.method != req_data.method {
+            if r.method != "ANY" && r.method != "*" && r.method != method_str {
                 continue;
             }
-            if let Some(params) = match_route_pattern(&r.pattern, &req_data.path) {
+            if let Some(params) = match_route_pattern(&r.pattern, path_str) {
                 let score = route_specificity_score(&r.method, &r.pattern);
                 if best.as_ref().map(|(s, _, _)| score > *s).unwrap_or(true) {
-                    best = Some((score, r.clone(), params));
+                    best = Some((score, r.handler, params));
                 }
             }
         }
-        best.map(|(_, r, p)| (r, p))
-    };
+        matched = best.map(|(_, h, p)| (h, p));
+    }
 
     // Fallback to static directory mounts on GET / HEAD if no dynamic route matched
-    if matched.is_none() && (req_data.method == "GET" || req_data.method == "HEAD") {
-        if let Some(file_path) = resolve_static_file(&server, &req_data.path) {
+    if matched.is_none() && is_get_or_head && server.has_static_mounts.load(Ordering::Acquire) {
+        if let Some(file_path) = resolve_static_file(&server, path_str) {
+            let if_none_match = parts
+                .headers
+                .get(http::header::IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let range_hdr = parts
+                .headers
+                .get(http::header::RANGE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
             return build_file_http_response(
                 &file_path,
                 "",
-                &if_none_match,
-                &range_hdr,
-                req_data.method == "HEAD",
+                if_none_match,
+                range_hdr,
+                is_head,
                 &cors_cfg,
                 &req_origin,
                 Vec::new(),
@@ -1082,13 +1264,11 @@ async fn handle_hyper_request(
         }
     }
 
-    let code_k = server.code_key.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let msg_k = server.msg_key.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let data_k = server.data_key.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let resp = Arc::new(HttpResponseInner::new(&code_k, &msg_k, &data_k));
-
-    let Some((route, path_params)) = matched else {
-        let mut hdrs = vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())];
+    let Some((route_handler, path_params)) = matched else {
+        let mut hdrs = vec![(
+            Cow::Borrowed("Content-Type"),
+            Cow::Borrowed("text/plain; charset=utf-8"),
+        )];
         apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
         return build_hyper_response(
             404,
@@ -1097,106 +1277,298 @@ async fn handle_hyper_request(
         );
     };
 
-    req_data.path_params = path_params;
-    let req = Arc::new(req_data);
-
-    // Attach SSE notifier so handler can upgrade to live Server-Sent Events streaming at any point!
-    let (sse_init_tx, sse_init_rx) = oneshot::channel::<SseStreamInit>();
-    resp.attach_sse_notifier(sse_init_tx);
-
-    let mws: Vec<MiddlewareDef> = {
-        let g = server.middlewares.read().unwrap_or_else(|e| e.into_inner());
-        g.iter()
-            .filter(|m| m.prefix.is_empty() || req.path.starts_with(&m.prefix))
-            .cloned()
-            .collect()
+    // Read body up to max_body_bytes (skip async body drain on bodyless GET/HEAD)
+    let has_body_hdr = parts.headers.contains_key(CONTENT_LENGTH)
+        || parts.headers.contains_key(http::header::TRANSFER_ENCODING);
+    let body_bytes = if is_get_or_head && !has_body_hdr {
+        Vec::new()
+    } else {
+        let max_body = server.max_body_bytes.load(Ordering::Acquire);
+        match collect_body_limited(incoming, max_body).await {
+            Ok(b) => b,
+            Err(_) => {
+                let mut hdrs = vec![(
+                    Cow::Borrowed("Content-Type"),
+                    Cow::Borrowed("text/plain; charset=utf-8"),
+                )];
+                apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
+                return build_hyper_response(
+                    413,
+                    hdrs,
+                    Full::new(Bytes::from_static(b"413 Payload Too Large")).boxed(),
+                );
+            }
+        }
     };
 
-    let req_exec = Arc::clone(&req);
-    let resp_exec = Arc::clone(&resp);
-    let handler_join = tokio::spawn(async move {
-        // 1. Run middlewares in registration order (Manual + Auto sync/@异步)
-        for mw in mws {
-            match mw.handler {
-                MiddlewareHandler::Manual(func) => {
-                    let rc = Arc::clone(&req_exec);
-                    let rsc = Arc::clone(&resp_exec);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let req_ptr = Arc::as_ptr(&rc) as isize;
-                        let resp_ptr = Arc::as_ptr(&rsc) as isize;
-                        func(req_ptr, resp_ptr);
-                    })
-                    .await;
-                }
-                MiddlewareHandler::Auto { thunk, is_async } => {
-                    let ctx_id = insert_http_ctx(Arc::clone(&req_exec), Arc::clone(&resp_exec));
-                    if !is_async {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = thunk(ctx_id);
-                        })
-                        .await;
-                    } else {
-                        let task_id = thunk(ctx_id);
-                        if task_id > 0 {
-                            await_krnln_middleware_task(task_id, &resp_exec).await;
-                        }
-                    }
-                    remove_http_ctx(ctx_id);
+    let query_params = match parts.uri.query() {
+        Some(q) if !q.is_empty() => parse_query_string(q),
+        _ => HashMap::new(),
+    };
+
+    let mut form_params = HashMap::new();
+    let mut files = Vec::new();
+    if !body_bytes.is_empty() {
+        if let Some(ct) = parts
+            .headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+        {
+            let ct_low = ct.to_ascii_lowercase();
+            if ct_low.contains("application/x-www-form-urlencoded") {
+                form_params = parse_query_string(&String::from_utf8_lossy(&body_bytes));
+            } else if ct_low.contains("multipart/form-data") {
+                if let Ok(boundary) = multer::parse_boundary(&ct) {
+                    parse_multipart(&body_bytes, boundary, &mut form_params, &mut files).await;
                 }
             }
+        }
+    }
+
+    let (session_store_opt, session_cookie_name, session_ttl_secs) =
+        if server.session_enabled.load(Ordering::Acquire) {
+            let sess_cfg = server
+                .session_cfg
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if sess_cfg.enabled {
+                (
+                    Some(Arc::clone(&server.session_store)),
+                    Cow::Owned(sess_cfg.cookie_name),
+                    sess_cfg.ttl_secs,
+                )
+            } else {
+                (None, Cow::Borrowed("ESESSIONID"), 0)
+            }
+        } else {
+            (None, Cow::Borrowed("ESESSIONID"), 0)
+        };
+
+    let req = Arc::new(HttpRequestInner {
+        method: parts.method,
+        uri: parts.uri,
+        version,
+        path_params,
+        query_params,
+        form_params,
+        files,
+        headers: parts.headers,
+        cookies_cache: OnceLock::new(),
+        body: body_bytes,
+        peer_addr: Some(peer),
+        attrs: RwLock::new(HashMap::new()),
+        session_store: session_store_opt,
+        session_cookie_name,
+        session_ttl_secs,
+        session_id: RwLock::new(String::new()),
+        session_created: AtomicBool::new(false),
+        session_destroyed: AtomicBool::new(false),
+    });
+
+    let resp = if server.custom_feedback_keys.load(Ordering::Acquire) {
+        let code_k = server.code_key.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let msg_k = server.msg_key.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let data_k = server.data_key.read().unwrap_or_else(|e| e.into_inner()).clone();
+        Arc::new(HttpResponseInner::new(&code_k, &msg_k, &data_k))
+    } else {
+        Arc::new(HttpResponseInner::new_default_keys())
+    };
+
+    let mws: Vec<MiddlewareDef> = if server.has_middlewares.load(Ordering::Acquire) {
+        let req_path = req.path();
+        let g = server.middlewares.read().unwrap_or_else(|e| e.into_inner());
+        g.iter()
+            .filter(|m| m.prefix.is_empty() || req_path.starts_with(&m.prefix))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let sse_started: Option<SseStreamInit> = if mws.is_empty() {
+        // Fast-paths without middleware: avoid redundant outer tokio::spawn and SSE oneshot allocation!
+        match route_handler {
+            RouteHandler::Auto { thunk, is_async: true } => {
+                let ctx_id = insert_http_ctx(Arc::clone(&req), Arc::clone(&resp));
+                let task_id = thunk(ctx_id);
+                if let Some(sse) = resp.take_pending_sse() {
+                    if task_id > 0 {
+                        let resp_bg = Arc::clone(&resp);
+                        tokio::spawn(async move {
+                            await_krnln_task_and_write_resp(task_id, &resp_bg).await;
+                            remove_http_ctx(ctx_id);
+                            resp_bg.end_sse();
+                        });
+                    } else {
+                        remove_http_ctx(ctx_id);
+                        resp.end_sse();
+                    }
+                    Some(sse)
+                } else if task_id <= 0 {
+                    remove_http_ctx(ctx_id);
+                    None
+                } else if let Some(avt) = unsafe { edk::host::async_vtable().as_ref() } {
+                    if unsafe { (avt.is_done)(task_id) != 0 } {
+                        unsafe {
+                            consume_completed_krnln_task(avt, task_id, &resp);
+                            (avt.release_task)(task_id);
+                        }
+                        remove_http_ctx(ctx_id);
+                        resp.take_pending_sse()
+                    } else {
+                        // Suspended async handler: support live mid-flight SSE upgrade via select!
+                        let (sse_init_tx, sse_init_rx) = oneshot::channel::<SseStreamInit>();
+                        resp.attach_sse_notifier(sse_init_tx);
+                        let resp_exec = Arc::clone(&resp);
+                        let handler_join = tokio::spawn(async move {
+                            await_krnln_task_and_write_resp(task_id, &resp_exec).await;
+                            remove_http_ctx(ctx_id);
+                            resp_exec.end_sse();
+                        });
+                        tokio::pin!(handler_join);
+                        tokio::pin!(sse_init_rx);
+                        tokio::select! {
+                            biased;
+                            res = &mut sse_init_rx => res.ok(),
+                            _ = &mut handler_join => None,
+                        }
+                    }
+                } else {
+                    remove_http_ctx(ctx_id);
+                    None
+                }
+            }
+            RouteHandler::Auto { thunk, is_async: false } => {
+                // Single spawn_blocking (eliminates redundant outer tokio::spawn!)
+                let (sse_init_tx, sse_init_rx) = oneshot::channel::<SseStreamInit>();
+                resp.attach_sse_notifier(sse_init_tx);
+                let ctx_id = insert_http_ctx(Arc::clone(&req), Arc::clone(&resp));
+                let resp_exec = Arc::clone(&resp);
+                let blocking_join = tokio::task::spawn_blocking(move || {
+                    let _ = thunk(ctx_id);
+                    remove_http_ctx(ctx_id);
+                    resp_exec.end_sse();
+                });
+                tokio::pin!(blocking_join);
+                tokio::pin!(sse_init_rx);
+                tokio::select! {
+                    biased;
+                    res = &mut sse_init_rx => res.ok(),
+                    _ = &mut blocking_join => None,
+                }
+            }
+            RouteHandler::Manual(func) => {
+                let (sse_init_tx, sse_init_rx) = oneshot::channel::<SseStreamInit>();
+                resp.attach_sse_notifier(sse_init_tx);
+                let rc = Arc::clone(&req);
+                let rsc = Arc::clone(&resp);
+                let blocking_join = tokio::task::spawn_blocking(move || {
+                    let req_ptr = Arc::as_ptr(&rc) as isize;
+                    let resp_ptr = Arc::as_ptr(&rsc) as isize;
+                    func(req_ptr, resp_ptr);
+                    rsc.end_sse();
+                });
+                tokio::pin!(blocking_join);
+                tokio::pin!(sse_init_rx);
+                tokio::select! {
+                    biased;
+                    res = &mut sse_init_rx => res.ok(),
+                    _ = &mut blocking_join => None,
+                }
+            }
+        }
+    } else {
+        // Middleware chain + route handler path
+        let (sse_init_tx, sse_init_rx) = oneshot::channel::<SseStreamInit>();
+        resp.attach_sse_notifier(sse_init_tx);
+        let req_exec = Arc::clone(&req);
+        let resp_exec = Arc::clone(&resp);
+        let handler_join = tokio::spawn(async move {
+            // 1. Run middlewares in registration order (Manual + Auto sync/@异步)
+            for mw in mws {
+                match mw.handler {
+                    MiddlewareHandler::Manual(func) => {
+                        let rc = Arc::clone(&req_exec);
+                        let rsc = Arc::clone(&resp_exec);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let req_ptr = Arc::as_ptr(&rc) as isize;
+                            let resp_ptr = Arc::as_ptr(&rsc) as isize;
+                            func(req_ptr, resp_ptr);
+                        })
+                        .await;
+                    }
+                    MiddlewareHandler::Auto { thunk, is_async } => {
+                        let ctx_id = insert_http_ctx(Arc::clone(&req_exec), Arc::clone(&resp_exec));
+                        if !is_async {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = thunk(ctx_id);
+                            })
+                            .await;
+                        } else {
+                            let task_id = thunk(ctx_id);
+                            if task_id > 0 {
+                                await_krnln_middleware_task(task_id, &resp_exec).await;
+                            }
+                        }
+                        remove_http_ctx(ctx_id);
+                    }
+                }
+                let stop = {
+                    let st = resp_exec.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.written || st.aborted
+                };
+                if stop {
+                    break;
+                }
+            }
+
+            // 2. Run matched route handler if middleware didn't short-circuit
             let stop = {
                 let st = resp_exec.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.written || st.aborted
             };
-            if stop {
-                break;
-            }
-        }
-
-        // 2. Run matched route handler if middleware didn't short-circuit
-        let stop = {
-            let st = resp_exec.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.written || st.aborted
-        };
-        if !stop {
-            match route.handler {
-                RouteHandler::Manual(func) => {
-                    let rc = Arc::clone(&req_exec);
-                    let rsc = Arc::clone(&resp_exec);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let req_ptr = Arc::as_ptr(&rc) as isize;
-                        let resp_ptr = Arc::as_ptr(&rsc) as isize;
-                        func(req_ptr, resp_ptr);
-                    })
-                    .await;
-                }
-                RouteHandler::Auto { thunk, is_async } => {
-                    let ctx_id = insert_http_ctx(Arc::clone(&req_exec), Arc::clone(&resp_exec));
-                    if !is_async {
+            if !stop {
+                match route_handler {
+                    RouteHandler::Manual(func) => {
+                        let rc = Arc::clone(&req_exec);
+                        let rsc = Arc::clone(&resp_exec);
                         let _ = tokio::task::spawn_blocking(move || {
-                            let _ = thunk(ctx_id);
+                            let req_ptr = Arc::as_ptr(&rc) as isize;
+                            let resp_ptr = Arc::as_ptr(&rsc) as isize;
+                            func(req_ptr, resp_ptr);
                         })
                         .await;
-                    } else {
-                        let task_id = thunk(ctx_id);
-                        if task_id > 0 {
-                            await_krnln_task_and_write_resp(task_id, &resp_exec).await;
-                        }
                     }
-                    remove_http_ctx(ctx_id);
+                    RouteHandler::Auto { thunk, is_async } => {
+                        let ctx_id = insert_http_ctx(Arc::clone(&req_exec), Arc::clone(&resp_exec));
+                        if !is_async {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = thunk(ctx_id);
+                            })
+                            .await;
+                        } else {
+                            let task_id = thunk(ctx_id);
+                            if task_id > 0 {
+                                await_krnln_task_and_write_resp(task_id, &resp_exec).await;
+                            }
+                        }
+                        remove_http_ctx(ctx_id);
+                    }
                 }
             }
-        }
-        // Automatically close SSE channel when handler returns
-        resp_exec.end_sse();
-    });
+            // Automatically close SSE channel when handler returns
+            resp_exec.end_sse();
+        });
 
-    // Wait for EITHER SSE stream start OR full handler completion!
-    tokio::pin!(handler_join);
-    tokio::pin!(sse_init_rx);
-    let sse_started = tokio::select! {
-        res = &mut sse_init_rx => res.ok(),
-        _ = &mut handler_join => None,
+        tokio::pin!(handler_join);
+        tokio::pin!(sse_init_rx);
+        tokio::select! {
+            biased;
+            res = &mut sse_init_rx => res.ok(),
+            _ = &mut handler_join => None,
+        }
     };
 
     if let Some(sse) = sse_started {
@@ -1226,12 +1598,14 @@ async fn handle_hyper_request(
     append_session_cookie_if_needed(&req, &mut hdrs);
 
     if let Some(spec) = file_spec {
+        let if_none_match = req.header_str("if-none-match").unwrap_or("");
+        let range_hdr = req.header_str("range").unwrap_or("");
         return build_file_http_response(
             Path::new(&spec.path),
             &spec.download_name,
-            &if_none_match,
-            &range_hdr,
-            req.method == "HEAD",
+            if_none_match,
+            range_hdr,
+            is_head,
             &cors_cfg,
             &req_origin,
             hdrs,
@@ -1240,64 +1614,78 @@ async fn handle_hyper_request(
 
     apply_cors_headers(&mut hdrs, &cors_cfg, &req_origin);
 
-    // Optional Gzip compression
-    let gzip_cfg = server.gzip.read().unwrap_or_else(|e| e.into_inner()).clone();
-    if gzip_cfg.enabled
-        && body.len() >= gzip_cfg.min_bytes
-        && accept_encoding.to_ascii_lowercase().contains("gzip")
-        && !hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
-    {
-        let ct = hdrs
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-            .map(|(_, v)| v.to_ascii_lowercase())
-            .unwrap_or_default();
-        let compressible = ct.is_empty()
-            || ct.starts_with("text/")
-            || ct.contains("json")
-            || ct.contains("javascript")
-            || ct.contains("xml")
-            || ct.contains("svg");
-        if compressible {
-            let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
-            if enc.write_all(&body).is_ok() {
-                if let Ok(compressed) = enc.finish() {
-                    if compressed.len() < body.len() {
-                        body = compressed;
-                        hdrs.push(("Content-Encoding".to_string(), "gzip".to_string()));
-                        hdrs.push(("Vary".to_string(), "Accept-Encoding".to_string()));
+    // Optional Gzip compression (skip RwLock when disabled)
+    if server.gzip_enabled.load(Ordering::Acquire) {
+        let gzip_cfg = server.gzip.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let accept_encoding = req.header_str("accept-encoding").unwrap_or("");
+        if gzip_cfg.enabled
+            && body.len() >= gzip_cfg.min_bytes
+            && accept_encoding.to_ascii_lowercase().contains("gzip")
+            && !hdrs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
+        {
+            let ct = hdrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.to_ascii_lowercase())
+                .unwrap_or_default();
+            let compressible = ct.is_empty()
+                || ct.starts_with("text/")
+                || ct.contains("json")
+                || ct.contains("javascript")
+                || ct.contains("xml")
+                || ct.contains("svg");
+            if compressible {
+                let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+                if enc.write_all(&body).is_ok() {
+                    if let Ok(compressed) = enc.finish() {
+                        if compressed.len() < body.len() {
+                            body = compressed;
+                            hdrs.push((Cow::Borrowed("Content-Encoding"), Cow::Borrowed("gzip")));
+                            hdrs.push((Cow::Borrowed("Vary"), Cow::Borrowed("Accept-Encoding")));
+                        }
                     }
                 }
             }
         }
     }
 
-    if req.method == "HEAD" {
-        hdrs.push(("Content-Length".to_string(), body.len().to_string()));
+    if is_head {
+        hdrs.push((
+            Cow::Borrowed("Content-Length"),
+            Cow::Owned(body.len().to_string()),
+        ));
         return build_hyper_response(status, hdrs, Full::new(Bytes::new()).boxed());
     }
 
     build_hyper_response(status, hdrs, Full::new(Bytes::from(body)).boxed())
 }
 
-fn append_session_cookie_if_needed(req: &HttpRequestInner, hdrs: &mut Vec<(String, String)>) {
+fn append_session_cookie_if_needed(
+    req: &HttpRequestInner,
+    hdrs: &mut Vec<(Cow<'static, str>, Cow<'static, str>)>,
+) {
     if req.session_store.is_none() {
         return;
     }
     if req.session_destroyed.load(Ordering::Acquire) {
         hdrs.push((
-            "Set-Cookie".to_string(),
-            format!("{}=; Path=/; Max-Age=0; HttpOnly", req.session_cookie_name),
+            Cow::Borrowed("Set-Cookie"),
+            Cow::Owned(format!(
+                "{}=; Path=/; Max-Age=0; HttpOnly",
+                req.session_cookie_name
+            )),
         ));
     } else if req.session_created.load(Ordering::Acquire) {
         let sid = req.session_id.read().unwrap_or_else(|e| e.into_inner()).clone();
         if !sid.is_empty() {
             hdrs.push((
-                "Set-Cookie".to_string(),
-                format!(
+                Cow::Borrowed("Set-Cookie"),
+                Cow::Owned(format!(
                     "{}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
                     req.session_cookie_name, sid, req.session_ttl_secs
-                ),
+                )),
             ));
         }
     }
@@ -1392,11 +1780,8 @@ fn resolve_static_file(server: &HttpServerInner, req_path: &str) -> Option<PathB
             candidate = candidate.join(&m.index_file);
         }
         if candidate.is_file() {
-            if let (Ok(canon_root), Ok(canon_file)) = (
-                std::fs::canonicalize(&m.root_dir),
-                std::fs::canonicalize(&candidate),
-            ) {
-                if canon_file.starts_with(&canon_root) {
+            if let Ok(canon_file) = std::fs::canonicalize(&candidate) {
+                if canon_file.starts_with(&m.canon_root) {
                     return Some(canon_file);
                 }
             }
@@ -1414,12 +1799,19 @@ fn build_file_http_response(
     head_only: bool,
     cors_cfg: &CorsConfig,
     req_origin: &str,
-    mut extra_hdrs: Vec<(String, String)>,
+    mut extra_hdrs: Vec<(Cow<'static, str>, Cow<'static, str>)>,
 ) -> Response<RespBody> {
     let Ok(meta) = std::fs::metadata(file_path) else {
-        let mut hdrs = vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())];
+        let mut hdrs = vec![(
+            Cow::Borrowed("Content-Type"),
+            Cow::Borrowed("text/plain; charset=utf-8"),
+        )];
         apply_cors_headers(&mut hdrs, cors_cfg, req_origin);
-        return build_hyper_response(404, hdrs, Full::new(Bytes::from_static(b"404 Not Found")).boxed());
+        return build_hyper_response(
+            404,
+            hdrs,
+            Full::new(Bytes::from_static(b"404 Not Found")).boxed(),
+        );
     };
     let total_len = meta.len();
     let mtime_secs = meta
@@ -1434,22 +1826,31 @@ fn build_file_http_response(
         .first_or_octet_stream()
         .essence_str()
         .to_string();
-    let ct = if mime.starts_with("text/") || mime == "application/javascript" || mime == "application/json" {
-        format!("{mime}; charset=utf-8")
+    let ct: Cow<'static, str> = if mime == "text/html" {
+        Cow::Borrowed("text/html; charset=utf-8")
+    } else if mime == "text/plain" {
+        Cow::Borrowed("text/plain; charset=utf-8")
+    } else if mime == "application/json" {
+        Cow::Borrowed("application/json; charset=utf-8")
+    } else if mime.starts_with("text/") || mime == "application/javascript" {
+        Cow::Owned(format!("{mime}; charset=utf-8"))
     } else {
-        mime
+        Cow::Owned(mime)
     };
 
-    if !extra_hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
-        extra_hdrs.push(("Content-Type".to_string(), ct));
+    if !extra_hdrs
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+    {
+        extra_hdrs.push((Cow::Borrowed("Content-Type"), ct));
     }
-    extra_hdrs.push(("ETag".to_string(), etag.clone()));
-    extra_hdrs.push(("Accept-Ranges".to_string(), "bytes".to_string()));
+    extra_hdrs.push((Cow::Borrowed("ETag"), Cow::Owned(etag.clone())));
+    extra_hdrs.push((Cow::Borrowed("Accept-Ranges"), Cow::Borrowed("bytes")));
     if !download_name.is_empty() {
         let safe_name = download_name.replace(['"', '\r', '\n'], "_");
         extra_hdrs.push((
-            "Content-Disposition".to_string(),
-            format!("attachment; filename=\"{safe_name}\""),
+            Cow::Borrowed("Content-Disposition"),
+            Cow::Owned(format!("attachment; filename=\"{safe_name}\"")),
         ));
     }
     apply_cors_headers(&mut extra_hdrs, cors_cfg, req_origin);
@@ -1463,10 +1864,13 @@ fn build_file_http_response(
     if let Some((start, end)) = parse_byte_range(range_hdr, total_len) {
         let slice_len = (end - start + 1) as usize;
         extra_hdrs.push((
-            "Content-Range".to_string(),
-            format!("bytes {start}-{end}/{total_len}"),
+            Cow::Borrowed("Content-Range"),
+            Cow::Owned(format!("bytes {start}-{end}/{total_len}")),
         ));
-        extra_hdrs.push(("Content-Length".to_string(), slice_len.to_string()));
+        extra_hdrs.push((
+            Cow::Borrowed("Content-Length"),
+            Cow::Owned(slice_len.to_string()),
+        ));
         if head_only {
             return build_hyper_response(206, extra_hdrs, Full::new(Bytes::new()).boxed());
         }
@@ -1483,7 +1887,10 @@ fn build_file_http_response(
         );
     }
 
-    extra_hdrs.push(("Content-Length".to_string(), total_len.to_string()));
+    extra_hdrs.push((
+        Cow::Borrowed("Content-Length"),
+        Cow::Owned(total_len.to_string()),
+    ));
     if head_only {
         return build_hyper_response(200, extra_hdrs, Full::new(Bytes::new()).boxed());
     }
@@ -1527,6 +1934,68 @@ fn parse_byte_range(hdr: &str, total: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
+unsafe fn consume_completed_krnln_task(
+    avt: &edk::abi::AsyncVTable,
+    tid: i64,
+    resp: &HttpResponseInner,
+) {
+    let mut handled_err = false;
+    if (avt.struct_size as usize) >= core::mem::size_of::<edk::abi::AsyncVTable>() {
+        let mut err = edk::abi::ErrorInfoData::zeroed();
+        if (avt.take_error)(tid, &mut err) != 0 {
+            let ecode = { err.code };
+            let emsg = if err.msg.is_null() {
+                String::new()
+            } else {
+                let s = core::ffi::CStr::from_ptr(err.msg)
+                    .to_string_lossy()
+                    .into_owned();
+                edk::host::free(err.msg as *mut c_void);
+                s
+            };
+            if !err.source.is_null() {
+                edk::host::free(err.source as *mut c_void);
+            }
+            if !err.trace.is_null() {
+                edk::host::free(err.trace as *mut c_void);
+            }
+            let status = if (400..=599).contains(&ecode) {
+                ecode as u16
+            } else {
+                500u16
+            };
+            let body = serde_json::json!({
+                "code": ecode,
+                "error": emsg,
+            })
+            .to_string();
+            resp.set_status(status);
+            resp.write_json(&body);
+            handled_err = true;
+        }
+    }
+    if !handled_err {
+        let mut val = MDataInf::zeroed();
+        if (avt.take_result)(tid, &mut val) != 0 && val.dt_data_type != SDT_NULL {
+            resp.write_return_mdata_if_unwritten(&val);
+            let base = val.dt_data_type & !(edk::abi::DT_IS_VAR | edk::abi::DT_IS_ARY);
+            if base == edk::abi::SDT_TEXT && !val.value.text_ptr.is_null() {
+                edk::host::free(val.value.text_ptr as *mut c_void);
+            } else if base == edk::abi::SDT_BIN && !val.value.bin_ptr.is_null() {
+                edk::host::free(val.value.bin_ptr as *mut c_void);
+            } else if base == edk::abi::JSON_DATA_TYPE && !val.value.compound_data.is_null() {
+                if let Some(jvt) = edk::host::json_vtable().as_ref() {
+                    let box_ptr = val.value.compound_data as *mut edk::abi::JsonBox;
+                    if !(*box_ptr).handle.is_null() {
+                        (jvt.release)((*box_ptr).handle);
+                    }
+                }
+                edk::host::free(val.value.compound_data);
+            }
+        }
+    }
+}
+
 /// Zero-OS-thread-blocking bridge from `ert` async route task -> Tokio `oneshot`.
 async fn await_krnln_task_and_write_resp(task_id: i64, resp: &Arc<HttpResponseInner>) {
     let avt = unsafe { edk::host::async_vtable().as_ref() };
@@ -1534,92 +2003,90 @@ async fn await_krnln_task_and_write_resp(task_id: i64, resp: &Arc<HttpResponseIn
         return;
     };
 
-    let (tx, rx) = oneshot::channel::<()>();
-    struct CallbackCtx {
-        tx: Option<oneshot::Sender<()>>,
-        resp: Arc<HttpResponseInner>,
+    if unsafe { (avt.is_done)(task_id) != 0 } {
+        unsafe {
+            consume_completed_krnln_task(avt, task_id, resp);
+            (avt.release_task)(task_id);
+        }
+        return;
     }
-    let boxed = Box::new(CallbackCtx {
-        tx: Some(tx),
-        resp: Arc::clone(resp),
-    });
-    let raw = Box::into_raw(boxed) as *mut c_void;
 
-    unsafe extern "C" fn on_task_done(tid: i64, user: *mut c_void) {
-        if user.is_null() {
-            return;
-        }
-        let mut ctx = Box::from_raw(user as *mut CallbackCtx);
-        if let Some(avt2) = edk::host::async_vtable().as_ref() {
-            let mut handled_err = false;
-            if (avt2.struct_size as usize) >= core::mem::size_of::<edk::abi::AsyncVTable>() {
-                let mut err = edk::abi::ErrorInfoData::zeroed();
-                if (avt2.take_error)(tid, &mut err) != 0 {
-                    let ecode = { err.code };
-                    let emsg = if err.msg.is_null() {
-                        String::new()
-                    } else {
-                        let s = core::ffi::CStr::from_ptr(err.msg)
-                            .to_string_lossy()
-                            .into_owned();
-                        edk::host::free(err.msg as *mut c_void);
-                        s
-                    };
-                    if !err.source.is_null() {
-                        edk::host::free(err.source as *mut c_void);
-                    }
-                    if !err.trace.is_null() {
-                        edk::host::free(err.trace as *mut c_void);
-                    }
-                    let status = if (400..=599).contains(&ecode) {
-                        ecode as u16
-                    } else {
-                        500u16
-                    };
-                    let body = serde_json::json!({
-                        "code": ecode,
-                        "error": emsg,
-                    })
-                    .to_string();
-                    ctx.resp.set_status(status);
-                    ctx.resp.write_json(&body);
-                    handled_err = true;
-                }
-            }
-            if !handled_err {
-                let mut val = MDataInf::zeroed();
-                if (avt2.take_result)(tid, &mut val) != 0 && val.dt_data_type != SDT_NULL {
-                    ctx.resp.write_return_mdata_if_unwritten(&val);
-                    let base = val.dt_data_type & !(edk::abi::DT_IS_VAR | edk::abi::DT_IS_ARY);
-                    if base == edk::abi::SDT_TEXT && !val.value.text_ptr.is_null() {
-                        edk::host::free(val.value.text_ptr as *mut c_void);
-                    } else if base == edk::abi::SDT_BIN && !val.value.bin_ptr.is_null() {
-                        edk::host::free(val.value.bin_ptr as *mut c_void);
-                    } else if base == edk::abi::JSON_DATA_TYPE && !val.value.compound_data.is_null()
-                    {
-                        if let Some(jvt) = edk::host::json_vtable().as_ref() {
-                            let box_ptr = val.value.compound_data as *mut edk::abi::JsonBox;
-                            if !(*box_ptr).handle.is_null() {
-                                (jvt.release)((*box_ptr).handle);
-                            }
-                        }
-                        edk::host::free(val.value.compound_data);
-                    }
-                }
-            }
-        }
-        if let Some(tx) = ctx.tx.take() {
+    let (tx, rx) = oneshot::channel::<()>();
+    let raw = Box::into_raw(Box::new(tx)) as *mut c_void;
+
+    unsafe extern "C" fn on_task_done(_tid: i64, user: *mut c_void) {
+        if !user.is_null() {
+            let tx = Box::from_raw(user as *mut oneshot::Sender<()>);
             let _ = tx.send(());
         }
     }
 
     let already_done = unsafe { (avt.on_complete)(task_id, on_task_done, raw) };
     if already_done != 0 {
-        unsafe { on_task_done(task_id, raw) };
+        unsafe { drop(Box::from_raw(raw as *mut oneshot::Sender<()>)) };
     } else {
         let _ = rx.await;
     }
-    unsafe { (avt.release_task)(task_id) };
+    unsafe {
+        consume_completed_krnln_task(avt, task_id, resp);
+        (avt.release_task)(task_id);
+    }
+}
+
+unsafe fn consume_completed_krnln_middleware(
+    avt: &edk::abi::AsyncVTable,
+    tid: i64,
+    resp: &HttpResponseInner,
+) {
+    let mut handled_err = false;
+    if (avt.struct_size as usize) >= core::mem::size_of::<edk::abi::AsyncVTable>() {
+        let mut err = edk::abi::ErrorInfoData::zeroed();
+        if (avt.take_error)(tid, &mut err) != 0 {
+            let ecode = { err.code };
+            let emsg = if err.msg.is_null() {
+                String::new()
+            } else {
+                let s = core::ffi::CStr::from_ptr(err.msg)
+                    .to_string_lossy()
+                    .into_owned();
+                edk::host::free(err.msg as *mut c_void);
+                s
+            };
+            if !err.source.is_null() {
+                edk::host::free(err.source as *mut c_void);
+            }
+            if !err.trace.is_null() {
+                edk::host::free(err.trace as *mut c_void);
+            }
+            let status = if (400..=599).contains(&ecode) {
+                ecode as u16
+            } else {
+                500u16
+            };
+            let body = serde_json::json!({
+                "code": ecode,
+                "error": emsg,
+            })
+            .to_string();
+            resp.set_status(status);
+            resp.write_json(&body);
+            resp.mark_aborted();
+            handled_err = true;
+        }
+    }
+    if !handled_err {
+        let mut val = MDataInf::zeroed();
+        if (avt.take_result)(tid, &mut val) != 0 && val.dt_data_type != SDT_NULL {
+            let base = val.dt_data_type & !(edk::abi::DT_IS_VAR | edk::abi::DT_IS_ARY);
+            if base == SDT_BOOL && val.value.bool_val == 0 {
+                resp.mark_aborted();
+            } else if base == edk::abi::SDT_TEXT && !val.value.text_ptr.is_null() {
+                edk::host::free(val.value.text_ptr as *mut c_void);
+            } else if base == edk::abi::SDT_BIN && !val.value.bin_ptr.is_null() {
+                edk::host::free(val.value.bin_ptr as *mut c_void);
+            }
+        }
+    }
 }
 
 /// Zero-OS-thread-blocking bridge for `@异步 = 真` `@中间件` handlers.
@@ -1630,83 +2097,32 @@ async fn await_krnln_middleware_task(task_id: i64, resp: &Arc<HttpResponseInner>
         return;
     };
 
-    let (tx, rx) = oneshot::channel::<()>();
-    struct MwCbCtx {
-        tx: Option<oneshot::Sender<()>>,
-        resp: Arc<HttpResponseInner>,
+    if unsafe { (avt.is_done)(task_id) != 0 } {
+        unsafe {
+            consume_completed_krnln_middleware(avt, task_id, resp);
+            (avt.release_task)(task_id);
+        }
+        return;
     }
-    let boxed = Box::new(MwCbCtx {
-        tx: Some(tx),
-        resp: Arc::clone(resp),
-    });
-    let raw = Box::into_raw(boxed) as *mut c_void;
 
-    unsafe extern "C" fn on_mw_done(tid: i64, user: *mut c_void) {
-        if user.is_null() {
-            return;
-        }
-        let mut ctx = Box::from_raw(user as *mut MwCbCtx);
-        if let Some(avt2) = edk::host::async_vtable().as_ref() {
-            let mut handled_err = false;
-            if (avt2.struct_size as usize) >= core::mem::size_of::<edk::abi::AsyncVTable>() {
-                let mut err = edk::abi::ErrorInfoData::zeroed();
-                if (avt2.take_error)(tid, &mut err) != 0 {
-                    let ecode = { err.code };
-                    let emsg = if err.msg.is_null() {
-                        String::new()
-                    } else {
-                        let s = core::ffi::CStr::from_ptr(err.msg)
-                            .to_string_lossy()
-                            .into_owned();
-                        edk::host::free(err.msg as *mut c_void);
-                        s
-                    };
-                    if !err.source.is_null() {
-                        edk::host::free(err.source as *mut c_void);
-                    }
-                    if !err.trace.is_null() {
-                        edk::host::free(err.trace as *mut c_void);
-                    }
-                    let status = if (400..=599).contains(&ecode) {
-                        ecode as u16
-                    } else {
-                        500u16
-                    };
-                    let body = serde_json::json!({
-                        "code": ecode,
-                        "error": emsg,
-                    })
-                    .to_string();
-                    ctx.resp.set_status(status);
-                    ctx.resp.write_json(&body);
-                    ctx.resp.mark_aborted();
-                    handled_err = true;
-                }
-            }
-            if !handled_err {
-                let mut val = MDataInf::zeroed();
-                if (avt2.take_result)(tid, &mut val) != 0 && val.dt_data_type != SDT_NULL {
-                    let base = val.dt_data_type & !(edk::abi::DT_IS_VAR | edk::abi::DT_IS_ARY);
-                    if base == SDT_BOOL && val.value.bool_val == 0 {
-                        ctx.resp.mark_aborted();
-                    } else if base == edk::abi::SDT_TEXT && !val.value.text_ptr.is_null() {
-                        edk::host::free(val.value.text_ptr as *mut c_void);
-                    } else if base == edk::abi::SDT_BIN && !val.value.bin_ptr.is_null() {
-                        edk::host::free(val.value.bin_ptr as *mut c_void);
-                    }
-                }
-            }
-        }
-        if let Some(tx) = ctx.tx.take() {
+    let (tx, rx) = oneshot::channel::<()>();
+    let raw = Box::into_raw(Box::new(tx)) as *mut c_void;
+
+    unsafe extern "C" fn on_mw_done(_tid: i64, user: *mut c_void) {
+        if !user.is_null() {
+            let tx = Box::from_raw(user as *mut oneshot::Sender<()>);
             let _ = tx.send(());
         }
     }
 
     let already_done = unsafe { (avt.on_complete)(task_id, on_mw_done, raw) };
     if already_done != 0 {
-        unsafe { on_mw_done(task_id, raw) };
+        unsafe { drop(Box::from_raw(raw as *mut oneshot::Sender<()>)) };
     } else {
         let _ = rx.await;
     }
-    unsafe { (avt.release_task)(task_id) };
+    unsafe {
+        consume_completed_krnln_middleware(avt, task_id, resp);
+        (avt.release_task)(task_id);
+    }
 }

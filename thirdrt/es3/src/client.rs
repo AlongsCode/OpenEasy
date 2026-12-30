@@ -4,6 +4,7 @@
 use core::ffi::{c_char, c_void};
 use core::ptr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -304,6 +305,7 @@ async fn read_chunk(file: &mut tokio::fs::File, max_bytes: usize) -> Result<Vec<
 pub struct S3ClientInner {
     cfg: RwLock<Option<Arc<ConfiguredClient>>>,
     last_error: Mutex<String>,
+    has_error: AtomicBool,
 }
 
 impl Default for S3ClientInner {
@@ -319,20 +321,32 @@ impl S3ClientInner {
         Self {
             cfg: RwLock::new(None),
             last_error: Mutex::new(String::new()),
+            has_error: AtomicBool::new(false),
         }
     }
 
     fn set_error(&self, msg: impl Into<String>) {
+        let msg = msg.into();
         let mut g = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
-        *g = msg.into();
+        let non_empty = !msg.is_empty();
+        *g = msg;
+        self.has_error.store(non_empty, Ordering::Release);
     }
 
+    #[inline]
     fn clear_error(&self) {
+        if !self.has_error.load(Ordering::Acquire) {
+            return;
+        }
         let mut g = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
         g.clear();
+        self.has_error.store(false, Ordering::Release);
     }
 
     pub fn last_error(&self) -> String {
+        if !self.has_error.load(Ordering::Acquire) {
+            return String::new();
+        }
         self.last_error
             .lock()
             .unwrap_or_else(|e| e.into_inner())

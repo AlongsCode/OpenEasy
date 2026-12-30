@@ -597,8 +597,32 @@ fn dispatch_server_request(
 ) {
     let cb = shared.callback_addr.load(Ordering::Acquire) as usize;
     let handle = conn.handle;
-    let peer_ip = conn.peer_ip.clone();
     let proto = conn.proto.load(Ordering::Acquire) as i32;
+
+    // Fast-path: execute middleware-free `@异步` `@eRPC方法` inline on reader task (zero tokio::spawn when already done)
+    match crate::rpc_dispatch::try_dispatch_rpc_fast(
+        handle,
+        &conn.peer_ip,
+        proto,
+        &msg_id,
+        &payload,
+    ) {
+        crate::rpc_dispatch::FastRpcDispatch::Done(reply) => {
+            let _ = send_reply_to_conn(conn, &msg_id, &reply);
+            return;
+        }
+        crate::rpc_dispatch::FastRpcDispatch::Pending { tid, ctx, ctx_id } => {
+            let conn_c = Arc::clone(conn);
+            tokio::spawn(async move {
+                let reply = crate::rpc_dispatch::finish_pending_rpc_fast(tid, ctx, ctx_id).await;
+                let _ = send_reply_to_conn(&conn_c, &msg_id, &reply);
+            });
+            return;
+        }
+        crate::rpc_dispatch::FastRpcDispatch::Fallback => {}
+    }
+
+    let peer_ip = conn.peer_ip.clone();
     let req_code = format!("{handle}:{msg_id}");
     let conn_c = Arc::clone(conn);
     let sem = shared.current_sem();

@@ -58,11 +58,11 @@ fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
                     1 => req.path_params.get(&name).cloned().unwrap_or_default(),
                     2 => req.query_params.get(&name).cloned().unwrap_or_default(),
                     3 => req.get_header(&name),
-                    4 => req.cookies.get(&name).cloned().unwrap_or_default(),
+                    4 => req.get_cookie(&name).unwrap_or_default(),
                     5 => String::from_utf8_lossy(&req.body).into_owned(),
                     6 => req.get_param_auto(&name).unwrap_or_default(),
-                    7 => req.method.clone(),
-                    8 => req.path.clone(),
+                    7 => req.method_str().to_string(),
+                    8 => req.path().to_string(),
                     _ => String::new(),
                 })
                 .unwrap_or_default();

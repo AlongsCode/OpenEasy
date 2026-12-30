@@ -355,6 +355,21 @@ unsafe fn extract_and_free_error_info(err: &ErrorInfoData) -> String {
 }
 
 async fn await_async_consumer_task(task_id: i64) -> Result<(), String> {
+    let Some(avt) = (unsafe { edk::host::async_vtable().as_ref() }) else {
+        return Ok(());
+    };
+
+    if unsafe { (avt.is_done)(task_id) != 0 } {
+        let mut err = ErrorInfoData::zeroed();
+        let outcome = if unsafe { (avt.take_error)(task_id, &mut err) != 0 } {
+            Err(unsafe { extract_and_free_error_info(&err) })
+        } else {
+            Ok(())
+        };
+        unsafe { (avt.release_task)(task_id) };
+        return outcome;
+    }
+
     struct CbCtx {
         tx: Option<oneshot::Sender<Result<(), String>>>,
     }
@@ -379,25 +394,17 @@ async fn await_async_consumer_task(task_id: i64) -> Result<(), String> {
         }
     }
 
-    let rx = {
-        let Some(avt) = (unsafe { edk::host::async_vtable().as_ref() }) else {
-            return Ok(());
-        };
-        let (tx, rx) = oneshot::channel::<Result<(), String>>();
-        let raw = Box::into_raw(Box::new(CbCtx { tx: Some(tx) })) as *mut c_void;
-        let already_done = unsafe { (avt.on_complete)(task_id, on_done, raw) };
-        if already_done != 0 {
-            unsafe { on_done(task_id, raw) };
-        }
-        rx
-    };
+    let (tx, rx) = oneshot::channel::<Result<(), String>>();
+    let raw = Box::into_raw(Box::new(CbCtx { tx: Some(tx) })) as *mut c_void;
+    let already_done = unsafe { (avt.on_complete)(task_id, on_done, raw) };
+    if already_done != 0 {
+        unsafe { on_done(task_id, raw) };
+    }
 
     let res = rx
         .await
         .unwrap_or_else(|_| Err("异步消费者协程通道异常关闭".to_string()));
-    if let Some(avt) = unsafe { edk::host::async_vtable().as_ref() } {
-        unsafe { (avt.release_task)(task_id) };
-    }
+    unsafe { (avt.release_task)(task_id) };
     res
 }
 

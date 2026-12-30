@@ -1,6 +1,7 @@
 //! `Redis客户端` 核心实现：连接池管理、String/Hash/List/Set/ZSet、分布式锁、Pub/Sub 自动订阅、
 //! 结构体直存与通用 JSON / Pipeline 执行。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use edk::reflect::StructArgRef;
@@ -23,6 +24,7 @@ pub struct RedisClientInner {
     pool: RwLock<Option<Arc<RedisPool>>>,
     auto_sub: Mutex<Option<Arc<AutoSubHandle>>>,
     last_error: Mutex<String>,
+    has_error: AtomicBool,
 }
 
 impl Default for RedisClientInner {
@@ -50,20 +52,32 @@ impl RedisClientInner {
             pool: RwLock::new(None),
             auto_sub: Mutex::new(None),
             last_error: Mutex::new(String::new()),
+            has_error: AtomicBool::new(false),
         }
     }
 
     fn set_error(&self, msg: impl Into<String>) {
+        let msg = msg.into();
         let mut g = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
-        *g = msg.into();
+        let non_empty = !msg.is_empty();
+        *g = msg;
+        self.has_error.store(non_empty, Ordering::Release);
     }
 
+    #[inline]
     fn clear_error(&self) {
+        if !self.has_error.load(Ordering::Acquire) {
+            return;
+        }
         let mut g = self.last_error.lock().unwrap_or_else(|e| e.into_inner());
         g.clear();
+        self.has_error.store(false, Ordering::Release);
     }
 
     pub fn last_error(&self) -> String {
+        if !self.has_error.load(Ordering::Acquire) {
+            return String::new();
+        }
         self.last_error
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -548,7 +562,7 @@ impl RedisClientInner {
             }
         };
         self.stop_auto_subscribe();
-        let cfg = pool.config_snapshot();
+        let cfg = (*pool.config_snapshot()).clone();
         match block_on(start_auto_subscribe(cfg)) {
             Ok(handle) => {
                 let mut g = self.auto_sub.lock().unwrap_or_else(|e| e.into_inner());

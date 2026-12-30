@@ -2127,12 +2127,52 @@ unsafe fn encode_and_free_return_mdata(
     }
 }
 
+unsafe fn consume_completed_grpc_task(
+    avt: &edk::abi::AsyncVTable,
+    tid: i64,
+    target_struct: Option<SendStructDescPtr>,
+    declared_ret_type: u32,
+) -> Result<Vec<u8>, (i32, String)> {
+    let mut err_res: Option<(i32, String)> = None;
+    if (avt.struct_size as usize) >= size_of::<edk::abi::AsyncVTable>() {
+        let mut err = ErrorInfoData::zeroed();
+        if (avt.take_error)(tid, &mut err) != 0 {
+            err_res = Some(extract_error_info(&err));
+        }
+    }
+    if let Some(e) = err_res {
+        Err(e)
+    } else {
+        let mut val = MDataInf::zeroed();
+        if (avt.take_result)(tid, &mut val) != 0 {
+            encode_and_free_return_mdata(val, target_struct, declared_ret_type)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
 /// 异步等待 `ert` 协程任务 `task_id` 完成（经 `AsyncVTable::on_complete` 零线程阻塞桥接）。
 async fn await_grpc_async_task(
     task_id: i64,
     target_struct: Option<SendStructDescPtr>,
     declared_ret_type: u32,
 ) -> Result<Vec<u8>, (i32, String)> {
+    let avt = unsafe { edk::host::async_vtable().as_ref() }.ok_or_else(|| {
+        (
+            GRPC_INTERNAL,
+            "宿主未提供 AsyncVTable，无法等待异步 gRPC 处理器".to_string(),
+        )
+    })?;
+
+    if unsafe { (avt.is_done)(task_id) != 0 } {
+        let res = unsafe {
+            consume_completed_grpc_task(avt, task_id, target_struct, declared_ret_type)
+        };
+        unsafe { (avt.release_task)(task_id) };
+        return res;
+    }
+
     struct CbCtx {
         tx: Option<oneshot::Sender<Result<Vec<u8>, (i32, String)>>>,
         target_struct: Option<SendStructDescPtr>,
@@ -2145,23 +2185,7 @@ async fn await_grpc_async_task(
         }
         let mut ctx = Box::from_raw(user as *mut CbCtx);
         let outcome = if let Some(avt2) = edk::host::async_vtable().as_ref() {
-            let mut err_res: Option<(i32, String)> = None;
-            if (avt2.struct_size as usize) >= size_of::<edk::abi::AsyncVTable>() {
-                let mut err = ErrorInfoData::zeroed();
-                if (avt2.take_error)(tid, &mut err) != 0 {
-                    err_res = Some(extract_error_info(&err));
-                }
-            }
-            if let Some(e) = err_res {
-                Err(e)
-            } else {
-                let mut val = MDataInf::zeroed();
-                if (avt2.take_result)(tid, &mut val) != 0 {
-                    encode_and_free_return_mdata(val, ctx.target_struct, ctx.declared_ret_type)
-                } else {
-                    Ok(Vec::new())
-                }
-            }
+            consume_completed_grpc_task(avt2, tid, ctx.target_struct, ctx.declared_ret_type)
         } else {
             Err((GRPC_INTERNAL, "AsyncVTable 不可用".to_string()))
         };
@@ -2170,31 +2194,20 @@ async fn await_grpc_async_task(
         }
     }
 
-    let rx = {
-        let avt = unsafe { edk::host::async_vtable().as_ref() }.ok_or_else(|| {
-            (
-                GRPC_INTERNAL,
-                "宿主未提供 AsyncVTable，无法等待异步 gRPC 处理器".to_string(),
-            )
-        })?;
-        let (tx, rx) = oneshot::channel::<Result<Vec<u8>, (i32, String)>>();
-        let raw = Box::into_raw(Box::new(CbCtx {
-            tx: Some(tx),
-            target_struct,
-            declared_ret_type,
-        })) as *mut c_void;
-        let already_done = unsafe { (avt.on_complete)(task_id, on_done, raw) };
-        if already_done != 0 {
-            unsafe { on_done(task_id, raw) };
-        }
-        rx
-    };
+    let (tx, rx) = oneshot::channel::<Result<Vec<u8>, (i32, String)>>();
+    let raw = Box::into_raw(Box::new(CbCtx {
+        tx: Some(tx),
+        target_struct,
+        declared_ret_type,
+    })) as *mut c_void;
+    let already_done = unsafe { (avt.on_complete)(task_id, on_done, raw) };
+    if already_done != 0 {
+        unsafe { on_done(task_id, raw) };
+    }
     let res = rx
         .await
         .unwrap_or_else(|_| Err((GRPC_INTERNAL, "异步 gRPC 处理器通道意外关闭".to_string())));
-    if let Some(avt) = unsafe { edk::host::async_vtable().as_ref() } {
-        unsafe { (avt.release_task)(task_id) };
-    }
+    unsafe { (avt.release_task)(task_id) };
     res
 }
 

@@ -5,7 +5,9 @@ use core::ffi::{c_char, c_void, CStr};
 use core::mem::size_of;
 use core::ptr;
 use core::slice;
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -18,6 +20,7 @@ use edk::abi::{
     SDT_INT_PTR, SDT_NULL, SDT_PTR, SDT_SHORT, SDT_SUB_PTR, SDT_TEXT, SDT_UINT16, SDT_UINT32,
     SDT_UINT64,
 };
+use http::{HeaderMap, Method, Uri};
 use tokio::sync::{mpsc, oneshot};
 
 // ============================================================================
@@ -120,14 +123,16 @@ pub fn ensure_arc_slot<T>(self_arg: &MDataInf, init: impl FnOnce() -> T) -> Arc<
     fresh
 }
 
-pub fn read_text(args: &[MDataInf], idx: usize) -> String {
-    let Some(a) = slot_from_arg(args, idx) else {
-        return String::new();
+/// Zero-allocation borrow of a `SDT_TEXT` argument's raw UTF-8/GBK byte slice.
+#[inline]
+pub fn read_text_bytes<'a>(args: &'a [MDataInf], idx: usize) -> &'a [u8] {
+    let Some(a) = args.get(idx) else {
+        return b"";
     };
     let is_var = (a.dt_data_type & DT_IS_VAR) != 0;
     let base = a.dt_data_type & !(DT_IS_VAR | DT_IS_ARY);
     if base != SDT_TEXT {
-        return String::new();
+        return b"";
     }
     unsafe {
         let p = if is_var {
@@ -140,10 +145,19 @@ pub fn read_text(args: &[MDataInf], idx: usize) -> String {
             a.value.text_ptr as *const c_char
         };
         if p.is_null() {
-            String::new()
+            b""
         } else {
-            CStr::from_ptr(p).to_string_lossy().into_owned()
+            CStr::from_ptr(p).to_bytes()
         }
+    }
+}
+
+pub fn read_text(args: &[MDataInf], idx: usize) -> String {
+    let bytes = read_text_bytes(args, idx);
+    if bytes.is_empty() {
+        String::new()
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
     }
 }
 
@@ -201,15 +215,15 @@ pub fn read_bytes_any(args: &[MDataInf], idx: usize) -> Vec<u8> {
     }
 }
 
-/// Reads either a core-library `JSON` handle (`0x00010034`) or a UTF-8 `SDT_TEXT` JSON string.
-pub fn read_json_text(args: &[MDataInf], idx: usize) -> String {
+/// Reads either a core-library `JSON` handle (`0x00010034`) or a UTF-8 `SDT_TEXT` JSON string directly into UTF-8 bytes.
+pub fn read_json_bytes(args: &[MDataInf], idx: usize) -> Vec<u8> {
     let Some(a) = slot_from_arg(args, idx) else {
-        return String::new();
+        return Vec::new();
     };
     let is_var = (a.dt_data_type & DT_IS_VAR) != 0;
     let base = a.dt_data_type & !(DT_IS_VAR | DT_IS_ARY);
     if base == SDT_TEXT {
-        return read_text(args, idx);
+        return read_text_bytes(args, idx).to_vec();
     }
     if base == JSON_DATA_TYPE {
         if let Some(jvt) = unsafe { edk::host::json_vtable().as_ref() } {
@@ -226,7 +240,7 @@ pub fn read_json_text(args: &[MDataInf], idx: usize) -> String {
                 }
             };
             if !h.is_null() {
-                let mut buf = Vec::<u8>::new();
+                let mut buf = Vec::<u8>::with_capacity(128);
                 unsafe extern "C" fn sink(data: *const c_char, len: usize, user: *mut c_void) {
                     if !data.is_null() && !user.is_null() && len > 0 {
                         let out = &mut *(user as *mut Vec<u8>);
@@ -236,11 +250,21 @@ pub fn read_json_text(args: &[MDataInf], idx: usize) -> String {
                 unsafe {
                     (jvt.stringify)(h, 0, Some(sink), &mut buf as *mut Vec<u8> as *mut c_void);
                 }
-                return String::from_utf8_lossy(&buf).into_owned();
+                return buf;
             }
         }
     }
-    String::new()
+    Vec::new()
+}
+
+/// Reads either a core-library `JSON` handle (`0x00010034`) or a UTF-8 `SDT_TEXT` JSON string.
+pub fn read_json_text(args: &[MDataInf], idx: usize) -> String {
+    let bytes = read_json_bytes(args, idx);
+    if bytes.is_empty() {
+        String::new()
+    } else {
+        String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    }
 }
 
 pub fn read_i32(args: &[MDataInf], idx: usize, default: i32) -> i32 {
@@ -1016,22 +1040,21 @@ pub struct UploadedFile {
 
 #[derive(Debug)]
 pub struct HttpRequestInner {
-    pub method: String,
-    pub path: String,
-    pub raw_query: String,
-    pub version: String,
+    pub method: Method,
+    pub uri: Uri,
+    pub version: &'static str,
     pub path_params: HashMap<String, String>,
     pub query_params: HashMap<String, String>,
     pub form_params: HashMap<String, String>,
     pub files: Vec<UploadedFile>,
-    pub headers: HashMap<String, String>, // lowercased keys
-    pub cookies: HashMap<String, String>,
+    pub headers: HeaderMap,
+    pub cookies_cache: OnceLock<HashMap<String, String>>,
     pub body: Vec<u8>,
-    pub remote_addr: String,
+    pub peer_addr: Option<SocketAddr>,
     pub attrs: RwLock<HashMap<String, String>>,
     // Session wiring (populated when HttpServer.EnableSession is active)
     pub session_store: Option<Arc<SessionStore>>,
-    pub session_cookie_name: String,
+    pub session_cookie_name: Cow<'static, str>,
     pub session_ttl_secs: u64,
     pub session_id: RwLock<String>,
     pub session_created: AtomicBool,
@@ -1041,21 +1064,20 @@ pub struct HttpRequestInner {
 impl Default for HttpRequestInner {
     fn default() -> Self {
         Self {
-            method: String::new(),
-            path: String::new(),
-            raw_query: String::new(),
-            version: "HTTP/1.1".to_string(),
+            method: Method::GET,
+            uri: Uri::from_static("/"),
+            version: "HTTP/1.1",
             path_params: HashMap::new(),
             query_params: HashMap::new(),
             form_params: HashMap::new(),
             files: Vec::new(),
-            headers: HashMap::new(),
-            cookies: HashMap::new(),
+            headers: HeaderMap::new(),
+            cookies_cache: OnceLock::new(),
             body: Vec::new(),
-            remote_addr: String::new(),
+            peer_addr: None,
             attrs: RwLock::new(HashMap::new()),
             session_store: None,
-            session_cookie_name: "ESESSIONID".to_string(),
+            session_cookie_name: Cow::Borrowed("ESESSIONID"),
             session_ttl_secs: 3600,
             session_id: RwLock::new(String::new()),
             session_created: AtomicBool::new(false),
@@ -1065,6 +1087,52 @@ impl Default for HttpRequestInner {
 }
 
 impl HttpRequestInner {
+    #[inline]
+    pub fn method_str(&self) -> &str {
+        self.method.as_str()
+    }
+
+    #[inline]
+    pub fn path(&self) -> &str {
+        self.uri.path()
+    }
+
+    #[inline]
+    pub fn raw_query(&self) -> &str {
+        self.uri.query().unwrap_or("")
+    }
+
+    #[inline]
+    pub fn header_str(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    pub fn cookies_map(&self) -> &HashMap<String, String> {
+        self.cookies_cache.get_or_init(|| {
+            let mut merged = HashMap::new();
+            for v in self.headers.get_all(http::header::COOKIE) {
+                if let Ok(s) = v.to_str() {
+                    for (k, val) in parse_cookies(s) {
+                        merged.insert(k, val);
+                    }
+                }
+            }
+            merged
+        })
+    }
+
+    #[inline]
+    pub fn get_cookie(&self, name: &str) -> Option<String> {
+        if !self.headers.contains_key(http::header::COOKIE) {
+            return None;
+        }
+        self.cookies_map().get(name).cloned()
+    }
+
+    pub fn remote_addr_string(&self) -> String {
+        self.peer_addr.map(|p| p.to_string()).unwrap_or_default()
+    }
+
     pub fn get_param_auto(&self, name: &str) -> Option<String> {
         if let Some(v) = self.path_params.get(name) {
             return Some(v.clone());
@@ -1079,29 +1147,31 @@ impl HttpRequestInner {
     }
 
     pub fn get_header(&self, name: &str) -> String {
-        self.headers
-            .get(&name.to_ascii_lowercase())
-            .cloned()
-            .unwrap_or_default()
+        let mut iter = self.headers.get_all(name).iter().filter_map(|v| v.to_str().ok());
+        let Some(first) = iter.next() else {
+            return String::new();
+        };
+        let mut out = first.to_string();
+        for next in iter {
+            out.push_str(", ");
+            out.push_str(next);
+        }
+        out
     }
 
     pub fn client_ip(&self) -> String {
-        if let Some(xff) = self.headers.get("x-forwarded-for") {
+        if let Some(xff) = self.header_str("x-forwarded-for") {
             if let Some(first) = xff.split(',').next().map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 return first.to_string();
             }
         }
-        if let Some(xri) = self.headers.get("x-real-ip") {
+        if let Some(xri) = self.header_str("x-real-ip") {
             let trimmed = xri.trim();
             if !trimmed.is_empty() {
                 return trimmed.to_string();
             }
         }
-        // Strip port from remote_addr ("127.0.0.1:54321" or "[::1]:54321")
-        if let Ok(sa) = self.remote_addr.parse::<std::net::SocketAddr>() {
-            return sa.ip().to_string();
-        }
-        self.remote_addr.clone()
+        self.peer_addr.map(|sa| sa.ip().to_string()).unwrap_or_default()
     }
 
     pub fn all_params_json(&self) -> String {
@@ -1121,7 +1191,18 @@ impl HttpRequestInner {
     pub fn all_headers_json(&self) -> String {
         let mut obj = serde_json::Map::new();
         for (k, v) in &self.headers {
-            obj.insert(k.clone(), serde_json::Value::String(v.clone()));
+            if let Ok(s) = v.to_str() {
+                let key = k.as_str().to_string();
+                match obj.get_mut(&key) {
+                    Some(serde_json::Value::String(existing)) => {
+                        existing.push_str(", ");
+                        existing.push_str(s);
+                    }
+                    _ => {
+                        obj.insert(key, serde_json::Value::String(s.to_string()));
+                    }
+                }
+            }
         }
         serde_json::Value::Object(obj).to_string()
     }
@@ -1159,10 +1240,10 @@ impl HttpRequestInner {
         }
         let mut cur = self.session_id.write().unwrap_or_else(|e| e.into_inner());
         if cur.is_empty() {
-            if let Some(existing) = self.cookies.get(&self.session_cookie_name) {
+            if let Some(existing) = self.get_cookie(self.session_cookie_name.as_ref()) {
                 if !existing.is_empty() {
                     *cur = existing.clone();
-                    return cur.clone();
+                    return existing;
                 }
             }
             let fresh = uuid::Uuid::new_v4().simple().to_string();
@@ -1179,7 +1260,7 @@ impl HttpRequestInner {
             if !cur.is_empty() {
                 cur.clone()
             } else {
-                self.cookies.get(&self.session_cookie_name).cloned().unwrap_or_default()
+                self.get_cookie(self.session_cookie_name.as_ref()).unwrap_or_default()
             }
         };
         if sid.is_empty() {
@@ -1225,14 +1306,14 @@ pub struct FileResponseSpec {
 #[derive(Debug)]
 pub struct HttpResponseState {
     pub status: u16,
-    pub headers: Vec<(String, String)>,
+    pub headers: Vec<(Cow<'static, str>, Cow<'static, str>)>,
     pub body: Vec<u8>,
     pub written: bool,
     pub aborted: bool,
     pub file_response: Option<FileResponseSpec>,
-    pub code_key: String,
-    pub msg_key: String,
-    pub data_key: String,
+    pub code_key: Cow<'static, str>,
+    pub msg_key: Cow<'static, str>,
+    pub data_key: Cow<'static, str>,
 }
 
 impl Default for HttpResponseState {
@@ -1244,61 +1325,106 @@ impl Default for HttpResponseState {
             written: false,
             aborted: false,
             file_response: None,
-            code_key: "code".to_string(),
-            msg_key: "msg".to_string(),
-            data_key: "data".to_string(),
+            code_key: Cow::Borrowed("code"),
+            msg_key: Cow::Borrowed("msg"),
+            data_key: Cow::Borrowed("data"),
         }
     }
 }
 
 pub struct SseStreamInit {
     pub status: u16,
-    pub headers: Vec<(String, String)>,
+    pub headers: Vec<(Cow<'static, str>, Cow<'static, str>)>,
     pub rx: mpsc::UnboundedReceiver<Bytes>,
+}
+
+#[derive(Default)]
+struct SseInner {
+    init_tx: Option<oneshot::Sender<SseStreamInit>>,
+    pending_init: Option<SseStreamInit>,
+    tx: Option<mpsc::UnboundedSender<Bytes>>,
 }
 
 pub struct HttpResponseInner {
     pub state: Mutex<HttpResponseState>,
-    pub sse_init_tx: Mutex<Option<oneshot::Sender<SseStreamInit>>>,
-    pub sse_tx: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
+    sse: Mutex<SseInner>,
     pub sse_started: AtomicBool,
+}
+
+#[inline]
+fn static_content_type_cow(ct: &str) -> Cow<'static, str> {
+    match ct {
+        "" => Cow::Borrowed("text/plain; charset=utf-8"),
+        "text/plain" => Cow::Borrowed("text/plain"),
+        "text/plain; charset=utf-8" => Cow::Borrowed("text/plain; charset=utf-8"),
+        "application/json" => Cow::Borrowed("application/json"),
+        "application/json; charset=utf-8" => Cow::Borrowed("application/json; charset=utf-8"),
+        "text/html" => Cow::Borrowed("text/html"),
+        "text/html; charset=utf-8" => Cow::Borrowed("text/html; charset=utf-8"),
+        "application/octet-stream" => Cow::Borrowed("application/octet-stream"),
+        other => Cow::Owned(other.to_string()),
+    }
 }
 
 impl HttpResponseInner {
     pub fn new(code_key: &str, msg_key: &str, data_key: &str) -> Self {
         Self {
             state: Mutex::new(HttpResponseState {
-                code_key: code_key.to_string(),
-                msg_key: msg_key.to_string(),
-                data_key: data_key.to_string(),
+                code_key: Cow::Owned(code_key.to_string()),
+                msg_key: Cow::Owned(msg_key.to_string()),
+                data_key: Cow::Owned(data_key.to_string()),
                 ..HttpResponseState::default()
             }),
-            sse_init_tx: Mutex::new(None),
-            sse_tx: Mutex::new(None),
+            sse: Mutex::new(SseInner::default()),
+            sse_started: AtomicBool::new(false),
+        }
+    }
+
+    pub fn new_default_keys() -> Self {
+        Self {
+            state: Mutex::new(HttpResponseState::default()),
+            sse: Mutex::new(SseInner::default()),
             sse_started: AtomicBool::new(false),
         }
     }
 
     pub fn attach_sse_notifier(&self, tx: oneshot::Sender<SseStreamInit>) {
-        *self.sse_init_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        let mut sse = self.sse.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pending) = sse.pending_init.take() {
+            let _ = tx.send(pending);
+            return;
+        }
+        sse.init_tx = Some(tx);
+    }
+
+    #[inline]
+    pub fn take_pending_sse(&self) -> Option<SseStreamInit> {
+        if !self.sse_started.load(Ordering::Acquire) {
+            return None;
+        }
+        self.sse.lock().unwrap_or_else(|e| e.into_inner()).pending_init.take()
     }
 
     pub fn start_sse(&self) -> bool {
         if self.sse_started.swap(true, Ordering::AcqRel) {
             return true;
         }
-        self.set_header("Content-Type", "text/event-stream; charset=utf-8");
-        self.set_header("Cache-Control", "no-cache");
-        self.set_header("X-Accel-Buffering", "no");
+        self.set_header_cow(Cow::Borrowed("Content-Type"), Cow::Borrowed("text/event-stream; charset=utf-8"));
+        self.set_header_cow(Cow::Borrowed("Cache-Control"), Cow::Borrowed("no-cache"));
+        self.set_header_cow(Cow::Borrowed("X-Accel-Buffering"), Cow::Borrowed("no"));
         let (status, headers) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             st.written = true;
             (st.status, st.headers.clone())
         };
         let (tx, rx) = mpsc::unbounded_channel::<Bytes>();
-        *self.sse_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-        if let Some(init_tx) = self.sse_init_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = init_tx.send(SseStreamInit { status, headers, rx });
+        let mut sse = self.sse.lock().unwrap_or_else(|e| e.into_inner());
+        sse.tx = Some(tx);
+        let init = SseStreamInit { status, headers, rx };
+        if let Some(init_tx) = sse.init_tx.take() {
+            let _ = init_tx.send(init);
+        } else {
+            sse.pending_init = Some(init);
         }
         true
     }
@@ -1325,16 +1451,20 @@ impl HttpResponseInner {
             frame.push('\n');
         }
         frame.push('\n');
-        let g = self.sse_tx.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(tx) = g.as_ref() {
+        let g = self.sse.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = g.tx.as_ref() {
             tx.send(Bytes::from(frame)).is_ok()
         } else {
             false
         }
     }
 
+    #[inline]
     pub fn end_sse(&self) -> bool {
-        self.sse_tx.lock().unwrap_or_else(|e| e.into_inner()).take().is_some()
+        if !self.sse_started.load(Ordering::Acquire) {
+            return false;
+        }
+        self.sse.lock().unwrap_or_else(|e| e.into_inner()).tx.take().is_some()
     }
 
     pub fn set_status(&self, code: u16) {
@@ -1342,20 +1472,34 @@ impl HttpResponseInner {
         st.status = code;
     }
 
-    pub fn set_header(&self, name: &str, value: &str) {
+    pub fn set_header_cow(&self, name: Cow<'static, str>, value: Cow<'static, str>) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let lower = name.to_ascii_lowercase();
-        if lower != "set-cookie" {
+        if !name.eq_ignore_ascii_case("set-cookie") {
             if let Some(existing) = st
                 .headers
                 .iter_mut()
-                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .find(|(k, _)| k.eq_ignore_ascii_case(name.as_ref()))
             {
-                existing.1 = value.to_string();
+                existing.1 = value;
                 return;
             }
         }
-        st.headers.push((name.to_string(), value.to_string()));
+        st.headers.push((name, value));
+    }
+
+    pub fn set_header(&self, name: &str, value: &str) {
+        let k = if name.eq_ignore_ascii_case("content-type") {
+            Cow::Borrowed("Content-Type")
+        } else if name.eq_ignore_ascii_case("set-cookie") {
+            Cow::Borrowed("Set-Cookie")
+        } else if name.eq_ignore_ascii_case("location") {
+            Cow::Borrowed("Location")
+        } else if name.eq_ignore_ascii_case("cache-control") {
+            Cow::Borrowed("Cache-Control")
+        } else {
+            Cow::Owned(name.to_string())
+        };
+        self.set_header_cow(k, Cow::Owned(value.to_string()));
     }
 
     pub fn clear(&self) {
@@ -1367,16 +1511,19 @@ impl HttpResponseInner {
         st.file_response = None;
     }
 
-    pub fn write_body(&self, bytes: Vec<u8>, content_type: &str) {
+    pub fn write_body_cow(&self, bytes: Vec<u8>, content_type: Option<Cow<'static, str>>, force_ct: bool) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !content_type.is_empty() {
-            let has_ct = st
+        if let Some(ct) = content_type {
+            if let Some(existing) = st
                 .headers
-                .iter()
-                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
-            if !has_ct {
-                st.headers
-                    .push(("Content-Type".to_string(), content_type.to_string()));
+                .iter_mut()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            {
+                if force_ct {
+                    existing.1 = ct;
+                }
+            } else {
+                st.headers.push((Cow::Borrowed("Content-Type"), ct));
             }
         }
         st.file_response = None;
@@ -1384,18 +1531,45 @@ impl HttpResponseInner {
         st.written = true;
     }
 
-    pub fn write_text(&self, text: &str, content_type: &str) {
+    pub fn write_body(&self, bytes: Vec<u8>, content_type: &str) {
         let ct = if content_type.is_empty() {
-            "text/plain; charset=utf-8"
+            None
         } else {
-            content_type
+            Some(static_content_type_cow(content_type))
         };
-        self.write_body(text.as_bytes().to_vec(), ct);
+        self.write_body_cow(bytes, ct, false);
+    }
+
+    pub fn write_text_bytes(&self, text_bytes: &[u8], ct_bytes: &[u8]) {
+        let ct = match core::str::from_utf8(ct_bytes) {
+            Ok(s) => static_content_type_cow(s),
+            Err(_) => Cow::Owned(String::from_utf8_lossy(ct_bytes).into_owned()),
+        };
+        self.write_body_cow(text_bytes.to_vec(), Some(ct), false);
+    }
+
+    pub fn write_text(&self, text: &str, content_type: &str) {
+        self.write_body_cow(text.as_bytes().to_vec(), Some(static_content_type_cow(content_type)), false);
+    }
+
+    pub fn write_html_bytes(&self, html_bytes: &[u8]) {
+        self.write_body_cow(
+            html_bytes.to_vec(),
+            Some(Cow::Borrowed("text/html; charset=utf-8")),
+            true,
+        );
+    }
+
+    pub fn write_json_bytes(&self, bytes: Vec<u8>) {
+        self.write_body_cow(
+            bytes,
+            Some(Cow::Borrowed("application/json; charset=utf-8")),
+            true,
+        );
     }
 
     pub fn write_json(&self, json_text: &str) {
-        self.set_header("Content-Type", "application/json; charset=utf-8");
-        self.write_body(json_text.as_bytes().to_vec(), "");
+        self.write_json_bytes(json_text.as_bytes().to_vec());
     }
 
     pub fn write_file(&self, path: &str, download_name: &str) -> bool {
@@ -1416,8 +1590,10 @@ impl HttpResponseInner {
         st.aborted = true;
         if !st.written {
             st.status = 403;
-            st.headers
-                .push(("Content-Type".to_string(), "text/plain; charset=utf-8".to_string()));
+            st.headers.push((
+                Cow::Borrowed("Content-Type"),
+                Cow::Borrowed("text/plain; charset=utf-8"),
+            ));
             st.body = b"403 Forbidden".to_vec();
             st.written = true;
         }
@@ -1620,7 +1796,7 @@ impl HttpResponseInner {
                                 &mut buf as *mut Vec<u8> as *mut c_void,
                             );
                         }
-                        self.write_json(&String::from_utf8_lossy(&buf));
+                        self.write_json_bytes(buf);
                     }
                 }
             }
@@ -1722,38 +1898,44 @@ pub fn clear_auto_routes_for_test() {
         .clear();
 }
 
-// ---- Active Request Context Table (ctx_id -> Arc<HttpRequestInner>, Arc<HttpResponseInner>) ----
+// ---- Active Request Context Table (64-shard lock to eliminate cross-core contention) ----
 
 pub struct ActiveHttpContext {
     pub req: Arc<HttpRequestInner>,
     pub resp: Arc<HttpResponseInner>,
 }
 
+const CTX_SHARDS: usize = 64;
 static NEXT_CTX_ID: AtomicI64 = AtomicI64::new(1);
 
-fn ctx_table() -> &'static RwLock<HashMap<i64, ActiveHttpContext>> {
-    static TABLE: OnceLock<RwLock<HashMap<i64, ActiveHttpContext>>> = OnceLock::new();
-    TABLE.get_or_init(|| RwLock::new(HashMap::new()))
+fn ctx_shards() -> &'static [Mutex<HashMap<i64, ActiveHttpContext>>; CTX_SHARDS] {
+    static TABLE: OnceLock<[Mutex<HashMap<i64, ActiveHttpContext>>; CTX_SHARDS]> = OnceLock::new();
+    TABLE.get_or_init(|| core::array::from_fn(|_| Mutex::new(HashMap::new())))
+}
+
+#[inline]
+fn ctx_shard(id: i64) -> &'static Mutex<HashMap<i64, ActiveHttpContext>> {
+    &ctx_shards()[(id as usize) & (CTX_SHARDS - 1)]
 }
 
 pub fn insert_http_ctx(req: Arc<HttpRequestInner>, resp: Arc<HttpResponseInner>) -> i64 {
     let id = NEXT_CTX_ID.fetch_add(1, Ordering::Relaxed);
-    ctx_table()
-        .write()
+    ctx_shard(id)
+        .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(id, ActiveHttpContext { req, resp });
     id
 }
 
 pub fn get_http_ctx(ctx_id: i64) -> Option<(Arc<HttpRequestInner>, Arc<HttpResponseInner>)> {
-    let g = ctx_table().read().unwrap_or_else(|e| e.into_inner());
+    let g = ctx_shard(ctx_id).lock().unwrap_or_else(|e| e.into_inner());
     g.get(&ctx_id)
         .map(|c| (Arc::clone(&c.req), Arc::clone(&c.resp)))
 }
 
 pub fn remove_http_ctx(ctx_id: i64) {
-    ctx_table()
-        .write()
+    ctx_shard(ctx_id)
+        .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&ctx_id);
 }

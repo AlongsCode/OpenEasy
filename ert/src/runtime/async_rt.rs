@@ -4,6 +4,7 @@
 //! support libraries (such as `互联网扩展支持库 enet`) via `NotifyLib/NotifySys::NAS_GET_ASYNC_VTABLE (1045)`.
 //! Components:
 
+use core::cell::Cell;
 use core::cmp::Reverse;
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::size_of;
@@ -431,9 +432,17 @@ unsafe fn free_owned_mdata(slot: &MDataInf) {
     }
 }
 
+const TASK_SHARDS: usize = 64;
+const MAX_INLINE_CORO_DEPTH: u32 = 8;
+
+thread_local! {
+    static ON_CORO_WORKER: Cell<bool> = const { Cell::new(false) };
+    static INLINE_CORO_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
 struct AsyncExecutor {
     next_id: AtomicI64,
-    tasks: Mutex<HashMap<i64, Arc<TaskCell>>>,
+    tasks: [Mutex<HashMap<i64, Arc<TaskCell>>>; TASK_SHARDS],
     coro_q: (Mutex<VecDeque<CoroJob>>, Condvar),
     coro_started: OnceLock<()>,
     block_q: (Mutex<VecDeque<BlockingJob>>, Condvar),
@@ -447,7 +456,7 @@ static RUNTIME: OnceLock<AsyncExecutor> = OnceLock::new();
 fn rt() -> &'static AsyncExecutor {
     RUNTIME.get_or_init(|| AsyncExecutor {
         next_id: AtomicI64::new(1),
-        tasks: Mutex::new(HashMap::new()),
+        tasks: core::array::from_fn(|_| Mutex::new(HashMap::new())),
         coro_q: (Mutex::new(VecDeque::new()), Condvar::new()),
         coro_started: OnceLock::new(),
         block_q: (Mutex::new(VecDeque::new()), Condvar::new()),
@@ -467,7 +476,9 @@ impl AsyncExecutor {
             for i in 0..n {
                 let _ = thread::Builder::new()
                     .name(format!("ert-async-{i}"))
-                    .spawn(move || loop {
+                    .spawn(move || {
+                        ON_CORO_WORKER.with(|f| f.set(true));
+                        loop {
                         let job = {
                             let (lock, cv) = &self.coro_q;
                             let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -505,6 +516,7 @@ impl AsyncExecutor {
                                 }
                             }
                         }
+                    }
                     });
             }
         });
@@ -704,10 +716,15 @@ impl AsyncExecutor {
         cv.notify_one();
     }
 
+    #[inline]
+    fn task_shard(&self, id: i64) -> &Mutex<HashMap<i64, Arc<TaskCell>>> {
+        &self.tasks[(id as usize) & (TASK_SHARDS - 1)]
+    }
+
     pub fn create_task(&self) -> i64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let cell = Arc::new(TaskCell::new());
-        if let Ok(mut map) = self.tasks.lock() {
+        if let Ok(mut map) = self.task_shard(id).lock() {
             map.insert(id, cell);
         }
         id
@@ -717,7 +734,7 @@ impl AsyncExecutor {
         if id <= 0 {
             return None;
         }
-        self.tasks.lock().ok().and_then(|m| m.get(&id).cloned())
+        self.task_shard(id).lock().ok().and_then(|m| m.get(&id).cloned())
     }
 
     pub fn retain_task(&self, id: i64) {
@@ -730,7 +747,7 @@ impl AsyncExecutor {
         if id <= 0 {
             return;
         }
-        if let Ok(mut map) = self.tasks.lock() {
+        if let Ok(mut map) = self.task_shard(id).lock() {
             if let Some(cell) = map.get(&id) {
                 if cell.ref_count.fetch_sub(1, Ordering::AcqRel) <= 1 {
                     map.remove(&id);
@@ -852,10 +869,28 @@ impl AsyncExecutor {
     }
 
     fn wake_waiters(&'static self, task_id: i64, waiters: Vec<Waiter>) {
+        let can_inline = waiters.len() == 1 && ON_CORO_WORKER.with(|f| f.get());
         for w in waiters {
             match w {
                 Waiter::Coro { resume_fn, hdl } => {
-                    self.enqueue_coro(resume_fn, hdl as *mut c_void);
+                    let depth = INLINE_CORO_DEPTH.with(|d| d.get());
+                    if can_inline && depth < MAX_INLINE_CORO_DEPTH {
+                        INLINE_CORO_DEPTH.with(|d| d.set(depth + 1));
+                        let resume: unsafe extern "C-unwind" fn(*mut c_void) =
+                            unsafe { core::mem::transmute(resume_fn) };
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                            resume(hdl as *mut c_void);
+                        }));
+                        INLINE_CORO_DEPTH.with(|d| d.set(depth));
+                        if let Err(payload) = res {
+                            let msg = panic_payload_message(payload);
+                            eprintln!(
+                                "[ert-async] inline coroutine resume caught panic (hdl={hdl:#x}): {msg}"
+                            );
+                        }
+                    } else {
+                        self.enqueue_coro(resume_fn, hdl as *mut c_void);
+                    }
                 }
                 Waiter::Callback { cb, ctx } => {
                     let cb_fn: unsafe extern "C-unwind" fn(i64, *mut c_void) =

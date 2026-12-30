@@ -38,6 +38,7 @@ pub struct AutoRpcEventEntry {
 
 static AUTO_RPC_METHODS: OnceLock<RwLock<Vec<AutoRpcMethodEntry>>> = OnceLock::new();
 static AUTO_RPC_MIDDLEWARES: OnceLock<RwLock<Vec<AutoRpcMiddlewareEntry>>> = OnceLock::new();
+static HAS_MIDDLEWARES: AtomicBool = AtomicBool::new(false);
 static AUTO_RPC_EVENTS: OnceLock<RwLock<Vec<AutoRpcEventEntry>>> = OnceLock::new();
 
 fn methods_table() -> &'static RwLock<Vec<AutoRpcMethodEntry>> {
@@ -78,6 +79,7 @@ pub fn register_rpc_middleware(prefix: &str, thunk: PfnAutoRpcThunk, is_async: b
         thunk,
         is_async,
     });
+    HAS_MIDDLEWARES.store(true, Ordering::Release);
     g.len()
 }
 
@@ -106,6 +108,9 @@ pub fn lookup_rpc_method(method: &str) -> Option<AutoRpcMethodEntry> {
 }
 
 pub fn matching_middlewares(method: &str) -> Vec<AutoRpcMiddlewareEntry> {
+    if !HAS_MIDDLEWARES.load(Ordering::Acquire) {
+        return Vec::new();
+    }
     middlewares_table()
         .read()
         .map(|g| {
@@ -148,6 +153,7 @@ pub fn rpc_middleware_matches(prefix: &str, method: &str) -> bool {
 
 #[cfg(test)]
 pub fn clear_declarative_registries() {
+    HAS_MIDDLEWARES.store(false, Ordering::Release);
     if let Ok(mut g) = methods_table().write() {
         g.clear();
     }
@@ -331,6 +337,42 @@ impl RpcCtxInner {
             }
             return;
         }
+        // Fast-path for native JSON: stringify straight into {"ok":true,"data":...} without serde_json round-trip
+        let slot = unsafe { ptr::read_unaligned(val) };
+        let is_var = (slot.dt_data_type & DT_IS_VAR) != 0;
+        let base: DataType = slot.dt_data_type & !(DT_IS_VAR | DT_IS_ARY);
+        if base == JSON_DATA_TYPE {
+            if let Some(jvt) = unsafe { edk::host::json_vtable().as_ref() } {
+                let h = unsafe {
+                    if is_var
+                        && !slot.value.pp_compound_data.is_null()
+                        && !(*slot.value.pp_compound_data).is_null()
+                    {
+                        (*((*slot.value.pp_compound_data) as *const JsonBox)).handle
+                    } else if !slot.value.compound_data.is_null() {
+                        (*(slot.value.compound_data as *const JsonBox)).handle
+                    } else {
+                        ptr::null_mut()
+                    }
+                };
+                if !h.is_null() {
+                    let mut buf = Vec::<u8>::with_capacity(96);
+                    buf.extend_from_slice(b"{\"ok\":true,\"data\":");
+                    unsafe extern "C" fn sink(data: *const c_char, len: usize, user: *mut c_void) {
+                        if !data.is_null() && !user.is_null() && len > 0 {
+                            let out = &mut *(user as *mut Vec<u8>);
+                            out.extend_from_slice(slice::from_raw_parts(data as *const u8, len));
+                        }
+                    }
+                    unsafe {
+                        (jvt.stringify)(h, 0, Some(sink), &mut buf as *mut Vec<u8> as *mut c_void);
+                    }
+                    buf.push(b'}');
+                    self.write_raw_bytes(buf);
+                    return;
+                }
+            }
+        }
         let jv = mdata_to_json_value(val);
         self.write_ok_value(jv);
     }
@@ -340,27 +382,32 @@ impl RpcCtxInner {
     }
 }
 
+const RPC_CTX_SHARDS: usize = 64;
 static NEXT_RPC_CTX_ID: AtomicI64 = AtomicI64::new(1);
-static RPC_CTX_MAP: OnceLock<RwLock<HashMap<i64, Arc<RpcCtxInner>>>> = OnceLock::new();
+static RPC_CTX_SHARDS_MAP: OnceLock<[Mutex<HashMap<i64, Arc<RpcCtxInner>>>; RPC_CTX_SHARDS]> =
+    OnceLock::new();
 
-fn ctx_map() -> &'static RwLock<HashMap<i64, Arc<RpcCtxInner>>> {
-    RPC_CTX_MAP.get_or_init(|| RwLock::new(HashMap::new()))
+#[inline]
+fn rpc_ctx_shard(id: i64) -> &'static Mutex<HashMap<i64, Arc<RpcCtxInner>>> {
+    let shards = RPC_CTX_SHARDS_MAP
+        .get_or_init(|| core::array::from_fn(|_| Mutex::new(HashMap::new())));
+    &shards[(id as usize) & (RPC_CTX_SHARDS - 1)]
 }
 
 pub fn insert_rpc_ctx(ctx: Arc<RpcCtxInner>) -> i64 {
     let id = NEXT_RPC_CTX_ID.fetch_add(1, Ordering::Relaxed);
-    if let Ok(mut g) = ctx_map().write() {
+    if let Ok(mut g) = rpc_ctx_shard(id).lock() {
         g.insert(id, ctx);
     }
     id
 }
 
 pub fn get_rpc_ctx(id: i64) -> Option<Arc<RpcCtxInner>> {
-    ctx_map().read().ok().and_then(|g| g.get(&id).cloned())
+    rpc_ctx_shard(id).lock().ok().and_then(|g| g.get(&id).cloned())
 }
 
 pub fn remove_rpc_ctx(id: i64) {
-    if let Ok(mut g) = ctx_map().write() {
+    if let Ok(mut g) = rpc_ctx_shard(id).lock() {
         g.remove(&id);
     }
 }
@@ -636,19 +683,21 @@ async fn await_krnln_task(tid: i64) -> AsyncTaskOutcome {
     let Some(avt) = (unsafe { edk::host::async_vtable().as_ref() }) else {
         return AsyncTaskOutcome::Ok(MDataInf::zeroed());
     };
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let tx_box = Box::into_raw(Box::new(tx)) as *mut c_void;
-    unsafe extern "C" fn on_done(_tid: i64, ctx: *mut c_void) {
-        if !ctx.is_null() {
-            let tx = Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<()>);
-            let _ = tx.send(());
+    if unsafe { (avt.is_done)(tid) == 0 } {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let tx_box = Box::into_raw(Box::new(tx)) as *mut c_void;
+        unsafe extern "C" fn on_done(_tid: i64, ctx: *mut c_void) {
+            if !ctx.is_null() {
+                let tx = Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<()>);
+                let _ = tx.send(());
+            }
         }
-    }
-    let already_done = unsafe { (avt.on_complete)(tid, on_done, tx_box) };
-    if already_done != 0 {
-        unsafe { drop(Box::from_raw(tx_box as *mut tokio::sync::oneshot::Sender<()>)) };
-    } else {
-        let _ = rx.await;
+        let already_done = unsafe { (avt.on_complete)(tid, on_done, tx_box) };
+        if already_done != 0 {
+            unsafe { drop(Box::from_raw(tx_box as *mut tokio::sync::oneshot::Sender<()>)) };
+        } else {
+            let _ = rx.await;
+        }
     }
 
     let mut err_info = ErrorInfoData::zeroed();
@@ -699,9 +748,7 @@ async fn await_krnln_task(tid: i64) -> AsyncTaskOutcome {
 
 async fn run_thunk(thunk: PfnAutoRpcThunk, is_async: bool, ctx_id: i64) -> Option<AsyncTaskOutcome> {
     if is_async {
-        let tid = tokio::task::spawn_blocking(move || unsafe { thunk(ctx_id) })
-            .await
-            .unwrap_or(0);
+        let tid = unsafe { thunk(ctx_id) };
         if tid > 0 {
             Some(await_krnln_task(tid).await)
         } else {
@@ -719,6 +766,162 @@ async fn run_thunk(thunk: PfnAutoRpcThunk, is_async: bool, ctx_id: i64) -> Optio
 // ============================================================================
 // 服务端统一声明式分派入口（由 server.rs 调用）
 // ============================================================================
+
+/// 同步快路径结果：允许服务端读循环对无中间件的 `@异步` `@eRPC方法` 零 spawn 就地完成。
+pub enum FastRpcDispatch {
+    /// 非快路径（含中间件、同步方法、非 JSON-RPC、或未命中需走常规异步分支）。
+    Fallback,
+    /// 已就地执行完毕并产出响应字节。
+    Done(Vec<u8>),
+    /// `@异步` 方法已启动但尚未完成（挂起在 I/O），需由异步任务等待 `tid` 完成后写出。
+    Pending {
+        tid: i64,
+        ctx: Arc<RpcCtxInner>,
+        ctx_id: i64,
+    },
+}
+
+fn consume_completed_task_sync(avt: &edk::abi::AsyncVTable, tid: i64) -> AsyncTaskOutcome {
+    let mut err_info = ErrorInfoData::zeroed();
+    let has_err = unsafe { (avt.take_error)(tid, &mut err_info) };
+    if has_err != 0 {
+        let code = { err_info.code };
+        let msg = unsafe {
+            if err_info.msg.is_null() {
+                String::new()
+            } else {
+                let s = CStr::from_ptr(err_info.msg).to_string_lossy().into_owned();
+                edk::host::free(err_info.msg as *mut c_void);
+                s
+            }
+        };
+        let src = unsafe {
+            if err_info.source.is_null() {
+                String::new()
+            } else {
+                let s = CStr::from_ptr(err_info.source).to_string_lossy().into_owned();
+                edk::host::free(err_info.source as *mut c_void);
+                s
+            }
+        };
+        let trace_raw = unsafe {
+            if err_info.trace.is_null() {
+                String::new()
+            } else {
+                let s = CStr::from_ptr(err_info.trace).to_string_lossy().into_owned();
+                edk::host::free(err_info.trace as *mut c_void);
+                s
+            }
+        };
+        let trace = if trace_raw.is_empty() { src } else { trace_raw };
+        unsafe {
+            (avt.release_task)(tid);
+        }
+        return AsyncTaskOutcome::Err(code, msg, trace);
+    }
+
+    let mut out_val = MDataInf::zeroed();
+    unsafe {
+        (avt.take_result)(tid, &mut out_val);
+        (avt.release_task)(tid);
+    }
+    AsyncTaskOutcome::Ok(out_val)
+}
+
+fn finalize_rpc_outcome(ctx: &RpcCtxInner, outcome: Option<AsyncTaskOutcome>) -> Vec<u8> {
+    match outcome {
+        Some(AsyncTaskOutcome::Err(code, msg, trace)) => {
+            ctx.write_error_with_trace(code, &msg, &trace, false);
+        }
+        Some(AsyncTaskOutcome::Ok(val)) => {
+            if !ctx.written.load(Ordering::Acquire) {
+                ctx.write_return_mdata(&val as *const MDataInf, false);
+            }
+            unsafe { free_owned_mdata(&val) };
+        }
+        None => {}
+    }
+    if !ctx.written.load(Ordering::Acquire) {
+        ctx.write_ok_value(Value::Null);
+    }
+    ctx.take_response_bytes().unwrap_or_default()
+}
+
+/// 尝试在服务端读循环内联分派无中间件的 `@异步` `@eRPC方法`（零 `tokio::spawn`）。
+pub fn try_dispatch_rpc_fast(
+    client_handle: i32,
+    peer_ip: &str,
+    proto_ver: i32,
+    msg_id: &str,
+    payload: &[u8],
+) -> FastRpcDispatch {
+    if HAS_MIDDLEWARES.load(Ordering::Acquire) || !has_any_declarative_methods() {
+        return FastRpcDispatch::Fallback;
+    }
+    let trimmed = payload
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map(|i| &payload[i..])
+        .unwrap_or(&[]);
+    if !trimmed.starts_with(b"{") {
+        return FastRpcDispatch::Fallback;
+    }
+    let Ok(Value::Object(mut obj)) = serde_json::from_slice::<Value>(trimmed) else {
+        return FastRpcDispatch::Fallback;
+    };
+    let method_name = match obj.get("method").and_then(|v| v.as_str()) {
+        Some(m) if !m.trim().is_empty() => m.trim().to_string(),
+        _ => return FastRpcDispatch::Fallback,
+    };
+    let Some(entry) = lookup_rpc_method(&method_name) else {
+        return FastRpcDispatch::Fallback;
+    };
+    if !entry.is_async {
+        return FastRpcDispatch::Fallback;
+    }
+    let params_json = obj
+        .remove("params")
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    let ctx = Arc::new(RpcCtxInner::new(
+        client_handle,
+        peer_ip.to_string(),
+        proto_ver,
+        method_name,
+        2,
+        format!("{client_handle}:{msg_id}"),
+        payload.to_vec(),
+        params_json,
+    ));
+    let ctx_id = insert_rpc_ctx(Arc::clone(&ctx));
+    let tid = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        (entry.thunk)(ctx_id)
+    })) {
+        Ok(t) => t,
+        Err(_) => {
+            remove_rpc_ctx(ctx_id);
+            ctx.write_error(500, "RPC方法内部发生异常", false);
+            return FastRpcDispatch::Done(ctx.take_response_bytes().unwrap_or_default());
+        }
+    };
+    if tid <= 0 {
+        remove_rpc_ctx(ctx_id);
+        return FastRpcDispatch::Done(finalize_rpc_outcome(&ctx, None));
+    }
+    if let Some(avt) = unsafe { edk::host::async_vtable().as_ref() } {
+        if unsafe { (avt.is_done)(tid) != 0 } {
+            let outcome = consume_completed_task_sync(avt, tid);
+            remove_rpc_ctx(ctx_id);
+            return FastRpcDispatch::Done(finalize_rpc_outcome(&ctx, Some(outcome)));
+        }
+    }
+    FastRpcDispatch::Pending { tid, ctx, ctx_id }
+}
+
+pub async fn finish_pending_rpc_fast(tid: i64, ctx: Arc<RpcCtxInner>, ctx_id: i64) -> Vec<u8> {
+    let _guard = RpcCtxGuard(ctx_id);
+    let outcome = await_krnln_task(tid).await;
+    finalize_rpc_outcome(&ctx, Some(outcome))
+}
 
 /// 尝试将收到的请求载荷作为 JSON-RPC 信封分派给声明式 `@eRPC方法`。
 /// 返回 `Some(reply_bytes)` 表示已由声明式 eRPC 处理完毕（无论成功或返回错误帧）；

@@ -113,7 +113,7 @@ pub mod set_cookie {
 
 pub mod write_text_cmd {
     use edk::abi::*;
-    use crate::runtime::{clone_arc_slot, read_text, write_bool, HttpResponseInner};
+    use crate::runtime::{clone_arc_slot, read_text_bytes, write_bool, HttpResponseInner};
 
     edk::edk_raw_cmd! {
         name: "写出文本",
@@ -138,7 +138,7 @@ pub mod write_text_cmd {
             write_bool(ret, false);
             return;
         };
-        r.write_text(&read_text(args, 1), &read_text(args, 2));
+        r.write_text_bytes(read_text_bytes(args, 1), read_text_bytes(args, 2));
         write_bool(ret, true);
     }
 }
@@ -183,7 +183,7 @@ pub mod write_bin_cmd {
 
 pub mod write_json_cmd {
     use edk::abi::*;
-    use crate::runtime::{clone_arc_slot, read_text, write_bool, HttpResponseInner};
+    use crate::runtime::{clone_arc_slot, read_text_bytes, write_bool, HttpResponseInner};
 
     edk::edk_raw_cmd! {
         name: "写出JSON",
@@ -205,7 +205,7 @@ pub mod write_json_cmd {
             write_bool(ret, false);
             return;
         };
-        r.write_json(&read_text(args, 1));
+        r.write_json_bytes(read_text_bytes(args, 1).to_vec());
         write_bool(ret, true);
     }
 }
@@ -490,7 +490,7 @@ pub mod clear_cmd {
 
 pub mod write_html_cmd {
     use edk::abi::*;
-    use crate::runtime::{clone_arc_slot, read_text, write_bool, HttpResponseInner};
+    use crate::runtime::{clone_arc_slot, read_text_bytes, write_bool, HttpResponseInner};
 
     edk::edk_raw_cmd! {
         name: "写出HTML",
@@ -512,15 +512,14 @@ pub mod write_html_cmd {
             write_bool(ret, false);
             return;
         };
-        r.set_header("Content-Type", "text/html; charset=utf-8");
-        r.write_body(read_text(args, 1).into_bytes(), "");
+        r.write_html_bytes(read_text_bytes(args, 1));
         write_bool(ret, true);
     }
 }
 
 pub mod write_json_val_cmd {
     use edk::abi::*;
-    use crate::runtime::{clone_arc_slot, read_json_text, write_bool, HttpResponseInner};
+    use crate::runtime::{clone_arc_slot, read_json_bytes, write_bool, HttpResponseInner};
 
     edk::edk_raw_cmd! {
         name: "写出JSON对象",
@@ -542,8 +541,12 @@ pub mod write_json_val_cmd {
             write_bool(ret, false);
             return;
         };
-        let s = read_json_text(args, 1);
-        r.write_json(if s.is_empty() { "null" } else { &s });
+        let bytes = read_json_bytes(args, 1);
+        if bytes.is_empty() {
+            r.write_json_bytes(b"null".to_vec());
+        } else {
+            r.write_json_bytes(bytes);
+        }
         write_bool(ret, true);
     }
 }

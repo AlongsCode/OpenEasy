@@ -207,12 +207,10 @@ pub fn arg_json_value(args: &[MDataInf], idx: usize) -> serde_json::Value {
     }
 }
 
-/// 使用 krnln `JsonVTable` 解析 JSON 文本并经 `AsyncVTable::complete_mdata` 完成异步任务（零泄漏）。
-pub unsafe fn complete_task_json_value(avt: &AsyncVTable, tid: i64, val: &serde_json::Value) {
-    let json_text = serde_json::to_string(val).unwrap_or_else(|_| "null".to_string());
+/// 直接把 UTF-8 JSON 字节切片解析为 krnln 原生 `JSON` 并完成异步任务（零中间 serde_json 解析/重序列化）。
+pub unsafe fn complete_task_json_bytes(avt: &AsyncVTable, tid: i64, bytes: &[u8]) {
     if let Some(jvt) = edk::host::json_vtable().as_ref() {
         let mut h: *mut JsonHandle = ptr::null_mut();
-        let bytes = json_text.as_bytes();
         let _ = (jvt.parse)(
             &mut h as *mut *mut JsonHandle,
             bytes.as_ptr() as *const c_char,
@@ -232,9 +230,14 @@ pub unsafe fn complete_task_json_value(avt: &AsyncVTable, tid: i64, val: &serde_
             (jvt.release)(h);
         }
     } else {
-        let b = json_text.as_bytes();
-        (avt.complete_text_utf8)(tid, b.as_ptr(), b.len());
+        (avt.complete_text_utf8)(tid, bytes.as_ptr(), bytes.len());
     }
+}
+
+/// 使用 krnln `JsonVTable` 解析 JSON 文本并经 `AsyncVTable::complete_mdata` 完成异步任务（零泄漏）。
+pub unsafe fn complete_task_json_value(avt: &AsyncVTable, tid: i64, val: &serde_json::Value) {
+    let json_text = serde_json::to_string(val).unwrap_or_else(|_| "null".to_string());
+    complete_task_json_bytes(avt, tid, json_text.as_bytes());
 }
 
 pub fn arg_i32(args: &[MDataInf], idx: usize, default: i32) -> i32 {

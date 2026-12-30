@@ -34,10 +34,7 @@ impl RedisStream {
                 let s = r.get_mut();
                 s.write_all(data)
                     .await
-                    .map_err(|e| RedisError::io(format!("写入 Redis 连接失败: {e}")))?;
-                s.flush()
-                    .await
-                    .map_err(|e| RedisError::io(format!("刷新 Redis 连接失败: {e}")))
+                    .map_err(|e| RedisError::io(format!("写入 Redis 连接失败: {e}")))
             }
             RedisStream::Tls(r) => {
                 let s = r.get_mut();
@@ -135,16 +132,21 @@ impl RedisConn {
         args: &[&[u8]],
         dur: Duration,
     ) -> Result<RespValue, RedisError> {
-        self.write_buf.clear();
-        encode_command(args, &mut self.write_buf);
-        let wire = self.write_buf.split().freeze();
-        timeout(dur, self.stream.write_all_flush(&wire))
+        let Self {
+            stream,
+            write_buf,
+            last_used,
+            ..
+        } = self;
+        write_buf.clear();
+        encode_command(args, write_buf);
+        timeout(dur, stream.write_all_flush(&write_buf[..]))
             .await
             .map_err(|_| RedisError::timeout("发送 Redis 命令超时"))??;
-        let val = timeout(dur, self.stream.read_value())
+        let val = timeout(dur, stream.read_value())
             .await
             .map_err(|_| RedisError::timeout("等待 Redis 响应超时"))??;
-        self.last_used = Instant::now();
+        *last_used = Instant::now();
         Ok(val)
     }
 
@@ -156,34 +158,44 @@ impl RedisConn {
         if commands.is_empty() {
             return Ok(Vec::new());
         }
-        self.write_buf.clear();
+        let Self {
+            stream,
+            write_buf,
+            last_used,
+            ..
+        } = self;
+        write_buf.clear();
         for cmd in commands {
-            encode_command_owned(cmd, &mut self.write_buf);
+            encode_command_owned(cmd, write_buf);
         }
-        let wire = self.write_buf.split().freeze();
-        timeout(dur, self.stream.write_all_flush(&wire))
+        timeout(dur, stream.write_all_flush(&write_buf[..]))
             .await
             .map_err(|_| RedisError::timeout("发送 Redis 管道批次超时"))??;
 
         let mut results = Vec::with_capacity(commands.len());
         for _ in 0..commands.len() {
-            let val = timeout(dur, self.stream.read_value())
+            let val = timeout(dur, stream.read_value())
                 .await
                 .map_err(|_| RedisError::timeout("读取 Redis 管道响应超时"))??;
             results.push(val);
         }
-        self.last_used = Instant::now();
+        *last_used = Instant::now();
         Ok(results)
     }
 
     pub async fn send_only(&mut self, args: &[&[u8]], dur: Duration) -> Result<(), RedisError> {
-        self.write_buf.clear();
-        encode_command(args, &mut self.write_buf);
-        let wire = self.write_buf.split().freeze();
-        timeout(dur, self.stream.write_all_flush(&wire))
+        let Self {
+            stream,
+            write_buf,
+            last_used,
+            ..
+        } = self;
+        write_buf.clear();
+        encode_command(args, write_buf);
+        timeout(dur, stream.write_all_flush(&write_buf[..]))
             .await
             .map_err(|_| RedisError::timeout("发送 Redis 指令超时"))??;
-        self.last_used = Instant::now();
+        *last_used = Instant::now();
         Ok(())
     }
 
@@ -219,7 +231,7 @@ fn parse_cluster_redirect(err: &str) -> Option<(bool, String, u16)> {
 
 /// 线程安全异步连接池：支持并发信号量限流、断线自动重连、单 RTT 管道与集群重定向。
 pub struct RedisPool {
-    cfg: RwLock<RedisConfig>,
+    cfg: RwLock<Arc<RedisConfig>>,
     sem: Arc<Semaphore>,
     idle: Mutex<VecDeque<RedisConn>>,
     closed: AtomicBool,
@@ -232,15 +244,15 @@ impl RedisPool {
         let mut q = VecDeque::with_capacity(pool_size);
         q.push_back(first);
         Ok(Self {
-            cfg: RwLock::new(cfg),
+            cfg: RwLock::new(Arc::new(cfg)),
             sem: Arc::new(Semaphore::new(pool_size)),
             idle: Mutex::new(q),
             closed: AtomicBool::new(false),
         })
     }
 
-    pub fn config_snapshot(&self) -> RedisConfig {
-        self.cfg.read().unwrap_or_else(|e| e.into_inner()).clone()
+    pub fn config_snapshot(&self) -> Arc<RedisConfig> {
+        Arc::clone(&self.cfg.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn is_closed(&self) -> bool {
@@ -285,12 +297,12 @@ impl RedisPool {
         if db < 0 {
             return Err(RedisError::invalid(format!("无效的库号: {db}")));
         }
-        let mut cfg = self.config_snapshot();
-        cfg.db = db;
-        let conn = RedisConn::connect(&cfg).await?;
+        let mut new_cfg = (*self.config_snapshot()).clone();
+        new_cfg.db = db;
+        let conn = RedisConn::connect(&new_cfg).await?;
         {
             let mut w = self.cfg.write().unwrap_or_else(|e| e.into_inner());
-            w.db = db;
+            *w = Arc::new(new_cfg);
         }
         {
             let mut q = self.idle.lock().unwrap_or_else(|e| e.into_inner());

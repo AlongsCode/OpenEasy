@@ -25,12 +25,14 @@ pub mod get_method {
     }
 
     fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
-        let s = args
+        if let Some(r) = args
             .first()
             .and_then(|s| unsafe { clone_arc_slot::<HttpRequestInner>(s) })
-            .map(|r| r.method.clone())
-            .unwrap_or_default();
-        write_text(ret, &s);
+        {
+            write_text(ret, r.method_str());
+        } else {
+            write_text(ret, "");
+        }
     }
 }
 
@@ -51,12 +53,14 @@ pub mod get_path {
     }
 
     fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
-        let s = args
+        if let Some(r) = args
             .first()
             .and_then(|s| unsafe { clone_arc_slot::<HttpRequestInner>(s) })
-            .map(|r| r.path.clone())
-            .unwrap_or_default();
-        write_text(ret, &s);
+        {
+            write_text(ret, r.path());
+        } else {
+            write_text(ret, "");
+        }
     }
 }
 
@@ -77,12 +81,14 @@ pub mod get_raw_query {
     }
 
     fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
-        let s = args
+        if let Some(r) = args
             .first()
             .and_then(|s| unsafe { clone_arc_slot::<HttpRequestInner>(s) })
-            .map(|r| r.raw_query.clone())
-            .unwrap_or_default();
-        write_text(ret, &s);
+        {
+            write_text(ret, r.raw_query());
+        } else {
+            write_text(ret, "");
+        }
     }
 }
 
@@ -255,7 +261,7 @@ pub mod get_cookie {
         let s = args
             .first()
             .and_then(|s| unsafe { clone_arc_slot::<HttpRequestInner>(s) })
-            .and_then(|r| r.cookies.get(&key).cloned())
+            .and_then(|r| r.get_cookie(&key))
             .unwrap_or_default();
         write_text(ret, &s);
     }
@@ -333,7 +339,7 @@ pub mod get_remote_addr {
         let s = args
             .first()
             .and_then(|s| unsafe { clone_arc_slot::<HttpRequestInner>(s) })
-            .map(|r| r.remote_addr.clone())
+            .map(|r| r.remote_addr_string())
             .unwrap_or_default();
         write_text(ret, &s);
     }
@@ -577,9 +583,9 @@ pub mod get_protocol_version {
         let v = args
             .first()
             .and_then(|s| unsafe { clone_arc_slot::<HttpRequestInner>(s) })
-            .map(|r| r.version.clone())
-            .unwrap_or_default();
-        write_text(ret, &v);
+            .map(|r| r.version)
+            .unwrap_or("");
+        write_text(ret, v);
     }
 }
 

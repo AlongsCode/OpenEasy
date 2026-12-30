@@ -292,6 +292,18 @@ pub fn decode_sqlite_row(row: &SqliteRow) -> SqlRowData {
     SqlRowData { columns: out }
 }
 
+#[inline]
+fn ascii_upper_stack<'a>(src: &str, buf: &'a mut [u8; 32]) -> Option<&'a str> {
+    let bytes = src.as_bytes();
+    if bytes.len() > buf.len() || !bytes.is_ascii() {
+        return None;
+    }
+    for (dst, &b) in buf.iter_mut().zip(bytes.iter()) {
+        *dst = b.to_ascii_uppercase();
+    }
+    core::str::from_utf8(&buf[..bytes.len()]).ok()
+}
+
 fn decode_sqlite_cell(row: &SqliteRow, idx: usize, declared_type: &str) -> SqlValue {
     let Ok(raw) = row.try_get_raw(idx) else {
         return SqlValue::Null;
@@ -301,7 +313,6 @@ fn decode_sqlite_cell(row: &SqliteRow, idx: usize, declared_type: &str) -> SqlVa
     }
     let ti = raw.type_info();
     let runtime_type = ti.name();
-    let decl_upper = declared_type.to_ascii_uppercase();
 
     match runtime_type {
         "NULL" => SqlValue::Null,
@@ -311,7 +322,9 @@ fn decode_sqlite_cell(row: &SqliteRow, idx: usize, declared_type: &str) -> SqlVa
             .unwrap_or(SqlValue::Null),
         "INTEGER" | "INT" | "INT4" | "INT8" | "BIGINT" => {
             if let Ok(v) = row.try_get::<i64, _>(idx) {
-                if decl_upper == "BOOLEAN" || decl_upper == "BOOL" {
+                if declared_type.eq_ignore_ascii_case("BOOLEAN")
+                    || declared_type.eq_ignore_ascii_case("BOOL")
+                {
                     SqlValue::Bool(v != 0)
                 } else {
                     SqlValue::Int(v)
@@ -366,8 +379,16 @@ fn decode_mysql_cell(row: &MySqlRow, idx: usize, type_name: &str) -> SqlValue {
     if raw.is_null() {
         return SqlValue::Null;
     }
-    let upper = type_name.to_ascii_uppercase();
-    match upper.as_str() {
+    let mut stack_buf = [0u8; 32];
+    let owned_upper;
+    let upper = match ascii_upper_stack(type_name, &mut stack_buf) {
+        Some(s) => s,
+        None => {
+            owned_upper = type_name.to_ascii_uppercase();
+            owned_upper.as_str()
+        }
+    };
+    match upper {
         "BOOLEAN" | "BOOL" => row
             .try_get::<bool, _>(idx)
             .map(SqlValue::Bool)
@@ -455,8 +476,16 @@ fn decode_postgres_cell(row: &PgRow, idx: usize, type_name: &str) -> SqlValue {
     if raw.is_null() {
         return SqlValue::Null;
     }
-    let upper = type_name.to_ascii_uppercase();
-    match upper.as_str() {
+    let mut stack_buf = [0u8; 32];
+    let owned_upper;
+    let upper = match ascii_upper_stack(type_name, &mut stack_buf) {
+        Some(s) => s,
+        None => {
+            owned_upper = type_name.to_ascii_uppercase();
+            owned_upper.as_str()
+        }
+    };
+    match upper {
         "BOOL" => row
             .try_get::<bool, _>(idx)
             .map(SqlValue::Bool)

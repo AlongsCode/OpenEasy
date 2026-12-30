@@ -1,7 +1,7 @@
 //! 跨平台统一异步数据库连接池（SQLite / MySQL / PostgreSQL）与 ACID 事务实现。
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -530,6 +530,7 @@ impl SlowSqlMonitor {
 pub struct SqlPoolInner {
     backend: RwLock<Option<BackendPool>>,
     last_error: RwLock<String>,
+    has_error: AtomicBool,
     last_insert_id: AtomicI64,
     slow_sql: Arc<SlowSqlMonitor>,
 }
@@ -545,6 +546,7 @@ impl SqlPoolInner {
         Self {
             backend: RwLock::new(None),
             last_error: RwLock::new(String::new()),
+            has_error: AtomicBool::new(false),
             last_insert_id: AtomicI64::new(0),
             slow_sql: Arc::new(SlowSqlMonitor::new()),
         }
@@ -586,16 +588,25 @@ impl SqlPoolInner {
         if let Ok(mut g) = self.last_error.write() {
             g.clear();
             g.push_str(msg);
+            self.has_error.store(!msg.is_empty(), Ordering::Release);
         }
     }
 
+    #[inline]
     pub fn clear_last_error(&self) {
+        if !self.has_error.load(Ordering::Acquire) {
+            return;
+        }
         if let Ok(mut g) = self.last_error.write() {
             g.clear();
+            self.has_error.store(false, Ordering::Release);
         }
     }
 
     pub fn last_error(&self) -> String {
+        if !self.has_error.load(Ordering::Acquire) {
+            return String::new();
+        }
         self.last_error
             .read()
             .map(|g| g.clone())
@@ -1089,6 +1100,7 @@ impl SqlPoolInner {
 pub struct SqlTxInner {
     tx: tokio::sync::Mutex<Option<BackendTx>>,
     last_error: RwLock<String>,
+    has_error: AtomicBool,
     last_insert_id: AtomicI64,
     slow_sql: Option<Arc<SlowSqlMonitor>>,
 }
@@ -1104,15 +1116,18 @@ impl SqlTxInner {
         Self {
             tx: tokio::sync::Mutex::new(None),
             last_error: RwLock::new(String::new()),
+            has_error: AtomicBool::new(false),
             last_insert_id: AtomicI64::new(0),
             slow_sql: None,
         }
     }
 
     pub fn new_with_error(err: String) -> Self {
+        let non_empty = !err.is_empty();
         Self {
             tx: tokio::sync::Mutex::new(None),
             last_error: RwLock::new(err),
+            has_error: AtomicBool::new(non_empty),
             last_insert_id: AtomicI64::new(0),
             slow_sql: None,
         }
@@ -1122,6 +1137,7 @@ impl SqlTxInner {
         Self {
             tx: tokio::sync::Mutex::new(Some(tx)),
             last_error: RwLock::new(String::new()),
+            has_error: AtomicBool::new(false),
             last_insert_id: AtomicI64::new(0),
             slow_sql: Some(slow_sql),
         }
@@ -1131,16 +1147,25 @@ impl SqlTxInner {
         if let Ok(mut g) = self.last_error.write() {
             g.clear();
             g.push_str(msg);
+            self.has_error.store(!msg.is_empty(), Ordering::Release);
         }
     }
 
+    #[inline]
     fn clear_last_error(&self) {
+        if !self.has_error.load(Ordering::Acquire) {
+            return;
+        }
         if let Ok(mut g) = self.last_error.write() {
             g.clear();
+            self.has_error.store(false, Ordering::Release);
         }
     }
 
     pub fn last_error(&self) -> String {
+        if !self.has_error.load(Ordering::Acquire) {
+            return String::new();
+        }
         self.last_error
             .read()
             .map(|g| g.clone())

@@ -17,12 +17,40 @@ use tokio_rustls::TlsConnector;
 
 use crate::protocol::*;
 use crate::runtime::{
-    complete_task_json_value, extract_obj_slot, invoke_client_callback, tokio_handle,
-    ClientDelivery,
+    complete_task_json_bytes, complete_task_json_value, extract_obj_slot, invoke_client_callback,
+    tokio_handle, ClientDelivery,
 };
 use crate::tls::ClientTlsState;
 
 const CLIENT_OUTBOUND_CAP: usize = 512;
+
+struct RpcTaskWaiter {
+    tid: i64,
+    method: String,
+    rpc_tag: String,
+    err_lock: Arc<Mutex<String>>,
+    code_atom: Arc<AtomicI32>,
+    deadline: Instant,
+}
+
+enum PendingWaiter {
+    Oneshot(oneshot::Sender<Vec<u8>>),
+    RpcTask(RpcTaskWaiter),
+}
+
+struct PendingMap {
+    entries: HashMap<String, PendingWaiter>,
+    earliest_rpc: Option<Instant>,
+}
+
+impl PendingMap {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            earliest_rpc: None,
+        }
+    }
+}
 
 struct ClientSession {
     sync_mode: bool,
@@ -35,7 +63,8 @@ struct ClientSession {
     ctrl_seq: AtomicU64,
     tx: mpsc::Sender<Vec<u8>>,
     close_notify: Arc<Notify>,
-    pending_sync: Mutex<HashMap<String, oneshot::Sender<Vec<u8>>>>,
+    timeout_notify: Arc<Notify>,
+    pending_sync: Mutex<PendingMap>,
     pending_pong: Mutex<Option<([u8; 8], oneshot::Sender<()>)>>,
 }
 
@@ -55,12 +84,85 @@ impl ClientSession {
     }
 
     fn fail_all_pending(&self) {
-        if let Ok(mut map) = self.pending_sync.lock() {
-            map.clear();
+        let drained: Vec<PendingWaiter> = if let Ok(mut map) = self.pending_sync.lock() {
+            map.earliest_rpc = None;
+            map.entries.drain().map(|(_, v)| v).collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(avt) = unsafe { edk::host::async_vtable().as_ref() } {
+            for waiter in drained {
+                if let PendingWaiter::RpcTask(w) = waiter {
+                    let msg = "RPC连接已中断";
+                    ErpcClient::set_last_error_shared(&w.err_lock, &w.code_atom, 503, msg);
+                    unsafe {
+                        complete_rpc_error(avt, w.tid, 503, msg, &w.method, &w.rpc_tag);
+                    }
+                }
+            }
         }
         if let Ok(mut p) = self.pending_pong.lock() {
             p.take();
         }
+    }
+
+    fn sweep_expired_rpc_tasks(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let mut expired: Vec<(String, RpcTaskWaiter)> = Vec::new();
+        let next_deadline = {
+            let Ok(mut map) = self.pending_sync.lock() else {
+                return None;
+            };
+            let mut expired_keys = Vec::new();
+            let mut earliest: Option<Instant> = None;
+            for (k, v) in map.entries.iter() {
+                if let PendingWaiter::RpcTask(w) = v {
+                    if w.deadline <= now {
+                        expired_keys.push(k.clone());
+                    } else {
+                        earliest = Some(match earliest {
+                            Some(cur) => cur.min(w.deadline),
+                            None => w.deadline,
+                        });
+                    }
+                }
+            }
+            for k in expired_keys {
+                if let Some(PendingWaiter::RpcTask(w)) = map.entries.remove(&k) {
+                    expired.push((k, w));
+                }
+            }
+            map.earliest_rpc = earliest;
+            earliest
+        };
+        if !expired.is_empty() {
+            let avt_opt = unsafe { edk::host::async_vtable().as_ref() };
+            let connected = self.connected.load(Ordering::Acquire);
+            for (msg_id, w) in expired {
+                if connected {
+                    if self.proto_ver == VERSION_V1 {
+                        if let Some(cancel) = encode_v1_cancel(&msg_id) {
+                            let _ = self.tx.try_send(cancel);
+                        }
+                    } else {
+                        let cid = self.next_ctrl_id();
+                        let _ = self.tx.try_send(encode_v2_control(
+                            &cid,
+                            ControlCode::Cancel,
+                            msg_id.as_bytes(),
+                        ));
+                    }
+                }
+                let msg = "RPC请求超时";
+                ErpcClient::set_last_error_shared(&w.err_lock, &w.code_atom, 408, msg);
+                if let Some(avt) = avt_opt {
+                    unsafe {
+                        complete_rpc_error(avt, w.tid, 408, msg, &w.method, &w.rpc_tag);
+                    }
+                }
+            }
+        }
+        next_deadline
     }
 }
 
@@ -152,7 +254,8 @@ impl ClientLink {
             ctrl_seq: AtomicU64::new(50_000_000),
             tx,
             close_notify: Arc::new(Notify::new()),
-            pending_sync: Mutex::new(HashMap::new()),
+            timeout_notify: Arc::new(Notify::new()),
+            pending_sync: Mutex::new(PendingMap::new()),
             pending_pong: Mutex::new(None),
         });
 
@@ -448,14 +551,15 @@ impl ErpcClient {
 
         let (resp_tx, resp_rx) = oneshot::channel::<Vec<u8>>();
         if let Ok(mut map) = sess.pending_sync.lock() {
-            map.insert(msg_id.clone(), resp_tx);
+            map.entries
+                .insert(msg_id.clone(), PendingWaiter::Oneshot(resp_tx));
         }
 
         let rt = tokio_handle();
         let send_ok = rt.block_on(async { sess.tx.send(wire).await.is_ok() });
         if !send_ok {
             if let Ok(mut map) = sess.pending_sync.lock() {
-                map.remove(&msg_id);
+                map.entries.remove(&msg_id);
             }
             return (-1, None);
         }
@@ -472,7 +576,7 @@ impl ErpcClient {
             Err(_) => {
                 // 超时：清理挂起表并发送 CANCEL 通知服务端取消响应
                 if let Ok(mut map) = sess.pending_sync.lock() {
-                    map.remove(&msg_id);
+                    map.entries.remove(&msg_id);
                 }
                 if sess.connected.load(Ordering::Acquire) {
                     if sess.proto_ver == VERSION_V1 {
@@ -574,81 +678,119 @@ impl ErpcClient {
         let err_lock = Arc::clone(&self.last_error);
         let code_atom = Arc::clone(&self.last_err_code);
         let eff_to = if timeout_ms <= 0 { 30_000 } else { timeout_ms };
+        let rpc_tag = format!("RPC[{}]", method);
 
-        tokio_handle().spawn(async move {
-            let rpc_tag = format!("RPC[{}]", method);
-            let env = json!({
-                "method": method,
-                "params": params
-            });
-            let payload = match serde_json::to_vec(&env) {
-                Ok(v) => v,
-                Err(e) => {
-                    let msg = format!("序列化RPC请求失败: {e}");
-                    ErpcClient::set_last_error_shared(&err_lock, &code_atom, 400, &msg);
-                    unsafe {
-                        complete_rpc_error(avt, tid, 400, &msg, &method, &rpc_tag);
-                    }
-                    return;
+        // Fast-path: encode & try_send synchronously on caller thread so write_task wakes immediately
+        // without waiting for an extra Tokio task schedule on the outbound leg.
+        let Some(sess) = sess_opt else {
+            let msg = "客户端未连接";
+            ErpcClient::set_last_error_shared(&err_lock, &code_atom, 503, msg);
+            unsafe { complete_rpc_error(avt, tid, 503, msg, &method, &rpc_tag) };
+            return tid;
+        };
+        if !sess.connected.load(Ordering::Acquire) {
+            let msg = "客户端未连接";
+            ErpcClient::set_last_error_shared(&err_lock, &code_atom, 503, msg);
+            unsafe { complete_rpc_error(avt, tid, 503, msg, &method, &rpc_tag) };
+            return tid;
+        }
+        let env = json!({
+            "method": &method,
+            "params": params
+        });
+        let payload = match serde_json::to_vec(&env) {
+            Ok(v) => v,
+            Err(e) => {
+                let msg = format!("序列化RPC请求失败: {e}");
+                ErpcClient::set_last_error_shared(&err_lock, &code_atom, 400, &msg);
+                unsafe { complete_rpc_error(avt, tid, 400, &msg, &method, &rpc_tag) };
+                return tid;
+            }
+        };
+        let msg_id = sess.next_msg_id();
+        let frag = sess.frag_size.load(Ordering::Acquire) as usize;
+        let wire = if sess.proto_ver == VERSION_V1 {
+            match encode_v1_message(&msg_id, &payload, frag) {
+                Ok(w) => w,
+                Err(_) => {
+                    let msg = "编码 ERPC 1.0 请求失败";
+                    ErpcClient::set_last_error_shared(&err_lock, &code_atom, 400, msg);
+                    unsafe { complete_rpc_error(avt, tid, 400, msg, &method, &rpc_tag) };
+                    return tid;
                 }
-            };
-
-            let res = match sess_opt {
-                Some(sess) => send_and_await_session(sess, payload, eff_to).await,
-                None => Err((503, "客户端未连接".to_string())),
-            };
-
-            match res {
-                Err((code, msg)) => {
-                    ErpcClient::set_last_error_shared(&err_lock, &code_atom, code, &msg);
-                    unsafe {
-                        complete_rpc_error(avt, tid, code, &msg, &method, &rpc_tag);
-                    }
+            }
+        } else {
+            match encode_v2_message(MsgType::Request, 0, &msg_id, &payload, frag) {
+                Ok(w) => w,
+                Err(_) => {
+                    let msg = "编码 ERPC 2.0 请求失败";
+                    ErpcClient::set_last_error_shared(&err_lock, &code_atom, 400, msg);
+                    unsafe { complete_rpc_error(avt, tid, 400, msg, &method, &rpc_tag) };
+                    return tid;
                 }
-                Ok(reply) => match serde_json::from_slice::<Value>(&reply) {
-                    Ok(Value::Object(mut obj)) if obj.contains_key("ok") => {
-                        let ok_flag = obj.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                        if ok_flag {
-                            ErpcClient::set_last_error_shared(&err_lock, &code_atom, 0, "");
-                            let data = obj.remove("data").unwrap_or(Value::Null);
-                            unsafe { complete_task_json_value(avt, tid, &data) };
-                        } else {
-                            let code = obj
-                                .get("code")
-                                .and_then(|v| v.as_i64())
-                                .unwrap_or(500) as i32;
-                            let code = if code == 0 { 500 } else { code };
-                            let msg = obj
-                                .get("error")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("远程RPC执行失败")
-                                .to_string();
-                            let trace = obj
-                                .get("trace")
-                                .and_then(|v| v.as_str())
-                                .filter(|s| !s.is_empty())
-                                .map(|s| s.to_string())
-                                .unwrap_or_else(|| rpc_tag.clone());
-                            ErpcClient::set_last_error_shared(&err_lock, &code_atom, code, &msg);
-                            unsafe {
-                                complete_rpc_error(avt, tid, code, &msg, &method, &trace);
+            }
+        };
+
+        let deadline = Instant::now() + Duration::from_millis(eff_to as u64);
+        let waiter = PendingWaiter::RpcTask(RpcTaskWaiter {
+            tid,
+            method: method.clone(),
+            rpc_tag: rpc_tag.clone(),
+            err_lock: Arc::clone(&err_lock),
+            code_atom: Arc::clone(&code_atom),
+            deadline,
+        });
+        let should_wake_timer = if let Ok(mut map) = sess.pending_sync.lock() {
+            map.entries.insert(msg_id.clone(), waiter);
+            let earlier = map.earliest_rpc.map(|e| deadline < e).unwrap_or(true);
+            if earlier {
+                map.earliest_rpc = Some(deadline);
+            }
+            earlier
+        } else {
+            false
+        };
+        if should_wake_timer {
+            sess.timeout_notify.notify_one();
+        }
+
+        match sess.tx.try_send(wire) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(w)) => {
+                let sess_c = Arc::clone(&sess);
+                let msg_id_c = msg_id;
+                tokio_handle().spawn(async move {
+                    if sess_c.tx.send(w).await.is_err() {
+                        let removed = sess_c
+                            .pending_sync
+                            .lock()
+                            .ok()
+                            .and_then(|mut map| map.entries.remove(&msg_id_c));
+                        if let Some(PendingWaiter::RpcTask(rw)) = removed {
+                            let msg = "发送RPC请求失败";
+                            ErpcClient::set_last_error_shared(&rw.err_lock, &rw.code_atom, 503, msg);
+                            if let Some(avt) = unsafe { edk::host::async_vtable().as_ref() } {
+                                unsafe {
+                                    complete_rpc_error(avt, rw.tid, 503, msg, &rw.method, &rw.rpc_tag);
+                                }
                             }
                         }
                     }
-                    Ok(other_json) => {
-                        ErpcClient::set_last_error_shared(&err_lock, &code_atom, 0, "");
-                        unsafe { complete_task_json_value(avt, tid, &other_json) };
-                    }
-                    Err(_) => {
-                        let msg = "无效的RPC响应格式".to_string();
-                        ErpcClient::set_last_error_shared(&err_lock, &code_atom, 502, &msg);
-                        unsafe {
-                            complete_rpc_error(avt, tid, 502, &msg, &method, &rpc_tag);
-                        }
-                    }
-                },
+                });
             }
-        });
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                let removed = sess
+                    .pending_sync
+                    .lock()
+                    .ok()
+                    .and_then(|mut map| map.entries.remove(&msg_id));
+                if let Some(PendingWaiter::RpcTask(rw)) = removed {
+                    let msg = "发送RPC请求失败";
+                    ErpcClient::set_last_error_shared(&rw.err_lock, &rw.code_atom, 503, msg);
+                    unsafe { complete_rpc_error(avt, rw.tid, 503, msg, &rw.method, &rw.rpc_tag) };
+                }
+            }
+        }
         tid
     }
 }
@@ -704,12 +846,12 @@ async fn send_and_await_session(
 
     let (resp_tx, resp_rx) = oneshot::channel::<Vec<u8>>();
     if let Ok(mut map) = sess.pending_sync.lock() {
-        map.insert(msg_id.clone(), resp_tx);
+        map.entries.insert(msg_id.clone(), PendingWaiter::Oneshot(resp_tx));
     }
 
     if sess.tx.send(wire).await.is_err() {
         if let Ok(mut map) = sess.pending_sync.lock() {
-            map.remove(&msg_id);
+            map.entries.remove(&msg_id);
         }
         return Err((503, "发送RPC请求失败".to_string()));
     }
@@ -725,7 +867,7 @@ async fn send_and_await_session(
         Ok(Err(_)) => Err((503, "RPC连接已中断".to_string())),
         Err(_) => {
             if let Ok(mut map) = sess.pending_sync.lock() {
-                map.remove(&msg_id);
+                map.entries.remove(&msg_id);
             }
             if sess.connected.load(Ordering::Acquire) {
                 if sess.proto_ver == VERSION_V1 {
@@ -881,6 +1023,32 @@ async fn run_client_io<R, W>(
         });
     }
 
+    // 轻量级连接级超时回收器（单连接仅 1 个定时分支，零 per-RPC spawn/timer 开销）
+    {
+        let s_to = Arc::clone(&sess);
+        workers.spawn(async move {
+            loop {
+                let next_dl = s_to.sweep_expired_rpc_tasks();
+                match next_dl {
+                    Some(dl) => {
+                        let sleep_dur = dl.saturating_duration_since(Instant::now());
+                        tokio::select! {
+                            _ = s_to.close_notify.notified() => break,
+                            _ = s_to.timeout_notify.notified() => {}
+                            _ = tokio::time::sleep(sleep_dur) => {}
+                        }
+                    }
+                    None => {
+                        tokio::select! {
+                            _ = s_to.close_notify.notified() => break,
+                            _ = s_to.timeout_notify.notified() => {}
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     let mut parser = StreamParser::new(sess.proto_ver == VERSION_V1);
     let mut read_buf = vec![0u8; 16 * 1024];
     let mut events = Vec::new();
@@ -1008,15 +1176,104 @@ async fn run_client_io<R, W>(
     }
 }
 
+fn complete_rpc_task_reply(w: RpcTaskWaiter, reply: Vec<u8>) {
+    let Some(avt) = (unsafe { edk::host::async_vtable().as_ref() }) else {
+        return;
+    };
+    // Zero-serde fast-path for standard server response: {"ok":true,"data":<json>}
+    const OK_PREFIX: &[u8] = b"{\"ok\":true,\"data\":";
+    if reply.len() > OK_PREFIX.len() + 1 && reply.starts_with(OK_PREFIX) && reply.ends_with(b"}") {
+        let data_slice = &reply[OK_PREFIX.len()..reply.len() - 1];
+        if let Some(jvt) = unsafe { edk::host::json_vtable().as_ref() } {
+            let mut h: *mut edk::abi::JsonHandle = ptr::null_mut();
+            let rc = unsafe {
+                (jvt.parse)(
+                    &mut h as *mut *mut edk::abi::JsonHandle,
+                    data_slice.as_ptr() as *const core::ffi::c_char,
+                    data_slice.len(),
+                    None,
+                    ptr::null_mut(),
+                )
+            };
+            if rc == 0 && !h.is_null() {
+                ErpcClient::set_last_error_shared(&w.err_lock, &w.code_atom, 0, "");
+                unsafe {
+                    let jb = edk::abi::JsonBox { handle: h };
+                    let mut out = MDataInf::zeroed();
+                    out.dt_data_type = edk::abi::JSON_DATA_TYPE;
+                    out.value.compound_data = &jb as *const edk::abi::JsonBox as *mut c_void;
+                    (avt.complete_mdata)(w.tid, &out);
+                    (jvt.release)(h);
+                }
+                return;
+            }
+            if !h.is_null() {
+                unsafe { (jvt.release)(h) };
+            }
+        } else {
+            ErpcClient::set_last_error_shared(&w.err_lock, &w.code_atom, 0, "");
+            unsafe { complete_task_json_bytes(avt, w.tid, data_slice) };
+            return;
+        }
+    }
+
+    match serde_json::from_slice::<Value>(&reply) {
+        Ok(Value::Object(mut obj)) if obj.contains_key("ok") => {
+            let ok_flag = obj.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            if ok_flag {
+                ErpcClient::set_last_error_shared(&w.err_lock, &w.code_atom, 0, "");
+                let data = obj.remove("data").unwrap_or(Value::Null);
+                unsafe { complete_task_json_value(avt, w.tid, &data) };
+            } else {
+                let code = obj.get("code").and_then(|v| v.as_i64()).unwrap_or(500) as i32;
+                let code = if code == 0 { 500 } else { code };
+                let msg = obj
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("远程RPC执行失败")
+                    .to_string();
+                let trace = obj
+                    .get("trace")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| w.rpc_tag.clone());
+                ErpcClient::set_last_error_shared(&w.err_lock, &w.code_atom, code, &msg);
+                unsafe {
+                    complete_rpc_error(avt, w.tid, code, &msg, &w.method, &trace);
+                }
+            }
+        }
+        Ok(other_json) => {
+            ErpcClient::set_last_error_shared(&w.err_lock, &w.code_atom, 0, "");
+            unsafe { complete_task_json_value(avt, w.tid, &other_json) };
+        }
+        Err(_) => {
+            let msg = "无效的RPC响应格式";
+            ErpcClient::set_last_error_shared(&w.err_lock, &w.code_atom, 502, msg);
+            unsafe {
+                complete_rpc_error(avt, w.tid, 502, msg, &w.method, &w.rpc_tag);
+            }
+        }
+    }
+}
+
 fn deliver_client_payload(sess: &Arc<ClientSession>, msg_id: &str, payload: Vec<u8>) {
     // 优先匹配正在等待响应的同步/协程多路复用请求（支持单连接 .并发 并发多路 RPC）
-    let tx = sess
+    let waiter = sess
         .pending_sync
         .lock()
         .ok()
-        .and_then(|mut map| map.remove(msg_id));
-    if let Some(tx) = tx {
-        let _ = tx.send(payload);
+        .and_then(|mut map| map.entries.remove(msg_id));
+    if let Some(waiter) = waiter {
+        match waiter {
+            PendingWaiter::Oneshot(tx) => {
+                let _ = tx.send(payload);
+            }
+            PendingWaiter::RpcTask(w) => {
+                complete_rpc_task_reply(w, payload);
+            }
+        }
         return;
     }
     if !sess.sync_mode && sess.callback_addr != 0 {

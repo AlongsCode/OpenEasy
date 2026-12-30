@@ -9,6 +9,7 @@ use crate::http_server::{MiddlewareDef, RouteDef};
 #[derive(Clone, Debug)]
 pub struct OpenApiDocsConfig {
     pub doc_path: String,
+    pub doc_path_trailing: String,
     pub spec_path: String,
     pub title: String,
     pub version: String,
@@ -27,8 +28,14 @@ impl OpenApiDocsConfig {
         while norm.len() > 1 && norm.ends_with('/') {
             norm.pop();
         }
+        let doc_path_trailing = if norm == "/" {
+            "/".to_string()
+        } else {
+            format!("{norm}/")
+        };
         Self {
             doc_path: norm,
+            doc_path_trailing,
             spec_path: "/openapi.json".to_string(),
             title: title.trim().to_string(),
             version: version.trim().to_string(),

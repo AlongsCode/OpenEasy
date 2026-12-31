@@ -408,8 +408,8 @@ struct FneBridgeImpl {
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
                 JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
                 JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-            jeli.BasicLimitInformation.ActiveProcessLimit = is_probe_only ? 1u : 8u;
-            jeli.ProcessMemoryLimit = 512u * 1024u * 1024u;
+            jeli.BasicLimitInformation.ActiveProcessLimit = is_probe_only ? 1u : 16u;
+            jeli.ProcessMemoryLimit = static_cast<SIZE_T>(is_probe_only ? 512u : 1024u) * 1024u * 1024u;
             if (::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli))) {
                 sandboxed = true;
             }
@@ -597,6 +597,9 @@ struct FneBridgeImpl {
             return false;
         }
         const bool valid_owner = (owner_hwnd && ::IsWindow(owner_hwnd));
+        if (valid_owner && ::GetCapture() == owner_hwnd) {
+            ::ReleaseCapture();
+        }
         const bool was_enabled = valid_owner && (::IsWindowEnabled(owner_hwnd) != FALSE);
         if (was_enabled) {
             ::EnableWindow(owner_hwnd, FALSE);

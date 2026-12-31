@@ -4,6 +4,29 @@
 
 ---
 
+## Beta 0.3.7 (2026-12-31)
+
+1. **修复 Exui 等 32 位支持库自定义属性（`UD_CUSTOMIZE`）弹窗点击崩溃/卡死问题**（`EasyLens` / `easy_fne_host`）：
+   - 将属性面板点击 `...` 触发自定义属性弹窗的逻辑改为 `defer_ui_task` 延迟执行，并在进入 `call_raw_modal` 模态前主动 `ReleaseCapture`，彻底消除 `WM_LBUTTONDOWN` 回调期间重入嵌套消息循环并重建属性网格导致的崩溃与卡死；
+   - 将 32 位沙盒宿主主窗口代理 `EasyCoreFneMainProxy` 升级为默认隐藏的可缩放带标题栏窗口（`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN`），在自定义属性调用期间自动检测外部编辑器进程（如 `ExuiAttributeEditor.exe`）通过 `SetParent` 嵌入的子窗口并居中显示、铺满客户区（不干扰普通独立模态弹窗，并消除顶部 30px 偏移黑边）；
+   - 拦截代理外框关闭按钮（`WM_SYSCOMMAND(SC_CLOSE)`）优先转发给内嵌编辑器正常取消，避免触发第三方插件把宿主关闭当成 IDE 退出而导致第二次点击失效；
+   - 适当放宽交互式设计态沙盒 JobObject 限额（`ActiveProcessLimit = 16`、`ProcessMemoryLimit = 1024MB`，探测沙盒保持严格不变），避免 MiniBlink 等内嵌渲染进程触发配额异常，并补齐平铺支持库目录（`libs/<stem>/<stem>.fne`）伴随文件运行期同步。
+2. **合并社区 PR #22：强化含待编译语句/屏蔽块场景下的诊断语句序号→物理行映射**（`EasyLens`，感谢 `@86523553`）：
+   - 当子程序内存在待编译语句导致快照重编译后字节偏移变化时，优先按诊断消息中的“第 N 条语句”序号（对齐 `RemoveCommentedStatements` 屏蔽行过滤）映射至编辑器真实物理行并同步回写偏移，字节偏移仅作兜底；
+   - 错误列表“行”列对已打开页签实时调用 `error_diag_display_line`（兼容 ` › ` 与 ` > ` 分隔符并支持缺行号兜底定位），对未打开页签保留整页换算行号，并新增 `--verify-diag-projects` 无头诊断行号回归自测入口。
+
+## Beta 0.3.6 (2026-12-31)
+
+1. **AlGUI 跨平台组件与 Android 宿主多项体验修复**（`AlGUI` / `lib-algui` / `tools/android-host`）：
+   - 多行编辑框（`edit_box`）新增触摸拖拽惯性滚动支持；
+   - 修复 Android Skia 后端画布 CJK 中文文本渲染异常；
+   - 修复 Android 宿主 `MainActivity.java` 浅色主题状态栏图标颜色适配与页面根控件查找逻辑；
+   - 将 `lib-algui` 与 `tools/android-host/` 纳入在线增量更新，升级即可同步生效。
+2. **修复易镜 IDE 错误列表跨页签重复报错与行号不一致问题**（`EasyLens`）：
+   - 修复打开多个程序集页签时，后台实时检查将其他程序集的未重映射诊断（子程序内语句号）泄漏进错误列表导致同一错误重复两条、行号错位的问题；
+   - 编译/检查诊断支持对**未打开的代码页签**直接按内存工程模型与编辑器同源排版规则 1:1 换算整页行号（覆盖语句、子程序、参数、局部变量、程序集变量、全局变量、数据类型/成员与 DLL 参数）；
+   - 将错误说明文字中的底层 `第 N 条语句` 同步对齐为编辑器真实 `第 <行号> 行`，消除红点、错误列表“行”列与错误说明数字不一致的问题。
+
 ## Beta 0.3.5 (2026-12-31)
 
 1. **新增跨平台 ONNX AI 推理与视觉前后处理支持库 `eonnx`（v1.0）**（`thirdrt/eonnx` / `bin/libs/eonnx`）：

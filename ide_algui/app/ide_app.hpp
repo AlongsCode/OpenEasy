@@ -1320,11 +1320,19 @@ std::string prog_tree_node_state_key(const TreeNode& node);
 void persist_ide_workspace_state(IdeApp& app);
 void restore_ide_workspace_tabs(IdeApp& app, const easy_lang::EzWorkspaceState& ws);
 bool diag_file_matches_doc_title(const std::string& diag_file, const std::string& doc_title);
+void sync_diag_message_editor_line(std::string& message, int32_t editor_line);
 int32_t error_diag_display_line(const IdeApp& app, const core::BuildDiagnostic& diag);
 bool parse_diag_statement_ordinal(std::string_view text, int32_t& ordinal);
 int32_t resolve_statement_ordinal_editor_row(const IdeApp& app, const DocTabInfo& tab,
-                                             const eobjparse::sections::Handler& h, int32_t ordinal);
+                                             const eobjparse::sections::Handler& h, int32_t ordinal,
+                                             bool exclude_masked_in_ordinal = true,
+                                             uint32_t* out_stmt_offset = nullptr);
 int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab, const core::BuildDiagnostic& diag);
+void remap_build_diagnostics_to_editor_lines(IdeApp& app, std::vector<core::BuildDiagnostic>& diags);
+void apply_live_easycl_lines_to_tab(IdeApp& app, const DocTabInfo& tab,
+                                    const core::IdeProjectDoc& tdoc,
+                                    const std::string& project_path,
+                                    const std::vector<std::string>& raw_lines);
 void apply_build_diagnostics_to_editor(const IdeApp& app, const DocTabInfo& tab);
 void apply_build_diagnostics_to_all_editors(const IdeApp& app);
 void rebuild_error_list(IdeApp& app);

@@ -114,7 +114,9 @@ HostPtr back_target(HostPtr h, bool automatic) {
 alg_widget page_widget(Session& s, std::string_view name, const char* key) {
     auto resolve = [&](const PageHost& host) -> alg_widget {
         auto get = [key](const PageInstance& page) {
-            return key ? alg_decl_find(page.doc.get(), key) : page.root;
+            if (key) return alg_decl_find(page.doc.get(), key);
+            const alg_widget doc_root = page.doc ? alg_decl_root(page.doc.get()) : 0;
+            return doc_root ? doc_root : page.root;
         };
         if (host.lifecycle && host.lifecycle->name == name) return get(*host.lifecycle);
         for (auto it = host.stack.rbegin(); it != host.stack.rend(); ++it)

@@ -72,7 +72,9 @@ def collect_packages(bin_dir: pathlib.Path) -> dict[str, tuple[str, list[str]]]:
             lib_name = parts[1]
             key = f"lib-{lib_name}"
             groups.setdefault(key, (f"支持库: {lib_name}", []))[1].append(rel)
-        elif len(parts) == 2 and parts[0] == "tools":
+        elif (len(parts) == 2 and parts[0] == "tools") or (
+            len(parts) >= 3 and parts[0] == "tools" and parts[1] == "android-host"
+        ):
             ide_tool_files.append(rel)
         elif parts[0] in ("tools", "sysroot"):
             groups.setdefault("toolchain", ("工具链与系统库 (clang/lld/sysroot)", []))[1].append(rel)

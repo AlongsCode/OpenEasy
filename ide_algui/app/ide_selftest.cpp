@@ -1453,7 +1453,7 @@ int verify_diag_projects(IdeApp& app, const std::string& paths) {
             alg_window_inject_tick(app.window, 16.0f);
         }
     };
-    const std::vector<std::string> targets = {
+    const std::vector<std::string> preferred_targets = {
         "窗口程序集_启动窗口", "窗口程序集_窗口_图标提取", "电脑配置", "窗口程序集_窗口6"
     };
     int failures = 0, tested_err = 0, tested_warn = 0, tested_jump = 0, token_ok = 0, token_bad = 0;
@@ -1473,9 +1473,19 @@ int verify_diag_projects(IdeApp& app, const std::string& paths) {
             continue;
         }
         const auto& asms = app.project_doc.raw.program.assemblies;
+        bool has_preferred = false;
+        for (const auto& a : asms) {
+            if (std::find(preferred_targets.begin(), preferred_targets.end(), a.name) != preferred_targets.end()) {
+                has_preferred = true;
+                break;
+            }
+        }
         for (size_t ai = 0; ai < asms.size(); ++ai) {
             const std::string aname = asms[ai].name;
-            if (std::find(targets.begin(), targets.end(), aname) == targets.end()) continue;
+            if (has_preferred &&
+                std::find(preferred_targets.begin(), preferred_targets.end(), aname) == preferred_targets.end()) {
+                continue;
+            }
             const std::string key = (ai == 0) ? "code:main" : ("code:asm:" + std::to_string(ai));
             open_doc_by_key(app, key, static_cast<int32_t>(ai));
             pump(300);

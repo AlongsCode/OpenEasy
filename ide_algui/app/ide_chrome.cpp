@@ -3061,10 +3061,15 @@ void handle_prop_grid_action(IdeApp& app, int32_t row) {
     namespace abi = edk::abi;
 
     // 1) 支持库自定义模态对话框（UD_CUSTOMIZE，仅单选模式）
+    // 延后到下一轮 UI 帧执行，避免在 WM_LBUTTONDOWN（SetCapture 持有期间）内同步进入
+    // call_raw_modal 嵌套消息泵并重建 prop_grid 行表导致重入异常。
     if (p.is_customize) {
         if (bind.targets.size() != 1u) return;
         const auto [uidx, pidx] = bind.targets.front();
-        invoke_unit_customize_property(app, uidx, pidx, p.name);
+        std::string prop_name = p.name;
+        defer_ui_task(app, [&app, uidx, pidx, prop_name = std::move(prop_name)]() {
+            invoke_unit_customize_property(app, uidx, pidx, prop_name);
+        });
         return;
     }
 

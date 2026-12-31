@@ -1,5 +1,9 @@
 #include "ide_selftest_common.hpp"
+#include "ec_core/ec_formatter.h"
+#include "ide_core/ide_build_service.hpp"
+#include "ide_core/ide_debug_session.hpp"
 #include "ide_core/ide_text_utils.hpp"
+#include <cstdio>
 
 namespace easycore_ide {
 void reload_open_constants_tab(IdeApp& app);
@@ -588,6 +592,120 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
         if (prev_sel >= 0) select_doc_tab(app, prev_sel);
         req(sub_node_id >= 0 && sub_jump_ok && dll_node_id >= 0 && dll_jump_ok,
             "程序树程序集/类子程序与动态库命令展开及精准跳转");
+    }
+
+    // 诊断整页行号换算（未打开页签也能精确算出行号）+ 多页签实时检查防跨页泄漏/重复报错
+    {
+        const int32_t prev_sel = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
+        auto saved_raw = app.project_doc.raw;
+        const auto saved_diags = app.build_diagnostics;
+        clear_error_list_cmd(app);
+
+        auto& raw = app.project_doc.raw;
+        eobjparse::sections::Assembly extra_asm{};
+        extra_asm.id = core::allocate_project_id(raw, edk::ids::kKindAssembly);
+        extra_asm.name = "自检程序集B";
+        const size_t extra_asm_idx = raw.program.assemblies.size();
+        raw.program.assemblies.push_back(extra_asm);
+
+        const std::string asm_b_src =
+            ".版本 2\n\n"
+            ".程序集 自检程序集B\n\n"
+            ".子程序 辅助子程序\n\n"
+            "调试输出 (“ok”)\n\n"
+            ".子程序 目标子程序\n"
+            ".局部变量 a, 整数型, 静态, 10\n"
+            ".局部变量 b, 整数型\n\n"
+            "调试输出 (1)\n\n"
+            "调试输出 (2)\n\n"
+            "调试输出 (3)\n";
+        core::CodeCommitResult cres;
+        const bool committed_b = core::commit_assembly_source(
+            raw, extra_asm_idx, asm_b_src, app.sdk_meta, cres, core::StatementPolicy::PreservePending);
+
+        const eobjparse::sections::Handler* target_h = nullptr;
+        for (const auto& h : raw.program.handlers) {
+            if (h.assembly == extra_asm.id && h.name == "目标子程序") { target_h = &h; break; }
+        }
+        uint32_t stmt3_off = 0;
+        if (target_h) {
+            const auto srows = core::collect_handler_statement_rows(*target_h, raw.Charset());
+            if (srows.size() >= 3u) stmt3_off = srows[2].offset;
+        }
+
+        // 1) 未打开 自检程序集B 页签时直接按工程模型重映射整页行号 + 同步文案
+        char raw_diag_line[512]{};
+        std::snprintf(
+            raw_diag_line, sizeof(raw_diag_line),
+            "[10041] 程序集 \"自检程序集B\" › 子程序 \"目标子程序\" 第 11 条语句：调用子程序时传递了过多的参数。 (0x%08x +0x%x)",
+            target_h ? target_h->id : 0u, stmt3_off);
+        core::BuildDiagnostic parsed_diag;
+        std::string clean_line;
+        const bool parsed_ok = core::parse_easycl_diagnostic_line(
+            raw_diag_line, app.project_doc, parsed_diag, clean_line);
+        std::vector<core::BuildDiagnostic> build_diags{parsed_diag};
+        remap_build_diagnostics_to_editor_lines(app, build_diags);
+
+        // 打开 自检程序集B 验证未打开态算出的行号与真实编辑器行号 1:1 完全一致
+        const std::string asm_b_key = "code:asm:" + std::to_string(extra_asm_idx);
+        const std::string fmt_b = ec::core::format_assembly_source(raw, extra_asm_idx, &app.sdk_meta);
+        alg_widget ed_b = open_or_focus_code_tab(
+            app, asm_b_key, extra_asm.name, CompIcon::CodeFile, fmt_b, static_cast<int32_t>(extra_asm_idx));
+        int32_t expected_row = -1;
+        if (ed_b) {
+            for (const auto& t : app.doc_list) {
+                if (t.editor == ed_b) {
+                    expected_row = resolve_diagnostic_editor_row(app, t, parsed_diag);
+                    break;
+                }
+            }
+        }
+        const int32_t expected_line = expected_row + 1;
+        const std::string expected_msg_tag = "第 " + std::to_string(expected_line) + " 行";
+        const bool closed_remap_ok =
+            committed_b && target_h && parsed_ok && expected_line > 8 &&
+            build_diags.size() == 1u &&
+            build_diags[0].line == expected_line &&
+            build_diags[0].message.find(expected_msg_tag) != std::string::npos &&
+            build_diags[0].message.find("第 11 条语句") == std::string::npos;
+
+        // 2) 同时打开两个程序集页签：页签 B 与主程序集页签先后收到同一份整工程 easycl 输出，
+        //    主程序集页签不得把页签 B 的诊断以原始子程序行号泄漏进错误列表造成重复。
+        clear_error_list_cmd(app);
+        const DocTabInfo* tab_b = nullptr;
+        const DocTabInfo* tab_main = nullptr;
+        for (const auto& t : app.doc_list) {
+            if (t.editor == ed_b) tab_b = &t;
+            else if (t.kind == DocTabInfo::Kind::Code && t.asm_index == 0 && t.editor) tab_main = &t;
+        }
+        if (tab_b && tab_main) {
+            const std::vector<std::string> raw_lines{raw_diag_line};
+            apply_live_easycl_lines_to_tab(app, *tab_b, app.project_doc, app.project_doc.path_utf8, raw_lines);
+            apply_live_easycl_lines_to_tab(app, *tab_main, app.project_doc, app.project_doc.path_utf8, raw_lines);
+        }
+        const bool multi_tab_dedup_ok =
+            app.build_diagnostics.size() == 1u &&
+            app.build_diagnostics[0].code == "10041" &&
+            app.build_diagnostics[0].line == expected_line &&
+            app.build_diagnostics[0].file == extra_asm.name &&
+            app.build_diagnostics[0].message.find(expected_msg_tag) != std::string::npos;
+
+        // 关闭临时页签并恢复工程与诊断状态
+        for (size_t i = 0; i < app.doc_list.size(); ++i) {
+            if (app.doc_list[i].key == asm_b_key) {
+                (void)close_doc_tab_at(app, static_cast<int32_t>(i));
+                break;
+            }
+        }
+        app.project_doc.raw = std::move(saved_raw);
+        app.build_diagnostics = saved_diags;
+        rebuild_error_list(app);
+        populate_program_tree(app);
+        if (prev_sel >= 0 && prev_sel < static_cast<int32_t>(app.doc_list.size())) {
+            select_doc_tab(app, prev_sel);
+        }
+        req(closed_remap_ok && multi_tab_dedup_ok,
+            "未打开代码页诊断整页行号换算、文案行号对齐及多页签实时检查防重复泄漏");
     }
 }
 

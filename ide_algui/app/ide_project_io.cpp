@@ -4339,21 +4339,9 @@ static void log_build_line(IdeApp& app, const std::string& line) {
 }
 
 static void finish_project_build(IdeApp& app, core::BuildResult& res) {
-    // easycl 的语句序号不含声明区，数据类型成员序号也不等同于可见行号；统一重映射为编辑器行号。
-    for (auto& diag : res.diagnostics) {
-        const bool is_stmt = (diag.target_kind == core::BuildDiagTargetKind::Statement && diag.handler_id != 0);
-        const bool is_dt = ((diag.target_kind == core::BuildDiagTargetKind::DataType ||
-                             diag.target_kind == core::BuildDiagTargetKind::DataTypeMember) &&
-                            diag.owner_id != 0);
-        if (!is_stmt && !is_dt) continue;
-        for (const auto& tab : app.doc_list) {
-            if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) continue;
-            const int32_t row = resolve_diagnostic_editor_row(app, tab, diag);
-            if (row < 0) continue;
-            diag.line = row + 1;
-            break;
-        }
-    }
+    // easycl 的语句序号不含声明区，数据类型/变量成员序号也不等同于可见行号；
+    // 无论目标代码页是否已打开，均统一重映射为与代码编辑器 1:1 一致的整页 1 基行号。
+    remap_build_diagnostics_to_editor_lines(app, res.diagnostics);
     app.build_diagnostics = res.diagnostics;
     // 编译/本地调试会整体替换诊断列表：重新补回资源重复等资源页检查结果
     refresh_resource_duplicate_marks(app);

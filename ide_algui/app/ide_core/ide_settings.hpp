@@ -287,7 +287,8 @@ struct IdeGeneralSettings {
     bool        auto_format = true;
     bool        decl_insert_with_defaults = false;  // Ctrl+L / 表内新建声明行是否自动填充默认名称与整数型（默认 false = 原版留空）
     bool        auto_infer_var_type = true;         // 未定义变量新建弹窗默认开启智能类型推导（默认 true）
-    bool        precompile_prompt_new_var = true;   // 语句行回车预编译时遇到未定义变量弹窗提示新建（默认 true）
+    bool        smart_var_auto_create_silent = false; // 未定义变量不再弹窗确认，直接按推导结果自动创建（默认 false）
+    bool        precompile_prompt_new_var = true;   // 语句行回车预编译时遇到未定义变量提示/自动新建（默认 true）
     bool        smart_var_prefix_routing = true;    // 未定义变量新建时按前缀自动归属全局/程序集/局部变量（默认 true）
     std::string smart_var_global_prefixes = "全_,g_";         // 自动归属全局变量的前缀列表（逗号分隔）
     std::string smart_var_asm_prefixes = "集_,程序集_,m_,c_"; // 自动归属程序集变量的前缀列表（逗号分隔）

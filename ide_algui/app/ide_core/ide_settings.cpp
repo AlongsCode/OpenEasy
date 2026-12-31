@@ -1170,6 +1170,7 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
         read_bool_v(ed, "autoFormat", out.auto_format);
         read_bool_v(ed, "declInsertWithDefaults", out.decl_insert_with_defaults);
         read_bool_v(ed, "autoInferVarType", out.auto_infer_var_type);
+        read_bool_v(ed, "smartVarAutoCreateSilent", out.smart_var_auto_create_silent);
         read_bool_v(ed, "precompilePromptNewVar", out.precompile_prompt_new_var);
         read_bool_v(ed, "smartVarPrefixRouting", out.smart_var_prefix_routing);
         read_str_v(ed, "smartVarGlobalPrefixes", out.smart_var_global_prefixes);
@@ -1430,6 +1431,7 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
     put_or_replace_bool(mdoc.get(), ed, "autoFormat", settings.auto_format);
     put_or_replace_bool(mdoc.get(), ed, "declInsertWithDefaults", settings.decl_insert_with_defaults);
     put_or_replace_bool(mdoc.get(), ed, "autoInferVarType", settings.auto_infer_var_type);
+    put_or_replace_bool(mdoc.get(), ed, "smartVarAutoCreateSilent", settings.smart_var_auto_create_silent);
     put_or_replace_bool(mdoc.get(), ed, "precompilePromptNewVar", settings.precompile_prompt_new_var);
     put_or_replace_bool(mdoc.get(), ed, "smartVarPrefixRouting", settings.smart_var_prefix_routing);
     put_or_replace_str(mdoc.get(), ed, "smartVarGlobalPrefixes", trim_copy(settings.smart_var_global_prefixes));

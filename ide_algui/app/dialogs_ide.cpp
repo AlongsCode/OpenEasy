@@ -2729,6 +2729,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_decl_defaults"))        algui_check_box_set_checked(w, g.decl_insert_with_defaults ? 1 : 0);
         if (auto w = sess.find("sc_precompile_prompt_var")) algui_check_box_set_checked(w, g.precompile_prompt_new_var ? 1 : 0);
         if (auto w = sess.find("sc_auto_infer_var"))       algui_check_box_set_checked(w, g.auto_infer_var_type ? 1 : 0);
+        if (auto w = sess.find("sc_smart_var_silent"))     algui_check_box_set_checked(w, g.smart_var_auto_create_silent ? 1 : 0);
         if (auto w = sess.find("sc_smart_var_prefix"))     algui_check_box_set_checked(w, g.smart_var_prefix_routing ? 1 : 0);
         if (auto w = sess.find("sc_smart_var_strip"))      algui_check_box_set_checked(w, g.smart_var_strip_prefix ? 1 : 0);
         if (auto w = sess.find("sc_smart_var_global_pfx")) alg_widget_set_text(w, g.smart_var_global_prefixes.c_str());
@@ -2903,6 +2904,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_decl_defaults"))        g.decl_insert_with_defaults = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_precompile_prompt_var")) g.precompile_prompt_new_var = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_auto_infer_var"))       g.auto_infer_var_type = (algui_check_box_is_checked(w) != 0);
+        if (auto w = sess.find("sc_smart_var_silent"))     g.smart_var_auto_create_silent = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_smart_var_prefix"))     g.smart_var_prefix_routing = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_smart_var_strip"))      g.smart_var_strip_prefix = (algui_check_box_is_checked(w) != 0);
         if (auto w = sess.find("sc_smart_var_global_pfx")) {
@@ -3833,6 +3835,7 @@ std::unique_ptr<DialogSession> open_new_variable_dialog(
         alg_widget              cmb_type = 0;
         alg_widget              chk_array = 0;
         alg_widget              chk_auto_infer = 0;
+        alg_widget              chk_auto_create_silent = 0;
         bool                    confirmed = false;
         bool                    cancel_notified = false;
         bool                    self_owned = false;
@@ -3900,7 +3903,7 @@ std::unique_ptr<DialogSession> open_new_variable_dialog(
     st->self_owned = show;
 
     return open_json_dialog(
-        app.engine, app.window, "new_variable", "新建变量", 420, 286, false,
+        app.engine, app.window, "new_variable", "新建变量", 420, 314, false,
         [st](DialogSession& sess) {
             st->lbl_header = sess.find("nv_header");
             st->badge_box = sess.find("nv_badge_box");
@@ -3911,6 +3914,7 @@ std::unique_ptr<DialogSession> open_new_variable_dialog(
             st->cmb_type = sess.find("nv_type");
             st->chk_array = sess.find("nv_array");
             st->chk_auto_infer = sess.find("nv_auto_infer");
+            st->chk_auto_create_silent = sess.find("nv_auto_create_silent");
 
             if (st->lbl_header) {
                 const std::string hdr = "找不到指定的变量名称：" + st->candidate.name;
@@ -3983,6 +3987,28 @@ std::unique_ptr<DialogSession> open_new_variable_dialog(
                     st);
             }
 
+            if (st->chk_auto_create_silent) {
+                const bool init_silent = st->app ? st->app->general_settings.smart_var_auto_create_silent : false;
+                algui_check_box_set_checked(st->chk_auto_create_silent, init_silent ? 1 : 0);
+                alg_widget_on_click(
+                    st->chk_auto_create_silent,
+                    [](alg_widget w, void* u) {
+                        auto* s = static_cast<State*>(u);
+                        if (!s) return;
+                        const bool silent_on = algui_check_box_is_checked(w) != 0;
+                        if (silent_on && s->chk_auto_infer && algui_check_box_is_checked(s->chk_auto_infer) == 0) {
+                            algui_check_box_set_checked(s->chk_auto_infer, 1);
+                            if (s->app) s->app->general_settings.auto_infer_var_type = true;
+                            if (!s->candidate.inferred_type.empty()) {
+                                s->select_type(s->candidate.inferred_type);
+                                if (s->chk_array) algui_check_box_set_checked(s->chk_array, s->candidate.inferred_array ? 1 : 0);
+                            }
+                            s->refresh_badge();
+                        }
+                    },
+                    st);
+            }
+
             if (init_infer && !st->candidate.inferred_type.empty()) {
                 st->select_type(st->candidate.inferred_type);
                 if (st->chk_array) algui_check_box_set_checked(st->chk_array, st->candidate.inferred_array ? 1 : 0);
@@ -4027,6 +4053,27 @@ std::unique_ptr<DialogSession> open_new_variable_dialog(
                 }
                 if (type_name.empty()) type_name = "整数型";
                 const bool is_array = st->chk_array && algui_check_box_is_checked(st->chk_array) != 0;
+
+                if (st->app) {
+                    bool settings_changed = false;
+                    if (st->chk_auto_infer) {
+                        const bool infer_on = algui_check_box_is_checked(st->chk_auto_infer) != 0;
+                        if (st->app->general_settings.auto_infer_var_type != infer_on) {
+                            st->app->general_settings.auto_infer_var_type = infer_on;
+                            settings_changed = true;
+                        }
+                    }
+                    if (st->chk_auto_create_silent) {
+                        const bool silent_on = algui_check_box_is_checked(st->chk_auto_create_silent) != 0;
+                        if (st->app->general_settings.smart_var_auto_create_silent != silent_on) {
+                            st->app->general_settings.smart_var_auto_create_silent = silent_on;
+                            settings_changed = true;
+                        }
+                    }
+                    if (settings_changed && !st->app->suppress_mru_persist) {
+                        (void)core::save_ide_general_settings(st->app->general_settings);
+                    }
+                }
 
                 std::string final_name = st->candidate.name;
                 if (st->app && st->app->general_settings.smart_var_strip_prefix &&

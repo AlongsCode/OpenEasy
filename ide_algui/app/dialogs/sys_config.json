@@ -98,15 +98,16 @@
                       "type": "group_box",
                       "class": "dlg-group",
                       "text": "未定义变量提示与智能前缀归属",
-                      "style": { "height": "160px" },
+                      "style": { "height": "188px" },
                       "children": [
                         {
                           "type": "column",
                           "class": "dlg-group-inner",
                           "style": { "padding": "16px 12px 8px 12px", "gap": "5px" },
                           "children": [
-                            { "type": "check_box", "id": "sc_precompile_prompt_var", "class": "dlg-check", "checked": true, "text": "回车预编译遇到未定义变量时提示新建", "style": { "height": "22px" } },
+                            { "type": "check_box", "id": "sc_precompile_prompt_var", "class": "dlg-check", "checked": true, "text": "回车预编译遇到未定义变量时提示或自动新建", "style": { "height": "22px" } },
                             { "type": "check_box", "id": "sc_auto_infer_var", "class": "dlg-check", "checked": true, "text": "未定义变量新建时默认启用自动推导类型", "style": { "height": "22px" } },
+                            { "type": "check_box", "id": "sc_smart_var_silent", "class": "dlg-check", "checked": false, "text": "不再弹窗确认，直接按智能推导自动创建变量（智能变量模式）", "style": { "height": "22px" } },
                             { "type": "check_box", "id": "sc_smart_var_prefix", "class": "dlg-check", "checked": true, "text": "按变量名前缀自动归属全局/程序集变量", "style": { "height": "22px" } },
                             { "type": "check_box", "id": "sc_smart_var_strip", "class": "dlg-check", "checked": false, "text": "前缀路由创建后去除该前缀（默认关闭）", "style": { "height": "22px" } },
                             {

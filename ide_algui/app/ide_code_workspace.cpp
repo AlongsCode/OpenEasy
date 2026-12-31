@@ -2749,6 +2749,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
             ? algui_code_editor_row_decl_kind(ed, row) : ALGUI_CODE_DECL_NONE;
         const int32_t target_r = (row >= 0 && dk == ALGUI_CODE_DECL_NONE) ? row : enter_row;
 
+        size_t smart_handled = 0u;
         if (enter_triggered && !is_smart_var_busy() &&
             !a.suppress_mru_persist && a.general_settings.precompile_prompt_new_var &&
             col == 0) {
@@ -2756,7 +2757,7 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
                 ? algui_code_editor_cell_text(ed, target_r, 0) : nullptr;
             const char* stmt = (actual_txt && actual_txt[0]) ? actual_txt : committed_text;
             if (target_r >= 0 && stmt && stmt[0]) {
-                (void)handle_statement_undefined_vars(a, ed, target_r, stmt, /*interactive=*/true);
+                smart_handled = handle_statement_undefined_vars(a, ed, target_r, stmt, /*interactive=*/true);
             }
         }
 
@@ -2764,7 +2765,10 @@ void configure_code_editor(IdeApp& app, alg_widget ce) {
         std::snprintf(buf, sizeof(buf), "已修改代码单元  (行 %d, 列 %d) · 保存或编译时自动写回 .e", row + 1, col + 1);
         std::string row_diag = validate_editor_attr_row(a, ed, row, col);
         if (!is_smart_var_busy()) {
-            if (col == 0 && dk == ALGUI_CODE_DECL_NONE && target_r >= 0) {
+            if (smart_handled > 0u) {
+                // 静默智能变量模式已同步插入声明行并校验移位后的语句行，刷新既有错误行即可，避免用旧 target_r 误判
+                revalidate_errored_statement_rows(a, ed);
+            } else if (col == 0 && dk == ALGUI_CODE_DECL_NONE && target_r >= 0) {
                 row_diag = validate_editor_statement_row(a, ed, target_r, true);
             } else if (dk == ALGUI_CODE_DECL_LOCAL || dk == ALGUI_CODE_DECL_PARAM ||
                        dk == ALGUI_CODE_DECL_ASSEMBLY_VAR || dk == ALGUI_CODE_DECL_SUB) {

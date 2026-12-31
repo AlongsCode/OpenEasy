@@ -329,6 +329,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         const auto saved_gen = app.general_settings;
         const auto saved_glb = app.project_doc.raw.program.globals;
         app.general_settings.auto_infer_var_type = true;
+        app.general_settings.smart_var_auto_create_silent = false;
         app.general_settings.smart_var_prefix_routing = true;
         app.general_settings.smart_var_strip_prefix = false;
 
@@ -338,7 +339,9 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         bool nv_zd = false;
         auto nv = open_new_variable_dialog(app, cand, false, nullptr, nullptr, &nv_zd);
         const bool nv_ok = nv && nv->win && nv_zd && algui_radio_checked(nv->find("nv_scope_global")) != 0 &&
-                           algui_check_box_is_checked(nv->find("nv_array")) != 0;
+                           algui_check_box_is_checked(nv->find("nv_array")) != 0 &&
+                           nv->find("nv_auto_create_silent") != 0 &&
+                           algui_check_box_is_checked(nv->find("nv_auto_create_silent")) == 0;
         nv.reset();
 
         algui_code_editor_load_source(app.code_editor,
@@ -351,6 +354,33 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             export_code_editor_source_utf8(app.code_editor).find(".局部变量 新文本, 文本型") != std::string::npos &&
             algui_code_editor_undo(app.code_editor) == 1 &&
             export_code_editor_source_utf8(app.code_editor).find(".局部变量 新文本") == std::string::npos;
+
+        // 静默自动创建模式（不再弹窗确认，直接按智能推导与前缀归属自动创建并支持撤销）
+        app.general_settings.smart_var_auto_create_silent = true;
+        const bool saved_suppress = app.suppress_mru_persist;
+        app.suppress_mru_persist = false;
+        const int32_t rl_silent = find_editor_stmt_row(app.code_editor, "新文本");
+        const size_t silent_n1 = handle_statement_undefined_vars(
+            app, app.code_editor, rl_silent,
+            algui_code_editor_cell_text(app.code_editor, rl_silent, 0), /*interactive=*/true);
+        const std::string after_s1 = export_code_editor_source_utf8(app.code_editor);
+        const int32_t rm_silent = find_editor_stmt_row(app.code_editor, "m_组");
+        const size_t silent_n2 = handle_statement_undefined_vars(
+            app, app.code_editor, rm_silent,
+            algui_code_editor_cell_text(app.code_editor, rm_silent, 0), /*interactive=*/true);
+        const std::string after_s2 = export_code_editor_source_utf8(app.code_editor);
+        app.suppress_mru_persist = saved_suppress;
+        const bool sv_silent_ok = silent_n1 == 1u && silent_n2 == 1u &&
+            !is_smart_var_busy() &&
+            after_s1.find(".局部变量 新文本, 文本型") != std::string::npos &&
+            after_s2.find(".程序集变量 m_组, 双精度小数型") != std::string::npos &&
+            algui_code_editor_undo(app.code_editor) == 1 &&
+            export_code_editor_source_utf8(app.code_editor).find(".程序集变量 m_组") == std::string::npos;
+        if (!sv_silent_ok) {
+            std::printf("[easycore_ide] DIAG silent: n1=%zu n2=%zu busy=%d rm=%d\ns1:\n%s\ns2:\n%s\n",
+                        silent_n1, silent_n2, is_smart_var_busy() ? 1 : 0, rm_silent,
+                        after_s1.c_str(), after_s2.c_str());
+        }
 
         // 非模态查找替换浮条
         algui_code_editor_load_source(app.code_editor,
@@ -369,8 +399,8 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         app.project_doc.raw.program.globals = saved_glb;
         app.general_settings = saved_gen;
         populate_program_tree(app);
-        req(nv_ok && sv_ok && same_cnt == 3u && rep_ok && !app.find_bar.visible,
-            "智能变量弹窗/插入撤销与非模态查找替换浮条(同行多命中+全部替换原子撤销)");
+        req(nv_ok && sv_ok && sv_silent_ok && same_cnt == 3u && rep_ok && !app.find_bar.visible,
+            "智能变量弹窗/静默自动创建/插入撤销与非模态查找替换浮条(同行多命中+全部替换原子撤销)");
     }
 
     // 顶部工具条带内重排、超 24px 滞回拆出胶囊浮窗与双击/回拖磁吸回坞

@@ -499,56 +499,66 @@ void prompt_next_smart_var(std::shared_ptr<PendingSmartVarChain> chain) {
         return;
     }
     IdeApp& app = *chain->app;
-    const std::string asm_src = export_code_editor_source_utf8(chain->ce);
-    const std::unordered_set<std::string> extra_defined = collect_open_extra_decl_names(app);
+    for (;;) {
+        const std::string asm_src = export_code_editor_source_utf8(chain->ce);
+        const std::unordered_set<std::string> extra_defined = collect_open_extra_decl_names(app);
 
-    core::SmartVarRequest sreq;
-    sreq.statement_utf8 = chain->stmt_text;
-    sreq.assembly_source_utf8 = asm_src;
-    sreq.statement_row = chain->stmt_row;
-    sreq.sub_name_hint = chain->sub_name;
-    sreq.project = &app.project_doc.raw;
-    sreq.sdk = &app.sdk_meta;
-    sreq.settings = &app.general_settings;
+        core::SmartVarRequest sreq;
+        sreq.statement_utf8 = chain->stmt_text;
+        sreq.assembly_source_utf8 = asm_src;
+        sreq.statement_row = chain->stmt_row;
+        sreq.sub_name_hint = chain->sub_name;
+        sreq.project = &app.project_doc.raw;
+        sreq.sdk = &app.sdk_meta;
+        sreq.settings = &app.general_settings;
 
-    const std::vector<core::SmartVarCandidate> all_cands = core::analyze_undefined_variables(sreq);
-    core::SmartVarCandidate next_cand;
-    bool has_next = false;
-    for (const auto& c : all_cands) {
-        if (chain->prompted_names.count(c.name) > 0u) continue;
-        if (extra_defined.count(c.name) > 0u) continue;
-        next_cand = c;
-        has_next = true;
-        break;
-    }
-    if (!has_next) {
-        s_smart_var_prompt_active = false;
-        const int32_t shifted = find_statement_row_by_text(chain->ce, chain->sub_name,
-                                                           core::trim_ascii_sv(chain->stmt_text), chain->stmt_row);
-        if (shifted >= 0) {
-            (void)validate_editor_statement_row(app, chain->ce, shifted, true);
+        const std::vector<core::SmartVarCandidate> all_cands = core::analyze_undefined_variables(sreq);
+        core::SmartVarCandidate next_cand;
+        bool has_next = false;
+        for (const auto& c : all_cands) {
+            if (chain->prompted_names.count(c.name) > 0u) continue;
+            if (extra_defined.count(c.name) > 0u) continue;
+            next_cand = c;
+            has_next = true;
+            break;
         }
-        const int32_t rc = algui_code_editor_row_count(chain->ce);
-        if (shifted >= 0 && shifted + 1 < rc &&
-            algui_code_editor_row_decl_kind(chain->ce, shifted + 1) == ALGUI_CODE_DECL_NONE) {
-            algui_code_editor_focus_cell(chain->ce, shifted + 1, 0, 1);
+        if (!has_next) {
+            s_smart_var_prompt_active = false;
+            const int32_t shifted = find_statement_row_by_text(chain->ce, chain->sub_name,
+                                                               core::trim_ascii_sv(chain->stmt_text), chain->stmt_row);
+            if (shifted >= 0) {
+                (void)validate_editor_statement_row(app, chain->ce, shifted, true);
+            }
+            const int32_t rc = algui_code_editor_row_count(chain->ce);
+            if (shifted >= 0 && shifted + 1 < rc &&
+                algui_code_editor_row_decl_kind(chain->ce, shifted + 1) == ALGUI_CODE_DECL_NONE) {
+                algui_code_editor_focus_cell(chain->ce, shifted + 1, 0, 1);
+            }
+            return;
         }
-        return;
-    }
 
-    chain->prompted_names.insert(next_cand.name);
-    s_smart_var_prompt_active = true;
-    open_new_variable_dialog(
-        app, next_cand, /*show=*/true,
-        [chain, next_cand](const std::string& final_name, core::SmartVarScope scope,
-                           const std::string& type_name, bool is_array) {
-            if (!chain || !chain->app || !chain->ce) {
-                s_smart_var_prompt_active = false;
-                return;
+        chain->prompted_names.insert(next_cand.name);
+        s_smart_var_prompt_active = true;
+
+        // 智能变量静默模式：不再弹窗确认，直接按智能推导类型与前缀归属自动创建
+        if (app.general_settings.smart_var_auto_create_silent) {
+            const core::SmartVarScope scope = next_cand.default_scope;
+            const bool infer_on = app.general_settings.auto_infer_var_type;
+            const std::string type_name = (infer_on && !next_cand.inferred_type.empty())
+                                              ? next_cand.inferred_type
+                                              : std::string("整数型");
+            const bool is_array = infer_on && next_cand.inferred_array;
+            std::string final_name = next_cand.name;
+            if (app.general_settings.smart_var_strip_prefix &&
+                !next_cand.matched_prefix.empty() &&
+                scope == next_cand.default_scope &&
+                final_name.size() > next_cand.matched_prefix.size() &&
+                final_name.starts_with(next_cand.matched_prefix)) {
+                final_name.erase(0, next_cand.matched_prefix.size());
             }
             const int32_t cur_row = find_statement_row_by_text(
                 chain->ce, chain->sub_name, core::trim_ascii_sv(chain->stmt_text), chain->stmt_row);
-            if (apply_smart_var_declaration(*chain->app, chain->ce, cur_row, next_cand,
+            if (apply_smart_var_declaration(app, chain->ce, cur_row, next_cand,
                                             final_name, scope, type_name, is_array)) {
                 if (final_name != next_cand.name) {
                     chain->stmt_text = replace_identifier_in_statement_line(
@@ -557,19 +567,43 @@ void prompt_next_smart_var(std::shared_ptr<PendingSmartVarChain> chain) {
                 chain->stmt_row = find_statement_row_by_text(
                     chain->ce, chain->sub_name, core::trim_ascii_sv(chain->stmt_text), cur_row + 1);
             }
-            prompt_next_smart_var(chain);
-        },
-        [chain]() {
-            s_smart_var_prompt_active = false;
-            if (chain && chain->app && chain->ce) {
-                const int32_t shifted = find_statement_row_by_text(
-                    chain->ce, chain->sub_name, core::trim_ascii_sv(chain->stmt_text), chain->stmt_row);
-                if (shifted >= 0) {
-                    (void)validate_editor_statement_row(*chain->app, chain->ce, shifted, true);
+            continue;
+        }
+
+        open_new_variable_dialog(
+            app, next_cand, /*show=*/true,
+            [chain, next_cand](const std::string& final_name, core::SmartVarScope scope,
+                               const std::string& type_name, bool is_array) {
+                if (!chain || !chain->app || !chain->ce) {
+                    s_smart_var_prompt_active = false;
+                    return;
                 }
-                alg_widget_set_focus(chain->ce);
-            }
-        });
+                const int32_t cur_row = find_statement_row_by_text(
+                    chain->ce, chain->sub_name, core::trim_ascii_sv(chain->stmt_text), chain->stmt_row);
+                if (apply_smart_var_declaration(*chain->app, chain->ce, cur_row, next_cand,
+                                                final_name, scope, type_name, is_array)) {
+                    if (final_name != next_cand.name) {
+                        chain->stmt_text = replace_identifier_in_statement_line(
+                            chain->stmt_text, next_cand.name, final_name);
+                    }
+                    chain->stmt_row = find_statement_row_by_text(
+                        chain->ce, chain->sub_name, core::trim_ascii_sv(chain->stmt_text), cur_row + 1);
+                }
+                prompt_next_smart_var(chain);
+            },
+            [chain]() {
+                s_smart_var_prompt_active = false;
+                if (chain && chain->app && chain->ce) {
+                    const int32_t shifted = find_statement_row_by_text(
+                        chain->ce, chain->sub_name, core::trim_ascii_sv(chain->stmt_text), chain->stmt_row);
+                    if (shifted >= 0) {
+                        (void)validate_editor_statement_row(*chain->app, chain->ce, shifted, true);
+                    }
+                    alg_widget_set_focus(chain->ce);
+                }
+            });
+        return;
+    }
 }
 
 } // namespace

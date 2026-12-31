@@ -1561,6 +1561,49 @@ pub fn array_ins_element(ary_var: &MDataInf, pos_1based: i32, elem_arg: &MDataIn
         if new_total > i32::MAX as usize {
             return;
         }
+        // Fast path: 1D array receiving a single element — stage the new element first
+        // (preserving aliasing safety for self-insertion like `加入成员(a, a[1])`),
+        // then grow the array buffer in-place via `edk::host::realloc` without deep-cloning
+        // every existing element.
+        if src_ary_hdr.is_none()
+            && elem_size <= 16
+            && old_hdr.as_ref().is_some_and(|h| h.dims.len() == 1)
+        {
+            if let Some(new_bytes) = new_total
+                .checked_mul(elem_size)
+                .and_then(|b| b.checked_add(8))
+            {
+                let mut staged = [0u8; 16];
+                write_mdata_to_elem(staged.as_mut_ptr(), &eslot, elem_dt);
+                let new_ptr = edk::host::realloc(old_ptr, new_bytes);
+                if new_ptr.is_null() {
+                    let base = base_data_type(elem_dt);
+                    if base == SDT_TEXT || base == SDT_BIN {
+                        let p = ptr::read_unaligned(staged.as_ptr() as *const *mut c_void);
+                        if !p.is_null() {
+                            edk::host::free(p);
+                        }
+                    }
+                    return;
+                }
+                ptr::write_unaligned((new_ptr as *mut i32).add(1), new_total as i32);
+                let new_data = (new_ptr as *mut u8).add(8);
+                if insert_idx < old_total {
+                    ptr::copy(
+                        new_data.add(insert_idx * elem_size),
+                        new_data.add((insert_idx + 1) * elem_size),
+                        (old_total - insert_idx) * elem_size,
+                    );
+                }
+                ptr::copy_nonoverlapping(
+                    staged.as_ptr(),
+                    new_data.add(insert_idx * elem_size),
+                    elem_size,
+                );
+                write_var_array_ptr(&slot, new_ptr);
+                return;
+            }
+        }
         let (new_ptr, new_data) = alloc_array_raw(&[new_total as i32], elem_size);
         if new_ptr.is_null() {
             return;

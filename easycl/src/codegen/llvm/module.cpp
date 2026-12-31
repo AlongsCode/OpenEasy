@@ -1347,7 +1347,45 @@ allocate:
   %total = extractvalue {i32,i1} %allocation, 0
   %wrap = extractvalue {i32,i1} %allocation, 1
   %invalid = or i1 %wrap, %oversize
-  br i1 %invalid, label %error, label %build
+  br i1 %invalid, label %error, label %check_inplace
+check_inplace:
+  %old = load ptr, ptr %slot, align 1
+  %has_old = icmp ne ptr %old, null
+  %can_check_rank = and i1 %has_old, %keep
+  br i1 %can_check_rank, label %check_rank, label %build
+check_rank:
+  %cur_rank = load i32, ptr %old, align 1
+  %same_rank = icmp eq i32 %cur_rank, %rank
+  br i1 %same_rank, label %inplace, label %build
+inplace:
+  %in_old_count = call i32 @easy_array_length(ptr %old)
+  %in_smaller = icmp ult i32 %in_old_count, %count
+  %in_kept = select i1 %in_smaller, i32 %in_old_count, i32 %count
+  %in_discard_count = sub i32 %in_old_count, %in_kept
+  %in_has_destroy = icmp ne ptr %destroy, null
+  %in_has_discard = icmp ne i32 %in_discard_count, 0
+  %in_need_drop = and i1 %in_has_destroy, %in_has_discard
+  br i1 %in_need_drop, label %inplace_drop, label %inplace_realloc
+inplace_drop:
+  %in_old_data = getelementptr i8, ptr %old, i32 %header
+  %in_discard = getelementptr ptr, ptr %in_old_data, i32 %in_kept
+  call void @easy_each_slot(ptr %in_discard, i32 %in_discard_count, ptr %destroy)
+  br label %inplace_realloc
+inplace_realloc:
+  %ra = call ptr @krnl_MRealloc(ptr %old, i32 %total)
+  store i32 %rank, ptr %ra, align 1
+  %rdims = getelementptr i32, ptr %ra, i32 1
+  call void @llvm.memcpy.p0.p0.i32(ptr %rdims, ptr %shape, i32 %shape_bytes, i1 false)
+  %rdata = getelementptr i8, ptr %ra, i32 %header
+  %in_grow = sub i32 %count, %in_kept
+  %in_need_zero = icmp ne i32 %in_grow, 0
+  br i1 %in_need_zero, label %inplace_zero, label %initialize
+inplace_zero:
+  %in_tail_off = mul i32 %in_kept, %width
+  %in_tail_ptr = getelementptr i8, ptr %rdata, i32 %in_tail_off
+  %in_tail_bytes = mul i32 %in_grow, %width
+  call void @llvm.memset.p0.i32(ptr %in_tail_ptr, i8 0, i32 %in_tail_bytes, i1 false)
+  br label %initialize
 build:
   %a = call ptr @krnl_MMalloc(i32 %total)
   store i32 %rank, ptr %a, align 1
@@ -1355,7 +1393,6 @@ build:
   call void @llvm.memcpy.p0.p0.i32(ptr %dims, ptr %shape, i32 %shape_bytes, i1 false)
   %data = getelementptr i8, ptr %a, i32 %header
   call void @llvm.memset.p0.i32(ptr %data, i8 0, i32 %bytes, i1 false)
-  %old = load ptr, ptr %slot, align 1
   %none = icmp eq ptr %old, null
   br i1 %none, label %initialize, label %move
 move:
@@ -1379,12 +1416,14 @@ free:
   call void @krnl_MFree(ptr %old)
   br label %initialize
 initialize:
-  %used = phi i32 [0, %build], [%kept, %free]
-  store ptr %a, ptr %slot, align 1
+  %final_a = phi ptr [%ra, %inplace_realloc], [%ra, %inplace_zero], [%a, %build], [%a, %free]
+  %final_data = phi ptr [%rdata, %inplace_realloc], [%rdata, %inplace_zero], [%data, %build], [%data, %free]
+  %used = phi i32 [%in_kept, %inplace_realloc], [%in_kept, %inplace_zero], [0, %build], [%kept, %free]
+  store ptr %final_a, ptr %slot, align 1
   %plain = icmp eq ptr %init, null
   br i1 %plain, label %done, label %construct
 construct:
-  %tail = getelementptr ptr, ptr %data, i32 %used
+  %tail = getelementptr ptr, ptr %final_data, i32 %used
   %remaining = sub i32 %count, %used
   call void @easy_each_slot(ptr %tail, i32 %remaining, ptr %init)
   br label %done

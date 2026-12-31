@@ -280,17 +280,30 @@ pub fn krnl_realloc(p: *mut c_void, new_size: u32) -> *mut c_void {
     }
     #[cfg(not(windows))]
     {
-        let dst = krnl_malloc(new_size);
-        if dst.is_null() {
-            return ptr::null_mut();
-        }
         unsafe {
-            let old_bytes = *((p as *const u8).sub(8) as *const usize);
-            let ncopy = bytes.min(old_bytes);
-            ptr::copy_nonoverlapping(p as *const u8, dst as *mut u8, ncopy);
+            let old_raw = (p as *mut u8).sub(8);
+            let old_bytes = *(old_raw as *const usize);
+            let Ok(old_layout) = std::alloc::Layout::from_size_align(old_bytes + 8, 8) else {
+                return ptr::null_mut();
+            };
+            let Some(new_total) = bytes.checked_add(8) else {
+                let msg = format!("分配 {new_size} 字节内存失败!");
+                report_error(&msg, 0, 0, 0);
+                return ptr::null_mut();
+            };
+            let new_raw = std::alloc::realloc(old_raw, old_layout, new_total);
+            if new_raw.is_null() {
+                let msg = format!("分配 {new_size} 字节内存失败!");
+                report_error(&msg, 0, 0, 0);
+                return ptr::null_mut();
+            }
+            *(new_raw as *mut usize) = bytes;
+            let dst = new_raw.add(8);
+            if bytes > old_bytes {
+                ptr::write_bytes(dst.add(old_bytes), 0, bytes - old_bytes);
+            }
+            dst as *mut c_void
         }
-        krnl_free(p);
-        dst
     }
 }
 

@@ -143,7 +143,7 @@ description: ONNX 通用 AI 推理与视觉前后处理支持库（eonnx v1.0）
    - 漏传 `变换信息JSON` 时，`解码YOLO检测` / `解码SimCC姿态` / `解码YOLO姿态` 返回的是模型输入分辨率坐标系（如 640×640），画到原图会严重偏移！务必传 `输入张量.取元信息JSON ()`。
    - 手机竖拍照片常带 EXIF Orientation 旋转标记；`图像转张量`、`掩码抠图合成PNG`、`绘制视觉标注PNG` 都会自动 EXIF 转正，若 UI 控件本身不读 EXIF，先调一次 `图像转正PNG (原图, 最大边长)` 再送推理与界面展示，确保彻底对齐。
 7. **各解码器内置默认值与限制**：
-   - `解码YOLO检测`：输出形状为 `[1, N, 5]` / `[1, N, 6]` 自动按端到端 `xyxy_score` 解码，其余按 YOLOv8/11 `[1, 4+C, N]` / `[1, N, 4+C]` 解码（可传 `{ "format": "xyxy_score" }` 强制指定）；默认 `max_det = 50`，可用 `class_filter`（如 `[0]`）过滤类别。
+   - `解码YOLO检测`：输出形状为 `[1, N, 5]` / `[1, N, 6]` 时自动按直接检测框格式 `xyxy_score`（`x1,y1,x2,y2,score[,class_id]`）解码，其余按 YOLOv8/11 `[1, 4+C, N]` / `[1, N, 4+C]` 解码（可传 `{ "format": "xyxy_score" }` 强制指定）；默认 `max_det = 50`，可用 `class_filter`（如 `[0]`）过滤类别。
    - `解码SimCC姿态`：默认 `simcc_split_ratio = 2.0`；关键点 26 个自动标 `schema: "halpe26"`，17 个标 `"coco17"`，其余 `"custom"`。
    - `解码YOLO姿态`：单帧最多保留 `20` 个目标框，`关键点数` 省略时按 `(C-5)/3` 自动推断（默认 `17`）。
    - `执行提供器` 仅接受 `cpu` / `dml`（`directml`）/ `cuda` / `nnapi` / `xnnpack` / `auto`（所有硬件 EP 均自动附加 CPU 回退），拼写错误会直接加载失败。

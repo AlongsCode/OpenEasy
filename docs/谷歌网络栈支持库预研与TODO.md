@@ -9,7 +9,7 @@
 
 在对比分析第三方企业级网络栈（如字节跳动 `sscronet.dll` / Chromium Cronet）后，希望为易镜提供具备以下能力的现代 HTTPS / WSS 网络栈：
 
-- 真正基于 **Google BoringSSL**，支持开箱即用的 Chrome / Edge / Safari / Firefox / OkHttp 指纹预设，以及**全自定义 TLS / HTTP2 参数**；
+- 真正基于 **Google BoringSSL**，内置 Chrome / Edge / Safari / Firefox / OkHttp 指纹预设，以及**全自定义 TLS / HTTP2 参数**；
 - **HTTPS 与 WSS (`wss://`) 共用同一套 Chrome BoringSSL 握手栈**（包括 HTTP/1.1 RFC 6455 与 HTTP/2 RFC 8441 扩展 CONNECT）；
 - **100% 纯静态单文件编译**（`+crt-static`，零外部 DLL，无闭源版权风险）；
 - 高并发异步 Tokio 架构（避免浏览器内核单 IO 线程 + 同源 6 连接上限的性能瓶颈）。
@@ -101,7 +101,7 @@ wreq-util = { version = "3.0.0-rc.14", features = ["emulation", "emulation-compr
 
 | 选项 | 方案说明 | 优点 | 权衡 |
 | :--- | :--- | :--- | :--- |
-| **方案 A（统一整合）** | 直接把 `thirdrt/internet` 的 `HTTP客户端` 与 `WebSocket客户端` 底层从 `reqwest`/`tokio-tungstenite(rustls)` 切换到 `wreq` + 静态 BoringSSL；100% 保留原有 341 条命令槽位，新增 `置浏览器指纹` / `置自定义TLS` / `置自定义HTTP2` | 用户体验最统一，无两套重复客户端；老工程零改动升级；最终用户完全不接触 C++ 构建 | `internet` 覆盖 6 平台，维护者编译 `internet` 需一次性打通 CMake/Ninja/libclang/Linux C++ sysroot/Android NDK BoringSSL；跟随 Chrome 更新需发版整个 `internet` |
+| **方案 A（统一整合）** | 直接把 `thirdrt/internet` 的 `HTTP客户端` 与 `WebSocket客户端` 底层从 `reqwest`/`tokio-tungstenite(rustls)` 切换到 `wreq` + 静态 BoringSSL；100% 保留原有 341 条命令槽位，新增 `置浏览器指纹` / `置自定义TLS` / `置自定义HTTP2` | 用户体验最统一，无两套重复客户端；老工程零改动升级；最终用户完全不接触 C++ 构建 | `internet` 覆盖 6 平台，维护者编译 `internet` 需一次性配置好 CMake/Ninja/libclang/Linux C++ sysroot/Android NDK BoringSSL 构建环境；跟随 Chrome 更新需发版整个 `internet` |
 | **方案 B（独立支持库）** | 保持 `thirdrt/internet` 100% 纯 Rust 零 C++ 依赖；新建独立支持库 `thirdrt/gnet/`（显示名：**谷歌网络栈支持库**），提供 `谷歌HTTP客户端`、`谷歌HTTP响应`、`谷歌WS客户端` | `internet` 永远轻快零 C++ 依赖、新平台（如 macOS/鸿蒙）移植零阻碍；谷歌栈可独立高频追新 Chrome 版本 | 易语言用户会看到两套 HTTP/WS 客户端（`internet` 与 `gnet`） |
 
 ### 拟议 API 要点（方案 A / B 通用）
@@ -111,7 +111,7 @@ wreq-util = { version = "3.0.0-rc.14", features = ["emulation", "emulation-compr
   - `置自定义TLS (配置JSON)`：密码套件、曲线/后量子组、签名算法、ALPN、证书压缩、GREASE、ECH、扩展顺序、TLS 最小/最大版本；
   - `置自定义HTTP2 (配置JSON)`：`SETTINGS` 键值对及顺序、初始流/连接窗口、伪头顺序、最大头表大小；
   - `置域名解析覆盖 (域名, IP)`：支持直连指定节点且保持正确 SNI。
-- **易用性与异步安全**（对齐 `internet` 最新设计）：
+- **易用性与异步安全**（与 `internet` 最新设计保持一致）：
   - `请求响应` / `异步请求响应`（`@异步 + @可错误`，网络/超时/连接异常走 `.出错`，HTTP 状态码返回不可变响应对象）；
   - 通用型 `附加请求头`（兼容传统 `Key: Value` 换行文本与原生 `JSON`）+ 智能 `请求体`（自动推断 `Content-Type` 及表单 `&` 编码）；
   - WebSocket 支持 HTTP/1.1 升级与 HTTP/2（RFC 8441）切换、自动净化 Chrome WS 握手头、千级并发低内存缓冲与原生异步 `置自动心跳`。

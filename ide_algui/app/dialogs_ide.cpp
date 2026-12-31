@@ -3603,7 +3603,7 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         show, out_zero_diag);
 }
 
-/// 首次启动视觉与交互风格向导（类 VS 引导：外观主题 + 传统/现代参数展开与悬停风格，支持实时预览与单次落盘）
+/// 首次启动视觉与交互风格向导（类 VS 引导：外观主题 + 传统/现代参数展开与悬停风格，支持实时预览与确认时统一保存）
 std::unique_ptr<DialogSession> open_first_run_setup_dialog(
     IdeApp& app, bool show, bool* out_zero_diag) {
     struct State {

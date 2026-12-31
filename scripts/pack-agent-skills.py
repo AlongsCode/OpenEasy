@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """打包面向外部 AI Agent（Claude Code / Cursor / Codex / Antigravity / 通用 Agent）的
 OpenEasy / e26 完整技能与文档包（含 MCP 配置模板、AGENTS.md、18 套 SKILL.md、
-核心语法/并发文档与 5 套全中文后端/全栈标杆例程）。
+核心语法/并发文档与 5 套全中文后端/全栈示例工程）。
 """
 
 import argparse
@@ -89,7 +89,7 @@ def build_external_agents_md(version: str, builtin_skills: list[tuple[str, str]]
         "",
         "---",
         "",
-        "## 一、工作铁律（五步闭环，零臆造 API）",
+        "## 一、开发流程（按实核对 API，禁止臆造）",
         "",
         "1. **优先接入 `easycl mcp`（无 MCP 时直接走 `easycl` CLI）**：",
         "   - 用 `openeasy_doctor`（或 `easycl doctor`）探测本机安装目录、ERT 核心库及 Win32/Win64/Linux/Android 工具链状态；",
@@ -102,7 +102,7 @@ def build_external_agents_md(version: str, builtin_skills: list[tuple[str, str]]
         "   - 源码目录 `src/`：`*.ez`（普通程序集）、`*.cls.ez`（类模块）、`*.win.ez` + `*.ui.ez`（窗体）、`globals.global.ez`、`types.type.ez`、`consts.const.ez`、`extern.extern.ez`。",
         "4. **编译校验归零再交付**：",
         "   - 每次修改后运行 `openeasy_check`（或 `easycl check <工程.eproj> --x64`），逐条修至 **错误 0 / 警告 0**。",
-        "5. **产出二进制并做真机冒烟**：",
+        "5. **编译产物并实机运行验证**：",
         "   - 用 `openeasy_compile`（或 `easycl compile`）编译目标产物（后端服务推荐内建 `SMOKE=1` 环境变量回环自检模式），实际执行验证后再交付。",
         "",
         "---",
@@ -110,7 +110,7 @@ def build_external_agents_md(version: str, builtin_skills: list[tuple[str, str]]
         "## 二、核心语法与并发红线速记",
         "",
         "- **基本语法**：文件首行 `.版本 2`；子程序内严格按 `.参数` → `.局部变量` → 语句体顺序排列；赋值/相等用全角 `＝`，文本常量用全角 `“”`（多行文本用 `#换行符` 拼接，禁跨行断引号）；数组 **1-based**；流程块严格闭合（`如果真/如果真结束`、`如果/否则/如果结束`、`判断开始/判断/默认/判断结束`、`计次循环首/尾`、`判断循环首/尾`）。",
-        "- **纯 UTF-8 运行时**：ERT 及所有现代支持库全链路原生 UTF-8，普通业务无需 GBK 转码；仅调用旧版 Windows ANSI DLL 时挂 `.属性 边界编码, GBK`。",
+        "- **纯 UTF-8 运行时**：ERT 及所有现代支持库均原生使用 UTF-8，普通业务无需 GBK 转码；仅调用旧版 Windows ANSI DLL 时挂 `.属性 边界编码, GBK`。",
         "- **声明式路由/RPC/MQ 禁放类模块**：`@GET/@POST/@中间件/@路由前缀`、`@eRPC服务/@eRPC方法`、`@消费流/@消费队列` **必须放在普通 `.ez` 程序集**，编译器会自动跳过类模块（`*.cls.ez`）。",
         "- **无栈协程与结构化并发**：",
         "  - `@异步, 真` 子程序内直接调用异步命令自动非阻塞挂起（**禁用**过时的 `等待 (...)`）；",
@@ -134,9 +134,9 @@ def build_external_agents_md(version: str, builtin_skills: list[tuple[str, str]]
         lines.append(f"- `{name}`（`skills/{name}/SKILL.md`）：{desc}")
     lines += [
         "",
-        "### 深度规范与标杆工程（位于本包 `docs/` 与 `examples/`）",
+        "### 语言参考文档与示例工程（位于本包 `docs/` 与 `examples/`）",
         "- 深度语法与异步文档：`docs/e26现代新语法指南.md`、`docs/e26语法结构标准.md`、`docs/e26通用属性系统规范.md`、`docs/ERT.md`、`docs/支持库异步接口评估.md`",
-        "- 5 套可直接参考的真机编译通过工程：`examples/易镜极简知识社区/`（全栈后端标杆）、`examples/微服务eRPC与消息队列演示/`、`examples/数据库迁移与查询构造器演示/`、`examples/对象存储演示/`、`examples/可观测性演示/`",
+        "- 5 套可直接参考的可编译示例工程：`examples/易镜极简知识社区/`（全栈后端示例）、`examples/微服务eRPC与消息队列演示/`、`examples/数据库迁移与查询构造器演示/`、`examples/对象存储演示/`、`examples/可观测性演示/`",
         "",
     ]
     return "\n".join(lines)
@@ -145,7 +145,7 @@ def build_external_agents_md(version: str, builtin_skills: list[tuple[str, str]]
 def build_readme_md(version: str, builtin_skills: list[tuple[str, str]], lib_skills: list[tuple[str, str]]) -> str:
     return f"""# OpenEasy / e26 外部 AI Agent 技能与文档包（v{version}）
 
-本资源包将 OpenEasy（易语言 26 / e26）的 **MCP 接入模板、总纲规范（`AGENTS.md`）、{len(builtin_skills) + len(lib_skills)} 套按需技能（`skills/`）、深度语言文档（`docs/`）与 5 套后端/全栈标杆工程（`examples/`）** 打包为开箱即用的纯文本目录，可直接喂给 **Claude Code、Cursor、Codex、Antigravity、Cline / Roo / OpenCode** 等外部 AI Agent，让外部 Agent 具备与易镜内置 AI 同等的后端高并发与全平台开发能力。
+本资源包将 OpenEasy（易语言 26 / e26）的 **MCP 接入模板、总纲规范（`AGENTS.md`）、{len(builtin_skills) + len(lib_skills)} 套按需技能（`skills/`）、语言参考文档（`docs/`）与 5 套后端/全栈示例工程（`examples/`）** 整理为可直接使用的纯文本目录，可直接提供给 **Claude Code、Cursor、Codex、Antigravity、Cline / Roo / OpenCode** 等外部 AI Agent，让外部 Agent 具备与易镜内置 AI 同等的后端高并发与全平台开发能力。
 
 ---
 
@@ -183,7 +183,7 @@ def build_readme_md(version: str, builtin_skills: list[tuple[str, str]], lib_ski
   - **核心通用（{len(builtin_skills)} 套）**：{", ".join(f"`{n}`" for n, _ in builtin_skills)}
   - **支持库避坑（{len(lib_skills)} 套）**：{", ".join(f"`{n}`" for n, _ in lib_skills)}
 - `docs/`：5 份语言语法、通用属性、ERT 与异步机制深度参考文档
-- `examples/`：5 套全中文可编译后端/全栈标杆工程（`易镜极简知识社区`、`微服务eRPC与消息队列演示`、`数据库迁移与查询构造器演示`、`对象存储演示`、`可观测性演示`）
+- `examples/`：5 套全中文可编译后端/全栈示例工程（`易镜极简知识社区`、`微服务eRPC与消息队列演示`、`数据库迁移与查询构造器演示`、`对象存储演示`、`可观测性演示`）
 """
 
 

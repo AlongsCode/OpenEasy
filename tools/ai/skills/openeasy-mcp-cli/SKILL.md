@@ -47,7 +47,7 @@ description: OpenEasy MCP 服务端（easycl mcp）与全系命令行工具链�
 
 ---
 
-## 二、外部 Agent 标准五步开发闭环（纯文本 e26 工程）
+## 二、外部 Agent 标准五步开发流程（纯文本 e26 工程）
 
 外部 Agent 无需打开易镜 GUI，直接用自身文件读写工具操作 `*.eproj` + `src/*.ez`：
 
@@ -62,7 +62,7 @@ description: OpenEasy MCP 服务端（easycl mcp）与全系命令行工具链�
    - `src/` 下按职责拆分 `main.ez`、`globals.global.ez`、`types.type.ez`、`consts.const.ez`、`extern.extern.ez` 与业务程序集 `api_*.ez`（**严格 UTF-8 无 BOM**）。
 4. **校验归零**：
    - 每次改动后调用 `openeasy_check(project, target="win64")`（或目标平台），对照人话化中文报错逐条修复直至 **错误 0 / 警告 0**。
-5. **编译与真机冒烟**：
+5. **编译与运行验证**：
    - 调用 `openeasy_compile` 产出可执行文件（控制台程序建议自带 `SMOKE=1` 环境变量自检模式），直接运行二进制验证真实行为与日志输出。
 
 ---

@@ -303,7 +303,7 @@ MobileUiTree parse_mobile_ui_ez(std::string_view src) {
         // 开块 `<头部> {`
         if (trimmed.back() == '{') {
             std::string head = trim_copy(trimmed.substr(0, trimmed.size() - 1));
-            // 透明流程控制块（如果真 / 否则 / 循环渲染）不生成实体控件节点，让内部控件直出预览
+            // 透明流程控制块（如果真 / 否则 / 循环渲染）不生成实体控件节点，直接预览其内部控件
             if (head.rfind("如果真", 0) == 0 || head.rfind("如果", 0) == 0 ||
                 head.rfind("否则", 0) == 0 || head.rfind("循环渲染", 0) == 0) {
                 stack.push_back(Frame{-1, line_start});
@@ -1310,7 +1310,7 @@ std::string build_widget_snippet(const std::string& type, int32_t indent_spaces,
 bool insert_widget_into_studio(MobileStudioState& st, const std::string& type, int32_t target_node) {
     if (type.empty() || type == "指针") return false;
     if (st.app && (st.app->debug_readonly || st.app->safe_view_only)) return false;
-    // 插入前先合并右侧 .ui.ez 尚未落盘的防抖编辑
+    // 插入前先合并右侧 .ui.ez 尚未同步的防抖编辑
     if (st.dsl_dirty && st.dsl_editor) {
         cancel_debounce(st);
         const char* txt = alg_widget_get_text(st.dsl_editor);

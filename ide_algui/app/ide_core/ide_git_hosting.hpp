@@ -16,7 +16,7 @@ struct GitHostAccount {
     std::string username;
     std::string display_name;
     std::string email;
-    std::string token;       // 内存中为明文，落盘时在 Windows 下使用 DPAPI CryptProtectData 加密
+    std::string token;       // 内存中为明文，保存时在 Windows 下使用 DPAPI CryptProtectData 加密
     bool        connected = false;
 };
 

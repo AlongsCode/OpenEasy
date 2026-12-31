@@ -1,9 +1,9 @@
 # OpenEasy Mobile 统一 `e26` 移动工程与声明式界面语法规范
 
-> **标准版本**：v2.1（Phase 4 底座加固：多页面导航栈、多文件 `sourceDir` 自动发现、表单输入与动态列表渲染、完整循环控制流、`MiniERT` 动态 EDK `.so` 宿主与 `(实验性)` 工程模板声明）  
-> **稳定性标识**：**安卓原生程序 (实验性)** · **鸿蒙原生程序 (实验性)** · **移动跨端原生程序（安卓 / 鸿蒙）(实验性)** — *底座持续完善中，扩展生态库支持社区经 `openeasy-bindgen` 或 EDK 原生接入*  
+> **标准版本**：v2.1（支持多页面导航栈、多文件 `sourceDir` 自动发现、表单输入与动态列表渲染、完整循环控制流、`MiniERT` 动态 EDK `.so` 宿主与 `(实验性)` 工程模板声明）  
+> **稳定性标识**：**安卓原生程序 (实验性)** · **鸿蒙原生程序 (实验性)** · **移动跨端原生程序（安卓 / 鸿蒙）(实验性)** — *运行时与编译器持续完善中，扩展生态库支持社区通过 `openeasy-bindgen` 或 EDK 原生接入*  
 > **配套清单**：[`project_templates.json`](project_templates.json) · [`mobile_core.json`](mobile_core.json) · [`mobile_stdlib.json`](mobile_stdlib.json) · [`ebind_schema.json`](ebind_schema.json) · [`e26` 语法结构标准](../../docs/e26语法结构标准.md) · [移动原生运行时设计](../../docs/移动原生运行时设计.md)  
-> **范例工程**：[底座能力综合测试 `底座能力综合测试.eproj`](../examples/底座能力综合测试/底座能力综合测试.eproj) · [旗舰 `e26` 工程 `易镜体态实验室.eproj`](../examples/易镜体态实验室/易镜体态实验室.eproj) · [外部库直调 `外部库直调演示.eproj`](../examples/外部库直调演示/外部库直调演示.eproj) · [经典单文件速写 `主程序.e.txt`](../examples/体态打卡助手/主程序.e.txt)
+> **范例工程**：[底座能力综合测试 `底座能力综合测试.eproj`](../examples/底座能力综合测试/底座能力综合测试.eproj) · [综合 `e26` 工程 `易镜体态实验室.eproj`](../examples/易镜体态实验室/易镜体态实验室.eproj) · [外部库直调 `外部库直调演示.eproj`](../examples/外部库直调演示/外部库直调演示.eproj) · [经典单文件速写 `主程序.e.txt`](../examples/体态打卡助手/主程序.e.txt)
 
 OpenEasy Mobile 原生遵循 OpenEasy 现代 **`e26` 纯 UTF-8 文本工程标准**，将 **Windows Win32、全平台 AlGUI 与移动端（Android Jetpack Compose + HarmonyOS NEXT ArkUI）** 彻底统一在 **同一套 `*.eproj` + `*.win.ez` + `*.ui.ez` 工程与界面语言** 之下——**零 XML、零第三套割裂 UI 语法、零遗留 Win32 `.e` 二进制负担**。
 
@@ -20,9 +20,9 @@ OpenEasy Mobile 原生遵循 OpenEasy 现代 **`e26` 纯 UTF-8 文本工程标�
 
 传统的 `.e` 文件是上世纪面向 Win32 桌面端设计的专有二进制流格式，存在 GBK 编码耦合、依赖支持库列表固定下标、无法做 Git 文本 Diff、难以与现代 AI/CI 工具链协作等历史包袱。因此 **OpenEasy 移动端明确不采用旧式 Win32 `.e` 二进制格式**，而是原生对齐 OpenEasy 现代 **`e26` 纯 UTF-8 文本工程标准**：
 
-- **全链路 UTF-8 纯文本**：工程清单（`*.eproj`）、页面逻辑（`*.win.ez` / `*.ez`）与声明式界面（`*.ui.ez`）均为可读 UTF-8 文本（解析器自动剥离可选 BOM，兼容 LF / CRLF），原生友好于 Git Diff、Code Review、多人协作与命令行 CI/CD。
+- **全程 UTF-8 纯文本**：工程清单（`*.eproj`）、页面逻辑（`*.win.ez` / `*.ez`）与声明式界面（`*.ui.ez`）均为可读 UTF-8 文本（解析器自动剥离可选 BOM，兼容 LF / CRLF），便于 Git Diff、Code Review、多人协作与命令行 CI/CD。
 - **单一 `*.ui.ez` 全平台界面语言**：Win32（`@后端: win32`）、AlGUI（`@后端: algui`）与移动端（`@后端: mobile`）共享同一套大括号块状声明式语法，仅通过 `@后端` 头指令切换目标组件集与渲染后端，彻底避免维护三套互不兼容的界面 DSL。
-- **向后兼容单文件速写**：对于轻量 Demo 或教学片段，`openeasy-mobilec` 仍兼容内联 `@页面 ... @结束页面` 的单文件速写格式（`.ez` 或 Phase 2 `.e.txt`）；但所有正式移动工程一律以 **`*.eproj` + `*.win.ez` + `*.ui.ez`** 为标准规范。
+- **向后兼容单文件速写**：对于轻量 Demo 或教学片段，`openeasy-mobilec` 仍兼容内联 `@页面 ... @结束页面` 的单文件速写格式（`.ez` 或旧版 `.e.txt`）；但所有正式移动工程一律以 **`*.eproj` + `*.win.ez` + `*.ui.ez`** 为标准规范。
 
 ### 1.2 三后端统一 `*.ui.ez` 横向对照（零第三套 UI 语法）
 
@@ -176,10 +176,10 @@ Win32、AlGUI 与 Mobile 使用完全一致的 `@后端` / `@程序集` / `@使�
 }
 ```
 
-> **配对规则与多文件 `sourceDir` 自动发现（Phase 4）**：
+> **配对规则与多文件 `sourceDir` 自动发现**：
 > - **同名配对**：当 `openeasy-mobilec` 接收 `*.eproj` 作为输入时，若存在同名词干的 `<页面名>.win.ez` 与 `<页面名>.ui.ez`（或由 `entry.source` / `entry.ui` 指定），编译器自动将 `.ui.ez` 界面树与 `.win.ez` 中的 `@状态`、`.子程序` 融合为同一份强类型 `Program` AST。
 > - **多文件 `sourceDir` 自动发现**：除主入口外，`openeasy-mobilec` 自动扫描 `sourceDir`（默认 `src/`）下的其他伴随逻辑文件（`*.win.ez`、`*.ez`）与多页面声明文件（`*.ui.ez`），按确定性字典序合并所有 `@状态`、`.子程序` 与 `页面 <页面名>` 节点（入口页始终作为根起始页），支持模块化拆分业务与多页面协同工程，可通过 `openeasy-mobilec inspect <App.eproj>` 预览解析后的工程清单与发现文件列表。
-> - **工程目标与 `(实验性)` 模板标识**：移动端在易镜 IDE 模板库（[`project_templates.json`](project_templates.json)）中声明为 **`安卓原生程序 (实验性)`**（`target: "AndroidApp"`）、**`鸿蒙原生程序 (实验性)`**（`target: "HarmonyApp"`）与 **`移动跨端原生程序（安卓 / 鸿蒙）(实验性)`**（`target: "MobileApp"`），均标注 `"experimental": true`（底座持续完善中，扩展生态库支持社区经 `openeasy-bindgen` 或 EDK 原生接入）。
+> - **工程目标与 `(实验性)` 模板标识**：移动端在易镜 IDE 模板库（[`project_templates.json`](project_templates.json)）中声明为 **`安卓原生程序 (实验性)`**（`target: "AndroidApp"`）、**`鸿蒙原生程序 (实验性)`**（`target: "HarmonyApp"`）与 **`移动跨端原生程序（安卓 / 鸿蒙）(实验性)`**（`target: "MobileApp"`），均标注 `"experimental": true`（运行时与编译器持续完善中，扩展生态库支持社区通过 `openeasy-bindgen` 或 EDK 原生接入）。
 
 ---
 
@@ -318,7 +318,7 @@ Win32、AlGUI 与 Mobile 使用完全一致的 `@后端` / `@程序集` / `@使�
 | `双精度小数型` | `0.0` | `Double` | `mutableDoubleStateOf(...)` / `mutableStateOf(...)` | `number` | `@State <名>: number = ...` | 双精度浮点，适配 `EMath` 与 `MiniERT` 原生算法 |
 | `文本型` | `“”` | `String` | `mutableStateOf(...)` | `string` | `@State <名>: string = ...` | UTF-8 不可变字符串 |
 | `逻辑型` | `假` | `Boolean` | `mutableStateOf(...)` | `boolean` | `@State <名>: boolean = ...` | 布尔状态（`真` → `true`，`假` → `false`） |
-| **`文本列表`** *(Phase 4)* | `[]` | `List<String>` / `SnapshotStateList<String>` | `mutableStateListOf(...)` / `mutableStateOf(listOf(...))` | `string[]` | `@State <名>: string[] = [...]` | 响应式有序字符串列表（同期支持 `整数列表`），直接驱动声明式 `循环渲染` 与动态增删改查 |
+| **`文本列表`** | `[]` | `List<String>` / `SnapshotStateList<String>` | `mutableStateListOf(...)` / `mutableStateOf(listOf(...))` | `string[]` | `@State <名>: string[] = [...]` | 响应式有序字符串列表（同期支持 `整数列表`），直接驱动声明式 `循环渲染` 与动态增删改查 |
 
 > **发射约定**：
 > - **Android**：在生成的根 `@Composable` 与状态持有器中以 `mutable*StateOf(...)` 声明；当存在名为 `深色模式` 的 `逻辑型` 状态时，自动绑定至顶层 `E易镜主题(深色模式 = 深色模式)`。
@@ -345,15 +345,15 @@ Win32、AlGUI 与 Mobile 使用完全一致的 `@后端` / `@程序集` / `@使�
 | 单分支判断 | `如果真 (<条件>)` ... `如果真结束` | `if (<cond>) { ... }` | `if (<cond>) { ... }` |
 | 多分支判断 | `如果 (<条件>)` ... `[否则如果 (<条件>) ...]` ... `[否则 ...]` `如果结束` | `if (<c1>) { ... } else if (<c2>) { ... } else { ... }` | `if (<c1>) { ... } else if (<c2>) { ... } else { ... }` |
 | 计次循环 | `计次循环首 (<次数>, [<计数变量>])` ... `计次循环尾 ()` | `for (<i?> in 1..<n>) { ... }`（1-based） | `for (let <i>: number = 1; <i> <= <n>; <i>++) { ... }` |
-| **条件循环** *(Phase 4)* | `判断循环首 (<条件>)` ... `判断循环尾 ()` | `while (<cond>) { ... }` | `while (<cond>) { ... }` |
-| **跳出循环** *(Phase 4)* | `跳出循环 ()` | `break` | `break` |
-| **继续下轮** *(Phase 4)* | `到循环尾 ()` | `continue` | `continue` |
+| **条件循环** | `判断循环首 (<条件>)` ... `判断循环尾 ()` | `while (<cond>) { ... }` | `while (<cond>) { ... }` |
+| **跳出循环** | `跳出循环 ()` | `break` | `break` |
+| **继续下轮** | `到循环尾 ()` | `continue` | `continue` |
 | 返回语句 | `返回 ([<表达式>])` | `return [<expr>]` | `return [<expr>]` |
 | 赋值语句 | `<目标> ＝ <表达式>` | `<target> = <expr>` | `<target> = <expr>` |
 
 **内置类型转换与逻辑取反**：`到文本(值)`、`到整数(值)`、`到小数(值)`、`到双精度(值)`、`取反(条件)`。运算符支持算术 `+ - * / %`、比较 `＝`/`=`/`<>`/`!=`/`≠`/`<`/`<=`/`≤`/`>`/`>=`/`≥`、逻辑 `且`（`&&`）与 `或`（`||`）。
 
-### 5.3 多页面导航栈内置指令（Phase 4）
+### 5.3 多页面导航栈内置指令
 
 当工程在主文件或 `sourceDir` 下的多个 `*.ui.ez` 文件中声明了多张 `页面 <页面名> { ... }` 时，`openeasy-mobilec` 自动为双端生成响应式页面导航栈（Android 侧绑定 `mutableStateListOf<String>` 与系统返回键 `BackHandler`，HarmonyOS 侧绑定 `@State` 路由栈），提供 5 个开箱即用的跨端导航内置指令：
 
@@ -365,17 +365,17 @@ Win32、AlGUI 与 Mobile 使用完全一致的 `@后端` / `@程序集` / `@使�
 | **`取当前页面`** | `取当前页面 () -> 文本型` | 返回当前处于导航栈顶的活跃页面名称 | `state.取当前页面()` | `this.取当前页面()` |
 | **`取页面层数`** | `取页面层数 () -> 整数型` | 返回当前页面导航栈深度（根页面为 `1`） | `state.取页面层数()` | `this.取页面层数()` |
 
-### 5.4 核心运行库、OS 原生移动标准库自动导入与零重复造轮子边界
+### 5.4 核心运行库、OS 原生移动标准库自动导入与原生 EDK 复用边界
 
-OpenEasy Mobile 严格遵守 **零重复造轮子边界（Zero-Redundancy Boundary）**：
+OpenEasy Mobile 遵循 **原生能力分层与跨平台复用边界**：
 
 - **移动端 `:stdlib` ↔ `@openeasy/mobile-rt/stdlib`（4 个 OS 原生模块）**：仅封装强绑定移动操作系统硬件权限、位图/媒体管线、蓝牙外设与原生液态玻璃浮层的 4 类能力（`permission`、`media`、`bluetooth`、`dialogs`），由 `openeasy-mobilec` 根据实际引用按需零冗余自动导入。
-- **跨平台原生 EDK 库直接复用（`mobile_stdlib.json#nativeEdkDelegated`，8 个全平台库）**：HTTP 网络（`thirdrt/internet`）、统一 SQL（`thirdrt/esql`）、SQLite3（`thirdrt/sqlite3`）、ONNX 推理（`thirdrt/eonnx`）、Protobuf（`thirdrt/eproto`）、对象存储（`thirdrt/es3`）、消息队列（`thirdrt/emq`）与可观测性（`thirdrt/eobs`）**不在移动端 `:stdlib` 中重复编写第二套 Kotlin/ArkTS 轮子**，而是声明多平台支持标签 `["windows", "linux", "android", "harmony"]`，直接经 `MiniERT` EDK ABI 全平台同源复用。
+- **跨平台原生 EDK 库直接复用（`mobile_stdlib.json#nativeEdkDelegated`，8 个全平台库）**：HTTP 网络（`thirdrt/internet`）、统一 SQL（`thirdrt/esql`）、SQLite3（`thirdrt/sqlite3`）、ONNX 推理（`thirdrt/eonnx`）、Protobuf（`thirdrt/eproto`）、对象存储（`thirdrt/es3`）、消息队列（`thirdrt/emq`）与可观测性（`thirdrt/eobs`）**不在移动端 `:stdlib` 中重复编写第二套 Kotlin/ArkTS 实现**，而是声明多平台支持标签 `["windows", "linux", "android", "harmony"]`，直接经 `MiniERT` EDK ABI 全平台同源复用。
 
 | 模块类别 | 可直接引用的中文命名空间 / 类型 | Android 自动导入包 / 运行时 | HarmonyOS 自动导入包 / 运行时 | 典型自动适配行为 |
 | --- | --- | --- | --- | --- |
 | 核心运行库 | `EMath`, `EText`, `EBytes`, `EDateTime`, `E列表`, `E字典`, `EJson`, `EAsync`, `E本地配置`, `E文件`, `ESystem`, `E水平仪传感器` | `com.openeasy.mobile.core.*` | `@openeasy/mobile-rt` | 自动补全无限定核心命令前缀、安全类型强转 |
-| MiniERT 原生核 | `MiniErtNative`（鸿蒙别名 `MiniErtNapi`；Phase 4 新增 `加载EDK支持库` / `调用EDK文本命令` / `卸载EDK支持库` / `已加载EDK库数`） | `com.openeasy.mobile.core.MiniErtNative` | `@openeasy/mobile-rt` | JNI / N-API 同名调用，零反射衔接 Rust `.so` 与运行时 `dlopen` 动态 EDK 支持库 |
+| MiniERT 原生核 | `MiniErtNative`（鸿蒙别名 `MiniErtNapi`；支持 `加载EDK支持库` / `调用EDK文本命令` / `卸载EDK支持库` / `已加载EDK库数`） | `com.openeasy.mobile.core.MiniErtNative` | `@openeasy/mobile-rt` | JNI / N-API 同名调用，零反射衔接 Rust `.so` 与运行时 `dlopen` 动态 EDK 支持库 |
 | **OS 原生 · 权限** | `E权限`, `E权限类型` | `com.openeasy.mobile.stdlib.E权限` 等 | `@openeasy/mobile-rt`（子模块 `@openeasy/mobile-rt/stdlib`） | `是否已授权` / `取权限状态摘要`；Android 自动注入 `context`，单端原生权限名受条件编译门禁保护 |
 | **OS 原生 · 图像** | `E图片工具`, `E图片信息` | `com.openeasy.mobile.stdlib.E图片工具` 等 | `@openeasy/mobile-rt`（子模块 `@openeasy/mobile-rt/stdlib`） | `计算缩放采样率` 双端同构；`压缩JPEG` / `缩放位图` / `读取文件信息` 为 Android 专用 |
 | **OS 原生 · 蓝牙** | `E蓝牙`, `E蓝牙设备` | `com.openeasy.mobile.stdlib.E蓝牙` 等 | `@openeasy/mobile-rt`（子模块 `@openeasy/mobile-rt/stdlib`） | `是否支持BLE` / `是否已开启` / `取信号等级文本`；Android 自动注入 `context` |
@@ -395,7 +395,7 @@ OpenEasy Mobile 提供两种完全同构于同一棵 `UiNode` AST 的界面书�
 
 事件回调属性（`点击`、`刷新回调`、`确认回调`、`取消回调`、`关闭回调`、`切换回调`）在两种形态下均直接引用配对逻辑文件中的 `.子程序` 名称。
 
-### 6.1 容器组件 1:1 跨端映射表（8 个：Phase 2/3 核心 7 个 + Phase 4 新增 `循环渲染`）
+### 6.1 容器组件 1:1 跨端映射表（共 8 个）
 
 | # | 组件类型名 | 单文件闭合标记 | 常用属性 | Android Jetpack Compose 映射 | HarmonyOS NEXT ArkUI 映射 | 说明 |
 | :-: | --- | --- | --- | --- | --- | --- |
@@ -406,11 +406,11 @@ OpenEasy Mobile 提供两种完全同构于同一棵 `UiNode` AST 的界面书�
 | 5 | `液态玻璃卡片` | `结束液态玻璃卡片` | `圆角`（默认 `24`）, `内边距`, `间距`, `点击` | `E液态玻璃卡片(圆角 = ...dp, onClick = ...) { ... }` | `E液态玻璃卡片({ 主题: this.当前主题(), 圆角: ..., 内边距: ..., 点击回调: ... }) { ... }` | Pulsr 顶部高光镜面折射边 + 柔光景深阴影玻璃卡片 |
 | 6 | `条件渲染` | `结束条件渲染` | `条件`（逻辑表达式） | `if (<条件>) { ... }` | `if (<条件>) { ... }` | 声明式条件子树挂载（常用于多页签视图切换） |
 | 7 | `层叠布局` | `结束层叠布局` | `居中`, `内边距` | `E层叠布局 { ... }`（`Box`） | `Stack() { ... }` | 层叠重叠容器（常用于浮层、徽章与表盘叠放） |
-| 8 | **`循环渲染`** *(Phase 4)* | `结束循环渲染` | `列表`（`文本列表` / `整数列表` 表达式）, `项名`（当前项局部变量名，默认 `项`） | `for (<项名> in <列表>) { ... }` | `ForEach(<列表>, (<项名>: string, _idx: number) => { ... })` | 声明式动态列表渲染容器，响应 `文本列表` 增删变化自动增量更新 |
+| 8 | **`循环渲染`** | `结束循环渲染` | `列表`（`文本列表` / `整数列表` 表达式）, `项名`（当前项局部变量名，默认 `项`） | `for (<项名> in <列表>) { ... }` | `ForEach(<列表>, (<项名>: string, _idx: number) => { ... })` | 声明式动态列表渲染容器，响应 `文本列表` 增删变化自动增量更新 |
 
 > 另在标准库 `dialogs` 模块中提供原生抽屉容器 `E底部玻璃弹窗`（`显示`, `标题`, `关闭回调` + 内容槽），详见 [`mobile_stdlib.json`](mobile_stdlib.json)。
 
-### 6.2 叶子、表单、浮层与进度组件 1:1 跨端映射表（17 个：Phase 2 核心 10 个 + Phase 3 新增 4 个 + Phase 4 表单控件 3 个）
+### 6.2 叶子、表单、浮层与进度组件 1:1 跨端映射表（共 17 个：基础展示 10 个 + 浮层与进度 4 个 + 表单控件 3 个）
 
 | # | 组件类型名 | 所属库 | 常用属性 | Android Jetpack Compose 映射 | HarmonyOS NEXT ArkUI 映射 | 说明 |
 | :-: | --- | :---: | --- | --- | --- | --- |
@@ -424,15 +424,15 @@ OpenEasy Mobile 提供两种完全同构于同一棵 `UiNode` AST 的界面书�
 | 8 | `文本` | `:ui` | `内容`, `样式`（`“标题”` / `“副标题”` / `“正文”` / `“说明”` / `“强调”`） | `Text(text = ..., color = E当前主题.*)` | `Text(...).fontColor(this.当前主题().*)` | 语义分级文本节点，严禁硬编码裸色值 |
 | 9 | `间距` | `:ui` | `高度`, `宽度` | `E间距(高度 = ...dp, 宽度 = ...dp)` | `Blank().height(...).width(...)` | 声明式布局留白间隔 |
 | 10 | `底部悬浮玻璃导航栏` | `:ui` | `当前索引`, `切换回调`, `项目`（如 `“总览\|评估\|训练\|记录”`） | `E底部悬浮玻璃导航栏(...)` | `E底部悬浮玻璃导航栏({ 主题: this.当前主题(), ... })` | 999dp 悬浮液态玻璃胶囊底部导航栏，含激活态柔光透镜胶囊 |
-| 11 | **`确认弹窗`** *(Phase 3)* | `:stdlib` | `显示`, `标题`, `正文`, `确认文字`, `取消文字`, `确认回调`, `取消回调` | `E确认弹窗(显示 = ..., 标题 = ..., 正文 = ..., 确认文字 = ..., 取消文字 = ..., 确认回调 = { ... }, 取消回调 = { ... })` | `E确认弹窗({ 主题: this.当前主题(), 显示: ..., 标题: ..., 正文: ..., 确认文字: ..., 取消文字: ..., 确认回调: () => { ... }, 取消回调: () => { ... } })` | Pulsr 28dp 圆角液态玻璃居中模态确认弹窗 |
-| 12 | **`顶部轻提示`** *(Phase 3)* | `:stdlib` | `显示`, `内容`, `类型`（`“info”` / `“success”` / `“warning”` / `“error”`）, `关闭回调` | `E顶部轻提示(显示 = ..., 内容 = ..., 类型 = ..., 关闭回调 = { ... })` | `E顶部轻提示({ 主题: this.当前主题(), 显示: ..., 内容: ..., 类型: ..., 关闭回调: () => { ... } })` | 顶部悬浮液态玻璃胶囊通知条，按语义绑定青碧/翡翠/琥珀/珊瑚色令牌 |
-| 13 | **`进度条`** *(Phase 3)* | `:stdlib` | `进度`（`0.0..1.0`）, `标签`, `右侧文字` | `E进度条(进度 = ..., 标签 = ..., 右侧文字 = ...)` | `E进度条({ 主题: this.当前主题(), 进度: ..., 标签: ..., 右侧文字: ... })` | Pulsr 圆角平滑动画线性进度条，双色翡翠/青碧渐变轨道 |
-| 14 | **`加载等待遮罩`** *(Phase 3)* | `:stdlib` | `显示`, `提示文字` | `E加载等待遮罩(显示 = ..., 提示文字 = ...)` | `E加载等待遮罩({ 主题: this.当前主题(), 显示: ..., 提示文字: ... })` | 全屏柔光蒙层 + 居中液态玻璃呼吸加载卡，自动拦截底层重复点击 |
-| 15 | **`输入框`** *(Phase 4)* | `:ui` | `内容`, `变更回调`, `标签`, `占位提示`, `密码模式`, `单行`, `启用` | `E输入框(内容 = ..., 变更回调 = { ... }, 标签 = ..., 占位提示 = ..., 密码模式 = ...)` | `E输入框({ 主题: this.当前主题(), 内容: ..., 标签: ..., 占位提示: ..., 密码模式: ..., 变更回调: (v: string) => { ... } })` | Pulsr 液态玻璃原生表单输入框，支持密码遮罩、单/多行与焦点折射边 |
-| 16 | **`开关`** *(Phase 4)* | `:ui` | `已开启`, `切换回调`, `标签`, `副标题`, `启用` | `E开关(已开启 = ..., 切换回调 = { ... }, 标签 = ..., 副标题 = ...)` | `E开关({ 主题: this.当前主题(), 已开启: ..., 标签: ..., 副标题: ..., 切换回调: (v: boolean) => { ... } })` | Pulsr 液态玻璃胶囊开关控件，含触觉反馈与自动液态玻璃行卡片包装 |
-| 17 | **`滑块`** *(Phase 4)* | `:ui` | `当前值`, `变更回调`, `最小值`, `最大值`, `标签`, `单位`, `启用` | `E滑块(当前值 = ..., 变更回调 = { ... }, 最小值 = ..., 最大值 = ..., 标签 = ..., 单位 = ...)` | `E滑块({ 主题: this.当前主题(), 当前值: ..., 最小值: ..., 最大值: ..., 标签: ..., 单位: ..., 变更回调: (v: number) => { ... } })` | Pulsr 液态玻璃连续值滑块卡片，右上角实时展示格式化读数胶囊 |
+| 11 | **`确认弹窗`** | `:stdlib` | `显示`, `标题`, `正文`, `确认文字`, `取消文字`, `确认回调`, `取消回调` | `E确认弹窗(显示 = ..., 标题 = ..., 正文 = ..., 确认文字 = ..., 取消文字 = ..., 确认回调 = { ... }, 取消回调 = { ... })` | `E确认弹窗({ 主题: this.当前主题(), 显示: ..., 标题: ..., 正文: ..., 确认文字: ..., 取消文字: ..., 确认回调: () => { ... }, 取消回调: () => { ... } })` | Pulsr 28dp 圆角液态玻璃居中模态确认弹窗 |
+| 12 | **`顶部轻提示`** | `:stdlib` | `显示`, `内容`, `类型`（`“info”` / `“success”` / `“warning”` / `“error”`）, `关闭回调` | `E顶部轻提示(显示 = ..., 内容 = ..., 类型 = ..., 关闭回调 = { ... })` | `E顶部轻提示({ 主题: this.当前主题(), 显示: ..., 内容: ..., 类型: ..., 关闭回调: () => { ... } })` | 顶部悬浮液态玻璃胶囊通知条，按语义绑定青碧/翡翠/琥珀/珊瑚色令牌 |
+| 13 | **`进度条`** | `:stdlib` | `进度`（`0.0..1.0`）, `标签`, `右侧文字` | `E进度条(进度 = ..., 标签 = ..., 右侧文字 = ...)` | `E进度条({ 主题: this.当前主题(), 进度: ..., 标签: ..., 右侧文字: ... })` | Pulsr 圆角平滑动画线性进度条，双色翡翠/青碧渐变轨道 |
+| 14 | **`加载等待遮罩`** | `:stdlib` | `显示`, `提示文字` | `E加载等待遮罩(显示 = ..., 提示文字 = ...)` | `E加载等待遮罩({ 主题: this.当前主题(), 显示: ..., 提示文字: ... })` | 全屏柔光蒙层 + 居中液态玻璃呼吸加载卡，自动拦截底层重复点击 |
+| 15 | **`输入框`** | `:ui` | `内容`, `变更回调`, `标签`, `占位提示`, `密码模式`, `单行`, `启用` | `E输入框(内容 = ..., 变更回调 = { ... }, 标签 = ..., 占位提示 = ..., 密码模式 = ...)` | `E输入框({ 主题: this.当前主题(), 内容: ..., 标签: ..., 占位提示: ..., 密码模式: ..., 变更回调: (v: string) => { ... } })` | Pulsr 液态玻璃原生表单输入框，支持密码遮罩、单/多行与焦点折射边 |
+| 16 | **`开关`** | `:ui` | `已开启`, `切换回调`, `标签`, `副标题`, `启用` | `E开关(已开启 = ..., 切换回调 = { ... }, 标签 = ..., 副标题 = ...)` | `E开关({ 主题: this.当前主题(), 已开启: ..., 标签: ..., 副标题: ..., 切换回调: (v: boolean) => { ... } })` | Pulsr 液态玻璃胶囊开关控件，含触觉反馈与自动液态玻璃行卡片包装 |
+| 17 | **`滑块`** | `:ui` | `当前值`, `变更回调`, `最小值`, `最大值`, `标签`, `单位`, `启用` | `E滑块(当前值 = ..., 变更回调 = { ... }, 最小值 = ..., 最大值 = ..., 标签 = ..., 单位 = ...)` | `E滑块({ 主题: this.当前主题(), 当前值: ..., 最小值: ..., 最大值: ..., 标签: ..., 单位: ..., 变更回调: (v: number) => { ... } })` | Pulsr 液态玻璃连续值滑块卡片，右上角实时展示格式化读数胶囊 |
 
-> **零硬编码色值铁律**：所有组件背景、边框、文字与强调色均由 `E当前主题`（Android）与 `E主题色板`（HarmonyOS `E浅瓷白主题` / `E暖炭黑主题`）驱动，并由 `mobile_rt/harmony/tests/verify_generated_ets.mjs` 在 CI 中强制扫描校验。
+> **主题色约束**：所有组件背景、边框、文字与强调色均由 `E当前主题`（Android）与 `E主题色板`（HarmonyOS `E浅瓷白主题` / `E暖炭黑主题`）驱动，并由 `mobile_rt/harmony/tests/verify_generated_ets.mjs` 在 CI 中强制扫描校验。
 
 ---
 
@@ -520,7 +520,7 @@ PropAssign      = Ident ( "＝" | "=" ) Expr ;
 `openeasy-mobilec` 原生支持输入 **规范 `e26` 工程清单（`*.eproj`）** 以及 **单文件源码（`*.ez` / `*.e.txt`）**，一键完成静态/跨端/外部库检查并同时发射 Android Jetpack Compose（`GeneratedMobileApp.kt`）与 HarmonyOS NEXT 严格 ArkUI（`GeneratedMobileApp.ets`）：
 
 ```powershell
-# 1. 编译旗舰 e26 工程（易镜体态实验室：*.eproj + *.win.ez + *.ui.ez）
+# 1. 编译综合 e26 工程（易镜体态实验室：*.eproj + *.win.ez + *.ui.ez）
 openeasy-mobilec check mobile_rt/examples/易镜体态实验室/易镜体态实验室.eproj --target both
 openeasy-mobilec compile mobile_rt/examples/易镜体态实验室/易镜体态实验室.eproj `
     --target both `
@@ -544,7 +544,7 @@ openeasy-mobilec compile mobile_rt/examples/体态打卡助手/主程序.e.txt `
     --out-android mobile_rt/android/generated-app/src/main/java/com/openeasy/mobile/generated `
     --out-harmony mobile_rt/examples/体态打卡助手/out_harmony
 
-# 4. 检视并编译 Phase 4 底座能力综合测试工程（多页面导航 + 表单控件 + 文本列表/循环渲染 + 多文件发现）
+# 4. 检视并编译「底座能力综合测试」示例工程（多页面导航 + 表单控件 + 文本列表/循环渲染 + 多文件发现）
 openeasy-mobilec inspect mobile_rt/examples/底座能力综合测试/底座能力综合测试.eproj
 openeasy-mobilec check mobile_rt/examples/底座能力综合测试/底座能力综合测试.eproj --target both
 openeasy-mobilec compile mobile_rt/examples/底座能力综合测试/底座能力综合测试.eproj `

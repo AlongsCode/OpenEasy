@@ -1,6 +1,6 @@
-# 底座能力综合测试（OpenEasy Mobile Phase 4 Foundation Verification App）
+# 底座能力综合测试（OpenEasy Mobile Foundation Verification App）
 
-> **实验性目标说明**：本示例工程面向 **安卓原生程序 (实验性)** 与 **鸿蒙原生程序 (实验性)** 双端原生移动目标，作为 OpenEasy `e26` 移动端 Phase 4 全底座能力的一体化验证工程。
+> **实验性目标说明**：本示例工程面向 **安卓原生程序 (实验性)** 与 **鸿蒙原生程序 (实验性)** 双端原生移动目标，用于集中验证 OpenEasy `e26` 移动端的核心运行时与编译器能力。
 
 ## 工程结构
 
@@ -15,12 +15,12 @@
 └── README.md
 ```
 
-## 覆盖的 Phase 4 底座能力矩阵
+## 覆盖的核心能力
 
 | 能力维度 | 验证内容 | 对应文件 |
 | --- | --- | --- |
 | **统一 `e26` 多文件工程** | `*.eproj` 自动发现并合并 `src/` 下多 `.ez` 与多 `.ui.ez` 文件 | `底座能力综合测试.eproj` |
-| **原生 EDK 支持库路由声明** | 校验 `nativeEdkDelegated`（`internet`、`esql`）跨端支持库声明不报错、不重复造轮子 | `底座能力综合测试.eproj`、`src/主页面.win.ez` |
+| **原生 EDK 支持库路由声明** | 校验 `nativeEdkDelegated`（`internet`、`esql`）跨端支持库声明不报错，直接复用原生实现 | `底座能力综合测试.eproj`、`src/主页面.win.ez` |
 | **`e26` 条件编译** | `.条件判断开始 (安卓)` / `.条件判断 (鸿蒙)` / `.条件判断结束` 分别输出「安卓原生程序 (实验性)」与「鸿蒙原生程序 (实验性)」 | `src/主页面.win.ez` |
 | **跨文件控制流与循环语句** | 独立模块 `计算累加阈值` 覆盖 `判断循环首`、`到循环尾 ()`、`跳出循环 ()`、`如果 / 否则如果 / 否则 / 如果结束` | `src/算法模块.ez` |
 | **响应式列表与表单交互控件** | `@状态 文本列表`、`循环渲染`、`输入框`、`开关`、`滑块` 及参数化回调（`更新用户名` / `切换通知` / `更新灵敏度`） | `src/主页面.win.ez`、`src/主页面.ui.ez` |
@@ -37,7 +37,7 @@ cargo run --manifest-path mobile_rt/compiler/Cargo.toml -- inspect mobile_rt/exa
 cargo run --manifest-path mobile_rt/compiler/Cargo.toml -- check mobile_rt/examples/底座能力综合测试/底座能力综合测试.eproj --target both
 ```
 
-### 2. 编译直出 Android Compose 与 HarmonyOS NEXT 严格 ArkTS
+### 2. 编译生成 Android Compose 与 HarmonyOS NEXT 严格 ArkTS
 
 ```powershell
 cargo run --manifest-path mobile_rt/compiler/Cargo.toml -- compile mobile_rt/examples/底座能力综合测试/底座能力综合测试.eproj `

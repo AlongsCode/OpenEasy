@@ -3270,9 +3270,9 @@ static constexpr WelcomeTplItem kWelcomeTpls[] = {
 #endif
     {3, "全平台程序", "创建空白主窗口。使用 AlGUI 设计界面，可编译为 Windows、Linux 或 Android 应用。",
      CompIcon::FormFile, core::ProjectTemplateKind::UniversalApp},
-    {4, "安卓原生程序 (实验性)", "创建基于 Kotlin Jetpack Compose 与 Rust MiniERT 的安卓原生工程（e26 统一 *.ui.ez 语法，支持 .aar 自动薄封装）。",
+    {4, "安卓原生程序 (实验性)", "创建基于 Kotlin Jetpack Compose 与 Rust MiniERT 的安卓原生工程（使用 *.ui.ez 界面语法，支持接入 .aar 外部库）。",
      CompIcon::FormFile, core::ProjectTemplateKind::AndroidNativeApp},
-    {4, "鸿蒙原生程序 (实验性)", "创建基于 HarmonyOS NEXT 严格 ArkTS/ArkUI 与 Rust MiniERT 的鸿蒙原生工程（e26 统一 *.ui.ez 语法，支持 .har 自动薄封装）。",
+    {4, "鸿蒙原生程序 (实验性)", "创建基于 HarmonyOS NEXT ArkTS/ArkUI 与 Rust MiniERT 的鸿蒙原生工程（使用 *.ui.ez 界面语法，支持接入 .har 外部库）。",
      CompIcon::FormFile, core::ProjectTemplateKind::HarmonyNativeApp},
 };
 

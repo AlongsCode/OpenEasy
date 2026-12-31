@@ -26,7 +26,7 @@ examples\易镜极简知识社区\fullstack_portal.exe
 - 离线 OpenAPI 文档：`http://127.0.0.1:8080/docs` 与 `/openapi.json`
 - Prometheus 监控指标：`http://127.0.0.1:8080/metrics`
 
-## 一键自检模式（CI / 冒烟测试）
+## 自检模式（CI / 基础验证）
 
 ```powershell
 $env:SMOKE="1"; ..\..\out\fullstack_portal.exe

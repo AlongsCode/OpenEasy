@@ -2,7 +2,7 @@
 .支持库声明 androidx_math, "androidx.core", "安卓", "0.0.0"
 ; 由 openeasy-bindgen 自动生成 — 零反射直调绑定声明（供易镜 IDE 补全与 openeasy-mobilec 类型检查）
 ; 绑定包名: com.openeasy.mobile.bindings | 绑定对象: AndroidxMathThinBinding
-; 原始库路径: C:/Users/Along/.gradle/caches/modules-2/files-2.1/androidx.core/core/1.15.0/e8d4c7eeed12403fdd2d5ef29a00ebe946d530d6/core-1.15.0.aar
+; 原始库路径: androidx.core:core:1.15.0 (core-1.15.0.aar)
 
 .类 MathUtils, "androidx.core.math.MathUtils", 类
     .方法 addExact, 整数型, 静态, "androidx.core.math.MathUtils.addExact"

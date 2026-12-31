@@ -3,7 +3,7 @@
   "standard": "e26",
   "stability": "experimental",
   "stabilityBadge": "(实验性)",
-  "stabilityNote": "底座持续完善中，扩展生态库支持社区经 openeasy-bindgen 或 EDK 原生接入",
+  "stabilityNote": "运行时与编译器持续完善中，扩展生态库支持社区通过 openeasy-bindgen 或 EDK 原生接入",
   "ideGallery": {
     "alignedWith": "ide_algui/app/ide_chrome.cpp",
     "parentCategory": "全部模板",
@@ -46,7 +46,7 @@
       "shortName": "安卓原生程序",
       "experimental": true,
       "stability": "experimental",
-      "stabilityNote": "底座持续完善中，扩展生态库支持社区经 openeasy-bindgen 或 EDK 原生接入",
+      "stabilityNote": "运行时与编译器持续完善中，扩展生态库支持社区通过 openeasy-bindgen 或 EDK 原生接入",
       "backend": "android-compose",
       "backends": [
         "android-compose"
@@ -55,7 +55,7 @@
       "nativeRuntime": "openeasy_miniert",
       "compilerTarget": "android",
       "outputArtifact": "Android APK (Jetpack Compose + libopeneasy_miniert.so)",
-      "description": "创建 e26 安卓原生应用工程（Jetpack Compose + MiniERT Rust 原生内核，零 WebView）。底座持续完善中，扩展生态库支持社区经 openeasy-bindgen 或 EDK 原生接入。",
+      "description": "创建 e26 安卓原生应用工程（Jetpack Compose + MiniERT Rust 原生内核，不依赖 WebView）。运行时与编译器持续完善中，扩展生态库支持社区通过 openeasy-bindgen 或 EDK 原生接入。",
       "defaultPackageName": "com.openeasy.mobile.androidapp",
       "eprojSkeleton": {
         "standard": "e26",
@@ -107,7 +107,7 @@
       "shortName": "鸿蒙原生程序",
       "experimental": true,
       "stability": "experimental",
-      "stabilityNote": "底座持续完善中，扩展生态库支持社区经 openeasy-bindgen 或 EDK 原生接入",
+      "stabilityNote": "运行时与编译器持续完善中，扩展生态库支持社区通过 openeasy-bindgen 或 EDK 原生接入",
       "backend": "harmony-arkui",
       "backends": [
         "harmony-arkui"
@@ -116,7 +116,7 @@
       "nativeRuntime": "openeasy_miniert",
       "compilerTarget": "harmony",
       "outputArtifact": "HarmonyOS NEXT HAP (严格模式 ArkUI + libopeneasy_miniert.so)",
-      "description": "创建 e26 鸿蒙原生应用工程（HarmonyOS NEXT 严格模式 ArkTS/ArkUI + MiniERT Rust N-API 内核）。底座持续完善中，扩展生态库支持社区经 openeasy-bindgen 或 EDK 原生接入。",
+      "description": "创建 e26 鸿蒙原生应用工程（HarmonyOS NEXT 严格模式 ArkTS/ArkUI + MiniERT Rust N-API 内核）。运行时与编译器持续完善中，扩展生态库支持社区通过 openeasy-bindgen 或 EDK 原生接入。",
       "defaultPackageName": "com.openeasy.mobile.harmonyapp",
       "eprojSkeleton": {
         "standard": "e26",
@@ -168,7 +168,7 @@
       "shortName": "移动跨端原生程序",
       "experimental": true,
       "stability": "experimental",
-      "stabilityNote": "底座持续完善中，扩展生态库支持社区经 openeasy-bindgen 或 EDK 原生接入",
+      "stabilityNote": "运行时与编译器持续完善中，扩展生态库支持社区通过 openeasy-bindgen 或 EDK 原生接入",
       "backends": [
         "android-compose",
         "harmony-arkui"
@@ -177,7 +177,7 @@
       "nativeRuntime": "openeasy_miniert",
       "compilerTarget": "both",
       "outputArtifact": "Android APK + HarmonyOS NEXT HAP（单源 e26 双端编译）",
-      "description": "创建 e26 安卓与鸿蒙双端同构移动工程：一套中文源码同步编译为 Android Jetpack Compose 与 HarmonyOS NEXT ArkUI 原生应用，内置条件编译与 MiniERT Rust 原生内核。底座持续完善中，扩展生态库支持社区经 openeasy-bindgen 或 EDK 原生接入。",
+      "description": "创建 e26 安卓与鸿蒙跨端原生移动工程：一套中文源码同步编译为 Android Jetpack Compose 与 HarmonyOS NEXT ArkUI 原生应用，内置条件编译与 MiniERT Rust 原生内核。运行时与编译器持续完善中，扩展生态库支持社区通过 openeasy-bindgen 或 EDK 原生接入。",
       "defaultPackageName": "com.openeasy.mobile.app",
       "eprojSkeleton": {
         "standard": "e26",

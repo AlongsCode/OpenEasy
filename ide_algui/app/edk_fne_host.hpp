@@ -195,7 +195,7 @@ public:
     void destroy_form();
     void destroy_all_forms();
 
-    // 多窗口设计标签支持 + 点阵配置 + 共享内存直出 Skia alg_image
+    // 多窗口设计标签支持 + 点阵配置 + 经共享内存输出 Skia alg_image
     bool     set_active_form(uint32_t form_id);
     bool     has_form(uint32_t form_id) const;
     uint32_t active_form_id() const noexcept { return form_id_; }
@@ -211,7 +211,7 @@ public:
     void set_designer_notify_window(uintptr_t window) noexcept { designer_notify_window_ = window; }
 #endif
 
-    // 桥接沙盒状态与崩溃自愈检测
+    // 桥接沙盒状态与崩溃恢复检测
     bool     is_bridged() const noexcept;
     uint32_t bridge_pid() const noexcept;
     uint8_t  bridge_bitness() const noexcept;

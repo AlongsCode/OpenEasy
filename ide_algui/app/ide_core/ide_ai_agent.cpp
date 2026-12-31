@@ -3063,7 +3063,7 @@ AiToolExecutionResult tool_list_project_files(const IdeProjectDoc& doc) {
         if (!label.empty()) add_str(m.get(), o, "name", label);
     };
 
-    // 1) 始终列出工程清单 *.eproj（落盘工程取真实文件名，未保存工程提供逻辑清单名）
+    // 1) 始终列出工程清单 *.eproj（已保存工程取真实文件名，未保存工程提供逻辑清单名）
     const fs::path pdir = resolve_ai_project_dir(doc.path_utf8);
     std::string manifest_name;
     if (!doc.path_utf8.empty()) {
@@ -3112,7 +3112,7 @@ AiToolExecutionResult tool_list_project_files(const IdeProjectDoc& doc) {
     push_file("src/extern.extern.ez", "dll");
     push_file("src/consts.const.ez", "constants");
 
-    // 若工程已落盘，补充列出根目录及 assets/ 下的可见文本文件
+    // 若工程已保存到磁盘，补充列出根目录及 assets/ 下的可见文本文件
     std::error_code ec;
     if (!pdir.empty() && fs::is_directory(pdir, ec) && !ec) {
         size_t extra = 0;
@@ -4923,7 +4923,7 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
 
             if (resp.ok || resp.cancelled || (cancel && cancel->load())) break;
 
-            // 响应式上下文超限自愈：遇到 400/413 context_length_exceeded 时，自动激进剪枝/压缩历史并重试一次
+            // 上下文超限自动恢复：遇到 400/413 context_length_exceeded 时，自动裁剪/压缩历史并重试一次
             if (!step_emitted_visible_text && !overflow_recovered &&
                 is_ai_context_overflow_error(resp.http_status, resp.error)) {
                 overflow_recovered = true;
@@ -5103,7 +5103,7 @@ AiAgentTurnResult AiAgentSession::run_turn(const std::string& user_message,
             if (callbacks.on_status) callbacks.on_status("正在执行工具：" + tc.name);
             if (callbacks.on_tool_start) callbacks.on_tool_start(tc.id, tc.name, tc.arguments_json);
 
-            // 若工具参数 JSON 因单次 max_tokens 截断而不完整，直接返回明确的自愈提示让模型拆分重试
+            // 若工具参数 JSON 因单次 max_tokens 截断而不完整，直接返回明确的恢复提示让模型拆分重试
             AiToolExecutionResult exec_res;
             std::vector<AiImageAttachment> ext_images;
             if (truncated && !is_valid_json_object(tc.arguments_json)) {

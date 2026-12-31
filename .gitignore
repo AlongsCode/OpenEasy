@@ -43,6 +43,7 @@ obj-*/
 # ---- Misc ----
 *.log
 *.bak
+.openeasy_backup/
 *.user
 *.suo
 *.sdf

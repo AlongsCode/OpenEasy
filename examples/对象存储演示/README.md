@@ -1,6 +1,6 @@
 # `es3` 对象存储支持库例程
 
-演示如何使用 `es3`（纯 Rust AWS Signature Version 4 对象存储支持库）生成客户端直传/下载预签名 URL，并在配置真实 MinIO / 阿里云 OSS / 腾讯云 COS / Cloudflare R2 后执行完整的异步建桶、上传、列举、下载与清理闭环。
+演示如何使用 `es3`（纯 Rust AWS Signature Version 4 对象存储支持库）生成客户端直传/下载预签名 URL，并在配置真实 MinIO / 阿里云 OSS / 腾讯云 COS / Cloudflare R2 后执行完整的异步建桶、上传、列举、下载与清理流程。
 
 ## 默认零依赖运行
 

@@ -27,7 +27,7 @@ OpenEasy 跨平台统一异步关系型数据库支持库，基于 `SQLx 0.8 + T
 ## 构建与测试
 
 ```powershell
-# 运行单元测试与真实 SQLite 端到端测试
+# 运行单元测试与真实 SQLite 集成测试
 cargo test --manifest-path thirdrt/esql/Cargo.toml
 
 # 构建三桌面目标（win32 / win64 / linux-x64-glibc）

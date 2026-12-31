@@ -50,7 +50,7 @@ LauncherResult run_ide_launcher(IdeApp& app,
 // 离线渲染闪屏与向导各页暗/亮 PNG 预览图，供视觉验收与回归使用
 bool render_ide_launcher_previews(IdeApp& app, const std::string& out_dir_utf8);
 
-// 写入移动原生工程自定义包名到已落盘的 .eproj 清单
+// 写入移动原生工程自定义包名到已保存的 .eproj 清单
 void apply_launcher_mobile_package_override(const std::string& eproj_path_utf8,
                                             const std::string& mobile_package);
 

@@ -312,7 +312,7 @@ void reload_ide_after_working_tree_change(IdeApp& app, const std::string& repo_r
                                           const std::string& rel_path) {
     if (!app.project_doc.loaded || app.project_doc.path_utf8.empty()) return;
     if (rel_path.empty()) {
-        // 整库拉取/切分支后，直接无感重载当前工程
+        // 整库拉取/切分支后，直接静默重载当前工程
         request_open_eproject(app, app.project_doc.path_utf8, /*prompt_trust=*/false);
         return;
     }
@@ -322,7 +322,7 @@ void reload_ide_after_working_tree_change(IdeApp& app, const std::string& repo_r
         for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return s;
     }();
-    // 若改动的是打开中的某个 .ez 程序集，先尝试无缝热重载该代码页；否则直接重载整个工程
+    // 若改动的是打开中的某个 .ez 程序集，先尝试直接热重载该代码页；否则重载整个工程
     if (app.project_doc.project_format == core::ProjectFormat::EzDir && low_name.ends_with(".ez") &&
         !low_name.ends_with(".ui.ez")) {
         const std::string new_src = read_file_utf8_best_effort(abs_file);

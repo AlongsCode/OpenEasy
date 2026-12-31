@@ -19,7 +19,7 @@
 
 ## 1. 扩展体系总览与选型决策树
 
-### 1.1 四条官方移动扩展路径全景
+### 1.1 四条官方移动扩展路径概览
 
 为了让社区开发者能够以最低成本对接既有移动生态、复用全平台原生算力并共建易镜中文支持库，OpenEasy Mobile 提供 **四条官方扩展路径**：
 
@@ -197,7 +197,7 @@ HarmonyOS 侧生成的 `*ThinBinding.ets` 同样全程遵循严格模式 ArkTS�
 
 ### 2.3 在 `*.eproj` 与 `*.win.ez` 中调用及跨平台条件编译守卫实战
 
-完整端到端范例请直接查阅 [`mobile_rt/examples/外部库直调演示/`](../mobile_rt/examples/外部库直调演示/)。接入支持两种互补方式：
+完整集成范例请直接查阅 [`mobile_rt/examples/外部库直调演示/`](../mobile_rt/examples/外部库直调演示/)。接入支持两种互补方式：
 
 - **工程级声明**（`*.eproj` 的 `externalBindings`）：
 
@@ -288,7 +288,7 @@ HarmonyOS 侧生成的 `*ThinBinding.ets` 同样全程遵循严格模式 ArkTS�
 | 库 → 宿主 | `NRS_RUNTIME_ERR` | **`2027`** | 上报以 `\0` 结尾的 UTF-8 运行时错误文本（`param1` 为 C 字符串指针） |
 | 库 → 宿主 | `NAS_GET_LANG_ID` | **`1004`** | 查询当前运行时字符串编码 ID（`MiniERT` 固定返回 `LANG_UTF8 = 5`） |
 
-> **内存所有权黄金法则**：所有通过 `ret_data` 返回给宿主的 `SDT_TEXT` 或 `SDT_BIN` 缓冲区，**必须 100% 通过 `PfnNotifySys(NRS_MALLOC, ...)` 申请**，严禁返回 libc `malloc`、Rust `Box::into_raw` 或栈上指针！若命令中途出错，插件必须立刻调用 `PfnNotifySys(NRS_MFREE, ptr, 0)` 释放已申请的临时缓冲，再通过 `NRS_RUNTIME_ERR(2027)` 上报错误。
+> **内存所有权规则**：所有通过 `ret_data` 返回给宿主的 `SDT_TEXT` 或 `SDT_BIN` 缓冲区，**必须 100% 通过 `PfnNotifySys(NRS_MALLOC, ...)` 申请**，严禁返回 libc `malloc`、Rust `Box::into_raw` 或栈上指针！若命令中途出错，插件必须立刻调用 `PfnNotifySys(NRS_MFREE, ptr, 0)` 释放已申请的临时缓冲，再通过 `NRS_RUNTIME_ERR(2027)` 上报错误。
 
 ### 3.2 从 `edk-native-plugin-starter` 零依赖开发与 16 KB 对齐交叉编译
 
@@ -324,7 +324,7 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 # 编译 arm64-v8a 与 x86_64 动态库（内置 -C link-arg=-Wl,-z,max-page-size=16384）
 Push-Location mobile_rt\sdk\templates\edk-native-plugin-starter
-.\build-android.ps1 -NdkRoot "D:\OpenEasyToolchain\android-ndk-r27d" -ApiLevel 28
+.\build-android.ps1 -NdkRoot $env:ANDROID_NDK_HOME -ApiLevel 28
 Pop-Location
 ```
 
@@ -464,7 +464,7 @@ easy-mobile-module-starter/
 
 仅当你需要扩展**强绑定移动操作系统硬件、系统权限、多媒体/相机管线、低功耗蓝牙、传感器或原生 Pulsr 液态玻璃 UI 组件**时，才应走路径四（即扩展 `:stdlib` ↔ `@openeasy/mobile-rt/stdlib` 或 `:ui` ↔ `@openeasy/mobile-rt/ui`）。
 
-> **零重复造轮子红线**：以下 8 类全平台能力（`internet`、`esql`、`sqlite3`、`eonnx`、`eproto`、`es3`、`emq`、`eobs`）已由仓库 `thirdrt/*` 经 `MiniERT` 原生 EDK 覆盖，**严禁在路径四中用 Kotlin / ArkTS 重复实现第二套轮子**。
+> **避免重复实现约束**：以下 8 类全平台能力（`internet`、`esql`、`sqlite3`、`eonnx`、`eproto`、`es3`、`emq`、`eobs`）已由仓库 `thirdrt/*` 经 `MiniERT` 原生 EDK 覆盖，**严禁在路径四中用 Kotlin / ArkTS 重复实现第二套轮子**。
 
 ### 5.1 双端目录结构与 1:1 对齐规范
 
@@ -476,9 +476,9 @@ easy-mobile-module-starter/
 | 可测试性设计 | JUnit 单元测试位于 `mobile_rt/android/stdlib/src/test/` | 参照 `EPermission.ets` / `EBluetooth.ets`，将 `@kit.*` 系统调用封装为**可插拔适配器接口**，使纯算法与契约可在 Node 24 下零设备运行 |
 | 命名与语义对齐 | 中文类名与方法名（如 `E权限.是否已授权`、`E蓝牙.取信号等级文本`） | **必须与 Android 1:1 同名同语义**；如因 OS 特性存在单端独占方法（如 `取安卓权限名` vs `取鸿蒙权限名`），须在 `mobile_stdlib.json` 明确标注单端 `platforms` |
 
-### 5.2 HarmonyOS NEXT 严格模式 ArkTS 7 条红线
+### 5.2 HarmonyOS NEXT 严格模式 ArkTS 7 条强制约束
 
-HarmonyOS NEXT 编译器与仓库门禁脚本 [`verify_generated_ets.mjs`](../mobile_rt/harmony/tests/verify_generated_ets.mjs) / [`verify_core.mjs`](../mobile_rt/harmony/tests/verify_core.mjs) 对所有 `.ets` 文件强制执行以下红线：
+HarmonyOS NEXT 编译器与仓库门禁脚本 [`verify_generated_ets.mjs`](../mobile_rt/harmony/tests/verify_generated_ets.mjs) / [`verify_core.mjs`](../mobile_rt/harmony/tests/verify_core.mjs) 对所有 `.ets` 文件强制执行以下约束：
 
 1. **0 `any`、0 `unknown`**：所有属性、形参、局部变量、回调函数与返回值必须具有显式静态类型。
 2. **0 `var`**：一律使用 `const` 或 `let`。
@@ -512,7 +512,7 @@ node mobile_rt/harmony/tests/verify_core.mjs
 # 2. 若新增或改动了页面发射代码，验证生成的 .ets 页面卫生与导出匹配
 node mobile_rt/harmony/tests/verify_generated_ets.mjs <路径/GeneratedMobileApp.ets>
 
-# 3. 全链路 5 阶段回归门禁（Rust -D warnings + 4 示例编译 + Bindgen + 鸿蒙审计 + Android 单测与 APK 构建）
+# 3. 完整 5 阶段回归门禁（Rust -D warnings + 4 示例编译 + Bindgen + 鸿蒙审计 + Android 单测与 APK 构建）
 .\mobile_rt\scripts\verify_mobile_rt.ps1
 
 # 4. （可选，连接安卓真机/模拟器时）实机安装、UI 树验证、8/8 自检与 logcat 零崩溃验收

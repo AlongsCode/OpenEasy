@@ -1,6 +1,6 @@
 # 液态玻璃起步演示（Android & HarmonyOS 原生示例）
 
-本例程展示易镜 `e26` 移动原生界面设计器的完整 Pulsr 液态玻璃组件组合，单份源码可同时直出 Android（Jetpack Compose `.kt`）与 HarmonyOS NEXT（ArkUI `.ets`）。
+本例程展示易镜 `e26` 移动原生界面设计器的完整 Pulsr 液态玻璃组件组合，单份源码可同时编译生成 Android（Jetpack Compose `.kt`）与 HarmonyOS NEXT（ArkUI `.ets`）代码。
 
 ## 包含组件
 

@@ -2224,7 +2224,7 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
         }
     }
 
-    // 指定创建路径：新工程直接落盘到该目录（e26 文本工程，目录名作为工程名）
+    // 指定创建路径：新工程直接保存到该目录（e26 文本工程，目录名作为工程名）
     if (!project_dir_utf8.empty()) {
         namespace fs = std::filesystem;
         size_t b = 0, e = project_dir_utf8.size();
@@ -4687,7 +4687,7 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
     }
 #ifdef _WIN32
     // 若旧版 krnln 易模块正在后台自动升级，或工程中仍有未升级的旧版易模块（含重定位/手动编辑引入），
-    // 自动等待或触发 easy_migrate 升级后再无缝衔接编译，避免直接撞上 easycl 的“旧项目依赖 krnln”报错。
+    // 自动等待或触发 easy_migrate 升级后再继续编译，避免直接撞上 easycl 的“旧项目依赖 krnln”报错。
     if (!app.suppress_mru_persist && app.engine != 0) {
         auto make_resume_build = [&app, mode, explicit_output, arch_override,
                                   resume_after_repair, android_device, on_async_finished](
@@ -4780,7 +4780,7 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
         }
     }
     // 移动原生工程编译直接读取磁盘 *.eproj 目录：即便 F7 / “编译导出”带显式输出路径
-    // 或关闭了编译前自动保存，也必须先把内存中已修改的 .ui.ez 落盘再启动 openeasy-mobilec。
+    // 或关闭了编译前自动保存，也必须先把内存中已修改的 .ui.ez 写入磁盘再启动 openeasy-mobilec。
     if (using_mobile_native(app) && !app.safe_view_only && !app.project_doc.path_utf8.empty() &&
         !app.project_doc.mobile_page_uis.empty()) {
         namespace fs = std::filesystem;

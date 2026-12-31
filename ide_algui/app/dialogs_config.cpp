@@ -550,7 +550,7 @@ std::unique_ptr<DialogSession> open_program_config_dialog(IdeApp& app, bool show
                         return;
                     }
 
-                    // 1. 全量前置校验（任何一项失败均不落盘，切回对应页签并提示）
+                    // 1. 完整前置校验（任何一项失败均不保存，切回对应页签并提示）
                     std::string val_err;
                     if (!core::validate_compiler_plugin_name(plugin_txt, raw.Charset(), val_err)) {
                         st->show_validation_error(4, st->compiler_plugin, val_err);

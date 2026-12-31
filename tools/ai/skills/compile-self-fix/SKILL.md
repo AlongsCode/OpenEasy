@@ -1,6 +1,6 @@
 ---
 name: compile-self-fix
-description: 易镜 IDE 编译器（ide_code_compiler）与 easycl check 常见错误码、警告码（含 W2001/D1011）排查与自动修复闭环手册。
+description: 易镜 IDE 编译器（ide_code_compiler）与 easycl check 常见错误码、警告码（含 W2001/D1011）排查与修复手册。
 ---
 
 # 编译报错与警告自修手册
@@ -9,7 +9,7 @@ description: 易镜 IDE 编译器（ide_code_compiler）与 easycl check 常见�
 
 ---
 
-## 一、四步自修闭环 SOP
+## 一、四步排查修复流程
 
 1. **读懂定位**：提取每条诊断的 `code`、所属程序集/子程序、`line` 与 `message`。
 2. **先查真源再改**：若涉及未知命令、参数不匹配、未知类型或事件签名，立即调 `search_sdk` 或 `read_assembly` 核对，**禁止盲目反复试错**。
@@ -74,4 +74,4 @@ description: 易镜 IDE 编译器（ide_code_compiler）与 easycl check 常见�
 | `D1005` | `easycl check` | `如果`/`如果真`/`判断循环首` 等条件表达式不是 `逻辑型` | 显式写出比较式（如将 `如果真 (计数)` 改为 `如果真 (计数 ≠ 0)`） |
 | `D1010` | `easycl check` | 传参存在隐式数值转换或精度截断 | 用 `到整数 ()` / `到小数 ()` / `到长整数 ()` 显式转换 |
 | `W1019` | IDE 编译器 | 未知扩展属性 `@...`（拼写错误） | 检查并修正扩展属性名或删去无效 `.属性` 行 |
-| `10202`（警告） | `easycl check` | 引用的 `.ec` 易模块内存在依赖 Win32 控件/DLL 的类或声明，但未在当前全平台可达调用链路中被消费 | 已自动退化为警告，**不阻塞编译**；仅当业务代码实际调用或声明了依赖 Win32 窗口/DLL 的符号时才报 `10202` 错误，此时换用全平台等价命令（如 `ert` / `algui` / `manage_module`）即可 |
+| `10202`（警告） | `easycl check` | 引用的 `.ec` 易模块内存在依赖 Win32 控件/DLL 的类或声明，但未在当前全平台实际调用路径中被引用 | 已自动退化为警告，**不阻塞编译**；仅当业务代码实际调用或声明了依赖 Win32 窗口/DLL 的符号时才报 `10202` 错误，此时换用全平台等价命令（如 `ert` / `algui` / `manage_module`）即可 |

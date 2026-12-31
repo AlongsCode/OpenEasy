@@ -19,7 +19,7 @@ $env:EASY_FNE_HOST32 = (Resolve-Path .\ide_algui\build-x86\easy_fne_host32.exe).
 - `to-ez` 省略 `--out` 或以 `.eproj` 结尾时采用同目录 `<stem>.eproj` + `<stem>.src/`；指定新目录时采用 `<目录>/<工程>.eproj` + `src/`、`forms/`、`assets/`。
 - 退出码：`0`（`inspected`/`converted`/`draft`）、`1`（`blocked`，查看 `issues`）、`2`（`repair`，含待修复语句或待复核布局）。
 
-## 构建与冒烟
+## 构建与基础验证
 
 在 MSVC x86 开发环境中执行：
 

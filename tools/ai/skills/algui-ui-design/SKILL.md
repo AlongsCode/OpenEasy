@@ -181,7 +181,7 @@ description: AlGUI 全平台界面（UniversalApp）JSON 布局结构、真实�
 
 ## 五、实战最小范例：日喝咖啡 · 每日打卡点单页
 
-以下 JSON、CSS 与易语言源码均仅使用已核实的 AlGUI 真实字段与易语言 2.0 语法，可直接通过 `update_universal_ui`、`bind_event`、`edit_assembly` 落盘并通过 `check_project` 零错误编译。
+以下 JSON、CSS 与易语言源码均仅使用已核实的 AlGUI 真实字段与易语言 2.0 语法，可直接通过 `update_universal_ui`、`bind_event`、`edit_assembly` 写入工程并通过 `check_project` 零错误编译。
 
 ### 1. 布局 JSON（`layout_json`）
 

@@ -6,7 +6,7 @@
   "bindingObjectName": "AndroidxMathThinBinding",
   "version": null,
   "platform": "android",
-  "source": "C:/Users/Along/.gradle/caches/modules-2/files-2.1/androidx.core/core/1.15.0/e8d4c7eeed12403fdd2d5ef29a00ebe946d530d6/core-1.15.0.aar",
+  "source": "androidx.core:core:1.15.0 (core-1.15.0.aar)",
   "summary": {
     "classCount": 1,
     "methodCount": 17

@@ -165,10 +165,10 @@ New-Item -ItemType Directory -Force .\out | Out-Null
 
 | 用途 / 示例 | 文档与入口 |
 | --- | --- |
-| 文件、分享、系统服务（`examples/安卓-文件管理与分享/安卓-文件管理与分享.eproj`） | [安卓系统](tools/java-edk/libraries/android_system.md)、[安卓存储](tools/java-edk/libraries/android_storage.md)、[安卓服务](tools/java-edk/libraries/android_service.md) |
-| Java/Kotlin 混编与第三方 AAR（`examples/安卓-Java与Kotlin/安卓-Java与Kotlin.eproj`、`examples/安卓-二维码生成/安卓-二维码生成.eproj`、`examples/安卓-相机与扫码/安卓-相机与扫码.eproj`） | [Java EDK 说明](tools/java-edk/README.md)（支持 `--maven` 解析依赖、`--manifest-overlay` / `--manifest-placeholder` 定制清单） |
-| 已有普通 JAR 导入为中文命令 | [静态方法导入工具](tools/java-edk/JAR导入.md) |
-| 将易语言 DLL 工程导出为 AAR（`examples/安卓-导出计算库/安卓-导出计算库.eproj`） | [导出 AAR 说明](tools/java-edk/导出AAR.md) |
+| 文件、分享、系统服务（`examples/安卓-文件管理与分享/安卓-文件管理与分享.eproj`） | [安卓系统](../thirdrt/android_system/README.md)、[安卓存储](../thirdrt/android_storage/README.md)、[安卓服务](../thirdrt/android_service/README.md) |
+| Java/Kotlin 混编与第三方 AAR（`examples/安卓-Java与Kotlin/安卓-Java与Kotlin.eproj`、`examples/安卓-二维码生成/安卓-二维码生成.eproj`、`examples/安卓-相机与扫码/安卓-相机与扫码.eproj`） | [Java EDK 说明](../edk/java/README.md)（支持 `--maven` 解析依赖、`--manifest-overlay` / `--manifest-placeholder` 定制清单） |
+| 已有普通 JAR 导入为中文命令 | [静态方法导入工具](../edk/java/JAR导入.md) |
+| 将易语言 DLL 工程导出为 AAR（`examples/安卓-导出计算库/安卓-导出计算库.eproj`） | [导出 AAR 说明](../edk/java/导出AAR.md) |
 
 ## 升级旧工程
 

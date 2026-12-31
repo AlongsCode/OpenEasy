@@ -391,7 +391,7 @@ UpdateCheckResult check_for_updates(
         last_err = label + ": " + err;
     }
     if (!fetched) {
-        res.error = "拉取更新清单失败（尚未发布 Release 或网络不可达）。\n" + last_err;
+        res.error = "拉取更新清单失败（尚未发布 Release 或无法连接网络）。\n" + last_err;
         return res;
     }
 

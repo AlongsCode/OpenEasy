@@ -581,7 +581,7 @@
                       "class": "dlg-row",
                       "style": { "gap": "6px" },
                       "children": [
-                        { "type": "label", "class": "dlg-label", "text": "编译后动作（产物落地后按顺序执行，可自由增删改排序）：", "style": { "flex": "1" } },
+                        { "type": "label", "class": "dlg-label", "text": "编译后动作（编译产物生成后按顺序执行，可自由增删改排序）：", "style": { "flex": "1" } },
                         { "type": "button", "class": "dlg-btn-sm", "text": "+ 添加", "command": "post_add", "style": { "width": "62px", "padding-x": "6px" } },
                         { "type": "button", "class": "dlg-btn-sm", "text": "编辑", "command": "post_edit", "style": { "width": "48px", "padding-x": "6px" } },
                         { "type": "button", "class": "dlg-btn-sm", "text": "删除", "command": "post_del", "style": { "width": "48px", "padding-x": "6px" } },

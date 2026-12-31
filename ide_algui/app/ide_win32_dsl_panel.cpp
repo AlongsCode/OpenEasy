@@ -226,7 +226,7 @@ void apply_editor_dsl_to_form(IdeApp& app, IdeApp::Win32DslPanel& d, bool silent
     const char* raw = alg_widget_get_text(d.editor);
     const std::string text = raw ? raw : "";
 
-    // 先把当前设计器里未落盘的拖拽/属性同步到文档，保证未改动的控件保留原始二进制属性
+    // 先把当前设计器里未提交的拖拽/属性同步到文档，保证未改动的控件保留原始二进制属性
     (void)active_designer(app).flush_to_doc(app);
     core::DesignerFormState before_st;
     const bool has_before = !silent_auto && capture_current_designer_state(app, "应用 .ui.ez 源码", before_st);

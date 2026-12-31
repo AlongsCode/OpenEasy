@@ -206,7 +206,7 @@ constexpr LauncherTemplateSpec kTemplates[] = {
     {
         "AndroidNativeApp", core::ProjectTemplateKind::AndroidNativeApp,
         "安卓原生程序 (实验性)",
-        "e26 统一 *.ui.ez 语法直出 Kotlin Jetpack Compose 与 Rust MiniERT，支持 .aar 薄封装直调。",
+        "使用 *.ui.ez 界面语法生成 Kotlin Jetpack Compose 与 Rust MiniERT 安卓原生工程，支持接入 .aar 外部库。",
         "Android", "移动原生", "Android", "实验性", true,
         CompIcon::FormFile, {32, 186, 148, 255},
         {"e26", "Android", "Jetpack Compose", "MiniERT"}, 4
@@ -214,7 +214,7 @@ constexpr LauncherTemplateSpec kTemplates[] = {
     {
         "HarmonyNativeApp", core::ProjectTemplateKind::HarmonyNativeApp,
         "鸿蒙原生程序 (实验性)",
-        "e26 统一 *.ui.ez 语法直出严格 ArkTS / ArkUI 与 Rust MiniERT，支持 .har 薄封装直调。",
+        "使用 *.ui.ez 界面语法生成 ArkTS / ArkUI 与 Rust MiniERT 鸿蒙原生工程，支持接入 .har 外部库。",
         "鸿蒙", "移动原生", "鸿蒙", "实验性", true,
         CompIcon::FormFile, {42, 152, 245, 255},
         {"e26", "HarmonyOS", "ArkTS / ArkUI", "MiniERT"}, 4
@@ -1088,7 +1088,7 @@ void rebuild_recent_templates(LauncherCtx& ctx) {
             ctx.recent_tpl_indices.push_back(idx);
         }
     }
-    // 首次使用时预置精选常用模板，确保左侧列表开箱即用且不空洞
+    // 首次使用时预置常用模板，避免左侧列表为空
     static constexpr const char* kDefaults[] = {
         "WinForm", "UniversalApp", "AndroidNativeApp", "HarmonyNativeApp", "WinConsole", "WinDll"
     };

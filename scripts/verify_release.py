@@ -230,6 +230,7 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
         "ai/skills/e26-modern-syntax/SKILL.md",
         "ai/skills/e26-attributes/SKILL.md",
         "ai/skills/e26-backend-concurrency/SKILL.md",
+        "ai/skills/git-package-publish/SKILL.md",
         "ai/skills/openeasy-mcp-cli/SKILL.md",
     ):
         check(root / name, check_ai_markdown)
@@ -250,6 +251,13 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
                 check(skill_path, check_ai_markdown)
     check(root / "tools/easy_toolchain.exe", pe, 0x8664, False, True)
     check(root / "tools/easy_pkg.exe", pe, 0x8664, False, False)
+    for mobile_tool in ("tools/openeasy-mobilec.exe", "tools/openeasy-bindgen.exe"):
+        if (root / mobile_tool).is_file():
+            check(root / mobile_tool, pe, 0x8664, False)
+    mobile_rt_root = root / "mobile_rt"
+    if mobile_rt_root.is_dir():
+        for mf in sorted(p for p in mobile_rt_root.rglob("*") if p.is_file()):
+            check(mf)
     check(root / "tools/llvm/bin/clang.exe", pe, 0x8664, False)
     check(root / "tools/llvm/bin/lld.exe", pe, 0x8664, False)
     check(root / "tools/easy_android.exe", pe, 0x8664, False)

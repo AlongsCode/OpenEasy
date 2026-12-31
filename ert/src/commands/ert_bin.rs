@@ -289,12 +289,12 @@ pub use fn_get_bin_data_m::CMD as FN_GET_BIN_DATA;
 pub fn fn_bin_left(
     #[arg(name = "欲取其部分的字节集")] arg1: &[u8],
     #[arg(name = "欲取出字节的数目")] arg2: i32,
-) -> &[u8] {
+) -> HostBinary {
     if arg2 <= 0 {
-        return &[];
+        return HostBinary::copy(&[]);
     }
     let n = (arg2 as usize).min(arg1.len());
-    &arg1[..n]
+    HostBinary::copy(&arg1[..n])
 }
 
 #[edk::edk_cmd(
@@ -304,12 +304,12 @@ pub fn fn_bin_left(
 pub fn fn_bin_right(
     #[arg(name = "欲取其部分的字节集")] arg1: &[u8],
     #[arg(name = "欲取出字节的数目")] arg2: i32,
-) -> &[u8] {
+) -> HostBinary {
     if arg2 <= 0 {
-        return &[];
+        return HostBinary::copy(&[]);
     }
     let n = (arg2 as usize).min(arg1.len());
-    &arg1[arg1.len() - n..]
+    HostBinary::copy(&arg1[arg1.len() - n..])
 }
 
 #[edk::edk_cmd(
@@ -320,16 +320,16 @@ pub fn fn_bin_mid(
     #[arg(name = "欲取其部分的字节集")] arg1: &[u8],
     #[arg(name = "起始取出位置", explain = "1为首位置，2为第2个位置，如此类推")] arg2: i32,
     #[arg(name = "欲取出字节的数目")] arg3: i32,
-) -> &[u8] {
+) -> HostBinary {
     if arg3 <= 0 {
-        return &[];
+        return HostBinary::copy(&[]);
     }
     let pos = if arg2 > 1 { (arg2 - 1) as usize } else { 0 };
     if pos >= arg1.len() {
-        return &[];
+        return HostBinary::copy(&[]);
     }
     let end = pos.saturating_add(arg3 as usize).min(arg1.len());
-    &arg1[pos..end]
+    HostBinary::copy(&arg1[pos..end])
 }
 
 mod fn_in_bin_m {

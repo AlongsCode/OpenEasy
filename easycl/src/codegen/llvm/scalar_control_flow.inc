@@ -647,6 +647,19 @@
                     slotPtr, true, dst, expectedType, childFallible});
                 return std::nullopt;
             }
+            if (handlerEnc == edk::attrs::BoundaryEncoding::Utf8 && !dst.boundaryTextParam &&
+                (dst.type == abi::sdt_text || dst.type == abi::sdt_bin) &&
+                args[0].kind == Argument::Kind::Variable && args[0].accessors.empty() &&
+                args[1].kind == Argument::Kind::Call && keyword(args[1], ReservedCode::Add) &&
+                args[1].args.size() == 2 &&
+                args[1].args[0].kind == Argument::Kind::Variable && args[1].args[0].accessors.empty() &&
+                args[1].args[0].id == args[0].id &&
+                (locals.contains(args[0].id) || args[1].args[1].kind != Argument::Kind::Call)) {
+                auto rhs = cast(expr(args[1].args[1]), dst.type);
+                const char *fn = dst.type == abi::sdt_bin ? "@easy_append_binary_inplace" : "@easy_append_text_inplace";
+                w.line(string("call void ") + fn + "(ptr " + dst.ptr + ", ptr " + rhs.ir + ")");
+                return std::nullopt;
+            }
             const u32 intHint = (dst.type == abi::sdt_int || dst.type == abi::sdt_short ||
                                  dst.type == abi::sdt_byte || dst.type == abi::sdt_int64)
                                     ? dst.type

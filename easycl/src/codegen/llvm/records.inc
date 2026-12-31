@@ -805,6 +805,130 @@ struct RecordEmitter : IrTypes {
             }
             out << w.out.str() << "}\n";
         }
+        if (canAssignInPlace(id)) {
+            if (isCoreVariant(id)) {
+                const auto slot = (id >> 16) - 1, index = (id & 0xffff) - 1;
+                auto &sdkLib = *libraries[slot];
+                const auto &desc = sdkLib.m_pDataType[index];
+                int copyCmd = -1;
+                for (int i = 0; i < desc.m_nCmdCount; ++i) {
+                    const auto cmd = desc.m_pnCmdsIndex[i];
+                    if (cmd >= 0 && cmd < sdkLib.m_nCmdCount &&
+                        abi::HasFlag(sdkLib.m_pBeginCmdInfo[cmd].m_wState, abi::CommandState::ObjectCopy)) {
+                        copyCmd = cmd;
+                        break;
+                    }
+                }
+                if (copyCmd >= 0) {
+                    string copySym;
+                    if (!isDynamicLink()) {
+                        copySym = "\"" + llvmBytes(symbols[slot][copyCmd]) + "\"";
+                        commands.insert(copySym);
+                    }
+                    usedCommands.emplace(slot, copyCmd);
+                    out << "define internal void @" << recordOp("assign", id) << "(ptr %slot, ptr %source) {\nentry:\n"
+                        << "  %args = alloca [2 x %MDATA_INF], align " << stackAlign() << "\n"
+                        << "  %ret = alloca %MDATA_INF, align " << stackAlign() << "\n"
+                        << "  %object = load ptr, ptr %slot, align 1\n"
+                        << "  %same = icmp eq ptr %object, %source\n"
+                        << "  br i1 %same, label %done, label %check_null\ncheck_null:\n"
+                        << "  %d_nil = icmp eq ptr %object, null\n"
+                        << "  %s_nil = icmp eq ptr %source, null\n"
+                        << "  %any_nil = or i1 %d_nil, %s_nil\n"
+                        << "  br i1 %any_nil, label %fallback, label %inplace\nfallback:\n"
+                        << "  %copied = call ptr @" << recordOp("copy", id) << "(ptr %source)\n"
+                        << "  call void @" << recordOp("release", id) << "(ptr %slot)\n"
+                        << "  store ptr %copied, ptr %slot, align 1\n"
+                        << "  ret void\ninplace:\n"
+                        << "  call void @" << recordOp("destroy", id) << "(ptr %object)\n"
+                        << "  store %MDATA_INF zeroinitializer, ptr %args, align 1\n"
+                        << "  store ptr %object, ptr %args, align 1\n"
+                        << "  %tag0 = getelementptr %MDATA_INF, ptr %args, i32 0, i32 1\n"
+                        << "  store i32 " << id << ", ptr %tag0, align 1\n"
+                        << "  %arg1 = getelementptr %MDATA_INF, ptr %args, i32 1\n"
+                        << "  store %MDATA_INF zeroinitializer, ptr %arg1, align 1\n"
+                        << "  store ptr %source, ptr %arg1, align 1\n"
+                        << "  %tag1 = getelementptr %MDATA_INF, ptr %arg1, i32 0, i32 1\n"
+                        << "  store i32 " << id << ", ptr %tag1, align 1\n";
+                    if (isDynamicLink()) {
+                        out << std::format("  call void @easy_dyn_call_lib_cmd(i32 {}, i32 {}, ptr %ret, i32 2, ptr %args)\n",
+                                           slot, copyCmd);
+                    } else {
+                        out << "  call void @" << copySym << "(ptr %ret, i32 2, ptr %args)\n";
+                    }
+                    out << "  br label %done\ndone:\n  ret void\n}\n";
+                }
+            } else {
+            out << "define internal void @" << recordOp("assign", id) << "(ptr %slot, ptr %source) {\nentry:\n"
+                << "  %dst = load ptr, ptr %slot, align 1\n"
+                << "  %same = icmp eq ptr %dst, %source\n"
+                << "  br i1 %same, label %done, label %check_null\ncheck_null:\n"
+                << "  %d_nil = icmp eq ptr %dst, null\n"
+                << "  %s_nil = icmp eq ptr %source, null\n"
+                << "  %any_nil = or i1 %d_nil, %s_nil\n"
+                << "  br i1 %any_nil, label %fallback, label %" << (header ? "check_vt" : "inplace") << "\n";
+            if (header) {
+                out << "check_vt:\n"
+                    << "  %dvt = load ptr, ptr %dst, align 1\n"
+                    << "  %svt = load ptr, ptr %source, align 1\n"
+                    << "  %d_ok = icmp eq ptr %dvt, " << table << "\n"
+                    << "  %s_ok = icmp eq ptr %svt, " << table << "\n"
+                    << "  %vt_ok = and i1 %d_ok, %s_ok\n"
+                    << "  br i1 %vt_ok, label %inplace, label %fallback\n";
+            }
+            out << "fallback:\n"
+                << "  %copied = call ptr @" << recordOp("copy", id) << "(ptr %source)\n"
+                << "  call void @" << recordOp("release", id) << "(ptr %slot)\n"
+                << "  store ptr %copied, ptr %slot, align 1\n"
+                << "  ret void\ninplace:\n";
+            Writer w;
+            for (size_t i = 0; i < fields.size(); ++i) {
+                const u32 type = fields[i].type;
+                auto df = w.value("getelementptr " + rec + ", ptr %dst, i32 0, i32 " + to_string(i + header));
+                auto sf = w.value("getelementptr " + rec + ", ptr %source, i32 0, i32 " + to_string(i + header));
+                if (fields[i].dimensions) {
+                    auto acopy = w.value("call ptr @" + recordOp("copy_array", type) + "(ptr " + sf + ")");
+                    w.line("call void @" + recordOp("release_array", type) + "(ptr " + df + ")");
+                    w.line("store ptr " + acopy + ", ptr " + df + ", align 1");
+                } else if (type == abi::sdt_text || type == abi::sdt_bin) {
+                    auto sv = w.value("load ptr, ptr " + sf + ", align 1");
+                    w.line("call void @easy_assign_copy(ptr " + df + ", ptr " + sv + ", i1 " +
+                           (type == abi::sdt_bin ? "true)" : "false)"));
+                } else if (recordType(type)) {
+                    auto sv = w.value("load ptr, ptr " + sf + ", align 1");
+                    if (canAssignInPlace(type)) {
+                        w.line("call void @" + recordOp("assign", type) + "(ptr " + df + ", ptr " + sv + ")");
+                    } else {
+                        auto rcopy = w.value("call ptr @" + recordOp("copy", type) + "(ptr " + sv + ")");
+                        w.line("call void @" + recordOp("release", type) + "(ptr " + df + ")");
+                        w.line("store ptr " + rcopy + ", ptr " + df + ", align 1");
+                    }
+                } else {
+                    const string ty = scalarType(type);
+                    auto sv = w.value("load " + ty + ", ptr " + sf + ", align 1");
+                    w.line("store " + ty + " " + sv + ", ptr " + df + ", align 1");
+                }
+            }
+            w.line("br label %done");
+            out << w.out.str() << "done:\n  ret void\n}\n";
+            }
+        }
         return out.str();
+    }
+    bool canAssignInPlace(u32 id) {
+        if (isCoreVariant(id)) {
+            return hasSdkLifetime(id, abi::CommandState::ObjectFree) &&
+                   hasSdkLifetime(id, abi::CommandState::ObjectCopy);
+        }
+        if (sdkTypeInfo(id) || isCoreComObject(id))
+            return false;
+        const auto &[fields, header] = layout(id);
+        if (header && !classes.DestructorChain(id).empty())
+            return false;
+        for (const auto &f : fields) {
+            if (f.type == abi::sdt_all)
+                return false;
+        }
+        return true;
     }
 };

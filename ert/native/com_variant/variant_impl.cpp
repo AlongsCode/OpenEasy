@@ -7,8 +7,57 @@ namespace {
 // Zero-initialized SRWLOCK: no dynamic C++ static init/destructor hazards.
 SRWLOCK g_host_lock = SRWLOCK_INIT;
 EasyComHostApi g_host_api = {};
+volatile LONG g_host_api_gen = 1;
 
 thread_local bool g_com_initialized = false;
+thread_local LONG t_host_api_gen = 0;
+thread_local EasyComHostApi t_host_api = {};
+
+inline bool is_simple_nonowning_vt(VARTYPE vt) noexcept {
+    switch (vt) {
+    case VT_EMPTY:
+    case VT_NULL:
+    case VT_I2:
+    case VT_I4:
+    case VT_R4:
+    case VT_R8:
+    case VT_CY:
+    case VT_DATE:
+    case VT_ERROR:
+    case VT_BOOL:
+    case VT_DECIMAL:
+    case VT_I1:
+    case VT_UI1:
+    case VT_UI2:
+    case VT_UI4:
+    case VT_I8:
+    case VT_UI8:
+    case VT_INT:
+    case VT_UINT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline void fast_clear_variant_slot(VARIANT* v) noexcept {
+    if (is_simple_nonowning_vt(v->vt)) {
+        v->vt = VT_EMPTY;
+        v->ullVal = 0;
+        return;
+    }
+    if (v->vt == VT_BSTR) {
+        if (v->bstrVal) {
+            SysFreeString(v->bstrVal);
+        }
+        v->vt = VT_EMPTY;
+        v->bstrVal = nullptr;
+        return;
+    }
+    ensure_com_init_impl();
+    (void)VariantClear(v);
+    memset(v, 0, sizeof(VARIANT));
+}
 
 inline UINT active_gbk_cp() noexcept {
     return IsValidCodePage(936u) ? 936u : CP_ACP;
@@ -235,9 +284,16 @@ void variant_get_impl(EasyMDataInf* ret, int32_t argc, const EasyMDataInf* args,
 // Shared Internal Implementations
 
 EasyComHostApi snapshot_host_api() noexcept {
+    const LONG gen = ReadAcquire(&g_host_api_gen);
+    if (t_host_api_gen == gen) {
+        return t_host_api;
+    }
     AcquireSRWLockShared(&g_host_lock);
     const EasyComHostApi copy = g_host_api;
+    const LONG locked_gen = g_host_api_gen;
     ReleaseSRWLockShared(&g_host_lock);
+    t_host_api = copy;
+    t_host_api_gen = locked_gen;
     return copy;
 }
 
@@ -297,6 +353,23 @@ BSTR host_cstr_to_bstr(const char* s) noexcept {
     if (!s || *s == '\0') {
         return SysAllocStringLen(L"", 0);
     }
+    const auto* p = reinterpret_cast<const unsigned char*>(s);
+    unsigned char or_all = 0;
+    size_t len = 0;
+    while (const unsigned char c = p[len]) {
+        or_all |= c;
+        ++len;
+    }
+    if (or_all < 0x80u && len <= static_cast<size_t>(UINT_MAX)) {
+        BSTR b = SysAllocStringLen(nullptr, static_cast<UINT>(len));
+        if (b) {
+            for (size_t i = 0; i < len; ++i) {
+                b[i] = static_cast<wchar_t>(p[i]);
+            }
+            b[len] = L'\0';
+        }
+        return b;
+    }
     WideBuf w;
     if (!host_cstr_to_wide(s, w)) {
         return SysAllocStringLen(L"", 0);
@@ -321,6 +394,21 @@ char* alloc_host_text_from_wide(const wchar_t* w, size_t wlen) noexcept {
     }
     if (wlen > static_cast<size_t>(INT_MAX)) {
         return alloc_host_empty_text();
+    }
+    unsigned short or_all = 0;
+    for (size_t i = 0; i < wlen; ++i) {
+        or_all |= static_cast<unsigned short>(w[i]);
+    }
+    if (or_all < 0x80u) {
+        auto* out = static_cast<char*>(host_malloc(wlen + 1));
+        if (!out) {
+            return nullptr;
+        }
+        for (size_t i = 0; i < wlen; ++i) {
+            out[i] = static_cast<char>(w[i]);
+        }
+        out[wlen] = '\0';
+        return out;
     }
     const UINT cp = host_is_utf8() ? CP_UTF8 : active_gbk_cp();
     const int needed = WideCharToMultiByte(
@@ -795,6 +883,9 @@ int32_t EASY_COM_CDECL easy_com_variant_set_host_api(const EasyComHostApi* api) 
         if (!api) {
             AcquireSRWLockExclusive(&g_host_lock);
             memset(&g_host_api, 0, sizeof(g_host_api));
+            LONG next_gen = g_host_api_gen + 1;
+            if (next_gen == 0) next_gen = 1;
+            WriteRelease(&g_host_api_gen, next_gen);
             ReleaseSRWLockExclusive(&g_host_lock);
             return 1;
         }
@@ -804,6 +895,9 @@ int32_t EASY_COM_CDECL easy_com_variant_set_host_api(const EasyComHostApi* api) 
         }
         AcquireSRWLockExclusive(&g_host_lock);
         g_host_api = *api;
+        LONG next_gen = g_host_api_gen + 1;
+        if (next_gen == 0) next_gen = 1;
+        WriteRelease(&g_host_api_gen, next_gen);
         ReleaseSRWLockExclusive(&g_host_lock);
         return 1;
     } catch (...) {
@@ -844,10 +938,7 @@ void EASY_COM_CDECL easy_variant_clear(EasyVariantStorage* storage) {
         if (!storage) {
             return;
         }
-        ensure_com_init_impl();
-        VARIANT* v = as_win_variant(storage);
-        (void)VariantClear(v);
-        memset(v, 0, sizeof(VARIANT));
+        fast_clear_variant_slot(as_win_variant(storage));
     } catch (...) {
     }
 }
@@ -860,14 +951,26 @@ int32_t EASY_COM_CDECL easy_variant_copy(EasyVariantStorage* dst, const EasyVari
         if (dst == src) {
             return 1;
         }
-        ensure_com_init_impl();
         VARIANT* dv = as_win_variant(dst);
-        memset(dv, 0, sizeof(VARIANT));
-        VariantInit(dv);
         if (!src) {
+            memset(dv, 0, sizeof(VARIANT));
             return 1;
         }
-        return SUCCEEDED(VariantCopy(dv, as_win_variant(src))) ? 1 : 0;
+        const VARIANT* sv = as_win_variant(src);
+        if (is_simple_nonowning_vt(sv->vt)) {
+            *dv = *sv;
+            return 1;
+        }
+        if (sv->vt == VT_BSTR) {
+            memset(dv, 0, sizeof(VARIANT));
+            dv->vt = VT_BSTR;
+            dv->bstrVal = sv->bstrVal ? SysAllocStringLen(sv->bstrVal, SysStringLen(sv->bstrVal)) : nullptr;
+            return (!sv->bstrVal || dv->bstrVal) ? 1 : 0;
+        }
+        ensure_com_init_impl();
+        memset(dv, 0, sizeof(VARIANT));
+        VariantInit(dv);
+        return SUCCEEDED(VariantCopy(dv, sv)) ? 1 : 0;
     } catch (...) {
         return 0;
     }
@@ -998,6 +1101,23 @@ void EASY_COM_CDECL easy_variant_cmd_get_count(EasyMDataInf* ret, int32_t argc, 
 }
 
 void EASY_COM_CDECL easy_variant_cmd_get_text(EasyMDataInf* ret, int32_t argc, const EasyMDataInf* args) {
+    if (!ret) {
+        return;
+    }
+    EasyMDataInf s0{};
+    EasyMDataInf s1{};
+    const bool has_index = arg_at(args, argc, 1, s1) && s1.dt_data_type != EASY_SDT_NULL;
+    if (!has_index && arg_at(args, argc, 0, s0) && s0.value.compound_data) {
+        const VARIANT* src = static_cast<const VARIANT*>(s0.value.compound_data);
+        if (src->vt == VT_BSTR) {
+            write_host_text_bstr(ret, src->bstrVal);
+            return;
+        }
+        if (src->vt == VT_EMPTY) {
+            write_host_empty_text(ret);
+            return;
+        }
+    }
     try {
         variant_get_impl(ret, argc, args, VT_BSTR);
     } catch (...) {
@@ -1006,6 +1126,31 @@ void EASY_COM_CDECL easy_variant_cmd_get_text(EasyMDataInf* ret, int32_t argc, c
 }
 
 void EASY_COM_CDECL easy_variant_cmd_get_num(EasyMDataInf* ret, int32_t argc, const EasyMDataInf* args) {
+    if (!ret) {
+        return;
+    }
+    EasyMDataInf s0{};
+    EasyMDataInf s1{};
+    const bool has_index = arg_at(args, argc, 1, s1) && s1.dt_data_type != EASY_SDT_NULL;
+    if (!has_index && arg_at(args, argc, 0, s0) && s0.value.compound_data) {
+        const VARIANT* src = static_cast<const VARIANT*>(s0.value.compound_data);
+        switch (src->vt) {
+        case VT_R8:    write_double(ret, src->dblVal); return;
+        case VT_I4:    write_double(ret, static_cast<double>(src->lVal)); return;
+        case VT_I2:    write_double(ret, static_cast<double>(src->iVal)); return;
+        case VT_UI1:   write_double(ret, static_cast<double>(src->bVal)); return;
+        case VT_R4:    write_double(ret, static_cast<double>(src->fltVal)); return;
+        case VT_I8:    write_double(ret, static_cast<double>(src->llVal)); return;
+        case VT_UI4:   write_double(ret, static_cast<double>(src->ulVal)); return;
+        case VT_UI2:   write_double(ret, static_cast<double>(src->uiVal)); return;
+        case VT_UI8:   write_double(ret, static_cast<double>(src->ullVal)); return;
+        case VT_I1:    write_double(ret, static_cast<double>(src->cVal)); return;
+        case VT_INT:   write_double(ret, static_cast<double>(src->intVal)); return;
+        case VT_UINT:  write_double(ret, static_cast<double>(src->uintVal)); return;
+        case VT_EMPTY: write_double(ret, 0.0); return;
+        default: break;
+        }
+    }
     try {
         variant_get_impl(ret, argc, args, VT_R8);
     } catch (...) {
@@ -1056,7 +1201,6 @@ void EASY_COM_CDECL easy_variant_cmd_get_bin(EasyMDataInf* ret, int32_t argc, co
 void EASY_COM_CDECL easy_variant_cmd_set(EasyMDataInf* ret, int32_t argc, const EasyMDataInf* args) {
     try {
         write_bool(ret, false);
-        ensure_com_init_impl();
 
         EasyMDataInf s0{};
         EasyMDataInf s1{};
@@ -1076,6 +1220,99 @@ void EASY_COM_CDECL easy_variant_cmd_set(EasyMDataInf* ret, int32_t argc, const 
             has_index = true;
             index_1based = read_slot_i32(s2);
         }
+
+        // Fast path for non-indexed scalar/text/empty assignment: skips COM init,
+        // ScopedVariant, VariantClear on simple VTs, and extra memset/VariantInit.
+        if (!has_index) {
+            const uint32_t raw_dt = s1.dt_data_type;
+            if (raw_dt == EASY_SDT_NULL) {
+                fast_clear_variant_slot(dst);
+                write_bool(ret, true);
+                return;
+            }
+            if ((raw_dt & EASY_DT_IS_ARY) == 0) {
+                switch (raw_dt) {
+                case EASY_SDT_INT:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_I4;
+                    dst->lVal = s1.value.int_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_DOUBLE:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_R8;
+                    dst->dblVal = s1.value.double_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_BYTE:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_UI1;
+                    dst->bVal = s1.value.byte_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_SHORT:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_I2;
+                    dst->iVal = s1.value.short_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_UINT16:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_UI2;
+                    dst->uiVal = s1.value.uint16_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_UINT32:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_UI4;
+                    dst->ulVal = s1.value.uint_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_INT64:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_I8;
+                    dst->llVal = s1.value.int64_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_UINT64:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_UI8;
+                    dst->ullVal = s1.value.uint64_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_FLOAT:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_R4;
+                    dst->fltVal = s1.value.float_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_BOOL:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_BOOL;
+                    dst->boolVal = s1.value.bool_val != 0 ? VARIANT_TRUE : VARIANT_FALSE;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_DATE_TIME:
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_DATE;
+                    dst->date = s1.value.date_val;
+                    write_bool(ret, true);
+                    return;
+                case EASY_SDT_TEXT: {
+                    BSTR b = host_cstr_to_bstr(s1.value.text_ptr);
+                    fast_clear_variant_slot(dst);
+                    dst->vt = VT_BSTR;
+                    dst->bstrVal = b;
+                    write_bool(ret, true);
+                    return;
+                }
+                default:
+                    break;
+                }
+            }
+        }
+
+        ensure_com_init_impl();
 
         // Omitted value argument clears the variant (or clears element if VT_VARIANT array).
         if (s1.dt_data_type == EASY_SDT_NULL) {

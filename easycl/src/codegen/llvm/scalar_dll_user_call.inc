@@ -1267,13 +1267,21 @@
             args = "ptr " + slot.ptr;
             // NativeEmitInternalCall dispatches explicit receivers virtually, but calls an implicit base directly.
             if (virtualCall) {
-                for (auto implementation : records.classes.VirtualTargets(slot.type, id))
+                const auto targets = records.classes.VirtualTargets(slot.type, id);
+                for (auto implementation : targets)
                     records.requireMethod(implementation);
-                auto object = w.value("load ptr, ptr " + slot.ptr + ", align 1");
-                auto table = w.value("load ptr, ptr " + object + ", align 1");
-                auto index = records.virtualSlot(calleeHandler->assembly, id);
-                auto cell = w.value("getelementptr ptr, ptr " + table + ", i32 " + to_string(index));
-                callee = w.value("load ptr, ptr " + cell + ", align 1");
+                const bool canDevirt = targets.size() == 1 &&
+                    !target.isDllLike() && !target.isStaticLib() && !target.isEpk() && !records.hostBoundary;
+                const auto *soleImpl = canDevirt ? model.FindHandler(targets[0]) : nullptr;
+                if (soleImpl && !records.rawAnyParameters(*soleImpl)) {
+                    callee = "@" + scalarName(targets[0]);
+                } else {
+                    auto object = w.value("load ptr, ptr " + slot.ptr + ", align 1");
+                    auto table = w.value("load ptr, ptr " + object + ", align 1");
+                    auto index = records.virtualSlot(calleeHandler->assembly, id);
+                    auto cell = w.value("getelementptr ptr, ptr " + table + ", i32 " + to_string(index));
+                    callee = w.value("load ptr, ptr " + cell + ", align 1");
+                }
             }
         } else if (receiver) throw Incomplete{};
         for (const auto &v : values) args += (args.empty() ? "" : ", ") + v;

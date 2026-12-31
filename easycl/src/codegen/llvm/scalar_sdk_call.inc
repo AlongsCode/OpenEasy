@@ -108,6 +108,38 @@
             (info.returns_array() != arrayResult.has_value()) || info.m_nArgCount < 0 || (!args.empty() && (!info.m_nArgCount || !info.m_pBeginArgInfo)) ||
             (args.size() > static_cast<size_t>(info.m_nArgCount) && !info.accepts_extra_arguments()))
             throw Incomplete{};
+        if (library == 0 && !receiver && !arrayResult && handlerEnc == edk::attrs::BoundaryEncoding::Utf8 &&
+            info.m_szEgName && std::ranges::none_of(args, [](const Argument &a) { return a.kind == Argument::Kind::Empty; })) {
+            const std::string_view eg(info.m_szEgName);
+            if (command == 48 && eg == "bnot" && args.size() == 1) {
+                auto v = cast(expr(args[0], abi::sdt_int), abi::sdt_int);
+                return {static_cast<u32>(abi::sdt_int), w.value("xor i32 " + v.ir + ", -1")};
+            }
+            if (((command == 49 && eg == "band") || (command == 50 && eg == "bor") || (command == 51 && eg == "bxor")) &&
+                args.size() >= 2) {
+                const char *op = command == 49 ? "and i32 " : command == 50 ? "or i32 " : "xor i32 ";
+                auto acc = cast(expr(args[0], abi::sdt_int), abi::sdt_int).ir;
+                for (size_t i = 1; i < args.size(); ++i) {
+                    auto rhs = cast(expr(args[i], abi::sdt_int), abi::sdt_int).ir;
+                    acc = w.value(string(op) + acc + ", " + rhs);
+                }
+                return {static_cast<u32>(abi::sdt_int), acc};
+            }
+            if (((command == 638 && eg == "shl") || (command == 639 && eg == "shr")) && args.size() == 2) {
+                auto lhs = cast(expr(args[0], abi::sdt_int), abi::sdt_int).ir;
+                auto cnt = cast(expr(args[1], abi::sdt_int), abi::sdt_int).ir;
+                auto ok = w.value("icmp ult i32 " + cnt + ", 32");
+                auto safeCnt = w.value("select i1 " + ok + ", i32 " + cnt + ", i32 0");
+                auto shifted = w.value(string(command == 638 ? "shl i32 " : "lshr i32 ") + lhs + ", " + safeCnt);
+                return {static_cast<u32>(abi::sdt_int), w.value("select i1 " + ok + ", i32 " + shifted + ", i32 0")};
+            }
+            if (command == 101 && eg == "BinLen" && args.size() == 1) {
+                auto v = cast(expr(args[0]), abi::sdt_bin);
+                auto bin = w.value("call ptr @easy_binary_or_empty(ptr " + v.ir + ")");
+                auto lenPtr = w.value("getelementptr i32, ptr " + bin + ", i32 1");
+                return {static_cast<u32>(abi::sdt_int), w.value("load i32, ptr " + lenPtr + ", align 1")};
+            }
+        }
         const u32 libCp = (handlerEnc != edk::attrs::BoundaryEncoding::Utf8) ? 0u : libraryTranscodeCp(library);
         const string buf = "%" + fresh("args"), ret = "%" + fresh("result");
         const auto count = args.size() + (receiver ? 1 : 0);

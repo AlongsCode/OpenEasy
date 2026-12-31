@@ -351,25 +351,89 @@ pub fn fn_right(
     HostText::slice(arg1, bytes.len() - n..bytes.len())
 }
 
-#[edk::edk_cmd(
-    name = "取文本中间", eg = "mid", category = 9, state = OS_WL, symbol = "krnln_fnMid", const_name = FN_MID,
-    explain = "返回一个文本，其中包含指定文本中从指定位置算起指定数量的字符"
-)]
-pub fn fn_mid(
-    #[arg(name = "欲取其部分的文本")] arg1: &str,
-    #[arg(name = "起始取出位置", explain = "1为首位置，2为第2个位置，如此类推")] arg2: i32,
-    #[arg(name = "欲取出字符的数目")] arg3: i32,
-) -> HostText {
-    if arg2 <= 0 || arg3 <= 0 {
-        return HostText::copy(b"");
+mod fn_mid_m {
+    use super::*;
+    use crate::runtime::value;
+    edk::edk_raw_cmd! {
+        name: "取文本中间",
+        eg: "mid",
+        explain: "返回一个文本，其中包含指定文本中从指定位置算起指定数量的字符",
+        category: 9,
+        state: OS_WL,
+        ret: SDT_TEXT,
+        symbol: "krnln_fnMid",
+        args: [
+            edk::edk_arg!("欲取其部分的文本", SDT_TEXT),
+            edk::edk_arg!("起始取出位置", SDT_INT, ArgState::NONE, "1为首位置，2为第2个位置，如此类推"),
+            edk::edk_arg!("欲取出字符的数目", SDT_INT),
+        ],
+        fn: implement,
     }
-    let bytes = arg1.as_bytes();
-    let pos = (arg2 - 1) as usize;
-    if pos >= bytes.len() {
-        return HostText::copy(b"");
+
+    #[inline]
+    pub fn mid_bytes(bytes: &[u8], arg2: i32, arg3: i32) -> HostText {
+        if arg2 <= 0 || arg3 <= 0 {
+            return HostText::copy(b"");
+        }
+        let pos = (arg2 - 1) as usize;
+        if pos >= bytes.len() {
+            return HostText::copy(b"");
+        }
+        let end = pos.saturating_add(arg3 as usize).min(bytes.len());
+        let part = &bytes[pos..end];
+        if core::str::from_utf8(part).is_ok() {
+            HostText::copy(part)
+        } else {
+            HostText::copy(String::from_utf8_lossy(part).as_bytes())
+        }
     }
-    let end = pos.saturating_add(arg3 as usize).min(bytes.len());
-    HostText::slice(arg1, pos..end)
+
+    fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
+        extern "C" {
+            fn memchr(
+                s: *const core::ffi::c_void,
+                c: core::ffi::c_int,
+                n: usize,
+            ) -> *const core::ffi::c_void;
+        }
+        let arg2 = value::arg_i32(args, 1, 0);
+        let arg3 = value::arg_i32(args, 2, 0);
+        if arg2 <= 0 || arg3 <= 0 {
+            HostText::copy(b"").write_to(ret);
+            return;
+        }
+        let p = match value::arg_at(args, 0) {
+            Some(slot) if slot.dt_data_type == SDT_TEXT => unsafe { slot.value.text_ptr },
+            _ => ptr::null_mut(),
+        };
+        if p.is_null() {
+            HostText::copy(b"").write_to(ret);
+            return;
+        }
+        let pos = (arg2 - 1) as usize;
+        let need = pos.saturating_add(arg3 as usize);
+        let nul = unsafe { memchr(p.cast(), 0, need) };
+        let avail = if nul.is_null() {
+            need
+        } else {
+            nul as usize - p as usize
+        };
+        if pos >= avail {
+            HostText::copy(b"").write_to(ret);
+            return;
+        }
+        let part = unsafe { core::slice::from_raw_parts(p.cast::<u8>().add(pos), avail - pos) };
+        if part.is_ascii() || core::str::from_utf8(part).is_ok() {
+            HostText::copy(part).write_to(ret);
+        } else {
+            HostText::copy(String::from_utf8_lossy(part).as_bytes()).write_to(ret);
+        }
+    }
+}
+pub use fn_mid_m::CMD as FN_MID;
+
+pub fn fn_mid(arg1: &str, arg2: i32, arg3: i32) -> HostText {
+    fn_mid_m::mid_bytes(arg1.as_bytes(), arg2, arg3)
 }
 
 edk::edk_raw_cmd! {
@@ -563,8 +627,6 @@ pub(crate) mod fn_in_str_m {
     }
 
     fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
-        let text = value::arg_text(args, 0).as_bytes();
-        let sub = value::arg_text(args, 1).as_bytes();
         let start_opt = if value::is_empty_arg(args, 2) {
             None
         } else {
@@ -573,9 +635,50 @@ pub(crate) mod fn_in_str_m {
         let ignore_case = value::arg_bool(args, 3, false);
 
         if !ignore_case {
-            value::write_int(ret, crate::commands::ert_bin::fn_in_bin(text, sub, start_opt));
+            extern "C" {
+                fn strstr(haystack: *const c_char, needle: *const c_char) -> *const c_char;
+                fn memchr(
+                    s: *const core::ffi::c_void,
+                    c: core::ffi::c_int,
+                    n: usize,
+                ) -> *const core::ffi::c_void;
+            }
+            let p = match value::arg_at(args, 0) {
+                Some(slot) if slot.dt_data_type == SDT_TEXT => unsafe { slot.value.text_ptr },
+                _ => ptr::null_mut(),
+            };
+            let q = match value::arg_at(args, 1) {
+                Some(slot) if slot.dt_data_type == SDT_TEXT => unsafe { slot.value.text_ptr },
+                _ => ptr::null_mut(),
+            };
+            if p.is_null() || q.is_null() || unsafe { *q == 0 } {
+                value::write_int(ret, -1);
+                return;
+            }
+            let start_idx = match start_opt {
+                Some(v) if v > 1 => (v - 1) as usize,
+                _ => 0usize,
+            };
+            let hay = if start_idx == 0 {
+                p as *const c_char
+            } else {
+                let nul = unsafe { memchr(p.cast(), 0, start_idx) };
+                if !nul.is_null() {
+                    value::write_int(ret, -1);
+                    return;
+                }
+                unsafe { (p as *const c_char).add(start_idx) }
+            };
+            let found = unsafe { strstr(hay, q as *const c_char) };
+            if found.is_null() {
+                value::write_int(ret, -1);
+            } else {
+                value::write_int(ret, (found as usize - p as usize + 1) as i32);
+            }
             return;
         }
+        let text = value::arg_text_bytes(args, 0);
+        let sub = value::arg_text_bytes(args, 1);
         if sub.is_empty() || text.len() < sub.len() {
             value::write_int(ret, -1);
             return;
@@ -657,8 +760,8 @@ mod fn_in_str_rev_m {
     }
 
     fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
-        let text = value::arg_text(args, 0).as_bytes();
-        let sub = value::arg_text(args, 1).as_bytes();
+        let text = value::arg_text_bytes(args, 0);
+        let sub = value::arg_text_bytes(args, 1);
         let start_opt = if value::is_empty_arg(args, 2) {
             None
         } else {
@@ -762,9 +865,47 @@ mod fn_str_m {
         String::from_utf8_lossy(&bytes[..len]).into_owned()
     }
 
+    #[inline]
+    fn format_u64_stack(mut v: u64, buf: &mut [u8; 24]) -> &[u8] {
+        let mut idx = buf.len();
+        if v == 0 {
+            idx -= 1;
+            buf[idx] = b'0';
+            return &buf[idx..];
+        }
+        while v >= 100 {
+            let rem = (v % 100) as usize;
+            v /= 100;
+            idx -= 2;
+            buf[idx] = b'0' + (rem / 10) as u8;
+            buf[idx + 1] = b'0' + (rem % 10) as u8;
+        }
+        if v >= 10 {
+            idx -= 2;
+            buf[idx] = b'0' + (v / 10) as u8;
+            buf[idx + 1] = b'0' + (v % 10) as u8;
+        } else {
+            idx -= 1;
+            buf[idx] = b'0' + v as u8;
+        }
+        &buf[idx..]
+    }
+
+    #[inline]
+    fn format_i64_stack(v: i64, buf: &mut [u8; 24]) -> &[u8] {
+        if v >= 0 {
+            return format_u64_stack(v as u64, buf);
+        }
+        let abs = v.unsigned_abs();
+        let slice_len = format_u64_stack(abs, buf).len();
+        let idx = buf.len() - slice_len - 1;
+        buf[idx] = b'-';
+        &buf[idx..]
+    }
+
     fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
         let Some(arg) = args.first() else {
-            value::write_text(ret, "");
+            HostText::copy(b"").write_to(ret);
             return;
         };
         let slot = value::copy_slot(arg);
@@ -783,51 +924,85 @@ mod fn_str_m {
                     String::new()
                 }
             };
-            value::write_text(ret, &text);
+            HostText::copy(text.as_bytes()).write_to(ret);
             return;
         }
 
         if !is_ary && base == SDT_BIN {
             let bytes = unsafe { value::read_bytes(&slot) };
             let text = cstr_from_bytes_trunc(bytes);
-            value::write_text(ret, &text);
+            HostText::copy(text.as_bytes()).write_to(ret);
             return;
         }
 
         if is_ary {
-            value::write_text(ret, "");
+            HostText::copy(b"").write_to(ret);
             return;
         }
 
         let val = slot.value;
+        let mut buf = [0u8; 24];
+        unsafe {
+            match base {
+                SDT_INT => {
+                    HostText::copy(format_i64_stack(val.int_val as i64, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_BYTE => {
+                    HostText::copy(format_u64_stack(val.byte_val as u64, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_SHORT => {
+                    HostText::copy(format_i64_stack(val.short_val as i64, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_UINT16 => {
+                    HostText::copy(format_u64_stack(val.uint16_val as u64, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_UINT32 => {
+                    HostText::copy(format_u64_stack(val.uint_val as u64, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_INT64 => {
+                    HostText::copy(format_i64_stack(val.int64_val, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_UINT64 => {
+                    HostText::copy(format_u64_stack(val.uint64_val, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_INT_PTR => {
+                    HostText::copy(format_i64_stack(val.intptr_val as i64, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_PTR => {
+                    HostText::copy(format_u64_stack(val.uintptr_val as u64, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_SUB_PTR => {
+                    HostText::copy(format_u64_stack(val.sub_code_adr as u64, &mut buf)).write_to(ret);
+                    return;
+                }
+                SDT_BOOL => {
+                    let s = if val.bool_val != 0 { "真".as_bytes() } else { "假".as_bytes() };
+                    HostText::copy(s).write_to(ret);
+                    return;
+                }
+                _ => {}
+            }
+        }
         let text = unsafe {
             match base {
                 SDT_TEXT => value::read_text_lossy(&slot),
-                SDT_BOOL => {
-                    if val.bool_val != 0 {
-                        "真".to_string()
-                    } else {
-                        "假".to_string()
-                    }
-                }
                 SDT_DATE_TIME => datetime::format_datetime_utf8(val.date_val, 1),
-                SDT_BYTE => val.byte_val.to_string(),
-                SDT_SHORT => val.short_val.to_string(),
-                SDT_UINT16 => val.uint16_val.to_string(),
-                SDT_INT => val.int_val.to_string(),
-                SDT_UINT32 => val.uint_val.to_string(),
-                SDT_INT64 => val.int64_val.to_string(),
-                SDT_UINT64 => val.uint64_val.to_string(),
-                SDT_INT_PTR => val.intptr_val.to_string(),
-                SDT_PTR => val.uintptr_val.to_string(),
                 SDT_FLOAT => value::float_to_text(val.float_val),
                 SDT_DOUBLE => value::double_to_text(val.double_val),
-                SDT_SUB_PTR => val.sub_code_adr.to_string(),
                 JSON_DATA_TYPE | 52 => crate::runtime::json::format_compound_json(val.compound_data),
                 _ => String::new(),
             }
         };
-        value::write_text(ret, &text);
+        HostText::copy(text.as_bytes()).write_to(ret);
     }
 }
 pub use fn_str_m::CMD as FN_STR;
@@ -928,12 +1103,12 @@ mod fn_rp_sub_text_m {
     }
 
     fn implement(ret: *mut MDataInf, args: &[MDataInf]) {
-        let src_str = value::arg_text(args, 0);
-        let find_str = value::arg_text(args, 1);
-        let rep_str = if value::is_empty_arg(args, 2) {
-            ""
+        let src = value::arg_text_bytes(args, 0);
+        let find = value::arg_text_bytes(args, 1);
+        let rep = if value::is_empty_arg(args, 2) {
+            b"".as_slice()
         } else {
-            value::arg_text(args, 2)
+            value::arg_text_bytes(args, 2)
         };
         let start_opt = if value::is_empty_arg(args, 3) {
             None
@@ -947,12 +1122,8 @@ mod fn_rp_sub_text_m {
         };
         let case_sensitive = value::arg_bool(args, 5, true);
 
-        let src = src_str.as_bytes();
-        let find = find_str.as_bytes();
-        let rep = rep_str.as_bytes();
-
         if find.is_empty() || src.len() < find.len() {
-            value::write_text(ret, src_str);
+            HostText::copy(src).write_to(ret);
             return;
         }
         let s = match start_opt {
@@ -960,7 +1131,7 @@ mod fn_rp_sub_text_m {
             _ => 0,
         };
         if s >= src.len() {
-            value::write_text(ret, src_str);
+            HostText::copy(src).write_to(ret);
             return;
         }
         let limit = max_opt.unwrap_or(-1);
@@ -989,8 +1160,7 @@ mod fn_rp_sub_text_m {
         if pos < src.len() {
             out.extend_from_slice(&src[pos..]);
         }
-        let res = String::from_utf8_lossy(&out);
-        value::write_text(ret, &res);
+        HostText::copy(&out).write_to(ret);
     }
 }
 pub use fn_rp_sub_text_m::CMD as FN_RP_SUB_TEXT;

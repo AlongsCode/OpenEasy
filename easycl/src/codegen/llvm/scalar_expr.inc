@@ -147,6 +147,28 @@
     void storeValue(const Local &dst, const ScalarValue &v, bool allowMove = true) {
         if (dst.type == abi::sdt_all)
             throw std::runtime_error("错误(10051): “赋值”库命令的参数“被赋值的变量或变量数组”需要直接提供数组或非数组变量。");
+        if (ownedType(dst.type) && !dst.boundaryTextParam &&
+            (handlerEnc == edk::attrs::BoundaryEncoding::Utf8 || dst.type == abi::sdt_bin)) {
+            if (!allowMove || !tryStealTemporary(v)) {
+                w.line("call void @easy_assign_copy(ptr " + dst.ptr + ", ptr " + v.ir + ", i1 " +
+                       (dst.type == abi::sdt_bin ? "true)" : "false)"));
+                return;
+            }
+            auto old = w.value("load ptr, ptr " + dst.ptr + ", align 1");
+            w.line("call void @krnl_MFree(ptr " + old + ")");
+            w.line("store ptr " + v.ir + ", ptr " + dst.ptr + ", align 1");
+            return;
+        }
+        if (recordType(dst.type) && records.canAssignInPlace(dst.type)) {
+            records.require(dst.type);
+            if (!allowMove || !tryStealTemporary(v)) {
+                w.line("call void @" + recordOp("assign", dst.type) + "(ptr " + dst.ptr + ", ptr " + v.ir + ")");
+                return;
+            }
+            w.line("call void @" + recordOp("release", dst.type) + "(ptr " + dst.ptr + ")");
+            w.line("store ptr " + v.ir + ", ptr " + dst.ptr + ", align 1");
+            return;
+        }
         const auto value = allowMove ? takeOrCopyValue(v) : copyValue(v);
         if (recordType(dst.type))
             w.line("call void @" + recordOp("release", dst.type) + "(ptr " + dst.ptr + ")");
@@ -847,16 +869,21 @@
             temporaries.push_back(ptr);
             return {static_cast<u32>(abi::sdt_text), ptr};
         }
-        const bool ints = lhs.type == abi::sdt_int && rhs.type == abi::sdt_int;
+        auto fitsSignedI32 = [](u32 t) {
+            return t == abi::sdt_int || t == abi::sdt_short || t == abi::sdt_byte || t == abi::sdt_uint16;
+        };
+        const bool ints = fitsSignedI32(lhs.type) && fitsSignedI32(rhs.type);
         auto small = [](std::optional<int> n) {
             return n && *n >= -(1 << 22) && *n <= (1 << 22);
         };
-        // 当结果直接落入整数目标（如 b = b + 1）且两侧均为 32 位整数时，
-        // 走原生整数算术（i32 / i64），避免 x86 -mno-sse 下退化为 x87 fild/faddp/fnstcw/fldcw/fistp。
+        // 当结果直接落入整数目标（如 b = b + 1 或 和 = 和 + 字节集[j]）且两侧均可无损提升为 32 位有符号整数时，
+        // 走原生整数算术（i32 / i64），避免退化为 double + volatile 舍入 + fptosi。
         if (ints && !div) {
             if (intHint == abi::sdt_int || intHint == abi::sdt_short || intHint == abi::sdt_byte) {
+                auto l32 = cast(lhs, abi::sdt_int);
+                auto r32 = cast(rhs, abi::sdt_int);
                 return {u32(abi::sdt_int),
-                        w.value(string(mul ? "mul i32 " : sub ? "sub i32 " : "add i32 ") + lhs.ir + ", " + rhs.ir)};
+                        w.value(string(mul ? "mul i32 " : sub ? "sub i32 " : "add i32 ") + l32.ir + ", " + r32.ir)};
             }
             if (intHint == abi::sdt_int64 && (!mul || small(leftLiteral) || small(rightLiteral))) {
                 auto l64 = cast(lhs, abi::sdt_int64);

@@ -269,8 +269,26 @@ pub fn krnl_realloc(p: *mut c_void, new_size: u32) -> *mut c_void {
     }
     #[cfg(windows)]
     {
+        let heap = unsafe { win_sys::GetProcessHeap() };
+        let old_size = unsafe { win_sys::HeapSize(heap, 0, p) };
+        if old_size != usize::MAX && old_size != 0 {
+            if bytes <= old_size && old_size <= bytes.saturating_mul(2).max(256) {
+                return p;
+            }
+            let req = if bytes > old_size && old_size >= 32 && bytes - old_size < old_size / 2 {
+                bytes.max(old_size.saturating_add((old_size / 2).min(4 * 1024 * 1024)))
+            } else {
+                bytes
+            };
+            let out = unsafe { win_sys::HeapReAlloc(heap, win_sys::HEAP_ZERO_MEMORY, p, req) };
+            if out.is_null() {
+                let msg = format!("分配 {new_size} 字节内存失败!");
+                report_error(&msg, 0, 0, 0);
+            }
+            return out;
+        }
         let out = unsafe {
-            win_sys::HeapReAlloc(win_sys::GetProcessHeap(), win_sys::HEAP_ZERO_MEMORY, p, bytes)
+            win_sys::HeapReAlloc(heap, win_sys::HEAP_ZERO_MEMORY, p, bytes)
         };
         if out.is_null() {
             let msg = format!("分配 {new_size} 字节内存失败!");

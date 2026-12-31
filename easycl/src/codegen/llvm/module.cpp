@@ -818,7 +818,7 @@ void EmitLlvmProgram(const program::ProgramModel &model, const projection::Input
         try {
             emit.trackEventReturn = eventMethods.contains(id) && method->resultType && !body.machineCodeOffset;
             if (emit.trackEventReturn) trackedEventReturns.insert(id);
-            out << emit.write(exported, target.isEpk() || target.isAar() || !p.androidLibrary.empty(), staticLib);
+            out << emit.write(exported, target.isEpk() || target.isAar() || !p.androidLibrary.empty(), staticLib || !emitDebug);
         } catch (const Incomplete &) {
             const auto *row = emit.currentRow;
             const auto detail = row ? std::format(", token 0x{:02X}, library {}, command 0x{:X}",
@@ -1218,6 +1218,120 @@ copy:
   %owned = call ptr @krnl_MMalloc(i32 %size)
   call void @llvm.memcpy.p0.p0.i32(ptr %owned, ptr %source, i32 %size, i1 false)
   ret ptr %owned
+}
+define internal void @easy_assign_copy(ptr %slot, ptr %source, i1 %binary) {
+entry:
+  %old = load ptr, ptr %slot, align 1
+  %same = icmp eq ptr %old, %source
+  br i1 %same, label %done, label %check_src
+check_src:
+  %empty = icmp eq ptr %source, null
+  br i1 %empty, label %clear, label %kind
+clear:
+  call void @krnl_MFree(ptr %old)
+  store ptr null, ptr %slot, align 1
+  ret void
+kind:
+  br i1 %binary, label %bin, label %text
+bin:
+  %lenptr = getelementptr i32, ptr %source, i32 1
+  %len = load i32, ptr %lenptr, align 1
+  %bin_size = add i32 %len, 8
+  br label %alloc
+text:
+  %text_len = call i32 @easy_length(ptr %source)
+  %text_size = add i32 %text_len, 1
+  br label %alloc
+alloc:
+  %size = phi i32 [ %bin_size, %bin ], [ %text_size, %text ]
+  %no_old = icmp eq ptr %old, null
+  br i1 %no_old, label %fresh, label %reuse
+fresh:
+  %p_fresh = call ptr @krnl_MMalloc(i32 %size)
+  br label %copy
+reuse:
+  %p_reuse = call ptr @krnl_MRealloc(ptr %old, i32 %size)
+  br label %copy
+copy:
+  %owned = phi ptr [ %p_fresh, %fresh ], [ %p_reuse, %reuse ]
+  call void @llvm.memcpy.p0.p0.i32(ptr %owned, ptr %source, i32 %size, i1 false)
+  store ptr %owned, ptr %slot, align 1
+  br label %done
+done:
+  ret void
+}
+define internal void @easy_append_text_inplace(ptr %slot, ptr %rhs) {
+entry:
+  %r_null = icmp eq ptr %rhs, null
+  br i1 %r_null, label %done, label %check_rlen
+check_rlen:
+  %rlen = call i32 @easy_length(ptr %rhs)
+  %r_empty = icmp eq i32 %rlen, 0
+  br i1 %r_empty, label %done, label %load_old
+load_old:
+  %old = load ptr, ptr %slot, align 1
+  %o_null = icmp eq ptr %old, null
+  br i1 %o_null, label %fresh, label %grow
+fresh:
+  %fsize = add i32 %rlen, 1
+  %fp = call ptr @krnl_MMalloc(i32 %fsize)
+  call void @llvm.memcpy.p0.p0.i32(ptr %fp, ptr %rhs, i32 %fsize, i1 false)
+  store ptr %fp, ptr %slot, align 1
+  ret void
+grow:
+  %llen = call i32 @easy_length(ptr %old)
+  %tail = add i32 %rlen, 1
+  %total = add i32 %llen, %tail
+  %self = icmp eq ptr %old, %rhs
+  %p = call ptr @krnl_MRealloc(ptr %old, i32 %total)
+  %end = getelementptr i8, ptr %p, i32 %llen
+  %src = select i1 %self, ptr %p, ptr %rhs
+  call void @llvm.memcpy.p0.p0.i32(ptr %end, ptr %src, i32 %rlen, i1 false)
+  %nul = getelementptr i8, ptr %end, i32 %rlen
+  store i8 0, ptr %nul, align 1
+  store ptr %p, ptr %slot, align 1
+  br label %done
+done:
+  ret void
+}
+define internal void @easy_append_binary_inplace(ptr %slot, ptr %rhs) {
+entry:
+  %r_null = icmp eq ptr %rhs, null
+  br i1 %r_null, label %done, label %check_rlen
+check_rlen:
+  %rlenptr = getelementptr i32, ptr %rhs, i32 1
+  %rlen = load i32, ptr %rlenptr, align 1
+  %r_empty = icmp eq i32 %rlen, 0
+  br i1 %r_empty, label %done, label %load_old
+load_old:
+  %old = load ptr, ptr %slot, align 1
+  %o_null = icmp eq ptr %old, null
+  br i1 %o_null, label %fresh, label %grow
+fresh:
+  %fsize = add i32 %rlen, 8
+  %fp = call ptr @krnl_MMalloc(i32 %fsize)
+  call void @llvm.memcpy.p0.p0.i32(ptr %fp, ptr %rhs, i32 %fsize, i1 false)
+  store ptr %fp, ptr %slot, align 1
+  ret void
+grow:
+  %llenptr = getelementptr i32, ptr %old, i32 1
+  %llen = load i32, ptr %llenptr, align 1
+  %new_len = add i32 %llen, %rlen
+  %total = add i32 %new_len, 8
+  %self = icmp eq ptr %old, %rhs
+  %p = call ptr @krnl_MRealloc(ptr %old, i32 %total)
+  store i32 1, ptr %p, align 1
+  %plenptr = getelementptr i32, ptr %p, i32 1
+  store i32 %new_len, ptr %plenptr, align 1
+  %pdata = getelementptr i8, ptr %p, i32 8
+  %dst_tail = getelementptr i8, ptr %pdata, i32 %llen
+  %src_obj = select i1 %self, ptr %p, ptr %rhs
+  %src_data = getelementptr i8, ptr %src_obj, i32 8
+  call void @llvm.memcpy.p0.p0.i32(ptr %dst_tail, ptr %src_data, i32 %rlen, i1 false)
+  store ptr %p, ptr %slot, align 1
+  br label %done
+done:
+  ret void
 }
 declare void @llvm.memset.p0.i32(ptr, i8, i32, i1)
 define internal i1 @easy_check_index(i32 %idx, i32 %size, i32 %method, i32 %line) {

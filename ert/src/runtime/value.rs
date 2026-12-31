@@ -227,6 +227,20 @@ pub fn is_array_arg(arg: &MDataInf) -> bool {
 }
 
 #[inline]
+pub unsafe fn read_text_bytes<'a>(arg: &MDataInf) -> &'a [u8] {
+    let slot = copy_slot(arg);
+    if slot.dt_data_type != SDT_TEXT {
+        return &[];
+    }
+    let p = slot.value.text_ptr;
+    if p.is_null() {
+        &[]
+    } else {
+        CStr::from_ptr(p).to_bytes()
+    }
+}
+
+#[inline]
 pub unsafe fn read_text<'a>(arg: &MDataInf) -> &'a str {
     let slot = copy_slot(arg);
     if slot.dt_data_type != SDT_TEXT {
@@ -394,6 +408,14 @@ pub fn arg_text<'a>(args: &'a [MDataInf], idx: usize) -> &'a str {
     match args.get(idx) {
         Some(a) => unsafe { read_text(a) },
         None => "",
+    }
+}
+
+#[inline]
+pub fn arg_text_bytes<'a>(args: &'a [MDataInf], idx: usize) -> &'a [u8] {
+    match args.get(idx) {
+        Some(a) => unsafe { read_text_bytes(a) },
+        None => &[],
     }
 }
 

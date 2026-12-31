@@ -32,14 +32,35 @@ impl Writer<'_> {
 
 pub fn find_bytes(data: &[u8], needle: &[u8]) -> Option<usize> {
     match needle {
-        [byte] => memx::memchr(data, *byte),
+        [byte] => {
+            #[cfg(windows)]
+            {
+                extern "C" {
+                    fn memchr(
+                        s: *const core::ffi::c_void,
+                        c: core::ffi::c_int,
+                        n: usize,
+                    ) -> *const core::ffi::c_void;
+                }
+                let p = unsafe { memchr(data.as_ptr().cast(), *byte as core::ffi::c_int, data.len()) };
+                if p.is_null() {
+                    None
+                } else {
+                    Some(p as usize - data.as_ptr() as usize)
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                memx::memchr(data, *byte)
+            }
+        }
         _ => memx::memmem(data, needle),
     }
 }
 
 impl<const KIND: DataType> HostBuffer<KIND> {
     pub fn build(capacity: usize, fill: impl FnOnce(&mut Writer<'_>)) -> Self {
-        Self::build_with(capacity, edk::host::alloc, fill)
+        Self::build_with(capacity, super::core_app::alloc_command_output, fill)
     }
 
     pub fn filled(len: usize, byte: u8) -> Self {
@@ -121,33 +142,43 @@ impl<const KIND: DataType> HostBuffer<KIND> {
         let Some(first) = find_bytes(&data[start..], needle).map(|i| start + i) else {
             return Self::copy(data);
         };
-        let end = first + needle.len();
-        let mut next = end;
-        let mut rest = core::iter::from_fn(move || {
-            let pos = next + find_bytes(&data[next..], needle)?;
+        if rep.len() == needle.len() {
+            return Self::build(data.len(), |out| {
+                let mut cursor = 0;
+                let mut pos = first;
+                let mut remaining = limit;
+                loop {
+                    out.push(&data[cursor..pos]);
+                    out.push(rep);
+                    cursor = pos + needle.len();
+                    remaining -= 1;
+                    if remaining == 0 {
+                        break;
+                    }
+                    let Some(rel) = find_bytes(&data[cursor..], needle) else {
+                        break;
+                    };
+                    pos = cursor + rel;
+                }
+                out.push(&data[cursor..]);
+            });
+        }
+        let mut hits = smallvec::SmallVec::<[usize; 64]>::new();
+        hits.push(first);
+        let mut next = first + needle.len();
+        while hits.len() < limit {
+            let Some(rel) = find_bytes(&data[next..], needle) else {
+                break;
+            };
+            let pos = next + rel;
+            hits.push(pos);
             next = pos + needle.len();
-            Some(pos)
-        })
-        .take(limit - 1)
-        .fuse();
-        // Keep small variable-length replacements single-pass without allocating
-        // an offset per match on dense or very large inputs.
-        let mut saved = [0usize; 16];
-        let mut saved_count = 0;
-        let len = if rep.len() == needle.len() {
-            data.len()
-        } else {
-            for (slot, pos) in saved.iter_mut().zip(&mut rest) {
-                *slot = pos;
-                saved_count += 1;
-            }
-            let count = 1 + saved_count + rest.clone().count();
-            (data.len() - count * needle.len()).saturating_add(count.saturating_mul(rep.len()))
-        };
+        }
+        let count = hits.len();
+        let len = (data.len() - count * needle.len()).saturating_add(count.saturating_mul(rep.len()));
         Self::build(len, |out| {
             let mut cursor = 0;
-            let hits = saved[..saved_count].iter().copied().chain(rest);
-            for pos in core::iter::once(first).chain(hits) {
+            for pos in hits {
                 out.push(&data[cursor..pos]);
                 out.push(rep);
                 cursor = pos + needle.len();

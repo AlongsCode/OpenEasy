@@ -4,6 +4,14 @@
 
 ---
 
+## Beta 0.3.7 (2026-12-31)
+
+1. **修复 Exui 等 32 位支持库自定义属性（`UD_CUSTOMIZE`）弹窗点击崩溃/卡死问题**（`EasyLens` / `easy_fne_host`）：
+   - 将属性面板点击 `...` 触发自定义属性弹窗的逻辑改为 `defer_ui_task` 延迟执行，并在进入 `call_raw_modal` 模态前主动 `ReleaseCapture`，彻底消除 `WM_LBUTTONDOWN` 回调期间重入嵌套消息循环并重建属性网格导致的崩溃与卡死；
+   - 将 32 位沙盒宿主主窗口代理 `EasyCoreFneMainProxy` 升级为默认隐藏的可缩放带标题栏窗口（`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN`），在自定义属性调用期间自动检测外部编辑器进程（如 `ExuiAttributeEditor.exe`）通过 `SetParent` 嵌入的子窗口并居中显示、铺满客户区（不干扰普通独立模态弹窗，并消除顶部 30px 偏移黑边）；
+   - 拦截代理外框关闭按钮（`WM_SYSCOMMAND(SC_CLOSE)`）优先转发给内嵌编辑器正常取消，避免触发第三方插件把宿主关闭当成 IDE 退出而导致第二次点击失效；
+   - 适当放宽交互式设计态沙盒 JobObject 限额（`ActiveProcessLimit = 16`、`ProcessMemoryLimit = 1024MB`，探测沙盒保持严格不变），避免 MiniBlink 等内嵌渲染进程触发配额异常，并补齐平铺支持库目录（`libs/<stem>/<stem>.fne`）伴随文件运行期同步。
+
 ## Beta 0.3.6 (2026-12-31)
 
 1. **AlGUI 跨平台组件与 Android 宿主多项体验修复**（`AlGUI` / `lib-algui` / `tools/android-host`）：

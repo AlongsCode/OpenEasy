@@ -71,11 +71,15 @@ struct GitRepoStatus {
     bool                       is_repo = false;
     std::string                repo_root;
     std::string                branch;
+    std::string                head_commit;
     bool                       detached_head = false;
     std::string                upstream;
     int32_t                    ahead = 0;
     int32_t                    behind = 0;
     bool                       has_commits = false;
+    bool                       merge_in_progress = false;
+    bool                       rebase_in_progress = false;
+    int32_t                    conflict_count = 0;
     std::string                user_name;
     std::string                user_email;
     std::vector<GitFileStatus> files;
@@ -181,6 +185,27 @@ GitOpResult git_clone(const std::string& url,
                       const std::string& dest_dir_utf8,
                       const GitAuthCredential& cred = {},
                       const std::function<void(const std::string&)>& on_progress = {});
+
+// 冲突解决与一键同步（先拉后推，遇冲突自动中止推送并提示进入冲突解决）
+GitOpResult git_sync(const std::string& repo_root,
+                     const std::string& remote = "origin",
+                     const std::string& branch = {},
+                     bool set_upstream = false,
+                     const GitAuthCredential& cred = {});
+bool git_read_conflict_versions(const std::string& repo_root,
+                                const std::string& rel_path,
+                                std::string& out_base_utf8,
+                                std::string& out_ours_utf8,
+                                std::string& out_theirs_utf8);
+GitOpResult git_resolve_conflict_side(const std::string& repo_root,
+                                      const std::string& rel_path,
+                                      bool use_theirs);
+GitOpResult git_resolve_conflict_both(const std::string& repo_root,
+                                      const std::string& rel_path);
+GitOpResult git_abort_merge(const std::string& repo_root);
+GitOpResult git_checkout_commit_branch(const std::string& repo_root,
+                                       const std::string& commit_sha,
+                                       const std::string& local_branch_name);
 
 // 解析当前工程对应的工作目录（e26 为 .eproj 所在目录，.e 为文件所在目录）
 std::string resolve_project_git_workdir(const std::string& project_path_utf8);

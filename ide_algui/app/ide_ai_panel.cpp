@@ -5271,4 +5271,9 @@ std::unique_ptr<DialogSession> open_ai_settings_dialog(IdeApp& app, bool show) {
     return sess;
 }
 
+void reload_ai_panel_skills(IdeApp& app) {
+    if (!app.ai_panel) return;
+    reload_ai_workspace_knowledge(app, *app.ai_panel);
+}
+
 } // namespace easycore_ide

@@ -33,6 +33,9 @@ std::unique_ptr<DialogSession> open_git_publish_dialog(IdeApp& app, bool show = 
 // 打开「从 GitHub / Gitee 克隆并打开工程」对话框
 std::unique_ptr<DialogSession> open_git_clone_dialog(IdeApp& app, bool show = true);
 
+// 打开「上传仓库/成品模块至社区包管理审核（自动提 PR）」对话框
+std::unique_ptr<DialogSession> open_git_submit_pkg_dialog(IdeApp& app, bool show = true);
+
 // 退出前安全停止 Git 后台工作线程
 void shutdown_git_panel(IdeApp& app);
 

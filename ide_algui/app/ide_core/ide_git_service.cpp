@@ -271,7 +271,7 @@ bool is_safe_repo_rel_path(const std::string& repo_root, const std::string& rel_
 
 GitOpResult make_simple_git_result(bool launched, int32_t code,
                                    const std::vector<std::string>& lines,
-                                   const char* ok_msg, const char* fail_prefix) {
+                                   std::string_view ok_msg, std::string_view fail_prefix) {
     GitOpResult r;
     r.exit_code = code;
     r.output = join_lines(lines);
@@ -283,7 +283,7 @@ GitOpResult make_simple_git_result(bool launched, int32_t code,
     }
     r.ok = (code == 0);
     if (r.ok) {
-        r.summary = ok_msg;
+        r.summary = std::string(ok_msg);
     } else {
         r.error = r.output.empty() ? std::string(fail_prefix) : (std::string(fail_prefix) + "：" + r.output);
         r.summary = r.error;
@@ -471,6 +471,7 @@ GitRepoStatus git_query_status(const std::string& work_dir_utf8) {
         if (ln.starts_with("# branch.oid ")) {
             const std::string oid = trim_copy(ln.substr(13));
             st.has_commits = (oid != "(initial)" && !oid.empty());
+            if (st.has_commits) st.head_commit = oid;
         } else if (ln.starts_with("# branch.head ")) {
             const std::string head = trim_copy(ln.substr(14));
             if (head == "(detached)") {
@@ -545,6 +546,7 @@ GitRepoStatus git_query_status(const std::string& work_dir_utf8) {
                 fs_item.unstaged_code = 'U';
                 fs_item.conflicted = true;
                 fs_item.unstaged = true;
+                ++st.conflict_count;
                 st.files.push_back(std::move(fs_item));
             }
         } else if (ln.starts_with("? ") && ln.size() > 2) {
@@ -556,6 +558,22 @@ GitRepoStatus git_query_status(const std::string& work_dir_utf8) {
             fs_item.unstaged = true;
             st.files.push_back(std::move(fs_item));
         }
+    }
+
+    // 3. 检测是否处于合并/变基状态（兼容普通仓库与 worktree）
+    {
+        std::vector<std::string> gdir;
+        int32_t grc = -1;
+        fs::path git_dir = utf8_to_fs_path(st.repo_root) / ".git";
+        if (run_git_lines(st.repo_root, {"rev-parse", "--git-dir"}, gdir, grc) && grc == 0 && !gdir.empty()) {
+            const fs::path parsed = utf8_to_fs_path(trim_copy(gdir.front()));
+            git_dir = parsed.is_absolute() ? parsed : (utf8_to_fs_path(st.repo_root) / parsed);
+        }
+        std::error_code gec;
+        st.merge_in_progress = fs::is_regular_file(git_dir / "MERGE_HEAD", gec) && !gec;
+        gec.clear();
+        st.rebase_in_progress = (fs::is_directory(git_dir / "rebase-merge", gec) && !gec) ||
+                                (fs::is_directory(git_dir / "rebase-apply", gec) && !gec);
     }
 
     st.remotes = git_list_remotes(st.repo_root);
@@ -1055,6 +1073,178 @@ GitOpResult git_clone(const std::string& url,
     int32_t rc = -1;
     const bool ok = run_git_lines({}, {"clone", "--progress", u, dest_dir_utf8}, lines, rc, cred, on_progress);
     return make_simple_git_result(ok, rc, lines, "克隆仓库完成", "克隆仓库失败");
+}
+
+GitOpResult git_sync(const std::string& repo_root,
+                     const std::string& remote,
+                     const std::string& branch,
+                     bool set_upstream,
+                     const GitAuthCredential& cred) {
+    const std::string rname = remote.empty() ? "origin" : remote;
+    // 若已存在未解决冲突，直接阻止同步并提示
+    const GitRepoStatus before = git_query_status(repo_root);
+    if (before.conflict_count > 0) {
+        return {.ok = false,
+                .summary = "存在 " + std::to_string(before.conflict_count) + " 个未解决冲突，请先处理冲突后再同步",
+                .error = "存在未解决合并冲突"};
+    }
+    const GitOpResult pull_res = git_pull(repo_root, rname, branch, cred);
+    if (!pull_res.ok) {
+        const GitRepoStatus after_pull = git_query_status(repo_root);
+        if (after_pull.conflict_count > 0 || after_pull.merge_in_progress) {
+            return {.ok = false,
+                    .exit_code = pull_res.exit_code,
+                    .summary = "拉取产生 " + std::to_string(after_pull.conflict_count) + " 个合并冲突，请在下方列表解决冲突后再提交推送",
+                    .output = pull_res.output,
+                    .error = pull_res.error};
+        }
+        // 远端尚未建立该分支（首次推送场景）时允许继续尝试推送
+        if (!set_upstream) {
+            return pull_res;
+        }
+    }
+    const GitOpResult push_res = git_push(repo_root, rname, branch, set_upstream, cred);
+    if (!push_res.ok) return push_res;
+    return {.ok = true,
+            .exit_code = 0,
+            .summary = "同步完成（拉取 + 推送）",
+            .output = pull_res.output + (pull_res.output.empty() || push_res.output.empty() ? "" : "\n") + push_res.output};
+}
+
+bool git_read_conflict_versions(const std::string& repo_root,
+                                const std::string& rel_path,
+                                std::string& out_base_utf8,
+                                std::string& out_ours_utf8,
+                                std::string& out_theirs_utf8) {
+    out_base_utf8.clear();
+    out_ours_utf8.clear();
+    out_theirs_utf8.clear();
+    const bool b = git_show_file_at_ref(repo_root, ":1", rel_path, out_base_utf8);
+    const bool o = git_show_file_at_ref(repo_root, ":2", rel_path, out_ours_utf8);
+    const bool t = git_show_file_at_ref(repo_root, ":3", rel_path, out_theirs_utf8);
+    return b || o || t;
+}
+
+GitOpResult git_resolve_conflict_side(const std::string& repo_root,
+                                      const std::string& rel_path,
+                                      bool use_theirs) {
+    fs::path abs_path;
+    if (!is_safe_repo_rel_path(repo_root, rel_path, abs_path)) {
+        return {.ok = false, .summary = "无效的冲突文件路径：" + rel_path};
+    }
+    std::vector<std::string> lines;
+    int32_t rc = -1;
+    const std::string flag = use_theirs ? "--theirs" : "--ours";
+    bool ok = run_git_lines(repo_root, {"checkout", flag, "--", rel_path}, lines, rc);
+    if (!ok || rc != 0) {
+        // 兼容“一方修改、另一方删除”的冲突：若所选一侧已删除该文件，直接 git rm 标记解决
+        std::string probe;
+        const bool has_side = git_show_file_at_ref(repo_root, use_theirs ? ":3" : ":2", rel_path, probe);
+        if (!has_side) {
+            lines.clear();
+            ok = run_git_lines(repo_root, {"rm", "-f", "--", rel_path}, lines, rc);
+            return make_simple_git_result(
+                ok, rc, lines,
+                use_theirs ? "已采用远程删除并标记冲突解决" : "已采用本地删除并标记冲突解决",
+                "解决删除冲突失败");
+        }
+        return make_simple_git_result(ok, rc, lines, "", "检出冲突版本失败");
+    }
+    lines.clear();
+    ok = run_git_lines(repo_root, {"add", "--", rel_path}, lines, rc);
+    return make_simple_git_result(
+        ok, rc, lines,
+        use_theirs ? ("已采用远程版本并标记解决：" + rel_path) : ("已采用本地版本并标记解决：" + rel_path),
+        "标记冲突已解决失败");
+}
+
+GitOpResult git_resolve_conflict_both(const std::string& repo_root,
+                                      const std::string& rel_path) {
+    fs::path abs_path;
+    if (!is_safe_repo_rel_path(repo_root, rel_path, abs_path)) {
+        return {.ok = false, .summary = "无效的冲突文件路径：" + rel_path};
+    }
+    std::ifstream ifs(abs_path, std::ios::binary);
+    if (!ifs) {
+        return {.ok = false, .summary = "无法读取冲突文件：" + rel_path};
+    }
+    std::string raw((std::istreambuf_iterator<char>(ifs)), {});
+    ifs.close();
+
+    // 剥离 <<<<<<< / ||||||| / ======= / >>>>>>> 标记，同时保留本地与远程两侧内容
+    std::string out;
+    out.reserve(raw.size());
+    size_t pos = 0;
+    bool in_base_section = false;
+    bool saw_marker = false;
+    while (pos < raw.size()) {
+        size_t nl = raw.find('\n', pos);
+        const size_t end = (nl == std::string::npos) ? raw.size() : (nl + 1);
+        std::string_view line(raw.data() + pos, end - pos);
+        std::string_view trimmed = line;
+        while (!trimmed.empty() && (trimmed.back() == '\r' || trimmed.back() == '\n')) trimmed.remove_suffix(1);
+        if (trimmed.starts_with("<<<<<<<")) {
+            saw_marker = true;
+            in_base_section = false;
+        } else if (trimmed.starts_with("|||||||")) {
+            saw_marker = true;
+            in_base_section = true;
+        } else if (trimmed == "=======") {
+            saw_marker = true;
+            in_base_section = false;
+        } else if (trimmed.starts_with(">>>>>>>")) {
+            saw_marker = true;
+            in_base_section = false;
+        } else if (!in_base_section) {
+            out.append(line.data(), line.size());
+        }
+        pos = end;
+    }
+    if (!saw_marker) {
+        // 若工作区文件无冲突标记（例如二方冲突已被改写），回退拼接 :2 + :3
+        std::string base, ours, theirs;
+        if (git_read_conflict_versions(repo_root, rel_path, base, ours, theirs) && (!ours.empty() || !theirs.empty())) {
+            out = ours;
+            if (!out.empty() && out.back() != '\n' && !theirs.empty()) out.push_back('\n');
+            out += theirs;
+        }
+    }
+    {
+        std::ofstream ofs(abs_path, std::ios::binary | std::ios::trunc);
+        if (!ofs) return {.ok = false, .summary = "写回合并内容失败：" + rel_path};
+        ofs.write(out.data(), static_cast<std::streamsize>(out.size()));
+    }
+    std::vector<std::string> lines;
+    int32_t rc = -1;
+    const bool ok = run_git_lines(repo_root, {"add", "--", rel_path}, lines, rc);
+    return make_simple_git_result(ok, rc, lines, "已保留双方内容并标记解决：" + rel_path, "标记冲突已解决失败");
+}
+
+GitOpResult git_abort_merge(const std::string& repo_root) {
+    const GitRepoStatus st = git_query_status(repo_root);
+    std::vector<std::string> lines;
+    int32_t rc = -1;
+    if (st.rebase_in_progress) {
+        const bool ok = run_git_lines(repo_root, {"rebase", "--abort"}, lines, rc);
+        return make_simple_git_result(ok, rc, lines, "已中止变基并恢复工作区", "中止变基失败");
+    }
+    const bool ok = run_git_lines(repo_root, {"merge", "--abort"}, lines, rc);
+    return make_simple_git_result(ok, rc, lines, "已中止合并并恢复合并前状态", "中止合并失败");
+}
+
+GitOpResult git_checkout_commit_branch(const std::string& repo_root,
+                                       const std::string& commit_sha,
+                                       const std::string& local_branch_name) {
+    const std::string sha = trim_copy(commit_sha);
+    if (sha.empty()) return {.ok = true, .exit_code = 0, .summary = "未指定锁定提交"};
+    std::vector<std::string> lines;
+    int32_t rc = -1;
+    const std::string br = trim_copy(local_branch_name);
+    const std::vector<std::string> args = br.empty()
+        ? std::vector<std::string>{"checkout", "--detach", sha}
+        : std::vector<std::string>{"checkout", "-B", br, sha};
+    const bool ok = run_git_lines(repo_root, args, lines, rc);
+    return make_simple_git_result(ok, rc, lines, "已检出审核锁定的提交 " + sha.substr(0, std::min<size_t>(8, sha.size())), "检出指定提交失败");
 }
 
 std::string resolve_project_git_workdir(const std::string& project_path_utf8) {

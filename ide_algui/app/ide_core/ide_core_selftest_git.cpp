@@ -226,12 +226,190 @@ void run_core_tests_git(CoreTestContext& ctx) {
             }
             ctx.req(git_e2e_ok,
                     "本地 Git 全链路（初始化/提交/HEAD读取/回滚/历史还原/分支/双远程一键双推）");
+
+            // 3b. 真实合并冲突检测、三方版本读取、保留双方/单边解决、中止合并与指定 Commit SHA 检出
+            {
+                const std::string repo_s = fs_path_to_utf8(repo_dir);
+                const std::string base_sha = git_query_status(repo_s).head_commit;
+                // 创建分支并制造同一行冲突
+                const auto c_br = git_create_branch(repo_s, "feat/conflict-branch", true);
+                write_test_file(main_ez, ".版本 2\n.程序集 主程序\n调试输出 (“远程分支改动”)\n");
+                (void)git_stage_all(repo_s);
+                const auto c_cm1 = git_commit(repo_s, "分支修改同行");
+
+                (void)git_checkout_branch(repo_s, "main");
+                write_test_file(main_ez, ".版本 2\n.程序集 主程序\n调试输出 (“本地主干改动”)\n");
+                (void)git_stage_all(repo_s);
+                const auto c_cm2 = git_commit(repo_s, "主干修改同行");
+
+                // 触发真实合并冲突
+                int32_t mrc1 = 0;
+                const char* merge_argv[] = {"merge", "feat/conflict-branch", nullptr};
+                (void)ec_process_run_capture(git_exe.c_str(), merge_argv, repo_s.c_str(), nullptr, nullptr, &mrc1);
+
+                const auto st_conf = git_query_status(repo_s);
+                std::string c_base, c_ours, c_theirs;
+                const bool read_conf_ok = git_read_conflict_versions(repo_s, "主程序.ez", c_base, c_ours, c_theirs);
+                const auto res_both = git_resolve_conflict_both(repo_s, "主程序.ez");
+                std::string after_both;
+                {
+                    std::ifstream rf(main_ez, std::ios::binary);
+                    after_both.assign((std::istreambuf_iterator<char>(rf)), {});
+                }
+                const auto st_after_both = git_query_status(repo_s);
+                const auto abort_r = git_abort_merge(repo_s);
+                const auto st_after_abort = git_query_status(repo_s);
+
+                // 二次触发冲突并测试采用远程(Theirs) + 检出锁定 Commit SHA
+                int32_t mrc2 = 0;
+                (void)ec_process_run_capture(git_exe.c_str(), merge_argv, repo_s.c_str(), nullptr, nullptr, &mrc2);
+                const auto res_theirs = git_resolve_conflict_side(repo_s, "主程序.ez", true);
+                std::string after_theirs;
+                {
+                    std::ifstream rf(main_ez, std::ios::binary);
+                    after_theirs.assign((std::istreambuf_iterator<char>(rf)), {});
+                }
+                const auto abort_r2 = git_abort_merge(repo_s);
+                const auto lock_co = git_checkout_commit_branch(repo_s, base_sha, "registry-lock-test");
+                const auto st_locked = git_query_status(repo_s);
+
+                const bool conflict_ok =
+                    c_br.ok && c_cm1.ok && c_cm2.ok && mrc1 != 0 &&
+                    st_conf.merge_in_progress && st_conf.conflict_count == 1 && st_conf.head_commit.size() == 40 &&
+                    read_conf_ok && c_ours.find("本地主干改动") != std::string::npos &&
+                    c_theirs.find("远程分支改动") != std::string::npos &&
+                    res_both.ok && after_both.find("<<<<<<<") == std::string::npos &&
+                    after_both.find("本地主干改动") != std::string::npos &&
+                    after_both.find("远程分支改动") != std::string::npos &&
+                    st_after_both.conflict_count == 0 &&
+                    abort_r.ok && !st_after_abort.merge_in_progress &&
+                    mrc2 != 0 && res_theirs.ok &&
+                    after_theirs.find("远程分支改动") != std::string::npos &&
+                    after_theirs.find("本地主干改动") == std::string::npos &&
+                    abort_r2.ok && lock_co.ok && st_locked.head_commit == base_sha;
+                if (!conflict_ok) {
+                    std::printf("  [diag git conflict] mrc1=%d merge=%d conf=%d sha=%zu read=%d both=%d conf_after=%d abort=%d/%d theirs=%d lock=%d(%s==%s)\n",
+                                mrc1, st_conf.merge_in_progress, st_conf.conflict_count, st_conf.head_commit.size(),
+                                read_conf_ok, res_both.ok, st_after_both.conflict_count,
+                                abort_r.ok, st_after_abort.merge_in_progress, res_theirs.ok,
+                                lock_co.ok, st_locked.head_commit.c_str(), base_sha.c_str());
+                }
+                ctx.req(conflict_ok,
+                        "Git 冲突检测/三方版本读取/保留双方与单边解决/中止合并/锁定 Commit 检出");
+            }
         } else {
             ctx.req(true, "本地 Git 环境未安装（跳过本地 Git CLI 端到端测试）");
         }
     } catch (const std::exception& e) {
         std::printf("  [diag git e2e exception] %s\n", e.what());
         ctx.req(false, "本地 Git 全链路（发生异常）");
+    }
+
+    // 3c. 社区包管理注册表：SHA-256 校验、清单版本合并、自动 Fork+PR 提交流程与本地索引读取
+    {
+        const fs::path sha_file = ctx.tmp / "sha256_vector.bin";
+        write_test_file(sha_file, "abc");
+        std::string hex;
+        uint64_t fsz = 0;
+        std::string serr;
+        const bool sha_ok = compute_file_sha256_hex(fs_path_to_utf8(sha_file), hex, fsz, serr);
+        const bool id_ok = (sanitize_registry_pkg_id("My_HTTP.Mod v2!") == "my_http-mod-v2");
+
+        GitRegistrySubmission v1;
+        v1.id = "demo-mod";
+        v1.display_name = "示例模块";
+        v1.kind = "compiled-module";
+        v1.version = "1.0.0";
+        v1.description = "第一版";
+        v1.license = "MIT";
+        v1.category = "模块";
+        v1.repo_url = "https://github.com/along-gh/demo-mod";
+        v1.owner = "along-gh";
+        v1.commit_sha = "0123456789abcdef0123456789abcdef01234567";
+        v1.entry_path = "dist/demo.ec";
+        v1.artifact_url = "https://github.com/along-gh/demo-mod/releases/download/v1.0.0/demo.ec";
+        v1.artifact_sha256 = hex;
+        v1.artifact_size = fsz;
+
+        const std::string m1 = build_registry_manifest_json(v1);
+        GitRegistrySubmission v2 = v1;
+        v2.version = "1.1.0";
+        v2.description = "第二版更新";
+        v2.commit_sha = "fedcba9876543210fedcba9876543210fedcba98";
+        v2.skill_url = derive_immutable_raw_url("https://gitee.com/along-gh/demo-mod.git", v2.commit_sha, "SKILL.md");
+        v2.skill_sha256 = hex;
+        const std::string m2 = build_registry_manifest_json(v2, m1);
+
+        // 本地 SKILL.md 安装与路径推导测试
+        const fs::path src_skill = ctx.tmp / "SKILL.md";
+        const fs::path fake_cfg  = ctx.tmp / "fake_ai_cfg";
+        write_test_file(src_skill, "---\nname: mod-demo-mod\ndescription: demo\n---\n# Demo\n");
+        std::string installed_sk, sk_err;
+        const bool sk_local_ok = install_local_skill_md(
+            fs_path_to_utf8(src_skill), "mod-demo-mod", installed_sk, sk_err, fs_path_to_utf8(fake_cfg));
+        const bool raw_url_ok = (v2.skill_url ==
+            "https://gitee.com/along-gh/demo-mod/raw/fedcba9876543210fedcba9876543210fedcba98/SKILL.md");
+
+        bool saw_fork = false, saw_put = false, saw_pr = false;
+        const GitHttpTransportFn mock_reg = [&](const GitHttpRequest& req) -> GitHttpResponse {
+            if (req.method == "GET" && req.url == "https://api.github.com/repos/AlongsCode/OpenEasy-Registry") {
+                return {200, R"({"default_branch":"main"})", ""};
+            }
+            if (req.method == "GET" && req.url.find("/contents/packages/modules/along-gh--demo-mod.json") != std::string::npos) {
+                return {404, R"({"message":"Not Found"})", ""};
+            }
+            if (req.method == "POST" && req.url == "https://api.github.com/repos/AlongsCode/OpenEasy-Registry/forks") {
+                saw_fork = true;
+                return {202, R"({"name":"OpenEasy-Registry"})", ""};
+            }
+            if (req.method == "POST" && req.url == "https://api.github.com/repos/along-gh/OpenEasy-Registry/merge-upstream") {
+                return {200, R"({"message":"Successfully fetched and fast-forwarded"})", ""};
+            }
+            if (req.method == "GET" && req.url == "https://api.github.com/repos/along-gh/OpenEasy-Registry/git/ref/heads/main") {
+                return {200, R"({"object":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})", ""};
+            }
+            if (req.method == "POST" && req.url == "https://api.github.com/repos/along-gh/OpenEasy-Registry/git/refs") {
+                return {201, R"({"ref":"refs/heads/submit-test"})", ""};
+            }
+            if (req.method == "PUT" && req.url.find("https://api.github.com/repos/along-gh/OpenEasy-Registry/contents/packages/modules/along-gh--demo-mod.json") == 0) {
+                saw_put = true;
+                return {201, R"({"content":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}})", ""};
+            }
+            if (req.method == "POST" && req.url == "https://api.github.com/repos/AlongsCode/OpenEasy-Registry/pulls") {
+                saw_pr = true;
+                return {201, R"({"html_url":"https://github.com/AlongsCode/OpenEasy-Registry/pull/42"})", ""};
+            }
+            return {404, R"({"message":"unexpected mock route"})", "404"};
+        };
+
+        GitHostAccount dev_acc;
+        dev_acc.kind = GitHostKind::GitHub;
+        dev_acc.username = "along-gh";
+        dev_acc.token = "ghp_mock_token";
+        dev_acc.connected = true;
+        std::string pr_url, pr_err;
+        const bool pr_ok = submit_registry_pr(dev_acc, v2, pr_url, pr_err, mock_reg);
+
+        // 本地回退社区索引解析测试
+        const fs::path local_idx = ctx.tmp / "community-index-test.json";
+        write_test_file(local_idx, R"({"schema":1,"packages":[{"id":"demo-mod","display_name":"示例模块","kind":"compiled-module","version":"1.1.0","author":"along-gh","owner":"along-gh","repo_url":"https://github.com/along-gh/demo-mod","commit_sha":"fedcba9876543210fedcba9876543210fedcba98","artifact_url":"https://example.com/demo.ec","artifact_sha256":"BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD","artifact_size":3}]})");
+        std::vector<CommunityRegistryEntry> entries;
+        std::string src_used, idx_err;
+        const GitHttpTransportFn fail_net = [](const GitHttpRequest&) -> GitHttpResponse {
+            return {503, "", "offline"};
+        };
+        const bool idx_ok = fetch_community_registry_index(
+            true, fs_path_to_utf8(local_idx), entries, src_used, idx_err, fail_net);
+
+        ctx.req(sha_ok && hex == "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD" && fsz == 3 &&
+                    id_ok && raw_url_ok && sk_local_ok && fs::exists(utf8_to_fs_path(installed_sk)) &&
+                    m2.find("\"1.0.0\"") != std::string::npos && m2.find("\"1.1.0\"") != std::string::npos &&
+                    m2.find("\"skill_url\"") != std::string::npos &&
+                    m2.find("\"latest\": \"1.1.0\"") != std::string::npos &&
+                    pr_ok && saw_fork && saw_put && saw_pr &&
+                    pr_url == "https://github.com/AlongsCode/OpenEasy-Registry/pull/42" &&
+                    idx_ok && entries.size() == 1 && entries[0].id == "demo-mod" && entries[0].artifact_size == 3,
+                "社区注册表 SHA-256 摘要/多版本清单合并/Fork 自动提 PR/本地索引回退与 AI 技能安装");
     }
 
     // 4. e26 目录保存孤儿 .ez 清理回归（重命名/合并拆分文件后不再残留重名定义）

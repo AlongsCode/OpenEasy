@@ -1,0 +1,31 @@
+name: Verify Registry Submission PR
+
+on:
+  pull_request:
+    paths:
+      - 'packages/**/*.json'
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Detect changed manifests
+        id: changed
+        run: |
+          FILES=$(git diff --name-only --diff-filter=AM origin/${{ github.base_ref }}...HEAD -- 'packages/**/*.json' | tr '\n' ' ')
+          echo "files=$FILES" >> "$GITHUB_OUTPUT"
+      - name: Validate manifest schema, anti-impersonation, immutable history, and SHA-256
+        if: steps.changed.outputs.files != ''
+        run: |
+          python3 scripts/registry_tool.py verify \
+            --pr-author "${{ github.event.pull_request.user.login }}" \
+            --packages-root packages \
+            --base-ref "origin/${{ github.base_ref }}" \
+            --online \
+            ${{ steps.changed.outputs.files }}

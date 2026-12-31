@@ -29,6 +29,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <commdlg.h>
 #include <shellapi.h>
 #endif
 
@@ -89,8 +90,18 @@ struct IdeGitPanelState {
     alg_widget row_sync = 0;
     alg_widget btn_pull = 0;
     alg_widget btn_push = 0;
+    alg_widget btn_sync = 0;
     alg_widget btn_dual_push = 0;
+
+    alg_widget row_publish = 0;
     alg_widget btn_publish = 0;
+    alg_widget btn_submit_pkg = 0;
+
+    alg_widget banner_conflict = 0;
+    alg_widget lbl_conflict = 0;
+    alg_widget btn_conf_ours_all = 0;
+    alg_widget btn_conf_theirs_all = 0;
+    alg_widget btn_conf_abort = 0;
 
     alg_widget row_tabs = 0;
     alg_widget btn_tab_changes = 0;
@@ -239,12 +250,19 @@ void style_git_btn(alg_widget btn, bool lt, bool primary = false, bool active = 
         fg  = lt ? alg_color{34, 38, 52, 255}    : alg_color{226, 230, 242, 255};
         bd  = lt ? alg_color{204, 208, 222, 255} : alg_color{72, 74, 88, 255};
     }
+    const alg_color dbg = lt ? alg_color{236, 238, 244, 255} : alg_color{38, 40, 48, 255};
+    const alg_color dfg = lt ? alg_color{158, 164, 180, 255} : alg_color{106, 110, 126, 255};
+    const alg_color dbd = lt ? alg_color{218, 222, 232, 255} : alg_color{54, 56, 66, 255};
     alg_widget_set_style_color(btn, ALG_STYLE_BACKGROUND, bg, ALG_STATE_NORMAL);
     alg_widget_set_style_color(btn, ALG_STYLE_BACKGROUND, hbg, ALG_STATE_HOVER);
     alg_widget_set_style_color(btn, ALG_STYLE_BACKGROUND, pbg, ALG_STATE_PRESSED);
+    alg_widget_set_style_color(btn, ALG_STYLE_BACKGROUND, dbg, ALG_STATE_DISABLED);
     alg_widget_set_style_color_all(btn, ALG_STYLE_TEXT_COLOR, fg);
+    alg_widget_set_style_color(btn, ALG_STYLE_TEXT_COLOR, dfg, ALG_STATE_DISABLED);
     alg_widget_set_style_color_all(btn, ALG_STYLE_BORDER_COLOR, bd);
+    alg_widget_set_style_color(btn, ALG_STYLE_BORDER_COLOR, dbd, ALG_STATE_DISABLED);
     alg_widget_set_style_number(btn, ALG_STYLE_BORDER_WIDTH, primary ? 0.0f : 1.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(btn, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STATE_DISABLED);
     alg_widget_set_style_number(btn, ALG_STYLE_BORDER_RADIUS, 4.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(btn, ALG_STYLE_PADDING_X, 6.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(btn, ALG_STYLE_PADDING_Y, 0.0f, ALG_STYLE_ANY_STATE);
@@ -336,15 +354,24 @@ void open_git_working_diff_for_file(IdeGitPanelState& st, const core::GitFileSta
     const std::string repo = st.status.repo_root;
     const std::string rel = f.path;
     const bool untracked = f.untracked;
+    const bool conflicted = f.conflicted;
     const bool staged_only = f.staged && !f.unstaged;
     const bool has_commits = st.status.has_commits;
     auto shared_st = st.app->git_panel;
-    enqueue_git_bg(shared_st, [shared_st, repo, rel, untracked, staged_only, has_commits]() {
+    enqueue_git_bg(shared_st, [shared_st, repo, rel, untracked, conflicted, staged_only, has_commits]() {
         std::string left_text;
         std::string right_text;
         std::string left_lbl = "HEAD (上次提交)";
         std::string right_lbl = "工作区 (当前修改)";
-        if (untracked) {
+        if (conflicted) {
+            std::string base_text;
+            (void)core::git_read_conflict_versions(repo, rel, base_text, right_text, left_text);
+            if (right_text.empty()) {
+                right_text = read_file_utf8_best_effort(core::utf8_to_fs_path(repo) / core::utf8_to_fs_path(rel));
+            }
+            left_lbl = "远程传入 (Theirs · :3)";
+            right_lbl = "本地当前 (Ours · :2，右侧修改将自动标记已解决)";
+        } else if (untracked) {
             left_lbl = "(新文件 · 未跟踪)";
             right_text = read_file_utf8_best_effort(core::utf8_to_fs_path(repo) / core::utf8_to_fs_path(rel));
         } else if (staged_only) {
@@ -358,21 +385,54 @@ void open_git_working_diff_for_file(IdeGitPanelState& st, const core::GitFileSta
             right_text = read_file_utf8_best_effort(core::utf8_to_fs_path(repo) / core::utf8_to_fs_path(rel));
         }
 
-        post_to_ui(shared_st, [repo, rel, untracked, staged_only, left_lbl, right_lbl,
+        post_to_ui(shared_st, [repo, rel, untracked, conflicted, staged_only, left_lbl, right_lbl,
                                left_text = std::move(left_text),
                                right_text = std::move(right_text)](IdeGitPanelState& s) mutable {
             if (!s.app) return;
             IdeApp& app = *s.app;
             DiffTabRequest req;
-            req.key = "diff:git:wt:" + rel;
-            req.tab_title = "差异: " + core::fs_path_to_utf8(core::utf8_to_fs_path(rel).filename());
+            req.key = (conflicted ? "diff:git:conflict:" : "diff:git:wt:") + rel;
+            req.tab_title = (conflicted ? "冲突: " : "差异: ") + core::fs_path_to_utf8(core::utf8_to_fs_path(rel).filename());
             req.left_label = left_lbl + "  ·  " + rel;
             req.right_label = right_lbl + "  ·  " + rel;
             req.left_text = std::move(left_text);
             req.right_text = std::move(right_text);
             req.side_by_side = true;
 
-            if (!staged_only && !untracked) {
+            if (conflicted) {
+                req.on_apply_right_text = [&app, repo, rel](const std::string& next_utf8) -> bool {
+                    const fs::path abs_p = core::utf8_to_fs_path(repo) / core::utf8_to_fs_path(rel);
+                    if (!write_file_utf8_atomic(abs_p, next_utf8)) {
+                        show_ide_toast(app, "写回解决后的文件失败", 3);
+                        return false;
+                    }
+                    (void)core::git_stage_file(repo, rel);
+                    reload_ide_after_working_tree_change(app, repo, rel);
+                    refresh_git_panel_status(app, false);
+                    show_ide_toast(app, "已应用冲突块并标记为已解决");
+                    return true;
+                };
+                req.on_revert_whole_file = [&app, repo, rel]() {
+                    open_ide_confirm_dialog(
+                        app, "采用远程传入版本 (Theirs)",
+                        "确定整文件采用远程传入版本来覆盖「" + rel + "」并标记冲突已解决吗？",
+                        "采用远程", "取消",
+                        [&app, repo, rel]() {
+                            auto gp = app.git_panel;
+                            enqueue_git_bg(gp, [gp, repo, rel]() {
+                                const auto r = core::git_resolve_conflict_side(repo, rel, true);
+                                post_to_ui(gp, [r, repo, rel](IdeGitPanelState& s2) {
+                                    if (!s2.app) return;
+                                    show_ide_toast(*s2.app, r.summary.c_str(), r.ok ? 1 : 3);
+                                    if (r.ok) {
+                                        reload_ide_after_working_tree_change(*s2.app, repo, rel);
+                                        refresh_git_panel_status(*s2.app, false);
+                                    }
+                                });
+                            });
+                        });
+                };
+            } else if (!staged_only && !untracked) {
                 req.on_apply_right_text = [&app, repo, rel](const std::string& next_utf8) -> bool {
                     const fs::path abs_p = core::utf8_to_fs_path(repo) / core::utf8_to_fs_path(rel);
                     if (!write_file_utf8_atomic(abs_p, next_utf8)) {
@@ -512,8 +572,31 @@ void sync_git_panel_ui(IdeGitPanelState& st) {
             alg_widget_set_text(st.btn_push, lbl.c_str());
             alg_widget_set_enabled(st.btn_push, st.status.remotes.empty() ? 0 : 1);
         }
+        if (st.btn_sync) {
+            std::string lbl = "同步";
+            if (st.status.ahead > 0 || st.status.behind > 0) {
+                lbl += " ↑" + std::to_string(st.status.ahead) + "↓" + std::to_string(st.status.behind);
+            }
+            alg_widget_set_text(st.btn_sync, lbl.c_str());
+            alg_widget_set_enabled(st.btn_sync, st.status.remotes.empty() ? 0 : 1);
+        }
         if (st.btn_dual_push) {
             alg_widget_set_visible(st.btn_dual_push, st.status.remotes.size() >= 2 ? 1 : 0);
+        }
+
+        // 合并冲突处理条
+        const bool in_conflict = (st.status.conflict_count > 0 || st.status.merge_in_progress || st.status.rebase_in_progress);
+        if (st.banner_conflict) alg_widget_set_visible(st.banner_conflict, in_conflict ? 1 : 0);
+        if (st.lbl_conflict && in_conflict) {
+            std::string ct;
+            if (st.status.conflict_count > 0) {
+                ct = "存在 " + std::to_string(st.status.conflict_count) + " 个合并冲突：双击对比或右键选保留方";
+            } else if (st.status.rebase_in_progress) {
+                ct = "变基进行中：冲突已清空，可继续或中止";
+            } else {
+                ct = "合并冲突已全部解决：请填写说明后点击「提交」完成合并";
+            }
+            alg_widget_set_text(st.lbl_conflict, ct.c_str());
         }
 
         // 子页签切换
@@ -572,15 +655,22 @@ void sync_git_panel_ui(IdeGitPanelState& st) {
     }
 }
 
-void trigger_git_refresh_internal(IdeApp& app, bool reload_commits) {
+void trigger_git_refresh_internal(IdeApp& app, bool reload_commits, bool fetch_remote = false) {
     auto st = app.git_panel;
     if (!st || !st->alive.load(std::memory_order_acquire)) return;
     const std::string wd = core::resolve_project_git_workdir(app.project_doc.path_utf8);
     st->cached_workdir = wd;
     st->accounts = core::load_git_accounts();
+    const core::GitAccountStore accts = st->accounts;
 
-    enqueue_git_bg(st, [st, wd, reload_commits]() {
+    enqueue_git_bg(st, [st, wd, reload_commits, fetch_remote, accts]() {
         core::GitRepoStatus res = core::git_query_status(wd);
+        if (fetch_remote && res.is_repo && !res.remotes.empty()) {
+            const auto& rm = res.remotes.front();
+            const auto cred = core::resolve_git_credential_for_url(accts, rm.fetch_url);
+            (void)core::git_fetch(res.repo_root, rm.name, cred);
+            res = core::git_query_status(wd);
+        }
         std::vector<core::GitBranchInfo> branches;
         std::vector<core::GitCommitInfo> commits;
         if (res.is_repo) {
@@ -695,10 +785,10 @@ void trigger_git_commit_now(IdeGitPanelState& st) {
 }
 
 void trigger_git_sync_op(IdeGitPanelState& st, int op_kind, const std::string& specific_remote = {}) {
-    // op_kind: 0=pull, 1=push, 2=dual_push
+    // op_kind: 0=pull, 1=push, 2=dual_push, 3=sync(pull+push)
     if (!st.app || !st.status.is_repo) return;
     if (st.status.remotes.empty()) {
-        show_ide_toast(*st.app, "尚未关联远程仓库，请先点击「发布」创建或绑定仓库", 2);
+        show_ide_toast(*st.app, "尚未关联远程仓库，请先点击「发布仓库…」创建或绑定仓库", 2);
         return;
     }
     const std::string repo = st.status.repo_root;
@@ -712,7 +802,8 @@ void trigger_git_sync_op(IdeGitPanelState& st, int op_kind, const std::string& s
     const bool has_upstream = !st.status.upstream.empty();
 
     set_git_busy(st, true, op_kind == 0 ? "正在拉取远程更新…"
-                          : op_kind == 2 ? "正在同步推送到全部远程…" : "正在推送到远程仓库…");
+                          : op_kind == 2 ? "正在同步推送到全部远程…"
+                          : op_kind == 3 ? "正在同步（拉取并推送）…" : "正在推送到远程仓库…");
     auto shared_st = st.app->git_panel;
     enqueue_git_bg(shared_st, [shared_st, op_kind, repo, remote, remote_url, branch, has_upstream, accts]() {
         core::GitOpResult res;
@@ -722,6 +813,9 @@ void trigger_git_sync_op(IdeGitPanelState& st, int op_kind, const std::string& s
         } else if (op_kind == 1) {
             const auto cred = core::resolve_git_credential_for_url(accts, remote_url);
             res = core::git_push(repo, remote, branch, !has_upstream, cred);
+        } else if (op_kind == 3) {
+            const auto cred = core::resolve_git_credential_for_url(accts, remote_url);
+            res = core::git_sync(repo, remote, branch, !has_upstream, cred);
         } else {
             res = core::git_push_all_remotes(repo, branch, [&accts](std::string_view url) {
                 return core::resolve_git_credential_for_url(accts, url);
@@ -733,7 +827,7 @@ void trigger_git_sync_op(IdeGitPanelState& st, int op_kind, const std::string& s
             log_out(*s.app, res.ok ? ALG_CONSOLE_INFO : ALG_CONSOLE_ERROR,
                     "[Git] " + res.summary + (res.output.empty() ? "" : ("\n" + res.output)));
             show_ide_toast(*s.app, res.summary.c_str(), res.ok ? 1 : 3);
-            if (res.ok && op_kind == 0) {
+            if (res.ok && (op_kind == 0 || op_kind == 3)) {
                 reload_ide_after_working_tree_change(*s.app, repo, {});
             }
             refresh_git_panel_status(*s.app, true);
@@ -771,9 +865,68 @@ void show_git_change_context_menu(IdeGitPanelState& st, int32_t row, float x, fl
     alg_widget m = prepare_context_menu(app);
     if (!m) return;
 
-    ctx_menu_add(app, -1, "对比差异 (Diff)", "", 0, [&app, f]() {
+    ctx_menu_add(app, -1, f.conflicted ? "对比冲突 (远程 vs 本地)" : "对比差异 (Diff)", "", 0, [&app, f]() {
         if (app.git_panel) open_git_working_diff_for_file(*app.git_panel, f);
     });
+    if (f.conflicted) {
+        ctx_menu_add(app, -1, "采用本地版本 (Ours) 并标记解决", "", 0, [&app, f]() {
+            if (!app.git_panel) return;
+            auto gp = app.git_panel;
+            const std::string repo = gp->status.repo_root;
+            enqueue_git_bg(gp, [gp, repo, p = f.path]() {
+                const auto r = core::git_resolve_conflict_side(repo, p, false);
+                post_to_ui(gp, [r, repo, p](IdeGitPanelState& s) {
+                    if (!s.app) return;
+                    show_ide_toast(*s.app, r.summary.c_str(), r.ok ? 1 : 3);
+                    if (r.ok) reload_ide_after_working_tree_change(*s.app, repo, p);
+                    refresh_git_panel_status(*s.app, false);
+                });
+            });
+        });
+        ctx_menu_add(app, -1, "采用远程版本 (Theirs) 并标记解决", "", 0, [&app, f]() {
+            if (!app.git_panel) return;
+            auto gp = app.git_panel;
+            const std::string repo = gp->status.repo_root;
+            enqueue_git_bg(gp, [gp, repo, p = f.path]() {
+                const auto r = core::git_resolve_conflict_side(repo, p, true);
+                post_to_ui(gp, [r, repo, p](IdeGitPanelState& s) {
+                    if (!s.app) return;
+                    show_ide_toast(*s.app, r.summary.c_str(), r.ok ? 1 : 3);
+                    if (r.ok) reload_ide_after_working_tree_change(*s.app, repo, p);
+                    refresh_git_panel_status(*s.app, false);
+                });
+            });
+        });
+        ctx_menu_add(app, -1, "保留双方内容并标记解决", "", 0, [&app, f]() {
+            if (!app.git_panel) return;
+            auto gp = app.git_panel;
+            const std::string repo = gp->status.repo_root;
+            enqueue_git_bg(gp, [gp, repo, p = f.path]() {
+                const auto r = core::git_resolve_conflict_both(repo, p);
+                post_to_ui(gp, [r, repo, p](IdeGitPanelState& s) {
+                    if (!s.app) return;
+                    show_ide_toast(*s.app, r.summary.c_str(), r.ok ? 1 : 3);
+                    if (r.ok) reload_ide_after_working_tree_change(*s.app, repo, p);
+                    refresh_git_panel_status(*s.app, false);
+                });
+            });
+        });
+        ctx_menu_add(app, -1, "标记当前文件为已解决 (git add)", "", 0, [&app, f]() {
+            if (!app.git_panel) return;
+            auto gp = app.git_panel;
+            const std::string repo = gp->status.repo_root;
+            enqueue_git_bg(gp, [gp, repo, p = f.path]() {
+                const auto r = core::git_stage_file(repo, p);
+                post_to_ui(gp, [r](IdeGitPanelState& s) {
+                    if (s.app) {
+                        show_ide_toast(*s.app, r.ok ? "已标记冲突解决" : r.summary.c_str(), r.ok ? 1 : 3);
+                        refresh_git_panel_status(*s.app, false);
+                    }
+                });
+            });
+        });
+        algui_menu_add_separator(m, -1);
+    }
     if (!f.staged || f.unstaged) {
         ctx_menu_add(app, -1, "暂存此文件 (+)", "", 0, [&app, f]() {
             if (!app.git_panel) return;
@@ -921,8 +1074,29 @@ void mount_git_panel(IdeApp& app) {
     algui::layout_item(st->row_sync).height(24.0f).flex_shrink(0.0f);
     st->btn_pull = make_btn(st->row_sync, "拉取", 0.0f);
     st->btn_push = make_btn(st->row_sync, "推送", 0.0f);
-    st->btn_dual_push = make_btn(st->row_sync, "双推", 44.0f);
-    st->btn_publish = make_btn(st->row_sync, "发布…", 48.0f);
+    st->btn_sync = make_btn(st->row_sync, "同步", 0.0f);
+    st->btn_dual_push = make_btn(st->row_sync, "双推", 42.0f);
+
+    // 发布与包市场投稿行
+    st->row_publish = algui::row(algui::Ui(st->repo_area)).gap(4.0f).align_items(ALGUI_ALIGN_CENTER).handle();
+    algui::layout_item(st->row_publish).height(24.0f).flex_shrink(0.0f);
+    st->btn_publish = make_btn(st->row_publish, "发布仓库…", 0.0f);
+    st->btn_submit_pkg = make_btn(st->row_publish, "提交包审核…", 0.0f);
+
+    // 合并冲突提示与一键解决卡（仅存在冲突/合并/变基时显示）
+    st->banner_conflict = algui::column(algui::Ui(st->repo_area)).gap(5.0f).padding(7.0f, 6.0f, 7.0f, 6.0f).handle();
+    algui::layout_item(st->banner_conflict).height(64.0f).flex_shrink(0.0f);
+    alg_widget_set_style_number(st->banner_conflict, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(st->banner_conflict, ALG_STYLE_BORDER_RADIUS, 5.0f, ALG_STYLE_ANY_STATE);
+    st->lbl_conflict = alg_label_create(st->banner_conflict, &kZeroRect, "存在合并冲突");
+    alg_widget_set_font_size(st->lbl_conflict, 11.0f);
+    algui::layout_item(st->lbl_conflict).height(20.0f).flex_shrink(0.0f);
+    alg_widget conf_row = algui::row(algui::Ui(st->banner_conflict)).gap(4.0f).handle();
+    algui::layout_item(conf_row).height(22.0f).flex_shrink(0.0f);
+    st->btn_conf_ours_all = make_btn(conf_row, "全用本地", 0.0f, 22.0f);
+    st->btn_conf_theirs_all = make_btn(conf_row, "全用远程", 0.0f, 22.0f);
+    st->btn_conf_abort = make_btn(conf_row, "中止合并", 0.0f, 22.0f);
+    alg_widget_set_visible(st->banner_conflict, 0);
 
     // 子页切换行
     st->row_tabs = algui::row(algui::Ui(st->repo_area)).gap(4.0f).handle();
@@ -1068,10 +1242,17 @@ void mount_git_panel(IdeApp& app) {
         (void)open_git_accounts_dialog(*static_cast<IdeApp*>(u), true);
     }, &app);
     alg_widget_on_click(st->btn_refresh, [](alg_widget, void* u) {
-        refresh_git_panel_status(*static_cast<IdeApp*>(u), true);
+        auto& a = *static_cast<IdeApp*>(u);
+        if (a.git_panel) {
+            set_git_busy(*a.git_panel, true, "正在抓取远端并刷新状态…");
+            trigger_git_refresh_internal(a, true, true);
+        }
     }, &app);
     alg_widget_on_click(st->btn_publish, [](alg_widget, void* u) {
         (void)open_git_publish_dialog(*static_cast<IdeApp*>(u), true);
+    }, &app);
+    alg_widget_on_click(st->btn_submit_pkg, [](alg_widget, void* u) {
+        (void)open_git_submit_pkg_dialog(*static_cast<IdeApp*>(u), true);
     }, &app);
     alg_widget_on_click(st->btn_rem_publish, [](alg_widget, void* u) {
         (void)open_git_publish_dialog(*static_cast<IdeApp*>(u), true);
@@ -1127,9 +1308,98 @@ void mount_git_panel(IdeApp& app) {
         auto& a = *static_cast<IdeApp*>(u);
         if (a.git_panel) trigger_git_sync_op(*a.git_panel, 1);
     }, &app);
+    alg_widget_on_click(st->btn_sync, [](alg_widget, void* u) {
+        auto& a = *static_cast<IdeApp*>(u);
+        if (a.git_panel) trigger_git_sync_op(*a.git_panel, 3);
+    }, &app);
     alg_widget_on_click(st->btn_dual_push, [](alg_widget, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
         if (a.git_panel) trigger_git_sync_op(*a.git_panel, 2);
+    }, &app);
+    alg_widget_on_click(st->btn_conf_ours_all, [](alg_widget, void* u) {
+        auto& a = *static_cast<IdeApp*>(u);
+        if (!a.git_panel || !a.git_panel->status.is_repo) return;
+        const std::string repo = a.git_panel->status.repo_root;
+        std::vector<std::string> paths;
+        for (const auto& f : a.git_panel->status.files) {
+            if (f.conflicted) paths.push_back(f.path);
+        }
+        if (paths.empty()) return;
+        open_ide_confirm_dialog(
+            a, "全部采用本地版本 (Ours)",
+            "确定将全部 " + std::to_string(paths.size()) + " 个冲突文件都保留为本地版本并标记已解决吗？",
+            "全部采用本地", "取消",
+            [&a, repo, paths]() {
+                auto gp = a.git_panel;
+                set_git_busy(*gp, true, "正在批量采用本地版本解决冲突…");
+                enqueue_git_bg(gp, [gp, repo, paths]() {
+                    int ok_cnt = 0;
+                    for (const auto& p : paths) {
+                        if (core::git_resolve_conflict_side(repo, p, false).ok) ++ok_cnt;
+                    }
+                    post_to_ui(gp, [repo, ok_cnt, total = static_cast<int>(paths.size())](IdeGitPanelState& s) {
+                        set_git_busy(s, false);
+                        if (!s.app) return;
+                        show_ide_toast(*s.app, ("已采用本地版本解决 " + std::to_string(ok_cnt) + "/" + std::to_string(total) + " 个冲突").c_str(), 1);
+                        reload_ide_after_working_tree_change(*s.app, repo, {});
+                        refresh_git_panel_status(*s.app, false);
+                    });
+                });
+            });
+    }, &app);
+    alg_widget_on_click(st->btn_conf_theirs_all, [](alg_widget, void* u) {
+        auto& a = *static_cast<IdeApp*>(u);
+        if (!a.git_panel || !a.git_panel->status.is_repo) return;
+        const std::string repo = a.git_panel->status.repo_root;
+        std::vector<std::string> paths;
+        for (const auto& f : a.git_panel->status.files) {
+            if (f.conflicted) paths.push_back(f.path);
+        }
+        if (paths.empty()) return;
+        open_ide_confirm_dialog(
+            a, "全部采用远程版本 (Theirs)",
+            "确定将全部 " + std::to_string(paths.size()) + " 个冲突文件都替换为远程版本并标记已解决吗？",
+            "全部采用远程", "取消",
+            [&a, repo, paths]() {
+                auto gp = a.git_panel;
+                set_git_busy(*gp, true, "正在批量采用远程版本解决冲突…");
+                enqueue_git_bg(gp, [gp, repo, paths]() {
+                    int ok_cnt = 0;
+                    for (const auto& p : paths) {
+                        if (core::git_resolve_conflict_side(repo, p, true).ok) ++ok_cnt;
+                    }
+                    post_to_ui(gp, [repo, ok_cnt, total = static_cast<int>(paths.size())](IdeGitPanelState& s) {
+                        set_git_busy(s, false);
+                        if (!s.app) return;
+                        show_ide_toast(*s.app, ("已采用远程版本解决 " + std::to_string(ok_cnt) + "/" + std::to_string(total) + " 个冲突").c_str(), 1);
+                        reload_ide_after_working_tree_change(*s.app, repo, {});
+                        refresh_git_panel_status(*s.app, false);
+                    });
+                });
+            });
+    }, &app);
+    alg_widget_on_click(st->btn_conf_abort, [](alg_widget, void* u) {
+        auto& a = *static_cast<IdeApp*>(u);
+        if (!a.git_panel || !a.git_panel->status.is_repo) return;
+        const std::string repo = a.git_panel->status.repo_root;
+        open_ide_confirm_dialog(
+            a, "中止当前合并 / 变基",
+            "确定中止当前合并并恢复到拉取前的状态吗？",
+            "中止合并", "取消",
+            [&a, repo]() {
+                auto gp = a.git_panel;
+                set_git_busy(*gp, true, "正在中止合并…");
+                enqueue_git_bg(gp, [gp, repo]() {
+                    const auto r = core::git_abort_merge(repo);
+                    post_to_ui(gp, [repo, r](IdeGitPanelState& s) {
+                        set_git_busy(s, false);
+                        if (!s.app) return;
+                        show_ide_toast(*s.app, r.summary.c_str(), r.ok ? 1 : 3);
+                        if (r.ok) reload_ide_after_working_tree_change(*s.app, repo, {});
+                        refresh_git_panel_status(*s.app, true);
+                    });
+                });
+            });
     }, &app);
     alg_widget_on_click(st->btn_rem_dual, [](alg_widget, void* u) {
         auto& a = *static_cast<IdeApp*>(u);
@@ -1400,10 +1670,25 @@ void refresh_git_panel_theme(IdeApp& app) {
     style_git_btn(st.btn_new_branch, lt);
     style_git_btn(st.btn_refresh, lt);
     style_git_btn(st.btn_accounts, lt);
+    if (st.banner_conflict) {
+        alg_widget_set_style_color_all(st.banner_conflict, ALG_STYLE_BACKGROUND,
+                                       lt ? alg_color{255, 245, 232, 255} : alg_color{64, 44, 30, 255});
+        alg_widget_set_style_color_all(st.banner_conflict, ALG_STYLE_BORDER_COLOR,
+                                       lt ? alg_color{232, 166, 78, 255} : alg_color{168, 108, 48, 255});
+    }
+    if (st.lbl_conflict) {
+        alg_widget_set_style_color_all(st.lbl_conflict, ALG_STYLE_TEXT_COLOR,
+                                       lt ? alg_color{154, 78, 16, 255} : alg_color{255, 208, 146, 255});
+    }
     style_git_btn(st.btn_pull, lt);
     style_git_btn(st.btn_push, lt);
+    style_git_btn(st.btn_sync, lt);
     style_git_btn(st.btn_dual_push, lt, true);
     style_git_btn(st.btn_publish, lt);
+    style_git_btn(st.btn_submit_pkg, lt, false, true);
+    style_git_btn(st.btn_conf_ours_all, lt);
+    style_git_btn(st.btn_conf_theirs_all, lt);
+    style_git_btn(st.btn_conf_abort, lt, false, false, true);
     style_git_btn(st.btn_tab_changes, lt, false, st.active_subtab == 0);
     style_git_btn(st.btn_tab_history, lt, false, st.active_subtab == 1);
     style_git_btn(st.btn_tab_remotes, lt, false, st.active_subtab == 2);
@@ -1460,7 +1745,7 @@ std::unique_ptr<DialogSession> open_git_accounts_dialog(IdeApp& app, bool show) 
           "type": "row",
           "class": "dlg-row",
           "children": [
-            { "type": "edit_box", "id": "ga_gitee_tok", "class": "dlg-input", "style": { "flex": "1", "placeholder": "粘贴 Gitee 私人令牌（勾选 projects / user_info）" } },
+            { "type": "edit_box", "id": "ga_gitee_tok", "class": "dlg-input", "style": { "flex": "1", "placeholder": "粘贴 Gitee 私人令牌（勾选 user_info / projects / pull_requests）" } },
             { "type": "button", "class": "dlg-btn", "text": "获取令牌", "command": "open_gitee_tok", "style": { "width": "76px" } },
             { "type": "button", "class": "dlg-btn-primary", "text": "验证登录", "command": "login_gitee", "style": { "width": "76px" } },
             { "type": "button", "class": "dlg-btn", "text": "退出", "command": "logout_gitee", "style": { "width": "54px" } }
@@ -2071,6 +2356,431 @@ std::unique_ptr<DialogSession> open_git_clone_dialog(IdeApp& app, bool show) {
                     show_ide_toast(*s.app, r.ok ? "克隆仓库完成" : r.summary.c_str(), r.ok ? 1 : 3);
                     if (r.ok && !found_proj.empty()) {
                         request_open_eproject(*s.app, found_proj, /*prompt_trust=*/true);
+                    }
+                });
+            });
+        },
+        show);
+}
+
+std::unique_ptr<DialogSession> open_git_submit_pkg_dialog(IdeApp& app, bool show) {
+    static constexpr const char* kJson = R"json({
+  "children": [
+    {
+      "type": "column",
+      "class": "dlg-root",
+      "children": [
+        { "type": "label", "class": "dlg-section", "text": "上传开源工程或成品模块 (.ec) 至社区包管理审核（自动提 PR）" },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "投稿平台：", "style": { "width": "78px" } },
+            { "type": "combo_box", "id": "sp_host", "class": "dlg-combo", "style": { "width": "138px" } },
+            { "type": "label", "class": "dlg-label", "text": "投稿类型：", "style": { "width": "74px" } },
+            { "type": "combo_box", "id": "sp_kind", "class": "dlg-combo", "style": { "flex": "1" } },
+            { "type": "button", "class": "dlg-btn", "text": "账号…", "command": "accounts", "style": { "width": "60px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "包标识 ID：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_id", "class": "dlg-input", "style": { "flex": "1", "placeholder": "英文小写，如 http-helper" } },
+            { "type": "label", "class": "dlg-label", "text": "展示名称：", "style": { "width": "74px" } },
+            { "type": "edit_box", "id": "sp_display", "class": "dlg-input", "style": { "flex": "1", "placeholder": "中文名称" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "版本号：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_ver", "class": "dlg-input", "style": { "width": "104px", "placeholder": "1.0.0" } },
+            { "type": "label", "class": "dlg-label", "text": "分类：", "style": { "width": "46px" } },
+            { "type": "edit_box", "id": "sp_cat", "class": "dlg-input", "style": { "width": "92px", "placeholder": "工具/网络/界面" } },
+            { "type": "label", "class": "dlg-label", "text": "协议：", "style": { "width": "46px" } },
+            { "type": "edit_box", "id": "sp_lic", "class": "dlg-input", "style": { "flex": "1", "placeholder": "MIT / MPL-2.0 / Proprietary" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "包简介：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_desc", "class": "dlg-input", "style": { "flex": "1", "placeholder": "简要说明功能、依赖支持库与使用方式" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "源仓库地址：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_repo", "class": "dlg-input", "style": { "flex": "1", "placeholder": "https://github.com/you/your-repo.git（必须为公开仓库）" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "锁定 Commit：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_commit", "class": "dlg-input", "style": { "flex": "1", "placeholder": "40 位 Git Commit SHA（防止审核后被强推篡改）" } },
+            { "type": "label", "class": "dlg-label", "text": "入口路径：", "style": { "width": "70px" } },
+            { "type": "edit_box", "id": "sp_entry", "class": "dlg-input", "style": { "width": "148px", "placeholder": "app.eproj 或 dist/a.ec" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "成品直链：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_art_url", "class": "dlg-input", "style": { "flex": "1", "placeholder": "成品模块(.ec/.zip)必填：Release 附件直链或 raw 固定提交链接" } },
+            { "type": "button", "class": "dlg-btn", "text": "选本地.ec算Hash", "command": "pick_ec", "style": { "width": "116px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "SHA-256：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_sha", "class": "dlg-input", "style": { "flex": "1", "placeholder": "64 位大写 SHA-256（选择本地 .ec/.zip 后自动计算并校验）" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "AI 技能：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_skill_url", "class": "dlg-input", "style": { "flex": "1", "placeholder": "可选：随包附带的 SKILL.md 直链（纯 AI 技能包必填，安装后 AI 立即可用）" } },
+            { "type": "button", "class": "dlg-btn", "text": "选 SKILL.md", "command": "pick_skill", "style": { "width": "116px" } }
+          ]
+        },
+        {
+          "type": "row",
+          "class": "dlg-row",
+          "children": [
+            { "type": "label", "class": "dlg-label", "text": "目标注册表：", "style": { "width": "78px" } },
+            { "type": "edit_box", "id": "sp_reg", "class": "dlg-input", "style": { "flex": "1", "placeholder": "AlongsCode/OpenEasy-Registry" } }
+          ]
+        },
+        { "type": "box", "class": "dlg-sep" },
+        {
+          "type": "row",
+          "class": "dlg-footer-split",
+          "children": [
+            { "type": "label", "id": "sp_msg", "class": "dlg-hint", "text": "自动 Fork 注册表仓并提审核 PR；仅使用个人令牌，无需官方写权限。", "style": { "flex": "1" } },
+            { "type": "button", "id": "sp_open_pr", "class": "dlg-btn", "text": "打开 PR", "command": "open_pr", "style": { "width": "74px" } },
+            { "type": "button", "class": "dlg-btn-primary", "text": "自动提交 PR 审核", "command": "submit", "style": { "width": "126px" } },
+            { "type": "button", "class": "dlg-btn", "text": "关闭", "command": "cancel", "style": { "width": "64px" } }
+          ]
+        }
+      ]
+    }
+  ]
+})json";
+
+    struct State {
+        IdeApp* app = nullptr;
+        std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+        std::vector<std::string> hosts = {"GitHub", "Gitee（码云）"};
+        std::vector<std::string> kinds = {
+            "开源源码工程 (e26 · 拉取可编译)",
+            "开源源码模块 (e26/源码 · 可引用编译)",
+            "成品模块 (.ec · SHA-256强校验)",
+            "EDK 原生支持库 (源码/发布包)",
+            "AI 技能包 (SKILL.md · 供 AI 助手加载)",
+        };
+        std::vector<std::string> kind_keys = {"source-project", "source-module", "compiled-module", "edk-lib", "ai-skill"};
+        alg_widget cb_host = 0, cb_kind = 0, ed_id = 0, ed_display = 0, ed_ver = 0, ed_cat = 0, ed_lic = 0;
+        alg_widget ed_desc = 0, ed_repo = 0, ed_commit = 0, ed_entry = 0, ed_art_url = 0, ed_sha = 0, ed_skill_url = 0, ed_reg = 0;
+        alg_widget lbl_msg = 0, btn_open_pr = 0;
+        uint64_t   artifact_size = 0;
+        std::string skill_sha256;
+        std::string last_pr_url;
+    };
+    auto* st = new State{&app};
+
+    return open_inline_decl_dialog(
+        app, "提交仓库 / 成品模块 / AI 技能至社区包管理审核", 700, 530, true, kJson,
+        [st](DialogSession& sess) {
+            st->cb_host      = sess.find("sp_host");
+            st->cb_kind      = sess.find("sp_kind");
+            st->ed_id        = sess.find("sp_id");
+            st->ed_display   = sess.find("sp_display");
+            st->ed_ver       = sess.find("sp_ver");
+            st->ed_cat       = sess.find("sp_cat");
+            st->ed_lic       = sess.find("sp_lic");
+            st->ed_desc      = sess.find("sp_desc");
+            st->ed_repo      = sess.find("sp_repo");
+            st->ed_commit    = sess.find("sp_commit");
+            st->ed_entry     = sess.find("sp_entry");
+            st->ed_art_url   = sess.find("sp_art_url");
+            st->ed_sha       = sess.find("sp_sha");
+            st->ed_skill_url = sess.find("sp_skill_url");
+            st->ed_reg       = sess.find("sp_reg");
+            st->lbl_msg      = sess.find("sp_msg");
+            st->btn_open_pr  = sess.find("sp_open_pr");
+            if (st->btn_open_pr) alg_widget_set_visible(st->btn_open_pr, 0);
+
+            if (st->cb_host) {
+                const alg_item_model hm = make_string_vec_model(&st->hosts);
+                algui_combo_box_set_model(st->cb_host, &hm);
+                algui_combo_box_set_selected(st->cb_host, 0);
+            }
+            if (st->cb_kind) {
+                const alg_item_model km = make_string_vec_model(&st->kinds);
+                algui_combo_box_set_model(st->cb_kind, &km);
+                algui_combo_box_set_selected(st->cb_kind, 0);
+            }
+            if (st->ed_ver) alg_widget_set_text(st->ed_ver, "1.0.0");
+            if (st->ed_cat) alg_widget_set_text(st->ed_cat, "工具");
+            if (st->ed_lic) alg_widget_set_text(st->ed_lic, "MIT");
+            if (st->ed_reg) {
+                const std::string def_reg = std::string(core::kDefaultRegistryOwner) + "/" + core::kDefaultRegistryRepo;
+                alg_widget_set_text(st->ed_reg, def_reg.c_str());
+            }
+
+            if (st->app) {
+                std::string proj_name = st->app->project_doc.raw.userInfo.programName;
+                if (proj_name.empty() && !st->app->project_doc.path_utf8.empty()) {
+                    proj_name = core::fs_path_to_utf8(core::utf8_to_fs_path(st->app->project_doc.path_utf8).stem());
+                }
+                if (st->ed_display && !proj_name.empty()) alg_widget_set_text(st->ed_display, proj_name.c_str());
+                const std::string slug = core::sanitize_registry_pkg_id(proj_name);
+                if (st->ed_id && !slug.empty()) alg_widget_set_text(st->ed_id, slug.c_str());
+                if (st->ed_entry && !st->app->project_doc.path_utf8.empty()) {
+                    const std::string fn = core::fs_path_to_utf8(core::utf8_to_fs_path(st->app->project_doc.path_utf8).filename());
+                    alg_widget_set_text(st->ed_entry, fn.c_str());
+                }
+                if (st->app->git_panel && st->app->git_panel->status.is_repo) {
+                    const auto& gs = st->app->git_panel->status;
+                    if (st->ed_commit && !gs.head_commit.empty()) alg_widget_set_text(st->ed_commit, gs.head_commit.c_str());
+                    if (!gs.remotes.empty() && st->ed_repo) {
+                        alg_widget_set_text(st->ed_repo, gs.remotes.front().push_url.c_str());
+                        if (st->cb_host && gs.remotes.front().host == core::GitHostKind::Gitee) {
+                            algui_combo_box_set_selected(st->cb_host, 1);
+                        }
+                        // 若仓库根目录存在 SKILL.md，自动推导不可变 raw 链接并预计算 SHA-256
+                        std::error_code ec;
+                        const fs::path sk_path = core::utf8_to_fs_path(gs.repo_root) / "SKILL.md";
+                        if (fs::is_regular_file(sk_path, ec) && !ec) {
+                            const std::string sk_raw = core::derive_immutable_raw_url(
+                                gs.remotes.front().push_url, gs.head_commit, "SKILL.md");
+                            if (!sk_raw.empty() && st->ed_skill_url) {
+                                alg_widget_set_text(st->ed_skill_url, sk_raw.c_str());
+                            }
+                            std::string sk_hex, sk_err;
+                            uint64_t sk_sz = 0;
+                            if (core::compute_file_sha256_hex(core::fs_path_to_utf8(sk_path), sk_hex, sk_sz, sk_err)) {
+                                st->skill_sha256 = sk_hex;
+                            }
+                        }
+                    }
+                    if (!gs.files.empty() || gs.ahead > 0) {
+                        if (st->lbl_msg) {
+                            alg_widget_set_text(st->lbl_msg, "提示：检测到本地有未提交或未推送的改动，建议先提交并推送后再提交审核。");
+                        }
+                    }
+                }
+            }
+
+            sess.cleanup = [st]() {
+                st->alive->store(false, std::memory_order_release);
+                delete st;
+            };
+        },
+        [st](DialogSession& sess, const char* cmd, const char*) {
+            if (std::strcmp(cmd, "cancel") == 0) { sess.request_close(); return; }
+            if (std::strcmp(cmd, "accounts") == 0 && st->app) {
+                (void)open_git_accounts_dialog(*st->app, true);
+                return;
+            }
+            if (std::strcmp(cmd, "open_pr") == 0) {
+                if (!st->last_pr_url.empty()) open_url_in_browser(st->last_pr_url.c_str());
+                return;
+            }
+            if (std::strcmp(cmd, "pick_ec") == 0) {
+#ifdef _WIN32
+                wchar_t buf[MAX_PATH]{};
+                OPENFILENAMEW ofn{};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.lpstrFilter = L"易模块与归档 (*.ec;*.zip)\0*.ec;*.zip\0所有文件 (*.*)\0*.*\0";
+                ofn.lpstrFile = buf;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.lpstrTitle = L"选择成品模块 (.ec) 或发布压缩包 (.zip) 计算 SHA-256";
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+                if (::GetOpenFileNameW(&ofn)) {
+                    const std::string picked = core::fs_path_to_utf8(fs::path(buf));
+                    std::string hex, err;
+                    uint64_t fsz = 0;
+                    if (core::compute_file_sha256_hex(picked, hex, fsz, err)) {
+                        st->artifact_size = fsz;
+                        if (st->ed_sha) alg_widget_set_text(st->ed_sha, hex.c_str());
+                        if (st->cb_kind) algui_combo_box_set_selected(st->cb_kind, 2);
+                        // 若该文件位于当前仓库内，自动填入相对路径并推导不可变 raw 链接
+                        if (st->app && st->app->git_panel && st->app->git_panel->status.is_repo) {
+                            std::error_code ec;
+                            const fs::path rel = fs::relative(fs::path(buf), core::utf8_to_fs_path(st->app->git_panel->status.repo_root), ec);
+                            if (!ec && !rel.empty() && !rel.string().starts_with("..")) {
+                                std::string rel_s = core::fs_path_to_utf8(rel);
+                                for (char& c : rel_s) if (c == '\\') c = '/';
+                                if (st->ed_entry) alg_widget_set_text(st->ed_entry, rel_s.c_str());
+                                const char* rc = st->ed_repo ? alg_widget_get_text(st->ed_repo) : "";
+                                const char* cc = st->ed_commit ? alg_widget_get_text(st->ed_commit) : "";
+                                std::string rurl = rc ? rc : "";
+                                std::string csha = cc ? cc : "";
+                                if (rurl.ends_with(".git")) rurl.resize(rurl.size() - 4);
+                                if (st->ed_art_url && !csha.empty()) {
+                                    if (rurl.starts_with("https://github.com/")) {
+                                        const std::string raw = "https://raw.githubusercontent.com/" + rurl.substr(19) + "/" + csha + "/" + rel_s;
+                                        alg_widget_set_text(st->ed_art_url, raw.c_str());
+                                    } else if (rurl.starts_with("https://gitee.com/")) {
+                                        const std::string raw = rurl + "/raw/" + csha + "/" + rel_s;
+                                        alg_widget_set_text(st->ed_art_url, raw.c_str());
+                                    }
+                                }
+                            }
+                        }
+                        if (st->lbl_msg) {
+                            const std::string ok_m = "已计算 SHA-256（大小 " + std::to_string(fsz) + " B），确认已推送到仓库后即可提交 PR。";
+                            alg_widget_set_text(st->lbl_msg, ok_m.c_str());
+                        }
+                    } else if (st->lbl_msg) {
+                        alg_widget_set_text(st->lbl_msg, ("计算 SHA-256 失败：" + err).c_str());
+                    }
+                }
+#endif
+                return;
+            }
+            if (std::strcmp(cmd, "pick_skill") == 0) {
+#ifdef _WIN32
+                wchar_t buf[MAX_PATH]{};
+                OPENFILENAMEW ofn{};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.lpstrFilter = L"AI 技能规范 (SKILL.md;*.md)\0SKILL.md;*.md\0所有文件 (*.*)\0*.*\0";
+                ofn.lpstrFile = buf;
+                ofn.nMaxFile = MAX_PATH;
+                ofn.lpstrTitle = L"选择模块或独立的 AI 技能文档 (SKILL.md)";
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+                if (::GetOpenFileNameW(&ofn)) {
+                    const std::string picked = core::fs_path_to_utf8(fs::path(buf));
+                    std::string hex, err;
+                    uint64_t fsz = 0;
+                    if (core::compute_file_sha256_hex(picked, hex, fsz, err)) {
+                        st->skill_sha256 = hex;
+                        if (st->app && st->app->git_panel && st->app->git_panel->status.is_repo) {
+                            std::error_code ec;
+                            const fs::path rel = fs::relative(fs::path(buf), core::utf8_to_fs_path(st->app->git_panel->status.repo_root), ec);
+                            if (!ec && !rel.empty() && !rel.string().starts_with("..")) {
+                                std::string rel_s = core::fs_path_to_utf8(rel);
+                                for (char& c : rel_s) if (c == '\\') c = '/';
+                                const char* rc = st->ed_repo ? alg_widget_get_text(st->ed_repo) : "";
+                                const char* cc = st->ed_commit ? alg_widget_get_text(st->ed_commit) : "";
+                                const std::string raw = core::derive_immutable_raw_url(rc ? rc : "", cc ? cc : "", rel_s);
+                                if (!raw.empty() && st->ed_skill_url) {
+                                    alg_widget_set_text(st->ed_skill_url, raw.c_str());
+                                }
+                                if (st->cb_kind && algui_combo_box_selected(st->cb_kind) == 4 && st->ed_entry) {
+                                    alg_widget_set_text(st->ed_entry, rel_s.c_str());
+                                }
+                            }
+                        }
+                        if (st->lbl_msg) {
+                            const std::string ok_m = "已选定 SKILL.md（SHA-256: " + hex.substr(0, 12) + "…），用户安装后 AI 助手将自动加载。";
+                            alg_widget_set_text(st->lbl_msg, ok_m.c_str());
+                        }
+                    } else if (st->lbl_msg) {
+                        alg_widget_set_text(st->lbl_msg, ("读取 SKILL.md 失败：" + err).c_str());
+                    }
+                }
+#endif
+                return;
+            }
+            if (std::strcmp(cmd, "submit") != 0 || !st->app || !st->app->git_panel) return;
+
+            auto get_txt = [](alg_widget w) -> std::string {
+                const char* s = w ? alg_widget_get_text(w) : nullptr;
+                return s ? std::string(s) : std::string{};
+            };
+            const int host_idx = st->cb_host ? algui_combo_box_selected(st->cb_host) : 0;
+            const int kind_idx = st->cb_kind ? algui_combo_box_selected(st->cb_kind) : 0;
+            const auto accts = core::load_git_accounts();
+            const core::GitHostAccount acct = (host_idx == 1) ? accts.gitee : accts.github;
+            if (!acct.connected) {
+                if (st->lbl_msg) alg_widget_set_text(st->lbl_msg, "请先点击「账号…」登录对应的 GitHub 或 Gitee 账号。");
+                return;
+            }
+
+            core::GitRegistrySubmission sub;
+            sub.id            = core::sanitize_registry_pkg_id(get_txt(st->ed_id));
+            sub.display_name  = get_txt(st->ed_display);
+            sub.kind          = (kind_idx >= 0 && static_cast<size_t>(kind_idx) < st->kind_keys.size())
+                                    ? st->kind_keys[static_cast<size_t>(kind_idx)] : "source-project";
+            sub.version       = get_txt(st->ed_ver);
+            sub.category      = get_txt(st->ed_cat);
+            sub.license       = get_txt(st->ed_lic);
+            sub.description   = get_txt(st->ed_desc);
+            sub.repo_url      = get_txt(st->ed_repo);
+            sub.commit_sha    = get_txt(st->ed_commit);
+            sub.entry_path    = get_txt(st->ed_entry);
+            sub.artifact_url  = get_txt(st->ed_art_url);
+            sub.artifact_sha256 = get_txt(st->ed_sha);
+            sub.artifact_size = st->artifact_size;
+            sub.skill_url     = get_txt(st->ed_skill_url);
+            sub.skill_sha256  = st->skill_sha256;
+            if (sub.kind == "ai-skill" && sub.skill_url.empty() && !sub.repo_url.empty() && !sub.commit_sha.empty()) {
+                sub.skill_url = core::derive_immutable_raw_url(
+                    sub.repo_url, sub.commit_sha, sub.entry_path.empty() ? "SKILL.md" : sub.entry_path);
+            }
+            sub.host          = acct.kind;
+            sub.owner         = acct.username;
+            const std::string reg_spec = get_txt(st->ed_reg);
+            if (const size_t sl = reg_spec.find('/'); sl != std::string::npos && sl > 0 && sl + 1 < reg_spec.size()) {
+                sub.registry_owner = reg_spec.substr(0, sl);
+                sub.registry_repo  = reg_spec.substr(sl + 1);
+            }
+            if (sub.display_name.empty()) sub.display_name = sub.id;
+
+            if (sub.id.empty() || sub.version.empty() || sub.repo_url.empty()) {
+                if (st->lbl_msg) alg_widget_set_text(st->lbl_msg, "请填写包标识 ID、版本号与公开源仓库地址。");
+                return;
+            }
+            if (sub.kind == "compiled-module" && (sub.artifact_url.empty() || sub.artifact_sha256.size() != 64)) {
+                if (st->lbl_msg) alg_widget_set_text(st->lbl_msg, "成品模块投稿必须提供下载直链和 64 位 SHA-256（可点「选本地.ec算Hash」）。");
+                return;
+            }
+            if (sub.kind == "ai-skill" && sub.skill_url.empty() && sub.commit_sha.size() < 7) {
+                if (st->lbl_msg) alg_widget_set_text(st->lbl_msg, "AI 技能包投稿必须填写 SKILL.md 直链或锁定 Commit SHA（可点「选 SKILL.md」）。");
+                return;
+            }
+            if (sub.kind != "compiled-module" && sub.kind != "ai-skill" && sub.commit_sha.size() < 7) {
+                if (st->lbl_msg) alg_widget_set_text(st->lbl_msg, "源码投稿必须锁定 Commit SHA，请先提交并推送后再投稿。");
+                return;
+            }
+
+            if (st->lbl_msg) alg_widget_set_text(st->lbl_msg, "正在自动 Fork 注册表仓、写入清单并创建审核 PR…");
+            auto gp = st->app->git_panel;
+            auto alive = st->alive;
+            enqueue_git_bg(gp, [gp, st, alive, acct, sub]() {
+                std::string pr_url, err;
+                const bool ok = core::submit_registry_pr(acct, sub, pr_url, err);
+                post_to_ui(gp, [st, alive, ok, pr_url, err](IdeGitPanelState& s) {
+                    if (!alive->load(std::memory_order_acquire)) return;
+                    if (ok) {
+                        st->last_pr_url = pr_url;
+                        if (st->btn_open_pr) alg_widget_set_visible(st->btn_open_pr, 1);
+                        if (st->lbl_msg) alg_widget_set_text(st->lbl_msg, ("提交审核 PR 成功：" + pr_url).c_str());
+                        if (s.app) {
+                            log_out(*s.app, ALG_CONSOLE_INFO, "[包管理投稿] 审核 PR 已创建：" + pr_url);
+                            show_ide_toast(*s.app, "已自动创建包管理审核 PR！", 1);
+                        }
+                    } else {
+                        if (st->lbl_msg) alg_widget_set_text(st->lbl_msg, ("提交失败：" + err).c_str());
+                        if (s.app) {
+                            log_out(*s.app, ALG_CONSOLE_ERROR, "[包管理投稿] " + err);
+                            show_ide_toast(*s.app, "提交包管理审核失败", 3);
+                        }
                     }
                 });
             });

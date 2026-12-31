@@ -1,5 +1,9 @@
 #include "../../branding/product.h"
 #include "ide_app.hpp"
+#include "ide_ai_panel.hpp"
+#include "ide_git_panel.hpp"
+#include "ide_core/ide_git_hosting.hpp"
+#include "ide_core/ide_git_service.hpp"
 #include "dialogs_ide.h"
 #include "platform/ec_platform_cpp.h"
 
@@ -79,7 +83,7 @@ void post_ui(alg_engine engine, std::function<void()> fn) {
     if (!alg_engine_post_ex(engine, exec, box, rel)) delete box;
 }
 
-void style_btn(alg_widget btn, bool primary, bool lt) {
+void style_btn(alg_widget btn, bool primary, bool lt, bool active = false) {
     const alg_color ink       = lt ? alg_color{30, 30, 36, 255}    : alg_color{232, 232, 236, 255};
     const alg_color bd        = lt ? alg_color{196, 196, 208, 255} : alg_color{74, 74, 80, 255};
     const alg_color accent    = lt ? alg_color{99, 82, 220, 255}   : alg_color{124, 110, 236, 255};
@@ -88,6 +92,9 @@ void style_btn(alg_widget btn, bool primary, bool lt) {
     const alg_color bg        = lt ? alg_color{228, 228, 236, 255} : alg_color{52, 52, 56, 255};
     const alg_color hv        = lt ? alg_color{214, 214, 226, 255} : alg_color{68, 68, 72, 255};
     const alg_color pr        = lt ? alg_color{200, 200, 216, 255} : alg_color{44, 44, 48, 255};
+    const alg_color dbg       = lt ? alg_color{236, 238, 244, 255} : alg_color{40, 42, 48, 255};
+    const alg_color dfg       = lt ? alg_color{158, 164, 180, 255} : alg_color{108, 112, 126, 255};
+    const alg_color dbd       = lt ? alg_color{218, 222, 232, 255} : alg_color{56, 58, 66, 255};
 
     alg_widget_set_font_size(btn, 12.5f);
     if (primary) {
@@ -96,6 +103,11 @@ void style_btn(alg_widget btn, bool primary, bool lt) {
         alg_widget_set_style_color(btn, ALG_STYLE_BACKGROUND, accent_pr, ALG_STATE_PRESSED);
         alg_widget_set_style_color_all(btn, ALG_STYLE_TEXT_COLOR, alg_color{255, 255, 255, 255});
         alg_widget_set_style_color_all(btn, ALG_STYLE_BORDER_COLOR, accent);
+    } else if (active) {
+        alg_widget_set_style_color_all(btn, ALG_STYLE_BACKGROUND, lt ? alg_color{104, 88, 224, 30} : alg_color{145, 132, 238, 56});
+        alg_widget_set_style_color(btn, ALG_STYLE_BACKGROUND, lt ? alg_color{104, 88, 224, 46} : alg_color{145, 132, 238, 76}, ALG_STATE_HOVER);
+        alg_widget_set_style_color_all(btn, ALG_STYLE_TEXT_COLOR, lt ? alg_color{76, 58, 198, 255} : alg_color{236, 232, 255, 255});
+        alg_widget_set_style_color_all(btn, ALG_STYLE_BORDER_COLOR, accent);
     } else {
         alg_widget_set_style_color_all(btn, ALG_STYLE_BACKGROUND, bg);
         alg_widget_set_style_color(btn, ALG_STYLE_BACKGROUND, hv, ALG_STATE_HOVER);
@@ -103,6 +115,9 @@ void style_btn(alg_widget btn, bool primary, bool lt) {
         alg_widget_set_style_color_all(btn, ALG_STYLE_TEXT_COLOR, ink);
         alg_widget_set_style_color_all(btn, ALG_STYLE_BORDER_COLOR, bd);
     }
+    alg_widget_set_style_color(btn, ALG_STYLE_BACKGROUND, dbg, ALG_STATE_DISABLED);
+    alg_widget_set_style_color(btn, ALG_STYLE_TEXT_COLOR, dfg, ALG_STATE_DISABLED);
+    alg_widget_set_style_color(btn, ALG_STYLE_BORDER_COLOR, dbd, ALG_STATE_DISABLED);
     alg_widget_set_style_number(btn, ALG_STYLE_BORDER_WIDTH, 1.0f, ALG_STYLE_ANY_STATE);
     alg_widget_set_style_number(btn, ALG_STYLE_BORDER_RADIUS, 4.0f, ALG_STYLE_ANY_STATE);
 }
@@ -206,11 +221,34 @@ std::string find_easy_pkg_exe(const std::string& app_dir) {
     return {};
 }
 
+std::string find_local_community_index(const std::string& app_dir) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = core::utf8_to_fs_path(app_dir);
+    for (const auto& cand : {
+             base / "community-index.json",
+             base / "tools" / "registry_template" / "community-index.json",
+             base.parent_path() / "tools" / "registry_template" / "community-index.json",
+             base.parent_path().parent_path() / "tools" / "registry_template" / "community-index.json",
+         }) {
+        if (fs::is_regular_file(cand, ec) && !ec) return core::fs_path_to_utf8(cand);
+    }
+    return {};
+}
+
+const char* community_kind_label(const std::string& kind) {
+    if (kind == "compiled-module") return "成品模块(.ec)";
+    if (kind == "source-module") return "开源模块";
+    if (kind == "edk-lib") return "支持库源码";
+    if (kind == "ai-skill") return "AI 技能";
+    return "开源工程";
+}
+
 } // namespace
 
 std::unique_ptr<DialogSession> open_pkg_manager_dialog(
     IdeApp& app, bool show, const std::string& initial_filter) {
-    auto sess = create_modal_dialog_shell(app.engine, app.window, "支持库包管理 (easy_pkg) - " OE_IDE, 740, 520, true);
+    auto sess = create_modal_dialog_shell(app.engine, app.window, "包管理与社区市场 (easy_pkg) - " OE_IDE, 780, 560, true);
     if (!sess) return nullptr;
 
     struct State {
@@ -220,11 +258,18 @@ std::unique_ptr<DialogSession> open_pkg_manager_dialog(
         std::atomic<bool>    alive{true};
         std::atomic<bool>    busy{false};
         std::atomic<bool>    cancel{false};
+        bool                 light_theme = false;
+        int32_t              active_tab = 0; // 0=官方支持库, 1=社区工程与模块
         std::string          app_dir;
         std::string          pkg_exe;
         std::vector<PkgItem> all_pkgs;
         std::vector<size_t>  vis_idx;
+        std::vector<core::CommunityRegistryEntry> comm_pkgs;
+        std::vector<size_t>  comm_vis_idx;
 
+        alg_widget btn_tab_official  = 0;
+        alg_widget btn_tab_community = 0;
+        alg_widget btn_submit_comm   = 0;
         alg_widget cmb_source  = 0;
         alg_widget ed_search   = 0;
         alg_widget list_view   = 0;
@@ -252,6 +297,7 @@ std::unique_ptr<DialogSession> open_pkg_manager_dialog(
     };
 
     const bool lt = active_light_theme();
+    st->light_theme = lt;
     const alg_color bg    = lt ? alg_color{243, 243, 247, 255} : alg_color{32, 32, 32, 255};
     const alg_color ink   = lt ? alg_color{30, 30, 36, 255}    : alg_color{232, 232, 236, 255};
     const alg_color muted = lt ? alg_color{100, 100, 114, 255} : alg_color{160, 160, 172, 255};
@@ -263,6 +309,25 @@ std::unique_ptr<DialogSession> open_pkg_manager_dialog(
 
     alg_widget root = alg_window_root(sess->win);
     auto col = algui::column(algui::Ui(root)).fill_parent(true).padding(16.0f).gap(10.0f).background(bg);
+
+    // 顶部模式切换行（官方支持库 vs 社区工程与模块 + 一键投稿）
+    auto mode_row = algui::row(algui::Ui(col.handle())).gap(8.0f);
+    algui::layout_item(mode_row.handle()).height(28.0f);
+
+    st->btn_tab_official = alg_button_create(mode_row.handle(), &zr, "官方支持库");
+    style_btn(st->btn_tab_official, false, lt, true);
+    algui::layout_item(st->btn_tab_official).width(120.0f).height(28.0f);
+
+    st->btn_tab_community = alg_button_create(mode_row.handle(), &zr, "社区工程与模块");
+    style_btn(st->btn_tab_community, false, lt, false);
+    algui::layout_item(st->btn_tab_community).width(142.0f).height(28.0f);
+
+    auto mode_sp = algui::row(algui::Ui(mode_row.handle()));
+    algui::layout_item(mode_sp.handle()).flex_grow(1.0f);
+
+    st->btn_submit_comm = alg_button_create(mode_row.handle(), &zr, "投稿我的仓库 / 模块…");
+    style_btn(st->btn_submit_comm, false, lt, false);
+    algui::layout_item(st->btn_submit_comm).width(164.0f).height(28.0f);
 
     // 顶部筛选与源切换行
     auto top_row = algui::row(algui::Ui(col.handle())).gap(8.0f);
@@ -349,51 +414,148 @@ std::unique_ptr<DialogSession> open_pkg_manager_dialog(
     *rebuild_rows = [st]() {
         const char* raw_q = st->ed_search ? alg_widget_get_text(st->ed_search) : "";
         const std::string q = lower_copy(raw_q ? raw_q : "");
-        st->vis_idx.clear();
         algui::ListView lv(st->list_view);
         lv.clear_rows();
-        for (size_t i = 0; i < st->all_pkgs.size(); ++i) {
-            const auto& p = st->all_pkgs[i];
-            if (!q.empty()) {
-                if (lower_copy(p.name).find(q) == std::string::npos &&
-                    lower_copy(p.display).find(q) == std::string::npos &&
-                    lower_copy(p.description).find(q) == std::string::npos) {
-                    continue;
-                }
-            }
-            st->vis_idx.push_back(i);
-            const std::string sz = format_size(p.size);
-            const char* cells[5] = {
-                p.name.c_str(),
-                p.display.c_str(),
-                sz.c_str(),
-                p.installed ? "已安装" : "未安装",
-                p.description.c_str(),
+        if (st->active_tab == 0) {
+            alg_list_column cols[5]{
+                {"支持库", 120.0f, 80.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                {"中文名", 130.0f, 80.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                {"大小", 82.0f, 64.0f, ALG_ALIGN_RIGHT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                {"状态", 78.0f, 64.0f, ALG_ALIGN_CENTER, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                {"说明", 0.0f, 120.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
             };
-            lv.add_row(cells, 5);
+            algui_list_view_set_column_defs(st->list_view, cols, 5);
+            st->vis_idx.clear();
+            for (size_t i = 0; i < st->all_pkgs.size(); ++i) {
+                const auto& p = st->all_pkgs[i];
+                if (!q.empty()) {
+                    if (lower_copy(p.name).find(q) == std::string::npos &&
+                        lower_copy(p.display).find(q) == std::string::npos &&
+                        lower_copy(p.description).find(q) == std::string::npos) {
+                        continue;
+                    }
+                }
+                st->vis_idx.push_back(i);
+                const std::string sz = format_size(p.size);
+                const char* cells[5] = {
+                    p.name.c_str(),
+                    p.display.c_str(),
+                    sz.c_str(),
+                    p.installed ? "已安装" : "未安装",
+                    p.description.c_str(),
+                };
+                lv.add_row(cells, 5);
+            }
+            if (!st->vis_idx.empty()) algui_list_view_set_selected(st->list_view, 0);
+        } else {
+            alg_list_column cols[5]{
+                {"名称", 132.0f, 80.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                {"类型", 98.0f, 70.0f, ALG_ALIGN_CENTER, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                {"版本", 68.0f, 52.0f, ALG_ALIGN_CENTER, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                {"作者", 96.0f, 64.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+                {"说明", 0.0f, 120.0f, ALG_ALIGN_LEFT, ALG_LIST_COL_RESIZABLE, ALG_LIST_CELL_TEXT},
+            };
+            algui_list_view_set_column_defs(st->list_view, cols, 5);
+            st->comm_vis_idx.clear();
+            for (size_t i = 0; i < st->comm_pkgs.size(); ++i) {
+                const auto& e = st->comm_pkgs[i];
+                if (!q.empty()) {
+                    if (lower_copy(e.id).find(q) == std::string::npos &&
+                        lower_copy(e.display_name).find(q) == std::string::npos &&
+                        lower_copy(e.author).find(q) == std::string::npos &&
+                        lower_copy(e.description).find(q) == std::string::npos) {
+                        continue;
+                    }
+                }
+                st->comm_vis_idx.push_back(i);
+                const char* cells[5] = {
+                    e.display_name.c_str(),
+                    community_kind_label(e.kind),
+                    e.version.c_str(),
+                    e.author.c_str(),
+                    e.description.c_str(),
+                };
+                lv.add_row(cells, 5);
+            }
+            if (!st->comm_vis_idx.empty()) algui_list_view_set_selected(st->list_view, 0);
         }
-        if (!st->vis_idx.empty()) algui_list_view_set_selected(st->list_view, 0);
     };
 
     auto sync_detail = [st]() {
         const int32_t row = algui_list_view_selected(st->list_view);
-        if (row < 0 || static_cast<size_t>(row) >= st->vis_idx.size()) return;
-        const auto& p = st->all_pkgs[st->vis_idx[static_cast<size_t>(row)]];
-        std::string info = p.display + " (" + p.name + " v" + p.version + ") | 平台: " + p.platforms +
-                           " | 协议: " + p.license + (p.reviewed ? " | 官方审核" : "");
-        alg_widget_set_text(st->lbl_detail, info.c_str());
+        if (st->active_tab == 0) {
+            alg_widget_set_visible(st->btn_remove, 1);
+            alg_widget_set_text(st->btn_install, "安装选中");
+            if (row < 0 || static_cast<size_t>(row) >= st->vis_idx.size()) return;
+            const auto& p = st->all_pkgs[st->vis_idx[static_cast<size_t>(row)]];
+            std::string info = p.display + " (" + p.name + " v" + p.version + ") | 平台: " + p.platforms +
+                               " | 协议: " + p.license + (p.reviewed ? " | 官方审核" : "");
+            alg_widget_set_text(st->lbl_detail, info.c_str());
+        } else {
+            alg_widget_set_visible(st->btn_remove, 0);
+            if (row < 0 || static_cast<size_t>(row) >= st->comm_vis_idx.size()) {
+                alg_widget_set_text(st->btn_install, "拉取并打开");
+                alg_widget_set_text(st->lbl_detail, "社区审核通过的开源工程可直接拉取并打开编译，成品 .ec 模块自动做 SHA-256 强校验。");
+                return;
+            }
+            const auto& e = st->comm_pkgs[st->comm_vis_idx[static_cast<size_t>(row)]];
+            const bool is_bin = (e.kind == "compiled-module");
+            const bool is_skill = (e.kind == "ai-skill");
+            alg_widget_set_text(st->btn_install,
+                is_skill ? "安装 AI 技能" : (is_bin ? "下载校验并引用" : "拉取并打开编译"));
+            std::string sec;
+            if (is_skill) {
+                sec = !e.skill_sha256.empty() ? ("SKILL SHA256: " + e.skill_sha256.substr(0, 12) + "…")
+                    : (!e.commit_sha.empty() ? ("锁定Commit: " + e.commit_sha.substr(0, std::min<size_t>(8, e.commit_sha.size()))) : "SKILL.md");
+            } else if (is_bin) {
+                sec = !e.artifact_sha256.empty() ? ("SHA256: " + e.artifact_sha256.substr(0, 12) + "…") : "未提供SHA256";
+            } else {
+                sec = !e.commit_sha.empty() ? ("锁定Commit: " + e.commit_sha.substr(0, std::min<size_t>(8, e.commit_sha.size()))) : "分支源";
+            }
+            const std::string ai_tag = (!is_skill && !e.skill_url.empty()) ? " | 附带 AI 技能" : "";
+            std::string info = e.display_name + " (" + e.id + " v" + e.version + ") | " + sec + ai_tag +
+                               " | 协议: " + (e.license.empty() ? "MIT" : e.license) + " | " + e.repo_url;
+            alg_widget_set_text(st->lbl_detail, info.c_str());
+        }
     };
 
     auto start_refresh = std::make_shared<std::function<void()>>();
     *start_refresh = [st, rebuild_rows, sync_detail]() {
         if (st->busy.exchange(true)) return;
         st->cancel.store(false);
+        const int32_t tab_snap = st->active_tab;
         const int32_t src_idx = algui_combo_box_selected(st->cmb_source);
-        const std::string src_arg = (src_idx == 1) ? "github" : "mirror";
-        alg_widget_set_text(st->lbl_status, "正在通过 easy_pkg 拉取在线支持库清单...");
+        const bool use_mirror = (src_idx != 1);
+        const std::string src_arg = use_mirror ? "mirror" : "github";
+        alg_widget_set_text(st->lbl_status, tab_snap == 0
+            ? "正在通过 easy_pkg 拉取在线支持库清单..."
+            : "正在拉取社区包管理索引 (OpenEasy-Registry)...");
         algui_progress_bar_set_progress(st->prog, 0.2f);
 
-        std::thread([st, src_arg, rebuild_rows, sync_detail]() {
+        std::thread([st, tab_snap, use_mirror, src_arg, rebuild_rows, sync_detail]() {
+            if (tab_snap == 1) {
+                std::vector<core::CommunityRegistryEntry> entries;
+                std::string src_used, err;
+                const std::string local_fb = find_local_community_index(st->app_dir);
+                (void)core::fetch_community_registry_index(use_mirror, local_fb, entries, src_used, err);
+                post_ui(st->engine, [st, entries = std::move(entries), src_used, err, rebuild_rows, sync_detail]() mutable {
+                    st->busy.store(false);
+                    if (!st->alive.load()) return;
+                    if (!err.empty() && entries.empty()) {
+                        algui_progress_bar_set_progress(st->prog, 0.0f);
+                        alg_widget_set_text(st->lbl_status, err.c_str());
+                        return;
+                    }
+                    st->comm_pkgs = std::move(entries);
+                    (*rebuild_rows)();
+                    sync_detail();
+                    algui_progress_bar_set_progress(st->prog, 1.0f);
+                    const std::string msg = "已加载 " + std::to_string(st->comm_pkgs.size()) +
+                                            " 个社区审核包（来源：" + src_used + "）";
+                    alg_widget_set_text(st->lbl_status, msg.c_str());
+                });
+                return;
+            }
             std::vector<PkgItem> parsed;
             std::string mirror_used;
             std::string err;
@@ -469,28 +631,64 @@ std::unique_ptr<DialogSession> open_pkg_manager_dialog(
         std::shared_ptr<State> state;
         std::shared_ptr<std::function<void()>> refresh_fn;
         std::shared_ptr<std::function<void()>> filter_fn;
+        std::function<void()> detail_fn;
     };
-    auto* ctx = new ActionCtx{st, start_refresh, rebuild_rows};
+    auto* ctx = new ActionCtx{st, start_refresh, rebuild_rows, sync_detail};
     auto prev_cleanup = std::move(sess->cleanup);
     sess->cleanup = [prev_cleanup = std::move(prev_cleanup), ctx]() mutable {
         if (prev_cleanup) prev_cleanup();
         delete ctx;
     };
 
+    auto switch_tab = [](ActionCtx* c, int32_t tab) {
+        if (!c || !c->state || c->state->active_tab == tab) return;
+        auto& s = c->state;
+        s->active_tab = tab;
+        style_btn(s->btn_tab_official, false, s->light_theme, tab == 0);
+        style_btn(s->btn_tab_community, false, s->light_theme, tab == 1);
+        if (c->filter_fn && *c->filter_fn) (*c->filter_fn)();
+        if (c->detail_fn) c->detail_fn();
+        if ((tab == 0 && s->all_pkgs.empty()) || (tab == 1 && s->comm_pkgs.empty())) {
+            if (c->refresh_fn && *c->refresh_fn) (*c->refresh_fn)();
+        }
+    };
+    alg_widget_on_click(st->btn_tab_official, [](alg_widget, void* u) {
+        auto* c = static_cast<ActionCtx*>(u);
+        if (!c || !c->state || c->state->active_tab == 0) return;
+        c->state->active_tab = 0;
+        style_btn(c->state->btn_tab_official, false, c->state->light_theme, true);
+        style_btn(c->state->btn_tab_community, false, c->state->light_theme, false);
+        if (c->filter_fn && *c->filter_fn) (*c->filter_fn)();
+        if (c->detail_fn) c->detail_fn();
+        if (c->state->all_pkgs.empty() && c->refresh_fn && *c->refresh_fn) (*c->refresh_fn)();
+    }, ctx);
+    alg_widget_on_click(st->btn_tab_community, [](alg_widget, void* u) {
+        auto* c = static_cast<ActionCtx*>(u);
+        if (!c || !c->state || c->state->active_tab == 1) return;
+        c->state->active_tab = 1;
+        style_btn(c->state->btn_tab_official, false, c->state->light_theme, false);
+        style_btn(c->state->btn_tab_community, false, c->state->light_theme, true);
+        if (c->filter_fn && *c->filter_fn) (*c->filter_fn)();
+        if (c->detail_fn) c->detail_fn();
+        if (c->state->comm_pkgs.empty() && c->refresh_fn && *c->refresh_fn) (*c->refresh_fn)();
+    }, ctx);
+    (void)switch_tab;
+    alg_widget_on_click(st->btn_submit_comm, [](alg_widget, void* u) {
+        auto* c = static_cast<ActionCtx*>(u);
+        if (c && c->state && c->state->app) {
+            (void)open_git_submit_pkg_dialog(*c->state->app, true);
+        }
+    }, ctx);
+
     algui_edit_box_on_change(st->ed_search, [](alg_widget, void* u) {
         auto* c = static_cast<ActionCtx*>(u);
         if (c && c->filter_fn && *c->filter_fn) (*c->filter_fn)();
+        if (c && c->detail_fn) c->detail_fn();
     }, ctx);
 
-    algui_list_view_on_select(st->list_view, [](alg_widget, int32_t row, void* u) {
+    algui_list_view_on_select(st->list_view, [](alg_widget, int32_t, void* u) {
         auto* c = static_cast<ActionCtx*>(u);
-        if (!c || !c->state) return;
-        auto& s = c->state;
-        if (row < 0 || static_cast<size_t>(row) >= s->vis_idx.size()) return;
-        const auto& p = s->all_pkgs[s->vis_idx[static_cast<size_t>(row)]];
-        std::string info = p.display + " (" + p.name + " v" + p.version + ") | 平台: " + p.platforms +
-                           " | 协议: " + p.license + (p.reviewed ? " | 官方审核" : "");
-        alg_widget_set_text(s->lbl_detail, info.c_str());
+        if (c && c->detail_fn) c->detail_fn();
     }, ctx);
 
     alg_widget_on_click(st->btn_refresh, [](alg_widget, void* u) {
@@ -504,14 +702,178 @@ std::unique_ptr<DialogSession> open_pkg_manager_dialog(
         auto s = c->state;
         if (s->busy.exchange(true)) return;
         const int32_t row = algui_list_view_selected(s->list_view);
+        const int32_t src_idx = algui_combo_box_selected(s->cmb_source);
+        const bool use_mirror = (src_idx != 1);
+
+        if (s->active_tab == 1) {
+            if (row < 0 || static_cast<size_t>(row) >= s->comm_vis_idx.size()) {
+                s->busy.store(false);
+                alg_widget_set_text(s->lbl_status, "请先选中一个社区工程或模块");
+                return;
+            }
+            const auto entry = s->comm_pkgs[s->comm_vis_idx[static_cast<size_t>(row)]];
+            if (entry.kind == "ai-skill") {
+                std::string sk_url = entry.skill_url;
+                if (sk_url.empty()) {
+                    sk_url = core::derive_immutable_raw_url(
+                        entry.repo_url, entry.commit_sha, entry.entry_path.empty() ? "SKILL.md" : entry.entry_path);
+                }
+                algui_progress_bar_set_progress(s->prog, 0.25f);
+                alg_widget_set_text(s->lbl_status, ("正在安装 AI 技能：" + entry.display_name + "...").c_str());
+                std::thread([s, entry, sk_url, use_mirror]() {
+                    std::string installed_path, err;
+                    const bool ok = core::install_community_skill_md(
+                        sk_url, entry.id, entry.skill_sha256, use_mirror, installed_path, err);
+                    post_ui(s->engine, [s, entry, installed_path, ok, err]() {
+                        s->busy.store(false);
+                        if (!s->alive.load()) return;
+                        if (!ok) {
+                            algui_progress_bar_set_progress(s->prog, 0.0f);
+                            alg_widget_set_text(s->lbl_status, ("安装 AI 技能失败：" + err).c_str());
+                            return;
+                        }
+                        algui_progress_bar_set_progress(s->prog, 1.0f);
+                        alg_widget_set_text(s->lbl_status, ("AI 技能已安装并生效：" + installed_path).c_str());
+                        if (s->app) {
+                            reload_ai_panel_skills(*s->app);
+                            log_out(*s->app, ALG_CONSOLE_INFO, "[社区包管理] 已安装 AI 技能：" + installed_path);
+                            show_ide_toast(*s->app, ("AI 技能「" + entry.display_name + "」已生效，AI 助手立即可用！").c_str(), 1);
+                        }
+                    });
+                }).detach();
+                return;
+            }
+            if (entry.kind == "compiled-module") {
+                namespace fs = std::filesystem;
+                const std::string dl_url = !entry.mirror_url.empty() ? entry.mirror_url : entry.artifact_url;
+                std::string fname = entry.entry_path.empty() ? (entry.id + ".ec")
+                    : core::fs_path_to_utf8(core::utf8_to_fs_path(entry.entry_path).filename());
+                if (fname.empty()) fname = entry.id + ".ec";
+                const fs::path dest = core::utf8_to_fs_path(s->app_dir) / "community_modules" /
+                                      core::utf8_to_fs_path(entry.owner.empty() ? "community" : entry.owner) /
+                                      core::utf8_to_fs_path(entry.id) /
+                                      core::utf8_to_fs_path(entry.version.empty() ? "latest" : entry.version) /
+                                      core::utf8_to_fs_path(fname);
+                const std::string dest_utf8 = core::fs_path_to_utf8(dest);
+                algui_progress_bar_set_progress(s->prog, 0.25f);
+                alg_widget_set_text(s->lbl_status, ("正在下载成品模块并校验 SHA-256：" + entry.display_name + "...").c_str());
+                std::thread([s, entry, dl_url, dest_utf8, use_mirror]() {
+                    std::string err, skill_installed, skill_err;
+                    const bool ok = core::download_file_verified_sha256(dl_url, dest_utf8, entry.artifact_sha256, use_mirror, err);
+                    if (ok && !entry.skill_url.empty()) {
+                        (void)core::install_community_skill_md(
+                            entry.skill_url, "mod-" + entry.id, entry.skill_sha256, use_mirror, skill_installed, skill_err);
+                    }
+                    post_ui(s->engine, [s, entry, dest_utf8, skill_installed, ok, err]() {
+                        s->busy.store(false);
+                        if (!s->alive.load()) return;
+                        if (!ok) {
+                            algui_progress_bar_set_progress(s->prog, 0.0f);
+                            alg_widget_set_text(s->lbl_status, ("下载/校验失败：" + err).c_str());
+                            return;
+                        }
+                        algui_progress_bar_set_progress(s->prog, 1.0f);
+                        const std::string ok_msg = skill_installed.empty()
+                            ? ("SHA-256 校验通过，已保存到：" + dest_utf8)
+                            : ("SHA-256 校验通过，模块与随附 AI 技能均已就绪：" + dest_utf8);
+                        alg_widget_set_text(s->lbl_status, ok_msg.c_str());
+                        if (s->app) {
+                            if (!skill_installed.empty()) {
+                                reload_ai_panel_skills(*s->app);
+                                log_out(*s->app, ALG_CONSOLE_INFO, "[社区包管理] 已自动加载模块 AI 技能：" + skill_installed);
+                            }
+                            log_out(*s->app, ALG_CONSOLE_INFO, "[社区包管理] 已校验下载模块：" + dest_utf8);
+                            if (s->app->project_doc.loaded && dest_utf8.ends_with(".ec")) {
+                                reference_ec_module_interactive(*s->app, dest_utf8, s->sess ? s->sess->win : 0);
+                            } else {
+                                show_ide_toast(*s->app, skill_installed.empty()
+                                    ? "成品模块已校验下载完成"
+                                    : "成品模块与随附 AI 技能已安装生效", 1);
+                            }
+                        }
+                    });
+                }).detach();
+                return;
+            }
+            // 源码工程 / 源码模块：选目录 -> git clone -> 检出锁定 Commit SHA -> 同步随附 SKILL.md -> 自动打开编译
+            std::string base_dir;
+            if (!s->app || !pick_native_folder(*s->app, "选择拉取社区工程的本地目录", base_dir) || base_dir.empty()) {
+                s->busy.store(false);
+                return;
+            }
+            namespace fs = std::filesystem;
+            const std::string dest_dir = core::fs_path_to_utf8(
+                core::utf8_to_fs_path(base_dir) / core::utf8_to_fs_path(entry.id));
+            algui_progress_bar_set_progress(s->prog, 0.25f);
+            alg_widget_set_text(s->lbl_status, ("正在克隆社区仓库并检出锁定 Commit：" + entry.display_name + "...").c_str());
+            std::thread([s, entry, dest_dir, use_mirror]() {
+                auto r = core::git_clone(entry.repo_url, dest_dir);
+                if (r.ok && !entry.commit_sha.empty()) {
+                    r = core::git_checkout_commit_branch(dest_dir, entry.commit_sha, "pkg-" + entry.version);
+                }
+                std::string found_proj, skill_installed, skill_err;
+                if (r.ok) {
+                    std::error_code ec;
+                    const fs::path root_p = core::utf8_to_fs_path(dest_dir);
+                    if (!entry.entry_path.empty()) {
+                        const fs::path ep = root_p / core::utf8_to_fs_path(entry.entry_path);
+                        if (fs::is_regular_file(ep, ec) && !ec) found_proj = core::fs_path_to_utf8(ep);
+                    }
+                    if (found_proj.empty()) {
+                        for (const auto& it : fs::directory_iterator(root_p, ec)) {
+                            if (ec || !it.is_regular_file(ec)) continue;
+                            const std::string ext = lower_copy(core::fs_path_to_utf8(it.path().extension()));
+                            if (ext == ".eproj") { found_proj = core::fs_path_to_utf8(it.path()); break; }
+                            if (ext == ".e" && found_proj.empty()) found_proj = core::fs_path_to_utf8(it.path());
+                        }
+                    }
+                    // 自动把随附 SKILL.md（优先本地仓库内文件，否则按 skill_url 下载）安装进用户技能目录
+                    const fs::path local_sk = root_p / "SKILL.md";
+                    if (fs::is_regular_file(local_sk, ec) && !ec) {
+                        (void)core::install_local_skill_md(
+                            core::fs_path_to_utf8(local_sk), "mod-" + entry.id, skill_installed, skill_err);
+                    } else if (!entry.skill_url.empty()) {
+                        (void)core::install_community_skill_md(
+                            entry.skill_url, "mod-" + entry.id, entry.skill_sha256, use_mirror, skill_installed, skill_err);
+                    }
+                }
+                post_ui(s->engine, [s, entry, dest_dir, skill_installed, r, found_proj]() {
+                    s->busy.store(false);
+                    if (!s->alive.load()) return;
+                    if (!r.ok) {
+                        algui_progress_bar_set_progress(s->prog, 0.0f);
+                        alg_widget_set_text(s->lbl_status, ("拉取失败：" + r.summary).c_str());
+                        return;
+                    }
+                    algui_progress_bar_set_progress(s->prog, 1.0f);
+                    alg_widget_set_text(s->lbl_status, ("拉取并锁定 Commit 成功：" + dest_dir).c_str());
+                    if (s->app) {
+                        if (!skill_installed.empty()) {
+                            reload_ai_panel_skills(*s->app);
+                            log_out(*s->app, ALG_CONSOLE_INFO, "[社区包管理] 已自动加载随附 AI 技能：" + skill_installed);
+                        }
+                        log_out(*s->app, ALG_CONSOLE_INFO, "[社区包管理] 已拉取 " + entry.display_name + " -> " + dest_dir);
+                        if (!found_proj.empty()) {
+                            request_open_eproject(*s->app, found_proj, /*prompt_trust=*/true);
+                            if (s->sess) s->sess->request_close();
+                        } else {
+                            show_ide_toast(*s->app, skill_installed.empty()
+                                ? "仓库已拉取完成，请手动打开工程文件"
+                                : "仓库已拉取且随附 AI 技能已生效", 1);
+                        }
+                    }
+                });
+            }).detach();
+            return;
+        }
+
         if (row < 0 || static_cast<size_t>(row) >= s->vis_idx.size()) {
             s->busy.store(false);
             alg_widget_set_text(s->lbl_status, "请先在列表中选中一个支持库");
             return;
         }
         const PkgItem target = s->all_pkgs[s->vis_idx[static_cast<size_t>(row)]];
-        const int32_t src_idx = algui_combo_box_selected(s->cmb_source);
-        const std::string src_arg = (src_idx == 1) ? "github" : "mirror";
+        const std::string src_arg = use_mirror ? "mirror" : "github";
         auto refresh_fn = c->refresh_fn;
         s->cancel.store(false);
         algui_progress_bar_set_progress(s->prog, 0.05f);

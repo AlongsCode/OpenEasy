@@ -44,6 +44,9 @@ void reset_ai_panel_conversation(IdeApp& app);
 // 新建/打开/关闭工程前安全中止运行中的 AI 轮次、清空会话与跨工程撤销快照并刷新面板
 void reset_ai_panel_for_project_change(IdeApp& app);
 
+// 重新扫描内置/用户/支持库/工程 AI 技能（安装社区 AI Skill 或附带 SKILL.md 的模块后立即生效）
+void reload_ai_panel_skills(IdeApp& app);
+
 // 主线程事件泵：执行工作线程编组的 run_on_ui_thread 任务并刷新流式对话 UI
 void pump_ai_panel_ui(IdeApp& app);
 

@@ -1,5 +1,8 @@
 #include "ide_app.hpp"
 #include "ide_ai_panel.hpp"
+#include "ec_core/ec_formatter.h"
+#include <unordered_map>
+#include <unordered_set>
 
 namespace easycore_ide {
 
@@ -334,6 +337,32 @@ bool diag_file_matches_doc_title(const std::string& diag_file, const std::string
 }
 
 
+void sync_diag_message_editor_line(std::string& message, int32_t editor_line) {
+    if (editor_line <= 0 || message.empty()) return;
+    // 将编译器无 sourceMap 时按底层二进制语句流打印的 “第 N 条语句” 同步为编辑器真实整页行号 “第 <editor_line> 行”，
+    // 消除编辑器红点、错误列表“行”列与错误说明文字三套数字打架的问题。
+    constexpr std::string_view kSuffix = " 条语句";
+    const std::string replacement = "第 " + std::to_string(editor_line) + " 行";
+    const auto replace_pattern = [&](std::string_view prefix) {
+        size_t pos = 0;
+        while ((pos = message.find(prefix, pos)) != std::string::npos) {
+            const size_t digits_start = pos + prefix.size();
+            size_t q = digits_start;
+            while (q < message.size() && message[q] >= '0' && message[q] <= '9') ++q;
+            if (q > digits_start && message.compare(q, kSuffix.size(), kSuffix) == 0) {
+                const size_t lead = prefix.size() - std::string_view("第 ").size();
+                message.replace(pos + lead, (q + kSuffix.size()) - (pos + lead), replacement);
+                pos += lead + replacement.size();
+            } else {
+                pos = digits_start;
+            }
+        }
+    };
+    replace_pattern(" 第 ");
+    replace_pattern("（第 ");
+}
+
+
 int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab,
                                       const core::BuildDiagnostic& diag) {
     if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) return -1;
@@ -533,6 +562,146 @@ int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab,
         return std::clamp<int32_t>(diag.line - 1, 0, rc - 1);
     }
     return -1;
+}
+
+
+void remap_build_diagnostics_to_editor_lines(IdeApp& app, std::vector<core::BuildDiagnostic>& diags) {
+    if (diags.empty() || !app.has_loaded_project) return;
+    using TK = core::BuildDiagTargetKind;
+    const auto& prog = app.project_doc.raw.program;
+
+    auto find_asm_index_by_id = [&](uint32_t asm_id) -> int32_t {
+        for (size_t i = 0; i < prog.assemblies.size(); ++i) {
+            if (prog.assemblies[i].id == asm_id) return static_cast<int32_t>(i);
+        }
+        return -1;
+    };
+
+    struct TargetPage {
+        std::string key;
+        int32_t     asm_index = -1;
+    };
+    auto resolve_target_page = [&](const core::BuildDiagnostic& d) -> TargetPage {
+        switch (d.target_kind) {
+            case TK::GlobalVariable:
+                return {"code:globals", -1};
+            case TK::DataType:
+            case TK::DataTypeMember:
+                return {"code:datatypes", -1};
+            case TK::DllParameter:
+                return {"code:dll", -1};
+            case TK::AssemblyVariable:
+                if (d.owner_id != 0) {
+                    const int32_t ai = find_asm_index_by_id(d.owner_id);
+                    if (ai >= 0) return {ai == 0 ? "code:main" : ("code:asm:" + std::to_string(ai)), ai};
+                }
+                return {};
+            case TK::Subroutine:
+            case TK::Parameter:
+            case TK::LocalVariable:
+            case TK::Statement:
+            case TK::None:
+                if (d.handler_id != 0) {
+                    if (const auto* h = prog.FindHandler(d.handler_id)) {
+                        const int32_t ai = find_asm_index_by_id(h->assembly);
+                        if (ai >= 0) return {ai == 0 ? "code:main" : ("code:asm:" + std::to_string(ai)), ai};
+                    }
+                }
+                return {};
+        }
+        return {};
+    };
+
+    // 1) 优先用已打开的实时代码页签重映射（保留未保存编辑后的精确行号）；
+    //    未打开的目标页收集下来，按页签分组通过隐藏的临时代码编辑器一次性按同源排版换算。
+    std::unordered_map<std::string, std::pair<TargetPage, std::vector<size_t>>> closed_groups;
+    for (size_t idx = 0; idx < diags.size(); ++idx) {
+        auto& diag = diags[idx];
+        const TargetPage tp = resolve_target_page(diag);
+        if (tp.key.empty()) continue;
+
+        int32_t mapped_row = -1;
+        bool found_open_tab = false;
+        for (const auto& tab : app.doc_list) {
+            if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) continue;
+            const bool tab_match = (tp.asm_index >= 0)
+                ? (tab.asm_index == tp.asm_index)
+                : (tab.key == tp.key);
+            if (!tab_match) continue;
+            found_open_tab = true;
+            mapped_row = resolve_diagnostic_editor_row(app, tab, diag);
+            break;
+        }
+        if (found_open_tab) {
+            if (mapped_row >= 0) {
+                diag.line = mapped_row + 1;
+                sync_diag_message_editor_line(diag.message, diag.line);
+            }
+        } else {
+            auto& entry = closed_groups[tp.key];
+            entry.first = tp;
+            entry.second.push_back(idx);
+        }
+    }
+
+    // 2) 对尚未打开的代码页签：直接从内存工程模型格式化并交由隐藏临时代码编辑器按 1:1 规则算出行号，
+    //    确保“页签没打开直接编译”也能显示与代码编辑器完全一致的整页行号。
+    if (!closed_groups.empty() && app.window) {
+        alg_widget root = alg_window_root(app.window);
+        if (root) {
+            const alg_rect zero{0, 0, 0, 0};
+            alg_widget scratch_ce = alg_widget_create_ex(root, ALGUI_CLASS_CODE_EDITOR, &zero);
+            if (scratch_ce) {
+                alg_widget_set_visible(scratch_ce, 0);
+                alg_widget_set_focusable(scratch_ce, 0);
+                for (const auto& [key, grp] : closed_groups) {
+                    const TargetPage& tp = grp.first;
+                    std::string src;
+                    if (tp.asm_index >= 0) {
+                        src = ec::core::format_assembly_source(
+                            app.project_doc.raw, static_cast<size_t>(tp.asm_index), &app.sdk_meta);
+                    } else if (tp.key == "code:globals") {
+                        src = ec::core::format_globals_source(app.project_doc.raw, &app.sdk_meta);
+                    } else if (tp.key == "code:datatypes") {
+                        src = ec::core::format_datatypes_source(app.project_doc.raw, &app.sdk_meta);
+                    } else if (tp.key == "code:dll") {
+                        src = ec::core::format_dll_commands_source(app.project_doc.raw, &app.sdk_meta);
+                    }
+                    if (src.empty()) continue;
+                    int32_t err_ln = 0;
+                    if (!algui_code_editor_load_source(scratch_ce, src.c_str(), &err_ln)) continue;
+
+                    DocTabInfo temp_tab{};
+                    temp_tab.kind = DocTabInfo::Kind::Code;
+                    temp_tab.key = tp.key;
+                    temp_tab.asm_index = tp.asm_index;
+                    temp_tab.editor = scratch_ce;
+                    for (size_t idx : grp.second) {
+                        auto& diag = diags[idx];
+                        const int32_t row = resolve_diagnostic_editor_row(app, temp_tab, diag);
+                        if (row >= 0) {
+                            diag.line = row + 1;
+                            sync_diag_message_editor_line(diag.message, diag.line);
+                        }
+                    }
+                }
+                alg_widget_destroy(scratch_ce);
+            }
+        }
+    }
+
+    // 3) 重映射完成后去重，防止同一错误因来源不同产生重复行
+    std::unordered_set<std::string> seen;
+    std::vector<core::BuildDiagnostic> deduped;
+    deduped.reserve(diags.size());
+    for (auto& d : diags) {
+        const std::string key = std::to_string(d.kind) + "|" + d.code + "|" + d.file + "|" +
+                                d.message + "|" + std::to_string(d.line);
+        if (seen.insert(key).second) {
+            deduped.push_back(std::move(d));
+        }
+    }
+    diags = std::move(deduped);
 }
 
 

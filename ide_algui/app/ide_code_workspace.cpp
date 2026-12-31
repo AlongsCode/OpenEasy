@@ -908,10 +908,14 @@ void apply_tab_compile_diagnostics(IdeApp& app, const DocTabInfo& tab,
         }
         return false;
     });
-    // 同一行同类型的旧诊断（如内置实时校验）被新结果替换，避免重复报错
+    // 同一行同类型的旧诊断（如内置实时校验或全量编译诊断）被新结果替换，避免重复报错
     std::erase_if(app.build_diagnostics, [&](const core::BuildDiagnostic& bd) {
         for (const auto& d : merged) {
-            if (bd.kind == d.kind && bd.file == d.file && bd.line == d.line) return true;
+            if (bd.kind == d.kind && bd.line == d.line &&
+                (bd.file == d.file ||
+                 (diag_file_matches_doc_title(bd.file, title) && diag_file_matches_doc_title(d.file, title)))) {
+                return true;
+            }
         }
         return false;
     });
@@ -962,12 +966,39 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
 
     const std::string exp_src_cached = export_code_editor_source_utf8(tab.editor);
     const auto emap_cached = statement_editor_lines(tab.editor, exp_src_cached);
+    uint32_t tab_asm_id = 0;
+    std::string tab_asm_name;
+    if (tab.asm_index >= 0 &&
+        static_cast<size_t>(tab.asm_index) < tdoc.raw.program.assemblies.size()) {
+        const auto& a = tdoc.raw.program.assemblies[static_cast<size_t>(tab.asm_index)];
+        tab_asm_id = a.id;
+        tab_asm_name = a.name;
+    }
 
     for (const std::string& line : raw_lines) {
         core::BuildDiagnostic d;
         std::string clean;
         if (!core::parse_easycl_diagnostic_line(line, tdoc, d, clean)) continue;
+
+        // 实时检查对整工程快照执行 easycl check，必须严格过滤掉不属于当前程序集页签的诊断，
+        // 避免打开多个程序集页签时，页签 B 把页签 A 的未重映射诊断（子程序内语句号）泄漏并重复写入错误列表。
+        using TK = core::BuildDiagTargetKind;
+        if (d.target_kind == TK::GlobalVariable ||
+            d.target_kind == TK::DataType ||
+            d.target_kind == TK::DataTypeMember ||
+            d.target_kind == TK::DllParameter) {
+            continue;
+        }
+        if (d.target_kind == TK::AssemblyVariable && d.owner_id != 0 &&
+            tab_asm_id != 0 && d.owner_id != tab_asm_id) {
+            continue;
+        }
         if (d.handler_id != 0) {
+            if (const auto* h = tdoc.raw.program.FindHandler(d.handler_id)) {
+                if (tab_asm_id != 0 && h->assembly != tab_asm_id) continue;
+            } else if (tab_asm_id != 0) {
+                continue;
+            }
             int32_t row = -1;
             if (d.target_kind == core::BuildDiagTargetKind::Statement) {
                 if (const auto* h = tdoc.raw.program.FindHandler(d.handler_id)) {
@@ -1015,6 +1046,7 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
                 d.stmt_offset = 0;
                 d.line = row + 1;
                 d.file = title;
+                sync_diag_message_editor_line(d.message, d.line);
                 push_diag(std::move(d));
                 continue;
             }
@@ -1097,8 +1129,24 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
                 d.stmt_offset = 0;
                 d.line = row + 1;
                 d.file = title;
+                sync_diag_message_editor_line(d.message, d.line);
                 push_diag(std::move(d));
                 continue;
+            }
+            // 未能定位到本页签的子程序且该子程序归属其他程序集时直接跳过
+            if (tab_asm_id != 0) {
+                const size_t sp = d.message.find("子程序“");
+                const size_t sq = sp == std::string::npos ? std::string::npos : d.message.find("”", sp + 12);
+                if (sq != std::string::npos) {
+                    const std::string sub_check = d.message.substr(sp + 12, sq - sp - 12);
+                    bool in_this = false, in_other = false;
+                    for (const auto& h : tdoc.raw.program.handlers) {
+                        if (h.name != sub_check) continue;
+                        if (h.assembly == tab_asm_id) in_this = true;
+                        else in_other = true;
+                    }
+                    if (!in_this && in_other) continue;
+                }
             }
         }
         // check 的错误行没有结构化标签：从「程序集 "X" › 子程序 "Y" path:line:col」恢复定位
@@ -1133,6 +1181,10 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
             std::string asm_n, sub_n;
             if (quoted_after(d.message, "程序集", asm_n) &&
                 quoted_after(d.message, "子程序", sub_n)) {
+                if (!asm_n.empty() && asm_n != title &&
+                    (tab_asm_name.empty() || asm_n != tab_asm_name)) {
+                    continue;
+                }
                 int32_t mapped_row = -1;
                 const size_t where_end = d.message.find("：");
                 const std::string where = where_end == std::string::npos
@@ -1318,6 +1370,7 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
                     d.target_kind = core::BuildDiagTargetKind::None;
                     d.file = title;
                     d.line = mapped_row + 1;
+                    sync_diag_message_editor_line(d.message, d.line);
                 } else {
                     int n_stmt = 0;
                     const size_t sp = d.message.find("第 ");
@@ -1379,13 +1432,33 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
                         d.target_kind = core::BuildDiagTargetKind::None;
                         d.file = title;
                         d.line = mapped_row + 1;
+                        sync_diag_message_editor_line(d.message, d.line);
                     }
                 }
             }
         }
+        // 最终防线：未归属当前页签（如 file 指向其他程序集或声明表）的整工程诊断不得泄漏入本页
+        if (!d.file.empty() &&
+            !diag_file_matches_doc_title(d.file, title) &&
+            (tab_asm_name.empty() || !diag_file_matches_doc_title(d.file, tab_asm_name))) {
+            continue;
+        }
         push_diag(std::move(d));
     }
 }
+
+} // namespace
+
+void apply_live_easycl_lines_to_tab(IdeApp& app, const DocTabInfo& tab,
+                                    const core::IdeProjectDoc& tdoc,
+                                    const std::string& project_path,
+                                    const std::vector<std::string>& raw_lines) {
+    std::vector<core::BuildDiagnostic> merged;
+    parse_and_merge_easycl_lines(app, tab, tdoc, project_path, raw_lines, merged);
+    apply_tab_compile_diagnostics(app, tab, std::move(merged));
+}
+
+namespace {
 
 struct LiveCheckUiPayload {
     std::weak_ptr<IdeApp::LiveCheckWorker> worker;

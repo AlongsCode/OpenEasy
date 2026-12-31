@@ -1203,6 +1203,78 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             "自定义配色方案与 GIF 动态背景持久化及冷启动明暗主题对齐");
     }
 
+    // 控制台与子程序入口窗口模板：_启动子程序 默认带 `返回 (0)` 且反编译/重编译/easycl 语义校验零错误
+    {
+        struct EntryTemplateCase {
+            ProjectTemplateKind kind;
+            uint32_t            entry_pref;
+            const char*         name;
+            const char*         e_file;
+            const char*         ez_dir;
+            const char*         arch_flag;
+        };
+        const EntryTemplateCase cases[] = {
+            {ProjectTemplateKind::WinConsole,   1u, "新建Win控制台", "tpl_win_con.e",   "tpl_win_con_ez",   "--x64"},
+            {ProjectTemplateKind::LinuxConsole, 1u, "新建Linux控制台", "tpl_linux_con.e", "tpl_linux_con_ez", "--linux-x64"},
+            {ProjectTemplateKind::WinForm,      2u, "新建子程序入口窗口", "tpl_win_sub.e",   "tpl_win_sub_ez",   "--x64"},
+        };
+        const std::string expected_fmt =
+            ".程序集 程序集1\n\n"
+            ".子程序 _启动子程序, 整数型, , 本子程序在程序启动后最先执行\n\n"
+            "返回 (0)\n";
+        const std::string ecl = resolve_easycl_path();
+        const std::string tc = resolve_toolchain_root(ecl);
+
+        bool all_ok = true;
+        for (const auto& c : cases) {
+            IdeProjectDoc doc;
+            bool ok = create_new_project(c.kind, c.name, {}, doc, c.entry_pref) &&
+                doc.raw.program.handlers.size() == 1u;
+            if (ok) {
+                const auto& h = doc.raw.program.handlers[0];
+                const auto orig_stmts = h.code.statements;
+                const std::string fmt = ec::core::format_assembly_source(doc.raw, 0, &sdk);
+                ok = h.name == "_启动子程序" &&
+                    h.resultType == edk::abi::Raw(edk::abi::SystemDataType::Int) &&
+                    h.remark == "本子程序在程序启动后最先执行" &&
+                    eobjparse::sections::CheckSourceStatementIndices(doc.raw.program).empty() &&
+                    fmt == expected_fmt;
+
+                // 验证重新编译格式化源码零诊断且与模板初始语句流逐字节一致
+                CodeCommitResult cr;
+                IdeProjectDoc recompiled = doc;
+                ok = ok && commit_assembly_source(recompiled.raw, 0, fmt, sdk, cr) &&
+                    cr.ok && cr.diagnostics.empty() &&
+                    recompiled.raw.program.handlers.size() == 1u &&
+                    std::ranges::equal(recompiled.raw.program.handlers[0].code.statements, orig_stmts) &&
+                    eobjparse::sections::CheckSourceStatementIndices(recompiled.raw.program).empty();
+
+                // 若本地工具链可用，分别对直接落盘的 .e 与 e26 文本工程执行 easycl check 语义校验
+                if (ok && !ecl.empty() && !tc.empty()) {
+                    std::string serr;
+                    const std::string e_path = fs_path_to_utf8(tmp / c.e_file);
+                    const fs::path ez_root = tmp / c.ez_dir;
+                    fs::remove_all(ez_root, ec);
+                    fs::path eproj_path;
+                    EzSaveOptions ez_opts;
+                    ok = save_project_to_file(doc, e_path, serr) &&
+                        save_project_as_ez_dir(doc, sdk, ez_root, ez_opts, serr, &eproj_path);
+
+                    auto run_check = [&](const std::string& target_path) {
+                        std::vector<std::string> args = {
+                            "check", target_path, c.arch_flag, "--toolchain", tc
+                        };
+                        int32_t rc = -1;
+                        return ec::platform::run_process_capture(ecl, args, {}, nullptr, rc) && rc == 0;
+                    };
+                    ok = ok && run_check(e_path) && run_check(fs_path_to_utf8(eproj_path));
+                }
+            }
+            all_ok = all_ok && ok;
+        }
+        req(all_ok, "WinConsole/LinuxConsole/WinForm(entry=2) 新建模板默认返回(0)且反编译重编译与语义检查通过");
+    }
+
     // 移动原生程序 (实验性)：模板创建、target 字符串往返、目标互转守卫与 openeasy-mobilec 端到端编译路由
     {
         using CT = eobjparse::sections::CompileTarget;
@@ -1241,7 +1313,15 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             std::string_view(template_kind_title(ProjectTemplateKind::HarmonyNativeApp)) == "鸿蒙原生程序 (实验性)" &&
             project_ui_kind(CT::AndroidNativeApp) == edk::runtime::UiKind::None &&
             project_ui_kind(CT::HarmonyNativeApp) == edk::runtime::UiKind::None &&
-            android_doc.raw.resource.forms.empty() && harmony_doc.raw.resource.forms.empty() &&
+            android_doc.raw.resource.forms.size() == 1u && harmony_doc.raw.resource.forms.size() == 1u &&
+            android_doc.raw.resource.forms[0].name == "主页面" &&
+            harmony_doc.raw.resource.forms[0].name == "主页面" &&
+            eobjparse::universal::is_mobile_page(android_doc.raw.resource.forms[0]) &&
+            eobjparse::universal::is_mobile_page(harmony_doc.raw.resource.forms[0]) &&
+            android_doc.mobile_page_uis.count("主页面") == 1u &&
+            harmony_doc.mobile_page_uis.count("主页面") == 1u &&
+            android_doc.mobile_page_uis.at("主页面").find("页面 主页面") != std::string::npos &&
+            harmony_doc.mobile_page_uis.at("主页面").find("页面 主页面") != std::string::npos &&
             android_doc.raw.program.assemblies.size() == 1u &&
             android_doc.raw.program.assemblies[0].name == "主页面" &&
             harmony_doc.raw.program.assemblies.size() == 1u &&
@@ -1249,9 +1329,153 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             !has_desktop_ui_lib(android_doc.raw) && !has_desktop_ui_lib(harmony_doc.raw) &&
             eobjparse::universal::form_target_error(android_doc.raw.resource, CT::AndroidNativeApp).empty() &&
             eobjparse::universal::form_target_error(harmony_doc.raw.resource, CT::HarmonyNativeApp).empty() &&
+            !eobjparse::universal::form_target_error(android_doc.raw.resource, CT::WindowsForm).empty() &&
             !project_target_change_error(android_doc.raw, CT::WindowsForm).empty() &&
             !project_target_change_error(harmony_doc.raw, CT::UniversalApp).empty();
-        req(meta_ok, "安卓/鸿蒙移动原生程序 (实验性) 模板创建、标题与桌面 UI 隔离守卫");
+        // 往移动原生工程中强塞 Win32 桌面窗体时仍必须被隔离守卫拦截
+        eobjparse::sections::ProgramResource bad_mobile_res = android_doc.raw.resource;
+        eobjparse::sections::Form fake_win32_form;
+        fake_win32_form.id = 0x52010099u;
+        fake_win32_form.name = "非法桌面窗体";
+        eobjparse::sections::FormUnit fake_win32_root;
+        fake_win32_root.dataType = 0x00010001u;
+        fake_win32_form.units.push_back(fake_win32_root);
+        bad_mobile_res.forms.push_back(fake_win32_form);
+        const bool win32_blocked = !eobjparse::universal::form_target_error(bad_mobile_res, CT::AndroidNativeApp).empty();
+        req(meta_ok && win32_blocked, "安卓/鸿蒙移动原生程序 (实验性) 模板创建、默认主页面、标题与桌面 UI 隔离守卫");
+
+        // 新建第二页面 + .ui.ez 保存与重载往返验证（含删除重建页面 root.id 不冲突与 allocatedId 递增）
+        std::string new_page_name;
+        size_t new_form_idx = 0, new_asm_idx = 0;
+        const bool page2_ok =
+            insert_new_mobile_page(android_doc, new_page_name, new_form_idx, new_asm_idx) &&
+            new_page_name == "页面2" && new_form_idx == 1u && new_asm_idx == 1u &&
+            android_doc.raw.resource.forms.size() == 2u &&
+            eobjparse::universal::is_mobile_page(android_doc.raw.resource.forms[1]) &&
+            android_doc.raw.resource.forms[0].units[0].id != android_doc.raw.resource.forms[1].units[0].id &&
+            edk::ids::Low24(android_doc.raw.program.allocatedId) >
+                edk::ids::Low24(android_doc.raw.program.handlers.back().id) &&
+            android_doc.mobile_page_uis.count("页面2") == 1u &&
+            android_doc.mobile_page_uis.at("页面2").find("页面 页面2") != std::string::npos &&
+            android_doc.mobile_page_uis.at("页面2").find("@程序集: 页面2") != std::string::npos;
+        IdeProjectDoc del_recreate_doc = android_doc;
+        del_recreate_doc.raw.resource.forms.erase(del_recreate_doc.raw.resource.forms.begin());
+        std::string page3_name;
+        size_t page3_fi = 0, page3_ai = 0;
+        const bool page_id_no_collide =
+            insert_new_mobile_page(del_recreate_doc, page3_name, page3_fi, page3_ai) &&
+            del_recreate_doc.raw.resource.forms.size() == 2u &&
+            del_recreate_doc.raw.resource.forms[0].units[0].id !=
+                del_recreate_doc.raw.resource.forms[1].units[0].id;
+        req(page2_ok && page_id_no_collide, "移动原生工程 insert_new_mobile_page 新建页面、ID 唯一性与 .ui.ez 配对生成");
+
+        SdkMetadataIndex empty_sdk;
+        const fs::path mobile_rt_dir = tmp / "mobile_roundtrip_demo";
+        EzSaveOptions mobile_save_opts;
+        std::string mobile_save_err;
+        fs::path mobile_rt_manifest;
+        IdeProjectDoc reloaded_mobile;
+        std::string mobile_load_err;
+        const bool mobile_io_ok =
+            save_project_as_ez_dir(android_doc, empty_sdk, mobile_rt_dir, mobile_save_opts, mobile_save_err, &mobile_rt_manifest) &&
+            fs::is_regular_file(mobile_rt_dir / utf8_to_fs_path("src/主页面.ui.ez"), ec) &&
+            fs::is_regular_file(mobile_rt_dir / utf8_to_fs_path("src/页面2.ui.ez"), ec) &&
+            load_project_from_ez_dir(mobile_rt_manifest, empty_sdk, reloaded_mobile, nullptr, mobile_load_err) &&
+            reloaded_mobile.raw.resource.forms.size() == 2u &&
+            reloaded_mobile.raw.resource.forms[0].name == "主页面" &&
+            reloaded_mobile.mobile_page_uis.count("主页面") == 1u &&
+            reloaded_mobile.mobile_page_uis.count("页面2") == 1u;
+        req(mobile_io_ok, "移动原生多页面 .eproj + *.ui.ez 保存与重载往返一致");
+
+        // 真实移动示例工程（易镜体态实验室）加载保存往返：
+        // 验证 emit_ui_dsl=false 仍强制写 .ui.ez、保留 packageName/target/entry/移动支持库 及 .win.ez 的 .移动程序/@状态
+        {
+            auto read_utf8_text = [](const fs::path& p) -> std::string {
+                std::ifstream ifs(p, std::ios::binary);
+                if (!ifs) return {};
+                return std::string((std::istreambuf_iterator<char>(ifs)), {});
+            };
+            fs::path example_src;
+            const fs::path rel_example = fs::path("mobile_rt") / "examples" / utf8_to_fs_path("易镜体态实验室");
+            if (fs::is_directory(rel_example, ec) && !ec) {
+                example_src = rel_example;
+            } else {
+                fs::path probe = utf8_to_fs_path(ec::platform::executable_dir());
+                for (int depth = 0; depth <= 6 && !probe.empty(); ++depth) {
+                    const fs::path cand = probe / rel_example;
+                    if (fs::is_directory(cand, ec) && !ec) {
+                        example_src = cand;
+                        break;
+                    }
+                    const fs::path parent = probe.parent_path();
+                    if (parent == probe) break;
+                    probe = parent;
+                }
+            }
+            if (!example_src.empty()) {
+                const fs::path posture_dir = tmp / utf8_to_fs_path("posture_lab_integrity");
+                std::error_code cp_ec;
+                fs::remove_all(posture_dir, cp_ec);
+                cp_ec.clear();
+                fs::create_directories(posture_dir, cp_ec);
+                if (!cp_ec) {
+                    fs::copy(example_src, posture_dir,
+                             fs::copy_options::recursive | fs::copy_options::overwrite_existing, cp_ec);
+                }
+                const fs::path posture_eproj = posture_dir / utf8_to_fs_path("易镜体态实验室.eproj");
+                IdeProjectDoc posture_doc;
+                IdeProjectDoc posture_reloaded;
+                std::string posture_load_err;
+                std::string posture_save_err;
+                std::string posture_reload_err;
+                fs::path posture_saved_manifest;
+                EzSaveOptions posture_save_opts;
+                posture_save_opts.emit_ui_dsl = false;
+                posture_save_opts.write_workspace_state = false;
+                posture_save_opts.write_gitignore = false;
+
+                const bool loaded_ok =
+                    !cp_ec &&
+                    load_project_from_ez_dir(posture_eproj, empty_sdk, posture_doc, nullptr, posture_load_err) &&
+                    posture_doc.raw.resource.forms.size() >= 1u &&
+                    posture_doc.mobile_page_uis.count("主页面") == 1u;
+                const bool saved_ok =
+                    loaded_ok &&
+                    save_project_as_ez_dir(posture_doc, empty_sdk, posture_eproj, posture_save_opts,
+                                           posture_save_err, &posture_saved_manifest);
+                const std::string saved_eproj_txt = read_utf8_text(posture_eproj);
+                const std::string saved_win_txt = read_utf8_text(posture_dir / utf8_to_fs_path("src/主页面.win.ez"));
+                const std::string saved_ui_txt = read_utf8_text(posture_dir / utf8_to_fs_path("src/主页面.ui.ez"));
+                const bool ui_ext_ok =
+                    fs::is_regular_file(posture_dir / utf8_to_fs_path("src/主页面.ui.ez"), ec) &&
+                    !fs::exists(posture_dir / utf8_to_fs_path("src/主页面.ui.json"), ec) &&
+                    saved_ui_txt.contains("@后端: mobile") &&
+                    saved_ui_txt.contains("页面 主页面");
+                const bool eproj_ok =
+                    saved_eproj_txt.contains("\"packageName\"") &&
+                    saved_eproj_txt.contains("com.openeasy.mobile.posturelab") &&
+                    saved_eproj_txt.contains("\"MobileApp\"") &&
+                    saved_eproj_txt.contains("src/主页面.win.ez") &&
+                    saved_eproj_txt.contains("src/主页面.ui.ez") &&
+                    saved_eproj_txt.contains("mobile_core") &&
+                    saved_eproj_txt.contains("mobile_ui") &&
+                    saved_eproj_txt.contains("mobile_stdlib") &&
+                    saved_eproj_txt.contains("miniert");
+                const bool win_ok =
+                    saved_win_txt.contains(".移动程序") &&
+                    saved_win_txt.contains("com.openeasy.mobile.posturelab") &&
+                    saved_win_txt.contains(".引用支持库") &&
+                    saved_win_txt.contains("@状态") &&
+                    saved_win_txt.contains(".子程序 初始化");
+                const bool reload2_ok =
+                    saved_ok &&
+                    load_project_from_ez_dir(posture_eproj, empty_sdk, posture_reloaded, nullptr, posture_reload_err) &&
+                    posture_reloaded.raw.resource.forms.size() >= 1u &&
+                    posture_reloaded.mobile_page_uis.count("主页面") == 1u;
+                req(loaded_ok && saved_ok && ui_ext_ok && eproj_ok && win_ok && reload2_ok,
+                    "移动示例工程 易镜体态实验室 加载保存往返保留 .ui.ez / packageName / 移动支持库 / .移动程序 / @状态");
+            }
+        }
 
         const bool target_rt_ok =
             easy_lang::compile_target_from_string("AndroidApp") == CT::AndroidNativeApp &&

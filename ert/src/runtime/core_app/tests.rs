@@ -507,3 +507,368 @@ fn default_logfont_and_font_property_read_return_utf8() {
     krnl_free(raw_ptr.cast());
     assert_eq!(got, "宋体");
 }
+
+#[cfg(windows)]
+#[test]
+fn create_form_win_creates_reverse_zorder_and_restores_win32_zorder() {
+    use edk::abi::{LibState, PfnInterface};
+
+    const FORM_ID: u32 = 0x5200_0042;
+    const MAIN_ID: u32 = 0x0600_0001;
+    const MOCK_CTRL_DT: DataType = 0x0002_0001;
+    const MOCK_CONTAINER_DT: DataType = 0x0002_0002;
+    const ID_TOP: u32 = 0x1601_0001;
+    const ID_CHILD_TOP: u32 = 0x1601_0002;
+    const ID_CHILD_BOT: u32 = 0x1601_0003;
+    const ID_CONTAINER: u32 = 0x1601_0004;
+    const ID_BOTTOM: u32 = 0x1601_0005;
+
+    #[derive(Default)]
+    struct Trace {
+        created_ids: Vec<u32>,
+        created_parents: Vec<(u32, usize)>,
+        hwnd_by_id: std::collections::HashMap<u32, usize>,
+        id_by_hwnd: std::collections::HashMap<usize, u32>,
+        saw_form_hwnd_in_first_create: bool,
+        saw_bottom_hunit_in_top_create: bool,
+        msg_806f_ids: Vec<u32>,
+        msg_8076_ids: Vec<u32>,
+        zorder_at_806f_main: Option<Vec<u32>>,
+        zorder_at_806f_container: Option<Vec<u32>>,
+    }
+
+    static TRACE: OnceLock<Mutex<Trace>> = OnceLock::new();
+    fn trace() -> &'static Mutex<Trace> {
+        TRACE.get_or_init(|| Mutex::new(Trace::default()))
+    }
+
+    unsafe fn child_zorder_ids(parent: Handle, id_by_hwnd: &std::collections::HashMap<usize, u32>) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut cur = w32::GetTopWindow(parent);
+        while !cur.is_null() {
+            if let Some(&id) = id_by_hwnd.get(&(cur as usize)) {
+                out.push(id);
+            }
+            cur = w32::GetWindow(cur, w32::GW_HWNDNEXT);
+        }
+        out
+    }
+
+    unsafe fn mock_msg_handler(
+        state: *mut c_void,
+        hwnd: Handle,
+        msg: u32,
+        _wparam: usize,
+        _lparam: isize,
+    ) -> Option<isize> {
+        let unit_id = *(state as *const u32);
+        if msg == 0x806F {
+            let mut t = trace().lock().unwrap_or_else(|e| e.into_inner());
+            t.msg_806f_ids.push(unit_id);
+            if t.zorder_at_806f_main.is_none() {
+                let main_hwnd = w32::GetParent(hwnd);
+                t.zorder_at_806f_main = Some(child_zorder_ids(main_hwnd, &t.id_by_hwnd));
+                if let Some(&cont_raw) = t.hwnd_by_id.get(&ID_CONTAINER) {
+                    t.zorder_at_806f_container = Some(child_zorder_ids(cont_raw as Handle, &t.id_by_hwnd));
+                }
+            }
+        } else if msg == 0x8076 {
+            let mut t = trace().lock().unwrap_or_else(|e| e.into_inner());
+            t.msg_8076_ids.push(unit_id);
+        }
+        None
+    }
+
+    unsafe extern "system" fn mock_create_unit(
+        _all_data: *mut u8,
+        _all_data_size: i32,
+        style: u32,
+        parent_hwnd: Handle,
+        id: u32,
+        _hmenu: Handle,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        form_id: u32,
+        unit_id: u32,
+        _hwnd_in_design: Handle,
+        _in_design_mode: i32,
+    ) -> HUnit {
+        if unit_id == ID_BOTTOM {
+            let fh = process_notify_sys(NotifySys::NRS_GET_WINFORM_HWND, 0, 0);
+            let main_hu = process_notify_sys(NotifySys::NRS_GET_UNIT_PTR, form_id as usize, MAIN_ID as usize);
+            let mut t = trace().lock().unwrap_or_else(|e| e.into_inner());
+            t.saw_form_hwnd_in_first_create = fh != 0 && fh == parent_hwnd as usize && main_hu != 0;
+        } else if unit_id == ID_TOP {
+            let bh = process_notify_sys(NotifySys::NRS_GET_UNIT_PTR, form_id as usize, ID_BOTTOM as usize);
+            let mut t = trace().lock().unwrap_or_else(|e| e.into_inner());
+            t.saw_bottom_hunit_in_top_create = bh != 0;
+        }
+        let class_w: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let hwnd = w32::CreateWindowExW(
+            0,
+            class_w.as_ptr(),
+            ptr::null(),
+            w32::WS_CHILD | style,
+            x,
+            y,
+            cx.max(10),
+            cy.max(10),
+            parent_hwnd,
+            id as usize as Handle,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        if hwnd.is_null() {
+            return 0;
+        }
+        {
+            let mut t = trace().lock().unwrap_or_else(|e| e.into_inner());
+            t.created_ids.push(unit_id);
+            t.created_parents.push((unit_id, parent_hwnd as usize));
+            t.hwnd_by_id.insert(unit_id, hwnd as usize);
+            t.id_by_hwnd.insert(hwnd as usize, unit_id);
+        }
+        ui_host::register_native_unit(
+            hwnd,
+            parent_hwnd,
+            form_id,
+            unit_id,
+            false,
+            ui_common::kind_tag::NONE,
+            Box::new(unit_id),
+            Some(mock_msg_handler),
+            None,
+            None,
+        )
+    }
+
+    unsafe extern "system" fn mock_get_interface(iface: InterfaceId) -> Option<PfnInterface> {
+        if iface == InterfaceId::CREATE_UNIT {
+            Some(core::mem::transmute::<PfnCreateUnit, PfnInterface>(mock_create_unit))
+        } else {
+            None
+        }
+    }
+
+    fn encode_unit(dt: DataType, name: &str, parent_id: u32, flags: u32) -> Vec<u8> {
+        let mut p = Vec::new();
+        p.extend_from_slice(&dt.to_le_bytes());
+        p.extend_from_slice(&0u32.to_le_bytes()); // cloneSourceUnitId
+        p.extend_from_slice(&[0u8; 16]); // reservedPrefix
+        p.extend_from_slice(name.as_bytes());
+        p.push(0);
+        p.push(0); // remark\0
+        p.extend_from_slice(&0u32.to_le_bytes()); // runtimeWindowSlot
+        p.extend_from_slice(&0i32.to_le_bytes()); // left
+        p.extend_from_slice(&0i32.to_le_bytes()); // top
+        p.extend_from_slice(&120i32.to_le_bytes()); // width
+        p.extend_from_slice(&80i32.to_le_bytes()); // height
+        p.extend_from_slice(&0u32.to_le_bytes()); // cursorSlot
+        p.extend_from_slice(&parent_id.to_le_bytes()); // parentId
+        p.extend_from_slice(&0u32.to_le_bytes()); // childCount
+        p.extend_from_slice(&0u32.to_le_bytes()); // cursorBytes
+        p.push(0); // tag\0
+        p.extend_from_slice(&0u32.to_le_bytes()); // reservedTagWord
+        p.extend_from_slice(&flags.to_le_bytes());
+        p.extend_from_slice(&0i32.to_le_bytes()); // tabIndex
+        p.extend_from_slice(&0u32.to_le_bytes()); // eventCount
+        p.extend_from_slice(&[0u8; 20]); // reservedTail
+        p
+    }
+
+    let unit_defs = [
+        (MAIN_ID, FORM_WINDOW_DATA_TYPE, "win", 0u32, 0u32), // hidden form
+        (ID_TOP, MOCK_CTRL_DT, "top_ctrl", 0u32, UNIT_FLAG_VISIBLE),
+        (ID_CHILD_TOP, MOCK_CTRL_DT, "child_top", ID_CONTAINER, UNIT_FLAG_VISIBLE),
+        (ID_CHILD_BOT, MOCK_CTRL_DT, "child_bot", ID_CONTAINER, UNIT_FLAG_VISIBLE),
+        (ID_CONTAINER, MOCK_CONTAINER_DT, "box", 0u32, UNIT_FLAG_VISIBLE),
+        (ID_BOTTOM, MOCK_CTRL_DT, "base_host", 0u32, UNIT_FLAG_VISIBLE),
+    ];
+    let mut records = Vec::new();
+    let mut offsets = Vec::new();
+    for &(_, dt, name, parent_id, flags) in &unit_defs {
+        offsets.push(records.len() as u32);
+        let payload = encode_unit(dt, name, parent_id, flags);
+        records.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        records.extend_from_slice(&payload);
+    }
+    let table_len = unit_defs.len() * 8;
+    let mut archive = Vec::new();
+    archive.extend_from_slice(&8u32.to_le_bytes()); // 1 form * 8
+    archive.extend_from_slice(&FORM_ID.to_le_bytes());
+    archive.extend_from_slice(&0u32.to_le_bytes());
+    archive.extend_from_slice(&0u32.to_le_bytes()); // legacy_word0
+    archive.extend_from_slice(&0x1900_0001u32.to_le_bytes()); // assembly_id
+    archive.extend_from_slice(&0u32.to_le_bytes());
+    archive.extend_from_slice(&0u32.to_le_bytes());
+    archive.extend_from_slice(&(unit_defs.len() as u32).to_le_bytes());
+    archive.extend_from_slice(&((records.len() + table_len) as u32).to_le_bytes());
+    for &(uid, _, _, _, _) in &unit_defs {
+        archive.extend_from_slice(&uid.to_le_bytes());
+    }
+    for off in offsets {
+        archive.extend_from_slice(&off.to_le_bytes());
+    }
+    archive.extend_from_slice(&records);
+
+    static MOCK_TYPES: [LibDataTypeInfo; 2] = [
+        LibDataTypeInfo {
+            name: c"MockCtrl".as_ptr(),
+            eg_name: c"MockCtrl".as_ptr(),
+            explain: c"".as_ptr(),
+            cmd_count: 0,
+            cmds_index: ptr::null(),
+            state: DataTypeState::WINDOW_UNIT,
+            unit_bmp_id: 0,
+            event_count: 0,
+            event_begin: ptr::null(),
+            property_count: 0,
+            property_begin: ptr::null(),
+            get_interface: Some(mock_get_interface),
+            element_count: 0,
+            element_begin: ptr::null(),
+        },
+        LibDataTypeInfo {
+            name: c"MockContainer".as_ptr(),
+            eg_name: c"MockContainer".as_ptr(),
+            explain: c"".as_ptr(),
+            cmd_count: 0,
+            cmds_index: ptr::null(),
+            state: DataTypeState::WINDOW_UNIT.union(DataTypeState::CONTAINER),
+            unit_bmp_id: 0,
+            event_count: 0,
+            event_begin: ptr::null(),
+            property_count: 0,
+            property_begin: ptr::null(),
+            get_interface: Some(mock_get_interface),
+            element_count: 0,
+            element_begin: ptr::null(),
+        },
+    ];
+    static MOCK_LIB: LibInfo = LibInfo {
+        lib_format_ver: 20_000_101,
+        guid: c"00000000-0000-0000-0000-000000000042".as_ptr(),
+        major_version: 1,
+        minor_version: 0,
+        build_number: 0,
+        rq_sys_major_ver: 3,
+        rq_sys_minor_ver: 0,
+        rq_sys_krnl_lib_major_ver: 3,
+        rq_sys_krnl_lib_minor_ver: 0,
+        name: c"mock_zorder".as_ptr(),
+        language: Lang::UTF8,
+        explain: c"".as_ptr(),
+        state: LibState::NONE,
+        author: c"".as_ptr(),
+        zip_code: c"".as_ptr(),
+        address: c"".as_ptr(),
+        photo: c"".as_ptr(),
+        fax: c"".as_ptr(),
+        email: c"".as_ptr(),
+        home_page: c"".as_ptr(),
+        other: c"".as_ptr(),
+        data_type_count: MOCK_TYPES.len() as i32,
+        data_type: MOCK_TYPES.as_ptr(),
+        category_count: 0,
+        category: ptr::null(),
+        cmd_count: 0,
+        begin_cmd_info: ptr::null(),
+        cmds_func: ptr::null(),
+        run_addin_fn: None,
+        addin_fn_info: ptr::null(),
+        notify: None,
+        super_template: None,
+        super_template_info: ptr::null(),
+        lib_const_count: 0,
+        lib_const: ptr::null(),
+        depend_files: ptr::null(),
+    };
+
+    struct TestGuard {
+        prev_forms: FormStore,
+        prev_libs: Vec<usize>,
+        main_hwnd: Handle,
+    }
+    impl Drop for TestGuard {
+        fn drop(&mut self) {
+            if !self.main_hwnd.is_null() && unsafe { w32::IsWindow(self.main_hwnd) != 0 } {
+                unsafe { w32::DestroyWindow(self.main_hwnd) };
+            }
+            let mut g = app_state().lock().unwrap_or_else(|e| e.into_inner());
+            g.forms = core::mem::take(&mut self.prev_forms);
+            g.libraries = core::mem::take(&mut self.prev_libs);
+        }
+    }
+
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    *trace().lock().unwrap_or_else(|e| e.into_inner()) = Trace::default();
+
+    let mut store = FormStore::default();
+    store.load_archive(&archive, 0).unwrap();
+    let (prev_forms, prev_libs) = {
+        let mut g = app_state().lock().unwrap_or_else(|e| e.into_inner());
+        let pf = core::mem::replace(&mut g.forms, store);
+        let pl = core::mem::replace(&mut g.libraries, vec![0, &MOCK_LIB as *const LibInfo as usize]);
+        (pf, pl)
+    };
+    let mut guard = TestGuard {
+        prev_forms,
+        prev_libs,
+        main_hwnd: ptr::null_mut(),
+    };
+
+    assert!(create_form_win(FORM_ID, 0, false, ptr::null_mut()));
+    let main_hwnd = {
+        let g = app_state().lock().unwrap_or_else(|e| e.into_inner());
+        let h = g.forms.find_form(FORM_ID).unwrap().main_hunit();
+        ui_host::get_hwnd_of_cwnd_object(h)
+    };
+    assert!(!main_hwnd.is_null());
+    guard.main_hwnd = main_hwnd;
+
+    let t = trace().lock().unwrap_or_else(|e| e.into_inner());
+    // 1. Creation order: depth-1 reverse (`ID_BOTTOM`, `ID_CONTAINER`, `ID_TOP`),
+    //    then depth-2 reverse (`ID_CHILD_BOT`, `ID_CHILD_TOP`) directly inside `ID_CONTAINER`.
+    assert_eq!(
+        t.created_ids,
+        vec![ID_BOTTOM, ID_CONTAINER, ID_TOP, ID_CHILD_BOT, ID_CHILD_TOP]
+    );
+    let cont_hwnd = *t.hwnd_by_id.get(&ID_CONTAINER).unwrap();
+    assert_eq!(
+        t.created_parents,
+        vec![
+            (ID_BOTTOM, main_hwnd as usize),
+            (ID_CONTAINER, main_hwnd as usize),
+            (ID_TOP, main_hwnd as usize),
+            (ID_CHILD_BOT, cont_hwnd),
+            (ID_CHILD_TOP, cont_hwnd),
+        ]
+    );
+    // 2. Previously created unit handles were immediately visible via NotifySys during CreateUnit.
+    assert!(t.saw_form_hwnd_in_first_create);
+    assert!(t.saw_bottom_hunit_in_top_create);
+    // 3. 0x806F and 0x8076 both arrive in descending `form.units` index order (`n - 1 .. 1`).
+    assert_eq!(
+        t.msg_806f_ids,
+        vec![ID_BOTTOM, ID_CONTAINER, ID_CHILD_BOT, ID_CHILD_TOP, ID_TOP]
+    );
+    assert_eq!(
+        t.msg_8076_ids,
+        vec![ID_BOTTOM, ID_CONTAINER, ID_CHILD_BOT, ID_CHILD_TOP, ID_TOP]
+    );
+    // 4. Win32 Z-order was already restored front-to-back BEFORE 0x806F ran, and remains so.
+    assert_eq!(
+        t.zorder_at_806f_main.as_deref(),
+        Some(&[ID_TOP, ID_CONTAINER, ID_BOTTOM][..])
+    );
+    assert_eq!(
+        t.zorder_at_806f_container.as_deref(),
+        Some(&[ID_CHILD_TOP, ID_CHILD_BOT][..])
+    );
+    let final_main_z = unsafe { child_zorder_ids(main_hwnd, &t.id_by_hwnd) };
+    let final_cont_z = unsafe { child_zorder_ids(cont_hwnd as Handle, &t.id_by_hwnd) };
+    assert_eq!(final_main_z, vec![ID_TOP, ID_CONTAINER, ID_BOTTOM]);
+    assert_eq!(final_cont_z, vec![ID_CHILD_TOP, ID_CHILD_BOT]);
+}

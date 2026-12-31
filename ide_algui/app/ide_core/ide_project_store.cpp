@@ -53,6 +53,26 @@ eobjparse::bytes make_empty_statement_bytes() {
     return b;
 }
 
+// 原版 BuildStatementCall(13 /* 返回 */, 0 /* ert/krnln */, 0, 0x6a, {NumberLiteral(0.0)})：
+// 一条完整的 `返回 (0)` 语句（纯二进制令牌，与系统字符集无关）
+eobjparse::bytes make_return_zero_statement_bytes() {
+    static constexpr uint8_t kReturnZero[] = {
+        0x6A,                                           // Token::CallStatement
+        0x0D, 0x00, 0x00, 0x00,                         // command = 13 (返回)
+        0x00, 0x00,                                     // library = 0 (ert / krnln)
+        0x00, 0x00,                                     // flags = 0
+        0x00, 0x00, 0x00, 0x00,                         // firstText len = 0
+        0x00, 0x00, 0x00, 0x00,                         // secondText len = 0
+        0x36,                                           // Token::NoCallTarget
+        0x17,                                           // Token::NumberLiteral
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // double 0.0 (IEEE-754 LE)
+        0x01                                            // Token::ArgumentsEnd
+    };
+    eobjparse::bytes b;
+    b.assign(kReturnZero, sizeof(kReturnZero));
+    return b;
+}
+
 std::array<eobjparse::u8, 16> generate_random_guid() {
     std::array<eobjparse::u8, 16> out{};
     std::random_device rd;
@@ -3650,17 +3670,22 @@ bool create_new_project(ProjectTemplateKind kind,
     // 4. 程序资源段 (0x04)
     raw.resource.present = true;
 
-    auto make_empty_handler = [](uint32_t id, uint32_t asm_id, uint32_t flags,
-                                 uint32_t result_type, const std::string& name) {
+    auto make_handler = [](uint32_t id, uint32_t asm_id, uint32_t flags,
+                           uint32_t result_type, const std::string& name,
+                           eobjparse::bytes statements) {
         eobjparse::sections::Handler h;
         h.id = id;
         h.assembly = asm_id;
         h.flags = flags;
         h.resultType = result_type;
         h.name = name;
-        h.code.statements = make_empty_statement_bytes();
+        h.code.statements = std::move(statements);
         (void)eobjparse::program::ReindexHandlerBlocks(h.code);
         return h;
+    };
+    auto make_empty_handler = [&](uint32_t id, uint32_t asm_id, uint32_t flags,
+                                  uint32_t result_type, const std::string& name) {
+        return make_handler(id, asm_id, flags, result_type, name, make_empty_statement_bytes());
     };
 
     if (kind == ProjectTemplateKind::WinForm && entry_preference == 2u) {
@@ -3675,8 +3700,9 @@ bool create_new_project(ProjectTemplateKind kind,
         a.name = "程序集1";
         a.members.push_back(kMainId);
 
-        auto main_h = make_empty_handler(
-            kMainId, kAsmId, 0u, edk::abi::Raw(edk::abi::SystemDataType::Int), "_启动子程序");
+        auto main_h = make_handler(
+            kMainId, kAsmId, 0u, edk::abi::Raw(edk::abi::SystemDataType::Int), "_启动子程序",
+            make_return_zero_statement_bytes());
         main_h.remark = "本子程序在程序启动后最先执行";
         raw.program.handlers.push_back(std::move(main_h));
         raw.program.assemblies.push_back(std::move(a));
@@ -3716,25 +3742,47 @@ bool create_new_project(ProjectTemplateKind kind,
         size_t fi, ai;
         if (!insert_new_form(raw, name, fi, ai)) return false;
     } else if (eobjparse::sections::IsMobileNativeTarget(raw.systemInfo.target)) {
+        constexpr uint32_t kFormId = 0x52010001u;
+        constexpr uint32_t kRootUnitId = 0x16010001u;
         constexpr uint32_t kAsmId = 0x09010000u;
         constexpr uint32_t kInitId = 0x04010001u;
-        constexpr uint32_t kThemeId = 0x04010002u;
-        constexpr uint32_t kIncId = 0x04010003u;
+
+        eobjparse::sections::Form form;
+        form.id = kFormId;
+        form.name = "主页面";
+        form.remark = "移动原生主页面（@后端: mobile）";
+        form.record.assemblyId = kAsmId;
+
+        eobjparse::sections::FormUnit root;
+        root.id = kRootUnitId;
+        root.dataType = eobjparse::universal::kMobilePageDataType;
+        root.name = "主页面";
+        root.remark = form.remark;
+        root.left = 0;
+        root.top = 0;
+        root.width = 390;
+        root.height = 844;
+        root.parent = 0u;
+        root.flags = 1u;
+        root.tabIndex = -1;
+        root.complete = true;
+        form.units.push_back(std::move(root));
+        raw.resource.forms.push_back(std::move(form));
 
         eobjparse::sections::Assembly a;
         a.id = kAsmId;
+        a.owner = kFormId;
         a.name = "主页面";
         a.members.push_back(kInitId);
-        a.members.push_back(kThemeId);
-        a.members.push_back(kIncId);
 
         auto init_h = make_empty_handler(kInitId, kAsmId, 0u, 0u, "初始化");
-        init_h.remark = "页面初始化时调用";
+        init_h.remark = "页面首次展示时调用";
         raw.program.handlers.push_back(std::move(init_h));
-        raw.program.handlers.push_back(make_empty_handler(kThemeId, kAsmId, 0u, 0u, "切换主题"));
-        raw.program.handlers.push_back(make_empty_handler(kIncId, kAsmId, 0u, 0u, "递增计数"));
         raw.program.assemblies.push_back(std::move(a));
         raw.program.mainMethod = 0u;
+
+        doc.mobile_page_uis["主页面"] = default_mobile_page_ui_ez(
+            raw.systemInfo.target, raw.userInfo.programName, "主页面", true);
     } else {
         constexpr uint32_t kAsmId = 0x09010000u;
         constexpr uint32_t kMainId = 0x04010001u;
@@ -3744,12 +3792,18 @@ bool create_new_project(ProjectTemplateKind kind,
         a.name = "程序集1";
         a.members.push_back(kMainId);
 
+        const bool is_console =
+            (kind == ProjectTemplateKind::WinConsole || kind == ProjectTemplateKind::LinuxConsole);
         const uint32_t main_ret =
-            (kind == ProjectTemplateKind::WinConsole || kind == ProjectTemplateKind::LinuxConsole)
-                ? edk::abi::Raw(edk::abi::SystemDataType::Int)
-                : 0u;
-        raw.program.handlers.push_back(
-            make_empty_handler(kMainId, kAsmId, 0u, main_ret, "_启动子程序"));
+            is_console ? edk::abi::Raw(edk::abi::SystemDataType::Int) : 0u;
+        auto main_h = is_console
+            ? make_handler(kMainId, kAsmId, 0u, main_ret, "_启动子程序",
+                           make_return_zero_statement_bytes())
+            : make_empty_handler(kMainId, kAsmId, 0u, main_ret, "_启动子程序");
+        if (is_console) {
+            main_h.remark = "本子程序在程序启动后最先执行";
+        }
+        raw.program.handlers.push_back(std::move(main_h));
 
         if (kind == ProjectTemplateKind::WinDll) {
             constexpr uint32_t kPubId = 0x04010002u;
@@ -3774,6 +3828,138 @@ bool create_new_project(ProjectTemplateKind kind,
     doc.loaded = true;
     doc.dirty = false;
     out_doc = std::move(doc);
+    return true;
+}
+
+std::string default_mobile_page_ui_ez(eobjparse::sections::CompileTarget target,
+                                      const std::string& project_name_utf8,
+                                      const std::string& page_name_utf8,
+                                      bool is_main_page) {
+    (void)target;
+    (void)project_name_utf8;
+    const std::string page_name = trim_utf8(page_name_utf8).empty()
+        ? std::string("主页面") : trim_utf8(page_name_utf8);
+    const std::string asm_name = is_main_page ? ("窗口程序集_" + page_name) : page_name;
+    return
+        "@后端: mobile\n"
+        "@程序集: " + asm_name + "\n"
+        "\n"
+        "页面 " + page_name + " {\n"
+        "    滚动区域 主滚动区 {\n"
+        "        内边距: 16\n"
+        "        间距: 12\n"
+        "    }\n"
+        "}\n";
+}
+
+bool insert_new_mobile_page(IdeProjectDoc& doc,
+                            std::string& out_page_name,
+                            size_t& out_form_idx,
+                            size_t& out_asm_idx) {
+    out_page_name.clear();
+    out_form_idx = 0;
+    out_asm_idx = 0;
+    auto& raw = doc.raw;
+    if (!eobjparse::sections::IsMobileNativeTarget(raw.systemInfo.target)) return false;
+
+    auto name_exists = [&](const std::string& n) -> bool {
+        for (const auto& f : raw.resource.forms) if (f.name == n) return true;
+        for (const auto& a : raw.program.assemblies) {
+            if (a.name == n || a.name == ("窗口程序集_" + n)) return true;
+        }
+        return doc.mobile_page_uis.count(n) != 0u;
+    };
+
+    std::string page_name;
+    for (int idx = 2; idx < 1000; ++idx) {
+        std::string cand = "页面" + std::to_string(idx);
+        if (!name_exists(cand)) {
+            page_name = std::move(cand);
+            break;
+        }
+    }
+    if (page_name.empty()) return false;
+
+    uint32_t max_form_id = 0x52010000u;
+    uint32_t max_unit_id = 0x16010000u;
+    for (const auto& f : raw.resource.forms) {
+        if (edk::ids::AllType(f.id) == edk::ids::kKindForm && f.id > max_form_id) max_form_id = f.id;
+        for (const auto& u : f.units) {
+            if (edk::ids::AllType(u.id) == edk::ids::kKindFormUnit && u.id > max_unit_id) max_unit_id = u.id;
+        }
+    }
+    constexpr uint32_t kWinAsmKind =
+        static_cast<uint32_t>(edk::ids::AssemblyKind::Window) << edk::ids::kKindShift;
+    uint32_t max_asm_id = kWinAsmKind | 0x010000u;
+    for (const auto& a : raw.program.assemblies) {
+        if (edk::ids::AllType(a.id) == kWinAsmKind && a.id > max_asm_id) max_asm_id = a.id;
+    }
+    uint32_t max_handler_id = 0x04010000u;
+    for (const auto& h : raw.program.handlers) {
+        if (edk::ids::AllType(h.id) == edk::ids::kKindSubprogram && h.id > max_handler_id) max_handler_id = h.id;
+    }
+
+    const uint32_t serial_floor = next_project_serial(raw);
+    const uint32_t form_id = edk::ids::SetLow24(
+        edk::ids::kKindForm, std::max(edk::ids::Low24(max_form_id) + 1u, serial_floor));
+    const uint32_t unit_id = edk::ids::SetLow24(
+        edk::ids::kKindFormUnit, std::max(edk::ids::Low24(max_unit_id) + 1u, edk::ids::Low24(form_id) + 1u));
+    const uint32_t asm_id = edk::ids::SetLow24(
+        kWinAsmKind, std::max(edk::ids::Low24(max_asm_id) + 1u, edk::ids::Low24(unit_id) + 1u));
+    const uint32_t init_id = edk::ids::SetLow24(
+        edk::ids::kKindSubprogram, std::max(edk::ids::Low24(max_handler_id) + 1u, edk::ids::Low24(asm_id) + 1u));
+    const uint32_t back_id = edk::ids::SetLow24(
+        edk::ids::kKindSubprogram, edk::ids::Low24(init_id) + 1u);
+    raw.program.allocatedId = std::max(edk::ids::Low24(raw.program.allocatedId), edk::ids::Low24(back_id) + 1u);
+
+    eobjparse::sections::Form form;
+    form.id = form_id;
+    form.name = page_name;
+    form.remark = "移动原生页面（@后端: mobile）";
+    form.record.assemblyId = asm_id;
+
+    eobjparse::sections::FormUnit root;
+    root.id = unit_id;
+    root.dataType = eobjparse::universal::kMobilePageDataType;
+    root.name = page_name;
+    root.left = 0;
+    root.top = 0;
+    root.width = 390;
+    root.height = 844;
+    root.parent = 0u;
+    root.flags = 1u;
+    root.tabIndex = -1;
+    root.complete = true;
+    form.units.push_back(std::move(root));
+    out_form_idx = raw.resource.forms.size();
+    raw.resource.forms.push_back(std::move(form));
+
+    eobjparse::sections::Assembly a;
+    a.id = asm_id;
+    a.owner = form_id;
+    a.name = page_name;
+    a.members.push_back(init_id);
+    a.members.push_back(back_id);
+    out_asm_idx = raw.program.assemblies.size();
+    raw.program.assemblies.push_back(std::move(a));
+
+    auto make_h = [&](uint32_t id, const std::string& hname, const char* remark) {
+        eobjparse::sections::Handler h;
+        h.id = id;
+        h.assembly = asm_id;
+        h.name = hname;
+        h.remark = remark;
+        h.code.statements = make_empty_statement_bytes();
+        (void)eobjparse::program::ReindexHandlerBlocks(h.code);
+        return h;
+    };
+    raw.program.handlers.push_back(make_h(init_id, page_name + "_初始化", "页面进入时调用"));
+    raw.program.handlers.push_back(make_h(back_id, page_name + "_主要操作", "页面自定义操作回调（返回上页可直接使用内置命令“返回上页”）"));
+
+    doc.mobile_page_uis[page_name] = default_mobile_page_ui_ez(
+        raw.systemInfo.target, raw.userInfo.programName, page_name, false);
+    doc.dirty = true;
+    out_page_name = page_name;
     return true;
 }
 
@@ -3831,22 +4017,6 @@ bool scaffold_mobile_native_project_dir(eobjparse::sections::CompileTarget targe
         "  ]\n"
         "}\n";
 
-    const std::string welcome_hint = is_harmony
-        ? "欢迎使用易镜鸿蒙原生程序 (实验性)"
-        : "欢迎使用易镜安卓原生程序 (实验性)";
-    const std::string click_backend = is_harmony
-        ? "HarmonyOS NEXT ArkUI 原生响应"
-        : "Jetpack Compose 原生响应";
-    const std::string subtitle_text = is_harmony
-        ? "鸿蒙原生程序 (实验性)"
-        : "安卓原生程序 (实验性)";
-    const std::string btn_subtitle = is_harmony
-        ? "100% 严格模式 ArkUI + Rust MiniERT"
-        : "100% 原生 Jetpack Compose + Rust MiniERT";
-    const std::string btn_eyebrow = is_harmony
-        ? "OPENEASY HARMONYOS NATIVE · EXPERIMENTAL"
-        : "OPENEASY ANDROID NATIVE · EXPERIMENTAL";
-
     const std::string win_ez_content =
         ".版本 2\n"
         ".程序集 窗口程序集_主页面\n"
@@ -3857,74 +4027,11 @@ bool scaffold_mobile_native_project_dir(eobjparse::sections::CompileTarget targe
         ".引用支持库 MiniERT\n"
         "\n"
         "@状态 深色模式, 逻辑型, 假\n"
-        "@状态 点击次数, 整数型, 0\n"
-        "@状态 内核版本, 文本型, “等待内核握手...”\n"
-        "@状态 状态提示, 文本型, “" + welcome_hint + "”\n"
         "\n"
         ".子程序 初始化\n"
-        "    内核版本 ＝ MiniErtNative.取内核版本 ()\n"
-        "\n"
-        ".子程序 切换主题\n"
-        "    深色模式 ＝ 取反 (深色模式)\n"
-        "\n"
-        ".子程序 递增计数\n"
-        "    点击次数 ＝ 点击次数 + 1\n"
-        "    状态提示 ＝ “已点击 ” + 到文本 (点击次数) + “ 次 · " + click_backend + "”\n";
+        "    ' 页面首次展示时执行初始化逻辑\n";
 
-    const std::string ui_ez_content =
-        "@后端: mobile\n"
-        "@程序集: 窗口程序集_主页面\n"
-        "\n"
-        "页面 主页面 {\n"
-        "    滚动区域 主滚动区 {\n"
-        "        内边距: 16\n"
-        "        间距: 14\n"
-        "\n"
-        "        横向布局 顶部栏 {\n"
-        "            间距: 10\n"
-        "            两端对齐: 真\n"
-        "\n"
-        "            文本 标题 {\n"
-        "                内容: \"" + escaped_name + "\"\n"
-        "                样式: \"标题\"\n"
-        "            }\n"
-        "\n"
-        "            胶囊标签 主题按钮 {\n"
-        "                文字: \"切换明暗\"\n"
-        "                高亮: 深色模式\n"
-        "                点击: 切换主题\n"
-        "            }\n"
-        "        }\n"
-        "\n"
-        "        液态玻璃卡片 欢迎卡片 {\n"
-        "            圆角: 24\n"
-        "            内边距: 16\n"
-        "            间距: 8\n"
-        "\n"
-        "            文本 副标题 {\n"
-        "                内容: \"" + subtitle_text + "\"\n"
-        "                样式: \"副标题\"\n"
-        "            }\n"
-        "\n"
-        "            文本 提示文本 {\n"
-        "                内容: 状态提示\n"
-        "                样式: \"正文\"\n"
-        "            }\n"
-        "\n"
-        "            文本 内核信息 {\n"
-        "                内容: \"MiniERT：\" + 内核版本\n"
-        "                样式: \"说明\"\n"
-        "            }\n"
-        "        }\n"
-        "\n"
-        "        主操作按钮 计数按钮 {\n"
-        "            文字: \"点击计数（\" + 到文本 (点击次数) + \"）\"\n"
-        "            副标题: \"" + btn_subtitle + "\"\n"
-        "            眉标: \"" + btn_eyebrow + "\"\n"
-        "            点击: 递增计数\n"
-        "        }\n"
-        "    }\n"
-        "}\n";
+    const std::string ui_ez_content = default_mobile_page_ui_ez(target, proj_name, "主页面", true);
 
     const std::filesystem::path manifest_path =
         project_dir / utf8_to_fs_path(easy_lang::default_eproj_filename(proj_name));

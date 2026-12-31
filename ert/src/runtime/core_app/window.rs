@@ -148,10 +148,15 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
         let mut list = Vec::new();
         let n = form.units.len();
         // Order: index 0 (main form) first, then containers before their children while
-        // preserving original 1..n sibling order. Creating each unit directly with its real
-        // parent HWND ensures third-party FNE controls that subclass `parent` inside CreateUnit
-        // (e.g., SuperBtn/RichEdit/third-party Win32 controls inside ShapeBox/Tab/GroupBox)
-        // receive WM_COMMAND/WM_NOTIFY immediately without losing them across SetParent.
+        // creating siblings in reverse `form.units` order (`n - 1` down to `1`).
+        // `form.units` stores controls front-to-back in Z-order (`1` topmost, `n - 1` bottommost),
+        // matching original `krnln.fne` `_CreateWin` and the IDE designer loader: base/host
+        // controls placed at the back (such as Exui `窗口EX`) must initialize before siblings so
+        // they bind to the form window as the root host instead of being hijacked by a front
+        // sibling control. Creating each unit directly with its real parent HWND also ensures
+        // third-party FNE controls that subclass `parent` inside CreateUnit (e.g., SuperBtn/
+        // RichEdit/third-party Win32 controls inside ShapeBox/Tab/GroupBox) receive
+        // WM_COMMAND/WM_NOTIFY immediately without losing them across SetParent.
         let mut order = Vec::with_capacity(n);
         if n > 0 {
             order.push(0usize);
@@ -192,7 +197,7 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
                 depth_cache[i] = depth;
             }
             let mut children: Vec<usize> = (1..n).filter(|&i| !form.units[i].is_menu).collect();
-            children.sort_by_key(|&i| (depth_cache[i], i));
+            children.sort_by_key(|&i| (depth_cache[i], core::cmp::Reverse(i)));
             order.extend(children);
         }
         for idx in order {
@@ -337,6 +342,20 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
             ui_host::set_unit_is_container(hnew, true);
         }
 
+        // Publish each created unit handle immediately (matching original `krnln.fne`) so
+        // subsequent child `CreateUnit` callbacks can query `NRS_GET_UNIT_PTR` /
+        // `NRS_GET_WINFORM_HWND` while keeping the mutex unlocked during `CreateUnit`.
+        {
+            let mut g = app_state().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(form) = g.forms.find_form_mut(form_id) {
+                if let Some(u) = form.units.get_mut(item.idx) {
+                    if u.id == item.unit_id {
+                        u.hunit = hnew;
+                    }
+                }
+            }
+        }
+
         if item.idx == 0 && (item.flags & UNIT_FLAG_VISIBLE) != 0 {
             vis = true;
         }
@@ -426,6 +445,52 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
         let _ = uid;
     }
 
+    // 5b. Restore Win32 child Z-order (and Tab order) to match `form.units` front-to-back order
+    // (`idx = 1` topmost, `idx = n - 1` bottommost), matching original `krnln.fne`.
+    // Because creation ran in reverse sibling order, Win32 placed earlier-created siblings on top.
+    // This runs before `0x806F` so third-party controls (e.g. Exui `EnumChildWindows` inside
+    // `0x806F`) observe the exact design-time Win32 Z-order.
+    {
+        let mut z_order: Vec<(usize, HUnit)> = created
+            .iter()
+            .skip(1)
+            .map(|&(idx, _, h, _, _, _, _, _)| (idx, h))
+            .collect();
+        z_order.sort_unstable_by_key(|&(idx, _)| idx);
+        let mut prev_by_parent: std::collections::HashMap<usize, Handle> =
+            std::collections::HashMap::new();
+        for (_, h) in z_order {
+            let child_hwnd = ui_host::get_hwnd_of_cwnd_object(h);
+            if child_hwnd.is_null()
+                || child_hwnd == main_hwnd
+                || unsafe { w32::IsWindow(child_hwnd) == 0 }
+                || (unsafe { win_sys::get_window_style(child_hwnd) } & w32::WS_CHILD) == 0
+            {
+                continue;
+            }
+            let parent = unsafe { w32::GetParent(child_hwnd) };
+            if parent.is_null() || unsafe { w32::IsWindow(parent) == 0 } {
+                continue;
+            }
+            let insert_after = prev_by_parent
+                .get(&(parent as usize))
+                .copied()
+                .unwrap_or(w32::HWND_TOP);
+            unsafe {
+                w32::SetWindowPos(
+                    child_hwnd,
+                    insert_after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    w32::SWP_NOSIZE | w32::SWP_NOMOVE | w32::SWP_NOACTIVATE,
+                );
+            }
+            prev_by_parent.insert(parent as usize, child_hwnd);
+        }
+    }
+
     let unit_names = {
         let g = app_state().lock().unwrap_or_else(|e| e.into_inner());
         g.forms.find_form(form_id).map_or_else(Vec::new, |form| {
@@ -438,8 +503,14 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
         crate::types::data_src::register_unit_name(form_id, id, &name);
     }
 
-    // 6. Send 0x806F to all units (reverse), then 0x8004 to main form.
-    for &(_, _, h, _, _, _, _, _) in created.iter().rev() {
+    // 6. Send 0x806F to all units in descending `form.units` index order (`n - 1` down to `0`),
+    // matching original `krnln.fne`, then 0x8004 to main form.
+    let mut desc_units: Vec<(usize, HUnit)> = created
+        .iter()
+        .map(|&(idx, _, h, _, _, _, _, _)| (idx, h))
+        .collect();
+    desc_units.sort_unstable_by_key(|&(idx, _)| core::cmp::Reverse(idx));
+    for &(_, h) in &desc_units {
         let w = ui_host::get_hwnd_of_cwnd_object(h);
         if !w.is_null() && unsafe { w32::IsWindow(w) != 0 } {
             unsafe {
@@ -515,9 +586,9 @@ pub fn create_form_win(form_id: u32, a2: i32, modal: bool, parent_hwnd: Handle) 
             }
         }
 
-        // Send 0x8076 post-show refresh, preserving focus.
+        // Send 0x8076 post-show refresh in descending `form.units` index order, preserving focus.
         let prev_focus = unsafe { w32::GetFocus() };
-        for &(_, _, h, _, _, _, _, _) in created.iter().rev() {
+        for &(_, h) in &desc_units {
             let w = ui_host::get_hwnd_of_cwnd_object(h);
             if !w.is_null() && unsafe { w32::IsWindow(w) != 0 } {
                 unsafe {

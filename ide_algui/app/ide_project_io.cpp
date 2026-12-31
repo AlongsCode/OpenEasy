@@ -8,6 +8,7 @@
 #include "ide_core/ide_table_commit.hpp"
 #include "ide_core/ide_text_utils.hpp"
 #include "ide_core/ide_universal_symbols.hpp"
+#include <easy_lang/ui_dsl.hpp>
 #include <edk/lib_package.hpp>
 #include <eobjparse/library_identity.hpp>
 #include <charconv>
@@ -136,6 +137,7 @@ bool sync_active_form_to_doc(IdeApp& app) {
     const auto& forms = app.project_doc.raw.resource.forms;
     if (app.safe_view_only || app.debug_readonly || forms.empty()) return true;
     if (using_universal(app)) return universal::apply_source(app);
+    if (using_mobile_native(app)) return mobile_designer::flush_to_doc(app);
     const auto& host = app.fne_host;
     const uint32_t fid = host.active_form_id();
     // 未打开设计器时沿用文档中的窗体。已打开的窗体不能因宿主异常而静默丢弃。
@@ -154,7 +156,7 @@ bool sync_all_forms_to_doc(IdeApp& app) {
     if (!sync_active_form_to_doc(app)) return false;
     if (app.safe_view_only || app.debug_readonly || app.project_doc.raw.resource.forms.empty()) return true;
 
-    if (!using_universal(app) && app.fne_host.is_bridged()) {
+    if (!using_universal(app) && !using_mobile_native(app) && app.fne_host.is_bridged()) {
         const uint32_t orig_fid = app.fne_host.active_form_id();
         bool all_ok = true;
         for (size_t fi = 0; fi < app.project_doc.raw.resource.forms.size(); ++fi) {
@@ -697,6 +699,30 @@ void insert_assembly_cmd(IdeApp& app, bool is_class) {
 
 void insert_new_form_cmd(IdeApp& app, bool page) {
     if (app.debug_readonly) return;
+    if (using_mobile_native(app)) {
+        if (!page) {
+            log_out(app, ALG_CONSOLE_WARN, "安卓/鸿蒙原生工程请使用「插入 -> P.新建页面」");
+            sync_status_and_title(app, "安卓/鸿蒙原生工程不支持插入桌面窗口，请使用「P.新建页面」");
+            return;
+        }
+        if (!ensure_project_doc_ready(app) || app.safe_view_only) return;
+        if (!sync_all_forms_to_doc(app)) return;
+        if (!sync_all_code_editors_to_doc(app)) return;
+        std::string page_name;
+        size_t form_idx = 0;
+        size_t asm_idx = 0;
+        if (!core::insert_new_mobile_page(app.project_doc, page_name, form_idx, asm_idx)) {
+            log_out(app, ALG_CONSOLE_ERROR, "新建移动原生页面失败");
+            return;
+        }
+        populate_program_tree(app);
+        open_or_focus_form_tab(app, form_idx);
+        refresh_locate_toolbar(app);
+        const std::string message = "已新建移动原生页面 " + page_name + "（已生成 " + page_name + ".ui.ez）";
+        log_out(app, ALG_CONSOLE_INFO, message);
+        sync_status_and_title(app, message.c_str());
+        return;
+    }
     if (page && !using_universal(app)) return;
 #ifndef _WIN32
     if (!using_universal(app)) {
@@ -786,17 +812,27 @@ bool apply_rename_form(IdeApp& app, size_t form_idx, const std::string& new_name
         }
     }
 
+    const std::string prev_form_name = raw.resource.forms[form_idx].name;
     std::string err;
     if (!core::rename_form(raw, form_idx, new_name_utf8, err)) {
         return fail(err);
     }
     const std::string applied_name = raw.resource.forms[form_idx].name;
+    if (using_mobile_native(app) && prev_form_name != applied_name) {
+        if (auto it = app.project_doc.mobile_page_uis.find(prev_form_name);
+            it != app.project_doc.mobile_page_uis.end()) {
+            std::string ui_src = std::move(it->second);
+            app.project_doc.mobile_page_uis.erase(it);
+            app.project_doc.mobile_page_uis[applied_name] = std::move(ui_src);
+        }
+        mobile_designer::on_page_renamed(app, prev_form_name, applied_name);
+    }
     app.project_doc.dirty = true;
 
     for (size_t ti = 0; ti < app.doc_list.size(); ++ti) {
         auto& tab = app.doc_list[ti];
         if (tab.kind == DocTabInfo::Kind::Form && tab.form_index == static_cast<int32_t>(form_idx)) {
-            tab.title = applied_name + ":1";
+            tab.title = applied_name + (using_mobile_native(app) ? ":设计" : ":1");
             tab.unsaved = true;
             sync_doc_tab_dirty_ui(app, ti);
         } else if (tab.kind == DocTabInfo::Kind::Code && tab.asm_index >= 0) {
@@ -818,8 +854,10 @@ bool apply_rename_form(IdeApp& app, size_t form_idx, const std::string& new_name
 
     const bool active = static_cast<int32_t>(form_idx) == app.active_form_index;
     if (active) app.form_title = applied_name;
-    const bool page = eobjparse::universal::is_page(raw.resource.forms[form_idx]);
-    if (using_universal(app)) {
+    const bool page = eobjparse::universal::is_page(raw.resource.forms[form_idx]) || using_mobile_native(app);
+    if (using_mobile_native(app)) {
+        if (active) mobile_designer::activate(app, app.doc_tabs ? algui_tab_selected(app.doc_tabs) : 0);
+    } else if (using_universal(app)) {
         universal::refresh_constants(app);
         if (active || page) {
             universal::sync(app);
@@ -905,6 +943,11 @@ bool apply_delete_form(IdeApp& app, size_t form_idx, std::string* out_err) {
     if (!core::delete_form(raw, form_idx, err)) {
         return fail(err);
     }
+    const bool is_mobile = using_mobile_native(app);
+    if (is_mobile) {
+        app.project_doc.mobile_page_uis.erase(del_name);
+        mobile_designer::reset(app);
+    }
     remove_member_from_all_folders(raw, del_form_raw_id);
     remove_member_from_all_folders(raw, del_win_asm_id);
     app.designer_undo.erase(del_form_id);
@@ -948,7 +991,8 @@ bool apply_delete_form(IdeApp& app, size_t form_idx, std::string* out_err) {
                 tab.form_index = new_fi;
                 tab.key = "form:" + std::to_string(new_fi);
                 tab.form_id = fm.id ? fm.id : (0x52010001u + static_cast<uint32_t>(new_fi));
-                tab.title = (fm.name.empty() ? ("窗口" + std::to_string(new_fi + 1)) : fm.name) + ":1";
+                tab.title = (fm.name.empty() ? ("窗口" + std::to_string(new_fi + 1)) : fm.name) +
+                            (is_mobile ? ":设计" : ":1");
                 if (app.doc_tabs) algui_tab_set_page_title(app.doc_tabs, static_cast<int32_t>(ti), tab.title.c_str());
             }
         } else if (tab.kind == DocTabInfo::Kind::Code && tab_asm_ids[ti] != 0u) {
@@ -972,9 +1016,9 @@ bool apply_delete_form(IdeApp& app, size_t form_idx, std::string* out_err) {
             perm_form_tab = static_cast<int32_t>(ti);
             if (!raw.resource.forms.empty()) {
                 const auto& f0 = raw.resource.forms.front();
-                const std::string fn0 = f0.name.empty() ? "_启动窗口" : f0.name;
+                const std::string fn0 = f0.name.empty() ? (is_mobile ? "主页面" : "_启动窗口") : f0.name;
                 tab.key = "form:0";
-                tab.title = fn0 + ":1";
+                tab.title = fn0 + (is_mobile ? ":设计" : ":1");
                 tab.form_index = 0;
                 tab.form_id = f0.id ? f0.id : 0x52010001u;
                 if (app.doc_tabs) algui_tab_set_page_title(app.doc_tabs, static_cast<int32_t>(ti), tab.title.c_str());
@@ -1021,8 +1065,20 @@ bool apply_delete_form(IdeApp& app, size_t form_idx, std::string* out_err) {
     // 3) 返回剩余的首个设计页，使用该项目对应的设计器。
     app.selected_live_unit = 0;
     app.selected_live_units.clear();
-    if (!using_universal(app)) app.fne_host.destroy_all_forms();
-    if (using_universal(app) && !raw.resource.forms.empty()) {
+    if (!using_universal(app) && !is_mobile) app.fne_host.destroy_all_forms();
+    if (is_mobile && !raw.resource.forms.empty()) {
+        app.active_form_index = 0;
+        const auto& f0 = raw.resource.forms.front();
+        app.form_title = f0.name.empty() ? "主页面" : f0.name;
+        select_doc_tab(app, perm_form_tab);
+        const int32_t active_tab_idx = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : perm_form_tab;
+        if (active_tab_idx >= 0 && static_cast<size_t>(active_tab_idx) < app.doc_list.size() &&
+            app.doc_list[static_cast<size_t>(active_tab_idx)].kind == DocTabInfo::Kind::Form) {
+            mobile_designer::activate(app, active_tab_idx);
+        } else {
+            mobile_designer::activate(app, perm_form_tab);
+        }
+    } else if (using_universal(app) && !raw.resource.forms.empty()) {
         select_doc_tab(app, perm_form_tab);
         if (page) {
             universal::sync(app);
@@ -1074,7 +1130,7 @@ bool apply_delete_form(IdeApp& app, size_t form_idx, std::string* out_err) {
 
     populate_program_tree(app);
     refresh_locate_toolbar(app);
-    const auto message = (page ? "已删除页面 " : "已删除窗口 ") + del_name;
+    const auto message = ((page || is_mobile) ? "已删除页面 " : "已删除窗口 ") + del_name;
     log_out(app, ALG_CONSOLE_INFO, message);
     sync_status_and_title(app, message.c_str());
     return true;
@@ -1767,6 +1823,7 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
     app.sig_help.hide();
     app.hover_tip.hide();
     universal::reset(app);
+    mobile_designer::reset(app);
     while (app.doc_tabs && algui_tab_count(app.doc_tabs) > 2) {
         const int32_t last = algui_tab_count(app.doc_tabs) - 1;
         if (last >= 0 && static_cast<size_t>(last) < app.doc_list.size() &&
@@ -1824,6 +1881,8 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
     sync_win32_dsl_panel(app);
     if (has_forms && using_universal(app)) {
         universal::mount(app);
+    } else if (has_forms && using_mobile_native(app)) {
+        mobile_designer::mount(app, 0);
     } else if (has_forms) {
         const auto& f0 = raw.resource.forms.front();
         const std::string form_name = f0.name.empty() ? "_启动窗口" : f0.name;
@@ -1955,7 +2014,7 @@ void install_project_doc(IdeApp& app, core::IdeProjectDoc doc, bool trusted,
     update_search_results_summary(app);
     populate_program_tree(app);
     populate_library_tree(app);
-    const bool show_form = has_forms && (using_universal(app) || hide_code_main || (open_designer_if_form && trusted));
+    const bool show_form = has_forms && (using_universal(app) || using_mobile_native(app) || hide_code_main || (open_designer_if_form && trusted));
     select_doc_tab(app, show_form ? 0 : 1);
 
     if (!app.project_doc.path_utf8.empty() && !app.suppress_mru_persist) {
@@ -4704,6 +4763,9 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
     }
 #endif
     commit_active_input(app);
+    if (using_mobile_native(app)) {
+        (void)mobile_designer::flush_to_doc(app);
+    }
     if (!sync_all_forms_to_doc(app)) {
         fail.summary = "同步设计窗体失败，已取消编译";
         log_out(app, ALG_CONSOLE_ERROR, fail.summary);
@@ -4715,6 +4777,69 @@ core::BuildResult build_current_project(IdeApp& app, core::BuildMode mode,
             fail.summary = "编译前自动保存失败，已取消编译";
             log_out(app, ALG_CONSOLE_ERROR, fail.summary);
             return fail;
+        }
+    }
+    // 移动原生工程编译直接读取磁盘 *.eproj 目录：即便 F7 / “编译导出”带显式输出路径
+    // 或关闭了编译前自动保存，也必须先把内存中已修改的 .ui.ez 落盘再启动 openeasy-mobilec。
+    if (using_mobile_native(app) && !app.safe_view_only && !app.project_doc.path_utf8.empty() &&
+        !app.project_doc.mobile_page_uis.empty()) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        fs::path eproj_path = core::utf8_to_fs_path(app.project_doc.path_utf8);
+        if (fs::is_directory(eproj_path, ec) && !ec) {
+            eproj_path = core::resolve_ez_manifest_path(eproj_path);
+        }
+        ec.clear();
+        if (!eproj_path.empty() && fs::is_regular_file(eproj_path, ec) && !ec &&
+            easy_lang::is_eproj_path(eproj_path)) {
+            const fs::path project_root = eproj_path.has_parent_path() ? eproj_path.parent_path() : fs::path(".");
+            std::string source_dir = "src";
+            easy_lang::EzManifest mf;
+            if (easy_lang::load_ez_manifest_file(eproj_path, mf)) {
+                const std::string eff = mf.effective_source_dir();
+                if (!eff.empty() && easy_lang::is_safe_project_rel_path(eff)) {
+                    source_dir = eff;
+                }
+            }
+            const fs::path src_root = project_root / core::utf8_to_fs_path(source_dir);
+            fs::create_directories(src_root, ec);
+            for (const auto& [page_name, ui_src] : app.project_doc.mobile_page_uis) {
+                if (page_name.empty() || ui_src.empty()) continue;
+                if (page_name == "." || page_name == ".." ||
+                    page_name.find_first_of("/\\:") != std::string::npos) {
+                    continue;
+                }
+                const fs::path ui_path = src_root / core::utf8_to_fs_path(page_name + ".ui.ez");
+                bool same = false;
+                ec.clear();
+                if (fs::is_regular_file(ui_path, ec) && !ec) {
+                    const auto existing_sz = fs::file_size(ui_path, ec);
+                    if (!ec && existing_sz == static_cast<std::uintmax_t>(ui_src.size())) {
+                        std::ifstream ifs(ui_path, std::ios::binary);
+                        if (ifs) {
+                            std::string existing(ui_src.size(), '\0');
+                            if (ifs.read(existing.data(), static_cast<std::streamsize>(existing.size())) &&
+                                existing == ui_src) {
+                                same = true;
+                            }
+                        }
+                    }
+                }
+                if (same) continue;
+                std::ofstream ofs(ui_path, std::ios::binary | std::ios::trunc);
+                if (!ofs) {
+                    fail.summary = "编译前写入移动原生页面文件失败: " + core::fs_path_to_utf8(ui_path);
+                    log_out(app, ALG_CONSOLE_ERROR, fail.summary);
+                    return fail;
+                }
+                ofs.write(ui_src.data(), static_cast<std::streamsize>(ui_src.size()));
+                ofs.close();
+                if (!ofs.good()) {
+                    fail.summary = "编译前写入移动原生页面文件失败: " + core::fs_path_to_utf8(ui_path);
+                    log_out(app, ALG_CONSOLE_ERROR, fail.summary);
+                    return fail;
+                }
+            }
         }
     }
 

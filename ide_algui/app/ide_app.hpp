@@ -588,6 +588,7 @@ struct IdeApp {
     alg_widget                 run_menu = 0;
     int32_t                    run_menu_start_id = -1;
     alg_widget                 insert_menu = 0;
+    int32_t                    insert_form_id = -1;
     int32_t                    insert_page_id = -1;
     alg_widget                 build_menu = 0;
     int32_t                    build_menu_epk_id = -1;
@@ -1810,6 +1811,7 @@ void destroy_code_backdrop_resources(IdeApp& app);
 } // namespace easycore_ide
 
 #include "ide_universal_designer.hpp"
+#include "ide_mobile_designer.hpp"
 #include "ide_designer_provider.hpp"
 #include "ide_diff_view.hpp"
 #include "ide_git_panel.hpp"

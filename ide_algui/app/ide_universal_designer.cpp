@@ -25,6 +25,7 @@ bool using_universal(const IdeApp& app) {
 }
 
 const std::vector<FneLiveUnit>& designer_units(const IdeApp& app) {
+    if (using_mobile_native(app)) return mobile_designer::live_units(app);
     return using_universal(app) ? app.universal.units : app.fne_host.live_units();
 }
 

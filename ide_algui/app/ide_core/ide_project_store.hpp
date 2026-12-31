@@ -98,6 +98,8 @@ struct IdeProjectDoc {
     std::vector<eobjparse::sections::SourceStatementIssue> source_statement_issues;
     // 本次打开时的原始备注，保存工程前保留来源；不会写进扩展属性。
     std::unordered_map<uint32_t, std::string> legacy_condition_remarks;
+    // 移动原生工程（AndroidNativeApp / HarmonyNativeApp）各页面的 @后端: mobile `.ui.ez` 源码，按页面名索引
+    std::unordered_map<std::string, std::string> mobile_page_uis;
 };
 
 struct LoadProjectInfo {
@@ -447,6 +449,18 @@ bool scaffold_mobile_native_project_dir(eobjparse::sections::CompileTarget targe
                                         const std::filesystem::path& project_dir,
                                         std::filesystem::path& out_manifest_path,
                                         std::string& out_error);
+
+// 生成指定移动原生页面的默认 `@后端: mobile` .ui.ez 源码
+std::string default_mobile_page_ui_ez(eobjparse::sections::CompileTarget target,
+                                      const std::string& project_name_utf8,
+                                      const std::string& page_name_utf8,
+                                      bool is_main_page = true);
+
+// 在移动原生工程中插入一个新页面（自动创建 Form + 配对程序集 + 默认 .ui.ez 源码）
+bool insert_new_mobile_page(IdeProjectDoc& doc,
+                            std::string& out_page_name,
+                            size_t& out_form_idx,
+                            size_t& out_asm_idx);
 
 // 将设计器活体窗体（位置、尺寸、锁定态、新增组件、ITF_GET_ALL_PROPERTY_DATA 属性流）同步回 eobjparse::Project
 bool sync_form_units_to_project(IdeProjectDoc& doc,

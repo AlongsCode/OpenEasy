@@ -903,6 +903,55 @@ bool UniversalDesignerProvider::restore_undo(IdeApp& app, const core::DesignerFo
     return universal::restore(app, state);
 }
 
+//  MobileNativeDesignerProvider（安卓 Jetpack Compose / 鸿蒙 ArkUI 实时手机画布）
+
+class MobileNativeDesignerProvider final : public IDesignerProvider {
+public:
+    DesignerKind kind() const noexcept override { return DesignerKind::MobileNative; }
+    bool is_ready(const IdeApp& app) const override { return using_mobile_native(app); }
+    bool is_editable(const IdeApp& app) const override {
+        return using_mobile_native(app) && !app.debug_readonly && !app.safe_view_only;
+    }
+    bool supports_pages() const noexcept override { return true; }
+    bool supports_preview(const IdeApp&) const override { return false; }
+    bool supports_layout_modes() const noexcept override { return false; }
+    bool supports_touch_sim() const noexcept override { return false; }
+    bool supports_presets() const noexcept override { return false; }
+    DesignerClientSize client_size(const IdeApp&) const override { return {0, 0, 390, 844}; }
+
+    void reset(IdeApp& app) const override { mobile_designer::reset(app); }
+    void mount(IdeApp& app, int32_t tab_index) const override { mobile_designer::mount(app, tab_index); }
+    void activate(IdeApp& app, int32_t tab_index) const override { mobile_designer::activate(app, tab_index); }
+    void sync(IdeApp& app) const override { mobile_designer::sync(app); }
+    bool flush_to_doc(IdeApp& app) const override { return mobile_designer::flush_to_doc(app); }
+
+    const std::vector<FneLiveUnit>& units(const IdeApp& app) const override {
+        return mobile_designer::live_units(app);
+    }
+    bool read_properties(IdeApp& app, size_t unit_index, std::vector<FnePropertyItem>& out) const override {
+        app.selected_live_unit = unit_index;
+        return mobile_designer::read_selected_properties(app, out);
+    }
+    bool apply_property(IdeApp& app, int32_t row, const std::string& value, uint32_t) const override {
+        if (row < 0 || static_cast<size_t>(row) >= app.live_prop_bindings.size()) return false;
+        const int32_t pidx = app.live_prop_bindings[static_cast<size_t>(row)].item.index;
+        return mobile_designer::apply_selected_property(app, pidx, value);
+    }
+    std::vector<core::UnitEventOption> unit_events(IdeApp&, size_t) const override { return {}; }
+    bool place_unit(IdeApp& app, const char* comp_name_utf8, uint32_t, int32_t, int32_t, int32_t, int32_t,
+                    bool, uint32_t) const override {
+        return mobile_designer::insert_widget(app, comp_name_utf8);
+    }
+    bool move_unit(IdeApp&, size_t, int32_t, int32_t, int32_t, int32_t) const override { return false; }
+    void resize_form(IdeApp&, int32_t, int32_t) const override {}
+    bool erase_selected(IdeApp& app) const override { return mobile_designer::erase_selected(app); }
+    bool has_clipboard(const IdeApp&) const override { return false; }
+    bool copy_selected(IdeApp&, bool) const override { return false; }
+    bool paste(IdeApp&) const override { return false; }
+    bool capture_undo(const IdeApp&, const char*, core::DesignerFormState&) const override { return false; }
+    bool restore_undo(IdeApp&, const core::DesignerFormState&) const override { return false; }
+};
+
 //  Provider Singletons & Active Dispatch
 
 IDesignerProvider& win32_designer_provider() noexcept {
@@ -915,11 +964,18 @@ IDesignerProvider& universal_designer_provider() noexcept {
     return instance;
 }
 
+IDesignerProvider& mobile_native_designer_provider() noexcept {
+    static MobileNativeDesignerProvider instance;
+    return instance;
+}
+
 IDesignerProvider& active_designer(IdeApp& app) noexcept {
+    if (using_mobile_native(app)) return mobile_native_designer_provider();
     return using_universal(app) ? universal_designer_provider() : win32_designer_provider();
 }
 
 const IDesignerProvider& active_designer(const IdeApp& app) noexcept {
+    if (using_mobile_native(app)) return mobile_native_designer_provider();
     return using_universal(app) ? universal_designer_provider() : win32_designer_provider();
 }
 

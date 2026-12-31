@@ -926,7 +926,7 @@ void rebuild_insert_menu(IdeApp& app) {
         if (id >= 0 && shortcut && shortcut[0]) {
             algui_menu_set_item_shortcut(m_insert, id, shortcut);
         }
-        if (id >= 0 && (flags & ALGUI_MENU_ITEM_DISABLED) == 0 && fn) {
+        if (id >= 0 && fn) {
             app.top_menu_actions[m_insert][id] = std::move(fn);
         }
         return id;
@@ -941,7 +941,7 @@ void rebuild_insert_menu(IdeApp& app) {
         return id;
     };
 
-    add_edit_item(-1, "W.新窗口", "", 0, [&app]() { insert_new_form_cmd(app); });
+    app.insert_form_id = add_edit_item(-1, "W.新窗口", "", 0, [&app]() { insert_new_form_cmd(app); });
     const bool page_enabled = app.has_loaded_project && !app.empty_workspace && !app.debug_readonly &&
                               !app.safe_view_only && active_designer(app).supports_pages();
     app.insert_page_id = add_top_item(-1, "P.新建页面", "",
@@ -2558,8 +2558,10 @@ void sync_toolbar_state(IdeApp& app) {
     enable(app.build_arch_cb, idle);
     enable(app.build_cfg_cb, idle);
     set_menu_enabled(app.run_menu, app.run_menu_start_id, paused || (idle && runnable));
+    set_menu_enabled(app.insert_menu, app.insert_form_id, editable && idle && !using_mobile_native(app));
     set_menu_enabled(app.insert_menu, app.insert_page_id, editable && idle && designer.supports_pages());
-    set_menu_enabled(app.build_menu, app.build_menu_epk_id, project && editable && idle && is_source_file);
+    set_menu_enabled(app.build_menu, app.build_menu_epk_id,
+                     project && editable && idle && is_source_file && !using_mobile_native(app));
     set_menu_enabled(app.build_menu, app.build_menu_android_id,
                      can_build && designer.kind() == DesignerKind::Universal);
     bool copy = false, cut = false, paste = false, undo = false, redo = false;

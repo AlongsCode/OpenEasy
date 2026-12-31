@@ -1747,6 +1747,9 @@ static bool close_doc_tab_page(IdeApp& app, int32_t idx) {
             if (!designer.flush_to_doc(app)) return false;
             if (key != "form:0") designer.reset(app);
         }
+    } else if (using_mobile_native(app) && tab.kind == DocTabInfo::Kind::Form) {
+        if (!mobile_designer::flush_to_doc(app)) return false;
+        mobile_designer::reset(app);
     } else if (key == "form:0") {
         if (app.project_doc.loaded && !sync_active_form_to_doc(app)) return false;
     } else if (!sync_code_tab_to_doc(app, static_cast<size_t>(idx), CodeSync::Close)) {
@@ -2211,6 +2214,7 @@ void enter_empty_workspace(IdeApp& app, const char* status_msg) {
     app.hover_tip.hide();
     stop_running_project(app);
     universal::reset(app);
+    mobile_designer::reset(app);
 
     while (app.doc_tabs && algui_tab_count(app.doc_tabs) > 2) {
         const int32_t last = algui_tab_count(app.doc_tabs) - 1;
@@ -3116,7 +3120,7 @@ size_t find_container_unit_at_form_point(const IdeApp& app, int32_t form_x, int3
 void place_component_at_rect(IdeApp& app, const char* comp_name_utf8, uint32_t explicit_data_type,
                              int32_t x, int32_t y, int32_t w, int32_t h, bool use_default_size,
                              uint32_t explicit_parent_id) {
-    if (app.debug_readonly) return;
+    if (app.debug_readonly || app.safe_view_only) return;
     if (!comp_name_utf8 || std::strcmp(comp_name_utf8, "指针") == 0) {
         disarm_toolbox_tool(app);
         return;
@@ -3128,7 +3132,7 @@ void place_component_at_rect(IdeApp& app, const char* comp_name_utf8, uint32_t e
 
 void place_component_from_toolbox(IdeApp& app, const char* comp_name_utf8,
                                   uint32_t explicit_data_type) {
-    if (app.debug_readonly) return;
+    if (app.debug_readonly || app.safe_view_only) return;
     if (!comp_name_utf8 || std::strcmp(comp_name_utf8, "指针") == 0) {
         disarm_toolbox_tool(app);
         return;

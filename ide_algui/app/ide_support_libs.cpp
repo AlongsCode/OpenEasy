@@ -22,6 +22,25 @@ std::string lib_stem_lower(std::string_view file_or_stem) {
 }
 
 
+static bool is_mobile_virtual_lib_stem(std::string_view file_or_stem) {
+    while (!file_or_stem.empty() && static_cast<unsigned char>(file_or_stem.front()) <= 0x20u) {
+        file_or_stem.remove_prefix(1);
+    }
+    while (!file_or_stem.empty() && static_cast<unsigned char>(file_or_stem.back()) <= 0x20u) {
+        file_or_stem.remove_suffix(1);
+    }
+    if (const size_t slash = file_or_stem.find_last_of("/\\"); slash != std::string_view::npos) {
+        file_or_stem.remove_prefix(slash + 1);
+    }
+    std::string stem = lib_stem_lower(file_or_stem);
+    if (const size_t dot = stem.find('.'); dot != std::string::npos) {
+        stem.resize(dot);
+    }
+    return stem == "mobile_core" || stem == "mobile_ui" ||
+           stem == "mobile_stdlib" || stem == "miniert";
+}
+
+
 void refresh_official_lib_manifest(IdeApp& app) {
     app.official_lib_manifest = core::load_official_lib_manifest(
         ec::platform::executable_dir(), app.fne_host.lib_dir_utf8());
@@ -1266,6 +1285,10 @@ void load_project_libraries_for_raw(IdeApp& app, const eobjparse::Project& raw, 
                     log_out(app, ALG_CONSOLE_INFO,
                             "已离线加载支持库元数据 (lib.meta.json) [槽" + std::to_string(slot) + "]: " +
                                 (offline_meta->name.empty() ? offline_meta->file_stem : offline_meta->name));
+                    continue;
+                }
+                if (eobjparse::sections::IsMobileNativeTarget(raw.systemInfo.target) &&
+                    (is_mobile_virtual_lib_stem(lib.file) || is_mobile_virtual_lib_stem(lib.name))) {
                     continue;
                 }
                 const std::string fname = lib.file.empty()

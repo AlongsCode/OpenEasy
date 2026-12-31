@@ -2983,8 +2983,8 @@ void open_or_focus_form_tab(IdeApp& app, size_t form_idx) {
         if (app.doc_list[i].key == key) {
             if (form_idx == 0 && app.has_loaded_project && !app.project_doc.raw.resource.forms.empty()) {
                 const auto& f0 = app.project_doc.raw.resource.forms.front();
-                const std::string fn0 = f0.name.empty() ? "_启动窗口" : f0.name;
-                app.doc_list[i].title = fn0 + ":1";
+                const std::string fn0 = f0.name.empty() ? (using_mobile_native(app) ? "主页面" : "_启动窗口") : f0.name;
+                app.doc_list[i].title = fn0 + (using_mobile_native(app) ? ":设计" : ":1");
                 app.doc_list[i].form_index = 0;
                 app.doc_list[i].form_id = f0.id ? f0.id : 0x52010001u;
                 if (app.doc_tabs) algui_tab_set_page_title(app.doc_tabs, static_cast<int32_t>(i), app.doc_list[i].title.c_str());
@@ -2996,7 +2996,8 @@ void open_or_focus_form_tab(IdeApp& app, size_t form_idx) {
     const auto& forms = app.project_doc.raw.resource.forms;
     if (!app.has_loaded_project || form_idx >= forms.size()) return;
     const auto& name = forms[form_idx].name;
-    const std::string title = (name.empty() ? "窗口" + std::to_string(form_idx) : name) + ":1";
+    const std::string title = (name.empty() ? (using_mobile_native(app) ? "页面" : "窗口") + std::to_string(form_idx) : name)
+                              + (using_mobile_native(app) ? ":设计" : ":1");
     const auto id = forms[form_idx].id;
     const uint32_t fid = id ? id : (0x52010001u + static_cast<uint32_t>(form_idx));
 

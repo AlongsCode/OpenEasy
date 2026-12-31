@@ -1767,6 +1767,15 @@ BuildResult build_mobile_native_project(
             cleanup_stage();
             return res;
         }
+        // 将内存中设计器实时修改的 *.ui.ez 写入临时编译目录，确保未保存工程也可直接编译最新界面
+        for (const auto& [page_name, ui_src] : doc.mobile_page_uis) {
+            if (page_name.empty() || ui_src.empty()) continue;
+            const fs::path ui_path = stage_dir / utf8_to_fs_path("src/" + page_name + ".ui.ez");
+            std::ofstream ofs(ui_path, std::ios::binary | std::ios::trunc);
+            if (ofs) {
+                ofs.write(ui_src.data(), static_cast<std::streamsize>(ui_src.size()));
+            }
+        }
         project_root = stage_dir;
     }
 

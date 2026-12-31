@@ -3132,9 +3132,9 @@ int32_t show_prog_tree_context_menu(IdeApp& app, int32_t node_id, float wx, floa
         [&app]() { open_folder_organize_dialog(app, true); });
     algui_menu_add_separator(m, -1);
 
-    if (!win32_design_inactive(app))
+    if (!win32_design_inactive(app) && !using_mobile_native(app))
         ctx_menu_add(app, -1, "插入新窗口", "", 0, [&app]() { insert_new_form_cmd(app); });
-    if (using_universal(app))
+    if (using_universal(app) || using_mobile_native(app))
         ctx_menu_add(app, -1, "新建页面", "", (app.safe_view_only || app.debug_readonly) ? ALGUI_MENU_ITEM_DISABLED : 0,
                      [&app]() { insert_new_form_cmd(app, true); });
     ctx_menu_add(app, -1, "插入新程序集", "", 0, [&app]() { insert_assembly_cmd(app, false); });

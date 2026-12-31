@@ -19,6 +19,7 @@ struct UnitEventOption;
 enum class DesignerKind : uint8_t {
     Win32 = 0,
     Universal = 1,
+    MobileNative = 2,
 };
 
 struct DesignerClientSize {
@@ -174,6 +175,7 @@ public:
 
 [[nodiscard]] IDesignerProvider& win32_designer_provider() noexcept;
 [[nodiscard]] IDesignerProvider& universal_designer_provider() noexcept;
+[[nodiscard]] IDesignerProvider& mobile_native_designer_provider() noexcept;
 [[nodiscard]] IDesignerProvider& active_designer(IdeApp& app) noexcept;
 [[nodiscard]] const IDesignerProvider& active_designer(const IdeApp& app) noexcept;
 

@@ -1054,13 +1054,20 @@ void populate_program_tree(IdeApp& app) {
                 }
             }
             if (raw.editFilter.groups.empty() || !ungrouped_forms.empty()) {
-                const int32_t r_win = app.prog_model.add(r_data, "窗口", CompIcon::ProgFormGroup);
-                const int32_t r_pages = using_universal(app) ?
-                    app.prog_model.add(r_data, "页面", CompIcon::ProgFormGroup) : -1;
-                for (size_t fi : ungrouped_forms) {
-                    const auto& f = raw.resource.forms[fi];
-                    const auto group = r_pages >= 0 && eobjparse::universal::is_page(f) ? r_pages : r_win;
-                    add_form_node(group, fi);
+                if (using_mobile_native(app)) {
+                    const int32_t r_pages = app.prog_model.add(r_data, "页面", CompIcon::ProgFormGroup);
+                    for (size_t fi : ungrouped_forms) {
+                        add_form_node(r_pages, fi);
+                    }
+                } else {
+                    const int32_t r_win = app.prog_model.add(r_data, "窗口", CompIcon::ProgFormGroup);
+                    const int32_t r_pages = using_universal(app) ?
+                        app.prog_model.add(r_data, "页面", CompIcon::ProgFormGroup) : -1;
+                    for (size_t fi : ungrouped_forms) {
+                        const auto& f = raw.resource.forms[fi];
+                        const auto group = r_pages >= 0 && eobjparse::universal::is_page(f) ? r_pages : r_win;
+                        add_form_node(group, fi);
+                    }
                 }
             }
         }

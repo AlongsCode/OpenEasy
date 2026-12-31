@@ -673,7 +673,7 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
     const bool show = !app.empty_workspace &&
                       app.project_doc.loaded &&
                       !is_project_windowless(app) &&
-                      active_designer(app).kind() != DesignerKind::Universal &&
+                      active_designer(app).kind() == DesignerKind::Win32 &&
                       !app.project_doc.raw.resource.forms.empty();
     if (!show && d.host) {
         alg_widget_set_visible(d.host, 0);
@@ -686,7 +686,7 @@ void sync_win32_dsl_panel(IdeApp& app, bool force) {
     const bool show = !app.empty_workspace &&
                       app.project_doc.loaded &&
                       !is_project_windowless(app) &&
-                      active_designer(app).kind() != DesignerKind::Universal &&
+                      active_designer(app).kind() == DesignerKind::Win32 &&
                       !app.project_doc.raw.resource.forms.empty();
     if (!show) {
         for (auto& [pg, d] : app.win32_dsl_panels) {

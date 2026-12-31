@@ -522,6 +522,7 @@ int32_t ALG_CALL designer_canvas_proc(alg_widget self, int32_t event,
     if (st->magic != kDesignerMagic || !st->app) return 0;
     IdeApp& app = *st->app;
     auto& designer = active_designer(app);
+    if (designer.kind() == DesignerKind::MobileNative) return 0;
     const bool portable = (designer.kind() == DesignerKind::Universal);
     const bool canvas_editable = designer.supports_preview(app);
     const bool overlay = portable && self == app.universal.overlay;
@@ -2040,6 +2041,18 @@ void refresh_prop_event_combo(IdeApp& app) {
     const bool portable = (designer.kind() == DesignerKind::Universal);
     if (portable) universal::refresh_source(app);
     if (!app.prop_event) return;
+    if (designer.kind() == DesignerKind::MobileNative) {
+        app.prop_event_syncing = true;
+        app.prop_event_labels.clear();
+        app.prop_event_options.clear();
+        alg_widget_set_style_number(app.prop_event, "combo-event-badges", 0.0f, ALG_STYLE_ANY_STATE);
+        app.prop_event_labels.push_back("双击画布控件跳转 .win.ez 事件");
+        const alg_item_model m = make_string_vec_model(&app.prop_event_labels);
+        algui_combo_box_set_model(app.prop_event, &m);
+        algui_combo_box_set_selected(app.prop_event, 0);
+        app.prop_event_syncing = false;
+        return;
+    }
     app.prop_event_syncing = true;
     app.prop_event_labels.clear();
     app.prop_event_options.clear();

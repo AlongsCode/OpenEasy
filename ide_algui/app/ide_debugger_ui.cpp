@@ -1647,6 +1647,17 @@ std::string project_working_directory_utf8(const IdeApp& app) {
 static bool launch_built_debug_target(IdeApp& app, const core::BuildResult& res) {
     using CT = eobjparse::sections::CompileTarget;
     const auto tgt = app.project_doc.raw.systemInfo.target;
+    if (eobjparse::sections::IsMobileNativeTarget(tgt)) {
+        const bool is_harmony = (tgt == CT::HarmonyNativeApp);
+        const std::string msg = is_harmony
+            ? ("鸿蒙原生编译完成 (实验性)，输出 ArkTS 源码：" + res.output_path_utf8 +
+               "（移动原生工程不支持桌面 F5 直接运行，请在 DevEco Studio 中打开并运行）")
+            : ("安卓原生编译完成 (实验性)，输出 Kotlin 源码：" + res.output_path_utf8 +
+               "（移动原生工程不支持桌面 F5 直接运行，请在 Android Studio 中打开并运行）");
+        log_out(app, ALG_CONSOLE_INFO, msg);
+        sync_status_and_title(app, (std::string("移动原生编译完成: ") + res.output_path_utf8).c_str());
+        return true;
+    }
     const std::vector<std::string> debug_args =
         split_debug_command_args(app.project_doc.raw.program.debugCommand);
     if (!debug_args.empty()) {

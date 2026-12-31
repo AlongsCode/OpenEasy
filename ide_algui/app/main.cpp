@@ -231,6 +231,7 @@ int main(int argc, char** argv) {
     bool no_launcher = false;
     const char* open_e_path = nullptr;
     const char* preview_launcher_dir = nullptr;
+    const char* preview_mobile_designer_dir = nullptr;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--code") == 0) start_code = true;
         else if (std::strcmp(argv[i], "--icon-mode") == 0) start_icon_mode = true;
@@ -239,6 +240,9 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--no-launcher") == 0) no_launcher = true;
         else if (std::strcmp(argv[i], "--preview-launcher") == 0 && i + 1 < argc) {
             preview_launcher_dir = argv[++i];
+        }
+        else if (std::strcmp(argv[i], "--preview-mobile-designer") == 0 && i + 1 < argc) {
+            preview_mobile_designer_dir = argv[++i];
         }
         else if (std::strcmp(argv[i], "--cleanup-update-stage") == 0 && i + 1 < argc) {
             ide::core::schedule_cleanup_update_stage(argv[++i]);
@@ -250,7 +254,8 @@ int main(int argc, char** argv) {
             open_e_path = argv[i];
         }
     }
-    if (preview_launcher_dir && *preview_launcher_dir) {
+    if ((preview_launcher_dir && *preview_launcher_dir) ||
+        (preview_mobile_designer_dir && *preview_mobile_designer_dir)) {
         smoke_startup = true;
     }
 #ifdef _WIN32
@@ -418,6 +423,9 @@ int main(int argc, char** argv) {
     } else if (smoke_startup) {
         if (preview_launcher_dir && *preview_launcher_dir) {
             rc = easycore_ide::render_ide_launcher_previews(app, preview_launcher_dir) ? 0 : 4;
+        } else if (preview_mobile_designer_dir && *preview_mobile_designer_dir) {
+            easycore_ide::load_startup_trusted_default_libraries(app);
+            rc = easycore_ide::mobile_designer::render_previews(app, preview_mobile_designer_dir) ? 0 : 5;
         } else {
             if (open_e_path) {
                 easycore_ide::request_open_eproject(app, open_e_path, true);
@@ -533,6 +541,7 @@ int main(int argc, char** argv) {
     (void)app.run_session.stop();
     (void)app.android_build.request_stop();
     easycore_ide::universal::reset(app);
+    easycore_ide::mobile_designer::reset(app);
     app.fne_host.destroy_all_forms();
     if (app.designer_frame_img) { alg_image_destroy(app.designer_frame_img); app.designer_frame_img = 0; }
     if (app.design_form) { ec_design_form_destroy(app.design_form); app.design_form = nullptr; }

@@ -9,6 +9,9 @@ void log_out(IdeApp& app, int32_t lvl, const std::string& msg) {
 
 
 bool is_project_windowless(const IdeApp& app) {
+    if (using_mobile_native(app)) {
+        return app.project_doc.raw.resource.forms.empty();
+    }
 #ifndef _WIN32
     if (active_designer(app).kind() != DesignerKind::Universal) return true;
 #endif
@@ -171,6 +174,15 @@ void clear_all_doc_tabs_unsaved(IdeApp& app) {
 
 std::string format_statusbar_context_info(const IdeApp& app, bool is_form) {
     if (is_form) {
+        if (using_mobile_native(app)) {
+            const auto& units = active_designer(app).units(app);
+            if (app.selected_live_unit > 0 && app.selected_live_unit < units.size()) {
+                const auto& u = units[app.selected_live_unit];
+                return "\t" + u.name + " (" + u.type_name + ") · 390×844 dp";
+            }
+            const std::string pn = !app.form_title.empty() ? app.form_title : "主页面";
+            return "\t移动页面: " + pn + " · 390×844 dp";
+        }
         const auto& designer = active_designer(app);
         if (designer.is_ready(app)) {
             const auto& units = designer.units(app);
@@ -384,6 +396,11 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
     std::snprintf(mode_buf, sizeof(mode_buf), "\t组件箱: %s",
                   kModeNames[static_cast<int>(app.toolbox_mode) & 3]);
     const char* arch_panel = format_build_arch_statusbar(effective_build_arch(app));
+    if (using_mobile_native(app)) {
+        arch_panel = (app.project_doc.raw.systemInfo.target == eobjparse::sections::CompileTarget::HarmonyNativeApp)
+                         ? "\t目标: HarmonyOS ArkTS (.ets)"
+                         : "\t目标: Android Compose (.kt)";
+    }
     const std::string git_sum = git_panel_statusbar_summary(app);
     const std::string git_panel = git_sum.empty() ? std::string("\tGit") : ("\t" + git_sum);
 
@@ -477,8 +494,11 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
                          "（F7 下一差异 · Shift+F7 上一差异 · 滚轮纵向滚动 · Shift+滚轮横向滚动）";
         sb.panel_text(0, st.c_str());
     } else if (is_form) {
-        std::string st = "就绪  |  设计视图: " + active_title +
-                         "（Tab 切换组件 · 虚线拖拉 · Alt 自由微调 · Enter/双击编辑事件）";
+        std::string st = using_mobile_native(app)
+            ? ("就绪  |  移动原生设计视图: " + active_title +
+               "（单击选中改属性 · 双击跳 .win.ez 事件 · 右侧组件箱双击插入 · Delete 删除）")
+            : ("就绪  |  设计视图: " + active_title +
+               "（Tab 切换组件 · 虚线拖拉 · Alt 自由微调 · Enter/双击编辑事件）");
         sb.panel_text(0, st.c_str());
     } else {
         std::string st = "就绪  |  代码视图: " + active_title +
@@ -564,7 +584,8 @@ alg_widget active_designer_canvas(const IdeApp& app) {
 
 void refresh_designer_frame(IdeApp& app) {
     auto& designer = active_designer(app);
-    if (designer.kind() == DesignerKind::Universal) {
+    if (designer.kind() == DesignerKind::Universal ||
+        designer.kind() == DesignerKind::MobileNative) {
         designer.sync(app);
         sync_win32_dsl_panel(app);
         return;

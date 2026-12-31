@@ -11,6 +11,29 @@ namespace easycore_ide {
 void rebuild_toolbox(IdeApp& app) {
     app.toolbox_items.clear();
     app.toolbox_items.reserve(std::size(kComponents) + 32);
+    if (using_mobile_native(app)) {
+        const char* group_core = "液态玻璃组件";
+        const char* group_pro  = "布局与仪表组件";
+        app.toolbox_items.push_back({"指针", group_core, 0u, kComponents[0].icon, 0});
+        app.toolbox_items.push_back({"主操作按钮", group_core, 0x71000001u, CompIcon::Button, 0});
+        app.toolbox_items.push_back({"文本", group_core, 0x71000002u, CompIcon::Label, 0});
+        app.toolbox_items.push_back({"胶囊标签", group_core, 0x71000003u, CompIcon::Radio, 0});
+        app.toolbox_items.push_back({"输入框", group_core, 0x71000004u, CompIcon::EditBox, 0});
+        app.toolbox_items.push_back({"开关", group_core, 0x71000005u, CompIcon::CheckBox, 0});
+        app.toolbox_items.push_back({"滑块", group_core, 0x71000006u, CompIcon::Slider, 0});
+        app.toolbox_items.push_back({"进度条", group_core, 0x71000007u, CompIcon::Progress, 0});
+        app.toolbox_items.push_back({"液态玻璃卡片", group_core, 0x71000008u, CompIcon::GroupBox, 0});
+
+        app.toolbox_items.push_back({"纵向布局", group_pro, 0x71000011u, CompIcon::GroupBox, 1});
+        app.toolbox_items.push_back({"横向布局", group_pro, 0x71000012u, CompIcon::GroupBox, 1});
+        app.toolbox_items.push_back({"呼吸光晕评分", group_pro, 0x71000013u, CompIcon::Progress, 1});
+        app.toolbox_items.push_back({"评分环", group_pro, 0x71000014u, CompIcon::Progress, 1});
+        app.toolbox_items.push_back({"香槟洞察卡", group_pro, 0x71000015u, CompIcon::Label, 1});
+        app.toolbox_items.push_back({"临床三色条", group_pro, 0x71000016u, CompIcon::Slider, 1});
+        app.toolbox_items.push_back({"长按确认表盘", group_pro, 0x71000017u, CompIcon::Canvas, 1});
+        app.toolbox_items.push_back({"底部悬浮玻璃导航栏", group_pro, 0x71000018u, CompIcon::Tab, 1});
+        app.toolbox_items.push_back({"间距", group_pro, 0x71000019u, CompIcon::Shape, 1});
+    } else {
     const auto ui = app.sdk_meta.ui_kind();
     if (ui == edk::runtime::UiKind::AlGui) {
         app.toolbox_items.push_back({"指针", "AlGUI", 0u, kComponents[0].icon, 0});
@@ -62,6 +85,7 @@ void rebuild_toolbox(IdeApp& app) {
                 app.toolbox_items.push_back({u.name, name, u.data_type, guess_extra_unit_icon(u.name), primary ? 0 : 1});
             }
         }
+    }
     }
 
     std::stable_sort(app.toolbox_items.begin(), app.toolbox_items.end(),
@@ -1228,7 +1252,7 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
         algui::DockPane(app.dock).set_pane_visible(app.slot_toolbox, is_designer && app.toolbox_visible_pref);
     }
     if (app.dock && app.slot_align_tb && !align_tb_floating) {
-        algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, is_designer);
+        algui::DockPane(app.dock).set_pane_visible(app.slot_align_tb, is_designer && !using_mobile_native(app));
     }
     // 左侧停靠页自动切换：切到设计器页时显示「属性」，切到代码页时仅在当前停在「属性」页才切回「程序」（不打断正在查看「支持库」）
     if (app.dock) {
@@ -1243,6 +1267,8 @@ void sync_context_for_active_tab(IdeApp& app, int32_t tab_idx) {
     if (is_designer) {
         if (using_universal(app)) {
             universal::activate(app, tab_idx);
+        } else if (using_mobile_native(app)) {
+            mobile_designer::activate(app, tab_idx);
         } else if (valid_tab) {
             const auto& tab = app.doc_list[static_cast<size_t>(tab_idx)];
             const bool switching_form = (tab.form_index >= 0 && tab.form_index != app.active_form_index);
@@ -1651,6 +1677,7 @@ void apply_ide_theme(IdeApp& app) {
     if (app.designer_canvas) alg_widget_invalidate(app.designer_canvas);
     refresh_win32_dsl_panel_theme(app);
     universal::refresh_theme(app);
+    mobile_designer::refresh_theme(app);
     refresh_ai_panel_theme(app);
     refresh_git_panel_theme(app);
     refresh_all_diff_tabs_theme(app);

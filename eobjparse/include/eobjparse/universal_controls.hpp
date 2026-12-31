@@ -87,8 +87,13 @@ inline Window describe(const sections::Form& form) {
     return {form.name, form.id, form.record.assemblyId, layoutId, styleId, kind == 1};
 }
 
+inline constexpr u32 kMobilePageDataType = 0x71000000u;
+
 inline bool is_form(const sections::Form& form) { return describe(form).id != 0; }
 inline bool is_page(const sections::Form& form) { return describe(form).page; }
+inline bool is_mobile_page(const sections::Form& form) noexcept {
+    return !form.units.empty() && form.units.front().dataType == kMobilePageDataType;
+}
 
 // Validate the actual form records, including those imported from modules.
 // A reference to a library with Windows controls does not by itself create a form.
@@ -96,15 +101,20 @@ inline std::string form_target_error(const sections::ProgramResource& resource,
                                      sections::CompileTarget target) {
     using Target = sections::CompileTarget;
     if (sections::IsMobileNativeTarget(target)) {
-        if (!resource.forms.empty()) {
-            return "移动原生程序 (实验性) 使用 e26 *.ui.ez 声明式界面，不支持 Win32 或 AlGUI 桌面窗体。";
+        for (const auto& form : resource.forms) {
+            if (!is_mobile_page(form)) {
+                return "移动原生程序 (实验性) 使用 e26 *.ui.ez 声明式界面，不支持 Win32 或 AlGUI 桌面窗体。";
+            }
         }
         return {};
     }
     const bool universal = target == Target::UniversalApp;
     for (const auto& form : resource.forms) {
-        const auto info = describe(form);
         const auto name = form.name.empty() ? std::string("未命名") : form.name;
+        if (is_mobile_page(form)) {
+            return "工程含移动原生页面“" + name + "”，请使用安卓/鸿蒙原生程序，或先移除该页面。";
+        }
+        const auto info = describe(form);
         if (info.id) {
             if (!universal)
                 return std::string("工程含 AlGUI ") + (info.page ? "页面" : "窗口") + "“" + name +

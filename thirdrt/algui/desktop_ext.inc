@@ -1373,7 +1373,14 @@ alg_widget session_widget(Session* session, const char* id) {
             return core && core->doc ? alg_decl_find(core->doc, id + dot + 1) : 0;
         }
     }
-    return !session->main_closed && session->document ? alg_decl_find(session->document, id) : 0;
+    if (!session->main_closed && session->document) {
+        if (const alg_widget w = alg_decl_find(session->document, id)) return w;
+    }
+    auto it = session->designs.find(std::string(key));
+    if (it != session->designs.end() && it->second.page) {
+        return page_widget(*session, it->first, nullptr);
+    }
+    return 0;
 }
 
 SubWindowObj* ensure_subwin_obj(Value* args, int count) {

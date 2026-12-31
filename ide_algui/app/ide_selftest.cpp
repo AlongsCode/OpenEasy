@@ -1443,6 +1443,125 @@ int capture_feature_showcase_frames(IdeApp& app, const char* out_dir_utf8) {
     return 0;
 }
 
+int verify_diag_projects(IdeApp& app, const std::string& paths) {
+    app.suppress_mru_persist = false;
+    auto pump = [&](int ms) {
+        const int step = 25;
+        for (int t = 0; t < ms; t += step) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(step));
+            alg_engine_pump(app.engine, nullptr);
+            alg_window_inject_tick(app.window, 16.0f);
+        }
+    };
+    const std::vector<std::string> targets = {
+        "窗口程序集_启动窗口", "窗口程序集_窗口_图标提取", "电脑配置", "窗口程序集_窗口6"
+    };
+    int failures = 0, tested_err = 0, tested_warn = 0, tested_jump = 0, token_ok = 0, token_bad = 0;
+    size_t start = 0;
+    std::vector<std::string> proj_paths;
+    while (start <= paths.size()) {
+        size_t bar = paths.find('|', start);
+        if (bar == std::string::npos) bar = paths.size();
+        if (bar > start) proj_paths.push_back(paths.substr(start, bar - start));
+        start = bar + 1;
+    }
+    for (const auto& proj : proj_paths) {
+        request_open_eproject(app, proj, false);
+        for (int i = 0; i < 600 && !(app.project_doc.loaded && app.doc_tabs); ++i) pump(25);
+        if (!app.project_doc.loaded) {
+            ++failures;
+            continue;
+        }
+        const auto& asms = app.project_doc.raw.program.assemblies;
+        for (size_t ai = 0; ai < asms.size(); ++ai) {
+            const std::string aname = asms[ai].name;
+            if (std::find(targets.begin(), targets.end(), aname) == targets.end()) continue;
+            const std::string key = (ai == 0) ? "code:main" : ("code:asm:" + std::to_string(ai));
+            open_doc_by_key(app, key, static_cast<int32_t>(ai));
+            pump(300);
+            const DocTabInfo* tab = nullptr;
+            for (const auto& dt : app.doc_list) {
+                if (dt.kind == DocTabInfo::Kind::Code && dt.editor && dt.title == aname) { tab = &dt; break; }
+            }
+            if (!tab) {
+                for (const auto& dt : app.doc_list) {
+                    if (dt.kind == DocTabInfo::Kind::Code && dt.editor && dt.asm_index == static_cast<int32_t>(ai)) {
+                        tab = &dt;
+                        break;
+                    }
+                }
+            }
+            if (!tab) { ++failures; continue; }
+            const std::string title = tab->title;
+            refresh_code_tab_compile_diagnostics(app, *tab);
+            bool got = false;
+            const int wait_ticks = 500;
+            for (int i = 0; i < wait_ticks; ++i) {
+                pump(100);
+                for (const auto& d : app.build_diagnostics) {
+                    if (d.file == title && d.kind == 0) { got = true; break; }
+                }
+                if (got) break;
+            }
+            if (got) pump(300);
+            else {
+                for (const auto& d : app.build_diagnostics) if (d.file == title) got = true;
+            }
+            rebuild_error_list(app);
+            int cnt_tab_e = 0, cnt_tab_w = 0, cnt_tab_jump = 0, cnt_tab_bad = 0;
+            const int32_t rows = algui_list_view_row_count(app.err_list);
+            for (int32_t r = 0; r < rows; ++r) {
+                if (static_cast<size_t>(r) >= app.visible_diag_indices.size()) break;
+                const size_t di = app.visible_diag_indices[static_cast<size_t>(r)];
+                if (di >= app.build_diagnostics.size()) continue;
+                const auto& d = app.build_diagnostics[di];
+                if (d.file != title) continue;
+                if (d.kind == 0) ++cnt_tab_e;
+                else if (d.kind == 1) ++cnt_tab_w;
+                const bool jumped = jump_to_error_diag(app, static_cast<size_t>(r), true);
+                ++tested_jump;
+                const int32_t sel = algui_tab_selected(app.doc_tabs);
+                bool pos_ok = false;
+                std::string cell;
+                if (jumped && sel >= 0 && static_cast<size_t>(sel) < app.doc_list.size()) {
+                    const auto& cur = app.doc_list[static_cast<size_t>(sel)];
+                    if (cur.title == title && cur.editor) {
+                        int32_t rr = -1, cc = -1;
+                        algui_code_editor_active_cell(cur.editor, &rr, &cc);
+                        const int32_t dl = error_diag_display_line(app, d);
+                        pos_ok = (dl > 0 && rr == dl - 1);
+                        if (const char* t = algui_code_editor_cell_text(cur.editor, rr, 0)) cell = t;
+                        if (pos_ok) ++cnt_tab_jump;
+                    }
+                }
+                if (!pos_ok) {
+                    ++cnt_tab_bad;
+                }
+                // 内容校验：消息里任一“xxx”标识符应出现在目标行
+                bool any_tok = false, tok_hit = false;
+                for (size_t qp = d.message.find("\xE2\x80\x9C"); qp != std::string::npos;
+                     qp = d.message.find("\xE2\x80\x9C", qp + 3)) {
+                    const size_t qe = d.message.find("\xE2\x80\x9D", qp + 3);
+                    if (qe == std::string::npos || qe <= qp + 3) break;
+                    const std::string tok = d.message.substr(qp + 3, qe - qp - 3);
+                    if (tok.find("窗口程序集") == 0 || tok == "标题") continue;
+                    any_tok = true;
+                    if (!cell.empty() && cell.find(tok) != std::string::npos) { tok_hit = true; break; }
+                }
+                if (any_tok) {
+                    if (tok_hit) ++token_ok;
+                    else {
+                        ++token_bad;
+                    }
+                }
+            }
+            tested_err += cnt_tab_e; tested_warn += cnt_tab_w;
+            failures += cnt_tab_bad;
+        }
+    }
+    return failures == 0 && tested_jump > 0 ? 0 : 1;
+}
+
 } // namespace easycore_ide
 
 #ifdef _WIN32
@@ -1483,6 +1602,7 @@ int main(int argc, char** argv) {
     bool run_ui = false, run_e2e = false, run_nonwin = false, test_clipboard = true;
     const char* nonwin_shots = nullptr;
     const char* verify_e_dir = nullptr;
+    const char* verify_diag = nullptr;
     const char* capture_frames_dir = nullptr;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--self-test") == 0) run_ui = true;
@@ -1493,13 +1613,15 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') nonwin_shots = argv[++i];
         } else if (std::strcmp(argv[i], "--verify-e-dir") == 0 && i + 1 < argc) {
             verify_e_dir = argv[++i];
+        } else if (std::strcmp(argv[i], "--verify-diag-projects") == 0 && i + 1 < argc) {
+            verify_diag = argv[++i];
         } else if (std::strcmp(argv[i], "--capture-feature-frames") == 0 && i + 1 < argc) {
             capture_frames_dir = argv[++i];
         } else if (std::strcmp(argv[i], "--all") == 0) {
             run_ui = run_e2e = run_nonwin = true;
         }
     }
-    if (!run_ui && !run_e2e && !run_nonwin && !verify_e_dir && !capture_frames_dir) run_ui = true;
+    if (!run_ui && !run_e2e && !run_nonwin && !verify_e_dir && !verify_diag && !capture_frames_dir) run_ui = true;
 
     alg_engine_desc ed{};
     ed.struct_size = sizeof(ed);
@@ -1556,6 +1678,7 @@ int main(int argc, char** argv) {
         rc = 3;
     } else {
         if (verify_e_dir) rc = easycore_ide::verify_e_directory(app.code_editor, verify_e_dir);
+        if (rc == 0 && verify_diag) rc = easycore_ide::verify_diag_projects(app, verify_diag);
         if (rc == 0 && capture_frames_dir) rc = easycore_ide::capture_feature_showcase_frames(app, capture_frames_dir);
         if (rc == 0 && run_ui) rc = easycore_ide::run_self_test(app);
         if (rc == 0 && run_e2e) rc = easycore_ide::run_ide_e2e_verify(app, test_clipboard);

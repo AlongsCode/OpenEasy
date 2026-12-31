@@ -1320,6 +1320,10 @@ std::string prog_tree_node_state_key(const TreeNode& node);
 void persist_ide_workspace_state(IdeApp& app);
 void restore_ide_workspace_tabs(IdeApp& app, const easy_lang::EzWorkspaceState& ws);
 bool diag_file_matches_doc_title(const std::string& diag_file, const std::string& doc_title);
+int32_t error_diag_display_line(const IdeApp& app, const core::BuildDiagnostic& diag);
+bool parse_diag_statement_ordinal(std::string_view text, int32_t& ordinal);
+int32_t resolve_statement_ordinal_editor_row(const IdeApp& app, const DocTabInfo& tab,
+                                             const eobjparse::sections::Handler& h, int32_t ordinal);
 int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab, const core::BuildDiagnostic& diag);
 void apply_build_diagnostics_to_editor(const IdeApp& app, const DocTabInfo& tab);
 void apply_build_diagnostics_to_all_editors(const IdeApp& app);

@@ -384,7 +384,9 @@ void prepare_library_cwd_for_load(const std::wstring& fne_wpath, uint16_t slot) 
     bool has_flat_companion_files = false;
     if (!has_sibling_companion_dir) {
         const fs::path parent_dir = fne_dir.parent_path();
-        if (!parent_dir.empty() && _wcsicmp(parent_dir.filename().c_str(), L"native") == 0) {
+        const bool is_native_target_dir = !parent_dir.empty() && _wcsicmp(parent_dir.filename().c_str(), L"native") == 0;
+        const bool is_stem_named_dir = _wcsicmp(fne_dir.filename().c_str(), stem.c_str()) == 0;
+        if (is_native_target_dir || is_stem_named_dir) {
             ec.clear();
             for (const auto& entry : fs::directory_iterator(fne_dir, ec)) {
                 if (ec) break;
@@ -464,23 +466,80 @@ void prepare_library_cwd_for_load(const std::wstring& fne_wpath, uint16_t slot) 
     ::RemoveDirectoryW(stage_root.c_str());
 }
 
+static HWND find_visible_embedded_editor_child(HWND proxy_hwnd, DWORD self_pid) {
+    if (!proxy_hwnd || !::IsWindow(proxy_hwnd)) return nullptr;
+    for (HWND ch = ::GetWindow(proxy_hwnd, GW_CHILD); ch; ch = ::GetWindow(ch, GW_HWNDNEXT)) {
+        const LONG style = ::GetWindowLongW(ch, GWL_STYLE);
+        // 父窗口尚未显示时 IsWindowVisible(ch) 恒为 FALSE，必须检查子窗口自身的 WS_VISIBLE 样式位。
+        if ((style & WS_VISIBLE) == 0) continue;
+        RECT rc{};
+        const bool has_rc = (::GetWindowRect(ch, &rc) != FALSE);
+        const int w = has_rc ? (rc.right - rc.left) : 0;
+        const int h = has_rc ? (rc.bottom - rc.top) : 0;
+        DWORD child_pid = 0;
+        ::GetWindowThreadProcessId(ch, &child_pid);
+        if (child_pid != 0 && child_pid != self_pid) {
+            if (w >= 64 && h >= 64) return ch;
+            continue;
+        }
+        wchar_t cls[64]{};
+        ::GetClassNameW(ch, cls, 64);
+        if (::_wcsicmp(cls, L"#32770") != 0 && w >= 120 && h >= 80) {
+            return ch;
+        }
+    }
+    return nullptr;
+}
+
+static ULONGLONG g_proxy_last_sc_close_tick = 0;
+
+LRESULT CALLBACK host_main_proxy_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_SYSCOMMAND && (wp & 0xFFF0u) == SC_CLOSE) {
+        // 第三方插件（如 ExuiPlugin.dll）把顶层主窗的 WM_CLOSE 视为“宿主 IDE 退出”，
+        // 会销毁常驻编辑会话导致下次再点属性无效；优先把关闭请求转发给嵌入子窗口走常规取消流程，
+        // 若子窗口 1.5 秒内未关闭且用户再次点击 ×，再回退到 WM_CLOSE 兜底取消。
+        if (HWND child = find_visible_embedded_editor_child(hwnd, ::GetCurrentProcessId())) {
+            const ULONGLONG now = ::GetTickCount64();
+            if (g_proxy_last_sc_close_tick == 0 || (now - g_proxy_last_sc_close_tick) > 1500ull) {
+                g_proxy_last_sc_close_tick = now;
+                ::PostMessageW(child, WM_CLOSE, 0, 0);
+                return 0;
+            }
+            g_proxy_last_sc_close_tick = 0;
+        }
+    }
+    if (msg == WM_CLOSE) {
+        // 第三方支持库插件（如 ExuiPlugin.dll）会长期子类化并缓存该代理句柄；
+        // 若插件未拦截 WM_CLOSE，仅隐藏而不销毁窗口，避免后续再次编辑属性时句柄失效。
+        ::ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    }
+    return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 HWND ensure_host_main_proxy_window(HINSTANCE hinst) {
     if (g_host_main_proxy_hwnd && ::IsWindow(g_host_main_proxy_hwnd)) {
         return g_host_main_proxy_hwnd;
     }
     WNDCLASSW wc{};
     if (!::GetClassInfoW(hinst, kHostMainProxyClass, &wc)) {
-        wc.lpfnWndProc = ::DefWindowProcW;
+        wc.lpfnWndProc = &host_main_proxy_wndproc;
         wc.hInstance = hinst;
+        wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         wc.lpszClassName = kHostMainProxyClass;
         ::RegisterClassW(&wc);
     }
+    // 默认保持隐藏（无 WS_VISIBLE）；当第三方外部属性编辑器（如 ExuiAttributeEditor.exe）
+    // 以 SetParent 嵌入该代理窗口时，由 CustomizeProxyHostScope 自动显式呈现。
+    // 采用标准可缩放标题栏窗口（client_h != win_h），既可让编辑器铺满整个客户区（避免顶部留黑条），
+    // 也支持用户拖拽、缩放及通过标题栏关闭按钮安全取消。
     g_host_main_proxy_hwnd = ::CreateWindowExW(
-        WS_EX_TOOLWINDOW,
+        0,
         kHostMainProxyClass,
-        L"EasyLens",
-        WS_POPUP,
-        0, 0, 1, 1,
+        L"自定义属性编辑器",
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1280, 760,
         nullptr, nullptr, hinst, nullptr);
     return g_host_main_proxy_hwnd;
 }
@@ -491,6 +550,130 @@ void destroy_host_main_proxy_window() {
     }
     g_host_main_proxy_hwnd = nullptr;
 }
+
+struct CustomizeProxyWatchState {
+    HWND         proxy_hwnd = nullptr;
+    HWND         ide_hwnd = nullptr;
+    std::wstring fallback_title;
+    bool         shown = false;
+    DWORD        self_pid = 0;
+};
+
+static void position_proxy_for_customize(HWND proxy_hwnd, HWND ide_hwnd) {
+    if (!proxy_hwnd || !::IsWindow(proxy_hwnd)) return;
+    RECT work{0, 0, ::GetSystemMetrics(SM_CXSCREEN), ::GetSystemMetrics(SM_CYSCREEN)};
+    HMONITOR mon = (ide_hwnd && ::IsWindow(ide_hwnd))
+        ? ::MonitorFromWindow(ide_hwnd, MONITOR_DEFAULTTONEAREST)
+        : ::MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (mon) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (::GetMonitorInfoW(mon, &mi)) {
+            work = mi.rcWork;
+        }
+    }
+    const int work_w = std::max<int>(480, static_cast<int>(work.right - work.left));
+    const int work_h = std::max<int>(360, static_cast<int>(work.bottom - work.top));
+    int want_w = std::min(work_w, 1300);
+    int want_h = std::min(work_h, 780);
+    int x = work.left + (work_w - want_w) / 2;
+    int y = work.top + (work_h - want_h) / 2;
+    RECT orc{};
+    if (ide_hwnd && ::IsWindow(ide_hwnd) && ::GetWindowRect(ide_hwnd, &orc)) {
+        const int ow = static_cast<int>(orc.right - orc.left);
+        const int oh = static_cast<int>(orc.bottom - orc.top);
+        if (ow >= 480 && oh >= 360) {
+            want_w = std::clamp(std::max(ow, 1280), 480, work_w);
+            want_h = std::clamp(std::max(oh, 760), 360, work_h);
+            const int cx = orc.left + ow / 2;
+            const int cy = orc.top + oh / 2;
+            x = std::clamp(cx - want_w / 2, static_cast<int>(work.left), static_cast<int>(work.right) - want_w);
+            y = std::clamp(cy - want_h / 2, static_cast<int>(work.top), static_cast<int>(work.bottom) - want_h);
+        }
+    }
+    ::SetWindowPos(proxy_hwnd, nullptr, x, y, want_w, want_h,
+                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+}
+
+constexpr wchar_t kCustomizeWatchClass[] = L"EasyCoreFneProxyWatcher";
+constexpr UINT_PTR kCustomizeWatchTimerId = 0x45435057u;
+
+LRESULT CALLBACK customize_proxy_watch_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER && wp == kCustomizeWatchTimerId) {
+        auto* st = reinterpret_cast<CustomizeProxyWatchState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (st && st->proxy_hwnd && ::IsWindow(st->proxy_hwnd)) {
+            HWND child = find_visible_embedded_editor_child(st->proxy_hwnd, st->self_pid);
+            if (child) {
+                if (!st->shown || !::IsWindowVisible(st->proxy_hwnd)) {
+                    wchar_t ctitle[256]{};
+                    const int tlen = ::GetWindowTextW(child, ctitle, 256);
+                    if (tlen > 0) {
+                        ::SetWindowTextW(st->proxy_hwnd, ctitle);
+                    } else if (!st->fallback_title.empty()) {
+                        ::SetWindowTextW(st->proxy_hwnd, st->fallback_title.c_str());
+                    }
+                    ::EnableWindow(st->proxy_hwnd, TRUE);
+                    ::ShowWindow(st->proxy_hwnd, SW_SHOW);
+                    ::SetWindowPos(st->proxy_hwnd, HWND_TOP, 0, 0, 0, 0,
+                                   SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    ::SetForegroundWindow(st->proxy_hwnd);
+                    RECT cr{};
+                    if (::GetClientRect(st->proxy_hwnd, &cr)) {
+                        ::PostMessageW(st->proxy_hwnd, WM_SIZE, SIZE_RESTORED,
+                                       MAKELPARAM(cr.right - cr.left, cr.bottom - cr.top));
+                    }
+                    st->shown = true;
+                }
+            } else if (st->shown) {
+                // 若外部属性编辑器进程异常退出或已隐藏，发送 WM_NULL 触发支持库子类窗体的存活检查并结束模态循环。
+                ::PostMessageW(st->proxy_hwnd, WM_NULL, 0, 0);
+            }
+        }
+        return 0;
+    }
+    return ::DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+struct CustomizeProxyHostScope {
+    CustomizeProxyWatchState st{};
+    HWND watcher = nullptr;
+
+    CustomizeProxyHostScope(HINSTANCE hinst, HWND proxy_hwnd, HWND ide_hwnd, const std::wstring& title) {
+        st.proxy_hwnd = proxy_hwnd;
+        st.ide_hwnd = ide_hwnd;
+        st.fallback_title = title.empty() ? L"自定义属性编辑器" : title;
+        st.self_pid = ::GetCurrentProcessId();
+        if (!proxy_hwnd || !::IsWindow(proxy_hwnd)) return;
+        ::SetWindowTextW(proxy_hwnd, st.fallback_title.c_str());
+        position_proxy_for_customize(proxy_hwnd, ide_hwnd);
+
+        WNDCLASSW wc{};
+        if (!::GetClassInfoW(hinst, kCustomizeWatchClass, &wc)) {
+            wc.lpfnWndProc = &customize_proxy_watch_wndproc;
+            wc.hInstance = hinst;
+            wc.lpszClassName = kCustomizeWatchClass;
+            ::RegisterClassW(&wc);
+        }
+        watcher = ::CreateWindowExW(0, kCustomizeWatchClass, L"", 0, 0, 0, 0, 0,
+                                    HWND_MESSAGE, nullptr, hinst, nullptr);
+        if (watcher) {
+            ::SetWindowLongPtrW(watcher, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
+            ::SetTimer(watcher, kCustomizeWatchTimerId, 40u, nullptr);
+        }
+    }
+
+    ~CustomizeProxyHostScope() {
+        g_proxy_last_sc_close_tick = 0;
+        if (watcher && ::IsWindow(watcher)) {
+            ::KillTimer(watcher, kCustomizeWatchTimerId);
+            ::SetWindowLongPtrW(watcher, GWLP_USERDATA, 0);
+            ::DestroyWindow(watcher);
+        }
+        if (st.proxy_hwnd && ::IsWindow(st.proxy_hwnd) && ::IsWindowVisible(st.proxy_hwnd)) {
+            ::ShowWindow(st.proxy_hwnd, SW_HIDE);
+        }
+    }
+};
 
 const abi::lib_data_type_info* core_type_for(uint32_t data_type) {
     const auto* lib = lib_for_data_type(data_type);
@@ -4937,17 +5120,18 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, LPWSTR, int) {
                 HWND owner_hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(owner_raw));
                 g_ide_main_hwnd = (owner_hwnd && ::IsWindow(owner_hwnd)) ? owner_hwnd : nullptr;
                 ensure_host_main_proxy_window(state.hinst);
-                if (g_host_main_proxy_hwnd && g_ide_main_hwnd) {
-                    RECT orc{};
-                    if (::GetWindowRect(g_ide_main_hwnd, &orc)) {
-                        const int ow = std::max<int>(1, static_cast<int>(orc.right - orc.left));
-                        const int oh = std::max<int>(1, static_cast<int>(orc.bottom - orc.top));
-                        ::SetWindowPos(g_host_main_proxy_hwnd, nullptr, orc.left, orc.top, ow, oh,
-                                       SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+                std::wstring proxy_title = L"自定义属性编辑器";
+                if (dt && dt->m_pPropertyBegin && prop_index >= 0 && prop_index < dt->m_nPropertyCount &&
+                    dt->m_pPropertyBegin[prop_index].m_szName) {
+                    const std::string pn = decode_lib_str(dt->m_pPropertyBegin[prop_index].m_szName,
+                                                          lang_for_data_type(u.data_type));
+                    if (!pn.empty()) {
+                        proxy_title = L"自定义属性 - " + utf8_to_wide(pn);
                     }
                 }
                 abi::bool_t modified = 0;
                 if (dlg_fn) {
+                    CustomizeProxyHostScope proxy_scope(state.hinst, g_host_main_proxy_hwnd, g_ide_main_hwnd, proxy_title);
                     if (!seh_invoke_customize(dlg_fn, u.hunit, prop_index - kHostPublicPropCount, &modified)) {
                         send_error(pipe, hdr.op, hdr.seq, -3, elapsed_us(), "支持库自定义属性对话框发生异常");
                         break;

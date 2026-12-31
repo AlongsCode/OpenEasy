@@ -2,7 +2,7 @@
 
 ## 启动与目录布局
 
-双击 `EasyLens.exe` 启动易镜，新建工程默认使用 ERT：Windows 工程默认加载 `win32` 基础库，全平台程序使用 `algui`。复制整个发行目录即可迁移使用；`EasyLens` 与 `easycl` 共用目录内的支持库。升级旧 `krnln` 工程才需要 `easy_migrate.exe` 和 `ToBeDel`。缺少运行库或目标组件时可通过「工具 → 工具链管理器」或 `tools/easy_toolchain.exe` 补齐。
+双击 `EasyLens.exe` 启动易镜，新建工程默认使用 ERT：Windows 工程默认加载 `win32` 基础库，全平台程序使用 `algui`。复制整个发行目录即可迁移使用；`EasyLens` 与 `easycl` 共用目录内的支持库。示例工程均以「一例程一目录」的 `e26` 文本工程结构存放在 `examples/<例程名>/<例程名>.eproj`。升级旧 `krnln` 工程才需要 `easy_migrate.exe` 和 `ToBeDel`。缺少运行库或目标组件时可通过「工具 → 工具链管理器」或 `tools/easy_toolchain.exe` 补齐。
 
 Windows 可执行程序与 Android APK 默认使用内置应用图标，工程或打包配置指定的图标优先，修改后需重新编译。
 
@@ -54,12 +54,12 @@ Windows 可执行程序与 Android APK 默认使用内置应用图标，工程�
 
 | 示例工程 | 演示内容 |
 | --- | --- |
-| `examples/全平台-计数器.e` | 基础控件、属性表、JSON/CSS 同步与预览 |
-| `examples/全平台-双窗口留言板.e` | 多窗口间读写属性、`载入` / `是否已创建` / `销毁` |
-| `examples/全平台-模态窗口.e` | 模态子窗、父窗遮罩与 `可否被关闭` 拦截（含 Android 返回键） |
-| `examples/全平台-日和咖啡.e` | 多页面导航（`进入页面` / `返回上页` / `重置页面`）与响应式布局（依赖 `EDataStructure`） |
-| `examples/全平台-旅行手册与嵌套页面.e` | 多级嵌套页面容器的返回栈 |
-| `examples/全平台-中文输入法.e` | 主窗与子窗内编辑框中文输入法与 `内容被改变` 事件 |
+| `examples/全平台-计数器/全平台-计数器.eproj` | 基础控件、属性表、JSON/CSS 同步与预览 |
+| `examples/全平台-双窗口留言板/全平台-双窗口留言板.eproj` | 多窗口间读写属性、`载入` / `是否已创建` / `销毁` |
+| `examples/全平台-模态窗口/全平台-模态窗口.eproj` | 模态子窗、父窗遮罩与 `可否被关闭` 拦截（含 Android 返回键） |
+| `examples/全平台-日和咖啡/全平台-日和咖啡.eproj` | 多页面导航（`进入页面` / `返回上页` / `重置页面`）与响应式布局（依赖 `EDataStructure`） |
+| `examples/全平台-旅行手册与嵌套页面/全平台-旅行手册与嵌套页面.eproj` | 多级嵌套页面容器的返回栈 |
+| `examples/全平台-中文输入法/全平台-中文输入法.eproj` | 主窗与子窗内编辑框中文输入法与 `内容被改变` 事件 |
 
 ## 命令行跨平台构建
 
@@ -67,7 +67,7 @@ Windows 可执行程序与 Android APK 默认使用内置应用图标，工程�
 
 ~~~powershell
 $t = (Get-Location).Path
-$src = "$t\examples\全平台-计数器.e"
+$src = "$t\examples\全平台-计数器\全平台-计数器.eproj"
 New-Item -ItemType Directory -Force .\out | Out-Null
 .\easycl\easycl.exe compile $src --static --toolchain $t -o .\out\counter-x86.exe
 .\easycl\easycl.exe compile $src --static --x64 --toolchain $t -o .\out\counter-x64.exe
@@ -121,7 +121,7 @@ New-Item -ItemType Directory -Force .\out | Out-Null
 
 在已保存的全平台工程中通过「程序配置 → Android 打包」或「编译 → Android 打包设置」配置应用名、包名、版本、图标（PNG/WebP/JPEG/Vector XML）、打包方式、编译 SDK、权限与签名，保存为工程同名 `.android.json`（相对路径以配置文件目录为准，禁止写入密码）。
 
-- **打包方式**：默认自动走轻量打包；用到带 Gradle 插件的支持库、SDK 配置文件或附加构建脚本时自动切换 Gradle（可用 `--backend auto|light|gradle` 覆盖，缓存就绪后可加 `--offline`）。示例见 `examples/安卓-离线名片.e`。
+- **打包方式**：默认自动走轻量打包；用到带 Gradle 插件的支持库、SDK 配置文件或附加构建脚本时自动切换 Gradle（可用 `--backend auto|light|gradle` 覆盖，缓存就绪后可加 `--offline`）。示例见 `examples/安卓-离线名片/安卓-离线名片.eproj`。
 - **权限**：合并工程、支持库与 AAR 声明；相机、麦克风等危险权限仍需运行时申请。
 - **发布签名**：支持已有 JKS/P12 或新建密钥库（密码 ≥ 6 位；P12 私钥密码留空）。密码仅驻留本次会话，自动化构建通过环境变量 `EASY_ANDROID_STORE_PASSWORD` 与可选 `EASY_ANDROID_KEY_PASSWORD` 提供。F5 始终使用调试签名，F7 使用所选签名。
 
@@ -138,7 +138,7 @@ New-Item -ItemType Directory -Force .\out | Out-Null
 
 ~~~powershell
 .\tools\easy_android.exe --generate-keystore ..\keys\camera.p12 --key-alias camera
-.\tools\easy_android.exe --project .\examples\全平台-计数器.e --abi arm64-v8a --toolchain . --release --keystore ..\keys\camera.p12 --key-alias camera -o .\out\release.apk
+.\tools\easy_android.exe --project .\examples\全平台-计数器\全平台-计数器.eproj --abi arm64-v8a --toolchain . --release --keystore ..\keys\camera.p12 --key-alias camera -o .\out\release.apk
 ~~~
 
 已有发布配置时可省去签名参数；`--debug-sign` 临时切回调试签名，`--permission` 可重复传参（不改写配置）。
@@ -157,7 +157,7 @@ New-Item -ItemType Directory -Force .\out | Out-Null
 
 - **Android**：需开启设备 USB 调试并授权（`adb devices -l` 检查；仅支持 arm64-v8a 与 x86_64）。调试经 ADB reverse 回环通信，无需网络权限与 JDWP 端口；多设备在线时弹出列表选择。
 - **Linux x64**：在 Windows IDE 选择 Linux x64 + Debug 按 F5，经本机 WSL 启动临时 ELF 并连接（图形程序需 WSLg 或 X11）。F7 直接交叉编译，无需启动 WSL。
-- **多线程与调用栈**：每次暂停最多收集 256 个 OS 线程（Linux/Android 最多等待其他线程 40 ms 到达下一语句；`@异步` 协程不单独列线程，暂不支持协程体内断点）。切换线程或调用层时，变量、悬停、监视和 `Shift+F9` 随选中层更新，但不改变单步目标；仅暂停点线程允许改值。示例见 `examples/全平台-源码调试.e`、`examples/全平台-多线程调试.e`。
+- **多线程与调用栈**：每次暂停最多收集 256 个 OS 线程（Linux/Android 最多等待其他线程 40 ms 到达下一语句；`@异步` 协程不单独列线程，暂不支持协程体内断点）。切换线程或调用层时，变量、悬停、监视和 `Shift+F9` 随选中层更新，但不改变单步目标；仅暂停点线程允许改值。示例见 `examples/全平台-源码调试/全平台-源码调试.eproj`、`examples/全平台-多线程调试/全平台-多线程调试.eproj`。
 - **变量查看与修改**：支持展开数组（1 基，>100 项分组）、结构、类实例（`_自身`）及修改整数、浮点、逻辑值和可写文本（UTF-8 ≤ 16 KiB，不含 NUL；支持空文本扩容，旧值延后回收，Windows 32 槽，Linux/Android 每线程 128 局部 + 128 共享槽）。指针、日期、支持库私有对象与借用文本只读。
 - **Java/Kotlin JDWP 调试**：在打包设置填入 JDWP 端口（如 `8701`）后按 F5，或命令行使用 `--adb-debug --debug-port 8701`，再用 Android Studio / `jdb -connect "com.sun.jdi.SocketAttach:hostname=127.0.0.1,port=8701"` 附加。
 
@@ -165,10 +165,10 @@ New-Item -ItemType Directory -Force .\out | Out-Null
 
 | 用途 / 示例 | 文档与入口 |
 | --- | --- |
-| 文件、分享、系统服务（`examples/安卓-文件管理与分享.e`） | [安卓系统](tools/java-edk/libraries/android_system.md)、[安卓存储](tools/java-edk/libraries/android_storage.md)、[安卓服务](tools/java-edk/libraries/android_service.md) |
-| Java/Kotlin 混编与第三方 AAR（`examples/安卓-Java与Kotlin.e`、`安卓-二维码生成.e`、`安卓-相机与扫码.e`） | [Java EDK 说明](tools/java-edk/README.md)（支持 `--maven` 解析依赖、`--manifest-overlay` / `--manifest-placeholder` 定制清单） |
+| 文件、分享、系统服务（`examples/安卓-文件管理与分享/安卓-文件管理与分享.eproj`） | [安卓系统](tools/java-edk/libraries/android_system.md)、[安卓存储](tools/java-edk/libraries/android_storage.md)、[安卓服务](tools/java-edk/libraries/android_service.md) |
+| Java/Kotlin 混编与第三方 AAR（`examples/安卓-Java与Kotlin/安卓-Java与Kotlin.eproj`、`examples/安卓-二维码生成/安卓-二维码生成.eproj`、`examples/安卓-相机与扫码/安卓-相机与扫码.eproj`） | [Java EDK 说明](tools/java-edk/README.md)（支持 `--maven` 解析依赖、`--manifest-overlay` / `--manifest-placeholder` 定制清单） |
 | 已有普通 JAR 导入为中文命令 | [静态方法导入工具](tools/java-edk/JAR导入.md) |
-| 将易语言 DLL 工程导出为 AAR（`examples/安卓-导出计算库.e`） | [导出 AAR 说明](tools/java-edk/导出AAR.md) |
+| 将易语言 DLL 工程导出为 AAR（`examples/安卓-导出计算库/安卓-导出计算库.eproj`） | [导出 AAR 说明](tools/java-edk/导出AAR.md) |
 
 ## 升级旧工程
 

@@ -1,0 +1,27 @@
+{
+  "standard": "e26",
+  "name": "多文档与停靠面板",
+  "target": "WinForm",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "_启动窗口"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    },
+    {
+      "stem": "winworkspace",
+      "guid": "c69fdc09aeab4a8fb13e98a64189b77b",
+      "minVersion": "1.0"
+    }
+  ]
+}

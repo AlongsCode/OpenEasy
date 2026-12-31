@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "局域网操作支持库示例",
+  "target": "WinConsole",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "subprogram": "_启动子程序"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "WNet",
+      "guid": "1F356293DD5846469639B8145EBEC9FE",
+      "minVersion": "3.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "使用无效设备名检查失败返回值，不需要网络共享。"
+  }
+}

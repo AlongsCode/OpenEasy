@@ -1,0 +1,198 @@
+@后端: algui
+@程序集: 页面程序集_确认页
+@样式: ".heading { color:#38261E; font-size:29; font-weight:700; }\n.tag { color:#AE421E; font-size:13; font-weight:700; }\n.item { color:#38261E; font-size:19; font-weight:700; }\n.muted { color:#735849; font-size:15; }\n.small { color:#765D4C; font-size:13; }\n.online { color:#426239; font-size:14; font-weight:600; }\n.rule { background-color:#EADCCB; }\n.sub { color:#422D22; font-size:17; font-weight:600; }\n.primary { background-color:#D94819; color:#FFFFFF; border-radius:14; font-size:18; font-weight:700; }\n.primary:hover { background-color:#BF3812; }\n.primary:pressed { background-color:#A73111; }\n.back { background-color:#F8EBD9; color:#653920; border-radius:11; font-size:15; font-weight:600; }\n.secondary:hover, .step:hover, .option:hover, .back:hover { background-color:#F7D8B6; }"
+
+页面 确认页 {
+    标题: "确认页"
+    宽: 450
+    高: 680
+    布局: "anchor"
+    样式 {
+        background-color: "#FFF9F0"
+    }
+
+    scroll_view 滚动区 {
+        左: 45, 顶: 27, 宽: 360, 高: 626
+        可视: 真
+        样式 {
+            content-height: 626
+            anchor-x: 0.5
+            anchor-y: 0.5
+            width: 360
+            height: "96%"
+            max-height: 626
+            background-color: "#FFF9F0"
+            border-width: 0
+        }
+
+        container 版面 {
+            左: 12, 顶: 0, 宽: 336, 高: 626
+            布局: "anchor"
+            可视: 真
+            样式 {}
+
+            button 返回按钮 {
+                左: 0, 顶: 0, 宽: 84, 高: 39
+                文本: "‹   返回"
+                类: "back"
+                样式 {
+                    top: 0
+                    left: 0
+                }
+            }
+            label 确认序号 {
+                左: 152, 顶: 4, 宽: 184, 高: 30
+                文本: "03    /    ORDER"
+                align: "right"
+                类: "tag"
+                样式 {
+                    top: 4
+                    right: 0
+                }
+            }
+            label 确认标题 {
+                左: 0, 顶: 65, 宽: 336, 高: 44
+                文本: "确认订单"
+                align: "left"
+                类: "heading"
+                样式 {
+                    top: 65
+                    left: 0
+                    right: 0
+                }
+            }
+            label 自取门店 {
+                左: 0, 顶: 142, 宽: 336, 高: 29
+                文本: "日和咖啡 · 街角店"
+                align: "left"
+                类: "sub"
+                样式 {
+                    top: 142
+                    left: 0
+                    right: 0
+                }
+            }
+            label 取餐方式 {
+                左: 250, 顶: 142, 宽: 86, 高: 29
+                文本: "到店自取"
+                align: "right"
+                类: "online"
+                样式 {
+                    top: 142
+                    right: 0
+                }
+            }
+            container 订单分隔 {
+                左: 0, 顶: 197, 宽: 336, 高: 1
+                布局: "anchor"
+                类: "rule"
+                样式 {
+                    top: 197
+                    left: 0
+                    right: 0
+                }
+            }
+            paint_box 订单小图 {
+                左: 0, 顶: 224, 宽: 95, 高: 95
+                文本: ""
+                样式 {
+                    top: 224
+                    left: 0
+                    background-color: "#FFF9F0"
+                    border-width: 0
+                }
+            }
+            label 订单品名 {
+                左: 116, 顶: 239, 宽: 170, 高: 32
+                文本: ""
+                align: "left"
+                类: "item"
+                样式 {
+                    top: 239
+                    left: 116
+                }
+            }
+            label 订单规格 {
+                左: 116, 顶: 277, 宽: 188, 高: 26
+                文本: ""
+                align: "left"
+                类: "muted"
+                样式 {
+                    top: 277
+                    left: 116
+                }
+            }
+            container 明细分隔 {
+                左: 0, 顶: 346, 宽: 336, 高: 1
+                布局: "anchor"
+                类: "rule"
+                样式 {
+                    top: 346
+                    left: 0
+                    right: 0
+                }
+            }
+            label 单价标题 {
+                左: 0, 顶: 372, 宽: 80, 高: 26
+                文本: "单价"
+                align: "left"
+                类: "muted"
+                样式 {
+                    top: 372
+                    left: 0
+                }
+            }
+            label 订单单价 {
+                左: 216, 顶: 372, 宽: 120, 高: 26
+                文本: ""
+                align: "right"
+                类: "sub"
+                样式 {
+                    top: 372
+                    right: 0
+                }
+            }
+            label 总额标题 {
+                左: 0, 顶: 420, 宽: 84, 高: 40
+                文本: "合计"
+                align: "left"
+                类: "item"
+                样式 {
+                    top: 420
+                    left: 0
+                }
+            }
+            label 订单总额 {
+                左: 179, 顶: 420, 宽: 157, 高: 40
+                文本: ""
+                align: "right"
+                类: "heading"
+                样式 {
+                    top: 420
+                    right: 0
+                }
+            }
+            label 体验说明 {
+                左: 0, 顶: 517, 宽: 336, 高: 25
+                文本: "本地演示，不会付款或向门店下单"
+                align: "center"
+                类: "small"
+                样式 {
+                    top: 517
+                    left: 0
+                    right: 0
+                }
+            }
+            button 提交订单 {
+                左: 0, 顶: 566, 宽: 336, 高: 56
+                文本: "模拟下单"
+                类: "primary"
+                样式 {
+                    top: 566
+                    left: 0
+                    right: 0
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,30 @@
+@后端: algui
+@程序集: 窗口程序集_窗口1
+@样式: ".caption {color: #53637a; font-size: 15;}\n.primary {background-color: #2556b8; color: #ffffff; border-radius: 7; font-size: 16;}\n.message {color: #122d54; font-size: 24; font-weight: 700;}"
+
+窗口 窗口1 {
+    标题: "编辑留言"
+    宽: 380
+    高: 220
+    样式 {
+        background-color: "#ffffff"
+    }
+
+    label 标签1 {
+        左: 24, 顶: 24, 宽: 332, 高: 24
+        文本: "留言内容"
+        类: "caption"
+    }
+    edit_box 编辑框1 {
+        左: 24, 顶: 60, 宽: 332, 高: 44
+    }
+    button 按钮2 {
+        左: 24, 顶: 140, 宽: 100, 高: 42
+        文本: "取消"
+    }
+    button 按钮1 {
+        左: 136, 顶: 140, 宽: 220, 高: 42
+        文本: "保存留言"
+        类: "primary"
+    }
+}

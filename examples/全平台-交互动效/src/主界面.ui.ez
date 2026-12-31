@@ -1,0 +1,46 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".accent { background-color: #2563EB; color: #FFFFFF; border-radius: 8px; }\n.ghost { background-color: #1E293B; color: #E2E8F0; border-color: #334155; border-radius: 8px; }\n"
+
+窗口 主界面 {
+    标题: "OpenEasy 全平台 @异步 Skia 微交互动效窗口"
+    宽: 760
+    高: 496
+    样式 {
+        background-color: "#0B1120"
+    }
+
+    paint_box 动效画布 {
+        左: 16, 顶: 16, 宽: 728, 高: 404
+        文本: "Skia 异步画布"
+        样式 {
+            background-color: "#0F172A"
+            border-color: "#1E293B"
+            border-radius: 16
+            border-width: 1
+        }
+    }
+    label 状态栏 {
+        左: 20, 顶: 434, 宽: 412, 高: 36
+        文本: "异步帧引擎初始化中（移动鼠标可实时交互）..."
+        样式 {
+            color: "#94A3B8"
+            font-size: 13
+        }
+    }
+    button 弹跳按钮 {
+        左: 442, 顶: 434, 宽: 96, 高: 36
+        文本: "触发弹跳"
+        类: "accent"
+    }
+    button 重播按钮 {
+        左: 548, 顶: 434, 宽: 96, 高: 36
+        文本: "重播生长"
+        类: "ghost"
+    }
+    button 暂停按钮 {
+        左: 654, 顶: 434, 宽: 90, 高: 36
+        文本: "暂停动效"
+        类: "ghost"
+    }
+}

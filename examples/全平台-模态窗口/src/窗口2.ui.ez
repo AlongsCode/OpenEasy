@@ -1,0 +1,30 @@
+@后端: algui
+@程序集: 窗口程序集_窗口2
+@样式: ".hint {color: #123C39; font-size: 17; font-weight: 700;}\r\n.note {color: #41645F; font-size: 14;}\r\n.primary { background-color: #087668; color: #FFFFFF; font-size: 16; font-weight: 600; border-radius: 9; }\r\n"
+
+窗口 窗口2 {
+    标题: "窗口2"
+    宽: 274
+    高: 188
+    样式 {
+        background-color: "#F1FAF7"
+    }
+
+    label 状态提示 {
+        左: 7, 顶: 14, 宽: 260, 高: 32
+        文本: "第一次返回会被拦截"
+        类: "hint"
+        align: "center"
+    }
+    label 操作说明 {
+        左: 7, 顶: 49, 宽: 260, 高: 25
+        文本: "再次返回或直接点下方按钮"
+        类: "note"
+        align: "center"
+    }
+    button 关闭按钮 {
+        左: 18, 顶: 113, 宽: 238, 高: 48
+        文本: "关闭并返回窗口1"
+        类: "primary"
+    }
+}

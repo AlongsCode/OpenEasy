@@ -1,0 +1,110 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".primary { background-color: #2563EB; color: #FFFFFF; border-radius: 8px; }\nbutton { border-radius: 8px; }\n"
+
+窗口 主界面 {
+    标题: "OpenEasy 全平台桌面套件：农历月历 · 菜单工具状态栏 · 复选列表 · 多窗口"
+    宽: 780
+    高: 520
+    样式 {
+        background-color: "#F8FAFC"
+    }
+
+    menu_bar 主菜单 {
+        左: 0, 顶: 0, 宽: 780, 高: 30
+        items: "文件:重置默认日期,打开文件...,保存文件...,-,退出|工具:打开子窗口,弹出消息框|帮助:关于"
+        样式 {
+            menu-bar-bg: "#FFFFFF"
+            menu-bar-text: "#1E293B"
+            menu-bar-line: "#E2E8F0"
+        }
+    }
+    toolbar 主工具条 {
+        左: 0, 顶: 30, 宽: 780, 高: 36
+        items: "重置日期|打开文件|保存文件|-|子窗口|消息框|>|关于"
+        样式 {
+            bar-bg: "#F1F5F9"
+            bar-text: "#1E293B"
+            bar-line: "#E2E8F0"
+        }
+    }
+    label 农历标题 {
+        左: 18, 顶: 78, 宽: 360, 高: 24
+        文本: "跨平台农历 & 二十四节气月历（双向联动）"
+        样式 {
+            color: "#0F172A"
+            font-size: 14
+        }
+    }
+    lunar_date_box 农历日期框1 {
+        左: 18, 顶: 108, 宽: 354, 高: 34
+        date: "2026-12-15"
+        样式 {
+            background-color: "#FFFFFF"
+            border-color: "#CBD5E1"
+        }
+    }
+    lunar_calendar 农历月历1 {
+        左: 18, 顶: 150, 宽: 354, 高: 324
+        date: "2026-12-15"
+        样式 {
+            background-color: "#FFFFFF"
+            border-color: "#E2E8F0"
+            cal-selected: "#2563EB"
+            cal-today: "#DBEAFE"
+            cal-festival-color: "#E11D48"
+        }
+    }
+    label 列表标题 {
+        左: 392, 顶: 78, 宽: 370, 高: 24
+        文本: "带复选框列表（选择列表框）与实时状态"
+        样式 {
+            color: "#0F172A"
+            font-size: 14
+        }
+    }
+    list_view 任务列表 {
+        左: 392, 顶: 108, 宽: 370, 高: 224
+        columns: ["任务项:164", "农历节点:116", "状态:84"]
+        items: ["农历与节气,冬至 12-22,已完成", "菜单工具状态,丙午马年,已完成", "对话框与托盘,全平台,已完成", "多窗口与模态,次级窗体,已完成"]
+        show-checkbox: 真
+        checked-rows: "0,1,2,3"
+        样式 {
+            list-row-height: 34
+            list-line-color: "#E2E8F0"
+        }
+    }
+    label 换算摘要 {
+        左: 392, 顶: 342, 宽: 370, 高: 74
+        文本: "正在初始化公历与农历属性..."
+        wrap: 真
+        样式 {
+            background-color: "#EFF6FF"
+            color: "#1E3A8A"
+            border-radius: 8
+        }
+    }
+    button 打开子窗按钮 {
+        左: 392, 顶: 428, 宽: 116, 高: 36
+        文本: "打开子窗口"
+        类: "primary"
+    }
+    button 弹窗按钮 {
+        左: 520, 顶: 428, 宽: 116, 高: 36
+        文本: "弹出消息框"
+    }
+    button 菜单按钮 {
+        左: 646, 顶: 428, 宽: 116, 高: 36
+        文本: "弹出菜单"
+    }
+    status_bar 底部状态条 {
+        左: 0, 顶: 492, 宽: 780, 高: 28
+        panels: "就绪 · 49 全平台反射组件（含独立农历组件）|丙午马年 冬月初七:180|UTF-8:72"
+        样式 {
+            bar-bg: "#F1F5F9"
+            bar-text: "#334155"
+            bar-line: "#CBD5E1"
+            statusbar-size-grip: 1
+        }
+    }
+}

@@ -1,0 +1,95 @@
+{
+  "standard": "e26",
+  "name": "Linux 支持库联合验证",
+  "target": "WinConsole",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "subprogram": "_启动子程序"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "EThread",
+      "guid": "5F99C1642A2F4e03850721B4F5D7C3F8",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "EDataStructure",
+      "guid": "0AFF5F28B2CB42ce906AA27D6E485457",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "eCalc",
+      "guid": "306AA9E31B5940399723021A0D782077",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "console",
+      "guid": "1E86AA0150514527BB567CD22F3733C8",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "spec",
+      "guid": "A512548E76954B6E92C21055517615B0",
+      "minVersion": "3.0"
+    },
+    {
+      "stem": "cncnv",
+      "guid": "63AA4BEA120C4DABAD567115556DE054",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "EXMLParser",
+      "guid": "BE2297B7415349c8A55BC9DFEB6DD11A",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "RegEx",
+      "guid": "684944CB04624eb7BD5412A519421D34",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "sock",
+      "guid": "A6B983789F624b2cBDFD7D671249C097",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "sqlite3",
+      "guid": "{E5D631FE-E3C9-4eb3-A687-C89598FE6691}",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "eAPI",
+      "guid": "F7FC1AE45C5C4758AF03EF19F18A395D",
+      "minVersion": "3.0"
+    },
+    {
+      "stem": "dp1",
+      "guid": "4BB4003860154917BC7D8230BF4FA58A",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "commobj",
+      "guid": "{A068799B-7551-46b9-8CA8-EEF8357AFEA4}",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "CnCalendar",
+      "guid": "{18C0788E-59AE-4112-B452-6BF0C1B727FB}",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "检查许可证、节点、大数、内存数据库、文本处理和农历算法。"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "standard": "e26",
+  "name": "模态窗口",
+  "target": "UniversalApp",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "主界面"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "algui",
+      "guid": "3b5158792b1848d5ac8e6c358753ddd6",
+      "minVersion": "1.0"
+    }
+  ]
+}

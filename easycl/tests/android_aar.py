@@ -56,7 +56,7 @@ def run_consumer(root: Path, serial: str):
 
 
 def test(compiler: Path, toolchain: Path, device=None):
-    example = Path(__file__).resolve().parents[2] / "examples/android_exports.e"
+    example = Path(__file__).resolve().parents[2] / "examples/安卓-导出计算库/安卓-导出计算库.eproj"
     hint = toolchain / "tools/android-ndk.path"
     if hint.is_file() and not os.getenv("ANDROID_NDK_HOME") and not os.getenv("ANDROID_NDK_ROOT"):
         os.environ["ANDROID_NDK_HOME"] = hint.read_text(encoding="utf-8-sig").strip()

@@ -1,0 +1,139 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".accent { background-color: #2563EB; color: #FFFFFF; border-radius: 8px; }\n.ghost { background-color: #1E293B; color: #E2E8F0; border-color: #334155; border-radius: 8px; }\n"
+
+窗口 主界面 {
+    标题: "光影 · 180"
+    宽: 444
+    高: 720
+    布局: "anchor"
+    样式 {
+        background-color: "#0B0D14"
+    }
+
+    box 导航栏 {
+        左: 14, 顶: 64, 宽: 416, 高: 38
+        布局: "row"
+        样式 {
+            left: 14
+            right: 14
+            top: 64
+            gap: 2
+        }
+
+        button 分类1 {
+            左: 8, 顶: 8, 宽: 62, 高: 36
+            文本: "开关"
+            样式 {
+                flex: 1
+                background-color: "#141822"
+                color: "#EBF2FF"
+                border-radius: 9
+            }
+        }
+        button 分类2 {
+            左: 79, 顶: 8, 宽: 62, 高: 36
+            文本: "导航"
+            样式 {
+                flex: 1
+                background-color: "#141822"
+                color: "#EBF2FF"
+                border-radius: 9
+            }
+        }
+        button 分类3 {
+            左: 150, 顶: 8, 宽: 62, 高: 36
+            文本: "路径"
+            样式 {
+                flex: 1
+                background-color: "#141822"
+                color: "#EBF2FF"
+                border-radius: 9
+            }
+        }
+        button 分类4 {
+            左: 221, 顶: 8, 宽: 62, 高: 36
+            文本: "滤镜"
+            样式 {
+                flex: 1
+                background-color: "#141822"
+                color: "#EBF2FF"
+                border-radius: 9
+            }
+        }
+        button 分类5 {
+            左: 292, 顶: 8, 宽: 62, 高: 36
+            文本: "三维"
+            样式 {
+                flex: 1
+                background-color: "#141822"
+                color: "#EBF2FF"
+                border-radius: 9
+            }
+        }
+        button 分类6 {
+            左: 363, 顶: 8, 宽: 62, 高: 36
+            文本: "反馈"
+            样式 {
+                flex: 1
+                background-color: "#141822"
+                color: "#EBF2FF"
+                border-radius: 9
+            }
+        }
+    }
+    label 标题 {
+        左: 14, 顶: 0, 宽: 100, 高: 64
+        文本: "动效画廊"
+        样式 {
+            left: 14
+            top: 0
+            font-size: 23
+            font-weight: 700
+            color: "#F1F5F9"
+        }
+    }
+    label 统计 {
+        左: 118, 顶: 0, 宽: 144, 高: 64
+        文本: "180 项"
+        样式 {
+            left: 118
+            top: 0
+            color: "#94A3B8"
+        }
+    }
+    button 停播 {
+        左: 298, 顶: 14, 宽: 60, 高: 36
+        文本: "暂停"
+        样式 {
+            right: 86
+            top: 14
+            background-color: "#1E293B"
+            color: "#F1F5F9"
+            border-radius: 18
+        }
+    }
+    button 换色 {
+        左: 370, 顶: 14, 宽: 60, 高: 36
+        文本: "浅色"
+        样式 {
+            right: 14
+            top: 14
+            background-color: "#1E293B"
+            color: "#F1F5F9"
+            border-radius: 18
+        }
+    }
+    page_host 画廊 {
+        左: 0, 顶: 116, 宽: 444, 高: 604
+        初始页面: "页面1"
+        transition: "none"
+        duration: 0
+        样式 {
+            left: 0
+            top: 116
+            right: 0
+            bottom: 0
+        }
+    }
+}

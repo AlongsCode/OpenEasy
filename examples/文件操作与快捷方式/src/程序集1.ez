@@ -1,0 +1,19 @@
+.版本 2
+
+.程序集 程序集1
+
+.子程序 _启动子程序, 整数型, , 在专用运行目录创建测试文件，然后调用 Windows Shell。
+.局部变量 运行目录, 文本型, , 
+.局部变量 创建成功, 逻辑型, , 
+.局部变量 复制成功, 逻辑型, , 
+.局部变量 移动成功, 逻辑型, , 
+
+    运行目录 ＝ 取运行目录 ()
+    创建目录 (运行目录 ＋ "\" ＋ "shell-demo-copy")
+    创建目录 (运行目录 ＋ "\" ＋ "shell-demo-move")
+    写到文件 (运行目录 ＋ "\" ＋ "shell-demo-文件.txt", 到字节集 ("shell demo"))
+    创建成功 ＝ 创建快捷方式 (运行目录 ＋ "\" ＋ "shell-demo", 运行目录 ＋ "\" ＋ "shell-demo-文件.txt")
+    复制成功 ＝ 进度复制文件 (运行目录 ＋ "\" ＋ "shell-demo-copy", 运行目录 ＋ "\" ＋ "shell-demo-文件.txt")
+    移动成功 ＝ 进度移动文件 (运行目录 ＋ "\" ＋ "shell-demo-move", 运行目录 ＋ "\" ＋ "shell-demo-copy/shell-demo-文件.txt")
+    标准输出 (1, "shell LINK=", 创建成功, " COPY=", 复制成功, " MOVE=", 移动成功, " TARGET=", 查询快捷方式 (运行目录 ＋ "\" ＋ "shell-demo.lnk"), " WINDOWS=", 取特定目录 (9))
+    返回 (0)

@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "编码转换支持库示例",
+  "target": "WinConsole",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "subprogram": "_启动子程序"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "iconv",
+      "guid": "{A0005538-9391-4dd9-B4D6-8EB7B9360F08}",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "将中文从 UTF-8 转为 GBK，再转换回 UTF-8。"
+  }
+}

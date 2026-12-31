@@ -1,0 +1,27 @@
+{
+  "standard": "e26",
+  "name": "internet_v3全栈演示",
+  "target": "WinConsole",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "subprogram": "_启动子程序"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "internet",
+      "guid": "707ca37322474f6ca841f0e224f4b620",
+      "minVersion": "3.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ]
+}

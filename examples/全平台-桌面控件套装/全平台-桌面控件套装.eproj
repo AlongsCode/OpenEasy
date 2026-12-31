@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "全平台桌面综合套装",
+  "target": "UniversalApp",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "主界面"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "algui",
+      "guid": "3b5158792b1848d5ac8e6c358753ddd6",
+      "minVersion": "1.0"
+    },
+    {
+      "stem": "algui_gauge",
+      "guid": "c9a74f32e1084d27b3c4610955e8a2f1",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "OpenEasy 全平台农历月历、菜单工具状态栏、复选列表、右键菜单与多窗口综合演示"
+  }
+}

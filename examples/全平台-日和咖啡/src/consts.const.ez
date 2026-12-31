@@ -1,0 +1,8 @@
+.版本 2
+
+.常量 店铺插画, "@file:assets/店铺插画.txt", 
+.常量 日和标志, "@file:assets/日和标志.txt", 
+.常量 拿铁插画, "@file:assets/拿铁插画.txt", 
+.常量 美式插画, "@file:assets/美式插画.txt", 
+.常量 抹茶插画, "@file:assets/抹茶插画.txt", 
+.常量 取餐插画, "@file:assets/取餐插画.txt", 

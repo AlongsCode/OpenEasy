@@ -1,0 +1,18 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".primary { background-color: #2563eb; color: #ffffff; border-radius: 6; }\n.count { color: #183056; font-size: 30; font-weight: 700; }"
+
+窗口 主界面 {
+
+    label 标签1 {
+        左: 32, 顶: 32, 宽: 256, 高: 54
+        类: "count"
+        文本: "0"
+        align: "center"
+    }
+    button 按钮1 {
+        左: 32, 顶: 102, 宽: 256, 高: 44
+        文本: "加一"
+        类: "primary"
+    }
+}

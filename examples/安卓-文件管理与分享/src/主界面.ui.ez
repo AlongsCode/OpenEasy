@@ -1,0 +1,287 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".hero { color: #172E51; font-size: 29; font-weight: 700; }\n.head { color: #172E51; font-size: 19; font-weight: 700; }\n.meta { color: #526481; font-size: 14; }\n.state { color: #086B62; font-size: 16; font-weight: 600; }\n.chip { color: #00665C; background-color: #D7F2EC; font-size: 14; border-radius: 15; }\n.solid { color: #FFFFFF; background-color: #205AD0; font-size: 16; border-radius: 10; border-width: 0; font-weight: 600; }\n.soft { color: #1549A4; background-color: #DFEAFE; font-size: 16; border-radius: 10; border-width: 0; }\n.white { color: #214775; background-color: #FFFFFF; border-color: #CCD7E7; border-radius: 10; border-width: 1; font-size: 15; }\n.field { color: #142748; background-color: #FFFFFF; border-color: #C6D3E4; border-radius: 9; border-width: 1; font-size: 16; }\nbutton { press-offset-y: 2; }\n.solid:pressed { background-color: #11387F; color: #F3F7FF; }\n.soft:pressed { background-color: #A9C7FC; color: #092F72; }\n.white:pressed { background-color: #D4E5FF; color: #103D80; border-color: #6793DC; }\n"
+
+窗口 主界面 {
+    标题: "我的文件"
+    宽: 450
+    高: 724
+    布局: "anchor"
+    样式 {
+        background-color: "#F4F6FA"
+    }
+
+    label 页标题 {
+        左: 20, 顶: 17, 宽: 244, 高: 46
+        文本: "我的文件"
+        align: "left"
+        类: "hero"
+        样式 {
+            top: 17
+            left: 20
+        }
+    }
+    label 网络标签 {
+        左: 292, 顶: 25, 宽: 138, 高: 31
+        文本: "网络"
+        align: "center"
+        类: "chip"
+        样式 {
+            top: 25
+            right: 20
+        }
+    }
+    label 笔记标题 {
+        左: 22, 顶: 78, 宽: 406, 高: 30
+        文本: "快速笔记"
+        align: "left"
+        类: "head"
+        样式 {
+            top: 78
+            left: 22
+            right: 22
+        }
+    }
+    edit_box 笔记框 {
+        左: 20, 顶: 115, 宽: 410, 高: 45
+        文本: "今天的第一条笔记"
+        类: "field"
+        样式 {
+            top: 115
+            left: 20
+            right: 20
+            placeholder: "输入笔记，保存到应用文件夹"
+        }
+    }
+    label 文件标题 {
+        左: 22, 顶: 237, 宽: 406, 高: 30
+        文本: "文件与图片"
+        align: "left"
+        类: "head"
+        样式 {
+            top: 237
+            left: 22
+            right: 22
+        }
+    }
+    label 文件说明 {
+        左: 22, 顶: 269, 宽: 406, 高: 30
+        文本: "选择文件或图片后可复制、另存和分享"
+        align: "left"
+        类: "meta"
+        样式 {
+            top: 269
+            left: 22
+            right: 22
+        }
+    }
+    label 下载标题 {
+        左: 22, 顶: 432, 宽: 406, 高: 30
+        文本: "后台下载"
+        align: "left"
+        类: "head"
+        样式 {
+            top: 432
+            left: 22
+            right: 22
+        }
+    }
+    edit_box 地址框 {
+        左: 20, 顶: 470, 宽: 410, 高: 45
+        文本: ""
+        类: "field"
+        样式 {
+            top: 470
+            left: 20
+            right: 20
+            placeholder: "请输入 HTTPS 文件地址"
+        }
+    }
+    label 下载说明 {
+        左: 22, 顶: 582, 宽: 406, 高: 30
+        文本: "下载完成后可另存或分享"
+        align: "left"
+        类: "meta"
+        样式 {
+            top: 582
+            left: 22
+            right: 22
+        }
+    }
+    label 记录标题 {
+        左: 22, 顶: 625, 宽: 406, 高: 30
+        文本: "操作记录"
+        align: "left"
+        类: "head"
+        样式 {
+            top: 625
+            left: 22
+            right: 22
+        }
+    }
+    label 状态栏 {
+        左: 22, 顶: 658, 宽: 406, 高: 30
+        文本: "就绪"
+        align: "left"
+        类: "state"
+        样式 {
+            top: 658
+            left: 22
+            right: 22
+        }
+    }
+    label 详情栏 {
+        左: 22, 顶: 688, 宽: 406, 高: 30
+        文本: ""
+        align: "left"
+        类: "meta"
+        样式 {
+            top: 688
+            left: 22
+            right: 22
+        }
+    }
+    container 笔记操作 {
+        左: 20, 顶: 171, 宽: 410, 高: 45
+        布局: "row"
+        样式 {
+            top: 171
+            left: 20
+            right: 20
+            gap: 10
+        }
+
+        button 保存笔记 {
+            左: 0, 顶: 0, 宽: 122, 高: 45
+            文本: "保存"
+            类: "solid"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+        button 读取笔记 {
+            左: 0, 顶: 0, 宽: 143, 高: 45
+            文本: "重新读取"
+            类: "soft"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+        button 删除笔记 {
+            左: 0, 顶: 0, 宽: 123, 高: 45
+            文本: "删除笔记"
+            类: "soft"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+    }
+    container 文件操作 {
+        左: 20, 顶: 307, 宽: 410, 高: 45
+        布局: "row"
+        样式 {
+            top: 307
+            left: 20
+            right: 20
+            gap: 10
+        }
+
+        button 选择文件 {
+            左: 0, 顶: 0, 宽: 122, 高: 45
+            文本: "打开文件"
+            类: "soft"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+        button 选择照片 {
+            左: 0, 顶: 0, 宽: 143, 高: 45
+            文本: "选择图片"
+            类: "soft"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+        button 发送文件 {
+            左: 0, 顶: 0, 宽: 123, 高: 45
+            文本: "系统分享"
+            类: "solid"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+    }
+    container 导出操作 {
+        左: 20, 顶: 363, 宽: 410, 高: 45
+        布局: "row"
+        样式 {
+            top: 363
+            left: 20
+            right: 20
+            gap: 10
+        }
+
+        button 导入文件 {
+            左: 0, 顶: 0, 宽: 199, 高: 45
+            文本: "复制到应用目录"
+            类: "white"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+        button 另存文件 {
+            左: 0, 顶: 0, 宽: 199, 高: 45
+            文本: "另存到…"
+            类: "white"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+    }
+    container 下载操作 {
+        左: 20, 顶: 527, 宽: 410, 高: 45
+        布局: "row"
+        样式 {
+            top: 527
+            left: 20
+            right: 20
+            gap: 10
+        }
+
+        edit_box 文件名框 {
+            左: 0, 顶: 0, 宽: 188, 高: 45
+            文本: "下载文件.png"
+            类: "field"
+            样式 {
+                flex: 2
+                height: 45
+            }
+        }
+        button 开始任务 {
+            左: 0, 顶: 0, 宽: 103, 高: 45
+            文本: "下载"
+            类: "solid"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+        button 停止任务 {
+            左: 0, 顶: 0, 宽: 98, 高: 45
+            文本: "取消"
+            类: "soft"
+            样式 {
+                flex: 1
+                height: 45
+            }
+        }
+    }
+}

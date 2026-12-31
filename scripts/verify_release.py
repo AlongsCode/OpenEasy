@@ -341,7 +341,7 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
                 check(notices.parent / link)
     for dep in ("yyjson", "libiconv", "boost", "libtorrent", "openssl", "llvm"):
         check(root / f"licenses/LICENSE-{dep}.txt")
-    for name in manifest["examples"].values():
+    for name in manifest.get("examples", {}).values():
         check(root / "examples" / name)
     for proj_name in manifest.get("example_projects", {}).values():
         proj_path = root / "examples" / proj_name
@@ -356,13 +356,22 @@ def validate(root, linux_ide=False, *, write_manifest=False, without_migration=F
                 require(bool(src_files), f"empty example project sourceDir: {src_dir}")
                 for sf in src_files:
                     check(sf)
-    for dir_name in manifest.get("example_dirs", {}).values():
+    example_dirs = manifest.get("example_dirs", {})
+    for src_rel, dir_name in example_dirs.items():
         dir_root = root / "examples" / dir_name
         require(dir_root.is_dir(), f"missing example dir: {dir_name}")
         dir_files = sorted(p for p in dir_root.rglob("*") if p.is_file())
         require(bool(dir_files), f"empty example dir: {dir_name}")
+        has_eproj = any(p.suffix.lower() == ".eproj" for p in dir_files)
+        has_mobile_v1 = src_rel.startswith("mobile_rt/examples/") and any(
+            p.name.lower().endswith(".e.txt") for p in dir_files
+        )
+        require(has_eproj or has_mobile_v1, f"example dir missing .eproj: {dir_name}")
         for df in dir_files:
             check(df)
+    example_dir_names = set(example_dirs.values())
+    for key, dir_name in manifest.get("example_keys", {}).items():
+        require(dir_name in example_dir_names, f"example_keys[{key!r}] references unknown example_dir: {dir_name}")
     android = ["ert", "algui", *manifest["android"]]
     require(len(set(android)) == len(android) and set(android) <= set(windows),
             "invalid Android library list or missing host FNE")

@@ -1,0 +1,37 @@
+{
+  "standard": "e26",
+  "name": "计数器",
+  "target": "UniversalApp",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "主界面"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "algui",
+      "guid": "3b5158792b1848d5ac8e6c358753ddd6",
+      "minVersion": "1.0"
+    },
+    {
+      "stem": "android_system",
+      "guid": "be74acdeb92349ceb85e300bdbb4dfa5",
+      "minVersion": "1.0"
+    },
+    {
+      "stem": "android_storage",
+      "guid": "65937cee3d7b4519ac74be86327d42e1",
+      "minVersion": "1.0"
+    },
+    {
+      "stem": "android_service",
+      "guid": "4429b1dbccf4482e9de6eac1be8974e6",
+      "minVersion": "1.0"
+    }
+  ]
+}

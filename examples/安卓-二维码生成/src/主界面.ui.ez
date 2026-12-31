@@ -1,0 +1,149 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".brand { color: #4F3CBD; font-size: 15; font-weight: 700; }\n.tag { color: #5F6785; font-size: 13; font-weight: 600; }\n.title { color: #1D2244; font-size: 31; font-weight: 700; }\n.note { color: #555D78; font-size: 14; }\n.card { background-color: #FFFFFF; border-width: 0; border-radius: 20; }\n.legend { color: #242849; font-size: 17; font-weight: 700; }\n.clear { color: #5242B4; background-color: #FFFFFF; border-width: 0; font-size: 14; border-radius: 10; }\n.clear:pressed { background-color: #F1EEFF; }\n.input { color: #172347; background-color: #FAFBFE; font-size: 16; border-width: 1; border-radius: 11; border-color: #C8CEE4; }\n.input:focus { border-color: #5444C7; }\n.sample { color: #4635A4; background-color: #F1EFFE; font-size: 15; font-weight: 600; border-width: 0; border-radius: 11; }\n.sample:pressed { background-color: #DED9F9; }\n.primary { color: #FFFFFF; background-color: #5340C6; font-size: 17; font-weight: 700; border-width: 0; border-radius: 14; }\n.primary:pressed { background-color: #382C98; }\n.privacy { color: #626C85; font-size: 13; }\n"
+
+窗口 主界面 {
+    标题: "二维码生成器"
+    宽: 450
+    高: 620
+    布局: "anchor"
+    样式 {
+        background-color: "#F3F5FA"
+    }
+
+    label 品牌 {
+        左: 24, 顶: 24, 宽: 110, 高: 26
+        类: "brand"
+        文本: "OpenEasy"
+        align: "left"
+        样式 {
+            top: 24
+            left: 24
+        }
+    }
+    label 库名 {
+        左: 260, 顶: 24, 宽: 166, 高: 26
+        类: "tag"
+        文本: "ZXing   /   Android"
+        align: "right"
+        样式 {
+            top: 24
+            right: 24
+        }
+    }
+    label 页标题 {
+        左: 22, 顶: 62, 宽: 406, 高: 48
+        类: "title"
+        文本: "二维码生成器"
+        align: "left"
+        样式 {
+            top: 62
+            left: 22
+            right: 22
+        }
+    }
+    label 说明 {
+        左: 24, 顶: 113, 宽: 402, 高: 30
+        类: "note"
+        文本: "输入文字或网址，生成二维码分享给朋友。"
+        align: "left"
+        样式 {
+            top: 113
+            left: 24
+            right: 24
+        }
+    }
+    container 输入区 {
+        左: 20, 顶: 174, 宽: 410, 高: 275
+        类: "card"
+        布局: "anchor"
+        样式 {
+            top: 174
+            left: 20
+            right: 20
+        }
+
+        label 输入说明 {
+            左: 18, 顶: 13, 宽: 148, 高: 44
+            类: "legend"
+            文本: "二维码内容"
+            align: "left"
+            样式 {
+                top: 13
+                left: 18
+            }
+        }
+        button 清空按钮 {
+            左: 331, 顶: 13, 宽: 68, 高: 44
+            类: "clear"
+            文本: "清空"
+            样式 {
+                top: 13
+                right: 11
+            }
+        }
+        edit_box 内容框 {
+            左: 18, 顶: 71, 宽: 374, 高: 116
+            类: "input"
+            文本: "你好，OpenEasy！"
+            样式 {
+                top: 71
+                left: 18
+                right: 18
+                placeholder: "输入文字或网址"
+                multiline: 1
+            }
+        }
+        container 示例区 {
+            左: 18, 顶: 202, 宽: 374, 高: 50
+            类: "examples"
+            布局: "row"
+            样式 {
+                top: 202
+                left: 18
+                right: 18
+                gap: 12
+            }
+
+            button 中文示例 {
+                左: 0, 顶: 0, 宽: 181, 高: 50
+                类: "sample"
+                文本: "中文示例"
+                样式 {
+                    flex-grow: 1
+                    height: 50
+                }
+            }
+            button 网址示例 {
+                左: 193, 顶: 0, 宽: 181, 高: 50
+                类: "sample"
+                文本: "网址示例"
+                样式 {
+                    flex-grow: 1
+                    height: 50
+                }
+            }
+        }
+    }
+    button 生成按钮 {
+        左: 20, 顶: 469, 宽: 410, 高: 56
+        类: "primary"
+        文本: "生成二维码"
+        样式 {
+            top: 469
+            left: 20
+            right: 20
+        }
+    }
+    label 隐私说明 {
+        左: 20, 顶: 540, 宽: 410, 高: 28
+        类: "privacy"
+        文本: "在本机生成，无需联网或访问相机。"
+        align: "center"
+        样式 {
+            top: 540
+            left: 20
+            right: 20
+        }
+    }
+}

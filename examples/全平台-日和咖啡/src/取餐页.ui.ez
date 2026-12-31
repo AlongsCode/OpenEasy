@@ -1,0 +1,111 @@
+@后端: algui
+@程序集: 页面程序集_取餐页
+@样式: ".heading { color:#38261E; font-size:29; font-weight:700; }\n.tag { color:#AE421E; font-size:13; font-weight:700; }\n.muted { color:#735849; font-size:15; }\n.big { color:#BE401D; font-size:57; font-weight:700; }\n.primary { background-color:#D94819; color:#FFFFFF; border-radius:14; font-size:18; font-weight:700; }\n.primary:hover { background-color:#BF3812; }\n.primary:pressed { background-color:#A73111; }"
+
+页面 取餐页 {
+    标题: "取餐页"
+    宽: 450
+    高: 680
+    布局: "anchor"
+    样式 {
+        background-color: "#FFF9F0"
+    }
+
+    scroll_view 滚动区 {
+        左: 45, 顶: 27, 宽: 360, 高: 626
+        可视: 真
+        样式 {
+            content-height: 626
+            anchor-x: 0.5
+            anchor-y: 0.5
+            width: 360
+            height: "96%"
+            max-height: 626
+            background-color: "#FFF9F0"
+            border-width: 0
+        }
+
+        container 版面 {
+            左: 12, 顶: 0, 宽: 336, 高: 626
+            布局: "anchor"
+            可视: 真
+            样式 {}
+
+            label 成功店名 {
+                左: 0, 顶: 15, 宽: 336, 高: 30
+                文本: "HIYORI     /     日和咖啡"
+                align: "center"
+                类: "tag"
+                样式 {
+                    top: 15
+                    left: 0
+                    right: 0
+                }
+            }
+            paint_box 取餐头像 {
+                左: 93, 顶: 88, 宽: 150, 高: 150
+                文本: ""
+                样式 {
+                    top: 88
+                    anchor-x: 0.5
+                    background-color: "#FFF9F0"
+                    border-width: 0
+                }
+            }
+            label 成功说明 {
+                左: 0, 顶: 275, 宽: 336, 高: 44
+                文本: "订单已生成"
+                align: "center"
+                类: "heading"
+                样式 {
+                    top: 275
+                    left: 0
+                    right: 0
+                }
+            }
+            label 号码标题 {
+                左: 0, 顶: 350, 宽: 336, 高: 28
+                文本: "模拟取餐号"
+                align: "center"
+                类: "muted"
+                样式 {
+                    top: 350
+                    left: 0
+                    right: 0
+                }
+            }
+            label 号码 {
+                左: 0, 顶: 385, 宽: 336, 高: 73
+                文本: "A01"
+                align: "center"
+                类: "big"
+                样式 {
+                    top: 385
+                    left: 0
+                    right: 0
+                }
+            }
+            label 成单摘要 {
+                左: 0, 顶: 481, 宽: 336, 高: 27
+                文本: ""
+                align: "center"
+                类: "muted"
+                样式 {
+                    top: 481
+                    left: 0
+                    right: 0
+                }
+            }
+            button 完成 {
+                左: 0, 顶: 566, 宽: 336, 高: 56
+                文本: "返回首页"
+                类: "primary"
+                样式 {
+                    top: 566
+                    left: 0
+                    right: 0
+                }
+            }
+        }
+    }
+}

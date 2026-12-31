@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "进程通讯支持库示例",
+  "target": "WinConsole",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "subprogram": "_启动子程序"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "EInterProcess",
+      "guid": "FC8D8B0C3B5A44e78572B3FED401E9CA",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "使用本机邮槽发送并接收字节集，输出接收结果。"
+  }
+}

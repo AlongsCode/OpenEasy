@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "eDB 持久记录集示例",
+  "target": "WinForm",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "_启动窗口"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "eDB",
+      "guid": "46E94341933A462383A4DE26B146322C",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "演示打开 XML 持久记录集并读出记录数量。"
+  }
+}

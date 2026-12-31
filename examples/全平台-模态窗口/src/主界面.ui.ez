@@ -1,0 +1,62 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".head { color: #172747; font-size: 23; font-weight: 700; }\r\n.hint { color: #516580; font-size: 14; }\r\n.value { color: #183565; font-size: 38; font-weight: 700; }\r\n.primary { background-color: #2358CE; color: #FFFFFF; font-size: 16; font-weight: 600; border-radius: 9; }\r\n.soft { background-color: #E1EAFC; color: #1749AD; font-size: 16; font-weight: 600; border-radius: 9; }\r\n"
+
+窗口 主界面 {
+    标题: "模态窗口"
+    宽: 400
+    高: 345
+    布局: "anchor"
+    样式 {
+        background-color: "#F4F7FD"
+    }
+
+    label 页标题 {
+        左: 36, 顶: 24, 宽: 328, 高: 35
+        文本: "主窗口"
+        类: "head"
+        align: "center"
+        样式 {
+            anchor-x: 0.5
+            top: 24
+        }
+    }
+    label 计数值 {
+        左: 36, 顶: 65, 宽: 328, 高: 56
+        文本: "0"
+        类: "value"
+        align: "center"
+        样式 {
+            anchor-x: 0.5
+            top: 65
+        }
+    }
+    button 计数按钮 {
+        左: 36, 顶: 137, 宽: 328, 高: 48
+        文本: "主窗口计数  +1"
+        类: "soft"
+        样式 {
+            anchor-x: 0.5
+            top: 137
+        }
+    }
+    button 打开按钮 {
+        左: 36, 顶: 197, 宽: 328, 高: 48
+        文本: "打开模态窗口"
+        类: "primary"
+        样式 {
+            anchor-x: 0.5
+            top: 197
+        }
+    }
+    label 状态提示 {
+        左: 28, 顶: 261, 宽: 344, 高: 30
+        文本: "关闭子窗口后，这里会显示返回结果"
+        类: "hint"
+        align: "center"
+        样式 {
+            anchor-x: 0.5
+            top: 261
+        }
+    }
+}

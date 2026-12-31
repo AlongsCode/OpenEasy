@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "edroptarget 文件拖放示例",
+  "target": "WinForm",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "_启动窗口"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "edroptarget",
+      "guid": "{9DA96BF9CEBD45c5BFCF94CBE61671F5}",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "拖入一个或多个文件，查看接收到的路径。"
+  }
+}

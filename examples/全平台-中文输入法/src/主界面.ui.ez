@@ -1,0 +1,64 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".input { background-color: #FFFFFF; color: #142548; font-size: 18; border-radius: 8; border-width: 1; border-color: #AFBDCF; }\r\n.primary { background-color: #2358CE; color: #FFFFFF; font-size: 16; font-weight: 600; border-radius: 8; }\r\n.head { color: #172747; font-size: 23; font-weight: 700; }\r\n.hint { color: #516580; font-size: 14; }\r\n.value { color: #183565; font-size: 19; font-weight: 600; }\r\n"
+
+窗口 主界面 {
+    标题: "中文输入"
+    宽: 400
+    高: 292
+    布局: "anchor"
+    样式 {
+        background-color: "#F4F7FD"
+    }
+
+    label 页标题 {
+        左: 36, 顶: 20, 宽: 328, 高: 35
+        文本: "中文输入"
+        类: "head"
+        align: "center"
+        样式 {
+            anchor-x: 0.5
+            top: 20
+        }
+    }
+    edit_box 留言框 {
+        左: 36, 顶: 68, 宽: 328, 高: 48
+        文本: ""
+        类: "input"
+        样式 {
+            placeholder: "点此输入文字"
+            multiline: 0
+            anchor-x: 0.5
+            top: 68
+        }
+    }
+    label 说明 {
+        左: 36, 顶: 133, 宽: 328, 高: 22
+        文本: "已提交的内容"
+        类: "hint"
+        align: "center"
+        样式 {
+            anchor-x: 0.5
+            top: 133
+        }
+    }
+    label 已提交内容 {
+        左: 36, 顶: 157, 宽: 328, 高: 38
+        文本: "暂无内容"
+        类: "value"
+        align: "center"
+        样式 {
+            anchor-x: 0.5
+            top: 157
+        }
+    }
+    button 打开按钮 {
+        左: 36, 顶: 212, 宽: 328, 高: 48
+        文本: "在子窗口中输入"
+        类: "primary"
+        样式 {
+            anchor-x: 0.5
+            top: 212
+        }
+    }
+}

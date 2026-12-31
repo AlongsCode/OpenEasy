@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "eCompress ZIP 异步示例",
+  "target": "WinConsole",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "subprogram": "_启动子程序"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "eCompress",
+      "guid": "7B68736E818E41c5A28B0AE4D43C128C",
+      "minVersion": "2.1"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "直接等待 ZIP 压缩类的三个异步方法。"
+  }
+}

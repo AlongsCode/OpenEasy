@@ -1,0 +1,28 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".title { color: #172c4b; font-size: 24; font-weight: 700; }\n.score { background-color: #e6f0ff; color: #1752aa; border-radius: 8; font-size: 20; font-weight: 600; }"
+
+窗口 主界面 {
+    标题: "多线程调试"
+    宽: 360
+    高: 230
+
+    label 标题 {
+        左: 20, 顶: 18, 宽: 320, 高: 40
+        类: "title"
+        文本: "并行计算"
+        align: "center"
+    }
+    label 任务甲 {
+        左: 20, 顶: 72, 宽: 320, 高: 54
+        类: "score"
+        文本: "任务一   计算中"
+        align: "center"
+    }
+    label 任务乙 {
+        左: 20, 顶: 140, 宽: 320, 高: 54
+        类: "score"
+        文本: "任务二   计算中"
+        align: "center"
+    }
+}

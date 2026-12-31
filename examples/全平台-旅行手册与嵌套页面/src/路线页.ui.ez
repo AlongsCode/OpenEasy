@@ -1,0 +1,51 @@
+@后端: algui
+@程序集: 页面程序集_路线页
+@样式: ".kicker {font-size: 15; color: #087e72; font-weight: 700;}\n.title {font-size: 29; font-weight: 700; color: #183644;}\n.heading {font-size: 21; font-weight: 700; color: #183644;}\n.note {font-size: 15; color: #4c6167;}\n.go {font-size: 16; font-weight: 700; background-color: #08695e; color: #ffffff; border-radius: 9;}\n.back {font-size: 15; background-color: #e2f3ed; color: #06594e; border-radius: 9;}"
+
+页面 路线页 {
+    标题: "周末旅行手册"
+    宽: 400
+    高: 354
+    布局: "anchor"
+
+    label 景点名 {
+        左: 24, 顶: 14, 宽: 352, 高: 34
+        文本: "03    /    步行路线"
+        类: "kicker"
+        样式 {
+            left: 24
+            right: 24
+            top: 14
+        }
+    }
+    label 标题栏 {
+        左: 24, 顶: 64, 宽: 352, 高: 34
+        文本: "竹林小径 → 渡月桥"
+        类: "heading"
+        样式 {
+            left: 24
+            right: 24
+            top: 64
+        }
+    }
+    label 提示 {
+        左: 24, 顶: 111, 宽: 352, 高: 34
+        文本: "沿河步行约 20 分钟。"
+        类: "note"
+        样式 {
+            left: 24
+            right: 24
+            top: 111
+        }
+    }
+    button 返回按钮 {
+        左: 24, 顶: 168, 宽: 352, 高: 46
+        文本: "返回上页"
+        类: "go"
+        样式 {
+            left: 24
+            right: 24
+            top: 168
+        }
+    }
+}

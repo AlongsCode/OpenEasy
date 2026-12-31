@@ -44,18 +44,18 @@ function Copy-VerifiedFile([string]$Source, [string]$Relative, [string]$Expected
     [pscustomobject]@{path = $Relative; sha256 = $hash}
 }
 
-$samples = foreach ($sample in $release.examples.PSObject.Properties) {
-    if ($Android -and $sample.Name -like 'examples/universal_*.android.json') {
-        "examples/$($sample.Value)"
-        $config = Get-Content -LiteralPath "$BinDir\examples\$($sample.Value)" -Encoding UTF8 -Raw | ConvertFrom-Json
-        if ($config.icon) { "examples/$($config.icon)" }
-        continue
+$samples = @{}
+if ($release.example_dirs) {
+    foreach ($sample in $release.example_dirs.PSObject.Properties) {
+        $dir = $sample.Value
+        if ($dir -like '全平台-*') {
+            if ($dir -eq '全平台-日和咖啡' -and 'EDataStructure' -notin $Libraries) { continue }
+            if ($dir -in '全平台-交互动效','全平台-光影180','全平台-桌面控件套装' -and 'algui_gauge' -notin $Libraries) { continue }
+            $samples["examples/$dir/"] = $true
+        } elseif (($dir -like '安卓-*' -or $dir -like '移动端-*') -and $Android) {
+            $samples["examples/$dir/"] = $true
+        }
     }
-    if ($sample.Name -notlike 'examples/universal_*.e') { continue }
-    if ($sample.Name -like 'examples/universal_android_*.e' -and !$Android) { continue }
-    if ($sample.Name -eq 'examples/universal_coffee.e' -and 'EDataStructure' -notin $Libraries) { continue }
-    if ($sample.Name -in 'examples/universal_motion.e','examples/universal_gallery.e','examples/universal_desktop_suite.e' -and 'algui_gauge' -notin $Libraries) { continue }
-    "examples/$($sample.Value)"
 }
 
 # Use the same artifact list as the full distribution, excluding user files and signing keys.
@@ -66,7 +66,7 @@ $manifest = foreach ($item in $entries) {
     if ($name -like 'ToBeDel/*' -and (!$IncludeMigration -or $name -ne 'ToBeDel/krnln.fne')) { continue }
     if ($name -eq 'easy_migrate.exe' -and !$IncludeMigration) { continue }
     if ($name -match '^(tools/|libs/[^/]+/android/|libs/[^/]+/native/android-)' -and !$Android) { continue }
-    if ($name -like 'examples/*' -and $name -notin $samples) { continue }
+    if ($name -like 'examples/*' -and ($name -notmatch '^examples/([^/]+)/' -or !$samples.ContainsKey("examples/$($Matches[1])/"))) { continue }
     if ($name -in 'EasyLens','libalgui.so') { continue }
     if ($LinuxAlGui -and $name -eq 'libs/algui/native/linux-x64-glibc/libalgui_static.a') {
         Copy-VerifiedFile "$LinuxAlGui\libalgui_static.a" $name ''

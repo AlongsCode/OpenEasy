@@ -1,0 +1,238 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".title { color: #17213B; font-size: 29; font-weight: 700; }\n.meta { color: #576175; font-size: 14; font-weight: 600; }\n.card { background-color: #192C48; border-width: 0; border-radius: 18; }\n.emblem { background-color: #355477; border-width: 0; border-radius: 39; }\n.inner { background-color: #FFBB87; border-width: 0; border-radius: 21; }\n.rule { background-color: #FFBB87; border-width: 0; border-radius: 2; }\n.name { color: #F8FAFF; font-size: 28; font-weight: 700; }\n.org { color: #CEDBF1; font-size: 16; }\n.line { background-color: #48607E; border-width: 0; }\n.email { color: #FAE2CD; font-size: 16; font-weight: 500; }\n.edit { color: #1B2B42; font-size: 19; font-weight: 700; }\n.clear { color: #2757AC; background-color: #F3F4F6; border-width: 0; border-radius: 10; font-size: 14; }\n.clear:pressed { background-color: #DEE5F6; }\n.key { color: #465471; font-size: 14; font-weight: 600; }\n.input { background-color: #FFFFFF; color: #162846; border-color: #D5DCE8; border-width: 1; border-radius: 10; font-size: 16; }\n.input:focus { border-color: #376EC0; }\n.secondary { color: #224778; background-color: #DEE7F4; font-weight: 600; font-size: 16; border-radius: 12; border-width: 0; }\n.secondary:pressed { background-color: #CBD9EB; }\n.primary { color: #FFFFFF; background-color: #2856A5; font-weight: 700; font-size: 16; border-width: 0; border-radius: 12; }\n.primary:pressed { background-color: #184285; }\n.note { color: #56667D; font-size: 14; }\n"
+
+窗口 主界面 {
+    标题: "我的名片"
+    宽: 450
+    高: 706
+    布局: "anchor"
+    样式 {
+        background-color: "#F3F4F6"
+    }
+
+    label 页标题 {
+        左: 22, 顶: 21, 宽: 160, 高: 46
+        类: "title"
+        文本: "我的名片"
+        align: "left"
+        样式 {
+            top: 21
+            left: 22
+        }
+    }
+    label 数据格式 {
+        左: 286, 顶: 26, 宽: 140, 高: 36
+        类: "meta"
+        文本: "Protobuf Lite"
+        align: "right"
+        样式 {
+            top: 26
+            right: 24
+        }
+    }
+    container 名片预览 {
+        左: 20, 顶: 86, 宽: 410, 高: 185
+        类: "card"
+        布局: "anchor"
+        样式 {
+            top: 86
+            left: 20
+            right: 20
+        }
+
+        container 徽记 {
+            左: 309, 顶: 20, 宽: 78, 高: 78
+            类: "emblem"
+            布局: "anchor"
+            样式 {
+                top: 20
+                right: 23
+            }
+        }
+        container 徽记内圈 {
+            左: 327, 顶: 38, 宽: 42, 高: 42
+            类: "inner"
+            布局: "anchor"
+            样式 {
+                top: 38
+                right: 41
+            }
+        }
+        container 徽记横线 {
+            左: 313, 顶: 84, 宽: 82, 高: 4
+            类: "rule"
+            布局: "anchor"
+            样式 {
+                top: 84
+                right: 15
+            }
+        }
+        label 显示姓名 {
+            左: 21, 顶: 19, 宽: 272, 高: 47
+            类: "name"
+            文本: "陈嘉宁"
+            align: "left"
+            样式 {
+                top: 19
+                left: 21
+                right: 117
+            }
+        }
+        label 显示单位 {
+            左: 22, 顶: 69, 宽: 270, 高: 32
+            类: "org"
+            文本: "青檀设计工作室"
+            align: "left"
+            样式 {
+                top: 69
+                left: 22
+                right: 118
+            }
+        }
+        container 分隔线 {
+            左: 22, 顶: 119, 宽: 366, 高: 1
+            类: "line"
+            布局: "anchor"
+            样式 {
+                top: 119
+                left: 22
+                right: 22
+            }
+        }
+        label 显示邮箱 {
+            左: 22, 顶: 130, 宽: 366, 高: 40
+            类: "email"
+            文本: "jianing@example.org"
+            align: "left"
+            样式 {
+                top: 130
+                left: 22
+                right: 22
+            }
+        }
+    }
+    label 编辑标题 {
+        左: 23, 顶: 282, 宽: 138, 高: 50
+        类: "edit"
+        文本: "编辑资料"
+        align: "left"
+        样式 {
+            top: 282
+            left: 23
+        }
+    }
+    button 清空按钮 {
+        左: 337, 顶: 282, 宽: 93, 高: 50
+        类: "clear"
+        文本: "清空输入"
+        样式 {
+            top: 282
+            right: 20
+        }
+    }
+    label 姓名说明 {
+        左: 23, 顶: 338, 宽: 90, 高: 25
+        类: "key"
+        文本: "姓名"
+        align: "left"
+        样式 {
+            top: 338
+            left: 23
+        }
+    }
+    edit_box 姓名框 {
+        左: 20, 顶: 367, 宽: 410, 高: 48
+        类: "input"
+        文本: "陈嘉宁"
+        样式 {
+            top: 367
+            left: 20
+            right: 20
+            placeholder: "输入姓名"
+        }
+    }
+    label 单位说明 {
+        左: 23, 顶: 416, 宽: 90, 高: 25
+        类: "key"
+        文本: "单位"
+        align: "left"
+        样式 {
+            top: 416
+            left: 23
+        }
+    }
+    edit_box 单位框 {
+        左: 20, 顶: 445, 宽: 410, 高: 48
+        类: "input"
+        文本: "青檀设计工作室"
+        样式 {
+            top: 445
+            left: 20
+            right: 20
+            placeholder: "输入单位"
+        }
+    }
+    label 邮箱说明 {
+        左: 23, 顶: 494, 宽: 90, 高: 25
+        类: "key"
+        文本: "邮箱"
+        align: "left"
+        样式 {
+            top: 494
+            left: 23
+        }
+    }
+    edit_box 邮箱框 {
+        左: 20, 顶: 523, 宽: 410, 高: 48
+        类: "input"
+        文本: "jianing@example.org"
+        样式 {
+            top: 523
+            left: 20
+            right: 20
+            placeholder: "输入邮箱"
+        }
+    }
+    container 操作区 {
+        左: 20, 顶: 597, 宽: 410, 高: 52
+        类: "actions"
+        布局: "row"
+        样式 {
+            top: 597
+            left: 20
+            right: 20
+            gap: 12
+        }
+
+        button 读取名片 {
+            左: 0, 顶: 0, 宽: 199, 高: 52
+            类: "secondary"
+            文本: "读取名片"
+            样式 {
+                flex-grow: 1
+                height: 52
+            }
+        }
+        button 保存名片 {
+            左: 211, 顶: 0, 宽: 199, 高: 52
+            类: "primary"
+            文本: "保存名片"
+            样式 {
+                flex-grow: 1
+                height: 52
+            }
+        }
+    }
+    label 操作说明 {
+        左: 20, 顶: 659, 宽: 410, 高: 32
+        类: "note"
+        文本: "示例资料 · 尚未保存"
+        align: "center"
+        样式 {
+            top: 659
+            left: 20
+            right: 20
+        }
+    }
+}

@@ -1,0 +1,74 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".english { color:#472E21; font-size:12; font-weight:700; }\n.signature { color:#40281E; font-size:17; font-weight:700; }"
+
+窗口 主界面 {
+    标题: "日和咖啡  ·  街角店"
+    宽: 950
+    高: 680
+    布局: "anchor"
+    样式 {
+        background-color: "#FFF9F0"
+    }
+
+    container 门店海报 {
+        左: 0, 顶: 0, 宽: 500, 高: 680
+        布局: "anchor"
+        样式 {
+            left: 0
+            right: 450
+            top: 0
+            bottom: 0
+            background-color: "#FFD59D"
+        }
+
+        paint_box 门店插画 {
+            左: -82, 顶: 0, 宽: 500, 高: 680
+            文本: ""
+            样式 {
+                anchor-x: 0.5
+                anchor-y: 0.5
+                background-color: "#FFD59D"
+            }
+        }
+        label 标志副题 {
+            左: 0, 顶: 159, 宽: 336, 高: 23
+            文本: "C O F F E E     R O A S T E R S"
+            align: "center"
+            类: "english"
+            样式 {
+                top: 159
+                left: 0
+                right: 0
+            }
+        }
+        label 海报落款 {
+            左: 0, 顶: 610, 宽: 336, 高: 26
+            文本: "日  和  咖  啡"
+            align: "center"
+            类: "signature"
+            样式 {
+                top: 610
+                left: 0
+                right: 0
+            }
+        }
+    }
+    page_host 点单导航 {
+        左: 500, 顶: 0, 宽: 450, 高: 680
+        初始页面: "首页"
+        autoBack: 真
+        transition: "slide"
+        duration: 225
+        swipeBack: 真
+        cachePages: 真
+        样式 {
+            right: 0
+            width: "100%"
+            max-width: 450
+            top: 0
+            bottom: 0
+            background-color: "#FFF9F0"
+        }
+    }
+}

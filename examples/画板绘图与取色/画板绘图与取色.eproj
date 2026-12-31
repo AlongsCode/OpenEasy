@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "ELogoPanel 海龟绘图示例",
+  "target": "WinForm",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "_启动窗口"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "ELogoPanel",
+      "guid": "{23A4E57BA5304de090D70C8962302C3B}",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "绘制正方形和实心圆并读取坐标与笔迹。"
+  }
+}

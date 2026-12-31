@@ -1,0 +1,40 @@
+@后端: algui
+@程序集: 窗口程序集_窗口1
+@样式: ".head { color: #172747; font-size: 23; font-weight: 700; }\r\n.hint { color: #516580; font-size: 14; }\r\n.value { color: #183565; font-size: 38; font-weight: 700; }\r\n.primary { background-color: #2358CE; color: #FFFFFF; font-size: 16; font-weight: 600; border-radius: 9; }\r\n.soft { background-color: #E1EAFC; color: #1749AD; font-size: 16; font-weight: 600; border-radius: 9; }\r\n.finish { background-color: #16365E; color: #FFFFFF; font-size: 16; border-radius: 9; }\r\n"
+
+窗口 窗口1 {
+    标题: "窗口1"
+    宽: 320
+    高: 255
+    样式 {
+        background-color: "#FFFFFF"
+    }
+
+    label 状态提示 {
+        左: 8, 顶: 13, 宽: 304, 高: 27
+        文本: "可以计数，也可以继续打开窗口2"
+        类: "hint"
+        align: "center"
+    }
+    label 计数值 {
+        左: 16, 顶: 43, 宽: 288, 高: 57
+        文本: "0"
+        类: "value"
+        align: "center"
+    }
+    button 计数按钮 {
+        左: 18, 顶: 112, 宽: 136, 高: 47
+        文本: "计数  +1"
+        类: "soft"
+    }
+    button 打开按钮 {
+        左: 166, 顶: 112, 宽: 136, 高: 47
+        文本: "打开窗口2"
+        类: "primary"
+    }
+    button 关闭按钮 {
+        左: 18, 顶: 185, 宽: 284, 高: 47
+        文本: "完成并返回主窗口"
+        类: "finish"
+    }
+}

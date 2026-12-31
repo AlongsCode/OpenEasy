@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "图像格式转换支持库示例",
+  "target": "WinConsole",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "subprogram": "_启动子程序"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "eImgConverter",
+      "guid": "8FA3AA46276847db8F28E57E7FB97B7F",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "从内置的 5 × 3 位图生成十种格式，输出到当前目录。"
+  }
+}

@@ -1,0 +1,61 @@
+@后端: algui
+@程序集: 页面程序集_首页
+@样式: ".kicker {font-size: 15; color: #087e72; font-weight: 700;}\n.title {font-size: 29; font-weight: 700; color: #183644;}\n.heading {font-size: 21; font-weight: 700; color: #183644;}\n.note {font-size: 15; color: #4c6167;}\n.go {font-size: 16; font-weight: 700; background-color: #08695e; color: #ffffff; border-radius: 9;}\n.back {font-size: 15; background-color: #e2f3ed; color: #06594e; border-radius: 9;}"
+
+页面 首页 {
+    标题: "周末旅行手册"
+    宽: 400
+    高: 600
+    布局: "anchor"
+
+    label 标记 {
+        左: 24, 顶: 44, 宽: 352, 高: 34
+        文本: "TRAVEL    /    01"
+        类: "kicker"
+        样式 {
+            left: 24
+            right: 24
+            top: 44
+        }
+    }
+    label 标题栏 {
+        左: 24, 顶: 89, 宽: 352, 高: 50
+        文本: "周末旅行手册"
+        类: "title"
+        样式 {
+            left: 24
+            right: 24
+            top: 89
+        }
+    }
+    label 提示 {
+        左: 24, 顶: 151, 宽: 352, 高: 34
+        文本: "从城市走进景点，再查看步行路线。"
+        类: "note"
+        样式 {
+            left: 24
+            right: 24
+            top: 151
+        }
+    }
+    button 出发按钮 {
+        左: 24, 顶: 234, 宽: 352, 高: 46
+        文本: "打开手册"
+        类: "go"
+        样式 {
+            left: 24
+            right: 24
+            top: 234
+        }
+    }
+    label 说明 {
+        左: 24, 顶: 325, 宽: 352, 高: 34
+        文本: "试试连续返回，看看每次回到哪里。"
+        类: "note"
+        样式 {
+            left: 24
+            right: 24
+            top: 325
+        }
+    }
+}

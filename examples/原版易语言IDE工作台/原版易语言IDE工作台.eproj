@@ -1,0 +1,42 @@
+{
+  "standard": "e26",
+  "name": "易镜工作台",
+  "target": "WinForm",
+  "sourceDir": "src",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "_启动窗口"
+  },
+  "libraries": [
+    {
+      "stem": "ert",
+      "guid": "87258059a3ac402492c639ed2c6c1fa3",
+      "minVersion": "1.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    },
+    {
+      "stem": "winworkspace",
+      "guid": "c69fdc09aeab4a8fb13e98a64189b77b",
+      "minVersion": "1.1"
+    },
+    {
+      "stem": "iext",
+      "guid": "27bb20fdd3e145e4bee3db39ddd6e64c",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "iconv",
+      "guid": "{A0005538-9391-4dd9-B4D6-8EB7B9360F08}",
+      "minVersion": "2.0"
+    }
+  ]
+}

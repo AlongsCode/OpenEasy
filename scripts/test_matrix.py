@@ -14,7 +14,23 @@ from verify_release import elf, pe, require, validate
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = json.loads((ROOT / "scripts/thirdrt.json").read_text(encoding="utf-8"))
-EXAMPLES = {Path(src).stem: name for src, name in MANIFEST["examples"].items() if src.endswith(".e")}
+THIRDRT_EXAMPLES = {
+    "eImgConverter_demo",
+    "iconv_demo",
+    "WNet_demo",
+    "EInterProcess_demo",
+    "linux_support_demo",
+}
+
+
+def load_examples(manifest):
+    example_keys = manifest.get("example_keys")
+    if example_keys:
+        return {key: f"{folder}/{folder}.eproj" for key, folder in example_keys.items()}
+    return {Path(src).stem: name for src, name in manifest.get("examples", {}).items() if src.endswith(".e")}
+
+
+EXAMPLES = load_examples(MANIFEST)
 SUPPORT_EXPECTED = ("LOCK=真 NODE=42 BIG=1000000000000000000000000000000 CN=Easy XML=真 "
                     "RX=真 OPEN=真 SQL=真 FMT=0042 MD5=900150983cd24fb0d6963f7d28e17f72 "
                     "BUF=5 LEAP=2 DATE=2024年2月10日 ZODIAC=龙").encode("utf-8")
@@ -85,12 +101,12 @@ def built_program(package, project, target):
 
 def compile_case(package, project, target, legacy=False, expected=None):
     with built_program(package, project, target) as (cwd, command):
-        if project.name == EXAMPLES["json_struct_attrs_demo"]:
+        if project.name == Path(EXAMPLES["json_struct_attrs_demo"]).name:
             run(sys.executable, "-X", "utf8", ROOT / "easycl/tests/json_struct_smoke.py", *command, cwd=cwd)
         if expected is not None:
             raw = run(*command, cwd=cwd)
             require(raw == expected, f"{target}: {project.name} expected {expected!r}, got {raw!r}")
-            if target == "linux-x64-glibc" and project.name == EXAMPLES["linux_support_demo"]:
+            if target == "linux-x64-glibc" and project.name == Path(EXAMPLES["linux_support_demo"]).name:
                 sysroot = package / "sysroot/linux-x64-glibc"
                 if not sysroot.is_dir():
                     sysroot = package / "static_lib/linux-x64-glibc"
@@ -98,7 +114,7 @@ def compile_case(package, project, target, legacy=False, expected=None):
                 raw = run("wsl.exe", "--exec", f"{lib}/ld-linux-x86-64.so.2",
                           "--library-path", lib, "./program", cwd=cwd)
                 require(raw == expected, f"glibc 2.28: {project.name} got {raw!r}")
-        if project.name == EXAMPLES["eImgConverter_demo"]:
+        if project.name == Path(EXAMPLES["eImgConverter_demo"]).name:
             signatures = {
                 "jpg": b"\xff\xd8", "bmp": b"BM", "tif": b"II*\0", "png": b"\x89PNG",
                 "ppm": b"P6", "pgm": b"P5", "pbm": b"P1", "pcx": b"\x0a\x05",
@@ -126,6 +142,14 @@ def check_strings(value):
             check_strings(item)
 
 
+def verify_source(cli, project):
+    for mode in ([], ["--json"]):
+        content = run(cli, "source", project, *mode).decode("utf-8-sig")
+        if mode:
+            check_strings(json.loads(content))
+        require(content and "\x00" not in content, f"bad source text in {project.name}")
+
+
 def clear_toolchain_overrides():
     for key in ("EASY_LIB_DIR", "EASYCORE_CORE_LIB", "EASY_FNE_HOST32", "EASY_FNE_HOST64",
                 "EASY_TOOLCHAIN_ROOT", "EASYCORE_LEGACY_LIB_DIR"):
@@ -149,23 +173,18 @@ def main():
     examples = package / "examples"
     require(LINUX <= EXAMPLES.keys(), "missing Linux examples")
     count = 0
-    for source, name in MANIFEST["examples"].items():
-        if not source.startswith("examples/") or not source.endswith(".e"):
+    for key, rel_path in EXAMPLES.items():
+        if key in THIRDRT_EXAMPLES:
             continue
-        key = Path(source).stem
         if not args.full and key != "json_struct_attrs_demo":
             continue
-        project = examples / name
+        project = examples / rel_path
         android_only = key.startswith("universal_android_") or key == "android_exports"
         if android_only:
             run(cli, "check", project, "--android-x64")
         else:
             run(cli, "check", project)
-        for mode in ([], ["--json"]):
-            content = run(cli, "source", project, *mode).decode("utf-8-sig")
-            if mode:
-                check_strings(json.loads(content))
-            require(content and "\x00" not in content, f"bad source text in {project.name}")
+        verify_source(cli, project)
         if key == "android_exports":
             # AAR signatures are checked against Java. The device test is in easycl/tests/android_aar.py.
             continue
@@ -196,6 +215,8 @@ def main():
         compile_case(package, text_project, target, expected=b"OK")
     # Run the same 14-library example on Windows, WSL and packaged glibc 2.28.
     project = examples / EXAMPLES["linux_support_demo"]
+    run(cli, "check", project)
+    verify_source(cli, project)
     expected = SUPPORT_EXPECTED
     for target in TARGETS:
         compile_case(package, project, target, expected=expected)
@@ -210,16 +231,36 @@ def main():
         print(run("wsl.exe", "--exec", "bash", "scripts/check-linux-libs.sh", lib,
                   *names, timeout=300).decode().strip().splitlines()[-1])
     # Run the shipped FNE example against all dynamic and static outputs.
+    fne_projects = {
+        key: examples / EXAMPLES[key]
+        for key in ("iconv_demo", "EInterProcess_demo", "eImgConverter_demo", "WNet_demo")
+    }
+    for fne_project in fne_projects.values():
+        run(cli, "check", fne_project)
+        verify_source(cli, fne_project)
     for target in TARGETS:
-        compile_case(package, examples / EXAMPLES["iconv_demo"], target,
+        compile_case(package, fne_projects["iconv_demo"], target,
                      expected="GBK=4 UTF8=中文".encode("utf-8"))
-        compile_case(package, examples / EXAMPLES["EInterProcess_demo"], target,
+        compile_case(package, fne_projects["EInterProcess_demo"], target,
                      expected=b"IPC=OpenEasy")
-        compile_case(package, examples / EXAMPLES["eImgConverter_demo"], target,
+        compile_case(package, fne_projects["eImgConverter_demo"], target,
                      expected=b"jpg=1 bmp=1 tif=1 png=1 ppm=1 pgm=1 pbm=1 pcx=1 pic=1 sgi=1 ")
         if target.startswith("win"):
-            compile_case(package, examples / EXAMPLES["WNet_demo"], target,
+            compile_case(package, fne_projects["WNet_demo"], target,
                          expected=b"SPEED=4294967295 LEN=0")
+    mobilec = package / "tools/openeasy-mobilec.exe"
+    mobile_demo = examples / "移动端-液态玻璃起步演示"
+    mobile_checks = 0
+    if mobilec.is_file() and mobile_demo.is_dir():
+        mobile_project = mobile_demo / "液态玻璃起步演示.eproj"
+        if not mobile_project.is_file():
+            mobile_project = next(mobile_demo.glob("*.eproj"), None)
+        require(mobile_project is not None and mobile_project.is_file(),
+                f"missing .eproj in {mobile_demo}")
+        for target in ("android", "harmony"):
+            run(mobilec, "check", mobile_project, "--target", target)
+            print(f"PASS mobile-{target:9} {mobile_project.name}", flush=True)
+            mobile_checks += 1
     if not args.without_migration:
         with build_directory() as tmp:
             def migrate(source):
@@ -263,9 +304,10 @@ def main():
                 print(line)
         require(b"RESULT=PASS" in log, "IDE core tests failed")
         print("PASS IDE core")
+    mobile_summary = f", {mobile_checks} mobile checks" if mobile_checks else ""
     print(f"PASS {count} example builds, {len(TARGETS)} divmod runs, "
           f"{len(TARGETS)} text comparison runs, {len(TARGETS)} iconv runs, "
-          f"{len(TARGETS)} eImgConverter runs, {len(TARGETS)} EInterProcess runs, 4 WNet runs, 8 legacy builds, 2 encoding fixtures")
+          f"{len(TARGETS)} eImgConverter runs, {len(TARGETS)} EInterProcess runs, 4 WNet runs, 8 legacy builds, 2 encoding fixtures{mobile_summary}")
 
 
 if __name__ == "__main__":

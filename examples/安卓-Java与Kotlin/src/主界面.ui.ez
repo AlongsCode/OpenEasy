@@ -1,0 +1,249 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".brand { color: #12685F; font-size: 15; font-weight: 700; }\n.tag { color: #53706B; font-size: 13; font-weight: 600; }\n.heading { color: #162F31; font-size: 28; font-weight: 700; }\n.card { background-color: #11433F; border-width: 0; border-radius: 22; }\n.caption { color: #CAE4DE; font-size: 15; }\n.status { color: #D7F595; font-size: 14; font-weight: 700; }\n.hero { color: #FBFFF7; font-size: 38; font-weight: 700; }\n.bar { background-color: #406B68; progress-color: #C1ED75; border-radius: 6; progress-text: 0; }\n.light { color: #ACCDC6; font-size: 14; }\n.strong { color: #F0FFFC; font-size: 17; font-weight: 600; }\n.section { color: #162F31; font-size: 20; font-weight: 700; }\n.sheet { background-color: #FFFFFF; border-width: 0; border-radius: 18; }\n.key { color: #516561; font-size: 15; }\n.value { color: #162F31; font-size: 18; font-weight: 600; }\n.rule { background-color: #E4EDE7; border-width: 0; }\n.primary { background-color: #106A5E; color: #FFFFFF; border-width: 0; border-radius: 13; font-size: 16; font-weight: 600; }\n.primary:pressed { background-color: #10433D; }\n.secondary { background-color: #D8E9E3; color: #10584E; border-width: 0; border-radius: 13; font-size: 16; font-weight: 600; }\n.secondary:pressed { background-color: #BCDAD2; }\n.switch { background-color: #E5F2EC; color: #12675D; border-width: 0; border-radius: 10; font-size: 14; font-weight: 600; }\n.switch:pressed { background-color: #CFEBDE; }\r\n"
+
+窗口 主界面 {
+    标题: "Android 系统内存"
+    宽: 450
+    高: 680
+    布局: "anchor"
+    样式 {
+        background-color: "#F0F5F2"
+    }
+
+    label 品牌 {
+        左: 24, 顶: 18, 宽: 100, 高: 25
+        类: "brand"
+        文本: "OpenEasy"
+        align: "left"
+        样式 {
+            top: 18
+            left: 24
+        }
+    }
+    label 技术栈 {
+        左: 246, 顶: 18, 宽: 180, 高: 25
+        类: "tag"
+        文本: "Java  +  Kotlin"
+        align: "right"
+        样式 {
+            top: 18
+            right: 24
+        }
+    }
+    label 页面标题 {
+        左: 23, 顶: 49, 宽: 404, 高: 44
+        类: "heading"
+        文本: "系统内存"
+        align: "left"
+        样式 {
+            top: 49
+            left: 23
+            right: 23
+        }
+    }
+    container 内存概览 {
+        左: 20, 顶: 110, 宽: 410, 高: 221
+        类: "card"
+        布局: "anchor"
+        样式 {
+            top: 110
+            left: 20
+            right: 20
+        }
+
+        label 可用说明 {
+            左: 20, 顶: 17, 宽: 100, 高: 28
+            类: "caption"
+            文本: "可用内存"
+            align: "left"
+            样式 {
+                top: 17
+                left: 20
+            }
+        }
+        label 采样状态 {
+            左: 270, 顶: 17, 宽: 120, 高: 28
+            类: "status"
+            文本: "等待采样"
+            align: "right"
+            样式 {
+                top: 17
+                right: 20
+            }
+        }
+        label 可用数值 {
+            左: 18, 顶: 47, 宽: 374, 高: 56
+            类: "hero"
+            文本: "— MiB"
+            align: "left"
+            样式 {
+                top: 47
+                left: 18
+                right: 18
+            }
+        }
+        progress_bar 可用比例 {
+            左: 20, 顶: 117, 宽: 370, 高: 10
+            类: "bar"
+            value: 0
+            样式 {
+                top: 117
+                left: 20
+                right: 20
+            }
+        }
+        label 已用说明 {
+            左: 20, 顶: 145, 宽: 96, 高: 25
+            类: "light"
+            文本: "已用"
+            align: "left"
+            样式 {
+                top: 145
+                left: 20
+            }
+        }
+        label 总量说明 {
+            左: 294, 顶: 145, 宽: 96, 高: 25
+            类: "light"
+            文本: "总计"
+            align: "right"
+            样式 {
+                top: 145
+                right: 20
+            }
+        }
+        label 已用数值 {
+            左: 20, 顶: 170, 宽: 118, 高: 30
+            类: "strong"
+            文本: "— MiB"
+            align: "left"
+            样式 {
+                top: 170
+                left: 20
+            }
+        }
+        label 总量数值 {
+            左: 272, 顶: 170, 宽: 118, 高: 30
+            类: "strong"
+            文本: "— MiB"
+            align: "right"
+            样式 {
+                top: 170
+                right: 20
+            }
+        }
+    }
+    label 采样说明 {
+        左: 24, 顶: 354, 宽: 402, 高: 32
+        类: "section"
+        文本: "采样记录"
+        align: "left"
+        样式 {
+            top: 354
+            left: 24
+            right: 24
+        }
+    }
+    container 采样面板 {
+        左: 20, 顶: 399, 宽: 410, 高: 147
+        类: "sheet"
+        布局: "anchor"
+        样式 {
+            top: 399
+            left: 20
+            right: 20
+        }
+
+        label 次数说明 {
+            左: 18, 顶: 15, 宽: 100, 高: 36
+            类: "key"
+            文本: "累计采样"
+            align: "left"
+            样式 {
+                top: 15
+                left: 18
+            }
+        }
+        label 次数数值 {
+            左: 150, 顶: 15, 宽: 242, 高: 36
+            类: "value"
+            文本: "0 次"
+            align: "right"
+            样式 {
+                top: 15
+                left: 150
+                right: 18
+            }
+        }
+        container 分隔线 {
+            左: 18, 顶: 66, 宽: 374, 高: 1
+            类: "rule"
+            布局: "anchor"
+            样式 {
+                top: 66
+                left: 18
+                right: 18
+            }
+        }
+        label 间隔说明 {
+            左: 18, 顶: 79, 宽: 102, 高: 24
+            类: "key"
+            文本: "采样间隔"
+            align: "left"
+            样式 {
+                top: 79
+                left: 18
+            }
+        }
+        label 间隔数值 {
+            左: 18, 顶: 103, 宽: 116, 高: 30
+            类: "value"
+            文本: "— ms"
+            align: "left"
+            样式 {
+                top: 103
+                left: 18
+            }
+        }
+        button 切换间隔 {
+            左: 268, 顶: 85, 宽: 124, 高: 44
+            类: "switch"
+            文本: "改为 500 ms"
+            样式 {
+                top: 85
+                right: 18
+            }
+        }
+    }
+    container 操作区 {
+        左: 20, 顶: 567, 宽: 410, 高: 54
+        类: "actions"
+        布局: "row"
+        样式 {
+            top: 567
+            left: 20
+            right: 20
+            gap: 12
+        }
+
+        button 暂停 {
+            左: 0, 顶: 0, 宽: 199, 高: 54
+            类: "secondary"
+            文本: "暂停"
+            样式 {
+                flex-grow: 1
+                height: 54
+            }
+        }
+        button 继续 {
+            左: 211, 顶: 0, 宽: 199, 高: 54
+            类: "primary"
+            文本: "继续"
+            样式 {
+                flex-grow: 1
+                height: 54
+            }
+        }
+    }
+}

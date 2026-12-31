@@ -1,0 +1,30 @@
+{
+  "standard": "e26",
+  "name": "ESpeechEngine 语音示例",
+  "target": "WinForm",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "_启动窗口"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "ESpeechEngine",
+      "guid": "4AA6F3ADE9264fbe8B618A1FCD60364F",
+      "minVersion": "2.0"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "description": "演示输出一段语音到 WAV 文件。"
+  }
+}

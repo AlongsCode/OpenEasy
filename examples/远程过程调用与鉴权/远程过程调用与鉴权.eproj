@@ -1,0 +1,27 @@
+{
+  "standard": "e26",
+  "name": "ERPC_v21现代协程与声明式RPC演示",
+  "target": "WinConsole",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "subprogram": "_启动子程序"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "Exmlrpc",
+      "guid": "A36CFD538657479eBD7C0D287BBB3D95",
+      "minVersion": "2.1"
+    },
+    {
+      "stem": "win32",
+      "guid": "207b557719734aceb6554da832b44d7e",
+      "minVersion": "1.0"
+    }
+  ]
+}

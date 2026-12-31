@@ -38,7 +38,7 @@ def smoke(setup, without_migration):
         system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
         env["PATH"] = f"{system_root}\\System32;{system_root}"
         cli = target / "easycl/easycl.exe"
-        sample = target / "examples/全平台-计数器.e"
+        sample = target / "examples/全平台-计数器/全平台-计数器.eproj"
         subprocess.run([cli, "check", sample, "--x64"], check=True, cwd=target, env=env)
         manager = target / "tools/easy_toolchain.exe"
         def check_tools(platform):

@@ -1,0 +1,44 @@
+@后端: algui
+@程序集: 页面程序集_景点页
+@样式: ".kicker {font-size: 15; color: #087e72; font-weight: 700;}\n.title {font-size: 29; font-weight: 700; color: #183644;}\n.heading {font-size: 21; font-weight: 700; color: #183644;}\n.note {font-size: 15; color: #4c6167;}\n.go {font-size: 16; font-weight: 700; background-color: #08695e; color: #ffffff; border-radius: 9;}\n.back {font-size: 15; background-color: #e2f3ed; color: #06594e; border-radius: 9;}"
+
+页面 景点页 {
+    标题: "周末旅行手册"
+    宽: 400
+    高: 478
+    布局: "anchor"
+
+    label 标题栏 {
+        左: 24, 顶: 19, 宽: 352, 高: 46
+        文本: "京都"
+        类: "title"
+        样式 {
+            left: 24
+            right: 24
+            top: 19
+        }
+    }
+    label 标记 {
+        左: 24, 顶: 80, 宽: 352, 高: 34
+        文本: "02    /    景点"
+        类: "kicker"
+        样式 {
+            left: 24
+            right: 24
+            top: 80
+        }
+    }
+    page_host 景点导航 {
+        左: 0, 顶: 124, 宽: 400, 高: 354
+        初始页面: "概览页"
+        transition: "slide"
+        swipeBack: 真
+        duration: 195
+        样式 {
+            left: 0
+            right: 0
+            top: 124
+            bottom: 0
+        }
+    }
+}

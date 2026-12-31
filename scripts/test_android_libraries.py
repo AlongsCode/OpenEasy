@@ -86,7 +86,9 @@ def main():
         return
     for stem, expected in (("linux_support_demo", SUPPORT_EXPECTED),
                            ("erpc_modern_demo", b"ERPC_MODERN_V21_ALL_PASS")):
-        project = package / "examples" / EXAMPLES[stem]
+        require(stem in EXAMPLES, f"missing example key: {stem}")
+        project = package / "examples" / Path(EXAMPLES[stem])
+        require(project.is_file(), f"missing example project: {project}")
         name, raw = android_output(package, args.device, project)
         ok = raw == expected if stem == "linux_support_demo" else raw.rstrip().endswith(expected)
         require(ok, f"{name} {project.name}: {raw[-500:]!r}")

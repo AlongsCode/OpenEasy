@@ -1,0 +1,41 @@
+@后端: algui
+@程序集: 页面程序集_目的地页
+@样式: ".kicker {font-size: 15; color: #087e72; font-weight: 700;}\n.title {font-size: 29; font-weight: 700; color: #183644;}\n.heading {font-size: 21; font-weight: 700; color: #183644;}\n.note {font-size: 15; color: #4c6167;}\n.go {font-size: 16; font-weight: 700; background-color: #08695e; color: #ffffff; border-radius: 9;}\n.back {font-size: 15; background-color: #e2f3ed; color: #06594e; border-radius: 9;}"
+
+页面 目的地页 {
+    标题: "周末旅行手册"
+    宽: 400
+    高: 478
+    布局: "anchor"
+
+    label 标题栏 {
+        左: 24, 顶: 26, 宽: 352, 高: 47
+        文本: "选择目的地"
+        类: "title"
+        样式 {
+            left: 24
+            right: 24
+            top: 26
+        }
+    }
+    label 提示 {
+        左: 24, 顶: 85, 宽: 352, 高: 34
+        文本: "京都  ·  两日散步计划"
+        类: "note"
+        样式 {
+            left: 24
+            right: 24
+            top: 85
+        }
+    }
+    button 城市按钮 {
+        左: 24, 顶: 153, 宽: 352, 高: 46
+        文本: "前往京都"
+        类: "go"
+        样式 {
+            left: 24
+            right: 24
+            top: 153
+        }
+    }
+}

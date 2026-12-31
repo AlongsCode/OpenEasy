@@ -1,0 +1,27 @@
+{
+  "standard": "e26",
+  "name": "相机与扫码",
+  "target": "UniversalApp",
+  "version": {
+    "major": 1,
+    "minor": 0,
+    "build": 0,
+    "revision": 0
+  },
+  "entry": {
+    "window": "主界面"
+  },
+  "libraries": [
+    "ert",
+    {
+      "stem": "algui",
+      "guid": "3b5158792b1848d5ac8e6c358753ddd6",
+      "minVersion": "1.0"
+    },
+    {
+      "stem": "android_media",
+      "guid": "37c75e39d88147c6ad1ac8b124683361",
+      "minVersion": "1.0"
+    }
+  ]
+}

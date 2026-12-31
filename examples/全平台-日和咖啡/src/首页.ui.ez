@@ -1,0 +1,139 @@
+@后端: algui
+@程序集: 页面程序集_首页
+@样式: ".brand { color:#38261E; font-size:22; font-weight:700; }\n.heading { color:#38261E; font-size:29; font-weight:700; }\n.tag { color:#AE421E; font-size:13; font-weight:700; }\n.muted { color:#735849; font-size:15; }\n.online { color:#426239; font-size:14; font-weight:600; }\n.rule { background-color:#EADCCB; }\n.primary { background-color:#D94819; color:#FFFFFF; border-radius:14; font-size:18; font-weight:700; }\n.primary:hover { background-color:#BF3812; }\n.primary:pressed { background-color:#A73111; }\n.secondary { background-color:#F9E8D4; color:#7A341B; border-radius:14; font-size:16; font-weight:600; }\n.secondary:hover, .step:hover, .option:hover, .back:hover { background-color:#F7D8B6; }"
+
+页面 首页 {
+    标题: "首页"
+    宽: 450
+    高: 680
+    布局: "anchor"
+    样式 {
+        background-color: "#FFF9F0"
+    }
+
+    scroll_view 滚动区 {
+        左: 45, 顶: 27, 宽: 360, 高: 626
+        可视: 真
+        样式 {
+            content-height: 626
+            anchor-x: 0.5
+            anchor-y: 0.5
+            width: 360
+            height: "96%"
+            max-height: 626
+            background-color: "#FFF9F0"
+            border-width: 0
+        }
+
+        container 版面 {
+            左: 12, 顶: 0, 宽: 336, 高: 626
+            布局: "anchor"
+            可视: 真
+            样式 {}
+
+            paint_box 店标 {
+                左: 0, 顶: 0, 宽: 46, 高: 42
+                文本: ""
+                样式 {
+                    top: 0
+                    left: 0
+                    background-color: "#FFF9F0"
+                    border-width: 0
+                }
+            }
+            label 店名 {
+                左: 54, 顶: 0, 宽: 147, 高: 42
+                文本: "日和咖啡"
+                align: "left"
+                类: "brand"
+                样式 {
+                    top: 0
+                    left: 54
+                }
+            }
+            label 营业状态 {
+                左: 239, 顶: 4, 宽: 97, 高: 34
+                文本: "●  营业中"
+                align: "right"
+                类: "online"
+                样式 {
+                    top: 4
+                    right: 0
+                }
+            }
+            container 首页分隔 {
+                左: 0, 顶: 63, 宽: 336, 高: 1
+                布局: "anchor"
+                类: "rule"
+                样式 {
+                    top: 63
+                    left: 0
+                    right: 0
+                }
+            }
+            label 本期推荐 {
+                左: 0, 顶: 89, 宽: 336, 高: 26
+                文本: "本 月 特 调     /     SPECIAL"
+                align: "center"
+                类: "tag"
+                样式 {
+                    top: 89
+                    left: 0
+                    right: 0
+                }
+            }
+            paint_box 本期插图 {
+                左: 51, 顶: 128, 宽: 234, 高: 234
+                文本: ""
+                样式 {
+                    top: 128
+                    anchor-x: 0.5
+                    background-color: "#FFF9F0"
+                    border-width: 0
+                }
+            }
+            label 本期品名 {
+                左: 0, 顶: 380, 宽: 336, 高: 42
+                文本: "海盐焦糖拿铁"
+                align: "center"
+                类: "heading"
+                样式 {
+                    top: 380
+                    left: 0
+                    right: 0
+                }
+            }
+            label 本期风味 {
+                左: 0, 顶: 433, 宽: 336, 高: 28
+                文本: "焦糖的甜，海盐的咸，配一份浓缩。"
+                align: "center"
+                类: "muted"
+                样式 {
+                    top: 433
+                    left: 0
+                    right: 0
+                }
+            }
+            button 浏览菜单 {
+                左: 0, 顶: 501, 宽: 336, 高: 54
+                文本: "浏览菜单     →"
+                类: "primary"
+                样式 {
+                    top: 501
+                    left: 0
+                    right: 0
+                }
+            }
+            button 直接选购 {
+                左: 0, 顶: 571, 宽: 336, 高: 51
+                文本: "选这杯     ·     ¥ 28"
+                类: "secondary"
+                样式 {
+                    top: 571
+                    left: 0
+                    right: 0
+                }
+            }
+        }
+    }
+}

@@ -432,14 +432,22 @@ foreach ($lib in $thirdrt.android) {
     [IO.File]::WriteAllText("$dir\native.cpp", $record, $utf8)
 }
 
-$exampleNames = @{}
-foreach ($sample in $thirdrt.examples.PSObject.Properties) {
-    $name = $sample.Value
-    if (!$name -or [IO.Path]::GetFileName($name) -ne $name -or $exampleNames.ContainsKey($name)) {
-        throw "Invalid or duplicate example filename: $name"
+$examplesBinDir = Join-Path $BinDir 'examples'
+if (Test-Path -LiteralPath $examplesBinDir -PathType Container) {
+    Get-ChildItem -LiteralPath $examplesBinDir -Force | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force
     }
-    $exampleNames[$name] = $true
-    Copy-Artifact "$repoRoot\$($sample.Name)" "examples\$name"
+}
+$exampleNames = @{}
+if ($thirdrt.examples) {
+    foreach ($sample in $thirdrt.examples.PSObject.Properties) {
+        $name = $sample.Value
+        if (!$name -or [IO.Path]::GetFileName($name) -ne $name -or $exampleNames.ContainsKey($name)) {
+            throw "Invalid or duplicate example filename: $name"
+        }
+        $exampleNames[$name] = $true
+        Copy-Artifact "$repoRoot\$($sample.Name)" "examples\$name"
+    }
 }
 if ($thirdrt.example_projects) {
     foreach ($sample in $thirdrt.example_projects.PSObject.Properties) {
@@ -479,8 +487,8 @@ if ($thirdrt.example_dirs) {
         Get-ChildItem -LiteralPath $dirBase -Recurse -File | ForEach-Object {
             $rel = $_.FullName.Substring($dirBase.Length).TrimStart('\','/')
             $relNorm = $rel.Replace('\', '/')
-            if ($relNorm -match '(^|/)(\.easy|\.openeasy_backup|debug_out|logs|out|build|target)(/|$)' -or
-                $relNorm -match '\.(bak|exe|pdb|obj|lib|db|sqlite|sqlite3|log)$') {
+            if ($relNorm -match '(^|/)(\.easy|\.openeasy_backup|debug_out|logs|out|out_[^/]+|build|target)(/|$)' -or
+                $relNorm -match '\.(bak|exe|pdb|obj|lib|db|sqlite|sqlite3|log|ets)$') {
                 return
             }
             Copy-Artifact $_.FullName "examples\$dirName\$rel"

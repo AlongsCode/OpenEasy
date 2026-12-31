@@ -1,0 +1,192 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式: ".title { color: #123335; font-size: 28; font-weight: 700; }\n.note { color: #506A6B; font-size: 15; }\n.heading { color: #163639; font-size: 18; font-weight: 700; }\n.meta { color: #006E62; font-size: 14; }\n.primary { background-color: #006D61; color: #FFFFFF; border-radius: 13; font-size: 18; font-weight: 700; border-width: 0; }\n.secondary { background-color: #D5EDE7; color: #075349; border-radius: 12; font-size: 16; font-weight: 700; border-width: 0; }\n.card { background-color: #FFFFFF; border-width: 0; border-radius: 17; }\n.soft { background-color: #ECF3F2; color: #24494A; border-radius: 10; font-size: 16; border-width: 0; }\n.dark { background-color: #173F41; color: #FFFFFF; font-size: 16; font-weight: 700; border-width: 0; border-radius: 12; }\n.input { background-color: #FFFFFF; color: #173A3B; font-size: 16; border-color: #D4E3E1; border-width: 1; border-radius: 13; padding: 12; }\n.privacy { color: #586F70; font-size: 13; }\n"
+
+窗口 主界面 {
+    标题: "相机与扫码"
+    宽: 450
+    高: 700
+    布局: "anchor"
+    样式 {
+        background-color: "#F2F6F6"
+    }
+
+    label 页标题 {
+        左: 21, 顶: 18, 宽: 408, 高: 46
+        类: "title"
+        文本: "相机与扫码"
+        align: "left"
+        样式 {
+            top: 18
+            left: 21
+            right: 21
+        }
+    }
+    label 说明 {
+        左: 23, 顶: 65, 宽: 404, 高: 25
+        类: "note"
+        文本: "用相机扫描条码，或从图片中识别二维码。"
+        align: "left"
+        样式 {
+            top: 65
+            left: 23
+            right: 23
+        }
+    }
+    button 扫码按钮 {
+        左: 20, 顶: 109, 宽: 410, 高: 54
+        类: "primary"
+        文本: "打开相机扫码"
+        样式 {
+            top: 109
+            left: 20
+            right: 20
+        }
+    }
+    container 选取方式 {
+        左: 20, 顶: 175, 宽: 410, 高: 48
+        类: "row"
+        布局: "row"
+        样式 {
+            top: 175
+            left: 20
+            right: 20
+            gap: 12
+        }
+
+        button 拍照按钮 {
+            左: 0, 顶: 0, 宽: 199, 高: 48
+            类: "secondary"
+            文本: "拍照"
+            样式 {
+                flex-grow: 1
+                height: 48
+            }
+        }
+        button 选择图片按钮 {
+            左: 195, 顶: 0, 宽: 199, 高: 48
+            类: "secondary"
+            文本: "选择图片"
+            样式 {
+                flex-grow: 1
+                height: 48
+            }
+        }
+    }
+    container 图片卡片 {
+        左: 20, 顶: 244, 宽: 410, 高: 197
+        类: "card"
+        布局: "anchor"
+        样式 {
+            top: 244
+            left: 20
+            right: 20
+        }
+
+        label 图片标题 {
+            左: 16, 顶: 10, 宽: 112, 高: 34
+            类: "heading"
+            文本: "当前图片"
+            align: "left"
+            样式 {
+                top: 10
+                left: 16
+            }
+        }
+        label 尺寸 {
+            左: 134, 顶: 10, 宽: 258, 高: 34
+            类: "meta"
+            文本: "尚未选择"
+            align: "right"
+            样式 {
+                top: 10
+                left: 134
+                right: 18
+            }
+        }
+        container 图片操作 {
+            左: 16, 顶: 55, 宽: 378, 高: 48
+            类: "row"
+            布局: "row"
+            样式 {
+                top: 55
+                left: 16
+                right: 16
+                gap: 12
+            }
+
+            button 预览图片按钮 {
+                左: 0, 顶: 0, 宽: 183, 高: 48
+                类: "soft"
+                文本: "预览图片"
+                样式 {
+                    flex-grow: 1
+                    height: 48
+                }
+            }
+            button 最近图片按钮 {
+                左: 195, 顶: 0, 宽: 183, 高: 48
+                类: "soft"
+                文本: "最近图片"
+                样式 {
+                    flex-grow: 1
+                    height: 48
+                }
+            }
+        }
+        button 识别按钮 {
+            左: 16, 顶: 119, 宽: 378, 高: 56
+            类: "dark"
+            文本: "识别图中二维码"
+            样式 {
+                top: 119
+                left: 16
+                right: 16
+            }
+        }
+    }
+    label 结果标题 {
+        左: 22, 顶: 457, 宽: 128, 高: 36
+        类: "heading"
+        文本: "操作结果"
+        align: "left"
+        样式 {
+            top: 457
+            left: 22
+        }
+    }
+    label 状态 {
+        左: 155, 顶: 457, 宽: 271, 高: 36
+        类: "meta"
+        文本: "等待操作"
+        align: "right"
+        样式 {
+            top: 457
+            left: 155
+            right: 24
+        }
+    }
+    edit_box 结果框 {
+        左: 20, 顶: 504, 宽: 410, 高: 96
+        类: "input"
+        文本: ""
+        样式 {
+            top: 504
+            left: 20
+            right: 20
+            placeholder: "识别内容会显示在这里"
+            multiline: 1
+        }
+    }
+    label 提示 {
+        左: 14, 顶: 610, 宽: 422, 高: 35
+        类: "privacy"
+        文本: "图片仅在本机处理，拍照文件保存在应用缓存中。"
+        align: "center"
+        样式 {
+            top: 610
+            left: 14
+            right: 14
+        }
+    }
+}

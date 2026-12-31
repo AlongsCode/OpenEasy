@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "openeasy-bindgen"
+version = "0.1.0"
+edition = "2021"
+description = "OpenEasy automatic AAR (Android) and HAR (HarmonyOS) thin-wrapper binding generator"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "openeasy_bindgen"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openeasy-bindgen"
+path = "src/main.rs"
+
+[dependencies]

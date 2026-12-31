@@ -228,6 +228,9 @@ struct IdeGeneralSettings {
     bool        light_theme = false;                      // 界面明暗主题（false = VS 2026 暗色，true = VS 2026 亮色）
     bool        light_theme_explicit = false;             // settings.json 中是否显式保存过 ui.lightTheme
     bool        onboarding_done = false;                  // 首次启动视觉风格与主题引导是否已完成（ui.onboardingDone）
+    bool        show_splash_screen = true;                // 启动时显示品牌缓动闪屏（ui.showSplashScreen）
+    bool        show_start_window = true;                 // 无工程启动时显示独立开始与创建向导窗（ui.showStartWindow）
+    std::vector<std::string> recent_templates;            // 最近使用的工程模板键列表（ui.recentTemplates，最多 8 条）
     bool        dsl_source_collapsed = false;             // .ui.ez 源码侧栏是否收起（跨启动记住）
     std::string toolbox_view_mode = "list";               // 窗口组件箱视图："list" / "icon" / "tile"
     std::string tree_icon_style = "classic";              // 程序树与页签图标风格："classic" (彩色经典默认) / "phosphor" (单色线框)
@@ -337,6 +340,11 @@ bool save_ide_recent_files(const std::vector<std::string>& files,
 std::vector<std::string> record_ide_recent_file(const std::string& file_path_utf8,
                                                 size_t max_entries = 10,
                                                 const std::string& path_override_utf8 = {});
+
+// 记录最近使用的工程模板键（如 "WinForm" / "AndroidNativeApp"，去重并置顶，最多保留 max_entries 项）
+void record_ide_recent_template(IdeGeneralSettings& settings,
+                                std::string_view template_key,
+                                size_t max_entries = 8);
 
 // 本地只读 SHA-256 支持库元数据缓存（避免冷启动扫描 lib/ 时执行任何未授权 .fne 代码）
 struct IdeLibCacheEntry {

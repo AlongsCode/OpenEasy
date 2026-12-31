@@ -52,14 +52,20 @@ enum class FileType : u32 {
 };
 
 enum class CompileTarget : u32 {
-    WindowsForm    = 0u,
-    WindowsConsole = 1u,
-    WindowsDll     = 2u,
-    WindowsModule  = 1000u,
-    LinuxConsole   = 10000u,
-    LinuxModule    = 11000u,
-    UniversalApp   = 20000u, // AlGUI，运行平台由本次构建目标指定
+    WindowsForm      = 0u,
+    WindowsConsole   = 1u,
+    WindowsDll       = 2u,
+    WindowsModule    = 1000u,
+    LinuxConsole     = 10000u,
+    LinuxModule      = 11000u,
+    UniversalApp     = 20000u, // AlGUI，运行平台由本次构建目标指定
+    AndroidNativeApp = 30001u, // 安卓原生程序 (实验性)
+    HarmonyNativeApp = 30002u, // 鸿蒙原生程序 (实验性)
 };
+
+[[nodiscard]] inline constexpr bool IsMobileNativeTarget(CompileTarget t) noexcept {
+    return t == CompileTarget::AndroidNativeApp || t == CompileTarget::HarmonyNativeApp;
+}
 
 struct SystemInfo {
     u16 major = 5;

@@ -1,0 +1,55 @@
+.版本 2
+.支持库声明 androidx_math, "androidx.core", "安卓", "0.0.0"
+; 由 openeasy-bindgen 自动生成 — 零反射直调绑定声明（供易镜 IDE 补全与 openeasy-mobilec 类型检查）
+; 绑定包名: com.openeasy.mobile.bindings | 绑定对象: AndroidxMathThinBinding
+; 原始库路径: C:/Users/Along/.gradle/caches/modules-2/files-2.1/androidx.core/core/1.15.0/e8d4c7eeed12403fdd2d5ef29a00ebe946d530d6/core-1.15.0.aar
+
+.类 MathUtils, "androidx.core.math.MathUtils", 类
+    .方法 addExact, 整数型, 静态, "androidx.core.math.MathUtils.addExact"
+        .参数 arg0, 整数型
+        .参数 arg1, 整数型
+    .方法 addExact, 长整数型, 静态, "androidx.core.math.MathUtils.addExact"
+        .参数 arg0, 长整数型
+        .参数 arg1, 长整数型
+    .方法 clamp, 双精度小数型, 静态, "androidx.core.math.MathUtils.clamp"
+        .参数 arg0, 双精度小数型
+        .参数 arg1, 双精度小数型
+        .参数 arg2, 双精度小数型
+    .方法 clamp, 小数型, 静态, "androidx.core.math.MathUtils.clamp"
+        .参数 arg0, 小数型
+        .参数 arg1, 小数型
+        .参数 arg2, 小数型
+    .方法 clamp, 整数型, 静态, "androidx.core.math.MathUtils.clamp"
+        .参数 arg0, 整数型
+        .参数 arg1, 整数型
+        .参数 arg2, 整数型
+    .方法 clamp, 长整数型, 静态, "androidx.core.math.MathUtils.clamp"
+        .参数 arg0, 长整数型
+        .参数 arg1, 长整数型
+        .参数 arg2, 长整数型
+    .方法 decrementExact, 整数型, 静态, "androidx.core.math.MathUtils.decrementExact"
+        .参数 arg0, 整数型
+    .方法 decrementExact, 长整数型, 静态, "androidx.core.math.MathUtils.decrementExact"
+        .参数 arg0, 长整数型
+    .方法 incrementExact, 整数型, 静态, "androidx.core.math.MathUtils.incrementExact"
+        .参数 arg0, 整数型
+    .方法 incrementExact, 长整数型, 静态, "androidx.core.math.MathUtils.incrementExact"
+        .参数 arg0, 长整数型
+    .方法 multiplyExact, 整数型, 静态, "androidx.core.math.MathUtils.multiplyExact"
+        .参数 arg0, 整数型
+        .参数 arg1, 整数型
+    .方法 multiplyExact, 长整数型, 静态, "androidx.core.math.MathUtils.multiplyExact"
+        .参数 arg0, 长整数型
+        .参数 arg1, 长整数型
+    .方法 negateExact, 整数型, 静态, "androidx.core.math.MathUtils.negateExact"
+        .参数 arg0, 整数型
+    .方法 negateExact, 长整数型, 静态, "androidx.core.math.MathUtils.negateExact"
+        .参数 arg0, 长整数型
+    .方法 subtractExact, 整数型, 静态, "androidx.core.math.MathUtils.subtractExact"
+        .参数 arg0, 整数型
+        .参数 arg1, 整数型
+    .方法 subtractExact, 长整数型, 静态, "androidx.core.math.MathUtils.subtractExact"
+        .参数 arg0, 长整数型
+        .参数 arg1, 长整数型
+    .方法 toIntExact, 整数型, 静态, "androidx.core.math.MathUtils.toIntExact"
+        .参数 arg0, 长整数型

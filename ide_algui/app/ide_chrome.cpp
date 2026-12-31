@@ -2454,6 +2454,14 @@ void prompt_and_build_project(IdeApp& app, core::BuildMode mode, int arch_overri
         title = "生成 Android 调试安装包";
         filters = "Android 安装包 (*.apk)|*.apk";
         default_ext = "apk";
+    } else if (tgt == CT::AndroidNativeApp) {
+        title = "编译安卓原生源码 (.kt)";
+        filters = "Kotlin Jetpack Compose 源码 (*.kt)|*.kt|所有文件 (*.*)|*.*";
+        default_ext = "kt";
+    } else if (tgt == CT::HarmonyNativeApp) {
+        title = "编译鸿蒙原生源码 (.ets)";
+        filters = "ArkTS/ArkUI 源码 (*.ets)|*.ets|所有文件 (*.*)|*.*";
+        default_ext = "ets";
     } else if (want_linux_x64) {
         title = "交叉编译输出 (Linux x64 ELF)";
         filters = "Linux 可执行文件 (*)|*|所有文件 (*.*)|*.*";
@@ -3260,6 +3268,10 @@ static constexpr WelcomeTplItem kWelcomeTpls[] = {
 #endif
     {3, "全平台程序", "创建空白主窗口。使用 AlGUI 设计界面，可编译为 Windows、Linux 或 Android 应用。",
      CompIcon::FormFile, core::ProjectTemplateKind::UniversalApp},
+    {4, "安卓原生程序 (实验性)", "创建基于 Kotlin Jetpack Compose 与 Rust MiniERT 的安卓原生工程（e26 统一 *.ui.ez 语法，支持 .aar 自动薄封装）。",
+     CompIcon::FormFile, core::ProjectTemplateKind::AndroidNativeApp},
+    {4, "鸿蒙原生程序 (实验性)", "创建基于 HarmonyOS NEXT 严格 ArkTS/ArkUI 与 Rust MiniERT 的鸿蒙原生工程（e26 统一 *.ui.ez 语法，支持 .har 自动薄封装）。",
+     CompIcon::FormFile, core::ProjectTemplateKind::HarmonyNativeApp},
 };
 
 static const char* welcome_tpl_desc_text(const IdeApp& app, const WelcomeTplItem& item) {
@@ -3635,6 +3647,7 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             app.welcome_cats.add(r_all, "Windows 程序", CompIcon::CodeFile);
 #endif
             app.welcome_cats.add(r_all, "全平台程序", CompIcon::FormFile);
+            app.welcome_cats.add(r_all, "移动原生程序 (实验性)", CompIcon::FormFile);
         }
         if (app.welcome_cat_tree) {
             alg_item_model m{};
@@ -3657,9 +3670,9 @@ void build_ide(IdeApp& app, bool start_code, bool start_icon_mode, bool start_li
             algui::ListView(app.welcome_tpl)
                 .columns(col_w, col_t, 1)
                 .view_mode(ALG_LIST_VIEW_ICON)
-                .tile_size(134.0f, 74.0f)
-                .icon_size(22.0f)
-                .item_gap(8.0f);
+                .tile_size(146.0f, 66.0f)
+                .icon_size(20.0f)
+                .item_gap(6.0f);
             algui_list_view_on_select(app.welcome_tpl, [](alg_widget, int32_t row, void* u) {
                 auto& a = *static_cast<IdeApp*>(u);
                 if (a.welcome_tpl_desc && row >= 0 &&

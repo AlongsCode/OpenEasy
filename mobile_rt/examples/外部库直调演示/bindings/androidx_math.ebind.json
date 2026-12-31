@@ -1,0 +1,579 @@
+{
+  "schemaVersion": "1.0",
+  "name": "androidx_math",
+  "packageName": "androidx.core",
+  "bindingPackage": "com.openeasy.mobile.bindings",
+  "bindingObjectName": "AndroidxMathThinBinding",
+  "version": null,
+  "platform": "android",
+  "source": "C:/Users/Along/.gradle/caches/modules-2/files-2.1/androidx.core/core/1.15.0/e8d4c7eeed12403fdd2d5ef29a00ebe946d530d6/core-1.15.0.aar",
+  "summary": {
+    "classCount": 1,
+    "methodCount": 17
+  },
+  "classes": [
+    {
+      "name": "MathUtils",
+      "qualifiedName": "androidx.core.math.MathUtils",
+      "modulePath": null,
+      "kind": "class",
+      "superClass": null,
+      "interfaces": [],
+      "isAbstract": false,
+      "typeParams": [],
+      "methods": [
+        {
+          "name": "addExact",
+          "openEasyName": "MathUtils_addExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "整数型",
+          "canonicalReturnType": "int",
+          "returnNullable": false,
+          "nativeReturnType": "I",
+          "nativeSignature": "(II)I",
+          "directCallPath": "androidx.core.math.MathUtils.addExact"
+        },
+        {
+          "name": "addExact",
+          "openEasyName": "MathUtils_addExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "长整数型",
+          "canonicalReturnType": "long",
+          "returnNullable": false,
+          "nativeReturnType": "J",
+          "nativeSignature": "(JJ)J",
+          "directCallPath": "androidx.core.math.MathUtils.addExact"
+        },
+        {
+          "name": "clamp",
+          "openEasyName": "MathUtils_clamp",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "双精度小数型",
+              "canonicalType": "double",
+              "nativeType": "D",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "双精度小数型",
+              "canonicalType": "double",
+              "nativeType": "D",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg2",
+              "type": "双精度小数型",
+              "canonicalType": "double",
+              "nativeType": "D",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "双精度小数型",
+          "canonicalReturnType": "double",
+          "returnNullable": false,
+          "nativeReturnType": "D",
+          "nativeSignature": "(DDD)D",
+          "directCallPath": "androidx.core.math.MathUtils.clamp"
+        },
+        {
+          "name": "clamp",
+          "openEasyName": "MathUtils_clamp",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "小数型",
+              "canonicalType": "float",
+              "nativeType": "F",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "小数型",
+              "canonicalType": "float",
+              "nativeType": "F",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg2",
+              "type": "小数型",
+              "canonicalType": "float",
+              "nativeType": "F",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "小数型",
+          "canonicalReturnType": "float",
+          "returnNullable": false,
+          "nativeReturnType": "F",
+          "nativeSignature": "(FFF)F",
+          "directCallPath": "androidx.core.math.MathUtils.clamp"
+        },
+        {
+          "name": "clamp",
+          "openEasyName": "MathUtils_clamp",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg2",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "整数型",
+          "canonicalReturnType": "int",
+          "returnNullable": false,
+          "nativeReturnType": "I",
+          "nativeSignature": "(III)I",
+          "directCallPath": "androidx.core.math.MathUtils.clamp"
+        },
+        {
+          "name": "clamp",
+          "openEasyName": "MathUtils_clamp",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg2",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "长整数型",
+          "canonicalReturnType": "long",
+          "returnNullable": false,
+          "nativeReturnType": "J",
+          "nativeSignature": "(JJJ)J",
+          "directCallPath": "androidx.core.math.MathUtils.clamp"
+        },
+        {
+          "name": "decrementExact",
+          "openEasyName": "MathUtils_decrementExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "整数型",
+          "canonicalReturnType": "int",
+          "returnNullable": false,
+          "nativeReturnType": "I",
+          "nativeSignature": "(I)I",
+          "directCallPath": "androidx.core.math.MathUtils.decrementExact"
+        },
+        {
+          "name": "decrementExact",
+          "openEasyName": "MathUtils_decrementExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "长整数型",
+          "canonicalReturnType": "long",
+          "returnNullable": false,
+          "nativeReturnType": "J",
+          "nativeSignature": "(J)J",
+          "directCallPath": "androidx.core.math.MathUtils.decrementExact"
+        },
+        {
+          "name": "incrementExact",
+          "openEasyName": "MathUtils_incrementExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "整数型",
+          "canonicalReturnType": "int",
+          "returnNullable": false,
+          "nativeReturnType": "I",
+          "nativeSignature": "(I)I",
+          "directCallPath": "androidx.core.math.MathUtils.incrementExact"
+        },
+        {
+          "name": "incrementExact",
+          "openEasyName": "MathUtils_incrementExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "长整数型",
+          "canonicalReturnType": "long",
+          "returnNullable": false,
+          "nativeReturnType": "J",
+          "nativeSignature": "(J)J",
+          "directCallPath": "androidx.core.math.MathUtils.incrementExact"
+        },
+        {
+          "name": "multiplyExact",
+          "openEasyName": "MathUtils_multiplyExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "整数型",
+          "canonicalReturnType": "int",
+          "returnNullable": false,
+          "nativeReturnType": "I",
+          "nativeSignature": "(II)I",
+          "directCallPath": "androidx.core.math.MathUtils.multiplyExact"
+        },
+        {
+          "name": "multiplyExact",
+          "openEasyName": "MathUtils_multiplyExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "长整数型",
+          "canonicalReturnType": "long",
+          "returnNullable": false,
+          "nativeReturnType": "J",
+          "nativeSignature": "(JJ)J",
+          "directCallPath": "androidx.core.math.MathUtils.multiplyExact"
+        },
+        {
+          "name": "negateExact",
+          "openEasyName": "MathUtils_negateExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "整数型",
+          "canonicalReturnType": "int",
+          "returnNullable": false,
+          "nativeReturnType": "I",
+          "nativeSignature": "(I)I",
+          "directCallPath": "androidx.core.math.MathUtils.negateExact"
+        },
+        {
+          "name": "negateExact",
+          "openEasyName": "MathUtils_negateExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "长整数型",
+          "canonicalReturnType": "long",
+          "returnNullable": false,
+          "nativeReturnType": "J",
+          "nativeSignature": "(J)J",
+          "directCallPath": "androidx.core.math.MathUtils.negateExact"
+        },
+        {
+          "name": "subtractExact",
+          "openEasyName": "MathUtils_subtractExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "整数型",
+              "canonicalType": "int",
+              "nativeType": "I",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "整数型",
+          "canonicalReturnType": "int",
+          "returnNullable": false,
+          "nativeReturnType": "I",
+          "nativeSignature": "(II)I",
+          "directCallPath": "androidx.core.math.MathUtils.subtractExact"
+        },
+        {
+          "name": "subtractExact",
+          "openEasyName": "MathUtils_subtractExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            },
+            {
+              "name": "arg1",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "长整数型",
+          "canonicalReturnType": "long",
+          "returnNullable": false,
+          "nativeReturnType": "J",
+          "nativeSignature": "(JJ)J",
+          "directCallPath": "androidx.core.math.MathUtils.subtractExact"
+        },
+        {
+          "name": "toIntExact",
+          "openEasyName": "MathUtils_toIntExact",
+          "isStatic": true,
+          "isConstructor": false,
+          "isAsync": false,
+          "typeParams": [],
+          "params": [
+            {
+              "name": "arg0",
+              "type": "长整数型",
+              "canonicalType": "long",
+              "nativeType": "J",
+              "optional": false,
+              "nullable": false,
+              "variadic": false
+            }
+          ],
+          "returnType": "整数型",
+          "canonicalReturnType": "int",
+          "returnNullable": false,
+          "nativeReturnType": "I",
+          "nativeSignature": "(J)I",
+          "directCallPath": "androidx.core.math.MathUtils.toIntExact"
+        }
+      ]
+    }
+  ]
+}

@@ -421,14 +421,14 @@ inline constexpr const char* kWelcomePanelJson = R"JSON({
           "type": "column",
           "class": "welcome-card",
           "children": [
-            { "type": "label", "class": "welcome-title", "text": ")JSON" OE_PRODUCT R"JSON(", "style": { "height": "30px" } },
+            { "type": "label", "class": "welcome-title", "text": ")JSON" OE_PRODUCT R"JSON(", "style": { "height": "26px" } },
             {
               "type": "row",
-              "style": { "height": "194px", "gap": "12px" },
+              "style": { "flex-grow": "2", "flex-shrink": "1", "flex-basis": "224px", "min-height": "92px", "gap": "10px" },
               "children": [
                 {
                   "type": "column",
-                  "style": { "width": "168px", "gap": "6px" },
+                  "style": { "width": "176px", "gap": "4px" },
                   "children": [
                     { "type": "label", "class": "welcome-field", "text": "程序分类：" },
                     { "type": "tree", "id": "welcome_cat_tree", "class": "dlg-tree", "style": { "flex": "1" } }
@@ -436,7 +436,7 @@ inline constexpr const char* kWelcomePanelJson = R"JSON({
                 },
                 {
                   "type": "column",
-                  "style": { "flex": "1", "gap": "6px" },
+                  "style": { "flex": "1", "gap": "4px" },
                   "children": [
                     { "type": "label", "class": "welcome-field", "text": "新建模板：" },
                     { "type": "list_view", "id": "welcome_tpl", "class": "welcome-tpl-list", "style": { "flex": "1" } }
@@ -446,42 +446,47 @@ inline constexpr const char* kWelcomePanelJson = R"JSON({
             },
             {
               "type": "column",
-              "style": { "height": "58px", "gap": "6px" },
-              "children": [
-                {
-                  "type": "row",
-                  "style": { "height": "18px", "gap": "8px", "align-items": "center" },
-                  "children": [
-                    { "type": "label", "style": { "width": "72px" } },
-                    { "type": "label", "id": "welcome_path_warn", "class": "welcome-hint", "text": "可选：留空直接新建内存临时工程，或选择空目录创建到磁盘", "style": { "flex": "1", "height": "18px" } }
-                  ]
-                },
-                {
-                  "type": "row",
-                  "style": { "height": "34px", "gap": "8px", "align-items": "center" },
-                  "children": [
-                    { "type": "label", "class": "welcome-field", "text": "创建路径", "style": { "width": "72px" } },
-                    { "type": "edit_box", "id": "welcome_path", "class": "dlg-input", "style": { "flex": "1", "height": "34px", "placeholder": "留空建临时工程，或选择/输入空目录，例如 D 盘 Projects/MyApp" } },
-                    { "type": "button", "id": "btn_welcome_browse", "class": "welcome-tpl-btn", "text": "浏览...", "command": "welcome.browse_path", "style": { "width": "76px", "height": "34px" } }
-                  ]
-                }
-              ]
-            },
-            { "type": "button", "id": "btn_welcome_create", "class": "dlg-btn-primary", "text": "创建工程", "command": "welcome.create", "style": { "height": "34px" } },
-            { "type": "box", "class": "dlg-sep" },
-            { "type": "button", "id": "btn_welcome_open", "class": "welcome-tpl-btn", "text": "打开已有工程... (Ctrl+O)", "command": "welcome.open", "style": { "height": "32px" } },
-            { "type": "box", "class": "dlg-sep" },
-            { "type": "label", "class": "welcome-sec", "text": "最近打开的工程（双击打开）" },
-            { "type": "list_view", "id": "welcome_recent_list", "class": "dlg-list-plain", "style": { "flex": "1", "min-height": "50px" } },
-            {
-              "type": "column",
               "class": "dlg-card",
-              "style": { "height": "44px" },
+              "style": { "height": "40px", "padding": "5px 10px" },
               "children": [
                 { "type": "label", "id": "welcome_tpl_desc", "class": "dlg-hint", "text": "请选择一个程序模板以创建新工程。", "wrap": true, "valign": "top", "style": { "flex": "1" } }
               ]
             },
-            { "type": "label", "class": "welcome-hint", "text": "Ctrl+Shift+N 起始页  ·  Ctrl+O 打开  ·  F5 调试运行  ·  Ctrl+Shift+B 编译" }
+            {
+              "type": "column",
+              "style": { "height": "48px", "gap": "3px" },
+              "children": [
+                {
+                  "type": "row",
+                  "style": { "height": "16px", "gap": "8px", "align-items": "center" },
+                  "children": [
+                    { "type": "label", "style": { "width": "64px" } },
+                    { "type": "label", "id": "welcome_path_warn", "class": "welcome-hint", "text": "可选：留空直接新建内存临时工程，或选择空目录创建到磁盘", "style": { "flex": "1", "height": "16px" } }
+                  ]
+                },
+                {
+                  "type": "row",
+                  "style": { "height": "29px", "gap": "8px", "align-items": "center" },
+                  "children": [
+                    { "type": "label", "class": "welcome-field", "text": "创建路径", "style": { "width": "64px" } },
+                    { "type": "edit_box", "id": "welcome_path", "class": "dlg-input", "style": { "flex": "1", "height": "29px", "placeholder": "留空建临时工程，或选择/输入空目录，例如 D 盘 Projects/MyApp" } },
+                    { "type": "button", "id": "btn_welcome_browse", "class": "welcome-tpl-btn", "text": "浏览...", "command": "welcome.browse_path", "style": { "width": "72px", "height": "29px" } }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "row",
+              "style": { "height": "32px", "gap": "10px", "align-items": "center" },
+              "children": [
+                { "type": "button", "id": "btn_welcome_create", "class": "dlg-btn-primary", "text": "创建工程", "command": "welcome.create", "style": { "flex": "2", "height": "32px" } },
+                { "type": "button", "id": "btn_welcome_open", "class": "welcome-tpl-btn", "text": "打开已有工程... (Ctrl+O)", "command": "welcome.open", "style": { "flex": "1", "height": "32px" } }
+              ]
+            },
+            { "type": "box", "class": "dlg-sep" },
+            { "type": "label", "class": "welcome-sec", "text": "最近打开的工程（双击打开）" },
+            { "type": "list_view", "id": "welcome_recent_list", "class": "dlg-list-plain", "style": { "flex-grow": "1", "flex-shrink": "1", "flex-basis": "84px", "min-height": "34px" } },
+            { "type": "label", "class": "welcome-hint", "text": "Ctrl+Shift+N 起始页  ·  Ctrl+O 打开  ·  F5 调试运行  ·  Ctrl+Shift+B 编译", "style": { "height": "16px" } }
           ]
         }
       ]

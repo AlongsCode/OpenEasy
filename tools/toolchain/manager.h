@@ -10,7 +10,7 @@
 
 namespace tc {
 namespace fs = std::filesystem;
-enum Platform : unsigned { Windows = 1, Linux = 2, Android = 4, Git = 8 };
+enum Platform : unsigned { Windows = 1, Linux = 2, Android = 4, Git = 8, Harmony = 16 };
 struct Component {
     std::wstring id, name, detail;
     unsigned platforms;
@@ -47,8 +47,12 @@ bool local_msvc_ready(const fs::path &root);
 bool local_winsdk_ready(const fs::path &root);
 void commit_sdk_staging(const fs::path &staging, const fs::path &libRoot);
 SdkInstallStats install_msvc_sdk(const Context &ctx, bool needMsvc, bool needSdk, bool skipPrompt = false);
+fs::path find_mobile_tool(const fs::path &root, const wchar_t *envVar, const wchar_t *exeName,
+                          const wchar_t *crateSubdir);
 void scan_desktop(const fs::path &root, std::vector<Component> &out);
 void scan_android(const fs::path &root, std::vector<Component> &out);
+void scan_harmony(const fs::path &root, std::vector<Component> &out);
 void install_desktop(const Context &ctx, const Component &item);
 void install_android(const Context &ctx, const Component &item);
+void install_harmony(const Context &ctx, const Component &item);
 } // namespace tc

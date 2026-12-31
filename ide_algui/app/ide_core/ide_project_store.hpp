@@ -31,13 +31,15 @@ inline void set_ert_source_version(eobjparse::sections::SystemInfo& info) noexce
 }
 
 enum class ProjectTemplateKind : uint32_t {
-    WinForm      = 0u,
-    WinConsole   = 1u,
-    WinDll       = 2u,
-    WinModule    = 1000u,
-    LinuxConsole = 10000u,
-    LinuxModule  = 11000u,
-    UniversalApp = static_cast<uint32_t>(eobjparse::sections::CompileTarget::UniversalApp),
+    WinForm          = 0u,
+    WinConsole       = 1u,
+    WinDll           = 2u,
+    WinModule        = 1000u,
+    LinuxConsole     = 10000u,
+    LinuxModule      = 11000u,
+    UniversalApp     = static_cast<uint32_t>(eobjparse::sections::CompileTarget::UniversalApp),
+    AndroidNativeApp = static_cast<uint32_t>(eobjparse::sections::CompileTarget::AndroidNativeApp),
+    HarmonyNativeApp = static_cast<uint32_t>(eobjparse::sections::CompileTarget::HarmonyNativeApp),
 };
 
 // Cross-platform projects keep their own window format and runtime identity.
@@ -438,6 +440,13 @@ bool create_new_project(ProjectTemplateKind kind,
                         const CoreLibraryMeta& core_meta,
                         IdeProjectDoc& out_doc,
                         uint32_t entry_preference = 1u);
+
+// 写出标准 e26 移动原生工程目录脚手架（<name>.eproj + src/主页面.win.ez + src/主页面.ui.ez）
+bool scaffold_mobile_native_project_dir(eobjparse::sections::CompileTarget target,
+                                        const std::string& project_name_utf8,
+                                        const std::filesystem::path& project_dir,
+                                        std::filesystem::path& out_manifest_path,
+                                        std::string& out_error);
 
 // 将设计器活体窗体（位置、尺寸、锁定态、新增组件、ITF_GET_ALL_PROPERTY_DATA 属性流）同步回 eobjparse::Project
 bool sync_form_units_to_project(IdeProjectDoc& doc,

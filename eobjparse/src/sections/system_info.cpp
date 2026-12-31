@@ -21,8 +21,10 @@ std::string_view CompileTargetName(CompileTarget target) noexcept {
         case CompileTarget::WindowsDll:     return "Windows 动态链接库";
         case CompileTarget::WindowsModule:  return "Windows 易模块";
         case CompileTarget::LinuxConsole:   return "Linux 控制台程序";
-        case CompileTarget::LinuxModule:    return "Linux 易模块";
-        case CompileTarget::UniversalApp:   return "全平台程序";
+        case CompileTarget::LinuxModule:      return "Linux 易模块";
+        case CompileTarget::UniversalApp:     return "全平台程序";
+        case CompileTarget::AndroidNativeApp: return "安卓原生程序 (实验性)";
+        case CompileTarget::HarmonyNativeApp: return "鸿蒙原生程序 (实验性)";
     }
     return "未知目标";
 }

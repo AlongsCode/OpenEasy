@@ -438,7 +438,10 @@ inline edk::runtime::UiKind project_ui_kind(eobjparse::sections::CompileTarget t
     using CT = eobjparse::sections::CompileTarget;
     using UI = edk::runtime::UiKind;
     if (target == CT::UniversalApp) return UI::AlGui;
-    if (target == CT::LinuxConsole || target == CT::LinuxModule) return UI::None;
+    if (target == CT::LinuxConsole || target == CT::LinuxModule ||
+        eobjparse::sections::IsMobileNativeTarget(target)) {
+        return UI::None;
+    }
     return UI::Win32;
 }
 
@@ -447,20 +450,25 @@ inline edk::abi::OsFlag project_target_os(eobjparse::sections::CompileTarget tar
     if (target == CT::LinuxConsole || target == CT::LinuxModule) {
         return edk::abi::OsFlag::Linux;
     }
+    if (target == CT::AndroidNativeApp) {
+        return edk::abi::OsFlag::Android;
+    }
     return edk::abi::OsFlag::Windows;
 }
 
 inline edk::abi::OsFlag project_target_os(const eobjparse::Project& project) noexcept {
-    if (project_target_os(project.systemInfo.target) == edk::abi::OsFlag::Linux)
-        return edk::abi::OsFlag::Linux;
+    const auto base = project_target_os(project.systemInfo.target);
+    if (base != edk::abi::OsFlag::Windows)
+        return base;
     if (const auto& target = project.compileConditions.target)
         return target->android() ? edk::abi::OsFlag::Android :
                target->windows() ? edk::abi::OsFlag::Windows : edk::abi::OsFlag::Linux;
     return edk::abi::OsFlag::Windows;
 }
 
-// 普通窗口随 WIN 一起生效。全平台项目的 AlGUI 窗口和页面不受此限制。
+// 普通窗口随 WIN 一起生效。全平台项目的 AlGUI 窗口和页面不受此限制；移动原生程序不使用桌面窗体。
 inline bool project_windows_enabled(const eobjparse::Project& project) noexcept {
+    if (eobjparse::sections::IsMobileNativeTarget(project.systemInfo.target)) return false;
     return project.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp ||
            project_target_os(project) == edk::abi::OsFlag::Windows;
 }

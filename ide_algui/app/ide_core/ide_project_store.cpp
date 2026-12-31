@@ -5,6 +5,7 @@
 #include "ide_universal_symbols.hpp"
 
 #include "../platform/ec_platform_cpp.h"
+#include "easy_lang/ez_project.hpp"
 #include "edk/abi.hpp"
 #include "edk/runtime_identity.hpp"
 #include "edk/form_layout.hpp"
@@ -448,14 +449,16 @@ std::string fs_path_to_utf8(const std::filesystem::path& p) {
 
 const char* template_kind_title(ProjectTemplateKind kind) noexcept {
     switch (kind) {
-        case ProjectTemplateKind::WinForm:      return "Windows窗口程序";
-        case ProjectTemplateKind::WinConsole:   return "Windows控制台程序";
-        case ProjectTemplateKind::WinDll:       return "Windows动态链接库";
-        case ProjectTemplateKind::WinModule:    return "Windows易语言模块";
-        case ProjectTemplateKind::LinuxConsole: return "Linux控制台程序";
-        case ProjectTemplateKind::LinuxModule:  return "Linux易语言模块";
-        case ProjectTemplateKind::UniversalApp: return "全平台程序";
-        default:                                return "易语言工程";
+        case ProjectTemplateKind::WinForm:          return "Windows窗口程序";
+        case ProjectTemplateKind::WinConsole:       return "Windows控制台程序";
+        case ProjectTemplateKind::WinDll:           return "Windows动态链接库";
+        case ProjectTemplateKind::WinModule:        return "Windows易语言模块";
+        case ProjectTemplateKind::LinuxConsole:     return "Linux控制台程序";
+        case ProjectTemplateKind::LinuxModule:      return "Linux易语言模块";
+        case ProjectTemplateKind::UniversalApp:     return "全平台程序";
+        case ProjectTemplateKind::AndroidNativeApp: return "安卓原生程序 (实验性)";
+        case ProjectTemplateKind::HarmonyNativeApp: return "鸿蒙原生程序 (实验性)";
+        default:                                    return "易语言工程";
     }
 }
 
@@ -3563,6 +3566,10 @@ std::string project_target_change_error(const eobjparse::Project& raw,
     using Target = eobjparse::sections::CompileTarget;
     const auto previous = raw.systemInfo.target;
     if (previous == target) return {};
+    if (eobjparse::sections::IsMobileNativeTarget(previous) !=
+        eobjparse::sections::IsMobileNativeTarget(target)) {
+        return "移动原生程序 (实验性) 与桌面/全平台工程不能直接互转。请新建目标工程并迁移所需代码。";
+    }
     if (previous == Target::UniversalApp || target == Target::UniversalApp)
         return "全平台程序与普通工程不能直接互转。请新建目标工程并迁移所需代码。";
     return {};
@@ -3708,6 +3715,26 @@ bool create_new_project(ProjectTemplateKind kind,
         std::string name;
         size_t fi, ai;
         if (!insert_new_form(raw, name, fi, ai)) return false;
+    } else if (eobjparse::sections::IsMobileNativeTarget(raw.systemInfo.target)) {
+        constexpr uint32_t kAsmId = 0x09010000u;
+        constexpr uint32_t kInitId = 0x04010001u;
+        constexpr uint32_t kThemeId = 0x04010002u;
+        constexpr uint32_t kIncId = 0x04010003u;
+
+        eobjparse::sections::Assembly a;
+        a.id = kAsmId;
+        a.name = "主页面";
+        a.members.push_back(kInitId);
+        a.members.push_back(kThemeId);
+        a.members.push_back(kIncId);
+
+        auto init_h = make_empty_handler(kInitId, kAsmId, 0u, 0u, "初始化");
+        init_h.remark = "页面初始化时调用";
+        raw.program.handlers.push_back(std::move(init_h));
+        raw.program.handlers.push_back(make_empty_handler(kThemeId, kAsmId, 0u, 0u, "切换主题"));
+        raw.program.handlers.push_back(make_empty_handler(kIncId, kAsmId, 0u, 0u, "递增计数"));
+        raw.program.assemblies.push_back(std::move(a));
+        raw.program.mainMethod = 0u;
     } else {
         constexpr uint32_t kAsmId = 0x09010000u;
         constexpr uint32_t kMainId = 0x04010001u;
@@ -3747,6 +3774,179 @@ bool create_new_project(ProjectTemplateKind kind,
     doc.loaded = true;
     doc.dirty = false;
     out_doc = std::move(doc);
+    return true;
+}
+
+bool scaffold_mobile_native_project_dir(eobjparse::sections::CompileTarget target,
+                                        const std::string& project_name_utf8,
+                                        const std::filesystem::path& project_dir,
+                                        std::filesystem::path& out_manifest_path,
+                                        std::string& out_error) {
+    out_manifest_path.clear();
+    out_error.clear();
+    if (!eobjparse::sections::IsMobileNativeTarget(target)) {
+        out_error = "指定的目标不是移动原生程序";
+        return false;
+    }
+
+    const bool is_harmony = (target == eobjparse::sections::CompileTarget::HarmonyNativeApp);
+    const std::string proj_name = trim_utf8(project_name_utf8).empty()
+        ? std::string("新建程序") : trim_utf8(project_name_utf8);
+    const std::string package_name = is_harmony
+        ? "com.openeasy.mobile.harmonyapp" : "com.openeasy.mobile.androidapp";
+    const std::string target_str = is_harmony ? "HarmonyApp" : "AndroidApp";
+
+    auto escape_quoted = [](std::string_view s) {
+        std::string out;
+        out.reserve(s.size() + 8u);
+        for (char c : s) {
+            if (c == '\\') out += "\\\\";
+            else if (c == '"') out += "\\\"";
+            else if (c == '\r') out += "\\r";
+            else if (c == '\n') out += "\\n";
+            else if (c == '\t') out += "\\t";
+            else out.push_back(c);
+        }
+        return out;
+    };
+    const std::string escaped_name = escape_quoted(proj_name);
+
+    const std::string eproj_content =
+        "{\n"
+        "  \"standard\": \"e26\",\n"
+        "  \"name\": \"" + escaped_name + "\",\n"
+        "  \"version\": \"1.0.0.0\",\n"
+        "  \"target\": \"" + target_str + "\",\n"
+        "  \"packageName\": \"" + package_name + "\",\n"
+        "  \"sourceDir\": \"src\",\n"
+        "  \"entry\": {\n"
+        "    \"source\": \"src/主页面.win.ez\",\n"
+        "    \"ui\": \"src/主页面.ui.ez\"\n"
+        "  },\n"
+        "  \"libraries\": [\n"
+        "    { \"stem\": \"mobile_core\", \"minVersion\": \"1.0\" },\n"
+        "    { \"stem\": \"mobile_ui\", \"minVersion\": \"1.0\" },\n"
+        "    { \"stem\": \"mobile_stdlib\", \"minVersion\": \"1.0\" },\n"
+        "    { \"stem\": \"miniert\", \"minVersion\": \"0.1\" }\n"
+        "  ]\n"
+        "}\n";
+
+    const std::string welcome_hint = is_harmony
+        ? "欢迎使用易镜鸿蒙原生程序 (实验性)"
+        : "欢迎使用易镜安卓原生程序 (实验性)";
+    const std::string click_backend = is_harmony
+        ? "HarmonyOS NEXT ArkUI 原生响应"
+        : "Jetpack Compose 原生响应";
+    const std::string subtitle_text = is_harmony
+        ? "鸿蒙原生程序 (实验性)"
+        : "安卓原生程序 (实验性)";
+    const std::string btn_subtitle = is_harmony
+        ? "100% 严格模式 ArkUI + Rust MiniERT"
+        : "100% 原生 Jetpack Compose + Rust MiniERT";
+    const std::string btn_eyebrow = is_harmony
+        ? "OPENEASY HARMONYOS NATIVE · EXPERIMENTAL"
+        : "OPENEASY ANDROID NATIVE · EXPERIMENTAL";
+
+    const std::string win_ez_content =
+        ".版本 2\n"
+        ".程序集 窗口程序集_主页面\n"
+        ".移动程序 " + proj_name + ", " + package_name + "\n"
+        ".引用支持库 移动核心\n"
+        ".引用支持库 液态玻璃界面\n"
+        ".引用支持库 移动标准库\n"
+        ".引用支持库 MiniERT\n"
+        "\n"
+        "@状态 深色模式, 逻辑型, 假\n"
+        "@状态 点击次数, 整数型, 0\n"
+        "@状态 内核版本, 文本型, “等待内核握手...”\n"
+        "@状态 状态提示, 文本型, “" + welcome_hint + "”\n"
+        "\n"
+        ".子程序 初始化\n"
+        "    内核版本 ＝ MiniErtNative.取内核版本 ()\n"
+        "\n"
+        ".子程序 切换主题\n"
+        "    深色模式 ＝ 取反 (深色模式)\n"
+        "\n"
+        ".子程序 递增计数\n"
+        "    点击次数 ＝ 点击次数 + 1\n"
+        "    状态提示 ＝ “已点击 ” + 到文本 (点击次数) + “ 次 · " + click_backend + "”\n";
+
+    const std::string ui_ez_content =
+        "@后端: mobile\n"
+        "@程序集: 窗口程序集_主页面\n"
+        "\n"
+        "页面 主页面 {\n"
+        "    滚动区域 主滚动区 {\n"
+        "        内边距: 16\n"
+        "        间距: 14\n"
+        "\n"
+        "        横向布局 顶部栏 {\n"
+        "            间距: 10\n"
+        "            两端对齐: 真\n"
+        "\n"
+        "            文本 标题 {\n"
+        "                内容: \"" + escaped_name + "\"\n"
+        "                样式: \"标题\"\n"
+        "            }\n"
+        "\n"
+        "            胶囊标签 主题按钮 {\n"
+        "                文字: \"切换明暗\"\n"
+        "                高亮: 深色模式\n"
+        "                点击: 切换主题\n"
+        "            }\n"
+        "        }\n"
+        "\n"
+        "        液态玻璃卡片 欢迎卡片 {\n"
+        "            圆角: 24\n"
+        "            内边距: 16\n"
+        "            间距: 8\n"
+        "\n"
+        "            文本 副标题 {\n"
+        "                内容: \"" + subtitle_text + "\"\n"
+        "                样式: \"副标题\"\n"
+        "            }\n"
+        "\n"
+        "            文本 提示文本 {\n"
+        "                内容: 状态提示\n"
+        "                样式: \"正文\"\n"
+        "            }\n"
+        "\n"
+        "            文本 内核信息 {\n"
+        "                内容: \"MiniERT：\" + 内核版本\n"
+        "                样式: \"说明\"\n"
+        "            }\n"
+        "        }\n"
+        "\n"
+        "        主操作按钮 计数按钮 {\n"
+        "            文字: \"点击计数（\" + 到文本 (点击次数) + \"）\"\n"
+        "            副标题: \"" + btn_subtitle + "\"\n"
+        "            眉标: \"" + btn_eyebrow + "\"\n"
+        "            点击: 递增计数\n"
+        "        }\n"
+        "    }\n"
+        "}\n";
+
+    const std::filesystem::path manifest_path =
+        project_dir / utf8_to_fs_path(easy_lang::default_eproj_filename(proj_name));
+    const std::filesystem::path win_ez_path = project_dir / utf8_to_fs_path("src/主页面.win.ez");
+    const std::filesystem::path ui_ez_path = project_dir / utf8_to_fs_path("src/主页面.ui.ez");
+
+    if (!write_bytes_atomic(manifest_path,
+                            reinterpret_cast<const uint8_t*>(eproj_content.data()),
+                            eproj_content.size(), out_error)) {
+        return false;
+    }
+    if (!write_bytes_atomic(win_ez_path,
+                            reinterpret_cast<const uint8_t*>(win_ez_content.data()),
+                            win_ez_content.size(), out_error)) {
+        return false;
+    }
+    if (!write_bytes_atomic(ui_ez_path,
+                            reinterpret_cast<const uint8_t*>(ui_ez_content.data()),
+                            ui_ez_content.size(), out_error)) {
+        return false;
+    }
+    out_manifest_path = manifest_path;
     return true;
 }
 

@@ -352,11 +352,13 @@ std::string snapshot_file_display(const InstalledLibrarySnapshot& snap, const st
 std::string default_output_extension(eobjparse::sections::CompileTarget target) {
     using CT = eobjparse::sections::CompileTarget;
     switch (target) {
-        case CT::WindowsDll:    return ".dll";
+        case CT::WindowsDll:       return ".dll";
         case CT::WindowsModule:
-        case CT::LinuxModule:   return ".ec";
-        case CT::LinuxConsole:  return "";
-        default:                return ".exe";
+        case CT::LinuxModule:      return ".ec";
+        case CT::LinuxConsole:     return "";
+        case CT::AndroidNativeApp: return ".kt";
+        case CT::HarmonyNativeApp: return ".ets";
+        default:                   return ".exe";
     }
 }
 
@@ -826,6 +828,24 @@ std::string default_build_output_path(const IdeProjectDoc& doc,
                                       BuildArch arch,
                                       const std::string& default_output_dir_utf8) {
     const auto proj_target = doc.raw.systemInfo.target;
+    if (eobjparse::sections::IsMobileNativeTarget(proj_target)) {
+        fs::path base_dir;
+        if (!default_output_dir_utf8.empty()) {
+            base_dir = utf8_to_fs_path(default_output_dir_utf8);
+            if (base_dir.is_relative() && !doc.path_utf8.empty()) {
+                const fs::path origin = utf8_to_fs_path(doc.path_utf8);
+                if (origin.has_parent_path()) base_dir = origin.parent_path() / base_dir;
+            }
+        } else if (!doc.path_utf8.empty()) {
+            base_dir = utf8_to_fs_path(doc.path_utf8).parent_path();
+        } else {
+            std::error_code ec;
+            base_dir = fs::temp_directory_path(ec) / "easy_ide_algui_out";
+        }
+        const bool is_harmony = (proj_target == eobjparse::sections::CompileTarget::HarmonyNativeApp);
+        return fs_path_to_utf8(base_dir / "out" / (is_harmony ? "harmony" : "android") /
+                               (is_harmony ? "GeneratedMobileApp.ets" : "GeneratedMobileApp.kt"));
+    }
     const bool is_package = (mode == BuildMode::Package);
     const bool is_module =
         proj_target == eobjparse::sections::CompileTarget::WindowsModule ||
@@ -1603,6 +1623,277 @@ bool run_build_action_list(const std::vector<IdeBuildAction>& actions,
     return true;
 }
 
+namespace {
+
+std::string resolve_mobilec_path(const BuildRequest& req) {
+    std::error_code ec;
+#ifdef _WIN32
+    constexpr const char* kMobilecExe = "openeasy-mobilec.exe";
+#else
+    constexpr const char* kMobilecExe = "openeasy-mobilec";
+#endif
+
+    auto try_candidate = [&](const fs::path& p) -> std::string {
+        ec.clear();
+        if (p.empty()) return {};
+        if (fs::is_regular_file(p, ec) && !ec) {
+            const fs::path canon = fs::weakly_canonical(p, ec);
+            return fs_path_to_utf8(!ec && !canon.empty() ? canon : p);
+        }
+        return {};
+    };
+
+    // 1) Explicit env override: OPENEASY_MOBILEC
+    const std::string env_override = ec::platform::env_get("OPENEASY_MOBILEC");
+    if (!env_override.empty()) {
+        const fs::path p = utf8_to_fs_path(env_override);
+        if (auto found = try_candidate(p); !found.empty()) return found;
+        if (auto found = try_candidate(p / kMobilecExe); !found.empty()) return found;
+    }
+
+    // 2) Toolchain root: <toolchain_root>/tools/openeasy-mobilec(.exe)
+    const std::string toolchain_root = !req.toolchain_root_utf8.empty()
+        ? req.toolchain_root_utf8
+        : resolve_toolchain_root(req.easycl_path_utf8.empty() ? resolve_easycl_path() : req.easycl_path_utf8);
+    if (!toolchain_root.empty()) {
+        const fs::path tc = utf8_to_fs_path(toolchain_root);
+        if (auto found = try_candidate(tc / "tools" / kMobilecExe); !found.empty()) return found;
+    }
+
+    // 3) Executable directory: <exe_dir>/tools/openeasy-mobilec(.exe)
+    const std::string exe_dir_str = ec::platform::executable_dir();
+    if (!exe_dir_str.empty()) {
+        const fs::path exe_dir = utf8_to_fs_path(exe_dir_str);
+        if (auto found = try_candidate(exe_dir / "tools" / kMobilecExe); !found.empty()) return found;
+    }
+
+    // 4) Development repo build outputs: <repo>/mobile_rt/compiler/target/{release,debug}/openeasy-mobilec(.exe)
+    auto probe_ancestors = [&](fs::path start, int max_levels) -> std::string {
+        for (int depth = 0; depth <= max_levels && !start.empty(); ++depth) {
+            for (const char* profile : {"release", "debug"}) {
+                if (auto found = try_candidate(start / "mobile_rt" / "compiler" / "target" / profile / kMobilecExe);
+                    !found.empty()) {
+                    return found;
+                }
+            }
+            const fs::path parent = start.parent_path();
+            if (parent == start) break;
+            start = parent;
+        }
+        return {};
+    };
+    if (!exe_dir_str.empty()) {
+        if (auto found = probe_ancestors(utf8_to_fs_path(exe_dir_str), 5); !found.empty()) return found;
+    }
+    ec.clear();
+    const fs::path cwd = fs::current_path(ec);
+    if (!ec && !cwd.empty()) {
+        if (auto found = probe_ancestors(cwd, 4); !found.empty()) return found;
+    }
+
+    return {};
+}
+
+BuildResult build_mobile_native_project(
+    const IdeProjectDoc& doc,
+    const BuildRequest& req,
+    const std::function<void(const std::string&)>& emit) {
+    BuildResult res;
+    std::error_code ec;
+
+    const auto proj_target = doc.raw.systemInfo.target;
+    const bool is_harmony = (proj_target == eobjparse::sections::CompileTarget::HarmonyNativeApp);
+    const std::string target_flag = is_harmony ? "harmony" : "android";
+    const char* target_label = is_harmony
+        ? "鸿蒙原生 (HarmonyOS NEXT ArkTS/ArkUI + MiniERT)"
+        : "安卓原生 (Android Jetpack Compose + MiniERT)";
+    const std::string proj_name = doc.raw.userInfo.programName.empty()
+        ? std::string("新建程序") : doc.raw.userInfo.programName;
+
+    // 1) Resolve openeasy-mobilec compiler binary
+    const std::string mobilec = resolve_mobilec_path(req);
+    if (mobilec.empty()) {
+        res.summary =
+            "缺少移动原生编译器 openeasy-mobilec（请点击「工具 -> 工具链管理器…」或运行 scripts\\sync-bin.ps1 -BuildMobileTools 安装）";
+        emit("[错误] " + res.summary);
+        BuildDiagnostic d;
+        d.kind = 0;
+        d.code = "MOB-TOOLCHAIN";
+        d.message = res.summary;
+        d.project = proj_name;
+        d.file = doc.path_utf8;
+        res.diagnostics.push_back(std::move(d));
+        return res;
+    }
+
+    // 2) Verify doc.path_utf8 points to an existing .eproj, or stage starter mobile e26 files for unsaved docs
+    fs::path eproj_path;
+    fs::path project_root;
+    fs::path stage_dir;
+    bool staged_temp = false;
+
+    if (!doc.path_utf8.empty()) {
+        const fs::path p = utf8_to_fs_path(doc.path_utf8);
+        if (fs::is_regular_file(p, ec) && !ec &&
+            ascii_lower_copy(fs_path_to_utf8(p.extension())) == ".eproj") {
+            eproj_path = p;
+            project_root = p.parent_path();
+        }
+    }
+
+    auto cleanup_stage = [&] {
+        if (staged_temp && !stage_dir.empty()) {
+            std::error_code ignored;
+            fs::remove_all(stage_dir, ignored);
+        }
+    };
+
+    if (eproj_path.empty()) {
+        ec.clear();
+        const fs::path stage_parent = fs::temp_directory_path(ec) / "easy_ide_algui_mobile_build";
+        if (!ec) fs::create_directories(stage_parent, ec);
+        stage_dir = stage_parent / ("session-" + make_unique_token());
+        if (ec || !fs::create_directory(stage_dir, ec)) {
+            res.summary = "创建移动原生构建临时目录失败：" + fs_path_to_utf8(stage_dir);
+            emit("[错误] " + res.summary);
+            return res;
+        }
+        staged_temp = true;
+
+        std::string scaffold_err;
+        if (!scaffold_mobile_native_project_dir(proj_target, proj_name, stage_dir, eproj_path, scaffold_err)) {
+            res.summary = "生成移动原生临时工程脚手架失败：" + scaffold_err;
+            emit("[错误] " + res.summary);
+            cleanup_stage();
+            return res;
+        }
+        project_root = stage_dir;
+    }
+
+    // 3) Compute Android / Harmony output targets
+    fs::path out_android = project_root / "out" / "android";
+    fs::path out_harmony = project_root / "out" / "harmony";
+    if (!req.output_path_utf8.empty()) {
+        const fs::path req_out = utf8_to_fs_path(req.output_path_utf8);
+        const std::string ext_low = ascii_lower_copy(fs_path_to_utf8(req_out.extension()));
+        if (!is_harmony && ext_low == ".kt") {
+            out_android = req_out;
+            out_harmony = req_out.parent_path() / "harmony";
+        } else if (is_harmony && ext_low == ".ets") {
+            out_harmony = req_out;
+            out_android = req_out.parent_path() / "android";
+        } else {
+            out_android = req_out / "android";
+            out_harmony = req_out / "harmony";
+        }
+    }
+    const fs::path expected_out = is_harmony
+        ? (ascii_lower_copy(fs_path_to_utf8(out_harmony.extension())) == ".ets"
+               ? out_harmony : (out_harmony / "GeneratedMobileApp.ets"))
+        : (ascii_lower_copy(fs_path_to_utf8(out_android.extension())) == ".kt"
+               ? out_android : (out_android / "GeneratedMobileApp.kt"));
+
+    const std::string eproj_utf8 = fs_path_to_utf8(eproj_path);
+    const std::string work_dir_utf8 = fs_path_to_utf8(project_root);
+
+    emit("[构建] 启动移动原生编译器 openeasy-mobilec: " + mobilec);
+    emit(std::string("[构建] 移动原生目标: ") + target_label);
+    emit("[构建] 工程清单: " + eproj_utf8);
+
+    auto run_mobilec_step = [&](const char* step_label, const std::vector<std::string>& args) -> bool {
+        int32_t exit_code = -1;
+        std::string last_line;
+        const bool launched = ec::platform::run_process_capture(
+            mobilec, args, work_dir_utf8,
+            [&](const std::string& line) {
+                if (!trim_ascii_ws(line).empty()) last_line = line;
+                emit(line);
+            },
+            exit_code);
+        res.exit_code = exit_code;
+        if (!launched) {
+            res.summary = "无法启动移动原生编译器 openeasy-mobilec：" + mobilec;
+            emit("[错误] " + res.summary);
+            BuildDiagnostic d;
+            d.kind = 0;
+            d.code = "MOB-LAUNCH";
+            d.message = res.summary;
+            d.project = proj_name;
+            d.file = eproj_utf8;
+            res.diagnostics.push_back(std::move(d));
+            return false;
+        }
+        if (exit_code != 0) {
+            res.summary = std::string("移动原生") + step_label + "失败（退出码 " + std::to_string(exit_code) + "）";
+            emit("[错误] " + res.summary);
+            BuildDiagnostic d;
+            d.kind = 0;
+            d.code = "MOB";
+            d.message = last_line.empty() ? res.summary : last_line;
+            d.project = proj_name;
+            d.file = eproj_utf8;
+            res.diagnostics.push_back(std::move(d));
+            return false;
+        }
+        return true;
+    };
+
+    // 4) Run `openeasy-mobilec check` then `openeasy-mobilec compile`
+    const std::vector<std::string> check_args = {
+        "check", eproj_utf8, "--target", target_flag
+    };
+    if (!run_mobilec_step("静态检查", check_args)) {
+        cleanup_stage();
+        return res;
+    }
+
+    const std::vector<std::string> compile_args = {
+        "compile", eproj_utf8, "--target", target_flag,
+        "--out-android", fs_path_to_utf8(out_android),
+        "--out-harmony", fs_path_to_utf8(out_harmony)
+    };
+    if (!run_mobilec_step("编译", compile_args)) {
+        cleanup_stage();
+        return res;
+    }
+
+    ec.clear();
+    if (!fs::is_regular_file(expected_out, ec) || ec) {
+        res.summary = "openeasy-mobilec 返回 0 但未生成目标文件：" + fs_path_to_utf8(expected_out);
+        emit("[错误] " + res.summary);
+        cleanup_stage();
+        return res;
+    }
+
+    // If output was written outside the temporary stage dir, clean up stage_dir now;
+    // otherwise retain stage_dir so output_path_utf8 remains readable on disk.
+    if (staged_temp && !req.output_path_utf8.empty()) {
+        ec.clear();
+        const fs::path norm_stage = fs::weakly_canonical(stage_dir, ec);
+        const fs::path norm_out = fs::weakly_canonical(expected_out, ec);
+        const std::string stage_s = fs_path_to_utf8(norm_stage);
+        const std::string out_s = fs_path_to_utf8(norm_out);
+        if (!stage_s.empty() && !out_s.starts_with(stage_s)) {
+            cleanup_stage();
+        } else {
+            res.stage_dir_utf8 = fs_path_to_utf8(stage_dir);
+        }
+    } else if (staged_temp) {
+        res.stage_dir_utf8 = fs_path_to_utf8(stage_dir);
+    }
+
+    res.ok = true;
+    res.exit_code = 0;
+    res.output_path_utf8 = fs_path_to_utf8(expected_out);
+    res.summary = is_harmony
+        ? ("鸿蒙原生编译成功 (实验性)：" + res.output_path_utf8)
+        : ("安卓原生编译成功 (实验性)：" + res.output_path_utf8);
+    emit("[构建] " + res.summary);
+    return res;
+}
+
+} // namespace
+
 BuildResult run_easycl_build(const IdeProjectDoc& doc,
                              const BuildRequest& req,
                              const std::function<void(const std::string&)>& on_log_line) {
@@ -1616,6 +1907,10 @@ BuildResult run_easycl_build(const IdeProjectDoc& doc,
         res.summary = "没有已加载的工程";
         emit("[构建] " + res.summary);
         return res;
+    }
+
+    if (eobjparse::sections::IsMobileNativeTarget(doc.raw.systemInfo.target)) {
+        return build_mobile_native_project(doc, req, emit);
     }
 
     if (!doc.source_statement_issues.empty()) {

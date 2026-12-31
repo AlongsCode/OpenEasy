@@ -2789,6 +2789,12 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         if (auto w = sess.find("sc_tree_icon_style")) {
             algui_combo_box_set_selected(w, g.tree_icon_style == "phosphor" ? 1 : 0);
         }
+        if (auto w = sess.find("sc_show_splash")) {
+            algui_check_box_set_checked(w, g.show_splash_screen ? 1 : 0);
+        }
+        if (auto w = sess.find("sc_show_start_win")) {
+            algui_check_box_set_checked(w, g.show_start_window ? 1 : 0);
+        }
 
         const int32_t mm = std::clamp(g.manifest_mode, 0, 2);
         if (auto w = sess.find("sc_manifest_default")) algui_radio_set_checked(w, mm == 0 ? 1 : 0);
@@ -2975,6 +2981,12 @@ std::unique_ptr<DialogSession> open_sys_config_dialog(IdeApp& app, bool show,
         const std::string prev_tree_icon_style = g.tree_icon_style;
         if (auto w = sess.find("sc_tree_icon_style")) {
             g.tree_icon_style = (algui_combo_box_selected(w) == 1) ? "phosphor" : "classic";
+        }
+        if (auto w = sess.find("sc_show_splash")) {
+            g.show_splash_screen = (algui_check_box_is_checked(w) != 0);
+        }
+        if (auto w = sess.find("sc_show_start_win")) {
+            g.show_start_window = (algui_check_box_is_checked(w) != 0);
         }
         g.pre_build_actions = st->pre_actions;
         g.post_build_actions = st->post_actions;

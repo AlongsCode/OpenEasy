@@ -1,0 +1,1237 @@
+{
+  "schemaVersion": "1.0",
+  "stability": "experimental",
+  "projectTypes": [
+    "安卓原生程序 (实验性)",
+    "鸿蒙原生程序 (实验性)"
+  ],
+  "platforms": [
+    "android-compose",
+    "harmony-arkui"
+  ],
+  "nativeBridge": "openeasy_miniert",
+  "packages": {
+    "androidCore": "com.openeasy.mobile.core",
+    "androidUi": "com.openeasy.mobile.ui",
+    "harmony": "@openeasy/mobile-rt"
+  },
+  "conditionalCompilation": {
+    "directives": {
+      "android": "#如果 平台 ＝ 安卓",
+      "harmony": "#如果 平台 ＝ 鸿蒙",
+      "elseIf": "#否则如果",
+      "else": "#否则",
+      "endIf": "#结束如果",
+      "e26Block": ".条件判断开始 (Android | Harmony)"
+    },
+    "ideFilterPolicy": "hide-or-badge-unsupported-target-symbols"
+  },
+  "modules": [
+    {
+      "id": "math",
+      "displayName": "数学、位运算与中文金额",
+      "description": "融合易镜 ERT 数学语义与中文财务大写金额转换，双端 100% 同构。",
+      "commands": [
+        {
+          "command": "取绝对值",
+          "signature": "取绝对值(数值: 双精度小数型) -> 双精度小数型",
+          "android": "com.openeasy.mobile.core.EMath.取绝对值",
+          "harmony": "@openeasy/mobile-rt#EMath.取绝对值",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "四舍五入",
+          "signature": "四舍五入(数值: 双精度小数型, 保留位数: 整数型 = 0) -> 双精度小数型",
+          "android": "com.openeasy.mobile.core.EMath.四舍五入",
+          "harmony": "@openeasy/mobile-rt#EMath.四舍五入",
+          "platforms": ["android", "harmony"],
+          "origin": "ert",
+          "notes": "支持负数保留位数（向小数点左侧进位），远离零对称舍入。"
+        },
+        {
+          "command": "求次方",
+          "signature": "求次方(底数: 双精度小数型, 指数: 双精度小数型) -> 双精度小数型",
+          "android": "com.openeasy.mobile.core.EMath.求次方",
+          "harmony": "@openeasy/mobile-rt#EMath.求次方",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "求平方根",
+          "signature": "求平方根(数值: 双精度小数型) -> 双精度小数型",
+          "android": "com.openeasy.mobile.core.EMath.求平方根",
+          "harmony": "@openeasy/mobile-rt#EMath.求平方根",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取随机数",
+          "signature": "取随机数(最小值: 整数型 = 0, 最大值: 整数型 = 2147483647) -> 整数型",
+          "android": "com.openeasy.mobile.core.EMath.取随机数",
+          "harmony": "@openeasy/mobile-rt#EMath.取随机数",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取整",
+          "signature": "取整(数值: 双精度小数型) -> 整数型",
+          "android": "com.openeasy.mobile.core.EMath.取整",
+          "harmony": "@openeasy/mobile-rt#EMath.取整",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "绝对取整",
+          "signature": "绝对取整(数值: 双精度小数型) -> 整数型",
+          "android": "com.openeasy.mobile.core.EMath.绝对取整",
+          "harmony": "@openeasy/mobile-rt#EMath.绝对取整",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "夹紧",
+          "signature": "夹紧(数值: 双精度小数型, 最小值: 双精度小数型, 最大值: 双精度小数型) -> 双精度小数型",
+          "android": "com.openeasy.mobile.core.EMath.夹紧",
+          "harmony": "@openeasy/mobile-rt#EMath.夹紧",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "位与",
+          "signature": "位与(左值: 整数型, 右值: 整数型) -> 整数型",
+          "android": "com.openeasy.mobile.core.EMath.位与",
+          "harmony": "@openeasy/mobile-rt#EMath.位与",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "位或",
+          "signature": "位或(左值: 整数型, 右值: 整数型) -> 整数型",
+          "android": "com.openeasy.mobile.core.EMath.位或",
+          "harmony": "@openeasy/mobile-rt#EMath.位或",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "位异或",
+          "signature": "位异或(左值: 整数型, 右值: 整数型) -> 整数型",
+          "android": "com.openeasy.mobile.core.EMath.位异或",
+          "harmony": "@openeasy/mobile-rt#EMath.位异或",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "位取反",
+          "signature": "位取反(数值: 整数型) -> 整数型",
+          "android": "com.openeasy.mobile.core.EMath.位取反",
+          "harmony": "@openeasy/mobile-rt#EMath.位取反",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取十六进制文本",
+          "signature": "取十六进制文本(数值: 整数型, 大写: 逻辑型 = 真) -> 文本型",
+          "android": "com.openeasy.mobile.core.EMath.取十六进制文本",
+          "harmony": "@openeasy/mobile-rt#EMath.取十六进制文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "数值到金额",
+          "signature": "数值到金额(金额: 双精度小数型, 是否简体: 逻辑型 = 假) -> 文本型",
+          "android": "com.openeasy.mobile.core.EMath.数值到金额",
+          "harmony": "@openeasy/mobile-rt#EMath.数值到金额",
+          "platforms": ["android", "harmony"],
+          "origin": "ert",
+          "notes": "示例：数值到金额(12345.67) -> 壹万贰仟叁佰肆拾伍元陆角柒分"
+        }
+      ]
+    },
+    {
+      "id": "text",
+      "displayName": "文本操作与正则引擎",
+      "description": "Unicode 安全文本处理，位置索引统一采用 1-based（未找到返回 0）。",
+      "commands": [
+        {
+          "command": "取文本长度",
+          "signature": "取文本长度(文本: 文本型) -> 整数型",
+          "android": "com.openeasy.mobile.core.EText.取文本长度",
+          "harmony": "@openeasy/mobile-rt#EText.取文本长度",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取文本左边",
+          "signature": "取文本左边(文本: 文本型, 长度: 整数型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.取文本左边",
+          "harmony": "@openeasy/mobile-rt#EText.取文本左边",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取文本右边",
+          "signature": "取文本右边(文本: 文本型, 长度: 整数型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.取文本右边",
+          "harmony": "@openeasy/mobile-rt#EText.取文本右边",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取文本中间",
+          "signature": "取文本中间(文本: 文本型, 起始位置: 整数型, 取出长度: 整数型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.取文本中间",
+          "harmony": "@openeasy/mobile-rt#EText.取文本中间",
+          "platforms": ["android", "harmony"],
+          "origin": "ert",
+          "notes": "起始位置为 1-based。"
+        },
+        {
+          "command": "寻找文本",
+          "signature": "寻找文本(被搜寻文本: 文本型, 欲寻找文本: 文本型, 起始位置: 整数型 = 1, 不区分大小写: 逻辑型 = 假) -> 整数型",
+          "android": "com.openeasy.mobile.core.EText.寻找文本",
+          "harmony": "@openeasy/mobile-rt#EText.寻找文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert",
+          "notes": "1-based 返回值，未找到返回 0。"
+        },
+        {
+          "command": "倒找文本",
+          "signature": "倒找文本(被搜寻文本: 文本型, 欲寻找文本: 文本型, 起始位置: 整数型 = -1, 不区分大小写: 逻辑型 = 假) -> 整数型",
+          "android": "com.openeasy.mobile.core.EText.倒找文本",
+          "harmony": "@openeasy/mobile-rt#EText.倒找文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "分割文本",
+          "signature": "分割文本(待分割文本: 文本型, 分隔符: 文本型 = \",\", 最大返回数: 整数型 = 0) -> 文本型[]",
+          "android": "com.openeasy.mobile.core.EText.分割文本",
+          "harmony": "@openeasy/mobile-rt#EText.分割文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "合并文本",
+          "signature": "合并文本(文本列表: 文本型[], 分隔符: 文本型 = \"\") -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.合并文本",
+          "harmony": "@openeasy/mobile-rt#EText.合并文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "子文本替换",
+          "signature": "子文本替换(原文本: 文本型, 欲被替换子文本: 文本型, 用作替换子文本: 文本型 = \"\", 起始位置: 整数型 = 1, 替换次数: 整数型 = -1, 是否区分大小写: 逻辑型 = 真) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.子文本替换",
+          "harmony": "@openeasy/mobile-rt#EText.子文本替换",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "删首空",
+          "signature": "删首空(文本: 文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.删首空",
+          "harmony": "@openeasy/mobile-rt#EText.删首空",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "删尾空",
+          "signature": "删尾空(文本: 文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.删尾空",
+          "harmony": "@openeasy/mobile-rt#EText.删尾空",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "删首尾空",
+          "signature": "删首尾空(文本: 文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.删首尾空",
+          "harmony": "@openeasy/mobile-rt#EText.删首尾空",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "删全部空",
+          "signature": "删全部空(文本: 文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.删全部空",
+          "harmony": "@openeasy/mobile-rt#EText.删全部空",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "到大写",
+          "signature": "到大写(文本: 文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.到大写",
+          "harmony": "@openeasy/mobile-rt#EText.到大写",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "到小写",
+          "signature": "到小写(文本: 文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.到小写",
+          "harmony": "@openeasy/mobile-rt#EText.到小写",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取重复文本",
+          "signature": "取重复文本(重复次数: 整数型, 待重复文本: 文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EText.取重复文本",
+          "harmony": "@openeasy/mobile-rt#EText.取重复文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "是否包含",
+          "signature": "是否包含(文本: 文本型, 子文本: 文本型, 不区分大小写: 逻辑型 = 假) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.EText.是否包含",
+          "harmony": "@openeasy/mobile-rt#EText.是否包含",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "是否前缀",
+          "signature": "是否前缀(文本: 文本型, 前缀: 文本型, 不区分大小写: 逻辑型 = 假) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.EText.是否前缀",
+          "harmony": "@openeasy/mobile-rt#EText.是否前缀",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "是否后缀",
+          "signature": "是否后缀(文本: 文本型, 后缀: 文本型, 不区分大小写: 逻辑型 = 假) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.EText.是否后缀",
+          "harmony": "@openeasy/mobile-rt#EText.是否后缀",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "正则匹配",
+          "signature": "正则匹配(文本: 文本型, 正则表达式: 文本型, 忽略大小写: 逻辑型 = 假) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.EText.正则匹配",
+          "harmony": "@openeasy/mobile-rt#EText.正则匹配",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "正则提取全部",
+          "signature": "正则提取全部(文本: 文本型, 正则表达式: 文本型, 忽略大小写: 逻辑型 = 假) -> 文本型[]",
+          "android": "com.openeasy.mobile.core.EText.正则提取全部",
+          "harmony": "@openeasy/mobile-rt#EText.正则提取全部",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        }
+      ]
+    },
+    {
+      "id": "bytes",
+      "displayName": "字节集、编解码与密码摘要",
+      "description": "统一 UTF-8 字节集切分查找、Base64/Hex 编解码与 FIPS 180-4 SHA-256 摘要。",
+      "commands": [
+        {
+          "command": "到字节集",
+          "signature": "到字节集(文本: 文本型) -> 字节集",
+          "android": "com.openeasy.mobile.core.EBytes.到字节集",
+          "harmony": "@openeasy/mobile-rt#EBytes.到字节集",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "字节集到文本",
+          "signature": "字节集到文本(字节集: 字节集) -> 文本型",
+          "android": "com.openeasy.mobile.core.EBytes.字节集到文本",
+          "harmony": "@openeasy/mobile-rt#EBytes.字节集到文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取字节集长度",
+          "signature": "取字节集长度(字节集: 字节集) -> 整数型",
+          "android": "com.openeasy.mobile.core.EBytes.取字节集长度",
+          "harmony": "@openeasy/mobile-rt#EBytes.取字节集长度",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取字节集左边",
+          "signature": "取字节集左边(字节集: 字节集, 长度: 整数型) -> 字节集",
+          "android": "com.openeasy.mobile.core.EBytes.取字节集左边",
+          "harmony": "@openeasy/mobile-rt#EBytes.取字节集左边",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取字节集右边",
+          "signature": "取字节集右边(字节集: 字节集, 长度: 整数型) -> 字节集",
+          "android": "com.openeasy.mobile.core.EBytes.取字节集右边",
+          "harmony": "@openeasy/mobile-rt#EBytes.取字节集右边",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取字节集中间",
+          "signature": "取字节集中间(字节集: 字节集, 起始位置: 整数型, 取出长度: 整数型) -> 字节集",
+          "android": "com.openeasy.mobile.core.EBytes.取字节集中间",
+          "harmony": "@openeasy/mobile-rt#EBytes.取字节集中间",
+          "platforms": ["android", "harmony"],
+          "origin": "ert",
+          "notes": "起始位置为 1-based。"
+        },
+        {
+          "command": "寻找字节集",
+          "signature": "寻找字节集(被搜寻字节集: 字节集, 欲寻找字节集: 字节集, 起始位置: 整数型 = 1) -> 整数型",
+          "android": "com.openeasy.mobile.core.EBytes.寻找字节集",
+          "harmony": "@openeasy/mobile-rt#EBytes.寻找字节集",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "子字节集替换",
+          "signature": "子字节集替换(原字节集: 字节集, 欲被替换字节集: 字节集, 用作替换字节集: 字节集 = {}, 起始位置: 整数型 = 1, 替换次数: 整数型 = -1) -> 字节集",
+          "android": "com.openeasy.mobile.core.EBytes.子字节集替换",
+          "harmony": "@openeasy/mobile-rt#EBytes.子字节集替换",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "拼接字节集",
+          "signature": "拼接字节集(...字节集项: 字节集) -> 字节集",
+          "android": "com.openeasy.mobile.core.EBytes.拼接字节集",
+          "harmony": "@openeasy/mobile-rt#EBytes.拼接字节集",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "Base64编码",
+          "signature": "Base64编码(数据: 字节集|文本型, URL安全: 逻辑型 = 假, 无填充: 逻辑型 = 假) -> 文本型",
+          "android": "com.openeasy.mobile.core.EBytes.Base64编码",
+          "harmony": "@openeasy/mobile-rt#EBytes.Base64编码",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "Base64解码",
+          "signature": "Base64解码(编码文本: 文本型, URL安全: 逻辑型 = 假) -> 字节集",
+          "android": "com.openeasy.mobile.core.EBytes.Base64解码",
+          "harmony": "@openeasy/mobile-rt#EBytes.Base64解码",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "Hex编码",
+          "signature": "Hex编码(字节集: 字节集, 小写: 逻辑型 = 真) -> 文本型",
+          "android": "com.openeasy.mobile.core.EBytes.Hex编码",
+          "harmony": "@openeasy/mobile-rt#EBytes.Hex编码",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "Hex解码",
+          "signature": "Hex解码(十六进制文本: 文本型) -> 字节集",
+          "android": "com.openeasy.mobile.core.EBytes.Hex解码",
+          "harmony": "@openeasy/mobile-rt#EBytes.Hex解码",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "取SHA256",
+          "signature": "取SHA256(数据: 字节集|文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EBytes.取SHA256",
+          "harmony": "@openeasy/mobile-rt#EBytes.取SHA256",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "取MD5",
+          "signature": "取MD5(数据: 字节集|文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.EBytes.取MD5",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "volcano",
+          "notes": "Android JVM MessageDigest 内置；跨端推荐使用 取SHA256。"
+        },
+        {
+          "command": "取SHA256字节集",
+          "signature": "取SHA256字节集(数据: 字节集|文本型) -> 字节集",
+          "android": null,
+          "harmony": "@openeasy/mobile-rt#EBytes.取SHA256字节集",
+          "platforms": ["harmony"],
+          "origin": "openeasy",
+          "notes": "HarmonyOS 纯 ArkTS 原始 32 字节摘要输出。"
+        }
+      ]
+    },
+    {
+      "id": "datetime",
+      "displayName": "日期与时间计算",
+      "description": "以 Unix 毫秒时间戳作为跨端中性时间表示，ISO-8601 星期约定（1=周一..7=周日）。",
+      "commands": [
+        {
+          "command": "取现行时间戳",
+          "signature": "取现行时间戳() -> 长整数型",
+          "android": "com.openeasy.mobile.core.EDateTime.取现行时间戳",
+          "harmony": "@openeasy/mobile-rt#EDateTime.取现行时间戳",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "取现行毫秒时间戳",
+          "signature": "取现行毫秒时间戳() -> 长整数型",
+          "android": "com.openeasy.mobile.core.EDateTime.取现行毫秒时间戳",
+          "harmony": "@openeasy/mobile-rt#EDateTime.取现行毫秒时间戳",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "时间到文本",
+          "signature": "时间到文本(毫秒时间戳: 长整数型, 格式: 文本型 = \"yyyy-MM-dd HH:mm:ss\") -> 文本型",
+          "android": "com.openeasy.mobile.core.EDateTime.时间到文本",
+          "harmony": "@openeasy/mobile-rt#EDateTime.时间到文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "文本到时间",
+          "signature": "文本到时间(时间文本: 文本型) -> 长整数型",
+          "android": "com.openeasy.mobile.core.EDateTime.文本到时间",
+          "harmony": "@openeasy/mobile-rt#EDateTime.文本到时间",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "文本到时间或空",
+          "signature": "文本到时间或空(时间文本: 文本型) -> 长整数型?",
+          "android": "com.openeasy.mobile.core.EDateTime.文本到时间或空",
+          "harmony": "@openeasy/mobile-rt#EDateTime.文本到时间或空",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "增减天数",
+          "signature": "增减天数(毫秒时间戳: 长整数型, 天数: 整数型) -> 长整数型",
+          "android": "com.openeasy.mobile.core.EDateTime.增减天数",
+          "harmony": "@openeasy/mobile-rt#EDateTime.增减天数",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "增减小时",
+          "signature": "增减小时(毫秒时间戳: 长整数型, 小时数: 整数型) -> 长整数型",
+          "android": "com.openeasy.mobile.core.EDateTime.增减小时",
+          "harmony": "@openeasy/mobile-rt#EDateTime.增减小时",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取时间间隔秒",
+          "signature": "取时间间隔秒(时间1毫秒: 长整数型, 时间2毫秒: 长整数型) -> 长整数型",
+          "android": "com.openeasy.mobile.core.EDateTime.取时间间隔秒",
+          "harmony": "@openeasy/mobile-rt#EDateTime.取时间间隔秒",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "取星期几",
+          "signature": "取星期几(毫秒时间戳: 长整数型) -> 整数型",
+          "android": "com.openeasy.mobile.core.EDateTime.取星期几",
+          "harmony": "@openeasy/mobile-rt#EDateTime.取星期几",
+          "platforms": ["android", "harmony"],
+          "origin": "ert",
+          "notes": "返回 1..7（1=星期一，7=星期日）。"
+        },
+        {
+          "command": "是否同一天",
+          "signature": "是否同一天(时间1毫秒: 长整数型, 时间2毫秒: 长整数型) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.EDateTime.是否同一天",
+          "harmony": "@openeasy/mobile-rt#EDateTime.是否同一天",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        }
+      ]
+    },
+    {
+      "id": "collections",
+      "displayName": "集合容器与一等 JSON",
+      "description": "0-based 现代有序列表、有序键值字典与安全缺省读写的 EJson 封装。",
+      "commands": [
+        {
+          "command": "E列表.加入成员",
+          "signature": "E列表<T>.加入成员(元素: T) -> E列表<T>",
+          "android": "com.openeasy.mobile.core.E列表.加入成员",
+          "harmony": "@openeasy/mobile-rt#E列表.加入",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "E列表.取成员",
+          "signature": "E列表<T>.取成员(索引: 整数型) -> T?",
+          "android": "com.openeasy.mobile.core.E列表.取成员",
+          "harmony": "@openeasy/mobile-rt#E列表.取成员",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano",
+          "notes": "0-based 索引，越界安全返回空。"
+        },
+        {
+          "command": "E列表.取成员数",
+          "signature": "E列表<T>.取成员数() -> 整数型",
+          "android": "com.openeasy.mobile.core.E列表.取成员数",
+          "harmony": "@openeasy/mobile-rt#E列表.取数量",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "E列表.排序",
+          "signature": "E列表<T>.排序() -> E列表<T>",
+          "android": "com.openeasy.mobile.core.E列表.排序",
+          "harmony": "@openeasy/mobile-rt#E列表.排序",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "E字典.置键值",
+          "signature": "E字典<K,V>.置键值(键: K, 值: V) -> E字典<K,V>",
+          "android": "com.openeasy.mobile.core.E字典.置键值",
+          "harmony": "@openeasy/mobile-rt#E字典.置",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E字典.取键值",
+          "signature": "E字典<K,V>.取键值(键: K, 默认值: V) -> V",
+          "android": "com.openeasy.mobile.core.E字典.取键值",
+          "harmony": "@openeasy/mobile-rt#E字典.取或默认",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "EJson.新建对象",
+          "signature": "EJson.新建对象() -> EJson",
+          "android": "com.openeasy.mobile.core.EJson.新建对象",
+          "harmony": "@openeasy/mobile-rt#EJson.新建对象",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "EJson.解析",
+          "signature": "EJson.解析(json文本: 文本型) -> EJson",
+          "android": "com.openeasy.mobile.core.EJson.解析",
+          "harmony": "@openeasy/mobile-rt#EJson.解析",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "EJson.置键值",
+          "signature": "EJson.置键值(键: 文本型, 值: 任意值) -> EJson",
+          "android": "com.openeasy.mobile.core.EJson.置键值",
+          "harmony": "@openeasy/mobile-rt#EJson.置键值",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "EJson.取文本",
+          "signature": "EJson.取文本(键: 文本型, 默认值: 文本型 = \"\") -> 文本型",
+          "android": "com.openeasy.mobile.core.EJson.取文本",
+          "harmony": "@openeasy/mobile-rt#EJson.取文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "EJson.取整数",
+          "signature": "EJson.取整数(键: 文本型, 默认值: 整数型 = 0) -> 整数型",
+          "android": "com.openeasy.mobile.core.EJson.取整数",
+          "harmony": "@openeasy/mobile-rt#EJson.取整数",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "EJson.取小数",
+          "signature": "EJson.取小数(键: 文本型, 默认值: 双精度小数型 = 0.0) -> 双精度小数型",
+          "android": "com.openeasy.mobile.core.EJson.取小数",
+          "harmony": "@openeasy/mobile-rt#EJson.取小数",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "EJson.取逻辑",
+          "signature": "EJson.取逻辑(键: 文本型, 默认值: 逻辑型 = 假) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.EJson.取逻辑",
+          "harmony": "@openeasy/mobile-rt#EJson.取逻辑",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "EJson.到文本",
+          "signature": "EJson.到文本() -> 文本型",
+          "android": "com.openeasy.mobile.core.EJson.到文本",
+          "harmony": "@openeasy/mobile-rt#EJson.到文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "EJson.到美化文本",
+          "signature": "EJson.到美化文本() -> 文本型",
+          "android": "com.openeasy.mobile.core.EJson.到美化文本",
+          "harmony": "@openeasy/mobile-rt#EJson.到美化文本",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        }
+      ]
+    },
+    {
+      "id": "async",
+      "displayName": "异步调度与类型安全事件总线",
+      "description": "Android 依托 Kotlin Coroutines + SharedFlow，HarmonyOS 依托 Promise + 强类型事件频道。",
+      "commands": [
+        {
+          "command": "启动异步",
+          "signature": "启动异步(任务: 异步块) -> 任务句柄",
+          "android": "com.openeasy.mobile.core.EAsync.启动异步",
+          "harmony": "@openeasy/mobile-rt#EAsync.启动异步",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "延时",
+          "signature": "延时(毫秒: 长整数型) -> 无",
+          "android": "com.openeasy.mobile.core.EAsync.延时",
+          "harmony": "@openeasy/mobile-rt#EAsync.延时",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "启动IO异步",
+          "signature": "启动IO异步(任务: 异步块) -> 任务句柄",
+          "android": "com.openeasy.mobile.core.EAsync.启动IO异步",
+          "harmony": "@openeasy/mobile-rt#EAsync.启动IO异步",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "切回主线程",
+          "signature": "切回主线程<T>(任务: 挂起块<T>) -> T",
+          "android": "com.openeasy.mobile.core.EAsync.切回主线程",
+          "harmony": "@openeasy/mobile-rt#EAsync.切回主线程",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E事件总线.发布",
+          "signature": "E事件总线.发布(事件: 任意型) -> 无",
+          "android": "com.openeasy.mobile.core.E事件总线.发布",
+          "harmony": "@openeasy/mobile-rt#E事件总线.发布",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "E事件总线.订阅",
+          "signature": "E事件总线.订阅<T>() -> 事件流/退订句柄",
+          "android": "com.openeasy.mobile.core.E事件总线.订阅",
+          "harmony": "@openeasy/mobile-rt#E事件总线.订阅",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        }
+      ]
+    },
+    {
+      "id": "storage_system",
+      "displayName": "本地持久化、沙盒文件与系统能力",
+      "description": "封装 SharedPreferences / ArkData Preferences、沙盒文件 I/O、剪贴板、震动、轻提示与水平仪传感器。",
+      "commands": [
+        {
+          "command": "E本地配置.写文本",
+          "signature": "E本地配置.写文本(键: 文本型, 值: 文本型) -> 无",
+          "android": "com.openeasy.mobile.core.E本地配置.写文本",
+          "harmony": "@openeasy/mobile-rt#E本地配置.写文本",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E本地配置.读文本",
+          "signature": "E本地配置.读文本(键: 文本型, 默认值: 文本型 = \"\") -> 文本型",
+          "android": "com.openeasy.mobile.core.E本地配置.读文本",
+          "harmony": "@openeasy/mobile-rt#E本地配置.读文本",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E本地配置.写整数",
+          "signature": "E本地配置.写整数(键: 文本型, 值: 整数型) -> 无",
+          "android": "com.openeasy.mobile.core.E本地配置.写整数",
+          "harmony": "@openeasy/mobile-rt#E本地配置.写整数",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E本地配置.读整数",
+          "signature": "E本地配置.读整数(键: 文本型, 默认值: 整数型 = 0) -> 整数型",
+          "android": "com.openeasy.mobile.core.E本地配置.读整数",
+          "harmony": "@openeasy/mobile-rt#E本地配置.读整数",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E本地配置.写逻辑",
+          "signature": "E本地配置.写逻辑(键: 文本型, 值: 逻辑型) -> 无",
+          "android": "com.openeasy.mobile.core.E本地配置.写逻辑",
+          "harmony": "@openeasy/mobile-rt#E本地配置.写逻辑",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E本地配置.读逻辑",
+          "signature": "E本地配置.读逻辑(键: 文本型, 默认值: 逻辑型 = 假) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.E本地配置.读逻辑",
+          "harmony": "@openeasy/mobile-rt#E本地配置.读逻辑",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E本地配置.打开",
+          "signature": "E本地配置.打开(context: AbilityContext, 配置名: 文本型 = \"openeasy_prefs\") -> E本地配置",
+          "android": null,
+          "harmony": "@openeasy/mobile-rt#E本地配置.打开",
+          "platforms": ["harmony"],
+          "origin": "openeasy",
+          "notes": "HarmonyOS 工厂方法；Android 侧直接使用 E本地配置(context, 配置名) 构造函数。"
+        },
+        {
+          "command": "E文件.写文本文件",
+          "signature": "E文件.写文本文件(路径: 文本型, 内容: 文本型, 追加: 逻辑型 = 假) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.E文件.写文本文件",
+          "harmony": "@openeasy/mobile-rt#E文件.写文本文件",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "E文件.读文本文件",
+          "signature": "E文件.读文本文件(路径: 文本型, 默认值: 文本型 = \"\") -> 文本型",
+          "android": "com.openeasy.mobile.core.E文件.读文本文件",
+          "harmony": "@openeasy/mobile-rt#E文件.读文本文件",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "E文件.写字节集文件",
+          "signature": "E文件.写字节集文件(路径: 文本型, 数据: 字节集, 追加: 逻辑型 = 假) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.E文件.写字节集文件",
+          "harmony": "@openeasy/mobile-rt#E文件.写字节集文件",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "E文件.读字节集文件",
+          "signature": "E文件.读字节集文件(路径: 文本型) -> 字节集",
+          "android": "com.openeasy.mobile.core.E文件.读字节集文件",
+          "harmony": "@openeasy/mobile-rt#E文件.读字节集文件",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "E文件.文件是否存在",
+          "signature": "E文件.文件是否存在(路径: 文本型) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.E文件.文件是否存在",
+          "harmony": "@openeasy/mobile-rt#E文件.文件是否存在",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "E文件.删除文件",
+          "signature": "E文件.删除文件(路径: 文本型) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.E文件.删除文件",
+          "harmony": "@openeasy/mobile-rt#E文件.删除文件",
+          "platforms": ["android", "harmony"],
+          "origin": "ert"
+        },
+        {
+          "command": "E文件.列举目录",
+          "signature": "E文件.列举目录(目录路径: 文本型, 仅文件: 逻辑型 = 假, 返回绝对路径: 逻辑型 = 假) -> 文本型[]",
+          "android": "com.openeasy.mobile.core.E文件.列举目录",
+          "harmony": "@openeasy/mobile-rt#E文件.列举目录",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E文件.取沙盒目录",
+          "signature": "E文件.取沙盒目录(context: 应用上下文) -> 文本型",
+          "android": "com.openeasy.mobile.core.E文件.取沙盒目录",
+          "harmony": "@openeasy/mobile-rt#E文件.取沙盒目录",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E文件.取缓存目录",
+          "signature": "E文件.取缓存目录(context: 应用上下文) -> 文本型",
+          "android": "com.openeasy.mobile.core.E文件.取缓存目录",
+          "harmony": "@openeasy/mobile-rt#E文件.取缓存目录",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "ESystem.取屏幕宽高Dp",
+          "signature": "ESystem.取屏幕宽高Dp(context?: 应用上下文) -> 屏幕尺寸",
+          "android": "com.openeasy.mobile.core.ESystem.取屏幕宽高Dp",
+          "harmony": "@openeasy/mobile-rt#ESystem.取屏幕宽高Dp",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "ESystem.震动反馈",
+          "signature": "ESystem.震动反馈(时长毫秒: 长整数型 = 30, 强度: 整数型 = 默认) -> 无",
+          "android": "com.openeasy.mobile.core.ESystem.震动反馈",
+          "harmony": "@openeasy/mobile-rt#ESystem.震动反馈",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "ESystem.复制剪贴板",
+          "signature": "ESystem.复制剪贴板(文本: 文本型, 标签: 文本型 = \"OpenEasy\") -> 逻辑型",
+          "android": "com.openeasy.mobile.core.ESystem.复制剪贴板",
+          "harmony": "@openeasy/mobile-rt#ESystem.复制剪贴板",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "ESystem.读剪贴板",
+          "signature": "ESystem.读剪贴板() -> 文本型",
+          "android": "com.openeasy.mobile.core.ESystem.读剪贴板",
+          "harmony": "@openeasy/mobile-rt#ESystem.读剪贴板",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "ESystem.分享文本",
+          "signature": "ESystem.分享文本(context: 应用上下文, 文本: 文本型, 标题: 文本型 = \"分享\") -> 逻辑型",
+          "android": "com.openeasy.mobile.core.ESystem.分享文本",
+          "harmony": "@openeasy/mobile-rt#ESystem.分享文本",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "ESystem.轻提示",
+          "signature": "ESystem.轻提示(消息: 文本型, 长时显示: 逻辑型 = 假) -> 无",
+          "android": "com.openeasy.mobile.core.ESystem.轻提示",
+          "harmony": "@openeasy/mobile-rt#ESystem.轻提示",
+          "platforms": ["android", "harmony"],
+          "origin": "ea"
+        },
+        {
+          "command": "ESystem.取应用版本名",
+          "signature": "ESystem.取应用版本名() -> 文本型",
+          "android": "com.openeasy.mobile.core.ESystem.取应用版本名",
+          "harmony": "@openeasy/mobile-rt#ESystem.取应用版本名",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "ESystem.取设备型号",
+          "signature": "ESystem.取设备型号() -> 文本型",
+          "android": "com.openeasy.mobile.core.ESystem.取设备型号",
+          "harmony": "@openeasy/mobile-rt#ESystem.取设备型号",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano"
+        },
+        {
+          "command": "E水平仪传感器.开始监听",
+          "signature": "E水平仪传感器.开始监听(回调: (E水平仪读数) -> 无) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.E水平仪传感器.开始监听",
+          "harmony": "@openeasy/mobile-rt#E水平仪传感器.开始监听",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E水平仪传感器.监听流",
+          "signature": "E水平仪传感器.监听流(采样延迟: 整数型 = SENSOR_DELAY_UI) -> Flow<E水平仪读数>",
+          "android": "com.openeasy.mobile.core.E水平仪传感器.监听流",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "openeasy",
+          "notes": "基于 Kotlin callbackFlow 的声明式传感器冷流，Android 专用。"
+        }
+      ]
+    },
+    {
+      "id": "miniert_bridge",
+      "displayName": "MiniERT Rust 原生内核桥接",
+      "description": "字节级兼容 EDK NotifySys (NRS_MALLOC/MFREE/MREALLOC) 的 Rust 原生算力与加密内核。",
+      "commands": [
+        {
+          "command": "取内核版本",
+          "signature": "取内核版本() -> 文本型",
+          "android": "com.openeasy.mobile.core.MiniErtNative.取内核版本",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.取内核版本",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "运行ABI自检",
+          "signature": "运行ABI自检() -> 文本型(JSON)",
+          "android": "com.openeasy.mobile.core.MiniErtNative.运行ABI自检",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.运行ABI自检",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "实测校验 MDataInf 布局、NRS_MALLOC/MREALLOC/MFREE、NRS_FREE_ARY 与 SHA-256。"
+        },
+        {
+          "command": "取内存统计",
+          "signature": "取内存统计() -> 文本型(JSON)",
+          "android": "com.openeasy.mobile.core.MiniErtNative.取内存统计",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.取内存统计",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "原生SHA256",
+          "signature": "原生SHA256(数据: 字节集|文本型) -> 文本型",
+          "android": "com.openeasy.mobile.core.MiniErtNative.原生SHA256",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.原生SHA256",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "原生体态评分",
+          "signature": "原生体态评分(头倾角: 双精度小数型, 肩差百分比: 双精度小数型, 颅椎角: 双精度小数型, 胸椎后凸角: 双精度小数型, 骨盆倾角: 双精度小数型) -> 文本型(JSON)",
+          "android": "com.openeasy.mobile.core.MiniErtNative.原生体态评分",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.原生体态评分",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "绑定原生模块",
+          "signature": "绑定原生模块(模块: EMiniErtNapiModule) -> 无",
+          "android": null,
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.绑定原生模块",
+          "platforms": ["harmony"],
+          "origin": "openeasy",
+          "notes": "HarmonyOS EntryAbility 启动时注入 libopeneasy_miniert.so N-API 模块；Android 通过 System.loadLibrary 自动加载。"
+        },
+        {
+          "command": "加载EDK支持库",
+          "signature": "加载EDK支持库(库路径: 文本型) -> 文本型(JSON)",
+          "android": "com.openeasy.mobile.core.MiniErtNative.加载EDK支持库",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.加载EDK支持库",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "通过运行时 dlopen 动态加载平台无关 EDK .so 支持库，自动完成 NotifyLib(NL_SYS_NOTIFY_FUNCTION) 与 GetNewInf 握手并返回结构化 JSON（{ok, handle, name, version, commands, error}）。"
+        },
+        {
+          "command": "调用EDK文本命令",
+          "signature": "调用EDK文本命令(句柄: 长整数型, 命令名: 文本型, 参数列表: 文本型[] = []) -> 文本型(JSON)",
+          "android": "com.openeasy.mobile.core.MiniErtNative.调用EDK文本命令",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.调用EDK文本命令",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "按命令名调用已加载 EDK 支持库的文本协议命令并返回结构化 JSON（{ok, command, text, active_blocks_delta, active_bytes_delta, error}），结果指针自动经 MiniERT TrackedAllocator 回收（零泄漏）。"
+        },
+        {
+          "command": "卸载EDK支持库",
+          "signature": "卸载EDK支持库(句柄: 长整数型) -> 逻辑型",
+          "android": "com.openeasy.mobile.core.MiniErtNative.卸载EDK支持库",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.卸载EDK支持库",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "向已加载 EDK 支持库发送 NL_FREE_LIB_DATA 清理通知并通过 dlclose 安全卸载。"
+        },
+        {
+          "command": "已加载EDK库数",
+          "signature": "已加载EDK库数() -> 整数型",
+          "android": "com.openeasy.mobile.core.MiniErtNative.已加载EDK库数",
+          "harmony": "@openeasy/mobile-rt#MiniErtNapi.已加载EDK库数",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "返回当前 MiniERT 宿主中处于活跃状态的动态加载 EDK .so 支持库数量。"
+        }
+      ]
+    },
+    {
+      "id": "ui_liquid_glass",
+      "displayName": "Pulsr 液态玻璃原生组件库",
+      "description": "明暗瓷釉双色语义令牌（浅瓷白 #F2F1EE / 暖炭黑 #0E0E10）与 Jetpack Compose / ArkUI 声明式旗舰组件。",
+      "commands": [
+        {
+          "command": "E易镜主题",
+          "signature": "E易镜主题(深色模式: 逻辑型 = 假) { 内容 }",
+          "android": "com.openeasy.mobile.ui.E易镜主题",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "openeasy",
+          "notes": "Android Jetpack Compose 根主题提供者；HarmonyOS 侧使用 E主题控制器 / 取全局主题控制器。"
+        },
+        {
+          "command": "E主题控制器",
+          "signature": "E主题控制器 / 取全局主题控制器() -> E主题控制器",
+          "android": null,
+          "harmony": "@openeasy/mobile-rt#E主题控制器",
+          "platforms": ["harmony"],
+          "origin": "openeasy",
+          "notes": "HarmonyOS ArkUI AppStorage 响应式明暗主题控制器。"
+        },
+        {
+          "command": "E当前主题",
+          "signature": "E当前主题 -> E主题色板",
+          "android": "com.openeasy.mobile.ui.E当前主题",
+          "harmony": "@openeasy/mobile-rt#取当前主题色板",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E液态玻璃卡片",
+          "signature": "E液态玻璃卡片(圆角: Dp = 24, onClick?: 回调) { 内容 }",
+          "android": "com.openeasy.mobile.ui.E液态玻璃卡片",
+          "harmony": "@openeasy/mobile-rt#E液态玻璃卡片",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E香槟洞察卡",
+          "signature": "E香槟洞察卡(标题: 文本型, 正文: 文本型, 操作文字?: 文本型, 标签列表?: 文本型[])",
+          "android": "com.openeasy.mobile.ui.E香槟洞察卡",
+          "harmony": "@openeasy/mobile-rt#E香槟洞察卡",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E主操作按钮",
+          "signature": "E主操作按钮(文字: 文本型, onClick: 回调, 副标题?: 文本型, 眉标?: 文本型)",
+          "android": "com.openeasy.mobile.ui.E主操作按钮",
+          "harmony": "@openeasy/mobile-rt#E主操作按钮",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E胶囊标签",
+          "signature": "E胶囊标签(文字: 文本型, 前景色?: 颜色, 背景色?: 颜色, onClick?: 回调)",
+          "android": "com.openeasy.mobile.ui.E胶囊标签",
+          "harmony": "@openeasy/mobile-rt#E胶囊标签",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E呼吸光晕评分",
+          "signature": "E呼吸光晕评分(总分: 整数型, 标签: 文本型, 等级: 文本型, 左指标名?: 文本型, 左指标值?: 整数型, 右指标名?: 文本型, 右指标值?: 整数型)",
+          "android": "com.openeasy.mobile.ui.E呼吸光晕评分",
+          "harmony": "@openeasy/mobile-rt#E呼吸光晕评分",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E临床三色条",
+          "signature": "E临床三色条(当前值: 小数型, 最小值: 小数型, 最大值: 小数型, 正常阈值: 小数型, 严重阈值: 小数型, 越高越好: 逻辑型 = 假)",
+          "android": "com.openeasy.mobile.ui.E临床三色条",
+          "harmony": "@openeasy/mobile-rt#E临床三色条",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E长按确认表盘",
+          "signature": "E长按确认表盘(确认回调: 回调, 标签: 文本型 = \"长按确认\", 长按毫秒: 整数型 = 720)",
+          "android": "com.openeasy.mobile.ui.E长按确认表盘",
+          "harmony": "@openeasy/mobile-rt#E长按确认表盘",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E逐层上浮悬浮菜单",
+          "signature": "E逐层上浮悬浮菜单(已展开: 逻辑型, 切换回调: 回调, 关闭回调: 回调, 菜单项列表: EQuickFabItem[])",
+          "android": "com.openeasy.mobile.ui.E逐层上浮悬浮菜单",
+          "harmony": "@openeasy/mobile-rt#E逐层上浮悬浮菜单",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E底部悬浮玻璃导航栏",
+          "signature": "E底部悬浮玻璃导航栏(项目列表: EDockItem[], 当前索引: 整数型, 选中回调: (整数型) -> 无)",
+          "android": "com.openeasy.mobile.ui.E底部悬浮玻璃导航栏",
+          "harmony": "@openeasy/mobile-rt#E底部悬浮玻璃导航栏",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy"
+        },
+        {
+          "command": "E评分环",
+          "signature": "E评分环(score: 整数型, label: 文本型, unit: 文本型 = \"分\", size: Dp = 90)",
+          "android": "com.openeasy.mobile.ui.E评分环",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "openeasy",
+          "notes": "Android Compose v1 首发；HarmonyOS ArkUI v1.1 排期同步。"
+        },
+        {
+          "command": "E弹性下拉刷新",
+          "signature": "E弹性下拉刷新(正在刷新: 逻辑型, 刷新回调: 回调) { 内容 }",
+          "android": "com.openeasy.mobile.ui.E弹性下拉刷新",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "openeasy",
+          "notes": "Android Compose NestedScroll 弹性丝绸膜下拉刷新；HarmonyOS 侧可结合 ArkUI Refresh 组件。"
+        },
+        {
+          "command": "E纵向布局",
+          "signature": "E纵向布局(间距: Dp = 0) { 内容 }",
+          "android": "com.openeasy.mobile.ui.E纵向布局",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "openeasy",
+          "notes": "Android Compose Column 语义别名；HarmonyOS ArkUI 原生对应 Column({ space })。"
+        },
+        {
+          "command": "E横向布局",
+          "signature": "E横向布局(间距: Dp = 0) { 内容 }",
+          "android": "com.openeasy.mobile.ui.E横向布局",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "openeasy",
+          "notes": "Android Compose Row 语义别名；HarmonyOS ArkUI 原生对应 Row({ space })。"
+        },
+        {
+          "command": "E层叠布局",
+          "signature": "E层叠布局() { 内容 }",
+          "android": "com.openeasy.mobile.ui.E层叠布局",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "openeasy",
+          "notes": "Android Compose Box 语义别名；HarmonyOS ArkUI 原生对应 Stack()。"
+        },
+        {
+          "command": "E间距",
+          "signature": "E间距(高度: Dp = 0, 宽度: Dp = 0)",
+          "android": "com.openeasy.mobile.ui.E间距",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "openeasy",
+          "notes": "Android Compose Spacer 语义别名；HarmonyOS ArkUI 原生对应 Blank()。"
+        },
+        {
+          "command": "E输入框",
+          "dslWidget": "输入框",
+          "signature": "E输入框(内容: 文本型, 变更回调: (文本型) -> 无, 标签: 文本型 = \"\", 占位提示: 文本型 = \"\", 密码模式: 逻辑型 = 假, 单行: 逻辑型 = 真, 启用: 逻辑型 = 真)",
+          "android": "com.openeasy.mobile.ui.E输入框",
+          "harmony": "@openeasy/mobile-rt#E输入框",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "Pulsr 液态玻璃原生表单文本输入框（Android Compose BasicTextField / HarmonyOS ArkUI TextInput & TextArea），支持密码模式、单/多行与零硬编码色值焦点折射边。"
+        },
+        {
+          "command": "E开关",
+          "dslWidget": "开关",
+          "signature": "E开关(已开启: 逻辑型, 切换回调: (逻辑型) -> 无, 标签: 文本型 = \"\", 副标题: 文本型 = \"\", 启用: 逻辑型 = 真)",
+          "android": "com.openeasy.mobile.ui.E开关",
+          "harmony": "@openeasy/mobile-rt#E开关",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "Pulsr 液态玻璃胶囊开关控件（Android Compose Switch / HarmonyOS ArkUI Toggle），含触觉反馈，带标签/副标题时自动呈现液态玻璃行卡片。"
+        },
+        {
+          "command": "E滑块",
+          "dslWidget": "滑块",
+          "signature": "E滑块(当前值: 小数型, 变更回调: (小数型) -> 无, 最小值: 小数型 = 0.0, 最大值: 小数型 = 100.0, 标签: 文本型 = \"\", 单位: 文本型 = \"\", 启用: 逻辑型 = 真)",
+          "android": "com.openeasy.mobile.ui.E滑块",
+          "harmony": "@openeasy/mobile-rt#E滑块",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "Pulsr 液态玻璃连续值滑块卡片（Android Compose Slider / HarmonyOS ArkUI Slider），右上角实时展示格式化读数胶囊。"
+        }
+      ]
+    }
+  ]
+}

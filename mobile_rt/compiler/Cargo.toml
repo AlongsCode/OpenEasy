@@ -1,0 +1,9 @@
+[workspace]
+
+[package]
+name = "openeasy-mobilec"
+version = "0.1.0"
+edition = "2021"
+description = "OpenEasy Mobile Dual-Target Compiler (Android Jetpack Compose + HarmonyOS ArkUI)"
+
+[dependencies]

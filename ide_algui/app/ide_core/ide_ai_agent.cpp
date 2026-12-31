@@ -256,9 +256,11 @@ const char* compile_target_name(eobjparse::sections::CompileTarget t) noexcept {
         case CT::WindowsDll:     return "WinDll";
         case CT::WindowsModule:  return "WinModule";
         case CT::LinuxConsole:   return "LinuxConsole";
-        case CT::LinuxModule:    return "LinuxModule";
-        case CT::UniversalApp:   return "UniversalApp";
-        default:                 return "Unknown";
+        case CT::LinuxModule:      return "LinuxModule";
+        case CT::UniversalApp:     return "UniversalApp";
+        case CT::AndroidNativeApp: return "AndroidApp";
+        case CT::HarmonyNativeApp: return "HarmonyApp";
+        default:                   return "Unknown";
     }
 }
 

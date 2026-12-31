@@ -1,0 +1,20 @@
+{
+  "standard": "e26",
+  "name": "底座能力综合测试",
+  "version": "1.0.0.0",
+  "target": "MobileApp",
+  "packageName": "com.openeasy.mobile.foundationtest",
+  "sourceDir": "src",
+  "entry": {
+    "source": "src/主页面.win.ez",
+    "ui": "src/主页面.ui.ez"
+  },
+  "libraries": [
+    { "stem": "mobile_core", "minVersion": "1.0" },
+    { "stem": "mobile_ui", "minVersion": "1.0" },
+    { "stem": "mobile_stdlib", "minVersion": "1.0" },
+    { "stem": "miniert", "minVersion": "0.1" },
+    { "stem": "internet", "minVersion": "1.0" },
+    { "stem": "esql", "minVersion": "1.0" }
+  ]
+}

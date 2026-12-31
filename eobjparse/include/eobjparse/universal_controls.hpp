@@ -95,6 +95,12 @@ inline bool is_page(const sections::Form& form) { return describe(form).page; }
 inline std::string form_target_error(const sections::ProgramResource& resource,
                                      sections::CompileTarget target) {
     using Target = sections::CompileTarget;
+    if (sections::IsMobileNativeTarget(target)) {
+        if (!resource.forms.empty()) {
+            return "移动原生程序 (实验性) 使用 e26 *.ui.ez 声明式界面，不支持 Win32 或 AlGUI 桌面窗体。";
+        }
+        return {};
+    }
     const bool universal = target == Target::UniversalApp;
     for (const auto& form : resource.forms) {
         const auto info = describe(form);

@@ -1849,6 +1849,11 @@ static bool launch_built_linux_run_target(IdeApp& app, const core::BuildResult& 
 static bool launch_built_desktop_run_target(IdeApp& app, const core::BuildResult& res) {
     using CT = eobjparse::sections::CompileTarget;
     const auto tgt = app.project_doc.raw.systemInfo.target;
+    if (eobjparse::sections::IsMobileNativeTarget(tgt)) {
+        log_out(app, ALG_CONSOLE_INFO,
+                "移动原生编译完成 (实验性)，输出源码：" + res.output_path_utf8);
+        return true;
+    }
     if (tgt == CT::WindowsDll || tgt == CT::WindowsModule || tgt == CT::LinuxModule) {
         log_out(app, ALG_CONSOLE_INFO,
                 "快速编译完成（非调试编译产物为模块/DLL；如需调试运行请切换「调试」模式或按 F5）: " +

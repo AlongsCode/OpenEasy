@@ -121,8 +121,9 @@ std::unique_ptr<DialogSession> open_program_config_dialog(IdeApp& app, bool show
             if (!type_cmb) return;
             const Target current = app && app->project_doc.loaded
                 ? app->project_doc.raw.systemInfo.target : targets.front();
-            // The platform selector in the build toolbar owns UniversalApp output.
-            if (current == Target::UniversalApp) {
+            // The platform selector in the build toolbar owns UniversalApp output;
+            // experimental mobile native projects keep their own e26 mobile toolchain target.
+            if (current == Target::UniversalApp || eobjparse::sections::IsMobileNativeTarget(current)) {
                 targets = {current};
                 alg_widget_set_enabled(type_cmb, 0);
             }

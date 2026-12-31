@@ -1,0 +1,23 @@
+{
+  "standard": "e26",
+  "name": "demo_easy_lib",
+  "version": "1.0.0.0",
+  "target": "WinDll",
+  "sourceDir": "src",
+  "libraries": [
+    {
+      "stem": "ert",
+      "guid": "87258059a3ac402492c639ed2c6c1fa3",
+      "minVersion": "1.0"
+    }
+  ],
+  "metadata": {
+    "author": "OpenEasy",
+    "description": "纯易语言 (e26) EDK 支持库示例：零置入代码导出 GetNewInf、ProcessNotifyLib 与命令函数，支持动态库与 --static-lib 静态归档双模构建"
+  },
+  "build": {
+    "defaultArch": "x64",
+    "link": "dynamic",
+    "checkBounds": true
+  }
+}

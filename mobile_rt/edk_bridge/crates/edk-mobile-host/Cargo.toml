@@ -1,0 +1,14 @@
+[package]
+name = "openeasy-edk-mobile-host"
+version = "0.1.0"
+edition = "2021"
+description = "Safe Rust EDK support library host bridge over OpenEasy MiniERT"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "openeasy_edk_mobile_host"
+crate-type = ["rlib"]
+
+[dependencies]
+openeasy-miniert = { path = "../../../miniert" }
+openeasy-edk-sample-fne = { path = "../edk-sample-fne" }

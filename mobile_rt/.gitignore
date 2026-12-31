@@ -1,0 +1,13 @@
+# Build & local machine artifacts (never commit)
+target/
+out/
+build/
+.gradle/
+.idea/
+local.properties
+*.apk
+*.aab
+*.hap
+*.har
+*.so
+*.log

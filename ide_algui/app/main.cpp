@@ -1,6 +1,8 @@
 #include "../../branding/product.h"
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
+#include "ide_git_panel.hpp"
+#include "ide_launcher.hpp"
 #include "ide_core/ide_updater.hpp"
 #include "ide_universal_designer.hpp"
 #include <algorithm>
@@ -226,12 +228,18 @@ int main(int argc, char** argv) {
     bool start_icon_mode = false;
     bool start_light = false;
     bool smoke_startup = false;
+    bool no_launcher = false;
     const char* open_e_path = nullptr;
+    const char* preview_launcher_dir = nullptr;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--code") == 0) start_code = true;
         else if (std::strcmp(argv[i], "--icon-mode") == 0) start_icon_mode = true;
         else if (std::strcmp(argv[i], "--light") == 0) start_light = true;
         else if (std::strcmp(argv[i], "--smoke-startup") == 0) smoke_startup = true;
+        else if (std::strcmp(argv[i], "--no-launcher") == 0) no_launcher = true;
+        else if (std::strcmp(argv[i], "--preview-launcher") == 0 && i + 1 < argc) {
+            preview_launcher_dir = argv[++i];
+        }
         else if (std::strcmp(argv[i], "--cleanup-update-stage") == 0 && i + 1 < argc) {
             ide::core::schedule_cleanup_update_stage(argv[++i]);
         }
@@ -241,6 +249,9 @@ int main(int argc, char** argv) {
         } else if (!open_e_path && argv[i][0] != '\0' && argv[i][0] != '-') {
             open_e_path = argv[i];
         }
+    }
+    if (preview_launcher_dir && *preview_launcher_dir) {
+        smoke_startup = true;
     }
 #ifdef _WIN32
     if (smoke_startup) {
@@ -329,6 +340,19 @@ int main(int argc, char** argv) {
         alg_widget_class_register(engine, &cls);
     }
 
+    // 交互式无工程启动且开启闪屏时，先呈现萌乐式分层缓动品牌闪屏
+    const bool interactive_launcher_allowed =
+        !smoke_startup && !open_e_path && !no_launcher &&
+        ec::platform::env_get("EASY_IDE_SKIP_LAUNCHER").empty();
+    if (interactive_launcher_allowed) {
+        const auto pre_gen = easycore_ide::core::load_ide_general_settings();
+        const auto pre_ed  = easycore_ide::core::load_ide_editor_settings();
+        const bool pre_light = easycore_ide::core::resolve_startup_light_theme(pre_gen, pre_ed, start_light);
+        if (pre_gen.show_splash_screen) {
+            easycore_ide::run_ide_splash(engine, pre_light);
+        }
+    }
+
     alg_window_desc wd{};
     wd.struct_size = sizeof(wd);
     wd.width = 1360;
@@ -392,47 +416,102 @@ int main(int argc, char** argv) {
         }
         rc = 3;
     } else if (smoke_startup) {
-        if (open_e_path) {
-            easycore_ide::request_open_eproject(app, open_e_path, true);
+        if (preview_launcher_dir && *preview_launcher_dir) {
+            rc = easycore_ide::render_ide_launcher_previews(app, preview_launcher_dir) ? 0 : 4;
+        } else {
+            if (open_e_path) {
+                easycore_ide::request_open_eproject(app, open_e_path, true);
+            }
+            easycore_ide::load_startup_trusted_default_libraries(app);
+            if (!open_e_path) {
+                easycore_ide::enter_empty_workspace(app);
+            }
+            easycore_ide::sync_native_form(app);
+            rc = 0;
         }
-        easycore_ide::load_startup_trusted_default_libraries(app);
-        if (!open_e_path) {
-            easycore_ide::enter_empty_workspace(app);
-        }
-        easycore_ide::sync_native_form(app);
-        rc = 0;
     } else {
         if (open_e_path) {
             easycore_ide::request_open_eproject(app, open_e_path, true);
         }
         easycore_ide::load_startup_trusted_default_libraries(app);
         (void)easycore_ide::start_async_probe_unprobed_libraries(app, /*include_failed=*/false);
+
+        bool enter_main_loop = true;
+        bool deferred_open_dialog = false;
+        bool deferred_git_clone = false;
         if (!open_e_path) {
-            easycore_ide::enter_empty_workspace(app);
+            if (interactive_launcher_allowed && app.general_settings.show_start_window) {
+                const easycore_ide::LauncherResult lr =
+                    easycore_ide::run_ide_launcher(app, easycore_ide::LauncherPage::Start, 0);
+                switch (lr.action) {
+                    case easycore_ide::LauncherAction::Closed:
+                        enter_main_loop = false;
+                        break;
+                    case easycore_ide::LauncherAction::ContinueWithoutCode:
+                        easycore_ide::enter_empty_workspace(app);
+                        break;
+                    case easycore_ide::LauncherAction::OpenProjectFile:
+                        easycore_ide::request_open_eproject(app, lr.project_path, true);
+                        break;
+                    case easycore_ide::LauncherAction::OpenProjectDialog:
+                        easycore_ide::enter_empty_workspace(app);
+                        deferred_open_dialog = true;
+                        break;
+                    case easycore_ide::LauncherAction::OpenFolderDialog:
+                        easycore_ide::enter_empty_workspace(app, "已选择目录，可按 Ctrl+O 打开工程或新建工程");
+                        break;
+                    case easycore_ide::LauncherAction::CloneGitRepo:
+                        easycore_ide::enter_empty_workspace(app);
+                        deferred_git_clone = true;
+                        break;
+                    case easycore_ide::LauncherAction::CreateProject:
+                        if (!easycore_ide::create_new_project_in_workspace(
+                                app, lr.template_kind, lr.project_name, lr.project_dir)) {
+                            easycore_ide::enter_empty_workspace(app);
+                        } else {
+                            easycore_ide::apply_launcher_mobile_package_override(
+                                app.project_doc.path_utf8, lr.mobile_package);
+                        }
+                        break;
+                }
+            } else {
+                easycore_ide::enter_empty_workspace(app);
+            }
         }
+        if (enter_main_loop) {
 #ifdef _WIN32
-        ide_placement::State placement;
-        auto hwnd = static_cast<HWND>(alg_window_native_handle(win));
-        const bool maximize = placement.prepare(hwnd, app.general_settings.window_placement);
-        if (maximize && !alg_window_is_maximized(win)) alg_window_toggle_maximize(win);
-        else alg_window_show(win);
+            ide_placement::State placement;
+            auto hwnd = static_cast<HWND>(alg_window_native_handle(win));
+            const bool maximize = placement.prepare(hwnd, app.general_settings.window_placement);
+            if (maximize && !alg_window_is_maximized(win)) alg_window_toggle_maximize(win);
+            else alg_window_show(win);
 #else
-        alg_window_show(win);
-        if (!alg_window_is_maximized(win)) alg_window_toggle_maximize(win);
+            alg_window_show(win);
+            if (!alg_window_is_maximized(win)) alg_window_toggle_maximize(win);
 #endif
-        easycore_ide::sync_native_form(app);
-        easycore_ide::sync_auto_save_timer(app);
-        easycore_ide::sync_mouse_gesture_timer(app);
-        if (!app.general_settings.onboarding_done && !open_e_path &&
-            ec::platform::env_get("EASY_IDE_SKIP_ONBOARDING").empty()) {
-            (void)easycore_ide::open_first_run_setup_dialog(app, true);
-        }
-        rc = alg_run(engine);
+            easycore_ide::sync_native_form(app);
+            easycore_ide::sync_auto_save_timer(app);
+            easycore_ide::sync_mouse_gesture_timer(app);
+            if (deferred_open_dialog) {
+                easycore_ide::defer_ui_task(app, [&app] {
+                    easycore_ide::request_open_eproject_dialog(app);
+                });
+            } else if (deferred_git_clone) {
+                easycore_ide::defer_ui_task(app, [&app] {
+                    (void)easycore_ide::open_git_clone_dialog(app, true);
+                });
+            }
+            if (!app.general_settings.onboarding_done && !open_e_path &&
+                ec::platform::env_get("EASY_IDE_SKIP_ONBOARDING").empty()) {
+                (void)easycore_ide::open_first_run_setup_dialog(app, true);
+            }
+            rc = alg_run(engine);
 #ifdef _WIN32
-        if (auto snapshot = placement.capture(hwnd); !snapshot.empty())
-            app.general_settings.window_placement = snapshot;
-        if (IsWindow(hwnd)) RemoveWindowSubclass(hwnd, ide_placement::State::proc, 2);
+            if (auto snapshot = placement.capture(hwnd); !snapshot.empty())
+                app.general_settings.window_placement = snapshot;
+            if (IsWindow(hwnd)) RemoveWindowSubclass(hwnd, ide_placement::State::proc, 2);
 #endif
+        }
     }
 
     if (!smoke_startup) {

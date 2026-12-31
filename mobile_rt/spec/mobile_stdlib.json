@@ -1,0 +1,359 @@
+{
+  "schemaVersion": "1.0",
+  "stability": "experimental",
+  "projectTypes": [
+    "安卓原生程序 (实验性)",
+    "鸿蒙原生程序 (实验性)"
+  ],
+  "catalog": "mobile-stdlib",
+  "platforms": [
+    "android-compose",
+    "harmony-arkui"
+  ],
+  "companionSpec": "mobile_core.json",
+  "packages": {
+    "androidStdlib": "com.openeasy.mobile.stdlib",
+    "androidUi": "com.openeasy.mobile.ui",
+    "harmony": "@openeasy/mobile-rt",
+    "harmonyStdlib": "@openeasy/mobile-rt/stdlib"
+  },
+  "conditionalCompilation": {
+    "directives": {
+      "android": "#如果 平台 ＝ 安卓",
+      "harmony": "#如果 平台 ＝ 鸿蒙",
+      "elseIf": "#否则如果",
+      "else": "#否则",
+      "endIf": "#结束如果",
+      "e26Block": ".条件判断开始 (安卓 | 鸿蒙)"
+    },
+    "ideFilterPolicy": "hide-or-badge-unsupported-target-symbols"
+  },
+  "zeroRedundancyPolicy": "Mobile :stdlib / @openeasy/mobile-rt/stdlib ONLY encapsulates genuine mobile OS-native hardware & UI lifecycle capabilities (permission, media, bluetooth, dialogs). Cross-platform networking, SQL/SQLite, ONNX, Protobuf, S3, MQ, and observability are NOT duplicated here; they are delegated directly to OpenEasy's existing native EDK libraries under thirdrt/* via MiniERT.",
+  "nativeEdkDelegated": [
+    {
+      "id": "internet",
+      "displayName": "互联网支持库（HTTP/HTTPS/WebSocket/FTP）",
+      "sourceDir": "thirdrt/internet",
+      "runtime": "miniert-edk",
+      "platforms": ["windows", "linux", "android", "harmony"],
+      "description": "纯 Rust 跨平台网络支持库，覆盖现代 HTTP/1.1/2、HTTPS、WebSocket、FTP、加解密与网页解析；移动端直接经 MiniERT EDK ABI 复用，不在 :stdlib 中重复实现 HTTP 轮子。"
+    },
+    {
+      "id": "esql",
+      "displayName": "统一数据库支持库（SQLx：SQLite / MySQL / PostgreSQL）",
+      "sourceDir": "thirdrt/esql",
+      "runtime": "miniert-edk",
+      "platforms": ["windows", "linux", "android", "harmony"],
+      "description": "基于 SQLx 0.8 + Tokio + Rustls 的跨平台统一异步关系型数据库与连接池支持库；移动端直接经 MiniERT EDK ABI 复用，不在 :stdlib 中重复实现数据库轮子。"
+    },
+    {
+      "id": "sqlite3",
+      "displayName": "SQLite3 嵌入式数据库支持库",
+      "sourceDir": "thirdrt/sqlite3",
+      "runtime": "miniert-edk",
+      "platforms": ["windows", "linux", "android", "harmony"],
+      "description": "内嵌 SQLite 3.54.1（启用 FTS5 / RTREE / MATH）的跨平台本地关系型数据库支持库；移动端直接经 MiniERT EDK ABI 复用。"
+    },
+    {
+      "id": "eonnx",
+      "displayName": "ONNX 推理与视觉支持库",
+      "sourceDir": "thirdrt/eonnx",
+      "runtime": "miniert-edk",
+      "platforms": ["windows", "linux", "android", "harmony"],
+      "description": "纯 Rust ONNX Runtime 推理（ort 2）与计算机视觉前后处理支持库，端侧体态识别与 AI 模型推理全平台同源复用。"
+    },
+    {
+      "id": "eproto",
+      "displayName": "Protobuf 序列化支持库",
+      "sourceDir": "thirdrt/eproto",
+      "runtime": "miniert-edk",
+      "platforms": ["windows", "linux", "android", "harmony"],
+      "description": "零依赖 Proto3 编解码支持库，提供静态反射 PB编码结构 / PB解码到结构 与动态 PB消息 容器。"
+    },
+    {
+      "id": "es3",
+      "displayName": "对象存储支持库（S3 v4 / OSS / COS / OBS / R2）",
+      "sourceDir": "thirdrt/es3",
+      "runtime": "miniert-edk",
+      "platforms": ["windows", "linux", "android", "harmony"],
+      "description": "纯 Rust AWS Signature Version 4 兼容对象存储支持库，覆盖阿里云 OSS、腾讯云 COS、华为云 OBS、Cloudflare R2 与 MinIO。"
+    },
+    {
+      "id": "emq",
+      "displayName": "消息队列支持库（NATS Core / JetStream）",
+      "sourceDir": "thirdrt/emq",
+      "runtime": "miniert-edk",
+      "platforms": ["windows", "linux", "android", "harmony"],
+      "description": "纯 Rust 异步 NATS Core 与 JetStream 消息队列支持库，支持桌面、服务端与移动端统一事件流通信。"
+    },
+    {
+      "id": "eobs",
+      "displayName": "可观测性支持库（Logging / Trace / Metrics）",
+      "sourceDir": "thirdrt/eobs",
+      "runtime": "miniert-edk",
+      "platforms": ["windows", "linux", "android", "harmony"],
+      "description": "纯 Rust 结构化滚动日志、W3C Trace Context 与 Prometheus 指标采集支持库。"
+    }
+  ],
+  "modules": [
+    {
+      "id": "permission",
+      "displayName": "运行时权限管理",
+      "description": "移动 OS 原生能力模块：统一抽象相机、相册、定位、麦克风、蓝牙与通知等移动端运行时高敏权限，自动屏蔽 Android API 31/33 权限拆分与 HarmonyOS NEXT ohos.permission.* 命名差异，并对单端原生权限名映射提供编译期平台门禁。",
+      "androidModule": ":stdlib",
+      "harmonySubpath": "@openeasy/mobile-rt/stdlib",
+      "types": [
+        {
+          "name": "E权限",
+          "kind": "object",
+          "android": "com.openeasy.mobile.stdlib.E权限",
+          "harmony": "@openeasy/mobile-rt#E权限",
+          "platforms": ["android", "harmony"],
+          "description": "运行时权限语义解析、授权检测与中文状态摘要工具类。"
+        },
+        {
+          "name": "E权限类型",
+          "kind": "enum",
+          "android": "com.openeasy.mobile.stdlib.E权限类型",
+          "harmony": "@openeasy/mobile-rt#E权限类型",
+          "platforms": ["android", "harmony"],
+          "description": "跨端统一权限语义枚举，自动映射双端系统权限标识符。",
+          "values": [
+            "相机",
+            "相册",
+            "定位",
+            "麦克风",
+            "蓝牙",
+            "通知"
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "command": "E权限.是否已授权",
+          "signature": "E权限.是否已授权(上下文?: 应用上下文, 权限: E权限类型|文本型) -> 逻辑型",
+          "android": "com.openeasy.mobile.stdlib.E权限.是否已授权",
+          "harmony": "@openeasy/mobile-rt#E权限.是否已授权",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano",
+          "notes": "支持传入 E权限类型 枚举、中文名或原生权限字符串；Android 调用 ContextCompat.checkSelfPermission，HarmonyOS 通过可插拔 abilityAccessCtrl 检查器校验。"
+        },
+        {
+          "command": "E权限.取权限状态摘要",
+          "signature": "E权限.取权限状态摘要(上下文?: 应用上下文, 权限: E权限类型|文本型) -> 文本型",
+          "android": "com.openeasy.mobile.stdlib.E权限.取权限状态摘要",
+          "harmony": "@openeasy/mobile-rt#E权限.取权限状态摘要",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "返回人类可读的中文授权状态摘要（\"已授权\" 或 \"待申请\"），便于诊断页与设置页直接展示。"
+        },
+        {
+          "command": "E权限.取安卓权限名",
+          "signature": "E权限.取安卓权限名(权限: E权限类型|文本型, sdkInt?: 整数型) -> 文本型[]",
+          "android": "com.openeasy.mobile.stdlib.E权限.取安卓权限名",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "volcano",
+          "notes": "Android 独占：将 E权限类型 或中文名映射为对应 Android API 级别的 android.permission.* 列表（自动适配 API 31+ BLUETOOTH_SCAN/CONNECT 与 API 33+ READ_MEDIA_IMAGES/POST_NOTIFICATIONS）。调用时须置于 .条件判断开始 (安卓) 或 #如果 平台 ＝ 安卓 条件编译块内。"
+        },
+        {
+          "command": "E权限.取鸿蒙权限名",
+          "signature": "E权限.取鸿蒙权限名(权限: E权限类型|文本型) -> 文本型[]",
+          "android": null,
+          "harmony": "@openeasy/mobile-rt#E权限.取鸿蒙权限名",
+          "platforms": ["harmony"],
+          "origin": "openeasy",
+          "notes": "HarmonyOS NEXT 独占：将 E权限类型 或中文名映射为 ohos.permission.* 列表（如 ohos.permission.CAMERA、ohos.permission.READ_IMAGEVIDEO、ohos.permission.ACCESS_BLUETOOTH）。调用时须置于 .条件判断开始 (鸿蒙) 或 #如果 平台 ＝ 鸿蒙 条件编译块内。"
+        }
+      ]
+    },
+    {
+      "id": "media",
+      "displayName": "图像与多媒体处理工具",
+      "description": "移动 OS 原生能力模块：面向拍照评估、相册选图与本地图片压缩的图像工具库；双端提供 100% 同构的 2 的幂次下采样倍率计算，Android 侧直连系统 Bitmap / BitmapFactory 实现零 OOM 缩放、JPEG 压缩与文件头探测，HarmonyOS 侧另提供纯 ArkTS 魔数/头信息解析。",
+      "androidModule": ":stdlib",
+      "harmonySubpath": "@openeasy/mobile-rt/stdlib",
+      "types": [
+        {
+          "name": "E图片工具",
+          "kind": "object",
+          "android": "com.openeasy.mobile.stdlib.E图片工具",
+          "harmony": "@openeasy/mobile-rt#E图片工具",
+          "platforms": ["android", "harmony"],
+          "description": "移动端图像缩放采样、压缩编码与元信息读取工具集。"
+        },
+        {
+          "name": "E图片信息",
+          "kind": "data",
+          "android": "com.openeasy.mobile.stdlib.E图片信息",
+          "harmony": "@openeasy/mobile-rt#E图片信息",
+          "platforms": ["android", "harmony"],
+          "description": "图片基础元数据模型（零像素解压读取宽高、字节大小与规范化格式名）。",
+          "fields": [
+            { "name": "宽度", "type": "整数型" },
+            { "name": "高度", "type": "整数型" },
+            { "name": "字节大小", "type": "整数型" },
+            { "name": "格式", "type": "文本型" }
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "command": "E图片工具.计算缩放采样率",
+          "signature": "E图片工具.计算缩放采样率(原宽: 整数型, 原高: 整数型, 最大边长: 整数型) -> 整数型",
+          "android": "com.openeasy.mobile.stdlib.E图片工具.计算缩放采样率",
+          "harmony": "@openeasy/mobile-rt#E图片工具.计算缩放采样率",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano",
+          "notes": "双端 100% 同构算法：计算用于 BitmapFactory.Options.inSampleSize 的 2 次幂下采样倍率（1, 2, 4, 8...），保证下采样后最长边不超过最大边长。"
+        },
+        {
+          "command": "E图片工具.压缩JPEG",
+          "signature": "E图片工具.压缩JPEG(bitmap: Bitmap, 质量: 整数型 = 85) -> 字节集",
+          "android": "com.openeasy.mobile.stdlib.E图片工具.压缩JPEG",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "e4a",
+          "notes": "Android 专用：将 Bitmap 按 1..100 质量参数压缩编码为 JPEG 字节集（质量自动夹紧）。跨端调用时须置于 .条件判断开始 (安卓) 或 #如果 平台 ＝ 安卓 条件编译块内。"
+        },
+        {
+          "command": "E图片工具.缩放位图",
+          "signature": "E图片工具.缩放位图(bitmap: Bitmap, 最大边长: 整数型 = 1280) -> Bitmap",
+          "android": "com.openeasy.mobile.stdlib.E图片工具.缩放位图",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "volcano",
+          "notes": "Android 专用：按最长边不超过最大边长等比双线性缩放 Bitmap（原图未超限时零拷贝直返）。跨端调用时须置于 .条件判断开始 (安卓) 或 #如果 平台 ＝ 安卓 条件编译块内。"
+        },
+        {
+          "command": "E图片工具.读取文件信息",
+          "signature": "E图片工具.读取文件信息(路径: 文本型) -> E图片信息?",
+          "android": "com.openeasy.mobile.stdlib.E图片工具.读取文件信息",
+          "harmony": null,
+          "platforms": ["android"],
+          "origin": "volcano",
+          "notes": "Android 专用：采用 BitmapFactory.Options(inJustDecodeBounds = true) 零像素内存解析图片宽高、格式与文件字节大小。HarmonyOS 侧可对字节集调用 E图片工具.解析图片头信息。"
+        }
+      ]
+    },
+    {
+      "id": "bluetooth",
+      "displayName": "低功耗蓝牙（BLE）设备工具",
+      "description": "移动 OS 原生能力模块：面向穿戴传感器、体态矫正带与 IoT 外设接入的蓝牙/BLE 状态与设备模型库；Android 侧对接 BluetoothManager 与 PackageManager，HarmonyOS NEXT 侧提供可插拔 @kit.ConnectivityKit (access/ble) 适配契约。",
+      "androidModule": ":stdlib",
+      "harmonySubpath": "@openeasy/mobile-rt/stdlib",
+      "types": [
+        {
+          "name": "E蓝牙",
+          "kind": "object",
+          "android": "com.openeasy.mobile.stdlib.E蓝牙",
+          "harmony": "@openeasy/mobile-rt#E蓝牙",
+          "platforms": ["android", "harmony"],
+          "description": "BLE 硬件能力检测、蓝牙开关查询与 RSSI 信号分级工具类。"
+        },
+        {
+          "name": "E蓝牙设备",
+          "kind": "data",
+          "android": "com.openeasy.mobile.stdlib.E蓝牙设备",
+          "harmony": "@openeasy/mobile-rt#E蓝牙设备",
+          "platforms": ["android", "harmony"],
+          "description": "扫描或已配对的蓝牙 / BLE 外设描述符。",
+          "fields": [
+            { "name": "名称", "type": "文本型" },
+            { "name": "地址", "type": "文本型" },
+            { "name": "信号强度", "type": "整数型" },
+            { "name": "支持BLE", "type": "逻辑型" }
+          ]
+        }
+      ],
+      "commands": [
+        {
+          "command": "E蓝牙.是否支持BLE",
+          "signature": "E蓝牙.是否支持BLE(上下文?: 应用上下文) -> 逻辑型",
+          "android": "com.openeasy.mobile.stdlib.E蓝牙.是否支持BLE",
+          "harmony": "@openeasy/mobile-rt#E蓝牙.是否支持BLE",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano",
+          "notes": "检测当前设备硬件与系统特性是否支持低功耗蓝牙（Android 校验 FEATURE_BLUETOOTH_LE，HarmonyOS 通过可插拔 ConnectivityKit 适配器校验）。"
+        },
+        {
+          "command": "E蓝牙.是否已开启",
+          "signature": "E蓝牙.是否已开启(上下文?: 应用上下文) -> 逻辑型",
+          "android": "com.openeasy.mobile.stdlib.E蓝牙.是否已开启",
+          "harmony": "@openeasy/mobile-rt#E蓝牙.是否已开启",
+          "platforms": ["android", "harmony"],
+          "origin": "e4a",
+          "notes": "安全查询系统蓝牙适配器当前是否已开启；无权限或无适配器时安全返回 假 而不崩溃。"
+        },
+        {
+          "command": "E蓝牙.取信号等级文本",
+          "signature": "E蓝牙.取信号等级文本(rssi: 整数型) -> 文本型",
+          "android": "com.openeasy.mobile.stdlib.E蓝牙.取信号等级文本",
+          "harmony": "@openeasy/mobile-rt#E蓝牙.取信号等级文本",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "依据 BLE RSSI（dBm，越接近 0 信号越强）返回可读中文信号强度等级（极佳/极强、良好、一般、较弱）。"
+        }
+      ]
+    },
+    {
+      "id": "dialogs",
+      "displayName": "Pulsr 液态玻璃浮层弹窗与进度反馈",
+      "description": "移动 OS 原生界面模块：延续 Pulsr 浅瓷白 / 暖炭黑双色液态玻璃设计令牌（零硬编码色值）的原生模态弹窗、底部抽屉、顶部轻提示、平滑进度条与加载等待遮罩，双端 1:1 对齐 Android :stdlib (Compose) 与 HarmonyOS @openeasy/mobile-rt (ArkUI)，并由 openeasy-mobilec 声明式 DSL 原生直出。",
+      "androidModule": ":stdlib",
+      "harmonySubpath": "@openeasy/mobile-rt/stdlib",
+      "commands": [
+        {
+          "command": "E确认弹窗",
+          "dslWidget": "确认弹窗",
+          "signature": "E确认弹窗(显示: 逻辑型, 标题: 文本型, 正文: 文本型, 确认文字: 文本型 = \"确认\", 取消文字: 文本型 = \"取消\", 确认回调: 回调, 取消回调: 回调)",
+          "android": "com.openeasy.mobile.stdlib.E确认弹窗",
+          "harmony": "@openeasy/mobile-rt#E确认弹窗",
+          "platforms": ["android", "harmony"],
+          "origin": "e4a",
+          "notes": "Pulsr 28dp 圆角液态玻璃居中模态确认弹窗，自动响应浅瓷白 / 暖炭黑主题令牌。"
+        },
+        {
+          "command": "E底部玻璃弹窗",
+          "dslWidget": "底部玻璃弹窗",
+          "signature": "E底部玻璃弹窗(显示: 逻辑型, 标题: 文本型, 关闭回调: 回调) { 内容 }",
+          "android": "com.openeasy.mobile.stdlib.E底部玻璃弹窗",
+          "harmony": "@openeasy/mobile-rt#E底部玻璃弹窗",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano",
+          "notes": "底部滑出液态玻璃抽屉（Android ModalBottomSheet / HarmonyOS ArkUI 液态玻璃底抽屉），含顶部拖拽条与半透明遮罩。"
+        },
+        {
+          "command": "E顶部轻提示",
+          "dslWidget": "顶部轻提示",
+          "signature": "E顶部轻提示(显示: 逻辑型, 内容: 文本型, 类型: 文本型 = \"info\", 关闭回调?: 回调)",
+          "android": "com.openeasy.mobile.stdlib.E顶部轻提示",
+          "harmony": "@openeasy/mobile-rt#E顶部轻提示",
+          "platforms": ["android", "harmony"],
+          "origin": "openeasy",
+          "notes": "顶部悬浮液态玻璃轻提示条，支持 info / success / warn / warning / error 语义色（Cyan / Emerald / Amber / Rose）。"
+        },
+        {
+          "command": "E进度条",
+          "dslWidget": "进度条",
+          "signature": "E进度条(进度: 小数型, 标签: 文本型 = \"\", 右侧文字: 文本型 = \"\")",
+          "android": "com.openeasy.mobile.stdlib.E进度条",
+          "harmony": "@openeasy/mobile-rt#E进度条",
+          "platforms": ["android", "harmony"],
+          "origin": "e4a",
+          "notes": "Pulsr 圆角胶囊线性进度条（0.0..1.0 自动安全夹紧），带平滑过渡动画与双色翡翠/青碧渐变轨道。"
+        },
+        {
+          "command": "E加载等待遮罩",
+          "dslWidget": "加载等待遮罩",
+          "signature": "E加载等待遮罩(显示: 逻辑型, 提示文字: 文本型 = \"正在处理...\")",
+          "android": "com.openeasy.mobile.stdlib.E加载等待遮罩",
+          "harmony": "@openeasy/mobile-rt#E加载等待遮罩",
+          "platforms": ["android", "harmony"],
+          "origin": "volcano",
+          "notes": "全屏柔光遮罩 + 居中磨砂玻璃呼吸旋转加载卡片，自动拦截底层点击防止重复提交。"
+        }
+      ]
+    }
+  ]
+}

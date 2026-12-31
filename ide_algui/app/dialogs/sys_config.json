@@ -196,6 +196,15 @@
                       ]
                     },
                     {
+                      "type": "row",
+                      "class": "dlg-row",
+                      "style": { "height": "24px", "gap": "12px" },
+                      "children": [
+                        { "type": "check_box", "id": "sc_show_splash", "class": "dlg-check", "checked": true, "text": "启动时显示品牌缓动闪屏", "style": { "flex": "1" } },
+                        { "type": "check_box", "id": "sc_show_start_win", "class": "dlg-check", "checked": true, "text": "启动时显示独立开始与创建向导窗", "style": { "flex": "1" } }
+                      ]
+                    },
+                    {
                       "type": "group_box",
                       "class": "dlg-group",
                       "text": "代码编辑器显示、展开与悬停",

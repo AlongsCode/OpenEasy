@@ -461,20 +461,20 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
     background-color: var(--bg-base);
     justify-content: center;
     align-items: center;
-    padding: 20px;
+    padding: 10px;
 }
 
 .welcome-card {
-    width: 800px;
-    max-width: 94%;
+    width: 860px;
+    max-width: 96%;
     height: 680px;
-    max-height: 94%;
+    max-height: 98%;
     background-color: var(--bg-panel);
     border-color: var(--border);
     border-width: 1px;
     border-radius: 6px;
-    padding: 20px 24px;
-    gap: 12px;
+    padding: 14px 20px;
+    gap: 8px;
 }
 
 .welcome-tpl-list {
@@ -489,10 +489,10 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
     list-hover-color: var(--bg-hover);
     list-select-color: var(--bg-select);
     list-cell-pad: 6px;
-    list-tile-width: 134px;
-    list-tile-height: 74px;
-    list-icon-size: 22px;
-    list-item-gap: 8px;
+    list-tile-width: 146px;
+    list-tile-height: 66px;
+    list-icon-size: 20px;
+    list-item-gap: 6px;
     scrollbar-width: 5px;
     scrollbar-color: var(--scroll-thumb);
     font-size: 12px;
@@ -502,7 +502,7 @@ inline constexpr const char* kEasyCoreSharedRules = R"CSS(
     color: var(--text);
     font-size: 20px;
     font-weight: 700;
-    height: 28px;
+    height: 26px;
 }
 
 .welcome-sub {

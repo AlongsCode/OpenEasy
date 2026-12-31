@@ -13,6 +13,7 @@
 #include "eobjparse/crypto/wtle.hpp"
 #include "eobjparse/program/statement.hpp"
 #include "eobjparse/text.hpp"
+#include "eobjparse/universal_controls.hpp"
 #include "platform/ec_platform_cpp.h"
 
 #include <span>
@@ -1200,6 +1201,132 @@ void run_core_tests_project_io(CoreTestContext& ctx) {
             ap->backdrop.path == "C:\\themes\\sakura.gif" && ap->backdrop.opacity == 28 &&
             startup_matches_profile == true,
             "自定义配色方案与 GIF 动态背景持久化及冷启动明暗主题对齐");
+    }
+
+    // 移动原生程序 (实验性)：模板创建、target 字符串往返、目标互转守卫与 openeasy-mobilec 端到端编译路由
+    {
+        using CT = eobjparse::sections::CompileTarget;
+
+        auto has_desktop_ui_lib = [](const eobjparse::Project& raw) {
+            for (const auto& lib : raw.program.libraries) {
+                if (lib.file == "win32" || lib.file == "algui" ||
+                    edk::runtime::same_id(lib.guid, edk::abi::kWin32LibraryGuid) ||
+                    edk::runtime::same_id(lib.guid, edk::abi::kAlGuiLibraryGuid)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        IdeProjectDoc android_doc;
+        IdeProjectDoc harmony_doc;
+        const bool a_created = create_new_project(
+            ProjectTemplateKind::AndroidNativeApp, "安卓自检应用", {}, android_doc);
+        const bool h_created = create_new_project(
+            ProjectTemplateKind::HarmonyNativeApp, "鸿蒙自检应用", {}, harmony_doc);
+
+        const bool meta_ok =
+            a_created && h_created &&
+            android_doc.loaded && harmony_doc.loaded &&
+            android_doc.project_format == ProjectFormat::EzDir &&
+            harmony_doc.project_format == ProjectFormat::EzDir &&
+            android_doc.raw.systemInfo.target == CT::AndroidNativeApp &&
+            harmony_doc.raw.systemInfo.target == CT::HarmonyNativeApp &&
+            eobjparse::sections::IsMobileNativeTarget(CT::AndroidNativeApp) &&
+            eobjparse::sections::IsMobileNativeTarget(CT::HarmonyNativeApp) &&
+            !eobjparse::sections::IsMobileNativeTarget(CT::UniversalApp) &&
+            eobjparse::sections::CompileTargetName(CT::AndroidNativeApp) == "安卓原生程序 (实验性)" &&
+            eobjparse::sections::CompileTargetName(CT::HarmonyNativeApp) == "鸿蒙原生程序 (实验性)" &&
+            std::string_view(template_kind_title(ProjectTemplateKind::AndroidNativeApp)) == "安卓原生程序 (实验性)" &&
+            std::string_view(template_kind_title(ProjectTemplateKind::HarmonyNativeApp)) == "鸿蒙原生程序 (实验性)" &&
+            project_ui_kind(CT::AndroidNativeApp) == edk::runtime::UiKind::None &&
+            project_ui_kind(CT::HarmonyNativeApp) == edk::runtime::UiKind::None &&
+            android_doc.raw.resource.forms.empty() && harmony_doc.raw.resource.forms.empty() &&
+            android_doc.raw.program.assemblies.size() == 1u &&
+            android_doc.raw.program.assemblies[0].name == "主页面" &&
+            harmony_doc.raw.program.assemblies.size() == 1u &&
+            harmony_doc.raw.program.assemblies[0].name == "主页面" &&
+            !has_desktop_ui_lib(android_doc.raw) && !has_desktop_ui_lib(harmony_doc.raw) &&
+            eobjparse::universal::form_target_error(android_doc.raw.resource, CT::AndroidNativeApp).empty() &&
+            eobjparse::universal::form_target_error(harmony_doc.raw.resource, CT::HarmonyNativeApp).empty() &&
+            !project_target_change_error(android_doc.raw, CT::WindowsForm).empty() &&
+            !project_target_change_error(harmony_doc.raw, CT::UniversalApp).empty();
+        req(meta_ok, "安卓/鸿蒙移动原生程序 (实验性) 模板创建、标题与桌面 UI 隔离守卫");
+
+        const bool target_rt_ok =
+            easy_lang::compile_target_from_string("AndroidApp") == CT::AndroidNativeApp &&
+            easy_lang::compile_target_from_string("AndroidNativeApp") == CT::AndroidNativeApp &&
+            easy_lang::compile_target_from_string("MobileApp") == CT::AndroidNativeApp &&
+            easy_lang::compile_target_to_string(CT::AndroidNativeApp) == "AndroidApp" &&
+            easy_lang::compile_target_from_string("HarmonyApp") == CT::HarmonyNativeApp &&
+            easy_lang::compile_target_from_string("HarmonyNativeApp") == CT::HarmonyNativeApp &&
+            easy_lang::compile_target_to_string(CT::HarmonyNativeApp) == "HarmonyApp";
+        req(target_rt_ok, "easy_lang AndroidApp/HarmonyApp 目标字符串往返");
+
+        // 脚手架落盘 + 端到端 openeasy-mobilec 构建路由（含磁盘工程与未保存内存工程）
+        const fs::path android_dir = tmp / "mobile_android_demo";
+        const fs::path harmony_dir = tmp / "mobile_harmony_demo";
+        fs::path android_eproj, harmony_eproj;
+        std::string sc_err_a, sc_err_h;
+        const bool scaffold_ok =
+            scaffold_mobile_native_project_dir(CT::AndroidNativeApp, "安卓自检应用", android_dir, android_eproj, sc_err_a) &&
+            scaffold_mobile_native_project_dir(CT::HarmonyNativeApp, "鸿蒙自检应用", harmony_dir, harmony_eproj, sc_err_h) &&
+            fs::is_regular_file(android_eproj, ec) &&
+            fs::is_regular_file(android_dir / utf8_to_fs_path("src/主页面.win.ez"), ec) &&
+            fs::is_regular_file(android_dir / utf8_to_fs_path("src/主页面.ui.ez"), ec) &&
+            fs::is_regular_file(harmony_eproj, ec) &&
+            fs::is_regular_file(harmony_dir / utf8_to_fs_path("src/主页面.win.ez"), ec) &&
+            fs::is_regular_file(harmony_dir / utf8_to_fs_path("src/主页面.ui.ez"), ec);
+        req(scaffold_ok, "移动原生 e26 脚手架目录生成 (.eproj + src/主页面.win.ez + src/主页面.ui.ez)");
+
+        // 验证 run_easycl_build 将 AndroidNativeApp / HarmonyNativeApp 路由到 openeasy-mobilec
+        IdeProjectDoc saved_android = android_doc;
+        saved_android.path_utf8 = fs_path_to_utf8(android_eproj);
+        IdeProjectDoc saved_harmony = harmony_doc;
+        saved_harmony.path_utf8 = fs_path_to_utf8(harmony_eproj);
+
+        BuildRequest mobile_req;
+        mobile_req.use_saved_settings = false;
+        const BuildResult a_res = run_easycl_build(saved_android, mobile_req);
+        const BuildResult h_res = run_easycl_build(saved_harmony, mobile_req);
+
+        BuildRequest unsaved_req;
+        unsaved_req.use_saved_settings = false;
+        unsaved_req.output_path_utf8 = fs_path_to_utf8(tmp / "mobile_unsaved_out");
+        const BuildResult unsaved_res = run_easycl_build(android_doc, unsaved_req);
+
+        const bool missing_tool_clean =
+            !a_res.ok && a_res.summary.contains("openeasy-mobilec") &&
+            !h_res.ok && h_res.summary.contains("openeasy-mobilec");
+        const bool compiled_e2e_ok =
+            a_res.ok && h_res.ok && unsaved_res.ok &&
+            a_res.output_path_utf8.ends_with("GeneratedMobileApp.kt") &&
+            h_res.output_path_utf8.ends_with("GeneratedMobileApp.ets") &&
+            unsaved_res.output_path_utf8.ends_with("GeneratedMobileApp.kt") &&
+            fs::is_regular_file(utf8_to_fs_path(a_res.output_path_utf8), ec) &&
+            fs::file_size(utf8_to_fs_path(a_res.output_path_utf8), ec) > 0u &&
+            fs::is_regular_file(utf8_to_fs_path(h_res.output_path_utf8), ec) &&
+            fs::file_size(utf8_to_fs_path(h_res.output_path_utf8), ec) > 0u &&
+            fs::is_regular_file(utf8_to_fs_path(unsaved_res.output_path_utf8), ec) &&
+            fs::file_size(utf8_to_fs_path(unsaved_res.output_path_utf8), ec) > 0u;
+
+        // If openeasy-mobilec exists in the local workspace, require full E2E compilation success.
+        bool repo_has_mobilec = false;
+        {
+            fs::path probe = utf8_to_fs_path(ec::platform::executable_dir());
+            for (int depth = 0; depth <= 5 && !probe.empty(); ++depth) {
+                if (fs::is_regular_file(probe / "mobile_rt" / "compiler" / "target" / "debug" / "openeasy-mobilec.exe", ec) ||
+                    fs::is_regular_file(probe / "mobile_rt" / "compiler" / "target" / "release" / "openeasy-mobilec.exe", ec)) {
+                    repo_has_mobilec = true;
+                    break;
+                }
+                const fs::path parent = probe.parent_path();
+                if (parent == probe) break;
+                probe = parent;
+            }
+        }
+        req(repo_has_mobilec ? compiled_e2e_ok : (compiled_e2e_ok || missing_tool_clean),
+            "移动原生程序 build_project 路由到 openeasy-mobilec 并生成 .kt/.ets 源码");
     }
 }
 

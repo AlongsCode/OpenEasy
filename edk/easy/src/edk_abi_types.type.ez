@@ -1,0 +1,92 @@
+.版本 2
+
+' ============================================================================
+' OpenEasy 纯易语言 (e26) EDK —— 跨位宽 C-ABI 结构体表
+' 与 edk/include/edk/abi.hpp 及 edk/tests/test_edk_abi_layout.cpp 逐字节对齐
+' 借助 平台整数型 / 平台正整数型 与 @对齐长度 自动适配 32 位与 64 位目标架构
+' ============================================================================
+
+.数据类型 EDK_MDATA_INF, 公开, 运行时参数与返回值槽位（#pragma pack(1)：32位=12字节，64位=20字节）
+    .属性 对齐长度, 1
+    .成员 数据低位, 平台正整数型, , , 标量/指针/文本指针/字节集指针/语句入口（32位占+0..+4，64位占+0..+8）
+    .成员 数据高位, 平台正整数型, , , 32位下64位数值高32位或语句上下文；64位下语句上下文（32位+4，64位+8）
+    .成员 数据类型, 正整数型, , , SDT_* 类型编号（32位严格位于+8，64位严格位于+16）
+
+.数据类型 EDK_ARG_INFO, 公开, 支持库命令参数描述表（自然对齐：32位=24字节，64位=40字节）
+    .属性 对齐长度, 自然
+    .成员 参数名指针, 平台正整数型, , , const char* m_szName
+    .成员 说明指针, 平台正整数型, , , const char* m_szExplain
+    .成员 图标索引, 短整数型, , , int16 m_shtBitmapIndex
+    .成员 图标数目, 短整数型, , , int16 m_shtBitmapCount
+    .成员 参数类型, 正整数型, , , data_type_t m_dtType
+    .成员 默认值, 平台整数型, , , intptr_t m_nDefault
+    .成员 参数状态, 正整数型, , , ArgState m_dwState（32位+0x14，64位+0x20）
+
+.数据类型 EDK_CMD_INFO, 公开, 支持库命令元信息（自然对齐：32位=36字节，64位=56字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , , const char* m_szName
+    .成员 英文名指针, 平台正整数型, , , const char* m_szEgName
+    .成员 说明指针, 平台正整数型, , , const char* m_szExplain
+    .成员 所属类别, 短整数型, , , int16 m_shtCategory（1基分类号，成员方法填 -1）
+    .成员 命令状态, 短正整数型, , , CommandState m_wState（含 OS 高位，32位+0x0E，64位+0x1A）
+    .成员 返回类型, 正整数型, , , data_type_t m_dtRetValType
+    .成员 保留字, 短正整数型, , , uint16 m_wReserved
+    .成员 难度级别, 短整数型, , , int16 m_shtUserLevel（EDK_LVL_*）
+    .成员 图标索引, 短整数型, , , int16 m_shtBitmapIndex
+    .成员 图标数目, 短整数型, , , int16 m_shtBitmapCount
+    .成员 参数数目, 整数型, , , int32 m_nArgCount
+    .成员 参数表指针, 平台正整数型, , , const arg_info* m_pBeginArgInfo
+
+.数据类型 EDK_LIB_CONST_INFO, 公开, 支持库常量元信息（自然对齐：32位=32字节，64位=48字节）
+    .属性 对齐长度, 自然
+    .成员 名称指针, 平台正整数型, , , const char* m_szName
+    .成员 英文名指针, 平台正整数型, , , const char* m_szEgName
+    .成员 说明指针, 平台正整数型, , , const char* m_szExplain
+    .成员 布局标记, 短整数型, , , int16 m_shtLayout
+    .成员 常量类型, 短整数型, , , ConstType m_shtType（1=数值 2=逻辑 3=文本）
+    .成员 文本值指针, 平台正整数型, , , const char* m_szText
+    .成员 数值, 双精度小数型, , , double m_dbValue
+
+.数据类型 EDK_MDATA, 公开, 通用原始字节块描述（自然对齐：32位=8字节，64位=16字节）
+    .属性 对齐长度, 自然
+    .成员 数据指针, 平台正整数型, , , byte_t* m_pData
+    .成员 数据尺寸, 整数型, , , int32 m_nDataSize
+
+.数据类型 EDK_LIB_INFO, 公开, 支持库根描述结构 LIB_INFO（自然对齐：32位=144字节，64位=264字节）
+    .属性 对齐长度, 自然
+    .成员 格式版本, 正整数型, , , dword_t m_dwLibFormatVer（20260101）
+    .成员 标识GUID指针, 平台正整数型, , , const char* m_szGuid（32位+0x04，64位+0x08）
+    .成员 主版本号, 整数型, , , int32 m_nMajorVersion
+    .成员 次版本号, 整数型, , , int32 m_nMinorVersion
+    .成员 构建版本号, 整数型, , , int32 m_nBuildNumber
+    .成员 需要系统主版本, 整数型, , , int32 m_nRqSysMajorVer
+    .成员 需要系统次版本, 整数型, , , int32 m_nRqSysMinorVer
+    .成员 需要核心主版本, 整数型, , , int32 m_nRqSysKrnlLibMajorVer
+    .成员 需要核心次版本, 整数型, , , int32 m_nRqSysKrnlLibMinorVer
+    .成员 库名指针, 平台正整数型, , , const char* m_szName（32位+0x24，64位+0x30）
+    .成员 语言编码, 整数型, , , lang m_nLanguage（32位+0x28，64位+0x38，5=UTF-8）
+    .成员 说明指针, 平台正整数型, , , const char* m_szExplain
+    .成员 库状态, 正整数型, , , LibState m_dwState（32位+0x30，64位+0x48）
+    .成员 作者指针, 平台正整数型, , , const char* m_szAuthor
+    .成员 邮编指针, 平台正整数型, , , const char* m_szZipCode
+    .成员 地址指针, 平台正整数型, , , const char* m_szAddress
+    .成员 电话指针, 平台正整数型, , , const char* m_szPhoto
+    .成员 传真指针, 平台正整数型, , , const char* m_szFax
+    .成员 邮箱指针, 平台正整数型, , , const char* m_szEmail
+    .成员 主页指针, 平台正整数型, , , const char* m_szHomePage
+    .成员 其他说明指针, 平台正整数型, , , const char* m_szOther
+    .成员 数据类型数, 整数型, , , int32 m_nDataTypeCount（32位+0x54，64位+0x90）
+    .成员 数据类型表指针, 平台正整数型, , , const lib_data_type_info* m_pDataType（32位+0x58，64位+0x98）
+    .成员 命令分类数, 整数型, , , int32 m_nCategoryCount
+    .成员 命令分类串指针, 平台正整数型, , , const char* m_szzCategory（双0结尾）
+    .成员 命令数目, 整数型, , , int32 m_nCmdCount（32位+0x64，64位+0xB0）
+    .成员 命令信息表指针, 平台正整数型, , , const cmd_info* m_pBeginCmdInfo
+    .成员 命令函数表指针, 平台正整数型, , , const pfn_execute_cmd_t* m_pCmdsFunc（32位+0x6C，64位+0xC0）
+    .成员 插件回调指针, 平台正整数型, , , pfn_run_addin_t m_pfnRunAddInFn
+    .成员 插件信息串指针, 平台正整数型, , , const char* m_szzAddInFnInfo
+    .成员 库通知回调指针, 平台正整数型, , , pfn_notify_lib_t m_pfnNotify（32位+0x78，64位+0xD8）
+    .成员 超级模板回调指针, 平台正整数型, , , pfn_super_tpl_t m_pfnSuperTemplate
+    .成员 超级模板信息指针, 平台正整数型, , , const char* m_szzSuperTemplateInfo
+    .成员 库常量数目, 整数型, , , int32 m_nLibConstCount
+    .成员 库常量表指针, 平台正整数型, , , const lib_const_info* m_pLibConst
+    .成员 依赖文件串指针, 平台正整数型, , , const char* m_szzDependFiles

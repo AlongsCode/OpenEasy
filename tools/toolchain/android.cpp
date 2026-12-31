@@ -128,6 +128,18 @@ void scan_android(const fs::path &root, std::vector<Component> &out) {
     auto desc = ndk_ok ? ndk.wstring() : L"安装 NDK r27d，支持 ARM64 和 x86_64";
     if (!ndk_ok && forced) desc = L"请修复指定的 NDK 路径 " + ndk.wstring();
     out.push_back({ndk_id, L"Android NDK", desc, Android, ndk_ok, !forced});
+
+    const auto mobilec = find_mobile_tool(root, L"OPENEASY_MOBILEC", L"openeasy-mobilec.exe", L"compiler");
+    out.push_back({L"mobilec", L"openeasy-mobilec (实验性)",
+                   !mobilec.empty() ? mobilec.wstring()
+                                    : L"运行 scripts\\sync-bin.ps1 -BuildMobileTools 或重新安装发行包",
+                   Android, !mobilec.empty(), false});
+
+    const auto bindgen = find_mobile_tool(root, L"OPENEASY_BINDGEN", L"openeasy-bindgen.exe", L"bindgen");
+    out.push_back({L"bindgen", L"openeasy-bindgen (AAR/HAR)",
+                   !bindgen.empty() ? bindgen.wstring()
+                                    : L"运行 scripts\\sync-bin.ps1 -BuildMobileTools 或重新安装发行包",
+                   Android, !bindgen.empty(), false});
 }
 
 void install_android(const Context &ctx, const Component &item) {

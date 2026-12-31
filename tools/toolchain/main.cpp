@@ -13,7 +13,7 @@
 
 namespace tc {
 namespace {
-constexpr unsigned all = Windows | Linux | Android | Git;
+constexpr unsigned all = Windows | Linux | Android | Harmony | Git;
 constexpr int width = 764, height = 614;
 constexpr alg_color ink{24, 41, 69, 255}, muted{79, 99, 129, 255}, white{255, 255, 255, 255},
     accent{28, 88, 216, 255}, green{15, 122, 89, 255}, amber{163, 83, 11, 255};
@@ -35,6 +35,8 @@ unsigned parse_selection(std::wstring_view list) {
             flags |= Linux;
         else if (target == L"android")
             flags |= Android;
+        else if (target == L"harmony")
+            flags |= Harmony;
         else if (target == L"git")
             flags |= Git;
         else
@@ -48,6 +50,7 @@ std::vector<Component> scan(const fs::path &root) {
     std::vector<Component> result;
     scan_desktop(root, result);
     scan_android(root, result);
+    scan_harmony(root, result);
     for (auto &row : result) {
         if (row.ready && fs::path(row.detail).is_absolute())
             row.detail = fs::path(row.detail).lexically_normal().make_preferred().wstring();
@@ -105,6 +108,8 @@ void provision(const Context &ctx, unsigned selected) {
         ctx.log(L"正在准备 " + it->name);
         if (it->platforms == Android)
             install_android(ctx, *it);
+        else if (it->platforms == Harmony)
+            install_harmony(ctx, *it);
         else
             install_desktop(ctx, *it);
         if (ctx.cancelled()) return;
@@ -124,8 +129,8 @@ struct App {
     alg_engine engine{};
     alg_window win{};
     HWND hwnd{};
-    alg_widget root{}, windows{}, linuxBox{}, android{}, gitBox{}, mirror{}, ndk{}, table{}, prog{}, headline{}, message{},
-        install{}, refresh{}, detail{};
+    alg_widget root{}, windows{}, linuxBox{}, android{}, harmonyBox{}, gitBox{}, mirror{}, ndk{}, table{}, prog{},
+        headline{}, message{}, install{}, refresh{}, detail{};
     std::thread worker;
     std::atomic<bool> cancelled{}, done{};
     std::atomic<float> prog_val{-1.0f};
@@ -181,8 +186,8 @@ struct App {
         };
         alg_rect head{0, 0, w, 31};
         alg_canvas_fill_round_rect(c, &head, 5, {239, 244, 251, 255});
-        text({14, 0, 180, 31}, L"组件", muted, 600);
-        text({216, 0, 382, 31}, L"位置或安装说明", muted, 600);
+        text({14, 0, 196, 31}, L"组件", muted, 600);
+        text({224, 0, 374, 31}, L"位置或安装说明", muted, 600);
         text({620, 0, 80, 31}, L"状态", muted, 600);
         float y = 31;
         auto fit_detail = [](const std::wstring &src, int max_cols) {
@@ -221,11 +226,11 @@ struct App {
         };
         for (auto &item : items) {
             if (!(item.platforms & opt.selected)) continue;
-            auto s = fit_detail(item.detail, 46);
-            text({14, y, 199, 32}, item.name, ink, 500);
-            alg_rect dclip{216, y, 392, 32};
+            auto s = fit_detail(item.detail, 45);
+            text({14, y, 206, 32}, item.name, ink, 500);
+            alg_rect dclip{224, y, 384, 32};
             alg_canvas_push_clip_rect(c, &dclip);
-            text({216, y, 392, 32}, s, muted);
+            text({224, y, 384, 32}, s, muted);
             alg_canvas_pop_clip(c);
             auto color = item.ready ? green : amber;
             alg_rect dot{621, y + 13, 7, 7};
@@ -254,12 +259,13 @@ struct App {
         label({28, 11, 244, 48}, "工具链管理器", 24, white, 700);
         auto logo = label({547, 14, 187, 40}, OE_PRODUCT, 16, {201, 224, 255, 255}, 600);
         alg_widget_set_text_align(logo, ALG_ALIGN_RIGHT, ALG_VALIGN_MIDDLE);
-        windows = check({28, 84, 104, 34}, "Windows", opt.selected & Windows);
-        linuxBox = check({136, 84, 104, 34}, "Linux x64", opt.selected & Linux);
-        android = check({244, 84, 94, 34}, "Android", opt.selected & Android);
-        gitBox = check({342, 84, 92, 34}, "Git", opt.selected & Git);
-        ndk = button({438, 84, 92, 33}, "选择 NDK");
-        mirror = check({540, 84, 200, 34}, "优先使用国内镜像", true);
+        windows = check({28, 84, 94, 34}, "Windows", (opt.selected & Windows) != 0);
+        linuxBox = check({126, 84, 96, 34}, "Linux x64", (opt.selected & Linux) != 0);
+        android = check({226, 84, 86, 34}, "Android", (opt.selected & Android) != 0);
+        harmonyBox = check({316, 84, 120, 34}, "鸿蒙 (实验性)", (opt.selected & Harmony) != 0);
+        gitBox = check({440, 84, 52, 34}, "Git", (opt.selected & Git) != 0);
+        ndk = button({496, 84, 78, 33}, "选择 NDK");
+        mirror = check({582, 84, 154, 34}, "优先使用国内镜像", true);
         alg_rect body{28, 130, width - 56, 354};
         table = algui_paint_box_create(root, &body);
         alg_widget_set_font_size(table, 13);
@@ -321,6 +327,7 @@ struct App {
         return (algui_check_box_is_checked(windows) ? unsigned(Windows) : 0) |
                (algui_check_box_is_checked(linuxBox) ? unsigned(Linux) : 0) |
                (algui_check_box_is_checked(android) ? unsigned(Android) : 0) |
+               (algui_check_box_is_checked(harmonyBox) ? unsigned(Harmony) : 0) |
                (algui_check_box_is_checked(gitBox) ? unsigned(Git) : 0);
     }
 
@@ -330,7 +337,7 @@ struct App {
                       L"\n部分安装程序需要管理员权限或单独确认许可。";
         if (MessageBoxW(hwnd, prompt.c_str(), L"安装工具链", MB_OKCANCEL | MB_ICONINFORMATION) != IDOK) return;
         bool useMirror = algui_check_box_is_checked(mirror);
-        for (auto w : {windows, linuxBox, android, gitBox, mirror, ndk, refresh, detail})
+        for (auto w : {windows, linuxBox, android, harmonyBox, gitBox, mirror, ndk, refresh, detail})
             alg_widget_set_enabled(w, 0);
         alg_widget_set_text(headline, "正在配置工具链");
         alg_widget_set_text(install, "停止安装");
@@ -436,7 +443,7 @@ struct App {
         worker.join();
         algui_progress_bar_set_progress(prog, (!cancelled && error.empty()) ? 1.0f : 0.0f);
         alg_widget_set_visible(prog, 0);
-        for (auto w : {windows, linuxBox, android, gitBox, mirror, ndk, refresh})
+        for (auto w : {windows, linuxBox, android, harmonyBox, gitBox, mirror, ndk, refresh})
             alg_widget_set_enabled(w, 1);
         reload();
         if (cancelled && missing)
@@ -474,7 +481,7 @@ std::string toolchain_usage_utf8() {
            "  easy_toolchain --preview <输出.png> [--root <目录>]\n"
            "                                                   离线渲染界面预览图并退出\n"
            "选项:\n"
-           "  --select <目标>   逗号分隔：windows,linux,android,git（--check 默认全部；界面默认 windows,git）\n"
+           "  --select <目标>   逗号分隔：windows,linux,android,harmony,git（--check 默认全部；界面默认 windows,git）\n"
            "  --root <目录>     指定 OpenEasy 安装根目录（默认自动按程序位置推导）\n"
            "  -h, --help        显示本帮助信息\n";
 }

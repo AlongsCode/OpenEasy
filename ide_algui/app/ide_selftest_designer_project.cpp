@@ -1,3 +1,4 @@
+#include <algui/algui_desktop.h>
 #include "ide_selftest_common.hpp"
 
 namespace easycore_ide::selftest_detail {
@@ -598,6 +599,76 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
         close_current_project_cmd(app);
         req(empty_ok && lcon_ok && eff_lx && app.empty_workspace,
             "空工作区、非窗口工程隐藏设计页、有效架构联动与关闭回空工作区");
+
+        // 起始页在紧凑小窗 (1080x660) 与大窗 (1600x920) 下均完整显示且无底边裁切
+        {
+            const std::string dump_dir = ec::platform::env_get("EASY_DUMP_WELCOME_DIR");
+            const bool want_light = ec::platform::env_get("EASY_DUMP_WELCOME_LIGHT") == "1";
+            const bool prev_light = app.light_theme;
+            if (!dump_dir.empty() && want_light && !prev_light) {
+                toggle_ide_theme(app);
+            }
+            alg_desktop_rect saved_bounds{};
+            const bool has_saved = alg_window_get_bounds_px(app.window, &saved_bounds) != 0;
+            const auto check_welcome_fit = [&](int32_t w, int32_t h, const char* shot_name, float& out_tpl_h) -> bool {
+                if (has_saved) {
+                    alg_desktop_rect target = saved_bounds;
+                    target.w = w;
+                    target.h = h;
+                    (void)alg_window_restore_bounds(app.window, &target);
+                }
+                std::string shot_path;
+                if (!dump_dir.empty() && shot_name) shot_path = dump_dir + "/" + shot_name;
+                // 两次渲染确保嵌套弹性布局与子列表尺寸完成收敛（path 为 nullptr 时仅触发离线布局与绘制）
+                (void)alg_window_render_to_png(app.window, nullptr, 0, 0);
+                const int rc_png = alg_window_render_to_png(
+                    app.window, shot_path.empty() ? nullptr : shot_path.c_str(), 0, 0);
+                const bool rendered = shot_path.empty() || rc_png != 0;
+                const alg_widget card = app.welcome_recent_list ? alg_widget_parent(app.welcome_recent_list) : 0;
+                if (!rendered || !card || !app.welcome_tpl || !app.welcome_tpl_desc) return false;
+                const alg_rect cb = alg_widget_get_bounds(card);
+                const alg_rect tb = alg_widget_get_bounds(app.welcome_tpl);
+                const alg_rect db = alg_widget_get_bounds(app.welcome_tpl_desc);
+                const alg_rect rb = alg_widget_get_bounds(app.welcome_recent_list);
+                out_tpl_h = tb.h;
+                if (cb.w < 300.0f || cb.h < 300.0f || tb.h < 60.0f || db.h < 20.0f || rb.h < 30.0f) {
+                    std::fprintf(stderr, "WELCOME_SIZE_FAIL %dx%d cb=%.1fx%.1f tb=%.1f db=%.1f rb=%.1f\n",
+                                 w, h, cb.w, cb.h, tb.h, db.h, rb.h);
+                    return false;
+                }
+                const int32_t cc = alg_widget_child_count(card);
+                for (int32_t ci = 0; ci < cc; ++ci) {
+                    const alg_widget ch = alg_widget_child_at(card, ci);
+                    if (!ch || !alg_widget_is_visible(ch)) continue;
+                    const alg_rect chb = alg_widget_get_bounds(ch);
+                    if (chb.y < cb.y - 1.5f || chb.y + chb.h > cb.y + cb.h + 1.5f) {
+                        std::fprintf(stderr, "WELCOME_CLIP %dx%d child[%d] y=%.1f..%.1f card=%.1f..%.1f\n",
+                                     w, h, ci, chb.y, chb.y + chb.h, cb.y, cb.y + cb.h);
+                        return false;
+                    }
+                }
+                return true;
+            };
+            float tpl_h_small = 0.0f, tpl_h_large = 0.0f;
+            const bool has_mobile_tpls = app.welcome_tpl_visible.size() >= 9u;
+            const bool small_ok = check_welcome_fit(1080, 660, "p5_welcome_small.png", tpl_h_small);
+            const bool large_ok = check_welcome_fit(1600, 920, "p5_welcome_large.png", tpl_h_large);
+            if (has_saved) {
+                (void)alg_window_restore_bounds(app.window, &saved_bounds);
+            }
+            if (!dump_dir.empty() && want_light && !prev_light) {
+                toggle_ide_theme(app);
+            }
+            (void)alg_window_render_to_png(app.window, nullptr, 0, 0);
+            const bool ok_all = has_mobile_tpls && small_ok && large_ok && (!has_saved || tpl_h_large > tpl_h_small + 20.0f);
+            if (!ok_all) {
+                std::fprintf(stderr, "WELCOME_REQ_FAIL tpls=%zu small=%d large=%d saved=%d th=%.1f->%.1f\n",
+                             app.welcome_tpl_visible.size(), small_ok ? 1 : 0, large_ok ? 1 : 0,
+                             has_saved ? 1 : 0, tpl_h_small, tpl_h_large);
+            }
+            req(ok_all,
+                "起始页包含移动原生模板且小窗/大窗均响应式完整展示无底边裁切");
+        }
 
         fs::remove_all(dir, ec);
     }

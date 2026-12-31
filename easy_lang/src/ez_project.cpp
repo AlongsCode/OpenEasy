@@ -776,26 +776,30 @@ std::string default_eproj_filename(std::string_view project_name) {
 std::string_view compile_target_to_string(eobjparse::sections::CompileTarget target) noexcept {
     using CT = eobjparse::sections::CompileTarget;
     switch (target) {
-        case CT::UniversalApp:   return "UniversalApp";
-        case CT::WindowsForm:    return "WinForm";
-        case CT::WindowsConsole: return "WinConsole";
-        case CT::WindowsDll:     return "WinDll";
-        case CT::WindowsModule:  return "WinModule";
-        case CT::LinuxConsole:   return "LinuxConsole";
-        case CT::LinuxModule:    return "LinuxModule";
+        case CT::UniversalApp:     return "UniversalApp";
+        case CT::WindowsForm:      return "WinForm";
+        case CT::WindowsConsole:   return "WinConsole";
+        case CT::WindowsDll:       return "WinDll";
+        case CT::WindowsModule:    return "WinModule";
+        case CT::LinuxConsole:     return "LinuxConsole";
+        case CT::LinuxModule:      return "LinuxModule";
+        case CT::AndroidNativeApp: return "AndroidApp";
+        case CT::HarmonyNativeApp: return "HarmonyApp";
     }
     return "UniversalApp";
 }
 
 std::optional<eobjparse::sections::CompileTarget> compile_target_from_string(std::string_view s) noexcept {
     using CT = eobjparse::sections::CompileTarget;
-    if (s == "UniversalApp")                          return CT::UniversalApp;
-    if (s == "WinForm" || s == "WindowsForm")         return CT::WindowsForm;
-    if (s == "WinConsole" || s == "WindowsConsole")   return CT::WindowsConsole;
-    if (s == "WinDll" || s == "WindowsDll")           return CT::WindowsDll;
-    if (s == "WinModule" || s == "WindowsModule")     return CT::WindowsModule;
-    if (s == "LinuxConsole")                          return CT::LinuxConsole;
-    if (s == "LinuxModule")                           return CT::LinuxModule;
+    if (s == "UniversalApp")                                     return CT::UniversalApp;
+    if (s == "WinForm" || s == "WindowsForm")                    return CT::WindowsForm;
+    if (s == "WinConsole" || s == "WindowsConsole")              return CT::WindowsConsole;
+    if (s == "WinDll" || s == "WindowsDll")                      return CT::WindowsDll;
+    if (s == "WinModule" || s == "WindowsModule")                return CT::WindowsModule;
+    if (s == "LinuxConsole")                                     return CT::LinuxConsole;
+    if (s == "LinuxModule")                                      return CT::LinuxModule;
+    if (s == "AndroidApp" || s == "AndroidNativeApp" || s == "MobileApp") return CT::AndroidNativeApp;
+    if (s == "HarmonyApp" || s == "HarmonyNativeApp")            return CT::HarmonyNativeApp;
     return std::nullopt;
 }
 

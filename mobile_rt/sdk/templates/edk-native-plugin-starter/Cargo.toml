@@ -1,0 +1,14 @@
+[package]
+name = "openeasy-edk-plugin-starter"
+version = "0.1.0"
+edition = "2021"
+description = "OpenEasy Mobile standalone zero-dependency EDK C-ABI native plugin starter (.so)"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[lib]
+name = "openeasy_edk_plugin_starter"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]

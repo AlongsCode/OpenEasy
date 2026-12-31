@@ -1,0 +1,23 @@
+{
+  "standard": "e26",
+  "name": "外部库直调演示",
+  "version": "1.0.0.0",
+  "target": "MobileApp",
+  "packageName": "com.openeasy.mobile.binddemo",
+  "sourceDir": "src",
+  "entry": {
+    "source": "src/主页面.win.ez",
+    "ui": "src/主页面.ui.ez"
+  },
+  "externalBindings": [
+    {
+      "alias": "安卓数学库",
+      "manifest": "bindings/androidx_math.ebind.json",
+      "platform": "android"
+    }
+  ],
+  "metadata": {
+    "author": "OpenEasy",
+    "description": "演示将真实 AndroidX AAR 通过 openeasy-bindgen 自动生成零反射薄封装后，在 e26 配对工程（*.win.ez + *.ui.ez）中直接中文调用并在鸿蒙端优雅回退至 EMath。"
+  }
+}

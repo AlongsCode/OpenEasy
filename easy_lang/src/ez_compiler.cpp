@@ -2386,7 +2386,11 @@ bool load_ez_project_for_compile(const std::filesystem::path& dir_or_manifest,
         }
     };
 
+    // Mobile native projects (`AndroidApp` / `HarmonyApp`) compile declarative `@后端: mobile`
+    // `*.ui.ez` pages directly via `openeasy-mobilec` and do not emit desktop Win32/AlGUI forms.
+    const bool is_mobile_native = eobjparse::sections::IsMobileNativeTarget(out.manifest.target);
     for (const size_t idx : ordered_ui) {
+        if (is_mobile_native) break;
         const auto& ui = ui_inputs[idx];
         const std::string rel = normalize_posix_path(ui.rel_path);
         const std::string default_name = ui.stem.empty() ? ez_file_stem(rel) : ui.stem;

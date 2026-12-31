@@ -1,0 +1,12 @@
+[package]
+name = "openeasy-edk-sample-fne"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone OpenEasy EDK-ABI native sample support library (zero MiniERT dependency)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "openeasy_edk_sample_fne"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]

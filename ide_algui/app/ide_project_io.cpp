@@ -1,6 +1,7 @@
 #include "../../branding/product.h"
 #include "ide_ai_panel.hpp"
 #include "ide_app.hpp"
+#include "ide_launcher.hpp"
 #include "ide_core/ide_libmeta_adapter.hpp"
 #include "ide_core/ide_module_catalog.hpp"
 #include "ide_core/ide_productivity.hpp"
@@ -2109,7 +2110,9 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
     // 对齐原版 e.exe / MFC：新建 Windows 工程自动继承「支持库配置」中当前已启用的扩展支持库
     const bool is_linux_tpl =
         (kind == core::ProjectTemplateKind::LinuxConsole || kind == core::ProjectTemplateKind::LinuxModule);
-    if (!is_linux_tpl && kind != core::ProjectTemplateKind::UniversalApp) {
+    const bool is_mobile_tpl =
+        eobjparse::sections::IsMobileNativeTarget(static_cast<eobjparse::sections::CompileTarget>(kind));
+    if (!is_linux_tpl && !is_mobile_tpl && kind != core::ProjectTemplateKind::UniversalApp) {
         const auto active_libs = app.fne_host.active_libraries();
         for (const auto& [slot, summary] : active_libs) {
             if (slot == 0u || summary.is_com || summary.from_project_dir || summary.guid.empty()) continue;
@@ -2142,6 +2145,7 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
     std::vector<std::string> auto_loaded_names;
     if (!app.suppress_mru_persist &&
         !app.general_settings.auto_load_modules.empty() &&
+        !is_mobile_tpl &&
         kind != core::ProjectTemplateKind::WinModule &&
         kind != core::ProjectTemplateKind::LinuxModule) {
         namespace fs = std::filesystem;
@@ -2199,15 +2203,24 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
             return fail("无法创建目录：" + dir_utf8 + "（" + ec.message() + "）");
         }
         doc.raw.userInfo.programName = folder_name;
-        core::EzSaveOptions ez_opts;
-        std::string save_err;
-        fs::path written_manifest;
-        if (!core::save_project_as_ez_dir(doc, app.sdk_meta, dir_path, ez_opts, save_err, &written_manifest)) {
-            return fail("写入 e26 工程失败：" + save_err);
+        fs::path manifest_path;
+        if (is_mobile_tpl) {
+            std::string scaffold_err;
+            if (!core::scaffold_mobile_native_project_dir(
+                    doc.raw.systemInfo.target, folder_name, dir_path, manifest_path, scaffold_err)) {
+                return fail("写入移动原生 e26 工程失败：" + scaffold_err);
+            }
+        } else {
+            core::EzSaveOptions ez_opts;
+            std::string save_err;
+            fs::path written_manifest;
+            if (!core::save_project_as_ez_dir(doc, app.sdk_meta, dir_path, ez_opts, save_err, &written_manifest)) {
+                return fail("写入 e26 工程失败：" + save_err);
+            }
+            manifest_path = !written_manifest.empty()
+                ? written_manifest
+                : (dir_path / core::utf8_to_fs_path(easy_lang::default_eproj_filename(folder_name)));
         }
-        const fs::path manifest_path = !written_manifest.empty()
-            ? written_manifest
-            : (dir_path / core::utf8_to_fs_path(easy_lang::default_eproj_filename(folder_name)));
         doc.project_format = core::ProjectFormat::EzDir;
         doc.path_utf8 = core::fs_path_to_utf8(manifest_path);
         doc.file_sha256 = ec::platform::sha256_file_hex(doc.path_utf8);
@@ -2216,6 +2229,10 @@ bool create_new_project_in_workspace(IdeApp& app, core::ProjectTemplateKind kind
         remember_ide_file_dialog_dir(app, ALGUI_FILE_DLG_FOLDER, dir_utf8);
     }
     install_project_doc(app, std::move(doc), /*trusted=*/true, /*open_designer_if_form=*/true);
+    if (!app.suppress_mru_persist) {
+        core::record_ide_recent_template(app.general_settings, launcher_template_key(kind));
+        (void)core::save_ide_general_settings(app.general_settings);
+    }
     if (!auto_loaded_names.empty()) {
         std::string joined;
         for (size_t i = 0; i < auto_loaded_names.size(); ++i) {
@@ -2322,9 +2339,24 @@ void commit_active_input(IdeApp& app) {
 
 void request_new_project_page(IdeApp& app) {
     if (app.debug_readonly) return;
-    // 起始页承载新建表单：有未保存修改时先确认，再回到空工作区（起始页），由用户在起始页直接创建。
+    // 无头自检或未启用独立向导时沿用嵌入式起始页，确保既有测试与偏好完全兼容
+    if (app.suppress_mru_persist || !app.general_settings.show_start_window) {
+        (void)confirm_project_change(app, "新建工程", [&app]() {
+            enter_empty_workspace(app, "新建工程：在起始页选择模板与创建路径");
+        });
+        return;
+    }
     (void)confirm_project_change(app, "新建工程", [&app]() {
-        enter_empty_workspace(app, "新建工程：在起始页选择模板与创建路径");
+        const LauncherResult lr = run_ide_launcher(app, LauncherPage::Templates, app.window);
+        if (lr.action == LauncherAction::CreateProject) {
+            if (create_new_project_in_workspace(app, lr.template_kind, lr.project_name, lr.project_dir)) {
+                apply_launcher_mobile_package_override(app.project_doc.path_utf8, lr.mobile_package);
+            }
+        } else if (lr.action == LauncherAction::OpenProjectFile && !lr.project_path.empty()) {
+            request_open_eproject(app, lr.project_path, true);
+        } else if (lr.action == LauncherAction::OpenProjectDialog) {
+            request_open_eproject_dialog(app);
+        }
     });
 }
 
@@ -3506,10 +3538,7 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
                 {
                     auto load_sdk_batch = load_sdk.scoped_batch();
                     load_sdk.clear_extra_libraries();
-                    load_sdk.set_ui_kind(
-                        pre_manifest.target == eobjparse::sections::CompileTarget::UniversalApp
-                            ? edk::runtime::UiKind::AlGui
-                            : edk::runtime::UiKind::Win32);
+                    load_sdk.set_ui_kind(core::project_ui_kind(pre_manifest.target));
                     uint16_t slot = 1u;
                     bool has_win32 = false;
                     std::unordered_set<std::string> injected_stems{"ert"};
@@ -3539,7 +3568,9 @@ void request_open_eproject(IdeApp& app, const std::string& path_utf8, bool promp
                     for (const auto& lref : pre_manifest.libraries) {
                         inject_meta_stem(lref.stem, lref.guid);
                     }
-                    if (!has_win32 && pre_manifest.target != eobjparse::sections::CompileTarget::UniversalApp) {
+                    if (!has_win32 &&
+                        pre_manifest.target != eobjparse::sections::CompileTarget::UniversalApp &&
+                        !eobjparse::sections::IsMobileNativeTarget(pre_manifest.target)) {
                         inject_meta_stem("win32", edk::abi::kWin32LibraryGuid);
                     }
                     // 扫描 .ui.ez 中的 `@使用 <库>` 与 `<库>::<类型>`，即便 *.eproj 未显式列出也能在冷打开时提前载入其离线元数据

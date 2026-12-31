@@ -277,6 +277,7 @@ add_library(easy_ide_app OBJECT
   app/ide_commands.cpp
   app/ide_context_menu.cpp
   app/ide_chrome.cpp
+  app/ide_launcher.cpp
   app/ide_win32_dsl_panel.cpp
   app/ide_universal_designer.cpp
   app/ide_universal_panel.cpp

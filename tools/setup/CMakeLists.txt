@@ -37,7 +37,7 @@ target_compile_definitions(toolchain_net PUBLIC NOMINMAX UNICODE _UNICODE WIN32_
 target_compile_options(toolchain_net PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/EHsc>")
 target_link_libraries(toolchain_net PUBLIC toolchain_yyjson shell32 ole32 winhttp wintrust crypt32 bcrypt)
 add_executable(easy_toolchain WIN32 folders.cpp "${TC_DIR}/main.cpp" "${TC_DIR}/desktop.cpp"
-  "${TC_DIR}/msvc_sdk.cpp" "${TC_DIR}/android.cpp" "${CMAKE_CURRENT_BINARY_DIR}/setup.res")
+  "${TC_DIR}/msvc_sdk.cpp" "${TC_DIR}/android.cpp" "${TC_DIR}/harmony.cpp" "${CMAKE_CURRENT_BINARY_DIR}/setup.res")
 target_link_options(easy_toolchain PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF)
 target_link_libraries(easy_toolchain PRIVATE toolchain_net AlGUI::algui advapi32 uuid version msi setupapi)
 add_executable(toolchain_download_test EXCLUDE_FROM_ALL "${TC_DIR}/download_test.cpp")

@@ -984,6 +984,24 @@ IdeGeneralSettings load_ide_general_settings(const std::string& path_override_ut
             }
         }
         read_bool_v(ui, "onboardingDone", out.onboarding_done);
+        read_bool_v(ui, "showSplashScreen", out.show_splash_screen);
+        read_bool_v(ui, "showStartWindow", out.show_start_window);
+        if (yyjson_val* rta = yyjson_obj_get(ui, "recentTemplates"); yyjson_is_arr(rta)) {
+            out.recent_templates.clear();
+            size_t idx = 0, max = 0;
+            yyjson_val* v = nullptr;
+            yyjson_arr_foreach(rta, idx, max, v) {
+                if (!yyjson_is_str(v)) continue;
+                const char* s = yyjson_get_str(v);
+                if (!s || !*s) continue;
+                std::string key(s, yyjson_get_len(v));
+                if (std::find(out.recent_templates.begin(), out.recent_templates.end(), key) ==
+                    out.recent_templates.end()) {
+                    out.recent_templates.push_back(std::move(key));
+                    if (out.recent_templates.size() >= 8u) break;
+                }
+            }
+        }
         read_bool_v(ui, "dslCollapsed", out.dsl_source_collapsed);
         read_str_v(ui, "toolboxViewMode", out.toolbox_view_mode);
         std::string low = out.toolbox_view_mode;
@@ -1272,6 +1290,20 @@ bool save_ide_general_settings(const IdeGeneralSettings& settings,
         put_or_replace_bool(mdoc.get(), ui, "lightTheme", settings.light_theme);
     }
     put_or_replace_bool(mdoc.get(), ui, "onboardingDone", settings.onboarding_done);
+    put_or_replace_bool(mdoc.get(), ui, "showSplashScreen", settings.show_splash_screen);
+    put_or_replace_bool(mdoc.get(), ui, "showStartWindow", settings.show_start_window);
+    {
+        yyjson_mut_obj_remove_key(ui, "recentTemplates");
+        yyjson_mut_val* rta = yyjson_mut_obj_add_arr(mdoc.get(), ui, "recentTemplates");
+        if (rta) {
+            size_t kept = 0;
+            for (const std::string& key : settings.recent_templates) {
+                if (key.empty()) continue;
+                yyjson_mut_arr_add_strcpy(mdoc.get(), rta, key.c_str());
+                if (++kept >= 8u) break;
+            }
+        }
+    }
     put_or_replace_bool(mdoc.get(), ui, "dslCollapsed", settings.dsl_source_collapsed);
     put_or_replace_str(mdoc.get(), ui, "toolboxViewMode", settings.toolbox_view_mode == "icon" ? "icon"
                                                        : settings.toolbox_view_mode == "tile" ? "tile" : "list");
@@ -1631,6 +1663,19 @@ std::vector<std::string> record_ide_recent_file(const std::string& file_path_utf
     }
     (void)save_ide_recent_files(list, nullptr, path_override_utf8);
     return list;
+}
+
+void record_ide_recent_template(IdeGeneralSettings& settings,
+                                std::string_view template_key,
+                                size_t max_entries) {
+    const std::string key = trim_copy(template_key);
+    if (key.empty()) return;
+    auto& list = settings.recent_templates;
+    list.erase(std::remove(list.begin(), list.end(), key), list.end());
+    list.insert(list.begin(), key);
+    if (list.size() > max_entries) {
+        list.resize(max_entries);
+    }
 }
 
 std::string resolve_ide_lib_cache_path(const std::string& settings_path_override_utf8) {

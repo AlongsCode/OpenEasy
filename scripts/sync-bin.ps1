@@ -14,9 +14,12 @@
     重建 Java EDK、元数据代理和 Java/Kotlin 示例库。需要 JDK 17、Android SDK 和 KOTLIN_HOME。
 .PARAMETER BuildRuntime
     构建 ERT、Win32 和可选的 x86 转换库。Android 需要 NDK。
+.PARAMETER BuildMobileTools
+    从 mobile_rt/compiler 与 mobile_rt/bindgen 构建 openeasy-mobilec 与 openeasy-bindgen 的 release 二进制。
 .EXAMPLE
     .\scripts\sync-bin.ps1
     .\scripts\sync-bin.ps1 -BinDir D:\OpenEasy-clean -WithoutMigration
+    .\scripts\sync-bin.ps1 -BuildMobileTools
 #>
 [CmdletBinding()]
 param(
@@ -33,6 +36,7 @@ param(
     [switch]$BuildJavaEdk,
     [switch]$BuildThirdrt,
     [switch]$BuildAndroidLibraries,
+    [switch]$BuildMobileTools,
     [string]$Ndk,
     [switch]$BuildLinuxIde,
     [switch]$WithoutLinuxIde,
@@ -208,6 +212,37 @@ if ($BuildRuntime) {
     }
     if (!$WithoutMigration) {
         & "$repoRoot\ert\build.ps1" -Legacy -Target i686-pc-windows-msvc -OutDir (Split-Path -Parent $LegacyCore)
+    }
+}
+
+if ($BuildMobileTools) {
+    $hadRustFlags = Test-Path -LiteralPath 'Env:RUSTFLAGS'
+    $prevRustFlags = if ($hadRustFlags) { $env:RUSTFLAGS } else { $null }
+    try {
+        $env:RUSTFLAGS = '-D warnings'
+        foreach ($mobileTool in @(
+            @{ Name = 'openeasy-mobilec'; Dir = (Join-Path $repoRoot 'mobile_rt\compiler') },
+            @{ Name = 'openeasy-bindgen'; Dir = (Join-Path $repoRoot 'mobile_rt\bindgen') }
+        )) {
+            $manifest = Join-Path $mobileTool.Dir 'Cargo.toml'
+            if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
+                throw "Missing Cargo.toml for $($mobileTool.Name): $manifest"
+            }
+            Push-Location -LiteralPath $mobileTool.Dir
+            try {
+                Write-Host "[sync-bin] 构建 $($mobileTool.Name) (release)..."
+                & cargo build --release
+                if ($LASTEXITCODE) { throw "$($mobileTool.Name) release build failed" }
+            } finally {
+                Pop-Location
+            }
+        }
+    } finally {
+        if ($hadRustFlags) {
+            $env:RUSTFLAGS = $prevRustFlags
+        } else {
+            Remove-Item -LiteralPath 'Env:RUSTFLAGS' -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -549,6 +584,68 @@ foreach ($name in $thirdrt.android_java) {
 foreach ($file in 'AndroidManifest.xml','MainActivity.java') {
     Copy-Artifact "$gui\examples\mobile\android\$file" "tools\android-host\$file"
 }
+
+# 同步移动原生工具链（实验性）：openeasy-mobilec / openeasy-bindgen / spec / sdk / MiniERT .so
+$mobileRoot = Join-Path $repoRoot 'mobile_rt'
+foreach ($mobileBin in @(
+    @{ Name = 'openeasy-mobilec.exe'; CrateDir = (Join-Path $mobileRoot 'compiler') },
+    @{ Name = 'openeasy-bindgen.exe'; CrateDir = (Join-Path $mobileRoot 'bindgen') }
+)) {
+    $releaseExe = Join-Path $mobileBin.CrateDir "target\release\$($mobileBin.Name)"
+    $debugExe = Join-Path $mobileBin.CrateDir "target\debug\$($mobileBin.Name)"
+    $cargoReleaseExe = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR "release\$($mobileBin.Name)" } else { $null }
+    $cargoDebugExe = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR "debug\$($mobileBin.Name)" } else { $null }
+    $selectedExe = $null
+    if (Test-Path -LiteralPath $releaseExe -PathType Leaf) {
+        $selectedExe = $releaseExe
+    } elseif ($cargoReleaseExe -and (Test-Path -LiteralPath $cargoReleaseExe -PathType Leaf)) {
+        $selectedExe = $cargoReleaseExe
+    } elseif (-not $BuildMobileTools -and (Test-Path -LiteralPath $debugExe -PathType Leaf)) {
+        $selectedExe = $debugExe
+    } elseif (-not $BuildMobileTools -and $cargoDebugExe -and (Test-Path -LiteralPath $cargoDebugExe -PathType Leaf)) {
+        $selectedExe = $cargoDebugExe
+    }
+    if ($selectedExe) {
+        Copy-Artifact $selectedExe "tools\$($mobileBin.Name)"
+    } elseif ($BuildMobileTools) {
+        throw "Missing built mobile tool binary: $releaseExe"
+    } else {
+        Write-Warning "[sync-bin] 未找到 $($mobileBin.Name)，跳过复制（传入 -BuildMobileTools 可自动构建 release 版本）"
+    }
+}
+$mobileSpecDir = Join-Path $mobileRoot 'spec'
+if (Test-Path -LiteralPath $mobileSpecDir -PathType Container) {
+    foreach ($specFile in (Get-ChildItem -LiteralPath $mobileSpecDir -File -Filter '*.json')) {
+        Copy-Artifact $specFile.FullName "mobile_rt\spec\$($specFile.Name)"
+    }
+    $dslGrammar = Join-Path $mobileSpecDir 'mobile_dsl_grammar.md'
+    if (Test-Path -LiteralPath $dslGrammar -PathType Leaf) {
+        Copy-Artifact $dslGrammar 'mobile_rt\spec\mobile_dsl_grammar.md'
+    }
+} elseif ($BuildMobileTools) {
+    throw "Missing mobile spec directory: $mobileSpecDir"
+}
+$mobileSdkDir = Join-Path $mobileRoot 'sdk'
+if (Test-Path -LiteralPath $mobileSdkDir -PathType Container) {
+    $sdkBase = (Resolve-Path -LiteralPath $mobileSdkDir).Path
+    Get-ChildItem -LiteralPath $sdkBase -Recurse -File | ForEach-Object {
+        $rel = $_.FullName.Substring($sdkBase.Length).TrimStart('\', '/')
+        $relNorm = $rel.Replace('\', '/')
+        if ($relNorm -match '(^|/)(target|out|build|\.git|\.easy|\.openeasy_backup)(/|$)') {
+            return
+        }
+        Copy-Artifact $_.FullName "mobile_rt\sdk\$rel"
+    }
+} elseif ($BuildMobileTools) {
+    throw "Missing mobile sdk directory: $mobileSdkDir"
+}
+foreach ($abi in 'arm64-v8a','x86_64') {
+    $miniertSo = Join-Path $mobileRoot "miniert\out\android\$abi\libopeneasy_miniert.so"
+    if (Test-Path -LiteralPath $miniertSo -PathType Leaf) {
+        Copy-Artifact $miniertSo "mobile_rt\native\android\$abi\libopeneasy_miniert.so"
+    }
+}
+
 Copy-Artifact "$RuntimeStage\win32\LICENSE-yyjson.txt" 'licenses\LICENSE-yyjson.txt'
 Copy-Artifact "$ThirdrtRoot\iconv\vendor\libiconv\COPYING.LIB" 'licenses\LICENSE-libiconv.txt'
 foreach ($dep in 'libtorrent','openssl','boost') {

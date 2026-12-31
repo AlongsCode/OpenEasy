@@ -1,0 +1,106 @@
+.版本 2
+
+' ============================================================================
+' OpenEasy 纯易语言 (e26) EDK —— ABI 常量表
+' 与 edk/include/edk/abi.hpp 及 mobile_rt/miniert/src/abi.rs 逐值对齐
+' ============================================================================
+
+' ---- 1. 库格式版本与语言编码（LIB_INFO::m_dwLibFormatVer / m_nLanguage）----
+.常量 EDK_LEGACY_LIB_FORMAT_VER, 20000101, 公开, 传统易语言支持库格式版本
+.常量 EDK_LIB_FORMAT_VER, 20260101, 公开, OpenEasy 现代支持库格式版本（20260101）
+.常量 EDK_OPENEASY_SYS_MAJOR_VER, 6, 公开, OpenEasy 宿主系统主版本号
+.常量 EDK_OPENEASY_SYS_MINOR_VER, 0, 公开, OpenEasy 宿主系统次版本号
+.常量 EDK_LANG_GBK, 1, 公开, 简体中文 GBK 编码（历史兼容）
+.常量 EDK_LANG_ENGLISH, 2, 公开, 英文编码
+.常量 EDK_LANG_BIG5, 3, 公开, 繁体中文 Big5 编码
+.常量 EDK_LANG_SJIS_JP, 4, 公开, 日文 Shift-JIS 编码
+.常量 EDK_LANG_UTF8, 5, 公开, 现代纯 UTF-8 编码（OpenEasy / ERT / MiniERT 推荐）
+
+' ---- 2. 宿主 -> 支持库通知码（NotifyLib / NL_*）----
+.常量 EDK_NL_SYS_NOTIFY_FUNCTION, 1, 公开, 宿主传入 PfnNotifySys 系统通知回调地址（dwParam1）
+.常量 EDK_NL_FREE_LIB_DATA, 6, 公开, 卸载库前释放支持库内部全局资源
+.常量 EDK_NL_GET_COM_INTERFACE_IID, 8, 公开, 查询 COM 接口 IID
+.常量 EDK_NL_CONVERT_UNIT_PROPERTY, 9, 公开, 模块导入组件属性 ID 重定位
+.常量 EDK_NL_GET_CMD_FUNC_NAMES, 14, 公开, 静态链接协议：返回全部命令导出符号名数组（const char* const*）
+.常量 EDK_NL_GET_NOTIFY_LIB_FUNC_NAME, 15, 公开, 静态链接协议：返回 ProcessNotifyLib 导出符号名（const char*）
+.常量 EDK_NL_GET_DEPENDENT_LIBS, 16, 公开, 静态链接协议：返回附加依赖静态库列表（双 0 结尾字符串，无则 0）
+.常量 EDK_NL_UNLOAD_FROM_IDE, 17, 公开, IDE 卸载支持库通知
+.常量 EDK_NL_IDE_READY, 18, 公开, IDE 初始化完毕通知
+
+' ---- 3. 支持库 -> 宿主通知码（NotifySys / NAS_* & NRS_*）----
+.常量 EDK_NAS_GET_LANG_ID, 1004, 公开, 查询宿主文本编码（5=UTF-8 / 1=GBK）
+.常量 EDK_NAS_GET_VER, 1005, 公开, 查询宿主版本号（高16位主版本，低16位次版本）
+.常量 EDK_NAS_GET_PATH, 1006, 公开, 查询宿主目录或可执行文件路径
+.常量 EDK_NAS_GET_JSON_VTABLE, 1035, 公开, 查询核心运行时标准 JSON 虚表
+.常量 EDK_NAS_GET_ATTR_SCHEMA, 1040, 公开, 查询支持库声明式扩展属性 Schema 表
+.常量 EDK_NAS_GET_ASYNC_VTABLE, 1045, 公开, 查询核心运行时异步协程虚表
+.常量 EDK_NAS_GET_GUI_VTABLE, 1050, 公开, 查询跨平台原生窗口服务虚表
+.常量 EDK_NRS_DO_EVENTS, 2018, 公开, 泵取一次系统消息队列
+.常量 EDK_NRS_FREE_ARY, 2023, 公开, 释放由宿主分配的数组数据
+.常量 EDK_NRS_MALLOC, 2024, 公开, 从宿主堆分配内存（dwParam1=字节数）
+.常量 EDK_NRS_MFREE, 2025, 公开, 释放由宿主堆分配的内存（dwParam1=指针）
+.常量 EDK_NRS_MREALLOC, 2026, 公开, 重分配宿主堆内存（dwParam1=旧指针，dwParam2=新字节数）
+.常量 EDK_NRS_RUNTIME_ERR, 2027, 公开, 向宿主报告运行时错误（dwParam1=UTF-8 错误文本指针）
+.常量 EDK_NRS_EXIT_PROGRAM, 2028, 公开, 请求宿主退出程序（dwParam1=退出码）
+.常量 EDK_NRS_GET_DATA_TYPE_KIND, 2029, 公开, 查询数据类型大类（DTT_*）
+.常量 EDK_NRS_GET_PRG_TYPE, 2030, 公开, 查询运行形态（1=编辑版 / 2=调试运行 / 3=发布运行）
+
+' ---- 4. 通知返回值（NotifyResult / NR_*）与运行形态（PT_*）----
+.常量 EDK_NR_OK, 0, 公开, 通知处理成功或忽略默认返回
+.常量 EDK_NR_ERR, -1, 公开, 通知处理失败（全位 1，32/64 位统一 -1）
+.常量 EDK_NR_DELAY_FREE, 2015, 公开, 延迟释放标记
+.常量 EDK_PT_EDIT_VER, 1, 公开, 编辑设计环境
+.常量 EDK_PT_DEBUG_RUN_VER, 2, 公开, 调试运行环境
+.常量 EDK_PT_RELEASE_RUN_VER, 3, 公开, 发布运行环境
+
+' ---- 5. 系统数据类型 ID（SDT_*，4 字节无符号位模式）----
+.常量 EDK_SDT_NULL, 0, 公开, 空类型 / 无返回值
+.常量 EDK_SDT_ALL, 0x80000000, 公开, 通用型（任意类型）
+.常量 EDK_SDT_BYTE, 0x80000101, 公开, 字节型（uint8）
+.常量 EDK_SDT_SHORT, 0x80000201, 公开, 短整数型（int16）
+.常量 EDK_SDT_INT, 0x80000301, 公开, 整数型（int32）
+.常量 EDK_SDT_INT64, 0x80000401, 公开, 长整数型（int64）
+.常量 EDK_SDT_FLOAT, 0x80000501, 公开, 小数型（float32）
+.常量 EDK_SDT_DOUBLE, 0x80000601, 公开, 双精度小数型（float64）
+.常量 EDK_SDT_UINT32, 0x80000701, 公开, 正整数型（uint32）
+.常量 EDK_SDT_UINT64, 0x80000801, 公开, 长正整数型（uint64）
+.常量 EDK_SDT_UINT16, 0x80000901, 公开, 短正整数型（uint16）
+.常量 EDK_SDT_INT_PTR, 0x80000A01, 公开, 平台整数型（intptr_t）
+.常量 EDK_SDT_PTR, 0x80000B01, 公开, 平台正整数型（uintptr_t）
+.常量 EDK_SDT_BOOL, 0x80000002, 公开, 逻辑型（BOOL / int32）
+.常量 EDK_SDT_DATE_TIME, 0x80000003, 公开, 日期时间型（OLE double）
+.常量 EDK_SDT_TEXT, 0x80000004, 公开, 文本型（UTF-8 char*）
+.常量 EDK_SDT_BIN, 0x80000005, 公开, 字节集（8字节头 + 载荷）
+.常量 EDK_SDT_SUB_PTR, 0x80000006, 公开, 子程序指针
+.常量 EDK_SDT_STATEMENT, 0x80000008, 公开, 语句块回调
+.常量 EDK_DT_IS_ARY, 0x20000000, 公开, 数据类型数组标志位
+.常量 EDK_DT_IS_VAR, 0x20000000, 公开, 参数参考传递（指针间接）标志位
+
+' ---- 6. 目标操作系统标志（OsFlag / __OS_*）----
+.常量 EDK_OS_WIN, 0x80000000, 公开, 支持 Windows（x86 / x64）
+.常量 EDK_OS_LINUX, 0x40000000, 公开, 支持 Linux（x64 / ARM64）
+.常量 EDK_OS_UNIX, 0x20000000, 公开, 支持类 Unix 平台
+.常量 EDK_OS_ANDROID, 0x10000000, 公开, 支持 Android（ARM64 / x86_64 / ARMv7a）
+.常量 EDK_OS_ALL, 0xF0000000, 公开, 全平台支持（Windows | Linux | Unix | Android）
+.常量 EDK_CMD_OS_ALL, 0xF000, 公开, 命令状态字中的全平台 OS 位（EDK_OS_ALL >> 16）
+
+' ---- 7. 命令级别、参数状态、命令状态与库状态标志 ----
+.常量 EDK_LVL_SIMPLE, 1, 公开, 初级命令
+.常量 EDK_LVL_SECONDARY, 2, 公开, 中级命令
+.常量 EDK_LVL_HIGH, 3, 公开, 高级命令
+.常量 EDK_AS_NONE, 0, 公开, 常规值传递参数
+.常量 EDK_AS_HAS_DEFAULT_VALUE, 1, 公开, 具备静态默认值
+.常量 EDK_AS_DEFAULT_VALUE_IS_EMPTY, 2, 公开, 可空参数（默认空）
+.常量 EDK_AS_RECEIVE_VAR, 4, 公开, 参考传址接收变量
+.常量 EDK_AS_RECEIVE_VAR_ARRAY, 8, 公开, 参考传址接收数组变量
+.常量 EDK_AS_RECEIVE_VAR_OR_ARRAY, 16, 公开, 接收变量或数组变量
+.常量 EDK_AS_RECEIVE_ARRAY_DATA, 32, 公开, 接收数组数据
+.常量 EDK_AS_RECEIVE_ALL_TYPE_DATA, 64, 公开, 接收任意基本或数组数据
+.常量 EDK_CT_NONE, 0, 公开, 普通命令
+.常量 EDK_CT_IS_HIDED, 4, 公开, 隐藏命令
+.常量 EDK_CT_ALLOW_APPEND_ARG, 32, 公开, 允许末尾无限追加变长参数
+.常量 EDK_CT_RETURN_ARY, 64, 公开, 返回数组数据
+.常量 EDK_CT_ASYNC, 1024, 公开, 异步协程命令（返回 64 位任务 ID）
+.常量 EDK_CT_FALLIBLE, 2048, 公开, 可错误命令（与 .尝试 / @可错误 联动）
+.常量 EDK_LBS_NONE, 0, 公开, 默认支持库状态
+.常量 EDK_LBS_NO_EDIT_INFO, 8, 公开, 无编辑期附加信息

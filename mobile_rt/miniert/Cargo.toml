@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "openeasy-miniert"
+version = "0.1.0"
+edition = "2021"
+description = "OpenEasy MiniERT lightweight native mobile runtime (EDK-ABI aligned, zero external dependencies)"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "openeasy_miniert"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

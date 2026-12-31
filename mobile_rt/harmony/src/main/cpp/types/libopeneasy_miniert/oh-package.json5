@@ -1,0 +1,6 @@
+{
+  "name": "libopeneasy_miniert.so",
+  "types": "./index.d.ts",
+  "version": "0.1.0",
+  "description": "OpenEasy MiniERT native NAPI module declarations for HarmonyOS NEXT (API 12+)."
+}

@@ -4,6 +4,13 @@
 
 ---
 
+## Beta 0.3.8 (2026-12-31)
+
+1. **数组扩容（`加入成员` / `插入成员` / `重定义数组`）对齐易语言原地 `krnl_MRealloc`，高频数组性能提升 75~530 倍**（`easycl` / `ert`）：
+   - `@easy_resize` 在旧数组非空、`保留原内容=真` 且维数不变时改为调用 `krnl_MRealloc` 原地扩/缩容（缩容先调用析构释放被丢弃尾部元素，扩容仅清零新增尾区并执行构造），彻底消除高频 `加入成员` 每次全量 `MMalloc + 双重 memset + memcpy + MFree` 的 $O(N^2)$ 内存搬运（0 ABI 变动，0 额外内存浪费）；
+   - `m选n(24, 6)`（134,596 次文本 `加入成员`）实测：Win32 静态 `2329ms -> 31ms`（~75×）、Win64 静态 `5593ms -> 31~47ms`（~120~180×）、Win64 动态 `8485ms -> 16~31ms`（~275~530×）；
+   - 同步优化 `ert` 的 Linux/Android `krnl_realloc`（改为 `std::alloc::realloc` 原地扩容）与动态路径 1 维单元素 `array_ins_element`（先暂存防自引用别名踩内存，再原地 `edk::host::realloc`）。
+
 ## Beta 0.3.7 (2026-12-31)
 
 1. **修复 Exui 等 32 位支持库自定义属性（`UD_CUSTOMIZE`）弹窗点击崩溃/卡死问题**（`EasyLens` / `easy_fne_host`）：

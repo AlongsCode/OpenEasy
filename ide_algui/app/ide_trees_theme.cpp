@@ -331,9 +331,209 @@ bool diag_file_matches_doc_title(const std::string& diag_file, const std::string
     if (diag_file == doc_title) return true;
     if (diag_file.size() > doc_title.size() && diag_file.compare(0, doc_title.size(), doc_title) == 0) {
         const std::string_view tail(diag_file.data() + doc_title.size(), diag_file.size() - doc_title.size());
-        if (tail.starts_with(" › ") || tail.starts_with(" [")) return true;
+        if (tail.starts_with(" › ") || tail.starts_with(" > ") || tail.starts_with(" [")) return true;
     }
     return false;
+}
+
+
+bool parse_diag_statement_ordinal(std::string_view text, int32_t& ordinal) {
+    ordinal = 0;
+    constexpr std::string_view kPrefix = "第 ";
+    constexpr std::string_view kSuffix = " 条语句";
+    for (size_t p = 0; (p = text.find(kPrefix, p)) != std::string_view::npos; p += kPrefix.size()) {
+        const size_t q = text.find(kSuffix, p + kPrefix.size());
+        if (q == std::string_view::npos) continue;
+        size_t a = p + kPrefix.size(), b = q;
+        while (a < b && (text[a] == ' ' || text[a] == '\t')) ++a;
+        while (b > a && (text[b - 1] == ' ' || text[b - 1] == '\t')) --b;
+        if (a >= b || b - a > 6) continue;
+        int32_t v = 0;
+        bool ok = true;
+        for (size_t i = a; i < b; ++i) {
+            const char c = text[i];
+            if (c < '0' || c > '9') { ok = false; break; }
+            v = v * 10 + (c - '0');
+        }
+        if (ok && v > 0) { ordinal = v; return true; }
+    }
+    return false;
+}
+
+
+int32_t resolve_statement_ordinal_editor_row(const IdeApp& app, const DocTabInfo& tab,
+                                             const eobjparse::sections::Handler& h, int32_t ordinal,
+                                             bool exclude_masked_in_ordinal,
+                                             uint32_t* out_stmt_offset) {
+    if (tab.kind != DocTabInfo::Kind::Code || !tab.editor || ordinal <= 0) {
+        return -1;
+    }
+    const alg_widget ce = tab.editor;
+    const int32_t rc = algui_code_editor_row_count(ce);
+    if (rc <= 0) {
+        return -1;
+    }
+    const auto charset = app.project_doc.raw.Charset();
+    auto decoded = eobjparse::program::DecodeHandlerCode(h.code, charset);
+    std::vector<eobjparse::program::Statement> all_stmts;
+    const bool has_folded = std::any_of(decoded.statements.begin(), decoded.statements.end(),
+                                        [](const eobjparse::program::Statement& row) {
+                                            return row.hasCall && (row.flags & 8u) != 0u;
+                                        });
+    const std::span<const uint8_t> stream(h.code.statements.data(), h.code.statements.size());
+    if (has_folded) {
+        if (auto expanded = eobjparse::program::DecodeStatementsForSource(stream, charset)) {
+            all_stmts = std::move(*expanded);
+        } else {
+            all_stmts = std::move(decoded.statements);
+        }
+    } else {
+        all_stmts = std::move(decoded.statements);
+    }
+    auto is_displayed_stmt = [](const eobjparse::program::Statement& st) -> bool {
+        const uint8_t tag = st.tag;
+        if ((tag >= 0x51u && tag <= 0x55u) || tag == 0x75u || tag == 0x50u ||
+            tag == 0x72u || tag == 0x73u || tag == 0x6Du || tag == 0x6Fu || tag == 0x74u) {
+            return false;
+        }
+        if (!st.hasCall) {
+            const bool pending = (st.flags & 0x60u) == 0x40u && !st.firstText.empty();
+            if (!pending) return false;
+        }
+        if (st.library == 0xFFFFu && st.firstText.empty() && st.secondText.empty()) return false;
+        return true;
+    };
+
+    int32_t kept_idx = -1;
+    uint32_t matched_offset = 0;
+    if (exclude_masked_in_ordinal) {
+        // easycl 语义检查会先执行 RemoveCommentedStatements 再按 index+1 编号“第 N 条语句”，
+        // 而代码编辑器保留屏蔽行与待编译行；先在未屏蔽流取原始偏移，再映射回完整显示流。
+        std::vector<eobjparse::program::Statement> unmasked = all_stmts;
+        eobjparse::program::RemoveCommentedStatements(unmasked, stream);
+        const eobjparse::program::Statement* target = nullptr;
+        if (static_cast<size_t>(ordinal) <= unmasked.size()) {
+            target = &unmasked[static_cast<size_t>(ordinal - 1)];
+        } else if (static_cast<size_t>(ordinal) <= all_stmts.size()) {
+            target = &all_stmts[static_cast<size_t>(ordinal - 1)];
+        }
+        if (!target || !is_displayed_stmt(*target)) return -1;
+        int32_t kept_count = 0;
+        for (const auto& st : all_stmts) {
+            const bool keep = is_displayed_stmt(st);
+            if (keep && st.offset == target->offset && st.tag == target->tag) {
+                kept_idx = kept_count;
+                matched_offset = st.offset;
+                break;
+            }
+            if (keep) ++kept_count;
+        }
+    } else {
+        if (static_cast<size_t>(ordinal) > all_stmts.size()) {
+            return -1;
+        }
+        int32_t kept_count = 0;
+        for (size_t i = 0; i < all_stmts.size(); ++i) {
+            const bool keep = is_displayed_stmt(all_stmts[i]);
+            if (static_cast<int32_t>(i) == ordinal - 1) {
+                if (keep) {
+                    kept_idx = kept_count;
+                    matched_offset = all_stmts[i].offset;
+                }
+                break;
+            }
+            if (keep) ++kept_count;
+        }
+    }
+    if (kept_idx < 0) return -1;
+
+    auto trim_ws = [](std::string_view v) {
+        while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '\r')) v.remove_prefix(1);
+        while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r')) v.remove_suffix(1);
+        return v;
+    };
+    int32_t sub_row = -1;
+    for (int32_t r = 0; r < rc; ++r) {
+        if (algui_code_editor_row_decl_kind(ce, r) != ALGUI_CODE_DECL_SUB) continue;
+        const char* nm = algui_code_editor_cell_text(ce, r, 0);
+        if (!nm) continue;
+        const std::string_view nv = trim_ws(nm);
+        if (nv == h.name || (nv.size() > h.name.size() && nv.rfind(h.name, 0) == 0 &&
+            (nv[h.name.size()] == ',' || nv[h.name.size()] == ' ' ||
+             nv.compare(h.name.size(), 3, "，") == 0))) {
+            sub_row = r;
+            break;
+        }
+    }
+    if (sub_row < 0) return -1;
+    int32_t cur = 0;
+    for (int32_t r = sub_row + 1; r < rc; ++r) {
+        const int32_t dk = algui_code_editor_row_decl_kind(ce, r);
+        if (dk == ALGUI_CODE_DECL_SUB) break;
+        if (dk != ALGUI_CODE_DECL_NONE) continue;
+        const char* txt = algui_code_editor_cell_text(ce, r, 0);
+        if (!txt) continue;
+        const std::string_view tv = trim_ws(txt);
+        if (tv.empty()) continue;
+        if (cur == kept_idx) {
+            if (out_stmt_offset) *out_stmt_offset = matched_offset;
+            return r;
+        }
+        ++cur;
+    }
+    return -1;
+}
+
+
+// 错误列表“行”列显示：已打开代码页实时按当前编辑器物理行解析；未打开页沿用重映射后的整页行号。
+int32_t error_diag_display_line(const IdeApp& app, const core::BuildDiagnostic& diag) {
+    const int32_t line = diag.line;
+    if (diag.file.empty()) return line;
+    const DocTabInfo* dtab = nullptr;
+    for (const auto& tab : app.doc_list) {
+        if (tab.kind == DocTabInfo::Kind::Code && tab.editor &&
+            diag_file_matches_doc_title(diag.file, tab.title)) {
+            dtab = &tab;
+            break;
+        }
+    }
+    if (!dtab) return line;
+    const int32_t r = resolve_diagnostic_editor_row(app, *dtab, diag);
+    if (r >= 0) return r + 1;
+    // 兜底：commit 阶段只有“第 N 条语句”且行号缺失时，按“程序集 › 子程序”名定位
+    if (line <= 0) {
+        int32_t ordinal = 0;
+        if (parse_diag_statement_ordinal(diag.message, ordinal)) {
+            const std::string_view fv(diag.file);
+            constexpr std::string_view kSepU8 = " › ";
+            constexpr std::string_view kSepAscii = " > ";
+            size_t sep_len = 0;
+            size_t sp = fv.find(kSepU8);
+            if (sp != std::string_view::npos) {
+                sep_len = kSepU8.size();
+            } else {
+                sp = fv.find(kSepAscii);
+                if (sp != std::string_view::npos) sep_len = kSepAscii.size();
+            }
+            if (sp != std::string_view::npos) {
+                std::string_view sub_v = fv.substr(sp + sep_len);
+                while (!sub_v.empty() && (sub_v.front() == ' ' || sub_v.front() == '\t')) sub_v.remove_prefix(1);
+                while (!sub_v.empty() && (sub_v.back() == ' ' || sub_v.back() == '\t')) sub_v.remove_suffix(1);
+                const auto& prog = app.project_doc.raw.program;
+                if (dtab->asm_index >= 0 && static_cast<size_t>(dtab->asm_index) < prog.assemblies.size()) {
+                    const auto aid = prog.assemblies[static_cast<size_t>(dtab->asm_index)].id;
+                    for (const auto& h : prog.handlers) {
+                        if (h.assembly == aid && h.name == sub_v) {
+                            const int32_t rr = resolve_statement_ordinal_editor_row(
+                                app, *dtab, h, ordinal, true, nullptr);
+                            if (rr >= 0) return rr + 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return line;
 }
 
 
@@ -515,6 +715,16 @@ int32_t resolve_diagnostic_editor_row(const IdeApp& app, const DocTabInfo& tab,
                     const int32_t sub_row = find_sub_row(h->name);
                     if (sub_row < 0) return -1;
                     if (diag.target_kind == TK::Subroutine) return sub_row;
+                    if (diag.target_kind == TK::Statement) {
+                        // easycl 在快照 .e 上恢复待编译语句后会改变后续语句的字节偏移，
+                        // 但语句序号保持不变；优先用“第 N 条语句”定位，避免错行。
+                        int32_t ordinal = 0;
+                        if (parse_diag_statement_ordinal(diag.message, ordinal)) {
+                            const int32_t r = resolve_statement_ordinal_editor_row(
+                                app, tab, *h, ordinal, true, nullptr);
+                            if (r >= 0) return r;
+                        }
+                    }
                     if (diag.target_kind == TK::Parameter) {
                         return find_nth_in_section(sub_row, ALGUI_CODE_DECL_SUB,
                                                    ALGUI_CODE_DECL_PARAM, diag.item_index);
@@ -634,6 +844,26 @@ void remap_build_diagnostics_to_editor_lines(IdeApp& app, std::vector<core::Buil
         }
         if (found_open_tab) {
             if (mapped_row >= 0) {
+                if (diag.target_kind == TK::Statement && diag.handler_id != 0) {
+                    int32_t ord = 0;
+                    if (parse_diag_statement_ordinal(diag.message, ord)) {
+                        if (const auto* h = prog.FindHandler(diag.handler_id)) {
+                            uint32_t pre_off = 0;
+                            for (const auto& tab : app.doc_list) {
+                                if (tab.kind != DocTabInfo::Kind::Code || !tab.editor) continue;
+                                const bool tab_match = (tp.asm_index >= 0)
+                                    ? (tab.asm_index == tp.asm_index)
+                                    : (tab.key == tp.key);
+                                if (!tab_match) continue;
+                                if (resolve_statement_ordinal_editor_row(
+                                        app, tab, *h, ord, true, &pre_off) >= 0) {
+                                    diag.stmt_offset = pre_off;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
                 diag.line = mapped_row + 1;
                 sync_diag_message_editor_line(diag.message, diag.line);
             }
@@ -680,6 +910,18 @@ void remap_build_diagnostics_to_editor_lines(IdeApp& app, std::vector<core::Buil
                         auto& diag = diags[idx];
                         const int32_t row = resolve_diagnostic_editor_row(app, temp_tab, diag);
                         if (row >= 0) {
+                            if (diag.target_kind == TK::Statement && diag.handler_id != 0) {
+                                int32_t ord = 0;
+                                if (parse_diag_statement_ordinal(diag.message, ord)) {
+                                    if (const auto* h = prog.FindHandler(diag.handler_id)) {
+                                        uint32_t pre_off = 0;
+                                        if (resolve_statement_ordinal_editor_row(
+                                                app, temp_tab, *h, ord, true, &pre_off) >= 0) {
+                                            diag.stmt_offset = pre_off;
+                                        }
+                                    }
+                                }
+                            }
                             diag.line = row + 1;
                             sync_diag_message_editor_line(diag.message, diag.line);
                         }
@@ -878,7 +1120,10 @@ void rebuild_error_list(IdeApp& app) {
         }
         const std::string code_badge = (r.kind == 0 ? "● " : (r.kind == 1 ? "▲ " : "ⓘ ")) +
                                        (r.code.empty() ? (r.kind == 0 ? "ERR" : (r.kind == 1 ? "WARN" : "INFO")) : r.code);
-        const std::string line_s = r.line > 0 ? std::to_string(r.line) : "";
+        const std::string line_s = [&]() {
+            const int32_t dl = error_diag_display_line(app, r);
+            return dl > 0 ? std::to_string(dl) : std::string();
+        }();
         const char* cells[5] = {code_badge.c_str(), r.message.c_str(), r.project.c_str(),
                                 r.file.c_str(), line_s.c_str()};
         const int32_t row_idx = static_cast<int32_t>(app.visible_diag_indices.size());

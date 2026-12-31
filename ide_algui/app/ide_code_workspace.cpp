@@ -1001,6 +1001,15 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
             }
             int32_t row = -1;
             if (d.target_kind == core::BuildDiagTargetKind::Statement) {
+                // 快照 .e 里待编译语句恢复后会改变后续字节偏移，但语句序号不变，优先按序号定位。
+                int32_t ordinal = 0;
+                if (parse_diag_statement_ordinal(d.message, ordinal)) {
+                    if (const auto* h0 = tdoc.raw.program.FindHandler(d.handler_id)) {
+                        row = resolve_statement_ordinal_editor_row(app, tab, *h0, ordinal, true, nullptr);
+                    }
+                }
+            }
+            if (row < 0 && d.target_kind == core::BuildDiagTargetKind::Statement) {
                 if (const auto* h = tdoc.raw.program.FindHandler(d.handler_id)) {
                     const auto srows = core::collect_handler_statement_rows(*h, tdoc.raw.Charset());
                     int32_t sidx = -1;
@@ -1383,6 +1392,9 @@ void parse_and_merge_easycl_lines(IdeApp& app, const DocTabInfo& tab,
                         if (const auto* a = tdoc.raw.program.FindAssembly(h.assembly)) {
                             if (!asm_n.empty() && a->name != asm_n) continue;
                         }
+                        const int32_t ord_row = resolve_statement_ordinal_editor_row(
+                            app, tab, h, n_stmt, false, nullptr);
+                        if (ord_row >= 0) { mapped_row = ord_row; break; }
                         auto disp = eobjparse::program::DecodeHandlerCode(h.code, tdoc.raw.Charset());
                         const auto stmts = std::move(disp.statements);
                         uint32_t off = 0;

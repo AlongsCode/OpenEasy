@@ -11,6 +11,9 @@
    - 将 32 位沙盒宿主主窗口代理 `EasyCoreFneMainProxy` 升级为默认隐藏的可缩放带标题栏窗口（`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN`），在自定义属性调用期间自动检测外部编辑器进程（如 `ExuiAttributeEditor.exe`）通过 `SetParent` 嵌入的子窗口并居中显示、铺满客户区（不干扰普通独立模态弹窗，并消除顶部 30px 偏移黑边）；
    - 拦截代理外框关闭按钮（`WM_SYSCOMMAND(SC_CLOSE)`）优先转发给内嵌编辑器正常取消，避免触发第三方插件把宿主关闭当成 IDE 退出而导致第二次点击失效；
    - 适当放宽交互式设计态沙盒 JobObject 限额（`ActiveProcessLimit = 16`、`ProcessMemoryLimit = 1024MB`，探测沙盒保持严格不变），避免 MiniBlink 等内嵌渲染进程触发配额异常，并补齐平铺支持库目录（`libs/<stem>/<stem>.fne`）伴随文件运行期同步。
+2. **合并社区 PR #22：强化含待编译语句/屏蔽块场景下的诊断语句序号→物理行映射**（`EasyLens`，感谢 `@86523553`）：
+   - 当子程序内存在待编译语句导致快照重编译后字节偏移变化时，优先按诊断消息中的“第 N 条语句”序号（对齐 `RemoveCommentedStatements` 屏蔽行过滤）映射至编辑器真实物理行并同步回写偏移，字节偏移仅作兜底；
+   - 错误列表“行”列对已打开页签实时调用 `error_diag_display_line`（兼容 ` › ` 与 ` > ` 分隔符并支持缺行号兜底定位），对未打开页签保留整页换算行号，并新增 `--verify-diag-projects` 无头诊断行号回归自测入口。
 
 ## Beta 0.3.6 (2026-12-31)
 

@@ -192,6 +192,26 @@ bool is_rect_substantially_on_work_area(const RECT& rc) {
     return iw >= std::min(rw, 120) && ih >= std::min(rh, 48);
 }
 
+void bring_popup_to_front(HWND popup, HWND ide_hwnd) {
+    if (!popup || !::IsWindow(popup)) return;
+    HWND fg = ::GetForegroundWindow();
+    const DWORD self_tid = ::GetCurrentThreadId();
+    const DWORD fg_tid = fg ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+    const bool attached = (fg_tid != 0 && fg_tid != self_tid) &&
+                          (::AttachThreadInput(fg_tid, self_tid, TRUE) != FALSE);
+    // 跨进程沙盒弹窗由子进程创建，短暂脉冲 HWND_TOPMOST -> HWND_NOTOPMOST 可立即越过主 IDE 窗口置前，
+    // 同时不永久保持 Topmost，避免遮挡用户切换到其他应用时的窗口。
+    ::SetWindowPos(popup, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    ::SetWindowPos(popup, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    ::BringWindowToTop(popup);
+    ::SetForegroundWindow(popup);
+    ::SetActiveWindow(popup);
+    if (attached) {
+        ::AttachThreadInput(fg_tid, self_tid, FALSE);
+    }
+    (void)ide_hwnd;
+}
+
 void center_popup_on_ide_monitor(HWND popup, HWND ide_hwnd) {
     if (!popup || !::IsWindow(popup)) return;
     RECT pr{};
@@ -245,7 +265,7 @@ void center_popup_on_ide_monitor(HWND popup, HWND ide_hwnd) {
             ::SetWindowPos(popup, HWND_TOP, p2.x, p2.y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
         }
     }
-    ::SetForegroundWindow(popup);
+    bring_popup_to_front(popup, ide_hwnd);
 }
 
 BOOL CALLBACK snapshot_preexisting_popups_enum_proc(HWND w, LPARAM lp) {
@@ -261,9 +281,14 @@ BOOL CALLBACK snapshot_preexisting_popups_enum_proc(HWND w, LPARAM lp) {
     return TRUE;
 }
 
+struct RescueCandidate {
+    HWND hwnd = nullptr;
+    bool needs_center = false;
+};
+
 struct RescuePopupEnumContext {
-    CustomizeProxyWatchState* st = nullptr;
-    std::vector<HWND>         candidates;
+    CustomizeProxyWatchState*    st = nullptr;
+    std::vector<RescueCandidate> candidates;
 };
 
 BOOL CALLBACK rescue_offscreen_popup_enum_proc(HWND w, LPARAM lp) {
@@ -314,9 +339,8 @@ BOOL CALLBACK rescue_offscreen_popup_enum_proc(HWND w, LPARAM lp) {
         owned_by_offscreen = (::_wcsicmp(ocls, L"EasyCoreFneOffscreenHost") == 0);
     }
 
-    if ((!::IsZoomed(w) && !is_rect_substantially_on_work_area(rc)) || owned_by_offscreen) {
-        ctx->candidates.push_back(w);
-    }
+    const bool needs_center = (!::IsZoomed(w) && !is_rect_substantially_on_work_area(rc)) || owned_by_offscreen;
+    ctx->candidates.push_back(RescueCandidate{w, needs_center});
     return TRUE;
 }
 
@@ -357,14 +381,18 @@ LRESULT CALLBACK customize_proxy_watch_wndproc(HWND hwnd, UINT msg, WPARAM wp, L
                 std::erase_if(st->preexisting_popups, [](HWND h) {
                     return !::IsWindow(h);
                 });
-                // 通用矫正：支持库自定义属性弹窗（如 iext/iext3 或任意第三方 .fne）若以离屏设计宿主为父窗
-                // 或落在显示器可视区域外，按自底向上顺序居中拉回 IDE 所在屏幕，保持子模态框仍在父框之上。
+                // 通用矫正：支持库自定义属性弹窗（如 iext/iext3 或任意第三方 .fne）首次弹出时按自底向上顺序
+                // 立即置前显示在主 IDE 上方；若落于屏外或以离屏设计宿主为父窗，则一并拉回 IDE 所在屏幕居中。
                 RescuePopupEnumContext enum_ctx{st, {}};
                 ::EnumWindows(&rescue_offscreen_popup_enum_proc, reinterpret_cast<LPARAM>(&enum_ctx));
                 for (auto it = enum_ctx.candidates.rbegin(); it != enum_ctx.candidates.rend(); ++it) {
-                    HWND popup = *it;
+                    HWND popup = it->hwnd;
                     if (!::IsWindow(popup) || !::IsWindowVisible(popup)) continue;
-                    center_popup_on_ide_monitor(popup, st->ide_hwnd);
+                    if (it->needs_center) {
+                        center_popup_on_ide_monitor(popup, st->ide_hwnd);
+                    } else {
+                        bring_popup_to_front(popup, st->ide_hwnd);
+                    }
                     st->handled_popups.insert(popup);
                 }
             }
@@ -625,7 +653,7 @@ CustomizeProxyHostScope::CustomizeProxyHostScope(HINSTANCE hinst, HWND proxy_hwn
                                 HWND_MESSAGE, nullptr, hinst, nullptr);
     if (watcher) {
         ::SetWindowLongPtrW(watcher, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&st));
-        ::SetTimer(watcher, kCustomizeWatchTimerId, 40u, nullptr);
+        ::SetTimer(watcher, kCustomizeWatchTimerId, 15u, nullptr);
     }
 }
 

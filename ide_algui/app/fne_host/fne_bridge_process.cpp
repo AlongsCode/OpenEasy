@@ -522,6 +522,53 @@ bool FneBridgeImpl::call_raw(fb::RpcOp op, const void* payload, uint32_t payload
     return call_raw_unlocked(op, payload, payload_bytes, rep_hdr, rep_payload, out_err);
 }
 
+namespace {
+
+struct ChildModalEnumCtx {
+    DWORD child_pid = 0;
+    HWND  top_modal = nullptr;
+};
+
+BOOL CALLBACK find_child_modal_window_proc(HWND w, LPARAM lp) {
+    auto* ctx = reinterpret_cast<ChildModalEnumCtx*>(lp);
+    if (!ctx || !w || ctx->top_modal) return FALSE;
+    if (!::IsWindowVisible(w) || !::IsWindowEnabled(w) || ::IsIconic(w)) return TRUE;
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(w, &pid);
+    if (pid != ctx->child_pid) return TRUE;
+    const DWORD style = static_cast<DWORD>(::GetWindowLongW(w, GWL_STYLE));
+    if ((style & WS_CHILD) != 0) return TRUE;
+    const DWORD ex_style = static_cast<DWORD>(::GetWindowLongW(w, GWL_EXSTYLE));
+    if ((ex_style & (WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) != 0) return TRUE;
+    wchar_t cls[64]{};
+    ::GetClassNameW(w, cls, static_cast<int>(std::size(cls)));
+    if (::_wcsicmp(cls, L"EasyCoreFneOffscreenHost") == 0 ||
+        ::_wcsicmp(cls, L"EasyCoreFneProxyWatcher") == 0 ||
+        ::_wcsicmp(cls, L"ComboLBox") == 0 ||
+        ::_wcsicmp(cls, L"#32768") == 0 ||
+        ::_wcsicmp(cls, L"SysShadow") == 0 ||
+        ::_wcsicmp(cls, L"tooltips_class32") == 0) {
+        return TRUE;
+    }
+    if (::_wcsicmp(cls, L"#32770") != 0 && (style & WS_CAPTION) == 0) return TRUE;
+    ctx->top_modal = w;
+    return FALSE;
+}
+
+void raise_child_modal_window(DWORD child_pid) {
+    if (child_pid == 0) return;
+    ::AllowSetForegroundWindow(child_pid);
+    ::AllowSetForegroundWindow(ASFW_ANY);
+    ChildModalEnumCtx ctx{child_pid, nullptr};
+    ::EnumWindows(&find_child_modal_window_proc, reinterpret_cast<LPARAM>(&ctx));
+    if (ctx.top_modal && ::IsWindow(ctx.top_modal)) {
+        ::BringWindowToTop(ctx.top_modal);
+        ::SetForegroundWindow(ctx.top_modal);
+    }
+}
+
+} // namespace
+
 bool FneBridgeImpl::call_raw_modal(fb::RpcOp op, const void* payload, uint32_t payload_bytes,
                                    HWND owner_hwnd,
                                    fb::RpcReplyHeader& rep_hdr, std::vector<uint8_t>& rep_payload,
@@ -559,6 +606,14 @@ bool FneBridgeImpl::call_raw_modal(fb::RpcOp op, const void* payload, uint32_t p
                     }
                     if (msg.message == WM_TIMER) {
                         continue;
+                    }
+                    // 用户点击被禁用的主 IDE 窗口或切回应用时，自动把沙盒中的模态属性窗口重新拉回最前
+                    if (valid_owner && msg.hwnd == owner_hwnd &&
+                        ((msg.message == WM_SETCURSOR &&
+                          (HIWORD(msg.lParam) == WM_LBUTTONDOWN || HIWORD(msg.lParam) == WM_RBUTTONDOWN ||
+                           HIWORD(msg.lParam) == WM_NCLBUTTONDOWN)) ||
+                         (msg.message == WM_ACTIVATEAPP && msg.wParam != FALSE))) {
+                        raise_child_modal_window(child_pid);
                     }
                     ::TranslateMessage(&msg);
                     ::DispatchMessageW(&msg);

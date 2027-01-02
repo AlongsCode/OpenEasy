@@ -3,16 +3,7 @@ name: CI Fast
 on:
   pull_request:
     branches:
-      - develop
       - main
-      - ntv1
-      - ntv2
-  push:
-    branches:
-      - develop
-      - main
-      - ntv1
-      - ntv2
   workflow_dispatch:
     inputs:
       target:

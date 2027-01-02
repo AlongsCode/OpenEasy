@@ -236,6 +236,7 @@ struct MockOffscreenDialogState {
     RECT noact_init_rc{};
     bool noact_activated = false;
     bool noact_untouched = false;
+    ULONGLONG start_tick = 0;
 };
 
 constexpr wchar_t kMockNoActPopupClass[] = L"EasyMockNoActivatePopupWnd";
@@ -295,11 +296,13 @@ INT_PTR CALLBACK mock_offscreen_customize_dlg_proc(HWND dlg, UINT msg, WPARAM wp
                 ::GetWindowRect(st->noact_popup, &st->noact_init_rc);
             }
         }
-        ::SetTimer(dlg, 1u, 180u, nullptr);
+        if (st) {
+            st->start_tick = ::GetTickCount64();
+        }
+        ::SetTimer(dlg, 1u, 30u, nullptr);
         return TRUE;
     }
     if (msg == WM_TIMER && wp == 1u) {
-        ::KillTimer(dlg, 1u);
         RECT rc{};
         if (st && ::GetWindowRect(dlg, &rc)) {
             HMONITOR mon = ::MonitorFromRect(&rc, MONITOR_DEFAULTTONULL);
@@ -315,6 +318,11 @@ INT_PTR CALLBACK mock_offscreen_customize_dlg_proc(HWND dlg, UINT msg, WPARAM wp
                 }
             }
         }
+        const ULONGLONG elapsed = st ? (::GetTickCount64() - st->start_tick) : 2000u;
+        if (st && (!st->rescued_on_screen || elapsed < 120u) && elapsed < 2000u) {
+            return TRUE;
+        }
+        ::KillTimer(dlg, 1u);
         if (st && st->noact_popup && ::IsWindow(st->noact_popup)) {
             RECT nrc{};
             if (::GetWindowRect(st->noact_popup, &nrc) &&

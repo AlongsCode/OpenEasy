@@ -154,18 +154,25 @@ pub(crate) struct ScrollBarState {
 
 #[cfg(windows)]
 impl ScrollBarState {
+    fn clamped_range(&self) -> (i32, i32) {
+        let a = self.props.minimum.clamp(0, 0x7FFF);
+        let b = self.props.maximum.clamp(0, 0x7FFF);
+        (a.min(b), a.max(b))
+    }
+
     fn sync_range(&self) {
         if self.hwnd.is_null() || unsafe { w32::IsWindow(self.hwnd) } == 0 {
             return;
         }
-        let lo = self.props.minimum.min(self.props.maximum);
-        let hi = self.props.minimum.max(self.props.maximum);
+        let (lo, hi) = self.clamped_range();
         unsafe {
             SetScrollRange(self.hwnd, SB_CTL, lo, hi, 1);
         }
     }
 
-    fn sync_pos(&self, preserve_disabled: bool) {
+    fn sync_pos(&mut self, preserve_disabled: bool) {
+        let (lo, hi) = self.clamped_range();
+        self.props.position = self.props.position.clamp(lo, hi);
         if self.hwnd.is_null() || unsafe { w32::IsWindow(self.hwnd) } == 0 {
             return;
         }
@@ -174,11 +181,8 @@ impl ScrollBarState {
         } else {
             true
         };
-        let lo = self.props.minimum.min(self.props.maximum);
-        let hi = self.props.minimum.max(self.props.maximum);
-        let clamped = self.props.position.clamp(lo, hi);
         unsafe {
-            SetScrollPos(self.hwnd, SB_CTL, clamped, 1);
+            SetScrollPos(self.hwnd, SB_CTL, self.props.position, 1);
             if preserve_disabled && !was_enabled {
                 w32::EnableWindow(self.hwnd, 0);
             }
@@ -294,7 +298,7 @@ pub(crate) unsafe fn create_scroll_bar_unit(
         return 0;
     }
 
-    let state = Box::new(ScrollBarState {
+    let mut state = Box::new(ScrollBarState {
         hwnd,
         form_id: win_form_id,
         unit_id,
@@ -344,10 +348,12 @@ pub(crate) unsafe fn notify_scroll_bar_property_changed(
         0 => {
             st.props.minimum = val.int_val.clamp(0, 0x7FFF);
             st.sync_range();
+            st.sync_pos(true);
         }
         1 => {
             st.props.maximum = val.int_val.clamp(0, 0x7FFF);
             st.sync_range();
+            st.sync_pos(true);
         }
         2 => {
             st.props.page_step = val.int_val.clamp(1, 0x7FFF);
@@ -356,7 +362,8 @@ pub(crate) unsafe fn notify_scroll_bar_property_changed(
             st.props.line_step = val.int_val.clamp(1, 0x7FFF);
         }
         4 => {
-            st.props.position = val.int_val.clamp(0, 0x7FFF);
+            let (lo, hi) = st.clamped_range();
+            st.props.position = val.int_val.clamp(lo, hi);
             st.sync_pos(true);
         }
         5 => {
@@ -508,3 +515,215 @@ pub const TYPE_INFO: LibDataTypeInfo = LibDataTypeInfo {
     element_count: 0,
     element_begin: core::ptr::null(),
 };
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetScrollPos(hwnd: Handle, n_bar: i32) -> i32;
+    }
+
+    static POS_CHANGED_COUNT: AtomicI32 = AtomicI32::new(0);
+
+    unsafe extern "system" fn mock_sb_notify(
+        msg: NotifySys,
+        p1: NotifyParam,
+        _p2: NotifyParam,
+    ) -> NotifyRet {
+        if msg == NotifySys::NRS_EVENT_NOTIFY && p1 != 0 {
+            let ev = &*(p1 as *const EventNotify);
+            if ev.event_index == 0 {
+                POS_CHANGED_COUNT.fetch_add(1, Ordering::SeqCst);
+            }
+            return 1;
+        }
+        0
+    }
+
+    unsafe fn set_int_prop(kind_tag: u32, hunit: HUnit, index: i32, val: i32) {
+        let mut v = UnitPropertyValue::zeroed();
+        v.int_val = val;
+        notify_scroll_bar_property_changed(kind_tag, hunit, index, &mut v, ptr::null_mut());
+    }
+
+    unsafe fn get_int_prop(kind_tag: u32, hunit: HUnit, index: i32) -> i32 {
+        let mut v = UnitPropertyValue::zeroed();
+        assert_eq!(get_scroll_bar_property_data(kind_tag, hunit, index, &mut v), 1);
+        v.int_val
+    }
+
+    #[test]
+    fn scroll_bar_position_clamps_to_range_and_reclamps_on_range_shrink() {
+        const FORM_ID: u32 = 0x5200_0091;
+        const KIND_V: u32 = 0x4B00_0011;
+
+        struct Cleanup {
+            parent_hwnd: Handle,
+            prev_notify: Option<PfnNotifySys>,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if !self.parent_hwnd.is_null() && unsafe { w32::IsWindow(self.parent_hwnd) != 0 } {
+                    unsafe { w32::DestroyWindow(self.parent_hwnd) };
+                }
+                edk::host::set_notify_sys(self.prev_notify);
+            }
+        }
+
+        let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_notify = edk::host::get_notify_sys();
+        edk::host::set_notify_sys(Some(mock_sb_notify));
+        POS_CHANGED_COUNT.store(0, Ordering::SeqCst);
+
+        let parent_hunit = unsafe {
+            let get_if = crate::types::window::TYPE_INFO.get_interface.unwrap();
+            let raw = get_if(InterfaceId::CREATE_UNIT).unwrap();
+            let create_fn: PfnCreateUnit = core::mem::transmute(raw);
+            create_fn(
+                ptr::null_mut(),
+                0,
+                0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                10,
+                10,
+                260,
+                180,
+                FORM_ID,
+                0x0600_0001,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        assert_ne!(parent_hunit, 0);
+        let parent_hwnd = ui_host::get_hwnd_of_cwnd_object(parent_hunit);
+        assert!(!parent_hwnd.is_null());
+        let _cleanup = Cleanup {
+            parent_hwnd,
+            prev_notify,
+        };
+
+        for &(kind_tag, is_vertical, unit_id, ctrl_id) in &[
+            (KIND_TAG_H_SCROLL_BAR, false, 0x1601_0001u32, 101u32),
+            (KIND_V, true, 0x1601_0002u32, 102u32),
+        ] {
+            POS_CHANGED_COUNT.store(0, Ordering::SeqCst);
+
+            // Create with raw props whose initial position (250) exceeds maximum (100).
+            let mut wr = PropWriter::new();
+            ScrollBarProps {
+                minimum: 10,
+                maximum: 100,
+                page_step: 10,
+                line_step: 2,
+                position: 250,
+                track_thumb: 1,
+            }
+            .save(&mut wr);
+            let mut raw_props = wr.bytes().to_vec();
+
+            let hunit = unsafe {
+                create_scroll_bar_unit(
+                    kind_tag,
+                    is_vertical,
+                    raw_props.as_mut_ptr(),
+                    raw_props.len() as i32,
+                    w32::WS_VISIBLE,
+                    parent_hwnd,
+                    ctrl_id,
+                    10,
+                    10,
+                    if is_vertical { 20 } else { 180 },
+                    if is_vertical { 120 } else { 20 },
+                    FORM_ID,
+                    unit_id,
+                    0,
+                )
+            };
+            assert_ne!(hunit, 0);
+            let hwnd = ui_host::get_hwnd_of_cwnd_object(hunit);
+            assert!(!hwnd.is_null());
+
+            unsafe {
+                // Initial out-of-range position clamped to [10, 100] -> 100.
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 100);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 100);
+
+                // Writing position above max clamps to max.
+                set_int_prop(kind_tag, hunit, 4, 150);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 100);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 100);
+
+                // Writing position below min (including negative) clamps to min.
+                set_int_prop(kind_tag, hunit, 4, -50);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 10);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 10);
+
+                set_int_prop(kind_tag, hunit, 4, 5);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 10);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 10);
+
+                // Shrinking maximum re-clamps position and updates Win32 thumb.
+                set_int_prop(kind_tag, hunit, 4, 80);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 80);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 80);
+                set_int_prop(kind_tag, hunit, 1, 50);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 50);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 50);
+
+                // Raising minimum re-clamps position and updates Win32 thumb.
+                set_int_prop(kind_tag, hunit, 4, 20);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 20);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 20);
+                set_int_prop(kind_tag, hunit, 0, 35);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 35);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 35);
+
+                // Inverted [min, max] orders into lo..=hi before clamping.
+                set_int_prop(kind_tag, hunit, 0, 90);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 50);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 50);
+                set_int_prop(kind_tag, hunit, 1, 30);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 50);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 50);
+                set_int_prop(kind_tag, hunit, 4, 10);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 30);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 30);
+                set_int_prop(kind_tag, hunit, 4, 120);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 90);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 90);
+
+                // Values beyond 0x7FFF clamp to 0x7FFF.
+                set_int_prop(kind_tag, hunit, 0, 0);
+                set_int_prop(kind_tag, hunit, 1, 100_000);
+                set_int_prop(kind_tag, hunit, 4, 200_000);
+                assert_eq!(get_int_prop(kind_tag, hunit, 1), 0x7FFF);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 0x7FFF);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 0x7FFF);
+
+                // Programmatic writes must NOT fire 位置被改变 (event 0).
+                assert_eq!(POS_CHANGED_COUNT.load(Ordering::SeqCst), 0);
+
+                // Interactive scroll reflected via parent form DOES update pos and fire event 0.
+                set_int_prop(kind_tag, hunit, 0, 0);
+                set_int_prop(kind_tag, hunit, 1, 100);
+                set_int_prop(kind_tag, hunit, 4, 10);
+                assert_eq!(POS_CHANGED_COUNT.load(Ordering::SeqCst), 0);
+
+                let scroll_msg = if is_vertical {
+                    w32::WM_VSCROLL
+                } else {
+                    w32::WM_HSCROLL
+                };
+                w32::SendMessageW(parent_hwnd, scroll_msg, SB_LINE_NEXT as usize, hwnd as isize);
+                assert_eq!(get_int_prop(kind_tag, hunit, 4), 12);
+                assert_eq!(GetScrollPos(hwnd, SB_CTL), 12);
+                assert_eq!(POS_CHANGED_COUNT.load(Ordering::SeqCst), 1);
+            }
+        }
+    }
+}

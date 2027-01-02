@@ -39,10 +39,41 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
         const auto bevs = collect_unit_events(dsdk, btn.type_id, "登录按钮", ".子程序 _登录按钮_被单击\n");
         const auto levs = collect_unit_events(dsdk, lbl.type_id, "标签1", "");
         const auto tevs = collect_unit_events(dsdk, tmr.type_id, "时钟1", "");
-        UnitEventOption def_ev, ref_ev;
+        UnitEventOption def_ev, lbl_def_ev, ref_ev;
         ref_ev.name = "键被按下"; ref_ev.return_type = edk::abi::Raw(edk::abi::SystemDataType::Bool);
         ref_ev.args = {SdkEventArgMeta{edk::abi::Raw(edk::abi::SystemDataType::Int), true, "键码", ""}};
         const std::string sub_src = build_event_handler_sub_source("_启动窗口", ref_ev, dsdk);
+
+        bool global_ret_ok = true;
+        int global_cnt = 0;
+        std::string wheel_src, char_src, focus_src;
+        for (const auto& ev : bevs) {
+            if (ev.is_separator || ev.event_index >= 0) continue;
+            ++global_cnt;
+            uint32_t expected_ret = 0u;
+            if (ev.event_index == -11) {
+                expected_ret = edk::abi::Raw(edk::abi::SystemDataType::Int);
+                char_src = build_event_handler_sub_source("编辑框1", ev, dsdk);
+            } else if (ev.event_index == -7 || ev.event_index == -8) {
+                expected_ret = 0u;
+                if (ev.event_index == -7) focus_src = build_event_handler_sub_source("编辑框1", ev, dsdk);
+            } else {
+                expected_ret = edk::abi::Raw(edk::abi::SystemDataType::Bool);
+                if (ev.event_index == -12) wheel_src = build_event_handler_sub_source("纵向滚动条1", ev, dsdk);
+            }
+            if (ev.return_type != expected_ret) global_ret_ok = false;
+        }
+        const bool lbl_def_ok =
+            find_default_unit_event(dsdk, lbl.type_id, "标签1", lbl_def_ev) &&
+            lbl_def_ev.event_index == -1 &&
+            lbl_def_ev.return_type == edk::abi::Raw(edk::abi::SystemDataType::Bool) &&
+            build_event_handler_sub_source("标签1", lbl_def_ev, dsdk)
+                .contains(".子程序 _标签1_鼠标左键被按下, 逻辑型\n.参数 横向位置, 整数型\n.参数 纵向位置, 整数型\n.参数 功能键状态, 整数型\n");
+        global_ret_ok = global_ret_ok && global_cnt == 12 &&
+            wheel_src.contains(".子程序 _纵向滚动条1_滚轮被滚动, 逻辑型\n.参数 滚动距离, 整数型\n.参数 功能键状态, 整数型\n") &&
+            char_src.contains(".子程序 _编辑框1_字符输入, 整数型\n.参数 字符代码, 整数型\n") &&
+            focus_src.contains(".子程序 _编辑框1_获得焦点\n") &&
+            lbl_def_ok;
 
         std::vector<DesignerRect> rects = {{0, 0, 400, 300}, {20, 30, 80, 28}, {95, 110, 60, 20}, {170, 170, 50, 24}};
         const bool align_ok =
@@ -65,6 +96,7 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
         const auto rt_rows = load_form_menu_rows(mf);
 
         req(bevs.size() == 14 && bevs[0].handled && bevs[1].is_separator && levs.size() == 7 && tevs.size() == 1 &&
+                global_ret_ok &&
                 find_default_unit_event(dsdk, btn.type_id, "登录按钮", def_ev) && def_ev.name == "被单击" &&
                 sub_src.contains(".子程序 __启动窗口_键被按下, 逻辑型") && sub_src.contains(".参数 键码, 整数型, 参考") &&
                 align_ok && menu_ok && rt_rows.size() == 3 && rt_rows[1].checked && !rt_rows[1].enabled && !rt_rows[2].visible,

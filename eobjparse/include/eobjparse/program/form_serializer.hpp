@@ -179,7 +179,8 @@ inline bool BindFormEvents(std::vector<FormSource>& forms,
                                 }
                             }
                         }
-                        if (event && event->resultType == handler.resultType &&
+                        if (event &&
+                            (event->resultType == handler.resultType || handler.resultType == 0u) &&
                             event->parameters.size() == handler.parameters.size()) {
                             matched = true;
                             for (std::size_t j = 0; j < handler.parameters.size(); ++j) {

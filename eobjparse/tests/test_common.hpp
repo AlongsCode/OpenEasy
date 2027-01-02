@@ -59,6 +59,7 @@ void TestStatementsRefsAndJsonSubscripts();
 void TestExtendedAttributesRoundTripAndPublish();
 void TestEmptyPlaceholderFlagsAndFoldedBlocks();
 void TestInclusiveRecordTableCompatibility();
+void TestBindFormEventsReturnTypeAndValidation();
 void TestMalformedAndBoundaryInputs();
 
 }  // namespace eobjparse_test

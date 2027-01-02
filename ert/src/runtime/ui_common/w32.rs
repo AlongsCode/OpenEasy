@@ -501,11 +501,17 @@ extern "system" {
         cchWideChar: i32,
     ) -> i32;
     pub fn MulDiv(nNumber: i32, nNumerator: i32, nDenominator: i32) -> i32;
+    pub fn GetCurrentThreadId() -> DWORD;
 }
 
 #[link(name = "user32")]
 extern "system" {
     pub fn PostMessageW(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> BOOL;
+    pub fn GetCapture() -> HWND;
+    pub fn SetCapture(hwnd: HWND) -> HWND;
+    pub fn ReleaseCapture() -> BOOL;
+    pub fn WindowFromPoint(point: POINT) -> HWND;
+    pub fn GetWindowThreadProcessId(hwnd: HWND, lpdw_process_id: *mut DWORD) -> DWORD;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
     pub fn SetWindowPos(
         hwnd: HWND,

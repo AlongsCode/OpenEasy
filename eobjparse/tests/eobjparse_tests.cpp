@@ -84,6 +84,7 @@ int main(int argc, char** argv) {
     eobjparse_test::TestExtendedAttributesRoundTripAndPublish();
     eobjparse_test::TestEmptyPlaceholderFlagsAndFoldedBlocks();
     eobjparse_test::TestInclusiveRecordTableCompatibility();
+    eobjparse_test::TestBindFormEventsReturnTypeAndValidation();
     eobjparse_test::TestMalformedAndBoundaryInputs();
     if (eobjparse_test::g_failures == 0) {
         std::cout << "eobjparse_tests: ALL PASSED\n";

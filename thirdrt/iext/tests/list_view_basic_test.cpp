@@ -478,6 +478,86 @@ void exercise_features(abi::lib_info* lib, HWND parent) {
     ShowWindow(parent, SW_HIDE);
 }
 
+std::vector<abi::byte_t> make_image_list(int cx, int cy, int count = 1) {
+    IStream* stream{};
+    CHECK(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)));
+    auto images = ImageList_Create(cx, cy, ILC_COLOR32, count, 1);
+    CHECK(images && ImageList_SetImageCount(images, count) && ImageList_Write(images, stream));
+    ImageList_Destroy(images);
+    STATSTG stat{};
+    CHECK(SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)));
+    std::vector<abi::byte_t> bytes{0x4d, 0x49, 0x54, 0x4c, 0xff, 0xff, 0xff, 0xff};
+    bytes.resize(8 + stat.cbSize.LowPart);
+    CHECK(SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)));
+    ULONG read{};
+    CHECK(SUCCEEDED(stream->Read(bytes.data() + 8, stat.cbSize.LowPart, &read)) && read == stat.cbSize.LowPart);
+    stream->Release();
+    return bytes;
+}
+
+void exercise_image_list_scrollbar(abi::lib_info* lib, HWND parent) {
+    using iext::list_view::Property;
+    ShowWindow(parent, SW_SHOWNOACTIVATE);
+    UpdateWindow(parent);
+    auto& type = lib->m_pDataType[3];
+    auto create = abi::GetInterface<abi::pfn_create_unit_t>(&type, abi::InterfaceId::CreateUnit);
+    auto change = abi::GetInterface<abi::pfn_notify_property_changed_t>(&type, abi::InterfaceId::NotifyPropertyChanged);
+    CHECK(create && change);
+    const auto call = [&](int id, std::initializer_list<abi::mdata_inf> args = {}) {
+        return invoke(lib->m_pCmdsFunc[id], args);
+    };
+
+    auto data = fixture(3, 0);
+    unit = create(data.data(), static_cast<int>(data.size()), WS_VISIBLE, parent, 124, nullptr, 0, 0, 320, 400,
+        11, 22, nullptr, FALSE);
+    CHECK(unit);
+    const auto window = reinterpret_cast<HWND>(core(abi::NotifyLib::NasGetHwndOfCwndObject, unit, 0));
+    CHECK(IsWindow(window) && IsWindowVisible(window));
+
+    call(66);
+    for (int i = 0; i < 17; ++i) {
+        char buf[32]{};
+        std::snprintf(buf, sizeof(buf), "row-%02d", i);
+        CHECK(call(64, {{}, text(buf)}).m_int == i);
+    }
+    CHECK(ListView_GetItemCount(window) == 17);
+    CHECK((GetWindowLongW(window, GWL_STYLE) & WS_VSCROLL) == 0);
+
+    // 动态绑定 96x96 图片组后，行高撑大导致 17 行超出可视区域，应立即出现垂直滚动条。
+    auto large1 = make_image_list(96, 96, 1);
+    abi::unit_property_value value{};
+    value.m_data = {large1.data(), static_cast<int>(large1.size())};
+    CHECK(!change(unit, static_cast<int>(Property::Images), &value, nullptr));
+    CHECK((GetWindowLongW(window, GWL_STYLE) & WS_VSCROLL) != 0);
+    SCROLLINFO si{sizeof(si), SIF_ALL};
+    CHECK(GetScrollInfo(window, SB_VERT, &si));
+    CHECK(si.nPage > 0 && static_cast<int>(si.nPage) < si.nMax + 1);
+
+    // 向下滚动后再替换为另一套 96x96 图片组，现有滚动位置应保持不变。
+    CHECK(ListView_Scroll(window, 0, 300));
+    si = {sizeof(si), SIF_ALL};
+    CHECK(GetScrollInfo(window, SB_VERT, &si));
+    CHECK(si.nPos > 0);
+    const int scrolled_pos = si.nPos;
+
+    auto large2 = make_image_list(96, 96, 2);
+    value.m_data = {large2.data(), static_cast<int>(large2.size())};
+    CHECK(!change(unit, static_cast<int>(Property::Images), &value, nullptr));
+    CHECK((GetWindowLongW(window, GWL_STYLE) & WS_VSCROLL) != 0);
+    si = {sizeof(si), SIF_ALL};
+    CHECK(GetScrollInfo(window, SB_VERT, &si));
+    CHECK(si.nPos == scrolled_pos);
+
+    // 切回 16x16 图片组后 17 行重新完整可见，应立即隐藏垂直滚动条。
+    auto small_images = make_image_list(16, 16, 1);
+    value.m_data = {small_images.data(), static_cast<int>(small_images.size())};
+    CHECK(!change(unit, static_cast<int>(Property::Images), &value, nullptr));
+    CHECK((GetWindowLongW(window, GWL_STYLE) & WS_VSCROLL) == 0);
+
+    CHECK(core(abi::NotifyLib::NasDeleteCwndObject, unit, 0) && !IsWindow(window));
+    ShowWindow(parent, SW_HIDE);
+}
+
 void exercise_units(abi::lib_info* lib, HWND parent, abi::lib_info* original) {
     const auto call = [&](int id, std::initializer_list<abi::mdata_inf> args = {}) {
         return invoke(lib->m_pCmdsFunc[id], args);
@@ -841,6 +921,7 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(original != lib);
     exercise(lib, parent, original);
     exercise_features(lib, parent);
+    exercise_image_list_scrollbar(lib, parent);
     exercise_units(lib, parent, original);
     exercise_reparent(lib, parent);
     iext_ProcessNotifyLib(abi::NotifyLib::SysNotifyFunction, host_ptr, 0);

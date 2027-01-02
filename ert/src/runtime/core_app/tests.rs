@@ -872,3 +872,374 @@ fn create_form_win_creates_reverse_zorder_and_restores_win32_zorder() {
     assert_eq!(final_main_z, vec![ID_TOP, ID_CONTAINER, ID_BOTTOM]);
     assert_eq!(final_cont_z, vec![ID_CHILD_TOP, ID_CHILD_BOT]);
 }
+
+#[cfg(windows)]
+#[test]
+fn mouse_wheel_routes_to_hovered_vscrollbar_and_preserves_bubbling() {
+    const FORM_ID: u32 = 0x5200_0092;
+    const MAIN_ID: u32 = 0x0600_0001;
+    const VSB_ID: u32 = 0x1601_0001;
+    const EDIT_ID: u32 = 0x1601_0002;
+    const OTHER_FORM_ID: u32 = 0x5200_0093;
+    const OTHER_MAIN_ID: u32 = 0x0600_0002;
+
+    static WHEEL_EVENTS: OnceLock<Mutex<Vec<(u32, u32, i32, i32)>>> = OnceLock::new();
+    static CONSUME_ON_VSB: AtomicBool = AtomicBool::new(true);
+
+    fn wheel_events() -> &'static Mutex<Vec<(u32, u32, i32, i32)>> {
+        WHEEL_EVENTS.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    unsafe extern "system" fn mock_wheel_notify(
+        msg: NotifySys,
+        p1: NotifyParam,
+        _p2: NotifyParam,
+    ) -> NotifyRet {
+        if msg == NotifySys::NRS_EVENT_NOTIFY && p1 != 0 {
+            let ev = &mut *(p1 as *mut EventNotify);
+            if ev.event_index == -12 {
+                wheel_events()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((ev.form_id, ev.unit_id, ev.event_index, ev.arg_value[0]));
+                if ev.unit_id == VSB_ID && CONSUME_ON_VSB.load(Ordering::Acquire) {
+                    ev.has_ret_val = 1;
+                    ev.ret_val = 0;
+                    return 1;
+                }
+            }
+        }
+        0
+    }
+
+    fn pack_point_lparam(pt: w32::POINT) -> isize {
+        let low = (pt.x as i16) as u16 as u32;
+        let high = (pt.y as i16) as u16 as u32;
+        ((high << 16) | low) as i32 as isize
+    }
+
+    fn rect_center(rc: w32::RECT) -> w32::POINT {
+        w32::POINT {
+            x: (rc.left + rc.right) / 2,
+            y: (rc.top + rc.bottom) / 2,
+        }
+    }
+
+    unsafe fn create_builtin_unit(
+        info: &LibDataTypeInfo,
+        style: u32,
+        parent: Handle,
+        ctrl_id: u32,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        form_id: u32,
+        unit_id: u32,
+    ) -> (HUnit, Handle) {
+        let get_if = info.get_interface.unwrap();
+        let raw = get_if(InterfaceId::CREATE_UNIT).unwrap();
+        let create_fn: PfnCreateUnit = core::mem::transmute(raw);
+        let hunit = create_fn(
+            ptr::null_mut(),
+            0,
+            style,
+            parent,
+            ctrl_id,
+            ptr::null_mut(),
+            x,
+            y,
+            cx,
+            cy,
+            form_id,
+            unit_id,
+            ptr::null_mut(),
+            0,
+        );
+        assert_ne!(hunit, 0);
+        let hwnd = ui_host::get_hwnd_of_cwnd_object(hunit);
+        assert!(!hwnd.is_null() && w32::IsWindow(hwnd) != 0);
+        (hunit, hwnd)
+    }
+
+    unsafe fn drain_pending_messages() {
+        let mut msg = win_sys::Msg::default();
+        let mut count = 0;
+        while count < 64
+            && win_sys::PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, win_sys::PM_NOREMOVE) != 0
+        {
+            if msg.message == win_sys::WM_QUIT {
+                break;
+            }
+            if !pump_one_message(&mut msg) {
+                break;
+            }
+            count += 1;
+        }
+    }
+
+    unsafe fn pump_until_wheel() {
+        let mut msg = win_sys::Msg::default();
+        for _ in 0..64 {
+            assert!(pump_one_message(&mut msg));
+            if msg.message == w32::WM_MOUSEWHEEL {
+                return;
+            }
+        }
+        panic!("expected posted WM_MOUSEWHEEL to be pumped");
+    }
+
+    struct WheelGuard {
+        main_hwnd: Handle,
+        other_hwnd: Handle,
+        prev_notify: Option<edk::abi::PfnNotifySys>,
+    }
+    impl Drop for WheelGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = w32::ReleaseCapture();
+                if !self.other_hwnd.is_null() && w32::IsWindow(self.other_hwnd) != 0 {
+                    w32::DestroyWindow(self.other_hwnd);
+                }
+                if !self.main_hwnd.is_null() && w32::IsWindow(self.main_hwnd) != 0 {
+                    w32::DestroyWindow(self.main_hwnd);
+                }
+            }
+            edk::host::set_notify_sys(self.prev_notify);
+        }
+    }
+
+    let _lock = crate::TEST_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let prev_notify = edk::host::get_notify_sys();
+    edk::host::set_notify_sys(Some(mock_wheel_notify));
+    wheel_events().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    CONSUME_ON_VSB.store(true, Ordering::Release);
+
+    let (_, main_hwnd) = unsafe {
+        create_builtin_unit(
+            &crate::types::window::TYPE_INFO,
+            0,
+            ptr::null_mut(),
+            0,
+            40,
+            40,
+            320,
+            220,
+            FORM_ID,
+            MAIN_ID,
+        )
+    };
+    let (_, other_hwnd) = unsafe {
+        create_builtin_unit(
+            &crate::types::window::TYPE_INFO,
+            0,
+            ptr::null_mut(),
+            0,
+            400,
+            40,
+            160,
+            160,
+            OTHER_FORM_ID,
+            OTHER_MAIN_ID,
+        )
+    };
+    let _guard = WheelGuard {
+        main_hwnd,
+        other_hwnd,
+        prev_notify,
+    };
+
+    let (_, vsb_hwnd) = unsafe {
+        create_builtin_unit(
+            &crate::types::v_scroll_bar::TYPE_INFO,
+            w32::WS_VISIBLE,
+            main_hwnd,
+            101,
+            200,
+            16,
+            28,
+            140,
+            FORM_ID,
+            VSB_ID,
+        )
+    };
+    let (_, edit_hwnd) = unsafe {
+        create_builtin_unit(
+            &crate::types::edit_box::TYPE_INFO,
+            w32::WS_VISIBLE,
+            main_hwnd,
+            102,
+            16,
+            16,
+            150,
+            28,
+            FORM_ID,
+            EDIT_ID,
+        )
+    };
+
+    unsafe {
+        w32::SetWindowPos(
+            main_hwnd,
+            w32::HWND_TOPMOST,
+            40,
+            40,
+            320,
+            220,
+            w32::SWP_NOACTIVATE | w32::SWP_SHOWWINDOW,
+        );
+        w32::SetWindowPos(
+            other_hwnd,
+            w32::HWND_TOPMOST,
+            400,
+            40,
+            160,
+            160,
+            w32::SWP_NOACTIVATE | w32::SWP_SHOWWINDOW,
+        );
+        w32::ShowWindow(vsb_hwnd, w32::SW_SHOWNA);
+        w32::ShowWindow(edit_hwnd, w32::SW_SHOWNA);
+        w32::UpdateWindow(main_hwnd);
+        w32::UpdateWindow(other_hwnd);
+        drain_pending_messages();
+
+        let mut vsb_rc = w32::RECT::default();
+        let mut other_rc = w32::RECT::default();
+        assert_ne!(w32::GetWindowRect(vsb_hwnd, &mut vsb_rc), 0);
+        assert_ne!(w32::GetWindowRect(other_hwnd, &mut other_rc), 0);
+        let vsb_pt = rect_center(vsb_rc);
+        let other_pt = rect_center(other_rc);
+        assert_eq!(w32::WindowFromPoint(vsb_pt), vsb_hwnd);
+        assert_eq!(w32::WindowFromPoint(other_pt), other_hwnd);
+
+        // 1. Direct helper checks: redirect to hovered VScrollBar from form or sibling edit.
+        let mut msg = win_sys::Msg {
+            hwnd: main_hwnd,
+            message: w32::WM_MOUSEWHEEL,
+            wparam: ((120i16 as u16) as usize) << 16,
+            lparam: pack_point_lparam(vsb_pt),
+            ..Default::default()
+        };
+        redirect_mouse_wheel_to_hovered(&mut msg);
+        assert_eq!(msg.hwnd, vsb_hwnd);
+
+        msg.hwnd = edit_hwnd;
+        redirect_mouse_wheel_to_hovered(&mut msg);
+        assert_eq!(msg.hwnd, vsb_hwnd);
+
+        // 2. Non-wheel message must remain untouched.
+        let mut non_wheel = win_sys::Msg {
+            hwnd: edit_hwnd,
+            message: w32::WM_MOUSEMOVE,
+            wparam: 0,
+            lparam: pack_point_lparam(vsb_pt),
+            ..Default::default()
+        };
+        redirect_mouse_wheel_to_hovered(&mut non_wheel);
+        assert_eq!(non_wheel.hwnd, edit_hwnd);
+
+        // 3. Cursor over a different top-level window must NOT redirect.
+        let mut cross_root = win_sys::Msg {
+            hwnd: edit_hwnd,
+            message: w32::WM_MOUSEWHEEL,
+            wparam: ((120i16 as u16) as usize) << 16,
+            lparam: pack_point_lparam(other_pt),
+            ..Default::default()
+        };
+        redirect_mouse_wheel_to_hovered(&mut cross_root);
+        assert_eq!(cross_root.hwnd, edit_hwnd);
+
+        // 4. Disabled or hidden target must NOT redirect.
+        w32::EnableWindow(vsb_hwnd, 0);
+        let mut disabled_msg = win_sys::Msg {
+            hwnd: main_hwnd,
+            message: w32::WM_MOUSEWHEEL,
+            wparam: ((120i16 as u16) as usize) << 16,
+            lparam: pack_point_lparam(vsb_pt),
+            ..Default::default()
+        };
+        redirect_mouse_wheel_to_hovered(&mut disabled_msg);
+        assert_eq!(disabled_msg.hwnd, main_hwnd);
+        w32::EnableWindow(vsb_hwnd, 1);
+
+        w32::ShowWindow(vsb_hwnd, w32::SW_HIDE);
+        let mut hidden_msg = win_sys::Msg {
+            hwnd: main_hwnd,
+            message: w32::WM_MOUSEWHEEL,
+            wparam: ((120i16 as u16) as usize) << 16,
+            lparam: pack_point_lparam(vsb_pt),
+            ..Default::default()
+        };
+        redirect_mouse_wheel_to_hovered(&mut hidden_msg);
+        assert_eq!(hidden_msg.hwnd, main_hwnd);
+        w32::ShowWindow(vsb_hwnd, w32::SW_SHOWNA);
+
+        // 5. Active mouse capture must NOT redirect.
+        let _ = w32::SetCapture(edit_hwnd);
+        if w32::GetCapture() == edit_hwnd {
+            let mut captured_msg = win_sys::Msg {
+                hwnd: edit_hwnd,
+                message: w32::WM_MOUSEWHEEL,
+                wparam: ((120i16 as u16) as usize) << 16,
+                lparam: pack_point_lparam(vsb_pt),
+                ..Default::default()
+            };
+            redirect_mouse_wheel_to_hovered(&mut captured_msg);
+            assert_eq!(captured_msg.hwnd, edit_hwnd);
+            let _ = w32::ReleaseCapture();
+        }
+
+        // 6. End-to-end pump_one_message: wheel posted to form reaches hovered VScrollBar.
+        wheel_events().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        CONSUME_ON_VSB.store(true, Ordering::Release);
+        assert_ne!(
+            w32::PostMessageW(
+                main_hwnd,
+                w32::WM_MOUSEWHEEL,
+                ((120i16 as u16) as usize) << 16,
+                pack_point_lparam(vsb_pt),
+            ),
+            0
+        );
+        pump_until_wheel();
+        assert_eq!(
+            *wheel_events().lock().unwrap_or_else(|e| e.into_inner()),
+            vec![(FORM_ID, VSB_ID, -12, 1)]
+        );
+
+        // 7. End-to-end pump_one_message: wheel posted to sibling EditBox reaches hovered VScrollBar.
+        wheel_events().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        assert_ne!(
+            w32::PostMessageW(
+                edit_hwnd,
+                w32::WM_MOUSEWHEEL,
+                ((-120i16) as u16 as usize) << 16,
+                pack_point_lparam(vsb_pt),
+            ),
+            0
+        );
+        pump_until_wheel();
+        assert_eq!(
+            *wheel_events().lock().unwrap_or_else(|e| e.into_inner()),
+            vec![(FORM_ID, VSB_ID, -12, -1)]
+        );
+
+        // 8. Bubbling: when hovered VScrollBar does not consume -12, DefWindowProc bubbles to form.
+        wheel_events().lock().unwrap_or_else(|e| e.into_inner()).clear();
+        CONSUME_ON_VSB.store(false, Ordering::Release);
+        assert_ne!(
+            w32::PostMessageW(
+                edit_hwnd,
+                w32::WM_MOUSEWHEEL,
+                ((240i16 as u16) as usize) << 16,
+                pack_point_lparam(vsb_pt),
+            ),
+            0
+        );
+        pump_until_wheel();
+        assert_eq!(
+            *wheel_events().lock().unwrap_or_else(|e| e.into_inner()),
+            vec![(FORM_ID, VSB_ID, -12, 2), (FORM_ID, MAIN_ID, -12, 2)]
+        );
+    }
+}

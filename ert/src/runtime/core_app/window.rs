@@ -626,6 +626,41 @@ pub fn load_begin_win(form_id: u32) {
     }
 }
 
+/// Redirects `WM_MOUSEWHEEL` from the focused window to the visible, enabled,
+/// same-thread window under the cursor when both share the same top-level root
+/// window and no mouse capture is active.
+#[cfg(windows)]
+pub(super) fn redirect_mouse_wheel_to_hovered(msg: &mut win_sys::Msg) {
+    if msg.message != w32::WM_MOUSEWHEEL || msg.hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        if !w32::GetCapture().is_null() {
+            return;
+        }
+        let x = (msg.lparam as u16) as i16 as i32;
+        let y = ((msg.lparam >> 16) as u16) as i16 as i32;
+        let hovered = w32::WindowFromPoint(w32::POINT { x, y });
+        if hovered.is_null() || hovered == msg.hwnd {
+            return;
+        }
+        if w32::IsWindow(hovered) == 0
+            || w32::IsWindowVisible(hovered) == 0
+            || w32::IsWindowEnabled(hovered) == 0
+        {
+            return;
+        }
+        if w32::GetWindowThreadProcessId(hovered, ptr::null_mut()) != w32::GetCurrentThreadId() {
+            return;
+        }
+        let msg_root = w32::GetAncestor(msg.hwnd, w32::GA_ROOT);
+        let hovered_root = w32::GetAncestor(hovered, w32::GA_ROOT);
+        if !msg_root.is_null() && hovered_root == msg_root {
+            msg.hwnd = hovered;
+        }
+    }
+}
+
 /// Pumps one pending Win32 message (with menu accelerator translation).
 #[cfg(windows)]
 pub(super) fn pump_one_message(msg: &mut win_sys::Msg) -> bool {
@@ -633,6 +668,7 @@ pub(super) fn pump_one_message(msg: &mut win_sys::Msg) -> bool {
     if got <= 0 {
         return false;
     }
+    redirect_mouse_wheel_to_hovered(msg);
     let translated = try_translate_form_accel(msg) || try_mdi_accel(msg);
     if !translated {
         unsafe {

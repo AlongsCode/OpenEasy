@@ -1,7 +1,10 @@
 #include "test_common.hpp"
 
+#include "edk/abi.hpp"
+
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace eobjparse_test {
@@ -108,6 +111,126 @@ void TestInclusiveRecordTableCompatibility() {
         const std::span<const u8> normSpan(parsedRes->rawConstantCollection.data() + 8u, nBytes);
         auto checkNorm = ReadRecordTable(normSpan, nCount, "规范化复检", &normAgain);
         CHECK(checkNorm && !normAgain && checkNorm->size() == 2u);
+    }
+}
+
+void TestBindFormEventsReturnTypeAndValidation() {
+    using namespace eobjparse;
+    using namespace eobjparse::program;
+    using namespace eobjparse::sections;
+
+    constexpr u32 kBool = edk::abi::Raw(edk::abi::SystemDataType::Bool);
+    constexpr u32 kInt = edk::abi::Raw(edk::abi::SystemDataType::Int);
+    constexpr u32 kText = edk::abi::Raw(edk::abi::SystemDataType::Text);
+    constexpr u32 kAsmId = 0x19000001u;
+    constexpr u32 kScrollBarType = 0x00020017u;
+
+    auto makeForm = [&]() {
+        FormUnit win;
+        win.id = 0x06000001u;
+        win.dataType = 0x00020001u;
+        win.name = "_启动窗口";
+        win.width = 400;
+        win.height = 300;
+        win.flags = static_cast<u32>(edk::form::UnitFlag::Visible);
+        win.complete = true;
+
+        FormUnit sb;
+        sb.id = 0x16010002u;
+        sb.dataType = kScrollBarType;
+        sb.name = "纵向滚动条1";
+        sb.parent = win.id;
+        sb.width = 20;
+        sb.height = 180;
+        sb.flags = static_cast<u32>(edk::form::UnitFlag::Visible);
+        sb.complete = true;
+
+        FormSource form;
+        form.id = 0x52000001u;
+        form.record.assemblyId = kAsmId;
+        form.name = "_启动窗口";
+        form.units.push_back({win.id, win.name, WriteFormUnit(win, text::Charset::Utf8)});
+        form.units.push_back({sb.id, sb.name, WriteFormUnit(sb, text::Charset::Utf8)});
+        return std::vector<FormSource>{std::move(form)};
+    };
+
+    const std::vector<FormTypeEvents> types = {
+        {kScrollBarType, true, {FormEventDesc{0, "位置被改变", 0u, {}}}},
+    };
+    const std::vector<FormEventDesc> builtins = {
+        {-11, "字符输入", kInt, {{kInt, 0u, false}}},
+        {-12, "滚轮被滚动", kBool, {{kInt, 0u, false}, {kInt, 0u, false}}},
+    };
+
+    auto readBindings = [](const bytes& payload) {
+        std::vector<std::pair<i32, u32>> out;
+        edk::form::UnitRecordSpans us{};
+        CHECK(edk::form::ParseUnitRecordSpans(payload.data(), payload.size(), us));
+        const std::size_t eventsAt = us.afterTagOffset + edk::form::kUnitAfterTagEventsOffset;
+        for (u32 i = 0; i < us.eventCount; ++i) {
+            const i32 idx = static_cast<i32>(ReadU32At(payload, eventsAt + static_cast<std::size_t>(i) * 8u));
+            const u32 hid = ReadU32At(payload, eventsAt + 4u + static_cast<std::size_t>(i) * 8u);
+            out.emplace_back(idx, hid);
+        }
+        return out;
+    };
+
+    // 1. 声明了精确返回类型（逻辑型）时绑定事件 -12，并与组件专有事件 0 共存
+    {
+        auto forms = makeForm();
+        std::vector<FormHandlerDesc> handlers = {
+            {0x04000010u, kAsmId, 0u, 0u, "_纵向滚动条1_位置被改变", {}},
+            {0x04000011u, kAsmId, kBool, 0u, "_纵向滚动条1_滚轮被滚动", {{kInt, 0u, false}, {kInt, 0u, false}}},
+        };
+        CHECK(BindFormEvents(forms, handlers, types, builtins));
+        const auto bound = readBindings(forms[0].units[1].payload);
+        CHECK(bound.size() == 2u);
+        CHECK(bound[0] == std::make_pair(0, 0x04000010u));
+        CHECK(bound[1] == std::make_pair(-12, 0x04000011u));
+        CHECK((handlers[0].flags & 4u) != 0u && (handlers[1].flags & 4u) != 0u);
+    }
+
+    // 2. 省略返回类型（resultType == 0）时同样应兼容绑定事件 -12
+    {
+        auto forms = makeForm();
+        std::vector<FormHandlerDesc> handlers = {
+            {0x04000020u, kAsmId, 0u, 0u, "_纵向滚动条1_位置被改变", {}},
+            {0x04000021u, kAsmId, 0u, 0u, "_纵向滚动条1_滚轮被滚动", {{kInt, 0u, false}, {kInt, 0u, false}}},
+        };
+        CHECK(BindFormEvents(forms, handlers, types, builtins));
+        const auto bound = readBindings(forms[0].units[1].payload);
+        CHECK(bound.size() == 2u);
+        CHECK(bound[0] == std::make_pair(0, 0x04000020u));
+        CHECK(bound[1] == std::make_pair(-12, 0x04000021u));
+        CHECK((handlers[0].flags & 4u) != 0u && (handlers[1].flags & 4u) != 0u);
+    }
+
+    // 3. 错误的非零返回类型（如文本型/整数型用于逻辑型事件，或逻辑型用于无返回事件）仍必须拒绝
+    {
+        auto forms = makeForm();
+        std::vector<FormHandlerDesc> handlers = {
+            {0x04000030u, kAsmId, kText, 0u, "_纵向滚动条1_滚轮被滚动", {{kInt, 0u, false}, {kInt, 0u, false}}},
+            {0x04000031u, kAsmId, kInt, 0u, "_纵向滚动条1_滚轮被滚动", {{kInt, 0u, false}, {kInt, 0u, false}}},
+            {0x04000032u, kAsmId, kBool, 0u, "_纵向滚动条1_位置被改变", {}},
+        };
+        CHECK(BindFormEvents(forms, handlers, types, builtins));
+        const auto bound = readBindings(forms[0].units[1].payload);
+        CHECK(bound.empty());
+        CHECK((handlers[0].flags & 4u) == 0u && (handlers[1].flags & 4u) == 0u && (handlers[2].flags & 4u) == 0u);
+    }
+
+    // 4. 参数个数或参数类型不匹配（即使省略了返回类型）仍必须拒绝
+    {
+        auto forms = makeForm();
+        std::vector<FormHandlerDesc> handlers = {
+            {0x04000040u, kAsmId, 0u, 0u, "_纵向滚动条1_滚轮被滚动", {{kInt, 0u, false}}},
+            {0x04000041u, kAsmId, kBool, 0u, "_纵向滚动条1_滚轮被滚动", {{kInt, 0u, false}, {kInt, 0u, false}, {kInt, 0u, false}}},
+            {0x04000042u, kAsmId, 0u, 0u, "_纵向滚动条1_滚轮被滚动", {{kInt, 0u, false}, {kText, 0u, false}}},
+        };
+        CHECK(BindFormEvents(forms, handlers, types, builtins));
+        const auto bound = readBindings(forms[0].units[1].payload);
+        CHECK(bound.empty());
+        CHECK((handlers[0].flags & 4u) == 0u && (handlers[1].flags & 4u) == 0u && (handlers[2].flags & 4u) == 0u);
     }
 }
 

@@ -83,6 +83,7 @@ void Window::set_images(Property target) {
         if (next) ImageList_SetBkColor(next, background(CLR_DEFAULT));
         if (header) Header_SetImageList(header, next);
         if (auto old = std::exchange(headerImages, next)) ImageList_Destroy(old);
+        if (props.view == 3) ListView_Scroll(window, 0, 0);
         return;
     }
     const bool state = target == Property::StateImages;
@@ -96,6 +97,7 @@ void Window::set_images(Property target) {
     if (header && !state) Header_SetImageList(header, headerImages);
     if (keep_default) savedCheckImages = old;
     else if (old && old != next) ImageList_Destroy(old);
+    if (props.view == 3) ListView_Scroll(window, 0, 0);
 }
 
 void Window::fill_columns() {

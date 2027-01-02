@@ -155,7 +155,13 @@ inline std::vector<UnitEventOption> collect_unit_events(const SdkMetadataIndex& 
         UnitEventOption opt;
         opt.event_index = -(g + 1);
         opt.name = ge.name;
-        opt.return_type = 0u;
+        if (edk::abi::HasFlag(es, edk::abi::EventState::ReturnInt)) {
+            opt.return_type = edk::abi::Raw(edk::abi::SystemDataType::Int);
+        } else if (edk::abi::HasFlag(es, edk::abi::EventState::ReturnBool)) {
+            opt.return_type = edk::abi::Raw(edk::abi::SystemDataType::Bool);
+        } else {
+            opt.return_type = 0u;
+        }
         for (int a = 0; a < ge.arg_count; ++a) {
             SdkEventArgMeta am;
             am.name = ge.arg_names[a];

@@ -46,34 +46,36 @@ extern "C" {
 
 // yyjson validates the complete input before importing. It owns all strings until read returns.
 unsafe extern "C" fn import(parent: *mut c_void, key: *const u8, key_len: usize, v: &Value) -> *mut c_void {
-    let mut node = Box::new(JsonNode::new_null());
-    node.kind = v.kind;
-    match v.kind {
-        JsonKind::BOOL => node.bool_val = v.data.unsigned != 0,
-        JsonKind::INT64 => node.i64_val = v.data.integer,
-        JsonKind::UINT64 => node.u64_val = v.data.unsigned,
-        JsonKind::DOUBLE => node.dbl_val = v.data.real,
-        JsonKind::STRING => {
-            node.str_val = str::from_utf8_unchecked(slice::from_raw_parts(v.data.text, v.len)).to_owned();
+    crate::runtime::ffi_guard::guard_or(ptr::null_mut(), || {
+        let mut node = Box::new(JsonNode::new_null());
+        node.kind = v.kind;
+        match v.kind {
+            JsonKind::BOOL => node.bool_val = v.data.unsigned != 0,
+            JsonKind::INT64 => node.i64_val = v.data.integer,
+            JsonKind::UINT64 => node.u64_val = v.data.unsigned,
+            JsonKind::DOUBLE => node.dbl_val = v.data.real,
+            JsonKind::STRING => {
+                node.str_val = str::from_utf8_unchecked(slice::from_raw_parts(v.data.text, v.len)).to_owned();
+            }
+            JsonKind::ARRAY => node.arr_val.reserve(v.len),
+            JsonKind::OBJECT => {
+                node.obj_entries.reserve(v.len);
+                node.obj_index.reserve(v.len);
+            }
+            _ => {}
         }
-        JsonKind::ARRAY => node.arr_val.reserve(v.len),
-        JsonKind::OBJECT => {
-            node.obj_entries.reserve(v.len);
-            node.obj_index.reserve(v.len);
+        let child = Box::into_raw(node);
+        if let Some(parent) = parent.cast::<JsonNode>().as_mut() {
+            let owned = NodePtr::from_owned(child);
+            if key.is_null() {
+                parent.arr_val.push(owned);
+            } else {
+                let name = str::from_utf8_unchecked(slice::from_raw_parts(key, key_len));
+                object_set_inplace(parent, name, owned);
+            }
         }
-        _ => {}
-    }
-    let child = Box::into_raw(node);
-    if let Some(parent) = parent.cast::<JsonNode>().as_mut() {
-        let owned = NodePtr::from_owned(child);
-        if key.is_null() {
-            parent.arr_val.push(owned);
-        } else {
-            let name = str::from_utf8_unchecked(slice::from_raw_parts(key, key_len));
-            object_set_inplace(parent, name, owned);
-        }
-    }
-    child.cast()
+        child.cast()
+    })
 }
 
 pub(super) fn parse(input: &[u8]) -> Result<NodePtr, String> {

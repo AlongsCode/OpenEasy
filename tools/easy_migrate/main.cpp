@@ -192,7 +192,7 @@ Result process(const Options& opts, Report& report) {
     if (upgrading && !core::predates_ert_source(p.systemInfo))
         return std::unexpected("源码版本要求 ERT，但工程仍声明旧核心，请检查工程依赖。");
     if (opts.to_ez && (opts.legacy_dir.empty() || opts.target_dir.empty()))
-        return std::unexpected("旧版 krnln 工程升级为 e26 工程需要同时指定 --legacy-dir 和 --target-dir。");
+        return std::unexpected("旧版 krnln 工程升级为 Easy 文本工程需要同时指定 --legacy-dir 和 --target-dir。");
     if (opts.legacy_dir.empty()) return {};
     if (p.wasEncrypted || p.protectedModule || p.program.protectedLayout)
         return std::unexpected("加密或受保护模块需要可读取的源码，请先提供未加密的原工程。");
@@ -351,7 +351,7 @@ int wmain(int argc, wchar_t** argv) {
             "  easy_migrate convert <工程> --legacy-dir <旧库目录> --target-dir <新库目录> --out <副本> [--report <报告.json>]\n"
             "      将旧 krnln 工程转换为 ERT 工程副本（不修改原件）\n"
             "  easy_migrate to-ez <工程> [--out <工程.eproj|新目录>] [--legacy-dir <旧库目录> --target-dir <新库目录>] [--report <报告.json>]\n"
-            "      将 .e 工程导出/升级为 e26 文本工程（*.eproj + *.ez）\n\n"
+            "      将 .e 工程导出/升级为 Easy 文本工程（*.eproj + *.ez）\n\n"
             "选项:\n"
             "  -h, --help      显示本帮助信息\n"
             "说明: 正常执行子命令时 stdout 会输出结构化 UTF-8 JSON 报告。\n",

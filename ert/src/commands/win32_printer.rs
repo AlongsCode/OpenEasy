@@ -1,7 +1,8 @@
+use crate::types::type_ids::OWNER_PRINTER;
 use edk::abi::*;
 
 #[edk::edk_cmd(
-    name = "取设备句柄", eg = "GetHDC", owner_type = 32, level = high, symbol = "krnln_fnPrtGetHDC", const_name = CLASS_PRINTER_FN_PRT_GET_HDC,
+    name = "取设备句柄", eg = "GetHDC", owner_type = OWNER_PRINTER, level = high, symbol = "krnln_fnPrtGetHDC", const_name = CLASS_PRINTER_FN_PRT_GET_HDC,
     explain = "如当前用户程序正在进行打印作业，则返回对应的打印机设备句柄（即HDC），否则返回 0"
 )]
 pub fn class_printer_fn_prt_get_hdc(unit: edk::UnitRef) -> edk::IntPtr { crate::types::printer::prt_get_hdc(unit) }
@@ -9,7 +10,7 @@ pub fn class_printer_fn_prt_get_hdc(unit: edk::UnitRef) -> edk::IntPtr { crate::
 edk::edk_raw_cmd! {
     const_name: CLASS_PRINTER_FN_PRINT_START, entry_name: class_printer_fn_print_start, name: "开始打印", eg: "StartDoc",
     explain: "返回真表示已经成功地进入了打印作业，进入打印作业后文本写出位置将被重置为 0 。如果执行本命令时已经在打印作业中或者用户在打印设置对话框中选择了取消，返回假。进入打印后必须调用“结束打印”或者“取消打印”方法来退出打印。进入打印前易程序进行的所有打印绘画操作都将被忽略",
-    owner_type: 32, ret: SDT_BOOL, symbol: "krnln_fnPrintStart",
+    owner_type: OWNER_PRINTER, ret: SDT_BOOL, symbol: "krnln_fnPrintStart",
     args: [
         edk::edk_arg!("是否调用打印设置对话框", SDT_BOOL, ArgState::OPTIONAL, "指定在进入打印之前是否先调用打印设置对话框对打印机及相关打印参数进行设置。如省略本参数，默认为真。如果参数值为假，将自动使用 Windows 系统默认打印机，但如果取 Windows 系统默认打印机失败，仍然会调用打印设置对话框"),
         edk::edk_arg!("是否显示打印状态对话框", SDT_BOOL, ArgState::OPTIONAL, "指定在打印过程中是否显示由系统自动提供的打印状态对话框。用户如果在该打印状态对话框中选择了取消打印，系统将自动中止并取消该打印作业，并置“打印被中止”属性值为真。如省略本参数，默认为真"),
@@ -22,30 +23,30 @@ edk::edk_raw_cmd! {
 }
 
 #[edk::edk_cmd(
-    name = "结束打印", eg = "EndDoc", owner_type = 32, symbol = "krnln_fnPrintEnd", const_name = CLASS_PRINTER_FN_PRINT_END,
+    name = "结束打印", eg = "EndDoc", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrintEnd", const_name = CLASS_PRINTER_FN_PRINT_END,
     explain = "如果当前已经进入了打印作业，调用本命令可完成此作业。结束打印后易程序进行的后续打印绘画操作都将被忽略"
 )]
 pub fn class_printer_fn_print_end(unit: edk::UnitRef) { crate::types::printer::prt_end_doc(unit); }
 
 #[edk::edk_cmd(
-    name = "取消打印", eg = "AbortDoc", owner_type = 32, symbol = "krnln_fnPrintAbort", const_name = CLASS_PRINTER_FN_PRINT_ABORT,
+    name = "取消打印", eg = "AbortDoc", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrintAbort", const_name = CLASS_PRINTER_FN_PRINT_ABORT,
     explain = "如果当前已经进入了打印作业，调用本命令可立即中止且取消该作业。如果操作系统的打印管理器正在处理该打印作业（打印管理器正在运行并且允许后台打印），那么该作业将被删除且使打印机不接收任何信息。如果打印管理器不是正在处理该作业（没有选用后台打印），部分或全部数据可能在此之前已发送到打印机。此时，打印机驱动程序将尽可能使打印机立即复位并终止该作业。取消打印后易程序进行的后续打印绘画操作都将被忽略"
 )]
 pub fn class_printer_fn_print_abort(unit: edk::UnitRef) { crate::types::printer::prt_abort_doc(unit); }
 
 #[edk::edk_cmd(
-    name = "换页", eg = "NewPage", owner_type = 32, symbol = "krnln_fnNewPage", const_name = CLASS_PRINTER_FN_NEW_PAGE,
+    name = "换页", eg = "NewPage", owner_type = OWNER_PRINTER, symbol = "krnln_fnNewPage", const_name = CLASS_PRINTER_FN_NEW_PAGE,
     explain = "调用本命令使打印机完成当前页的打印，文本写出位置被重置为 0 ，并走纸到下一页左上角。如果换页成功返回真，否则将自动取消打印并返回假"
 )]
 pub fn class_printer_fn_new_page(unit: edk::UnitRef) -> bool { crate::types::printer::prt_new_page(unit) }
 
 #[edk::edk_cmd(
-    name = "开始下一份", eg = "NewCopy", owner_type = 32, symbol = "krnln_fnNewCopy", const_name = CLASS_PRINTER_FN_NEW_COPY,
+    name = "开始下一份", eg = "NewCopy", owner_type = OWNER_PRINTER, symbol = "krnln_fnNewCopy", const_name = CLASS_PRINTER_FN_NEW_COPY,
     explain = "调用本命令后将结束在当前页上的打印作业，并将当前打印份数加一，当前页号置回到首页页号，以进入下一份拷贝的打印。如果成功返回真，失败将自动取消打印并返回假"
 )]
 pub fn class_printer_fn_new_copy(unit: edk::UnitRef) -> bool { crate::types::printer::prt_new_copy(unit) }
 
-#[edk::edk_cmd(name = "画点", eg = "SetPixel", owner_type = 32, symbol = "krnln_fnPrtSetPixel", const_name = CLASS_PRINTER_FN_PRT_SET_PIXEL)]
+#[edk::edk_cmd(name = "画点", eg = "SetPixel", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtSetPixel", const_name = CLASS_PRINTER_FN_PRT_SET_PIXEL)]
 pub fn class_printer_fn_prt_set_pixel(
     unit: edk::UnitRef,
     #[arg(name = "点横坐标", explain = "使用当前绘画单位，相对于画板或打印纸左上角")] arg1: i32,
@@ -56,7 +57,7 @@ pub fn class_printer_fn_prt_set_pixel(
 }
 
 #[edk::edk_cmd(
-    name = "画直线", eg = "LineTo", owner_type = 32, symbol = "krnln_fnPrtLineTo", const_name = CLASS_PRINTER_FN_PRT_LINE_TO,
+    name = "画直线", eg = "LineTo", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtLineTo", const_name = CLASS_PRINTER_FN_PRT_LINE_TO,
     explain = "使用画笔在画板上画出一条直线"
 )]
 pub fn class_printer_fn_prt_line_to(
@@ -69,7 +70,7 @@ pub fn class_printer_fn_prt_line_to(
     crate::types::printer::prt_line_to(unit, arg1, arg2, arg3, arg4);
 }
 
-#[edk::edk_cmd(name = "画椭圆", eg = "ellipse", owner_type = 32, symbol = "krnln_fnPrtEllipse", const_name = CLASS_PRINTER_FN_PRT_ELLIPSE)]
+#[edk::edk_cmd(name = "画椭圆", eg = "ellipse", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtEllipse", const_name = CLASS_PRINTER_FN_PRT_ELLIPSE)]
 pub fn class_printer_fn_prt_ellipse(
     unit: edk::UnitRef,
     #[arg(name = "椭圆左上角横坐标", explain = "使用当前绘画单位，相对于画板或打印纸左上角")] arg1: i32,
@@ -81,7 +82,7 @@ pub fn class_printer_fn_prt_ellipse(
 }
 
 #[edk::edk_cmd(
-    name = "画弧线", eg = "ArcTo", owner_type = 32, symbol = "krnln_fnPrtArcTo", const_name = CLASS_PRINTER_FN_PRT_ARC_TO,
+    name = "画弧线", eg = "ArcTo", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtArcTo", const_name = CLASS_PRINTER_FN_PRT_ARC_TO,
     explain = "使用画笔在画板上画出一条弧线"
 )]
 pub fn class_printer_fn_prt_arc_to(
@@ -98,7 +99,7 @@ pub fn class_printer_fn_prt_arc_to(
     crate::types::printer::prt_arc_to(unit, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
 }
 
-#[edk::edk_cmd(name = "画弦", eg = "chord", owner_type = 32, symbol = "krnln_fnPrtChord", const_name = CLASS_PRINTER_FN_PRT_CHORD)]
+#[edk::edk_cmd(name = "画弦", eg = "chord", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtChord", const_name = CLASS_PRINTER_FN_PRT_CHORD)]
 pub fn class_printer_fn_prt_chord(
     unit: edk::UnitRef,
     #[arg(name = "椭圆左上角横坐标", explain = "使用当前绘画单位，相对于画板或打印纸左上角")] arg1: i32,
@@ -113,7 +114,7 @@ pub fn class_printer_fn_prt_chord(
     crate::types::printer::prt_chord(unit, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
 }
 
-#[edk::edk_cmd(name = "画饼", eg = "pie", owner_type = 32, symbol = "krnln_fnPrtPie", const_name = CLASS_PRINTER_FN_PRT_PIE)]
+#[edk::edk_cmd(name = "画饼", eg = "pie", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtPie", const_name = CLASS_PRINTER_FN_PRT_PIE)]
 pub fn class_printer_fn_prt_pie(
     unit: edk::UnitRef,
     #[arg(name = "椭圆左上角横坐标", explain = "使用当前绘画单位，相对于画板或打印纸左上角")] arg1: i32,
@@ -129,7 +130,7 @@ pub fn class_printer_fn_prt_pie(
 }
 
 #[edk::edk_cmd(
-    name = "画矩形", eg = "DrawRect", owner_type = 32, symbol = "krnln_fnPrtDrawRect", const_name = CLASS_PRINTER_FN_PRT_DRAW_RECT,
+    name = "画矩形", eg = "DrawRect", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtDrawRect", const_name = CLASS_PRINTER_FN_PRT_DRAW_RECT,
     explain = "使用画笔在画板上画出一个矩形，矩形的内部使用刷子填充"
 )]
 pub fn class_printer_fn_prt_draw_rect(
@@ -142,7 +143,7 @@ pub fn class_printer_fn_prt_draw_rect(
     crate::types::printer::prt_draw_rect(unit, arg1, arg2, arg3, arg4);
 }
 
-#[edk::edk_cmd(name = "画渐变矩形", eg = "DrawJBRect", owner_type = 32, symbol = "krnln_fnPrtDrawJBRect", const_name = CLASS_PRINTER_FN_PRT_DRAW_JB_RECT)]
+#[edk::edk_cmd(name = "画渐变矩形", eg = "DrawJBRect", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtDrawJBRect", const_name = CLASS_PRINTER_FN_PRT_DRAW_JB_RECT)]
 pub fn class_printer_fn_prt_draw_jb_rect(
     unit: edk::UnitRef,
     #[arg(name = "矩形区域左边")] arg1: i32,
@@ -158,7 +159,7 @@ pub fn class_printer_fn_prt_draw_jb_rect(
 }
 
 #[edk::edk_cmd(
-    name = "填充矩形", eg = "FillRect", owner_type = 32, symbol = "krnln_fnPrtFillRect", const_name = CLASS_PRINTER_FN_PRT_FILL_RECT,
+    name = "填充矩形", eg = "FillRect", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtFillRect", const_name = CLASS_PRINTER_FN_PRT_FILL_RECT,
     explain = "将画板上指定的矩形区域用当前刷子填充"
 )]
 pub fn class_printer_fn_prt_fill_rect(
@@ -172,7 +173,7 @@ pub fn class_printer_fn_prt_fill_rect(
 }
 
 #[edk::edk_cmd(
-    name = "画圆角矩形", eg = "RoundRect", owner_type = 32, symbol = "krnln_fnPrtRoundRect", const_name = CLASS_PRINTER_FN_PRT_ROUND_RECT,
+    name = "画圆角矩形", eg = "RoundRect", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtRoundRect", const_name = CLASS_PRINTER_FN_PRT_ROUND_RECT,
     explain = "使用画笔在画板上画出一个圆角矩形，圆角矩形的内部使用刷子填充"
 )]
 pub fn class_printer_fn_prt_round_rect(
@@ -187,7 +188,7 @@ pub fn class_printer_fn_prt_round_rect(
     crate::types::printer::prt_round_rect(unit, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
-#[edk::edk_cmd(name = "画多边形", eg = "polygon", owner_type = 32, symbol = "krnln_fnPrtPolygon", const_name = CLASS_PRINTER_FN_PRT_POLYGON)]
+#[edk::edk_cmd(name = "画多边形", eg = "polygon", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtPolygon", const_name = CLASS_PRINTER_FN_PRT_POLYGON)]
 pub fn class_printer_fn_prt_polygon(
     unit: edk::UnitRef,
     #[arg(name = "多边形顶点", explain = "本参数数组顺序记录多边形各顶点的横向及纵向坐标值。使用当前绘画单位，相对于画板或打印纸左上角")] arg1: edk::ArrayRef<'_, i32>,
@@ -198,7 +199,7 @@ pub fn class_printer_fn_prt_polygon(
 }
 
 #[edk::edk_cmd(
-    name = "置写出位置", eg = "SetWritePos", owner_type = 32, symbol = "krnln_fnPrtSetWritePos", const_name = CLASS_PRINTER_FN_PRT_SET_WRITE_POS,
+    name = "置写出位置", eg = "SetWritePos", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtSetWritePos", const_name = CLASS_PRINTER_FN_PRT_SET_WRITE_POS,
     explain = "设置下次使用“写文本行”或“写出”命令输出数据时的位置"
 )]
 pub fn class_printer_fn_prt_set_write_pos(
@@ -212,7 +213,7 @@ pub fn class_printer_fn_prt_set_write_pos(
 edk::edk_raw_cmd! {
     const_name: CLASS_PRINTER_FN_PRT_PRINT, entry_name: class_printer_fn_prt_print, name: "写文本行", eg: "print",
     explain: "在当前写出位置写出指定的文本、数值、逻辑值或日期时间，并将现行写出位置调整到下行行首。支持自动换页",
-    owner_type: 32, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | CommandState::OS_WIN.raw()),
+    owner_type: OWNER_PRINTER, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | CommandState::OS_WIN.raw()),
     symbol: "krnln_fnPrtPrint",
     args: [edk::edk_arg!("欲写出数据", SDT_ALL, ArgState::OPTIONAL, "参数值只能为文本、数值、逻辑值或日期时间。如果本参数被省略，则写出一个空行")],
     body: |ret, args| {
@@ -226,7 +227,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_PRINTER_FN_PRT_WRITE_DATA, entry_name: class_printer_fn_prt_write_data, name: "写出", eg: "write",
     explain: "在当前写出位置处写出指定的文本、数值、逻辑值或日期时间。自动调整现行写出位置到所写出数据的末位置",
-    owner_type: 32, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | CommandState::OS_WIN.raw()),
+    owner_type: OWNER_PRINTER, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | CommandState::OS_WIN.raw()),
     symbol: "krnln_fnPrtWriteData",
     args: [edk::edk_arg!("欲写出数据", SDT_ALL, ArgState::OPTIONAL, "参数值只能为文本、数值、逻辑值或日期时间。如果本参数被省略，则写出一个空行")],
     body: |ret, args| {
@@ -240,7 +241,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_PRINTER_FN_PRT_SAY, entry_name: class_printer_fn_prt_say, name: "定位写出", eg: "say",
     explain: "在指定写出位置处写出指定的文本、数值、逻辑值或日期时间，不改变现行写出位置",
-    owner_type: 32, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | CommandState::OS_WIN.raw()),
+    owner_type: OWNER_PRINTER, state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | CommandState::OS_WIN.raw()),
     symbol: "krnln_fnPrtSay",
     args: [
         edk::edk_arg!("横向写出位置", SDT_INT, ArgState::OPTIONAL, "如果本参数被省略，则使用现行横向写出位置。使用当前绘画单位，相对于画板或打印纸左上角"),
@@ -259,7 +260,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_PRINTER_FN_PRT_GET_WIDTH, entry_name: class_printer_fn_prt_get_width, name: "取宽度",
     eg: "GetWidth",
     explain: "返回指定数据的写出宽度，使用当前绘画单位。如果调用本命令时尚未进入打印，将返回 0 ",
-    owner_type: 32, ret: SDT_INT, symbol: "krnln_fnPrtGetWidth",
+    owner_type: OWNER_PRINTER, ret: SDT_INT, symbol: "krnln_fnPrtGetWidth",
     args: [edk::edk_arg!("欲取其宽度或高度的数据", SDT_ALL, ArgState::NONE, "参数值只能为文本、数值、逻辑值或日期时间")],
     body: |ret, args| { crate::types::printer::prt_measure_text_raw(ret, args, true); },
 }
@@ -268,12 +269,12 @@ edk::edk_raw_cmd! {
     const_name: CLASS_PRINTER_FN_PRT_GET_HEIGHT, entry_name: class_printer_fn_prt_get_height, name: "取高度",
     eg: "GetHeight",
     explain: "返回指定数据的写出高度，使用当前绘画单位。如果调用本命令时尚未进入打印，将返回 0 ",
-    owner_type: 32, ret: SDT_INT, symbol: "krnln_fnPrtGetHeight",
+    owner_type: OWNER_PRINTER, ret: SDT_INT, symbol: "krnln_fnPrtGetHeight",
     args: [edk::edk_arg!("欲取其宽度或高度的数据", SDT_ALL, ArgState::NONE, "参数值只能为文本、数值、逻辑值或日期时间")],
     body: |ret, args| { crate::types::printer::prt_measure_text_raw(ret, args, false); },
 }
 
-#[edk::edk_cmd(name = "画图片", eg = "DrawPic", owner_type = 32, symbol = "krnln_fnPrtDrawPic", const_name = CLASS_PRINTER_FN_PRT_DRAW_PIC)]
+#[edk::edk_cmd(name = "画图片", eg = "DrawPic", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtDrawPic", const_name = CLASS_PRINTER_FN_PRT_DRAW_PIC)]
 pub fn class_printer_fn_prt_draw_pic(
     unit: edk::UnitRef,
     #[arg(name = "图片号", explain = "参数值必须为调用“载入图片”命令所返回的图片号")] arg1: edk::IntPtr,
@@ -288,7 +289,7 @@ pub fn class_printer_fn_prt_draw_pic(
 }
 
 #[edk::edk_cmd(
-    name = "取图片宽度", eg = "GetPicWidth", owner_type = 32, symbol = "krnln_fnPrtGetPicWidth", const_name = CLASS_PRINTER_FN_PRT_GET_PIC_WIDTH,
+    name = "取图片宽度", eg = "GetPicWidth", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtGetPicWidth", const_name = CLASS_PRINTER_FN_PRT_GET_PIC_WIDTH,
     explain = "返回指定图片的宽度。如果调用本命令时尚未进入打印，使用像素点为单位，否则使用当前绘画单位"
 )]
 pub fn class_printer_fn_prt_get_pic_width(
@@ -299,7 +300,7 @@ pub fn class_printer_fn_prt_get_pic_width(
 }
 
 #[edk::edk_cmd(
-    name = "取图片高度", eg = "GetPicHeight", owner_type = 32, symbol = "krnln_fnPrtGetPicHeight", const_name = CLASS_PRINTER_FN_PRT_GET_PIC_HEIGHT,
+    name = "取图片高度", eg = "GetPicHeight", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrtGetPicHeight", const_name = CLASS_PRINTER_FN_PRT_GET_PIC_HEIGHT,
     explain = "返回指定图片的高度。如果调用本命令时尚未进入打印，使用像素点为单位，否则使用当前绘画单位"
 )]
 pub fn class_printer_fn_prt_get_pic_height(
@@ -310,7 +311,7 @@ pub fn class_printer_fn_prt_get_pic_height(
 }
 
 #[edk::edk_cmd(
-    name = "置自定义纸张类型", eg = "SetCustomPaperType", owner_type = 32, level = high, symbol = "krnln_fnPrtSetCustomPaperType", const_name = CLASS_PRINTER_FN_PRT_SET_CUSTOM_PAPER_TYPE,
+    name = "置自定义纸张类型", eg = "SetCustomPaperType", owner_type = OWNER_PRINTER, level = high, symbol = "krnln_fnPrtSetCustomPaperType", const_name = CLASS_PRINTER_FN_PRT_SET_CUSTOM_PAPER_TYPE,
     explain = "添加或修改自定义纸张类型。本方法仅在Windows NT/2000/XP下有效，且要求具有打印机驱动的完全控制权限。注意：太小或太大的纸张大小和页边距，可能不被特定的打印所支持。本方法所设置的自定义纸张类型，可用于“开始打印()”的第三个参数“纸张类型”。添加或修改后的自定义纸张类型可以在“当前默认打印机驱动所属计算机”的“开始-设置-打印机和传真-文件-服务器属性”中看到（仅限Windows NT/2000/XP系统）。"
 )]
 pub fn class_printer_fn_prt_set_custom_paper_type(
@@ -329,7 +330,7 @@ pub fn class_printer_fn_prt_set_custom_paper_type(
 }
 
 #[edk::edk_cmd(
-    name = "删除自定义纸张类型", eg = "DeleteCustomPaperType", owner_type = 32, level = high, symbol = "krnln_fnPrtDeleteCustomPaperType", const_name = CLASS_PRINTER_FN_PRT_DELETE_CUSTOM_PAPER_TYPE,
+    name = "删除自定义纸张类型", eg = "DeleteCustomPaperType", owner_type = OWNER_PRINTER, level = high, symbol = "krnln_fnPrtDeleteCustomPaperType", const_name = CLASS_PRINTER_FN_PRT_DELETE_CUSTOM_PAPER_TYPE,
     explain = "删除指定自定义纸张类型。本方法仅在Windows NT/2000/XP下有效，且要求具有打印机驱动的完全控制权限。"
 )]
 pub fn class_printer_fn_prt_delete_custom_paper_type(
@@ -340,7 +341,7 @@ pub fn class_printer_fn_prt_delete_custom_paper_type(
 }
 
 #[edk::edk_cmd(
-    name = "取自定义纸张大小", eg = "GetCustomPaperType", owner_type = 32, level = high, symbol = "krnln_fnPrtGetCustomPaperTypeSize", const_name = CLASS_PRINTER_FN_PRT_GET_CUSTOM_PAPER_TYPE_SIZE,
+    name = "取自定义纸张大小", eg = "GetCustomPaperType", owner_type = OWNER_PRINTER, level = high, symbol = "krnln_fnPrtGetCustomPaperTypeSize", const_name = CLASS_PRINTER_FN_PRT_GET_CUSTOM_PAPER_TYPE_SIZE,
     explain = "取指定自定义纸张类型的纸张大小及边距，并写入后面的六个参数中。如果指定的自定义纸张类型不存在，返回“假”。本方法仅在Windows NT/2000/XP下有效，且要求具有打印机驱动的完全控制权限。"
 )]
 pub fn class_printer_fn_prt_get_custom_paper_type_size(
@@ -375,13 +376,13 @@ pub fn class_printer_fn_prt_get_custom_paper_type_size(
 }
 
 #[edk::edk_cmd(
-    name = "取所有纸张类型", eg = "SetCustomPaperType", owner_type = 32, level = high, symbol = "krnln_fnPrtGetCustomPaperTypes", const_name = CLASS_PRINTER_FN_PRT_GET_CUSTOM_PAPER_TYPES,
+    name = "取所有纸张类型", eg = "SetCustomPaperType", owner_type = OWNER_PRINTER, level = high, symbol = "krnln_fnPrtGetCustomPaperTypes", const_name = CLASS_PRINTER_FN_PRT_GET_CUSTOM_PAPER_TYPES,
     explain = "取当前默认打印机所支持的所有纸张类型（包括系统定义纸张类型和自定义纸张类型），返回一维文本数组，其中存放了的各纸张类型的名称。本方法仅在Windows NT/2000/XP下有效。"
 )]
 pub fn class_printer_fn_prt_get_custom_paper_types(unit: edk::UnitRef) -> Vec<String> { crate::types::printer::prt_get_custom_paper_types(unit) }
 
 #[edk::edk_cmd(
-    name = "单位转换", eg = "UnitCnv", owner_type = 32, symbol = "krnln_fnPrinterUnitCnv", const_name = CLASS_PRINTER_FN_PRINTER_UNIT_CNV,
+    name = "单位转换", eg = "UnitCnv", owner_type = OWNER_PRINTER, symbol = "krnln_fnPrinterUnitCnv", const_name = CLASS_PRINTER_FN_PRINTER_UNIT_CNV,
     explain = "将像素单位座标值转换到当前绘画单位，或将当前绘画单位座标值转换到像素单位。注意在执行本方法之前，必须已经开始打印"
 )]
 pub fn class_printer_fn_printer_unit_cnv(
@@ -393,7 +394,7 @@ pub fn class_printer_fn_printer_unit_cnv(
 }
 
 #[edk::edk_cmd(
-    name = "取设备名称", eg = "GetPrinterDeviceName", owner_type = 32, level = high, symbol = "krnln_fnPrinterGetDeviceName", const_name = CLASS_PRINTER_FN_PRINTER_GET_DEVICE_NAME,
+    name = "取设备名称", eg = "GetPrinterDeviceName", owner_type = OWNER_PRINTER, level = high, symbol = "krnln_fnPrinterGetDeviceName", const_name = CLASS_PRINTER_FN_PRINTER_GET_DEVICE_NAME,
     explain = "如果已经开始打印，则返回当前打印机设备的名称"
 )]
 pub fn class_printer_fn_printer_get_device_name(unit: edk::UnitRef) -> String { crate::types::printer::prt_get_device_name(unit) }

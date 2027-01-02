@@ -1,10 +1,10 @@
 /**
- * OpenEasy HarmonyOS ArkUI Components — Pulsr Liquid Glass 交互表单控件组 (EFormControls)
+ * OpenEasy HarmonyOS ArkUI Components — 毛玻璃交互表单控件组 (EFormControls)
  *
  * 1:1 API & visual isomorphic to Android `:ui` `EFormControls.kt`:
- * - `E输入框` / `EGlassTextField` (Liquid Glass `TextInput` / `TextArea` with focus ring & password mode)
- * - `E开关` / `EGlassSwitch` (Liquid Glass row + ArkUI `Toggle(ToggleType.Switch)` with Emerald accent)
- * - `E滑块` / `EGlassSlider` (Liquid Glass card + ArkUI `Slider` with Emerald active track & value pill)
+ * - `E输入框` / `EGlassTextField` (Frosted glass `TextInput` / `TextArea` with focus ring & password mode)
+ * - `E开关` / `EGlassSwitch` (Frosted glass row + ArkUI `Toggle(ToggleType.Switch)` with Emerald accent)
+ * - `E滑块` / `EGlassSlider` (Frosted glass card + ArkUI `Slider` with Emerald active track & value pill)
  *
  * Strict ArkTS compliance:
  * - ZERO `any`, ZERO `unknown`, ZERO `var`, ZERO `for..in`
@@ -17,7 +17,7 @@ import { ESystem } from '../core/ESystem';
 import { E主题色板, 取当前主题色板 } from './ETheme';
 
 /**
- * Pulsr Liquid Glass 液态玻璃输入框（1:1 对齐 Android `E输入框` / `EGlassTextField`）
+ * 毛玻璃风格输入框（1:1 对齐 Android `E输入框` / `EGlassTextField`）
  *
  * 单行及密码模式使用 ArkUI `TextInput`，多行文本模式自动切换为 ArkUI `TextArea`。
  */
@@ -157,9 +157,9 @@ export struct EGlassTextField {
 }
 
 /**
- * Pulsr Liquid Glass 开关组件（1:1 对齐 Android `E开关` / `EGlassSwitch`）
+ * 毛玻璃风格开关组件（1:1 对齐 Android `E开关` / `EGlassSwitch`）
  *
- * 带有标签或副标题时呈现液态玻璃行卡片，纯开关模式可直接内联嵌入任意容器。
+ * 带有标签或副标题时呈现毛玻璃行卡片，纯开关模式可直接内联嵌入任意容器。
  */
 @Component
 export struct E开关 {
@@ -274,7 +274,7 @@ export struct EGlassSwitch {
 }
 
 /**
- * Pulsr Liquid Glass 连续值滑块组件（1:1 对齐 Android `E滑块` / `EGlassSlider`）
+ * 毛玻璃风格连续值滑块组件（1:1 对齐 Android `E滑块` / `EGlassSlider`）
  *
  * 采用 ArkUI `Slider` 与 `E主题色板.Emerald` / `RingTrack` 双色轨道，右上角实时展示当前读数胶囊。
  */

@@ -1,4 +1,5 @@
 #include "ide_app.hpp"
+#include "dialogs_ide.h"
 #include "ide_core/ide_text_utils.hpp"
 
 #include <unordered_set>
@@ -616,7 +617,7 @@ size_t handle_statement_undefined_vars(IdeApp& app,
                                        std::vector<core::SmartVarCandidate>* out_candidates) {
     if (out_candidates) out_candidates->clear();
     if (!ce || stmt_row < 0 || !app.general_settings.precompile_prompt_new_var) return 0u;
-    if (app.debug_readonly || app.safe_view_only) return 0u;
+    if (is_debug_readonly(app) || app.safe_view_only) return 0u;
     if (!is_assembly_code_tab(app, ce)) return 0u;
     if (algui_code_editor_row_flags(ce, stmt_row) & ALGUI_CODE_ROW_INACTIVE) return 0u;
     if (algui_code_editor_row_decl_kind(ce, stmt_row) != ALGUI_CODE_DECL_NONE) return 0u;

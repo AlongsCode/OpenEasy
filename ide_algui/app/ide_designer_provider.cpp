@@ -1,4 +1,8 @@
 #include "ide_app.hpp"
+#include "ide_designer_provider.hpp"
+#include "dialogs_ide.h"
+#include "ide_mobile_designer.hpp"
+#include "ide_universal_designer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,7 +20,7 @@ bool Win32DesignerProvider::is_ready(const IdeApp& app) const {
 }
 
 bool Win32DesignerProvider::is_editable(const IdeApp& app) const {
-    return !app.debug_readonly && !app.safe_view_only && !win32_design_inactive(app) &&
+    return !is_debug_readonly(app) && !app.safe_view_only && !win32_design_inactive(app) &&
            app.fne_host.is_bridged();
 }
 
@@ -160,14 +164,14 @@ void Win32DesignerProvider::sync(IdeApp& app) const {
     if (is_ready(app)) {
         app.fne_host.sync_form_bounds(alg_native_host_handle(app.native_host),
                                       app.form_w, app.form_h, app.form_title);
-    } else if (app.design_form) {
+    } else if (auto* ds = find_designer_subsystem(app); ds && ds->design_form) {
         ec_design_form_desc fd{};
         fd.title_utf8 = app.form_title.c_str();
         fd.width = app.form_w;
         fd.height = app.form_h;
-        fd.bg_rgb = app.form_bg_rgb;
+        fd.bg_rgb = ds->form_bg_rgb;
         fd.show_grid = app.show_grid ? 1 : 0;
-        ec_design_form_sync(app.design_form, alg_native_host_handle(app.native_host), &fd);
+        ec_design_form_sync(ds->design_form, alg_native_host_handle(app.native_host), &fd);
     }
     alg_widget_invalidate(canvas);
     sync_win32_dsl_panel(app);
@@ -176,7 +180,7 @@ void Win32DesignerProvider::sync(IdeApp& app) const {
 bool Win32DesignerProvider::flush_to_doc(IdeApp& app) const {
     if (!app.project_doc.loaded) return false;
     const auto& forms = app.project_doc.raw.resource.forms;
-    if (app.safe_view_only || app.debug_readonly || forms.empty()) return true;
+    if (app.safe_view_only || is_debug_readonly(app) || forms.empty()) return true;
     const auto& host = app.fne_host;
     const uint32_t fid = host.active_form_id();
     // 未打开设计器时沿用文档中的窗体。已打开的窗体不能因宿主异常而静默丢弃。
@@ -216,9 +220,10 @@ bool Win32DesignerProvider::read_properties(IdeApp& app, size_t unit_index,
 
 bool Win32DesignerProvider::apply_property(IdeApp& app, int32_t row, const std::string& v,
                                            uint32_t col) const {
-    if (app.debug_readonly) return false;
-    if (row < 0 || static_cast<size_t>(row) >= app.live_prop_bindings.size()) return false;
-    const auto bind = app.live_prop_bindings[static_cast<size_t>(row)];
+    if (is_debug_readonly(app)) return false;
+    const auto* ds = find_designer_subsystem(app);
+    if (!ds || row < 0 || static_cast<size_t>(row) >= ds->live_prop_bindings.size()) return false;
+    const auto bind = ds->live_prop_bindings[static_cast<size_t>(row)];
     if (bind.targets.empty()) return false;
     const auto& p = bind.item;
 
@@ -396,7 +401,7 @@ std::vector<core::UnitEventOption> Win32DesignerProvider::unit_events(IdeApp& ap
 bool Win32DesignerProvider::place_unit(IdeApp& app, const char* comp_name_utf8, uint32_t explicit_data_type,
                                        int32_t x, int32_t y, int32_t w, int32_t h,
                                        bool use_default_size, uint32_t explicit_parent_id) const {
-    if (app.debug_readonly || !comp_name_utf8) return false;
+    if (is_debug_readonly(app) || !comp_name_utf8) return false;
     if (!is_ready(app)) {
         log_out(app, ALG_CONSOLE_WARN, "当前没有可用的实时设计窗体，无法放置组件");
         return false;
@@ -487,7 +492,7 @@ void Win32DesignerProvider::resize_form(IdeApp& app, int32_t w, int32_t h) const
 }
 
 bool Win32DesignerProvider::erase_selected(IdeApp& app) const {
-    if (app.debug_readonly) return false;
+    if (is_debug_readonly(app)) return false;
     auto sel = current_designer_child_selection(app);
     if (sel.empty()) return false;
     core::DesignerFormState before_st;
@@ -525,11 +530,12 @@ bool Win32DesignerProvider::erase_selected(IdeApp& app) const {
 }
 
 bool Win32DesignerProvider::has_clipboard(const IdeApp& app) const {
-    return !app.designer_clipboard.empty();
+    const auto* ds = find_designer_subsystem(app);
+    return ds && !ds->designer_clipboard.empty();
 }
 
 bool Win32DesignerProvider::copy_selected(IdeApp& app, bool cut) const {
-    if (cut && app.debug_readonly) return false;
+    if (cut && is_debug_readonly(app)) return false;
     const auto sel = current_designer_child_selection(app);
     if (sel.empty()) return false;
     std::vector<core::FormUnitSnapshot> snaps;
@@ -568,7 +574,8 @@ bool Win32DesignerProvider::copy_selected(IdeApp& app, bool cut) const {
     for (size_t k = 1; k < snaps.size(); ++k) {
         if (picked_ids.count(snaps[k].id) != 0u) picked_indices.push_back(k);
     }
-    app.designer_clipboard.clear();
+    auto& clip = ensure_designer_subsystem(app).designer_clipboard;
+    clip.clear();
     std::unordered_set<uint32_t> emitted;
     std::vector<bool> done(picked_indices.size(), false);
     for (size_t pass = 0; pass < picked_indices.size(); ++pass) {
@@ -599,7 +606,7 @@ bool Win32DesignerProvider::copy_selected(IdeApp& app, bool cut) const {
             if (auto pit = child_tab_page.find(s.id); pit != child_tab_page.end()) {
                 cu.tab_page = pit->second;
             }
-            app.designer_clipboard.push_back(std::move(cu));
+            clip.push_back(std::move(cu));
         }
         if (!progressed && !force) {
             bool any_left = false;
@@ -608,8 +615,8 @@ bool Win32DesignerProvider::copy_selected(IdeApp& app, bool cut) const {
             pass = picked_indices.size() - 2u;
         }
     }
-    if (app.designer_clipboard.empty()) return false;
-    const size_t n = app.designer_clipboard.size();
+    if (clip.empty()) return false;
+    const size_t n = clip.size();
     if (cut) {
         (void)erase_selected(app);
         const std::string msg = "已剪切 " + std::to_string(n) + " 个设计窗组件（保留完整属性）";
@@ -623,8 +630,9 @@ bool Win32DesignerProvider::copy_selected(IdeApp& app, bool cut) const {
 }
 
 bool Win32DesignerProvider::paste(IdeApp& app) const {
-    if (app.debug_readonly) return false;
-    if (app.designer_clipboard.empty() || !is_ready(app)) return false;
+    if (is_debug_readonly(app)) return false;
+    auto* ds = find_designer_subsystem(app);
+    if (!ds || ds->designer_clipboard.empty() || !is_ready(app)) return false;
     uint32_t paste_parent_id = 0u;
     {
         const auto cur_sel = current_designer_child_selection(app);
@@ -656,7 +664,7 @@ bool Win32DesignerProvider::paste(IdeApp& app) const {
         }
     }
     std::unordered_set<uint32_t> clip_ids;
-    for (const auto& cu : app.designer_clipboard) {
+    for (const auto& cu : ds->designer_clipboard) {
         if (cu.orig_id != 0u) clip_ids.insert(cu.orig_id);
     }
     core::DesignerFormState before_st;
@@ -664,7 +672,7 @@ bool Win32DesignerProvider::paste(IdeApp& app) const {
     std::unordered_map<uint32_t, uint32_t> old_to_new_id;
     std::vector<size_t> top_added_indices;
     std::vector<size_t> all_added_indices;
-    for (auto& cu : app.designer_clipboard) {
+    for (auto& cu : ds->designer_clipboard) {
         const bool has_clip_parent =
             (cu.orig_parent_id != 0u && clip_ids.count(cu.orig_parent_id) != 0u);
         if (!has_clip_parent) {
@@ -731,7 +739,7 @@ bool Win32DesignerProvider::capture_undo(const IdeApp& app, const char* label,
 }
 
 bool Win32DesignerProvider::restore_undo(IdeApp& app, const core::DesignerFormState& st) const {
-    if (app.debug_readonly) return false;
+    if (is_debug_readonly(app)) return false;
     if (!app.fne_host.core_loaded() || st.units.empty() || app.safe_view_only) return false;
     if (!app.project_doc.loaded && !ensure_project_doc_ready(app)) return false;
     if (app.project_doc.raw.resource.forms.empty()) return false;
@@ -801,7 +809,7 @@ bool UniversalDesignerProvider::is_ready(const IdeApp& app) const {
 }
 
 bool UniversalDesignerProvider::is_editable(const IdeApp& app) const {
-    return using_universal(app) && !app.safe_view_only && !app.debug_readonly && !app.universal.preview;
+    return using_universal(app) && !app.safe_view_only && !is_debug_readonly(app) && !app.universal.preview;
 }
 
 bool UniversalDesignerProvider::supports_preview(const IdeApp&) const {
@@ -830,7 +838,7 @@ void UniversalDesignerProvider::sync(IdeApp& app) const {
 
 bool UniversalDesignerProvider::flush_to_doc(IdeApp& app) const {
     if (!app.project_doc.loaded) return false;
-    if (app.safe_view_only || app.debug_readonly || app.project_doc.raw.resource.forms.empty()) return true;
+    if (app.safe_view_only || is_debug_readonly(app) || app.project_doc.raw.resource.forms.empty()) return true;
     return universal::apply_source(app);
 }
 
@@ -856,7 +864,7 @@ std::vector<core::UnitEventOption> UniversalDesignerProvider::unit_events(IdeApp
 bool UniversalDesignerProvider::place_unit(IdeApp& app, const char* comp_name_utf8, uint32_t data_type,
                                            int32_t x, int32_t y, int32_t w, int32_t h,
                                            bool use_default_size, uint32_t) const {
-    if (app.debug_readonly || !comp_name_utf8) return false;
+    if (is_debug_readonly(app) || !comp_name_utf8) return false;
     if (use_default_size) default_size_for_component(comp_name_utf8, w, h);
     universal::place(app, data_type, x, y, w, h);
     return true;
@@ -910,7 +918,7 @@ public:
     DesignerKind kind() const noexcept override { return DesignerKind::MobileNative; }
     bool is_ready(const IdeApp& app) const override { return using_mobile_native(app); }
     bool is_editable(const IdeApp& app) const override {
-        return using_mobile_native(app) && !app.debug_readonly && !app.safe_view_only;
+        return using_mobile_native(app) && !is_debug_readonly(app) && !app.safe_view_only;
     }
     bool supports_pages() const noexcept override { return true; }
     bool supports_preview(const IdeApp&) const override { return false; }
@@ -933,8 +941,9 @@ public:
         return mobile_designer::read_selected_properties(app, out);
     }
     bool apply_property(IdeApp& app, int32_t row, const std::string& value, uint32_t) const override {
-        if (row < 0 || static_cast<size_t>(row) >= app.live_prop_bindings.size()) return false;
-        const int32_t pidx = app.live_prop_bindings[static_cast<size_t>(row)].item.index;
+        const auto* ds = find_designer_subsystem(app);
+        if (!ds || row < 0 || static_cast<size_t>(row) >= ds->live_prop_bindings.size()) return false;
+        const int32_t pidx = ds->live_prop_bindings[static_cast<size_t>(row)].item.index;
         return mobile_designer::apply_selected_property(app, pidx, value);
     }
     std::vector<core::UnitEventOption> unit_events(IdeApp&, size_t) const override { return {}; }

@@ -68,16 +68,16 @@ ar rcs "$archive.tmp" glibc/isolated.o
 
 # Force every public entry point into an ELF, including code that a small
 # example would otherwise discard. Use only the project's 2.28 runtime.
-test_src="$src/tests/glibc_smoke.cpp"
-if [[ ! -f $test_src ]]; then test_src="$base/scripts/glibc-cxx/smoke.cpp"; fi
+test_src="$src/tests/glibc_basic_test.cpp"
+if [[ ! -f $test_src ]]; then test_src="$base/scripts/glibc-cxx/basic_test.cpp"; fi
 g++ --sysroot="$sys" -isystem "$sys/usr/include/x86_64-linux-gnu" -I"$base/edk/include" \
     -I"$base/scripts/glibc-cxx" -std=c++23 -O2 -c "$test_src" -o test.o
 ld -dynamic-linker /lib64/ld-linux-x86-64.so.2 --gc-sections --eh-frame-hdr -L"$lib" \
-    "${roots[@]}" -o glibc_smoke "$lib/Scrt1.o" "$lib/crti.o" "$lib/crtbeginS.o" test.o \
+    "${roots[@]}" -o glibc_basic_test "$lib/Scrt1.o" "$lib/crti.o" "$lib/crtbeginS.o" test.o \
     --start-group "$archive.tmp" -lgcc_s -lgcc -lgcc_eh -lpthread -ldl -lm -lrt -lc \
     --end-group "$lib/crtendS.o" "$lib/crtn.o"
-ver=$(readelf --version-info glibc_smoke | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+ver=$(readelf --version-info glibc_basic_test | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
 [[ $(printf "%s\n" "$ver" GLIBC_2.28 | sort -V | tail -1) == GLIBC_2.28 ]]
-"$lib/ld-linux-x86-64.so.2" --library-path "$lib" ./glibc_smoke
+"$lib/ld-linux-x86-64.so.2" --library-path "$lib" ./glibc_basic_test
 echo "$name: $(wc -l < exports) exports, highest version $ver"
 mv "$archive.tmp" "$archive"

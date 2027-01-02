@@ -1,3 +1,4 @@
+use crate::types::type_ids::{OWNER_CLIENT, OWNER_SERIAL_PORT, OWNER_SERVER};
 use crate::runtime::value;
 use edk::abi::*;
 #[cfg(windows)]
@@ -67,7 +68,7 @@ edk::edk_raw_cmd! {
 }
 
 #[edk::edk_cmd(
-    name = "连接", eg = "connect", owner_type = 36, symbol = "krnln_fnConnect", const_name = CLASS_CLIENT_FN_CONNECT,
+    name = "连接", eg = "connect", owner_type = OWNER_CLIENT, symbol = "krnln_fnConnect", const_name = CLASS_CLIENT_FN_CONNECT,
     explain = "连接到指定主机上的指定端口，该主机上的该端口必须已经被某一服务器组件监听。成功返回真，失败返回假"
 )]
 pub fn class_client_fn_connect(
@@ -96,7 +97,7 @@ pub fn class_client_fn_connect(
 }
 
 #[edk::edk_cmd(
-    name = "断开连接", eg = "CloseConnect", owner_type = 36, symbol = "krnln_fnCloseConnect", const_name = CLASS_CLIENT_FN_CLOSE_CONNECT,
+    name = "断开连接", eg = "CloseConnect", owner_type = OWNER_CLIENT, symbol = "krnln_fnCloseConnect", const_name = CLASS_CLIENT_FN_CLOSE_CONNECT,
     explain = "断开与服务器的已有连接"
 )]
 pub fn class_client_fn_close_connect(unit: edk::UnitRef) {
@@ -120,7 +121,7 @@ pub fn class_client_fn_close_connect(unit: edk::UnitRef) {
 edk::edk_raw_cmd! {
     const_name: CLASS_CLIENT_FN_CLIENT_SEND, entry_name: class_client_fn_client_send, name: "发送数据", eg: "send",
     explain: "在成功建立与服务器的连接后，发送数据到服务器端组件。成功返回真，失败返回假",
-    owner_type: 36, ret: SDT_BOOL, symbol: "krnln_fnClientSend",
+    owner_type: OWNER_CLIENT, ret: SDT_BOOL, symbol: "krnln_fnClientSend",
     args: [edk::edk_arg!("欲发送数据", SDT_ALL, ArgState::NONE, "欲发送数据必须是系统基本数据类型")],
     body: |ret, args| {
     let mut ok = false;
@@ -148,7 +149,7 @@ edk::edk_raw_cmd! {
 }
 
 #[edk::edk_cmd(
-    name = "取回数据", eg = "recv", owner_type = 37, symbol = "krnln_fnServerRecv", const_name = CLASS_SERVER_FN_SERVER_RECV,
+    name = "取回数据", eg = "recv", owner_type = OWNER_SERVER, symbol = "krnln_fnServerRecv", const_name = CLASS_SERVER_FN_SERVER_RECV,
     explain = "取回所接收到的数据。本命令必须在“数据到达”事件的处理子程序中使用"
 )]
 pub fn class_server_fn_server_recv(unit: edk::UnitRef) -> edk::Bytes {
@@ -173,7 +174,7 @@ pub fn class_server_fn_server_recv(unit: edk::UnitRef) -> edk::Bytes {
 }
 
 #[edk::edk_cmd(
-    name = "启动", eg = "start", owner_type = 38, symbol = "krnln_fnSerialPortStart", const_name = CLASS_SERIAL_PORT_FN_SERIAL_PORT_START,
+    name = "启动", eg = "start", owner_type = OWNER_SERIAL_PORT, symbol = "krnln_fnSerialPortStart", const_name = CLASS_SERIAL_PORT_FN_SERIAL_PORT_START,
     explain = "启动或重新启动对指定端口的操作。在对端口进行操作之前必须首先启动，如在端口启动后又更改了端口属性必须重新启动。成功返回真，失败返回假"
 )]
 pub fn class_serial_port_fn_serial_port_start(unit: edk::UnitRef) -> bool {
@@ -197,7 +198,7 @@ pub fn class_serial_port_fn_serial_port_start(unit: edk::UnitRef) -> bool {
 }
 
 #[edk::edk_cmd(
-    name = "停止", eg = "stop", owner_type = 38, symbol = "krnln_fnSerialPortStop", const_name = CLASS_SERIAL_PORT_FN_SERIAL_PORT_STOP,
+    name = "停止", eg = "stop", owner_type = OWNER_SERIAL_PORT, symbol = "krnln_fnSerialPortStop", const_name = CLASS_SERIAL_PORT_FN_SERIAL_PORT_STOP,
     explain = "关闭已经启动的指定端口"
 )]
 pub fn class_serial_port_fn_serial_port_stop(unit: edk::UnitRef) {
@@ -222,7 +223,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_SERIAL_PORT_FN_SERIAL_PORT_SEND, entry_name: class_serial_port_fn_serial_port_send,
     name: "发送数据", eg: "send",
     explain: "从端口发送指定的数据。成功返回真，失败返回假",
-    owner_type: 38, ret: SDT_BOOL, symbol: "krnln_fnSerialPortSend",
+    owner_type: OWNER_SERIAL_PORT, ret: SDT_BOOL, symbol: "krnln_fnSerialPortSend",
     args: [edk::edk_arg!("欲发送数据", SDT_ALL, ArgState::NONE, "欲发送数据必须是系统基本数据类型")],
     body: |ret, args| {
     let mut ok = false;
@@ -250,7 +251,7 @@ edk::edk_raw_cmd! {
 }
 
 #[edk::edk_cmd(
-    name = "取回客户", eg = "GetClient", owner_type = 37, symbol = "krnln_fnGetClient", const_name = CLASS_SERVER_FN_GET_CLIENT,
+    name = "取回客户", eg = "GetClient", owner_type = OWNER_SERVER, symbol = "krnln_fnGetClient", const_name = CLASS_SERVER_FN_GET_CLIENT,
     explain = "当接收到“客户进入”、“客户离开”或“数据到达”事件时，在该事件的处理子程序中可调用本方法取回对应的客户地址（IP地址 + 端口）"
 )]
 pub fn class_server_fn_get_client(unit: edk::UnitRef) -> String {
@@ -276,7 +277,7 @@ pub fn class_server_fn_get_client(unit: edk::UnitRef) -> String {
 edk::edk_raw_cmd! {
     const_name: CLASS_SERVER_FN_SERVER_SEND, entry_name: class_server_fn_server_send, name: "发送数据", eg: "send",
     explain: "向指定已经连接进来的客户发送数据。成功返回真，失败返回假",
-    owner_type: 37, ret: SDT_BOOL, symbol: "krnln_fnServerSend",
+    owner_type: OWNER_SERVER, ret: SDT_BOOL, symbol: "krnln_fnServerSend",
     args: [
         edk::edk_arg!("接收客户", SDT_TEXT, ArgState::NONE, "为调用“取回客户”方法所返回的客户地址文本"),
         edk::edk_arg!("欲发送数据", SDT_ALL, ArgState::NONE, "欲发送数据必须是系统基本数据类型"),
@@ -315,7 +316,7 @@ edk::edk_raw_cmd! {
 }
 
 #[edk::edk_cmd(
-    name = "取回数据", eg = "recv", owner_type = 36, symbol = "krnln_fnClientRecv", const_name = CLASS_CLIENT_FN_CLIENT_RECV,
+    name = "取回数据", eg = "recv", owner_type = OWNER_CLIENT, symbol = "krnln_fnClientRecv", const_name = CLASS_CLIENT_FN_CLIENT_RECV,
     explain = "取回所接收到的数据。本命令必须在“数据到达”事件的处理子程序中使用"
 )]
 pub fn class_client_fn_client_recv(unit: edk::UnitRef) -> edk::Bytes {
@@ -340,7 +341,7 @@ pub fn class_client_fn_client_recv(unit: edk::UnitRef) -> edk::Bytes {
 }
 
 #[edk::edk_cmd(
-    name = "断开客户", eg = "CloseClient", owner_type = 37, symbol = "krnln_fnServerCloseClient", const_name = CLASS_SERVER_FN_SERVER_CLOSE_CLIENT,
+    name = "断开客户", eg = "CloseClient", owner_type = OWNER_SERVER, symbol = "krnln_fnServerCloseClient", const_name = CLASS_SERVER_FN_SERVER_CLOSE_CLIENT,
     explain = "断开与指定客户之间的连接"
 )]
 pub fn class_server_fn_server_close_client(
@@ -365,7 +366,7 @@ pub fn class_server_fn_server_close_client(
 }
 
 #[edk::edk_cmd(
-    name = "信号操作", eg = "Signal", owner_type = 38, symbol = "krnln_fnSignal", const_name = CLASS_SERIAL_PORT_FN_SIGNAL,
+    name = "信号操作", eg = "Signal", owner_type = OWNER_SERIAL_PORT, symbol = "krnln_fnSignal", const_name = CLASS_SERIAL_PORT_FN_SIGNAL,
     explain = "本命令可以设置或清除通讯端口上指定信号的状态。成功返回真，失败返回假"
 )]
 pub fn class_serial_port_fn_signal(

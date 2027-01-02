@@ -39,10 +39,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Pulsr-style Liquid Glass surface card with specular top-to-bottom rim & soft elevation.
+ * 毛玻璃半透明表面卡片，带顶部微光描边与柔和阴影。
  */
 @Composable
-fun E液态玻璃卡片(
+fun E毛玻璃卡片(
     modifier: Modifier = Modifier,
     圆角: Dp = 24.dp,
     形状: Shape = RoundedCornerShape(圆角),
@@ -76,9 +76,9 @@ fun E液态玻璃卡片(
     }
 }
 
-/** English alias for [E液态玻璃卡片]. */
+/** English alias for [E毛玻璃卡片]. */
 @Composable
-fun ELiquidGlassCard(
+fun EFrostedCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(24.dp),
     containerColor: Color = E当前主题.BgSurface,
@@ -86,17 +86,15 @@ fun ELiquidGlassCard(
     shadowElevation: Dp = if (E当前主题.isDark) 0.dp else 2.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
-) {
-    E液态玻璃卡片(
-        modifier = modifier,
-        形状 = shape,
-        背景色 = containerColor,
-        边框 = border,
-        阴影高度 = shadowElevation,
-        onClick = onClick,
-        content = content
-    )
-}
+) = E毛玻璃卡片(modifier = modifier, 形状 = shape, 背景色 = containerColor, 边框 = border, 阴影高度 = shadowElevation, onClick = onClick, content = content)
+
+// 兼容旧版生成物名称，直接转发至 E毛玻璃卡片
+@Composable
+fun E液态玻璃卡片(modifier: Modifier = Modifier, 圆角: Dp = 24.dp, 形状: Shape = RoundedCornerShape(圆角), 背景色: Color = E当前主题.BgSurface, 边框: BorderStroke = eGlassRimBorder(), 阴影高度: Dp = if (E当前主题.isDark) 0.dp else 2.dp, onClick: (() -> Unit)? = null, content: @Composable BoxScope.() -> Unit) = E毛玻璃卡片(modifier = modifier, 圆角 = 圆角, 形状 = 形状, 背景色 = 背景色, 边框 = 边框, 阴影高度 = 阴影高度, onClick = onClick, content = content)
+
+// Legacy compatibility alias forwarding to EFrostedCard
+@Composable
+fun ELiquidGlassCard(modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(24.dp), containerColor: Color = E当前主题.BgSurface, border: BorderStroke = eGlassRimBorder(), shadowElevation: Dp = if (E当前主题.isDark) 0.dp else 2.dp, onClick: (() -> Unit)? = null, content: @Composable BoxScope.() -> Unit) = EFrostedCard(modifier = modifier, shape = shape, containerColor = containerColor, border = border, shadowElevation = shadowElevation, onClick = onClick, content = content)
 
 /**
  * Signature Warm Champagne insight card (`#EBE2CE` Light / `#3A3323` Dark) matching Pulsr's flagship card.

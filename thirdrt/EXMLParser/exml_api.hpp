@@ -5,7 +5,7 @@
 
 namespace edk_lib::exml_lib {
 
-// 指针槽位宽度：x86 保持 sdt_int 对齐原版 e.exe，x64 扩展为 sdt_ptr 避免指针/句柄截断。
+// 指针槽位宽度：x86 保持 sdt_int 兼容原版 e.exe，x64 扩展为 sdt_ptr 避免指针/句柄截断。
 inline constexpr edk::abi::data_type_t kPtrSdt =
     (sizeof(void*) == 8) ? edk::abi::sdt_ptr : edk::abi::sdt_int;
 

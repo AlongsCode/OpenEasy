@@ -12,6 +12,7 @@
 //! - `ReleaseByteArrayElements`  = index 192
 //! - Total entries               = 233
 
+use core::any::Any;
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{offset_of, size_of};
 use core::ptr;
@@ -23,6 +24,10 @@ use crate::crypto_algo::{eval_posture_score_json, sha256_hex};
 use crate::edk_loader::{
     format_error_json, invoke_edk_text_command_json, load_edk_library_json, loaded_edk_count,
     parse_edk_args_spec, unload_edk_library,
+};
+use crate::ffi_guard::{
+    catch_ffi_else, catch_ffi_or, catch_ffi_unit, format_edk_load_panic_json,
+    format_panic_error_json, format_self_check_panic_json,
 };
 use crate::notify::run_abi_self_check;
 
@@ -194,33 +199,159 @@ pub(crate) fn decode_mutf8(bytes: &[u8]) -> String {
 }
 
 #[inline]
-unsafe fn read_jni_string(env: *mut JNIEnv, jstr: JString) -> Option<String> {
-    if env.is_null() || jstr.is_null() {
+unsafe fn has_valid_jni_env(env: *mut JNIEnv) -> bool {
+    !env.is_null() && !(*env).is_null()
+}
+
+/// RAII guard for JNI `GetStringUTFChars` / `ReleaseStringUTFChars`.
+/// Ensures the JVM string buffer is always released on normal return or panic unwind.
+struct JniStringCharsGuard {
+    env: *mut JNIEnv,
+    vtable: *const JNINativeInterface,
+    jstr: JString,
+    chars: *const c_char,
+}
+
+impl JniStringCharsGuard {
+    #[inline]
+    unsafe fn acquire(env: *mut JNIEnv, jstr: JString) -> Option<Self> {
+        if !has_valid_jni_env(env) || jstr.is_null() {
+            return None;
+        }
+        let vtable = *env;
+        let chars = ((*vtable).get_string_utf_chars)(env, jstr, ptr::null_mut());
+        if chars.is_null() {
+            return None;
+        }
+        Some(Self {
+            env,
+            vtable,
+            jstr,
+            chars,
+        })
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *const c_char {
+        self.chars
+    }
+}
+
+impl Drop for JniStringCharsGuard {
+    fn drop(&mut self) {
+        let env = self.env;
+        let vtable = self.vtable;
+        let jstr = self.jstr;
+        let chars = self.chars;
+        catch_ffi_unit(|| unsafe {
+            ((*vtable).release_string_utf_chars)(env, jstr, chars);
+        });
+    }
+}
+
+/// RAII guard for JNI `GetByteArrayElements` / `ReleaseByteArrayElements(..., JNI_ABORT)`.
+/// Ensures the JVM byte array buffer is always released on normal return or panic unwind.
+struct JniByteArrayElementsGuard {
+    env: *mut JNIEnv,
+    vtable: *const JNINativeInterface,
+    array: JByteArray,
+    elems: *mut JByte,
+}
+
+impl JniByteArrayElementsGuard {
+    #[inline]
+    unsafe fn acquire(env: *mut JNIEnv, array: JByteArray) -> Option<Self> {
+        if !has_valid_jni_env(env) || array.is_null() {
+            return None;
+        }
+        let vtable = *env;
+        let elems = ((*vtable).get_byte_array_elements)(env, array, ptr::null_mut());
+        if elems.is_null() {
+            return None;
+        }
+        Some(Self {
+            env,
+            vtable,
+            array,
+            elems,
+        })
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *const u8 {
+        self.elems as *const u8
+    }
+}
+
+impl Drop for JniByteArrayElementsGuard {
+    fn drop(&mut self) {
+        let env = self.env;
+        let vtable = self.vtable;
+        let array = self.array;
+        let elems = self.elems;
+        catch_ffi_unit(|| unsafe {
+            ((*vtable).release_byte_array_elements)(env, array, elems, JNI_ABORT);
+        });
+    }
+}
+
+/// Borrows the Modified UTF-8 bytes of a `JString` under an RAII release guard.
+#[inline]
+pub(crate) unsafe fn with_jni_string_chars<R, F>(
+    env: *mut JNIEnv,
+    jstr: JString,
+    f: F,
+) -> Option<R>
+where
+    F: FnOnce(&[u8]) -> R,
+{
+    let guard = JniStringCharsGuard::acquire(env, jstr)?;
+    let bytes = CStr::from_ptr(guard.as_ptr()).to_bytes();
+    let result = f(bytes);
+    drop(guard);
+    Some(result)
+}
+
+/// Borrows the elements of a `JByteArray` under an RAII release guard.
+/// Returns `None` if `env` or `array` is null, length is negative, or element acquisition fails.
+#[inline]
+pub(crate) unsafe fn with_jni_byte_array<R, F>(
+    env: *mut JNIEnv,
+    array: JByteArray,
+    f: F,
+) -> Option<R>
+where
+    F: FnOnce(&[u8]) -> R,
+{
+    if !has_valid_jni_env(env) || array.is_null() {
         return None;
     }
     let vtable = *env;
-    if vtable.is_null() {
+    let len = ((*vtable).get_array_length)(env, array);
+    if len < 0 {
         return None;
     }
-    let chars = ((*vtable).get_string_utf_chars)(env, jstr, ptr::null_mut());
-    if chars.is_null() {
-        return None;
+    if len == 0 {
+        return Some(f(&[]));
     }
-    let bytes = CStr::from_ptr(chars).to_bytes();
-    let owned = decode_mutf8(bytes);
-    ((*vtable).release_string_utf_chars)(env, jstr, chars);
-    Some(owned)
+    let guard = JniByteArrayElementsGuard::acquire(env, array)?;
+    let slice = core::slice::from_raw_parts(guard.as_ptr(), len as usize);
+    let result = f(slice);
+    drop(guard);
+    Some(result)
+}
+
+#[inline]
+unsafe fn read_jni_string(env: *mut JNIEnv, jstr: JString) -> Option<String> {
+    with_jni_string_chars(env, jstr, decode_mutf8)
 }
 
 #[inline]
 unsafe fn new_jni_string(env: *mut JNIEnv, text: &str) -> JString {
-    if env.is_null() {
+    if !has_valid_jni_env(env) {
         return ptr::null_mut();
     }
     let vtable = *env;
-    if vtable.is_null() {
-        return ptr::null_mut();
-    }
     let cstr = match CString::new(text) {
         Ok(c) => c,
         Err(_) => {
@@ -231,13 +362,51 @@ unsafe fn new_jni_string(env: *mut JNIEnv, text: &str) -> JString {
     ((*vtable).new_string_utf)(env, cstr.as_ptr())
 }
 
+#[inline]
+unsafe fn catch_jni_json_with<F, E>(env: *mut JNIEnv, f: F, on_panic: E) -> JString
+where
+    F: FnOnce() -> JString,
+    E: FnOnce(&(dyn Any + Send)) -> String,
+{
+    catch_ffi_else(ptr::null_mut(), f, |payload| {
+        let json = on_panic(payload);
+        new_jni_string(env, &json)
+    })
+}
+
+#[inline]
+pub(crate) unsafe fn catch_jni_error_json<F>(env: *mut JNIEnv, entry: &str, f: F) -> JString
+where
+    F: FnOnce() -> JString,
+{
+    catch_jni_json_with(env, f, |payload| format_panic_error_json(entry, payload))
+}
+
+#[inline]
+pub(crate) unsafe fn catch_jni_edk_load_json<F>(env: *mut JNIEnv, entry: &str, f: F) -> JString
+where
+    F: FnOnce() -> JString,
+{
+    catch_jni_json_with(env, f, |payload| format_edk_load_panic_json(entry, payload))
+}
+
+#[inline]
+pub(crate) unsafe fn catch_jni_self_check_json<F>(env: *mut JNIEnv, entry: &str, f: F) -> JString
+where
+    F: FnOnce() -> JString,
+{
+    catch_jni_json_with(env, f, |payload| {
+        format_self_check_panic_json(entry, payload)
+    })
+}
+
 // ============================================================================
 // JNI Lifecycle Hook
 // ============================================================================
 
 #[no_mangle]
 pub unsafe extern "system" fn JNI_OnLoad(_vm: *mut c_void, _reserved: *mut c_void) -> JInt {
-    JNI_VERSION_1_6
+    catch_ffi_or(0, || JNI_VERSION_1_6)
 }
 
 // ============================================================================
@@ -250,8 +419,13 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     env: *mut JNIEnv,
     _clazz: JClass,
 ) -> JString {
-    let banner = version_banner();
-    new_jni_string(env, &banner)
+    catch_ffi_or(ptr::null_mut(), || {
+        if !has_valid_jni_env(env) {
+            return ptr::null_mut();
+        }
+        let banner = version_banner();
+        new_jni_string(env, &banner)
+    })
 }
 
 /// Kotlin: `external fun nativeAbiSelfCheck(): String`
@@ -264,8 +438,13 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     env: *mut JNIEnv,
     _clazz: JClass,
 ) -> JString {
-    let json = run_abi_self_check().to_json();
-    new_jni_string(env, &json)
+    catch_jni_self_check_json(env, "nativeAbiSelfCheck", || {
+        if !has_valid_jni_env(env) {
+            return ptr::null_mut();
+        }
+        let json = run_abi_self_check().to_json();
+        new_jni_string(env, &json)
+    })
 }
 
 /// Kotlin: `external fun nativeAllocStatsJson(): String`
@@ -274,8 +453,13 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     env: *mut JNIEnv,
     _clazz: JClass,
 ) -> JString {
-    let json = alloc_stats().to_json();
-    new_jni_string(env, &json)
+    catch_jni_error_json(env, "nativeAllocStatsJson", || {
+        if !has_valid_jni_env(env) {
+            return ptr::null_mut();
+        }
+        let json = alloc_stats().to_json();
+        new_jni_string(env, &json)
+    })
 }
 
 /// Kotlin: `external fun nativeSha256Hex(data: ByteArray): String`
@@ -285,31 +469,20 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     _clazz: JClass,
     data: JByteArray,
 ) -> JString {
-    if env.is_null() || (*env).is_null() {
-        return ptr::null_mut();
-    }
-    if data.is_null() {
-        let hex = sha256_hex(&[]);
-        return new_jni_string(env, &hex);
-    }
+    catch_ffi_or(ptr::null_mut(), || {
+        if !has_valid_jni_env(env) {
+            return ptr::null_mut();
+        }
+        if data.is_null() {
+            let hex = sha256_hex(&[]);
+            return new_jni_string(env, &hex);
+        }
 
-    let vtable = *env;
-    let len = ((*vtable).get_array_length)(env, data);
-    if len <= 0 {
-        let hex = sha256_hex(&[]);
-        return new_jni_string(env, &hex);
-    }
-
-    let elems = ((*vtable).get_byte_array_elements)(env, data, ptr::null_mut());
-    if elems.is_null() {
-        return ptr::null_mut();
-    }
-
-    let slice = core::slice::from_raw_parts(elems as *const u8, len as usize);
-    let hex = sha256_hex(slice);
-    ((*vtable).release_byte_array_elements)(env, data, elems, JNI_ABORT);
-
-    new_jni_string(env, &hex)
+        let Some(hex) = with_jni_byte_array(env, data, sha256_hex) else {
+            return ptr::null_mut();
+        };
+        new_jni_string(env, &hex)
+    })
 }
 
 /// Kotlin:
@@ -324,14 +497,19 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     kyphosis_deg: JFloat,
     pelvic_deg: JFloat,
 ) -> JString {
-    let json = eval_posture_score_json(
-        head_tilt_deg as f64,
-        shoulder_diff_pct as f64,
-        cva_deg as f64,
-        kyphosis_deg as f64,
-        pelvic_deg as f64,
-    );
-    new_jni_string(env, &json)
+    catch_jni_error_json(env, "nativeEvalPostureScore", || {
+        if !has_valid_jni_env(env) {
+            return ptr::null_mut();
+        }
+        let json = eval_posture_score_json(
+            head_tilt_deg as f64,
+            shoulder_diff_pct as f64,
+            cva_deg as f64,
+            kyphosis_deg as f64,
+            pelvic_deg as f64,
+        );
+        new_jni_string(env, &json)
+    })
 }
 
 /// Kotlin: `external fun nativeLoadEdkLib(path: String): String`
@@ -344,14 +522,25 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     _clazz: JClass,
     path: JString,
 ) -> JString {
-    if env.is_null() || (*env).is_null() {
-        return ptr::null_mut();
-    }
-    let Some(path_str) = read_jni_string(env, path) else {
-        return new_jni_string(env, r#"{"ok":false,"handle":0,"error":"EDK library path is null"}"#);
-    };
-    let json = load_edk_library_json(&path_str);
-    new_jni_string(env, &json)
+    catch_jni_edk_load_json(env, "nativeLoadEdkLib", || {
+        if !has_valid_jni_env(env) {
+            return ptr::null_mut();
+        }
+        if path.is_null() {
+            return new_jni_string(
+                env,
+                r#"{"ok":false,"handle":0,"error":"EDK library path is null"}"#,
+            );
+        }
+        let Some(path_str) = read_jni_string(env, path) else {
+            return new_jni_string(
+                env,
+                r#"{"ok":false,"handle":0,"error":"failed to read EDK library path from JNI"}"#,
+            );
+        };
+        let json = load_edk_library_json(&path_str);
+        new_jni_string(env, &json)
+    })
 }
 
 /// Kotlin: `external fun nativeInvokeEdkTextCmd(handle: Long, cmdName: String, argsPipeSeparated: String): String`
@@ -366,29 +555,40 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     cmd_name: JString,
     args_pipe_separated: JString,
 ) -> JString {
-    if env.is_null() || (*env).is_null() {
-        return ptr::null_mut();
-    }
-    if handle <= 0 {
-        let json = format_error_json(&format!("invalid EDK library handle: {handle}"));
-        return new_jni_string(env, &json);
-    }
-    let Some(cmd_str) = read_jni_string(env, cmd_name) else {
-        let json = format_error_json("EDK command name is null");
-        return new_jni_string(env, &json);
-    };
-    let args = match read_jni_string(env, args_pipe_separated) {
-        None => Vec::new(),
-        Some(raw) => match parse_edk_args_spec(&raw) {
-            Ok(v) => v,
-            Err(err) => {
-                let json = format_error_json(&err);
+    catch_jni_error_json(env, "nativeInvokeEdkTextCmd", || {
+        if !has_valid_jni_env(env) {
+            return ptr::null_mut();
+        }
+        if handle <= 0 {
+            let json = format_error_json(&format!("invalid EDK library handle: {handle}"));
+            return new_jni_string(env, &json);
+        }
+        if cmd_name.is_null() {
+            let json = format_error_json("EDK command name is null");
+            return new_jni_string(env, &json);
+        }
+        let Some(cmd_str) = read_jni_string(env, cmd_name) else {
+            let json = format_error_json("failed to read EDK command name from JNI");
+            return new_jni_string(env, &json);
+        };
+        let args = if args_pipe_separated.is_null() {
+            Vec::new()
+        } else {
+            let Some(raw) = read_jni_string(env, args_pipe_separated) else {
+                let json = format_error_json("failed to read EDK args string from JNI");
                 return new_jni_string(env, &json);
+            };
+            match parse_edk_args_spec(&raw) {
+                Ok(v) => v,
+                Err(err) => {
+                    let json = format_error_json(&err);
+                    return new_jni_string(env, &json);
+                }
             }
-        },
-    };
-    let json = invoke_edk_text_command_json(handle as u64, &cmd_str, &args);
-    new_jni_string(env, &json)
+        };
+        let json = invoke_edk_text_command_json(handle as u64, &cmd_str, &args);
+        new_jni_string(env, &json)
+    })
 }
 
 /// Kotlin: `external fun nativeUnloadEdkLib(handle: Long): Boolean`
@@ -398,14 +598,16 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     _clazz: JClass,
     handle: JLong,
 ) -> JBoolean {
-    if handle <= 0 {
-        return JNI_FALSE;
-    }
-    if unload_edk_library(handle as u64).is_ok() {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    catch_ffi_or(JNI_FALSE, || {
+        if handle <= 0 {
+            return JNI_FALSE;
+        }
+        if unload_edk_library(handle as u64).is_ok() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
 }
 
 /// Kotlin: `external fun nativeLoadedEdkCount(): Int`
@@ -414,5 +616,5 @@ pub unsafe extern "system" fn Java_com_openeasy_mobile_core_MiniErtNative_native
     _env: *mut JNIEnv,
     _clazz: JClass,
 ) -> JInt {
-    loaded_edk_count().min(JInt::MAX as usize) as JInt
+    catch_ffi_or(0, || loaded_edk_count().min(JInt::MAX as usize) as JInt)
 }

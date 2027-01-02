@@ -134,7 +134,7 @@ inline constexpr char kExtendedAttrWarning[] = "W10240";
 
 // 基于 EDK 内置 Schema 与支持库 NasGetAttrSchema(1040) 统一校验 0x12 扩展属性：
 // 校验目标类型（TargetMask）、值类型/范围/枚举（ValueKind/Positive）、必填、非重复性、
-// @定时执行 签名（10230..10234）与 @边界编码 限制（非 Windows 10244 及纯置入代码叶子子程序门禁 10245..10249），
+// @定时执行 签名（10230..10234）与 @边界编码 限制（非 Windows 10244 及纯置入代码叶子子程序编译检查 10245..10249），
 // 并对未知属性给出警告。
 [[nodiscard]] std::vector<Diagnostic> CheckExtendedAttributes(
     const program::ProgramModel& model,
@@ -160,23 +160,28 @@ using program::FormatStatementLocation;
     const program::SourceIndex* sourceIndex = nullptr,
     const program::SourceMap* sourceMap = nullptr);
 
+// 语义检查可选上下文：所有字段均带清晰默认值，调用方可按需使用指派初始化。
 // resource 可为空；给了就能把"组件属性引用"当作已知引用，不报未定义。
 // savedNames 可为空；给了就能把"声明在模块里、只有名字"的引用当成已知。
+struct CheckContext {
+    const eobjparse::sections::ProgramResource* resource = nullptr;
+    const eobjparse::sections::LostProgram* savedNames = nullptr;
+    const eobjparse::sections::ModuleRecords* modules = nullptr;
+    const eobjparse::sections::PackageInfo* packages = nullptr;
+    const project::ModuleLoadResult* loadedModules = nullptr;
+    const eobjparse::sections::SystemInfo* systemInfo = nullptr;
+    const projection::Input* compileInput = nullptr;
+    const program::SourceIndex* sourceIndex = nullptr;
+    LibraryCommandLookup findLibraryCommand{};
+    LibraryTypeStateLookup findLibraryTypeState{};
+    LibraryNameLookup findLibraryName{};
+    bool isEPackage = false;
+    bool targetPointer64 = false;
+    bool checkDeadLoop = true;
+};
+
 [[nodiscard]] CheckResult CheckProgram(const program::ProgramModel& model,
                                        text::Charset charset,
-                                       const eobjparse::sections::ProgramResource* resource = nullptr,
-                                       const eobjparse::sections::LostProgram* savedNames = nullptr,
-                                       const eobjparse::sections::ModuleRecords* modules = nullptr,
-                                       const eobjparse::sections::PackageInfo* packages = nullptr,
-                                       const project::ModuleLoadResult* loadedModules = nullptr,
-                                       const LibraryCommandLookup& findLibraryCommand = {},
-                                       const LibraryTypeStateLookup& findLibraryTypeState = {},
-                                       const eobjparse::sections::SystemInfo* systemInfo = nullptr,
-                                       const LibraryNameLookup& findLibraryName = {},
-                                       const projection::Input* compileInput = nullptr,
-                                       bool isEPackage = false,
-                                       bool targetPointer64 = false,
-                                       const program::SourceIndex* sourceIndex = nullptr,
-                                       bool checkDeadLoop = true);
+                                       const CheckContext& context = {});
 
 }  // namespace easyc::semantics

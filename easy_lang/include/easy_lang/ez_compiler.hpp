@@ -15,7 +15,7 @@
 
 namespace easy_lang {
 
-// 1. 导出 .e 工程为 e26 文本目录
+// 1. 导出 .e 工程为 Easy 文本目录
 
 struct ExportEzOptions {
     const EzManifest* manifest_override = nullptr;
@@ -50,7 +50,7 @@ struct ExportEzResult {
     std::string* err = nullptr,
     ExportEzResult* out_result = nullptr);
 
-// 2. Load e26 .ez Directory / *.eproj -> Compilable eobjparse::Project + SourceMap
+// 2. 加载 Easy 文本目录 / Easy 工程（*.eproj） -> Compilable eobjparse::Project + SourceMap
 
 struct EzDeclLocation {
     enum class Kind : uint8_t {
@@ -115,7 +115,7 @@ struct EzCompileLoadOptions {
     std::function<void(size_t slot, eobjparse::sections::LibraryDescriptor& desc)>
         enrich_library;
 
-    // When true, fail with E1002 if *.eproj does not exist (IDE strict open gate).
+    // When true, fail with E1002 if *.eproj does not exist (IDE strict open check).
     // Default false preserves easycl's manifest-less directory compatibility.
     bool require_manifest = false;
 
@@ -123,7 +123,7 @@ struct EzCompileLoadOptions {
     // GUIDs) when UI files require them, before resolving Win32 form unit types.
     bool auto_inject_ui_providers = true;
 
-    // When true, missing or unsafe `@file:` Win32 form sidecar blobs (`legacyBlob`/`opaqueBlob`)
+    // When true, missing or unsafe `@file:` Win32 form external binary blobs (`legacyBlob`/`opaqueBlob`)
     // emit hard errors (E2203) instead of non-fatal warnings (W2001).
     bool strict_win32_blobs = false;
 

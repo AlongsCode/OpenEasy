@@ -1,9 +1,13 @@
-// AlGUI 跨平台界面支持库（零重复元数据，完全由 AlGUI 反射注册表自动驱动）
-#include <edk.hpp>
+// AlGUI 跨平台界面支持库（基于 AlGUI 反射注册表驱动）
+#include "algui_internal.hpp"
+#include "canvas_api.hpp"
+#include "desktop_ext.hpp"
+#include "page_navigation.hpp"
+#ifdef __ANDROID__
+#include "android_scene.hpp"
+#endif
+
 #include <edk/universal_event.hpp>
-#include <algui/algui.h>
-#include <algui/algui_decl.h>
-#include <algui/algui_extras.h>
 #include <algui/algui_host_api.h>
 
 #include <algorithm>
@@ -12,121 +16,27 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 #include <yyjson.h>
-#ifdef __ANDROID__
-#include "scene.h"
-#endif
 
-namespace abi = edk::abi;
+namespace algui_lib::detail {
+
+thread_local Session* current = nullptr;
+
+DesignedWindows& pending_designs() {
+    static thread_local DesignedWindows instance;
+    return instance;
+}
+
 namespace {
-using Value = abi::mdata_inf;
-using Handler = void (EDK_WINAPI*)();
-using EventAdapter = void (EDK_CDECL*)(int32_t, const abi::event_arg_value*, Value*);
-using Events = std::unordered_map<std::string, Handler>;
-
-struct EventSlot {
-    struct Session* session = nullptr;
-    Handler handler = nullptr;
-    EventAdapter adapter = nullptr;
-    alg_widget page_host = 0;
-};
-
-struct PendingWidgetEvent {
-    std::string widget_id;
-    std::string event_key;
-    EventSlot callback;
-};
-
-using WidgetSlots = std::map<std::pair<alg_widget, std::string>, EventSlot>;
-struct SubWindowCore;
-struct PageHost;
-struct PageHostConfig {
-    std::string name, key, initial;
-    int transition = 1, duration = 250;
-    bool cache = true, automatic = true, swipe = false;
-};
-using PageConfigs = std::vector<PageHostConfig>;
-struct DesignedWindow {
-    std::string layout, css;
-    std::vector<PendingWidgetEvent> events;
-    std::shared_ptr<SubWindowCore> instance;
-    bool page = false;
-    alg_rect design_bounds{};
-    PageConfigs hosts;
-};
-using DesignedWindows = std::map<std::string, DesignedWindow>;
-struct CanvasRuntime;
-std::shared_ptr<CanvasRuntime> acquire_canvas_rt();
-void init_canvas_runtime(struct Session& session, const char* layout_json);
-void shutdown_canvas_runtime(const std::shared_ptr<CanvasRuntime>& rt);
-bool bind_paint_box_paint_event(CanvasRuntime& rt, const std::string& id, Handler handler);
-bool dispatch_ui_text_set(const std::shared_ptr<CanvasRuntime>& rt, const std::string& id, const std::string& text);
-bool dispatch_ui_prop_set(const std::shared_ptr<CanvasRuntime>& rt, const std::string& id, const std::string& key, const std::string& val);
-void dispatch_ui_quit(const std::shared_ptr<CanvasRuntime>& rt);
-std::string dispatch_ui_text_get(const std::shared_ptr<CanvasRuntime>& rt, const std::string& id);
-std::string dispatch_ui_prop_get(const std::shared_ptr<CanvasRuntime>& rt, const std::string& id, const std::string& key);
-void reset_desktop_ext_runtime();
-
-struct Session {
-    alg_engine engine = 0;
-    alg_window window = 0;
-    alg_decl_doc* document = nullptr;
-    bool timer_host_registered = false;
-    bool quit_requested = false;
-    bool main_closed = false;
-    std::shared_ptr<CanvasRuntime> canvas_rt;
-    Events events;
-    WidgetSlots widget_event_slots;
-    DesignedWindows designs;
-    std::map<alg_widget, std::shared_ptr<PageHost>> page_hosts;
-    std::map<alg_window, alg_widget> last_page_host;
-    alg_widget event_host = 0;
-    alg_window event_window = 0;
-    std::map<alg_window, std::shared_ptr<SubWindowCore>> children;
-    EventAdapter close_request = nullptr;
-
-    ~Session();
-};
-
-// A handler may enter another modal loop. Restore the calling window on unwind.
-struct EventScope {
-    Session& session;
-    alg_window window;
-    alg_widget host;
-    EventScope(Session& s, alg_window owner, alg_widget container = 0)
-        : session(s), window(s.event_window), host(s.event_host) {
-        s.event_window = owner;
-        s.event_host = container;
-    }
-    ~EventScope() { session.event_window = window; session.event_host = host; }
-};
-
-struct PageInstance;
-bool read_page_configs(yyjson_val* node, bool page, PageConfigs& configs);
-bool install_pages(Session&, alg_window, alg_decl_doc*, const char* name, const PageConfigs& configs,
-                   PageHost* parent = nullptr, PageInstance* page = nullptr);
-void remember_event_host(Session&, alg_widget host);
-void release_pages(Session&, alg_window window = 0);
-bool allow_page_close(Session&, alg_window);
-alg_widget page_widget(Session&, std::string_view name, const char* key);
-void release_children(Session& session);
-void ALG_CALL design_main_closed(alg_window window, void* user);
-alg_widget session_widget(Session* session, const char* id);
-thread_local DesignedWindows pending_designs;
 thread_local Events pending;
 thread_local std::vector<PendingWidgetEvent> pending_widget_events;
-thread_local Session* current = nullptr;
-#ifdef __ANDROID__
-thread_local alg_mobile_scene* creating = nullptr;
-bool attach_android_scene(alg_mobile_scene& scene, Session& session);
-#endif
 
 // ============================================================================
 // UI 线程定时器派发宿主桥接（对接 EDK NotifySys::NasRegisterUiTimerHost = 1052）
@@ -197,6 +107,8 @@ void unregister_ui_timer_host(Session& session) {
     if (g_ui_timer_engine == session.engine) g_ui_timer_engine = 0;
 }
 
+} // namespace
+
 Session::~Session() {
     release_pages(*this);
     release_children(*this);
@@ -214,6 +126,8 @@ void ALG_CALL dispatch(alg_widget, const char* action, const char*, void* data) 
     auto it = session->events.find(action);
     if (it != session->events.end() && it->second) it->second();
 }
+
+namespace {
 
 void ALG_CALL reflect_event_thunk(alg_widget widget, const char*, void* data) {
     auto* slot = static_cast<EventSlot*>(data);
@@ -278,6 +192,8 @@ int32_t ALG_CALL confirm_close(alg_window, void* user) {
     return ret.m_dtDataType != abi::sdt_bool || ret.m_bool != 0;
 }
 
+} // namespace
+
 bool bind_widget_slot(Session& session, WidgetSlots& slots, alg_widget w, const std::string& event_name, EventSlot slot) {
     auto [it, inserted] = slots.try_emplace(std::make_pair(w, event_name));
     slot.session = &session;
@@ -293,6 +209,8 @@ bool bind_widget_slot(Session& session, WidgetSlots& slots, alg_widget w, const 
     return ok;
 }
 
+namespace {
+
 bool attach_widget_event(Session& session, const std::string& id, const std::string& event_name, EventSlot slot) {
     if (id.empty() && event_name == "close-request" && slot.adapter) {
         session.close_request = slot.adapter;
@@ -307,6 +225,8 @@ bool attach_widget_event(Session& session, const std::string& id, const std::str
     if (!w) return false;
     return bind_widget_slot(session, session.widget_event_slots, w, event_name, slot);
 }
+
+} // namespace
 
 std::string value_to_prop_text(const Value& v) {
     switch (v.m_dtDataType) {
@@ -366,6 +286,8 @@ std::string read_prop_string(alg_widget w, const char* key) {
     return big;
 }
 
+namespace {
+
 int run_ui(const char* layout, const char* css) {
     if (current) return -1;
     Session session;
@@ -376,7 +298,7 @@ int run_ui(const char* layout, const char* css) {
     constexpr auto flags = ALG_WINDOW_RESIZABLE;
 #endif
     session.events.swap(pending);
-    session.designs.swap(pending_designs);
+    session.designs.swap(pending_designs());
     std::vector<PendingWidgetEvent> widget_events;
     widget_events.swap(pending_widget_events);
     if (!layout || !*layout) return -2;
@@ -477,7 +399,7 @@ bool resolve_meta_for_target(const char* name_or_id, alg_widget_class_meta& out)
 }
 
 // ============================================================================
-// 支持库命令实现（全部透传到 AlGUI 统一反射 C ABI）
+// 支持库命令实现（转发到 AlGUI 反射 C ABI）
 // ============================================================================
 
 void bind_action(Value* out, int count, Value* args) {
@@ -727,52 +649,7 @@ void get_widget_events(Value* out, int count, Value* args) {
 // 从 AlGUI 控件反射注册表生成 EDK 元数据
 
 #ifndef __E_STATIC_LIB
-constexpr auto platforms = abi::os_win | abi::os_linux | abi::os_android;
-constexpr auto os = static_cast<abi::OsFlag>(platforms);
-
-constexpr abi::arg_info arg(const char* name, abi::data_type_t t = abi::sdt_text,
-                            const char* explain = "", abi::ArgState st = abi::ArgState::None) {
-    return {.m_szName = name, .m_szExplain = explain, .m_dtType = t, .m_dwState = st};
-}
-constexpr abi::arg_info binding[]{arg("动作名"), arg("事件子程序", abi::sdt_sub_ptr)};
 constexpr abi::arg_info document[]{arg("布局JSON"), arg("样式CSS")};
-constexpr abi::arg_info text_args[]{arg("组件名称"), arg("标题")};
-constexpr abi::arg_info set_prop_args[]{
-    arg("组件名称", abi::sdt_text, "JSON 布局中的组件名称或 ID"),
-    arg("属性名", abi::sdt_text, "组件属性名、中文名或 style.<CSS属性名>"),
-    arg("属性值", abi::sdt_all, "文本、整数、小数、逻辑或颜色值")
-};
-constexpr abi::arg_info get_prop_args[]{
-    arg("组件名称", abi::sdt_text, "JSON 布局中的组件名称或 ID"),
-    arg("属性名", abi::sdt_text, "组件属性名、中文名或 style.<CSS属性名>")
-};
-constexpr abi::arg_info set_style_args[]{
-    arg("组件名称", abi::sdt_text, "JSON 布局中的组件名称或 ID"),
-    arg("样式名", abi::sdt_text, "CSS / AlGUI 样式属性名（如 background-color、border-radius）"),
-    arg("样式值", abi::sdt_all, "颜色文本(#RRGGBB)/颜色整数/数值/字符串，留空恢复默认继承")
-};
-constexpr abi::arg_info apply_css_args[]{arg("样式CSS", abi::sdt_text, "新的 CSS 样式表文本，支持运行时热换肤")};
-constexpr abi::arg_info bind_event_args[]{
-    arg("组件名称", abi::sdt_text, "JSON 布局中的组件名称或 ID"),
-    arg("事件名", abi::sdt_text, "规范事件键或中文事件名（如 被单击、状态被改变、页被切换）"),
-    arg("事件子程序", abi::sdt_sub_ptr, "无参数、无返回值事件处理子程序")
-};
-constexpr abi::arg_info design_args[]{arg("窗口名"), arg("布局JSON"), arg("样式CSS")};
-constexpr abi::arg_info load_win_args[]{
-    arg("欲载入的窗口", abi::sdt_text, "设计窗口，例如窗口1"),
-    arg("父窗口", abi::sdt_text, "已载入的父窗口，例如主界面", abi::ArgState::DefaultValueEmpty),
-    {.m_szName = "是否采用对话框方式", .m_szExplain = "默认为真，等待窗口销毁后返回。为假时立即返回。",
-     .m_dtType = abi::sdt_bool, .m_nDefault = 1, .m_dwState = abi::ArgState::HasDefaultValue}
-};
-constexpr abi::arg_info is_created_args[]{arg("欲被检查的窗口或窗口组件", abi::sdt_all)};
-constexpr abi::arg_info destroy_design_args[]{
-    arg("窗口"), arg("立即销毁", abi::sdt_bool, "省略时在当前事件处理完毕后销毁", abi::ArgState::DefaultValueEmpty)
-};
-constexpr abi::arg_info typed_event_args[]{
-    arg("组件名称", abi::sdt_text, "主窗口使用空名称"),
-    arg("事件名"),
-    arg("事件子程序", abi::sdt_sub_ptr, "由编译器按组件事件签名适配的子程序地址")
-};
 constexpr abi::arg_info reg_widgets_args[]{
     arg("返回英文标识", abi::sdt_bool, "假=返回中文名称（默认），真=返回英文短名", abi::ArgState::DefaultValueEmpty)
 };
@@ -780,14 +657,6 @@ constexpr abi::arg_info widget_meta_args[]{
     arg("组件类型或名称", abi::sdt_text, "组件中文名（如“滑块条”）、英文短名（如“slider”）或运行期组件 ID"),
     arg("返回英文键", abi::sdt_bool, "假=返回中文显示名（默认），真=返回属性/事件英文键", abi::ArgState::DefaultValueEmpty)
 };
-
-constexpr abi::cmd_info command(const char* name, const char* symbol, const char* help,
-                                abi::data_type_t ret, int count, const abi::arg_info* args,
-                                abi::CommandState extra_state = abi::CommandState::None) {
-    return {.m_szName = name, .m_szEgName = symbol, .m_szExplain = help,
-        .m_shtCategory = 1, .m_wState = abi::cmd_os(os) | extra_state, .m_dtRetValType = ret,
-        .m_shtUserLevel = abi::level::simple, .m_nArgCount = count, .m_pBeginArgInfo = args};
-}
 
 struct AutoEdkTypeStorage {
     std::vector<std::string> pick_buffers;
@@ -830,9 +699,6 @@ std::string build_pick_multisz(const char* choices_utf8) {
     out.push_back('\0');
     return out;
 }
-
-void append_canvas_object_types(std::vector<abi::lib_data_type_info>& out);
-void append_desktop_ext_object_types(std::vector<abi::lib_data_type_info>& out);
 
 const AutoEdkTypeStorage& get_auto_edk_types() {
     static AutoEdkTypeStorage storage = [] {
@@ -924,9 +790,9 @@ const AutoEdkTypeStorage& get_auto_edk_types() {
 #endif
 } // namespace
 
-#ifdef __ANDROID__
-#include "android_scene.inc"
-#endif
+} // namespace algui_lib::detail
+
+using namespace algui_lib::detail;
 
 // 命令表（0..13 保持稳定槽位；14..16 为新增跨平台反射自省命令）
 EDK_DEFINE_NAMED_RAW_CMD(Algui, 0, algui_bind_action, bind_action,
@@ -964,39 +830,8 @@ EDK_DEFINE_NAMED_RAW_CMD(Algui, 15, algui_get_widget_properties, get_widget_prop
 EDK_DEFINE_NAMED_RAW_CMD(Algui, 16, algui_get_widget_events, get_widget_events,
     command("取组件全部事件", "GetWidgetEvents", "枚举指定组件类型或活组件的全部可绑定事件列表。", abi::sdt_text, 2, widget_meta_args, abi::CommandState::ReturnArray))
 
-#include "canvas_api.inc"
-#include "page_navigation.inc"
-#include "desktop_ext.inc"
-
 EDK_DEFINE_NAMED_RAW_CMD(Algui, 156, algui_bind_typed_event, bind_typed_event,
     command("绑定组件签名事件", "BindTypedEvent", "按组件声明的参数及返回类型绑定事件，由编译器生成调用。", abi::sdt_bool, 3, typed_event_args))
-
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 157, algui_register_design, register_design,
-    command("登记设计窗口", "RegisterDesign", "为下次运行登记窗口布局和样式，由编译器生成。", abi::sdt_bool, 3, design_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 158, algui_load_win, load_win,
-    command("载入", "LoadWin", "载入指定窗口，成功返回真。例：载入 (窗口1, , 假)。", abi::sdt_bool, 3, load_win_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 159, algui_is_created, is_created,
-    command("是否已创建", "IsCreated", "检查窗口或窗口组件是否已经创建。", abi::sdt_bool, 1, is_created_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 160, algui_destroy_design, destroy_design,
-    command("销毁设计窗口", "DestroyDesign", "由窗口的销毁方法调用。", abi::sdt_null, 2, destroy_design_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 161, algui_subwin_bind_typed, subwin_bind_typed,
-    member_cmd("绑定组件签名事件", "BindTypedEvent", "按组件的事件签名绑定子程序。", abi::sdt_bool, 3, typed_event_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 162, algui_subwin_bind_confirm, subwin_bind_confirm,
-    member_cmd("绑定关闭确认事件", "BindCloseRequest", "绑定无参数逻辑型子程序，返回假取消关闭。", abi::sdt_bool, 1, subwin_confirm_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 163, algui_push_page, page_command<PageAction::Push>,
-    command("进入页面", "PushPage", "将页面压入当前容器的导航栈。", abi::sdt_bool, 2, page_target_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 164, algui_pop_page, page_command<PageAction::Pop>,
-    command("返回上页", "PopPage", "返回上一个页面，已在首页或页面拒绝离开时返回假。", abi::sdt_bool, 1, page_host_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 165, algui_replace_page, page_command<PageAction::Replace>,
-    command("替换页面", "ReplacePage", "用目标页面替换栈顶，保留之前的历史。", abi::sdt_bool, 2, page_target_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 166, algui_reset_page, page_command<PageAction::Reset>,
-    command("重置页面", "ResetPage", "清空导航历史，仅保留新建的目标页面。", abi::sdt_bool, 2, page_target_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 167, algui_current_page, current_page,
-    command("取当前页面", "CurrentPage", "返回容器当前显示的页面名称。", abi::sdt_text, 1, page_host_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 168, algui_can_go_back, can_go_back,
-    command("能否返回", "CanGoBack", "检查是否有上一页。", abi::sdt_bool, 1, page_host_args))
-EDK_DEFINE_NAMED_RAW_CMD(Algui, 169, algui_page_depth, page_depth,
-    command("取页面层数", "PageDepth", "返回容器中的页面数量，含当前页面。", abi::sdt_int, 1, page_host_args))
 
 extern "C" abi::notify_ret_t EDK_WINAPI algui_notify(abi::NotifyLib message, abi::notify_param_t p1, abi::notify_param_t);
 

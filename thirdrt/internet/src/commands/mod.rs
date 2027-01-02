@@ -1,4 +1,4 @@
-//! 命令注册表（0..=324，槽位 0..=24 对齐原版 internet.fne，25..=293 为 v3.0 扩展类，92 为路由桥接，294..=320 为 v3.1 原生 HTTP/2 gRPC 扩展与自动挂载钩子，321..=324 为 v3.2 OpenAPI 与 Redis 分布式 Session/限流）。
+//! 命令注册表（0..=324，槽位 0..=24 兼容原版 internet.fne，25..=293 为 v3.0 扩展类，92 为路由桥接，294..=320 为 v3.1 原生 HTTP/2 gRPC 扩展与自动挂载钩子，321..=324 为 v3.2 OpenAPI 与 Redis 分布式 Session/限流）。
 
 #[macro_export]
 macro_rules! define_arc_lifecycle {

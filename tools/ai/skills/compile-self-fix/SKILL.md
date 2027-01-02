@@ -12,7 +12,7 @@ description: 易镜 IDE 编译器（ide_code_compiler）与 easycl check 常见�
 ## 一、四步排查修复流程
 
 1. **读懂定位**：提取每条诊断的 `code`、所属程序集/子程序、`line` 与 `message`。
-2. **先查真源再改**：若涉及未知命令、参数不匹配、未知类型或事件签名，立即调 `search_sdk` 或 `read_assembly` 核对，**禁止盲目反复试错**。
+2. **先查定义再改**：若涉及未知命令、参数不匹配、未知类型或事件签名，立即调 `search_sdk` 或 `read_assembly` 核对，**禁止盲目反复试错**。
 3. **精准修补**：优先用 `edit_assembly`（`upsert_subprogram`）、`edit_declarations`、`ensure_support_library` 或 `update_universal_ui` 精准修复根因。
 4. **复验归零**：重新调用 `check_project`，确认 **0 错误**，并将可消除的 `W2001` / `D1011` / `D1005` 警告一并清零后再向用户汇报。
 
@@ -61,7 +61,7 @@ description: 易镜 IDE 编译器（ide_code_compiler）与 easycl check 常见�
    - `UniversalApp` 不可含 Win32 窗体，`WinForm` 不可含 AlGUI 窗口/页面。通过 `get_project_overview` 确认工程类型后再选对应 UI 工具。
 4. **全平台 `initialPage` 循环引用**：
    - 表现：报错 `初始页面循环引用：A → B → A`。
-   - 修复：检查各 `page_host` 的 `initialPage`，确保初始挂载链路为有向无环图。
+   - 修复：检查各 `page_host` 的 `initialPage`，确保初始页面挂载关系为有向无环图。
 
 ---
 

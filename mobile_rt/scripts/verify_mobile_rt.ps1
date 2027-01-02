@@ -6,16 +6,17 @@
       1. Rust unit tests (cargo test) with strict RUSTFLAGS="-D warnings" across
          miniert, compiler, bindgen, and edk_bridge.
       2. Spec JSON validation (mobile_core.json, mobile_stdlib.json, ebind_schema.json,
-         project_templates.json) plus openeasy-mobilec inspect/check/compile on ALL 4
+         project_templates.json) plus openeasy-mobilec inspect/check/compile on ALL 5
          mobile examples:
            - examples/<checkin>/main.e.txt (single-file shorthand)
-           - examples/<posturelab>/<posturelab>.eproj (canonical e26 *.win.ez + *.ui.ez)
+           - examples/<posturelab>/<posturelab>.eproj (canonical easy *.win.ez + *.ui.ez)
            - examples/<binddemo>/<binddemo>.eproj (external AAR/HAR zero-reflection direct call)
-           - examples/<foundation>/<foundation>.eproj (Phase 4 foundation integration suite)
+           - examples/<foundation>/<foundation>.eproj (mobile runtime integration suite)
+           - examples/<starter>/<starter>.eproj (frosted glass starter demo)
       3. openeasy-bindgen verification on mobile_rt/harmony (HAR) and a real cached
          Android .aar from the local Gradle cache (unless -SkipBindgenAar).
       4. Node.js HarmonyOS verification (verify_core.mjs + verify_generated_ets.mjs across
-         ALL 4 compiler-emitted GeneratedMobileApp.ets pages, including foundation).
+         ALL 5 compiler-emitted GeneratedMobileApp.ets pages, including foundation & starter).
       5. Android Gradle unit tests & Debug APK builds (:core, :stdlib, :generated-app,
          :posturelab-easy, :demo-app) unless -SkipAndroidBuild.
 
@@ -53,21 +54,52 @@ $RepoRoot     = Split-Path -Parent $MobileRtRoot
 
 # Construct non-ASCII example paths via Unicode code points so the script parses
 # identically under Windows PowerShell 5.1 (CP936/ANSI default) and PowerShell 7+.
-$CheckinDirName    = -join [char[]]@(0x4F53, 0x6001, 0x6253, 0x5361, 0x52A9, 0x624B)
-$CheckinFileName   = (-join [char[]]@(0x4E3B, 0x7A0B, 0x5E8F)) + ".e.txt"
-$PostureLabName    = -join [char[]]@(0x6613, 0x955C, 0x4F53, 0x6001, 0x5B9E, 0x9A8C, 0x5BA4)
-$BindDemoName      = -join [char[]]@(0x5916, 0x90E8, 0x5E93, 0x76F4, 0x8C03, 0x6F14, 0x793A)
-$FoundationName    = -join [char[]]@(0x5E95, 0x5EA7, 0x80FD, 0x529B, 0x7EFC, 0x5408, 0x6D4B, 0x8BD5)
+$CheckinDirName       = -join [char[]]@(0x4F53, 0x6001, 0x6253, 0x5361, 0x52A9, 0x624B)
+$CheckinFileName      = $CheckinDirName + ".eproj"
+$PostureLabName       = -join [char[]]@(0x6613, 0x955C, 0x4F53, 0x6001, 0x5B9E, 0x9A8C, 0x5BA4)
+$BindDemoName         = -join [char[]]@(0x5916, 0x90E8, 0x5E93, 0x76F4, 0x8C03, 0x6F14, 0x793A)
+$FoundationNameNew    = -join [char[]]@(0x79FB, 0x52A8, 0x8FD0, 0x884C, 0x65F6, 0x7EFC, 0x5408, 0x6D4B, 0x8BD5)
+$FoundationNameLegacy = -join [char[]]@(0x5E95, 0x5EA7, 0x80FD, 0x529B, 0x7EFC, 0x5408, 0x6D4B, 0x8BD5)
+$StarterNameNew       = -join [char[]]@(0x6BDB, 0x73BB, 0x7483, 0x8D77, 0x6B65, 0x6F14, 0x793A)
+$StarterNameLegacy    = -join [char[]]@(0x6DB2, 0x6001, 0x73BB, 0x7483, 0x8D77, 0x6B65, 0x6F14, 0x793A)
 
 $ExamplesRoot      = Join-Path $MobileRtRoot "examples"
+
+function Resolve-ExampleProject {
+    param(
+        [Parameter(Mandatory = $true)][string]$PrimaryName,
+        [Parameter(Mandatory = $true)][string]$LegacyName
+    )
+    foreach ($candidateName in @($PrimaryName, $LegacyName)) {
+        $candDir = Join-Path $ExamplesRoot $candidateName
+        if (Test-Path -LiteralPath $candDir) {
+            $exactProj = Join-Path $candDir ($candidateName + ".eproj")
+            if (Test-Path -LiteralPath $exactProj) {
+                return @{ Name = $candidateName; Dir = $candDir; Project = $exactProj }
+            }
+            $anyProj = Get-ChildItem -LiteralPath $candDir -Filter "*.eproj" -File -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+            if ($null -ne $anyProj) {
+                return @{ Name = $candidateName; Dir = $candDir; Project = $anyProj.FullName }
+            }
+        }
+    }
+    $fallbackDir = Join-Path $ExamplesRoot $PrimaryName
+    return @{ Name = $PrimaryName; Dir = $fallbackDir; Project = (Join-Path $fallbackDir ($PrimaryName + ".eproj")) }
+}
+
 $CheckinDir        = Join-Path $ExamplesRoot $CheckinDirName
 $CheckinSource     = Join-Path $CheckinDir $CheckinFileName
 $PostureLabDir     = Join-Path $ExamplesRoot $PostureLabName
 $PostureLabProject = Join-Path $PostureLabDir ($PostureLabName + ".eproj")
 $BindDemoDir       = Join-Path $ExamplesRoot $BindDemoName
 $BindDemoProject   = Join-Path $BindDemoDir ($BindDemoName + ".eproj")
-$FoundationDir     = Join-Path $ExamplesRoot $FoundationName
-$FoundationProject = Join-Path $FoundationDir ($FoundationName + ".eproj")
+$FoundationResolved = Resolve-ExampleProject -PrimaryName $FoundationNameNew -LegacyName $FoundationNameLegacy
+$FoundationDir      = $FoundationResolved.Dir
+$FoundationProject  = $FoundationResolved.Project
+$StarterResolved    = Resolve-ExampleProject -PrimaryName $StarterNameNew -LegacyName $StarterNameLegacy
+$StarterDir         = $StarterResolved.Dir
+$StarterProject     = $StarterResolved.Project
 
 $CoreSpecPath      = Join-Path $MobileRtRoot "spec\mobile_core.json"
 $StdlibSpecPath    = Join-Path $MobileRtRoot "spec\mobile_stdlib.json"
@@ -84,6 +116,9 @@ $BindDemoHarmonyOut   = Join-Path $BindDemoOutRoot "harmony"
 $FoundationOutRoot    = Join-Path $MobileRtRoot "target\verify_foundation"
 $FoundationAndroidOut = Join-Path $FoundationOutRoot "android"
 $FoundationHarmonyOut = Join-Path $FoundationOutRoot "harmony"
+$StarterOutRoot       = Join-Path $MobileRtRoot "target\verify_starter"
+$StarterAndroidOut    = Join-Path $StarterOutRoot "android"
+$StarterHarmonyOut    = Join-Path $StarterOutRoot "harmony"
 
 $BindgenOutRoot = Join-Path $MobileRtRoot "target\verify_bindgen"
 $HarmonyRoot    = Join-Path $MobileRtRoot "harmony"
@@ -394,6 +429,9 @@ try {
         if (Test-Path $FoundationOutRoot) {
             Remove-Item -Recurse -Force $FoundationOutRoot
         }
+        if (Test-Path $StarterOutRoot) {
+            Remove-Item -Recurse -Force $StarterOutRoot
+        }
 
         $compileTargets = @(
             @{
@@ -423,6 +461,13 @@ try {
                 AndroidOut = $FoundationAndroidOut
                 HarmonyOut = $FoundationHarmonyOut
                 RunInspect = $true
+            },
+            @{
+                Id         = "starter"
+                Input      = $StarterProject
+                AndroidOut = $StarterAndroidOut
+                HarmonyOut = $StarterHarmonyOut
+                RunInspect = $true
             }
         )
 
@@ -434,7 +479,7 @@ try {
                 throw "Mobile example input not found ($($target.Id)): $($target.Input)"
             }
 
-            # 2a. Optional e26 project metadata inspection
+            # 2a. Optional Easy project metadata inspection
             if ($target.RunInspect) {
                 $inspectJson = Invoke-CheckedUtf8Output -FilePath $mobilec `
                     -Arguments @("inspect", $target.Input) `
@@ -491,7 +536,7 @@ try {
             $emittedSummaries.Add(("{0}({1:N0}/{2:N0}B)" -f $target.Id, $ktSize, $etsSize))
         }
 
-        return ("4/4 specs + 4/4 examples compiled: " + ($emittedSummaries -join ", "))
+        return ("4/4 specs + 5/5 examples compiled: " + ($emittedSummaries -join ", "))
     }
 
     # -------------------------------------------------------------------------

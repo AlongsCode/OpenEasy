@@ -1,7 +1,9 @@
 #include "ide_selftest_common.hpp"
+#include "dialogs_assets.h"
 #include "ec_core/ec_formatter.h"
+#include "ide_resource_preview.hpp"
 #include "ide_core/ide_build_service.hpp"
-#include "ide_core/ide_debug_session.hpp"
+#include "debug/debug_subsystem.hpp"
 #include "ide_core/ide_text_utils.hpp"
 #include <cstdio>
 
@@ -257,8 +259,9 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
     if (ctx.has_windows_designer && app.fne_host.live_units().size() >= 4u) {
         select_doc_tab(app, 0);
         auto find_row = [&](std::string_view n) -> int32_t {
-            for (size_t i = 0; i < app.live_prop_bindings.size(); ++i)
-                if (app.live_prop_bindings[i].item.name == n) return static_cast<int32_t>(i);
+            const auto& bindings = ensure_designer_subsystem(app).live_prop_bindings;
+            for (size_t i = 0; i < bindings.size(); ++i)
+                if (bindings[i].item.name == n) return static_cast<int32_t>(i);
             return -1;
         };
         auto find_prop = [&](size_t u, std::string_view n, FnePropertyItem& out) {
@@ -364,23 +367,24 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
 
     // 调试面板（诊断监控环形缓冲 + 调用栈/变量/监视 + 表达式求值）
     {
+        auto& dbg = ensure_debug_subsystem(app);
         reset_debug_telemetry(app, 4242u, true);
         for (int i = 0; i < 60; ++i) push_debug_telemetry_sample(app, 12.0f + float((i * 7) % 65), 24.0f + i * 0.5f, 0.5f);
-        const bool tel_ok = app.debug_telemetry.count == kTelemetryCapacity && app.debug_telemetry.peak_cpu >= 74.0f;
+        const bool tel_ok = dbg.telemetry.count == kTelemetryCapacity && dbg.telemetry.peak_cpu >= 74.0f;
         set_debug_telemetry_hover_sample(app, 0, 24);
         finish_debug_telemetry_session(app);
         reset_debug_telemetry(app);
 
-        app.debug_frames = {{0x04010002u, 0x10u, 0x19FF20u, "计算和", "程序集1", 0}};
+        dbg.frames = {{0x04010002u, 0x10u, 0x19FF20u, "计算和", "程序集1", 0}};
         refresh_debug_stack_panel(app);
         add_debug_watch_expr(app, "12 + 30");
         add_debug_watch_expr(app, "12 + 30");
         std::string et, ev;
-        req(tel_ok && app.debug_telemetry.count == 0u && algui_list_view_row_count(app.stk_list) == 1 &&
-            app.debug_watches.size() == 1u && evaluate_live_debug_expr(app, "12 + 30", et, ev) && ev == "42",
+        req(tel_ok && dbg.telemetry.count == 0u && algui_list_view_row_count(dbg.stk_list) == 1 &&
+            dbg.watches.size() == 1u && evaluate_live_debug_expr(app, "12 + 30", et, ev) && ev == "42",
             "诊断监控环形缓冲、调试面板与离线表达式求值");
-        app.debug_frames.clear();
-        app.debug_watches.clear();
+        dbg.frames.clear();
+        dbg.watches.clear();
         refresh_debug_stack_panel(app);
         refresh_debug_watches_panel(app);
     }
@@ -706,6 +710,132 @@ void run_selftest_workspace_panels(IdeSelfTestContext& ctx) {
         }
         req(closed_remap_ok && multi_tab_dedup_ok,
             "未打开代码页诊断整页行号换算、文案行号对齐及多页签实时检查防重复泄漏");
+    }
+
+    // 无基类私有类 .类 表头加载到 AlGUI 编辑器 + 左侧程序树资源悬停/单击预览与三类载荷识别
+    {
+        auto saved_raw = app.project_doc.raw;
+        const int32_t prev_sel = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
+
+        // 1) 无基类私有类经 ec_formatter 输出 `.类 驱动类` 后在 AlGUI 中直接解析为 ALGUI_CODE_DECL_CLASS
+        const size_t cls_i = core::insert_new_assembly(app.project_doc.raw, true, "驱动类");
+        app.project_doc.raw.program.assemblies[cls_i].name = "驱动类";
+        const std::string cls_src = ec::core::format_assembly_source(app.project_doc.raw, cls_i, &app.sdk_meta);
+        const std::string cls_key = "code:asm:" + std::to_string(cls_i);
+        alg_widget cls_ed = open_or_focus_code_tab(
+            app, cls_key, "驱动类", CompIcon::CodeFile, cls_src, static_cast<int32_t>(cls_i));
+        bool class_decl_ok = cls_src.starts_with(".类 驱动类\n") && cls_ed != 0;
+        if (cls_ed) {
+            bool found_class_row = false;
+            const int32_t rc = algui_code_editor_row_count(cls_ed);
+            for (int32_t r = 0; r < rc; ++r) {
+                if (algui_code_editor_row_decl_kind(cls_ed, r) == ALGUI_CODE_DECL_CLASS) {
+                    const char* cname = algui_code_editor_cell_text(cls_ed, r, 0);
+                    if (cname && std::string_view(cname) == "驱动类") {
+                        found_class_row = true;
+                        break;
+                    }
+                }
+            }
+            class_decl_ok = class_decl_ok && found_class_row;
+        }
+        for (size_t i = 0; i < app.doc_list.size(); ++i) {
+            if (app.doc_list[i].key == cls_key) {
+                (void)close_doc_tab_at(app, static_cast<int32_t>(i));
+                break;
+            }
+        }
+        req(class_decl_ok, "无基类私有类 .类 表头在 AlGUI 代码编辑器中渲染为类模块表");
+
+        // 2) 三类资源载荷魔数识别（BMP/PNG 图片、WAV 音频、Windows PE/SYS + ZIP + JSON 二进制/文本）
+        std::vector<uint8_t> bmp_1x1(58u, 0u);
+        bmp_1x1[0] = 'B'; bmp_1x1[1] = 'M'; bmp_1x1[2] = 58u; bmp_1x1[10] = 54u;
+        bmp_1x1[14] = 40u; bmp_1x1[18] = 1u; bmp_1x1[22] = 1u; bmp_1x1[26] = 1u;
+        bmp_1x1[28] = 24u; bmp_1x1[34] = 4u; bmp_1x1[56] = 0xFFu;
+        const std::vector<uint8_t> png_hdr = {
+            0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au,
+            0x00u, 0x00u, 0x00u, 0x0Du, 'I', 'H', 'D', 'R',
+            0x00u, 0x00u, 0x00u, 64u, 0x00u, 0x00u, 0x00u, 32u,
+        };
+        std::vector<uint8_t> wav_44(44u, 0u);
+        std::memcpy(wav_44.data(), "RIFF\x24\x00\x00\x00WAVEfmt ", 16u);
+        wav_44[16] = 16u; wav_44[20] = 1u; wav_44[22] = 2u;
+        wav_44[24] = 0x44u; wav_44[25] = 0xACu; // 44100 Hz
+        wav_44[34] = 16u;
+        std::memcpy(wav_44.data() + 36u, "data\x00\x00\x00\x00", 8u);
+        std::vector<uint8_t> pe_sys(160u, 0u);
+        pe_sys[0] = 'M'; pe_sys[1] = 'Z'; pe_sys[0x3Cu] = 0x40u;
+        std::memcpy(pe_sys.data() + 0x40u, "PE\0\0", 4u);
+        pe_sys[0x44u] = 0x64u; pe_sys[0x45u] = 0x86u; // x64
+        pe_sys[0x54u] = 70u;                           // opt header size
+        pe_sys[0x58u] = 0x0Bu; pe_sys[0x59u] = 0x02u; // PE32+
+        pe_sys[0x9Cu] = 1u;                            // Native subsystem (.sys)
+        const std::vector<uint8_t> zip_hdr = {'P', 'K', 0x03u, 0x04u, 20u, 0u, 0u, 0u, 8u, 0u};
+        const std::string json_txt = "{\"driver\":\"ok\",\"ver\":2}";
+        const std::span<const uint8_t> json_span(
+            reinterpret_cast<const uint8_t*>(json_txt.data()), json_txt.size());
+
+        const auto s_png = inspect_binary_resource_payload(1u, "标志", edk::ids::ResourceKind::Picture, false, "", png_hdr);
+        const auto s_wav = inspect_binary_resource_payload(2u, "提示音", edk::ids::ResourceKind::Sound, false, "", wav_44);
+        const auto s_sys = inspect_binary_resource_payload(3u, "内核驱动", edk::ids::ResourceKind::Picture, true, "备注", pe_sys);
+        const auto s_zip = inspect_binary_resource_payload(4u, "资源包", edk::ids::ResourceKind::Picture, false, "", zip_hdr);
+        const auto s_jsn = inspect_binary_resource_payload(5u, "配置", edk::ids::ResourceKind::Picture, false, "", json_span);
+
+        const bool inspect_ok =
+            s_png.category == ResourcePayloadCategory::Image && s_png.format_tag == "PNG" &&
+            s_png.image_width == 64 && s_png.image_height == 32 && !s_png.md5_prefix.empty() &&
+            s_wav.category == ResourcePayloadCategory::Audio && s_wav.format_tag == "WAV" &&
+            s_wav.action_hint.contains("试听/属性") &&
+            s_sys.category == ResourcePayloadCategory::Binary && s_sys.format_tag == "PE/SYS" &&
+            s_sys.format_detail.contains("驱动") && s_sys.hex_lines.size() == 2u &&
+            s_zip.category == ResourcePayloadCategory::Binary && s_zip.format_tag == "ZIP" &&
+            s_jsn.category == ResourcePayloadCategory::Text && s_jsn.format_tag == "JSON" &&
+            !s_jsn.text_excerpt.empty();
+
+        // 3) 左侧程序树资源悬停浮窗与单击预览条实测
+        core::BinaryResourceItem pic_item;
+        pic_item.kind = edk::ids::ResourceKind::Picture;
+        pic_item.name = "自检图标";
+        pic_item.data = bmp_1x1;
+        uint32_t pic_res_id = 0u;
+        std::string res_err;
+        const bool added_pic = core::upsert_binary_resource(app.project_doc.raw, pic_item, pic_res_id, res_err);
+        auto& grp = app.project_doc.raw.editFilter.groups.emplace_back();
+        grp.index = 1u;
+        grp.parentIndex = 0u;
+        grp.name = "自检资源目录";
+        grp.memberIds.push_back(pic_res_id);
+        populate_program_tree(app);
+
+        int32_t pic_node = -1;
+        for (size_t ni = 0; ni < app.prog_model.nodes.size(); ++ni) {
+            const auto& nd = app.prog_model.nodes[ni];
+            if (nd.node_kind == TreeNodeKind::PicResource && nd.res_id == pic_res_id) {
+                pic_node = static_cast<int32_t>(ni);
+                break;
+            }
+        }
+        const bool hover_shown = added_pic && pic_node >= 0 &&
+            show_prog_tree_resource_hover_preview_for_node(app, pic_node) &&
+            is_prog_tree_resource_hover_preview_visible(app);
+        hide_prog_tree_resource_hover_preview(app);
+        const bool hover_hidden = !is_prog_tree_resource_hover_preview_visible(app);
+
+        show_prog_tree_resource_click_preview(app, pic_res_id, /*activate_hint_tab=*/true);
+        const bool click_shown = is_prog_tree_resource_strip_visible(app) &&
+            app.hint_raw_text.contains("自检图标") &&
+            app.hint_raw_text.contains("BMP") &&
+            app.hint_raw_text.contains("MD5");
+        clear_prog_tree_resource_preview_cache(app);
+        const bool click_hidden = !is_prog_tree_resource_strip_visible(app);
+
+        app.project_doc.raw = std::move(saved_raw);
+        populate_program_tree(app);
+        if (prev_sel >= 0 && prev_sel < static_cast<int32_t>(app.doc_list.size())) {
+            select_doc_tab(app, prev_sel);
+        }
+        req(inspect_ok && hover_shown && hover_hidden && click_shown && click_hidden,
+            "左侧程序树资源三类载荷魔数识别与悬停浮窗/单击预览条联动");
     }
 }
 

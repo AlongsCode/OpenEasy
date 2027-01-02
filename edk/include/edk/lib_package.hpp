@@ -339,8 +339,8 @@ inline constexpr std::string_view kMetaFileName   = "lib.meta.json";
                 const fs::path m = pkg / utf8_to_path(kMetaFileName);
                 if (fs::is_regular_file(m, ec) && !ec) return m;
             }
-            const fs::path sidecar = root_or_binary / utf8_to_path(clean + ".meta.json");
-            if (fs::is_regular_file(sidecar, ec) && !ec) return sidecar;
+            const fs::path named_meta = root_or_binary / utf8_to_path(clean + ".meta.json");
+            if (fs::is_regular_file(named_meta, ec) && !ec) return named_meta;
         }
         const fs::path direct = root_or_binary / utf8_to_path(kMetaFileName);
         if (fs::is_regular_file(direct, ec) && !ec) return direct;
@@ -360,7 +360,7 @@ inline constexpr std::string_view kMetaFileName   = "lib.meta.json";
         if (fs::is_regular_file(pkg_meta, ec) && !ec) return pkg_meta;
     }
 
-    // 2. Same-dir sidecar `<dir>/<stem>.meta.json` or `<dir>/lib.meta.json`
+    // 2. Same-dir metadata file `<dir>/<stem>.meta.json` or `<dir>/lib.meta.json`
     if (!clean.empty()) {
         const fs::path named = dir / utf8_to_path(clean + ".meta.json");
         if (fs::is_regular_file(named, ec) && !ec) return named;

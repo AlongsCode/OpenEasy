@@ -13,7 +13,7 @@ edk::edk_raw_cmd! {
 
 fn fn_async_spawn_impl(ret: *mut MDataInf, args: &[MDataInf]) {
     // 正常情况下由 easycl 编译器直接降级为协程启动/线程池派发；
-    // 若动态直调且传入的本身就是已创建的任务句柄（长整数型），直接透传返回。
+    // 若动态直调且传入的本身就是已创建的任务句柄（长整数型），直接原样返回。
     if let Some(a0) = args.first() {
         let slot = value::copy_slot(a0);
         let base = slot.dt_data_type & !DT_IS_VAR;

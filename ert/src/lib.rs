@@ -1,4 +1,4 @@
-//! 支持库入口与元数据注册（动态 .fne 与静态 _static.lib 同源编译）。
+//! 支持库入口与元数据注册（构建动态 .fne 与静态 _static.lib）。
 
 pub mod commands;
 pub mod constants;
@@ -16,7 +16,10 @@ mod reserved;
 #[cfg(any(feature = "ert", feature = "win32-provider"))]
 mod window_service_abi;
 #[cfg(feature = "win32-provider")]
-include!("../../thirdrt/win32/src/registry.rs");
+#[path = "../../thirdrt/win32/src/registry.rs"]
+mod win32_registry;
+#[cfg(feature = "win32-provider")]
+pub use win32_registry::*;
 
 #[cfg(not(any(feature = "ert", feature = "win32-provider")))]
 fn krnln_on_notify(
@@ -87,7 +90,12 @@ edk::edk_scaffold_library! {
 }
 
 #[cfg(feature = "ert")]
-include!("ert/registry.rs");
+#[path = "ert/registry.rs"]
+mod ert_registry;
+#[cfg(feature = "ert")]
+pub use ert_registry::*;
+#[cfg(all(feature = "ert", test))]
+pub(crate) use ert_registry::ANDROID_EXCLUDED_SLOTS;
 
 #[cfg(test)]
 pub(crate) static TEST_HOST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

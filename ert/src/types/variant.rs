@@ -57,16 +57,12 @@ pub const TYPE_INFO: LibDataTypeInfo = LibDataTypeInfo {
     element_begin: ELEMENTS.as_ptr(),
 };
 
-#[allow(dead_code)]
-pub(crate) const TYPE_FONT: DataType = 0x0001_0004;
-#[allow(dead_code)]
-pub(crate) const TYPE_COM_OBJECT: DataType = 0x0001_0030;
-#[allow(dead_code)]
-pub(crate) const TYPE_VARIANT: DataType = 0x0001_0031;
+use crate::types::type_ids::{CORE_LIB_TYPE_BASE, DTP_COM_OBJECT, DTP_VARIANT};
+
 #[allow(dead_code)]
 pub(crate) const MIN_OLE_DATE: f64 = -657_434.0; // 100-01-01 00:00:00
 
-/// Resolves a core/Win32 built-in `DataType` (`TYPE_COM_OBJECT`, `TYPE_VARIANT`, `TYPE_FONT`)
+/// Resolves a core/Win32 built-in `DataType` (`DTP_COM_OBJECT`, `DTP_VARIANT`, `DTP_FONT`)
 /// to its active runtime library slot (e.g. `0x0003_0030` under ERT + Win32, or `0x0001_0030`
 /// in legacy monolithic `krnln`), working on both the UI thread and background threads.
 #[inline]
@@ -83,7 +79,7 @@ pub(crate) fn resolved_win32_type(base_dt: DataType) -> DataType {
 }
 
 /// Checks whether `dt` matches a core or Win32-provider built-in type (`base_dt` with slot 1,
-/// e.g. `TYPE_COM_OBJECT` or `TYPE_VARIANT`), accepting both legacy `0x0001_xxxx` and the
+/// e.g. `DTP_COM_OBJECT` or `DTP_VARIANT`), accepting both legacy `0x0001_xxxx` and the
 /// active Win32-provider library slot `0xN00xx` without falsely matching third-party libraries.
 #[inline]
 #[allow(dead_code)]
@@ -114,13 +110,13 @@ pub(crate) fn is_win32_builtin_type(dt: DataType, base_dt: DataType) -> bool {
 #[inline]
 #[allow(dead_code)]
 pub(crate) fn is_com_object_type(dt: DataType) -> bool {
-    is_win32_builtin_type(dt, TYPE_COM_OBJECT)
+    is_win32_builtin_type(dt, DTP_COM_OBJECT)
 }
 
 #[inline]
 #[allow(dead_code)]
 pub(crate) fn is_variant_type(dt: DataType) -> bool {
-    is_win32_builtin_type(dt, TYPE_VARIANT)
+    is_win32_builtin_type(dt, DTP_VARIANT)
 }
 
 // 1. C ABI Bindings to `krnln_com_variant.lib` (`native/com_variant/com_variant_capi.h`)
@@ -194,7 +190,7 @@ pub(crate) mod ffi {
         >,
     }
 
-    // Compile-time ABI layout lock against `com_variant_capi.h` & `records.inc`.
+    // Compile-time ABI layout lock against `com_variant_capi.h` & `records.cpp`.
     const _: () = {
         assert!(size_of::<EasyComObjectStorage>() == 2 * size_of::<usize>());
         assert!(size_of::<EasyVariantStorage>() == 4 * size_of::<usize>());
@@ -313,13 +309,13 @@ unsafe extern "C" fn host_krnl_free(p: *mut c_void) {
 
 #[cfg(windows)]
 unsafe extern "C" fn host_resolve_win32_type(ordinal: u16) -> u32 {
-    std::panic::catch_unwind(|| resolved_win32_type(0x0001_0000 | (ordinal as u32)))
-        .unwrap_or(0x0001_0000 | (ordinal as u32))
+    let base = CORE_LIB_TYPE_BASE | (ordinal as u32);
+    std::panic::catch_unwind(|| resolved_win32_type(base)).unwrap_or(base)
 }
 
 #[cfg(windows)]
 unsafe extern "C" fn host_is_win32_type(dt: u32, ordinal: u16) -> i32 {
-    let base = 0x0001_0000 | (ordinal as u32);
+    let base = CORE_LIB_TYPE_BASE | (ordinal as u32);
     let matched = std::panic::catch_unwind(|| is_win32_builtin_type(dt, base))
         .unwrap_or(dt == base);
     i32::from(matched)

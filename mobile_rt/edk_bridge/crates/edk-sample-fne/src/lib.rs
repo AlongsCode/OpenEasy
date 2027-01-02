@@ -105,6 +105,34 @@ pub(crate) fn host_report_err_cstr(nul_terminated_utf8: &'static [u8]) {
     let _ = notify_sys(NRS_RUNTIME_ERR, nul_terminated_utf8.as_ptr() as usize, 0);
 }
 
+#[inline]
+pub(crate) fn catch_ffi_or<T, F>(fallback: T, f: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+#[inline]
+pub(crate) unsafe fn catch_edk_cmd<F>(
+    ret_data: *mut MDataInf,
+    panic_msg: &'static [u8],
+    f: F,
+) where
+    F: FnOnce(),
+{
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if !ret_data.is_null() {
+                ptr::write_unaligned(ret_data, MDataInf::zeroed());
+            }
+            if is_host_bound() {
+                host_report_err_cstr(panic_msg);
+            }
+        }));
+    }
+}
+
 // ============================================================================
 // Static Library Metadata & Command Table
 // ============================================================================
@@ -192,7 +220,7 @@ pub fn descriptor() -> &'static EdkLibDescriptor {
 #[no_mangle]
 #[allow(non_snake_case)]
 pub unsafe extern "C" fn NotifyLib(msg: i32, param1: usize, _param2: usize) -> usize {
-    match msg {
+    catch_ffi_or(NR_ERR, || match msg {
         NL_SYS_NOTIFY_FUNCTION => {
             if param1 == 0 {
                 return NR_ERR;
@@ -207,25 +235,27 @@ pub unsafe extern "C" fn NotifyLib(msg: i32, param1: usize, _param2: usize) -> u
             NR_OK
         }
         _ => NR_OK,
-    }
+    })
 }
 
 /// Standard EDK entry point returning the library's compact C-ABI descriptor.
 #[no_mangle]
 #[allow(non_snake_case)]
 pub extern "C" fn GetNewInf() -> *const EdkLibDescriptor {
-    &SAMPLE_LIB_DESCRIPTOR as *const EdkLibDescriptor
+    catch_ffi_or(ptr::null(), || {
+        &SAMPLE_LIB_DESCRIPTOR as *const EdkLibDescriptor
+    })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use core::ffi::CStr;
     use std::ffi::CString;
     use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
 
-    static SAMPLE_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static SAMPLE_TEST_LOCK: Mutex<()> = Mutex::new(());
     static MOCK_ERR_RECORDED: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" fn mock_non_utf8_host(
@@ -305,6 +335,57 @@ mod tests {
             edk_cmd_pack_record_bin(&mut ret, 2, args.as_mut_ptr());
             assert_eq!({ ret.dt_data_type }, SDT_NULL);
             assert!(MOCK_ERR_RECORDED.load(Ordering::SeqCst));
+            assert_eq!(NotifyLib(NL_FREE_LIB_DATA, 0, 0), NR_OK);
+        }
+    }
+
+    #[test]
+    fn test_edk_sample_ffi_boundary_guards_and_panic_isolation() {
+        let _guard = SAMPLE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        MOCK_ERR_RECORDED.store(false, Ordering::SeqCst);
+
+        // 1. catch_ffi_or isolates panics and returns fallback
+        assert_eq!(catch_ffi_or(NR_ERR, || panic!("notify panic")), NR_ERR);
+        assert!(catch_ffi_or(ptr::null::<EdkLibDescriptor>(), || {
+            panic!("get_new_inf panic")
+        })
+        .is_null());
+
+        unsafe {
+            // 2. Null ret_data / null arg_inf / negative arg_count are safe no-ops
+            edk_cmd_reverse_utf8(ptr::null_mut(), 0, ptr::null_mut());
+            edk_cmd_join_grow_text(ptr::null_mut(), -1, ptr::null_mut());
+            edk_cmd_pack_record_bin(ptr::null_mut(), i32::MIN, ptr::null_mut());
+
+            let mut ret = MDataInf::from_int(123);
+            edk_cmd_reverse_utf8(&mut ret, -5, ptr::null_mut());
+            assert_eq!({ ret.dt_data_type }, SDT_NULL);
+
+            // 3. catch_edk_cmd resets ret_data to SDT_NULL and reports error on panic
+            assert_eq!(
+                NotifyLib(
+                    NL_SYS_NOTIFY_FUNCTION,
+                    mock_non_utf8_host as *const () as usize,
+                    0
+                ),
+                NR_OK
+            );
+            let mut panic_ret = MDataInf::from_int(999);
+            catch_edk_cmd(
+                &mut panic_ret,
+                b"NAS_GET_LANG_ID: simulated panic in command\0",
+                || panic!("simulated command panic"),
+            );
+            assert_eq!({ panic_ret.dt_data_type }, SDT_NULL);
+            assert!(MOCK_ERR_RECORDED.load(Ordering::SeqCst));
+
+            // 4. Invalid UTF-8 in SDT_TEXT argument fails gracefully without panicking
+            let bad_utf8: [u8; 3] = [0xFF, 0xFE, 0x00];
+            let mut bad_arg = [MDataInf::from_text(bad_utf8.as_ptr() as *mut c_char)];
+            let mut utf8_ret = MDataInf::from_int(1);
+            edk_cmd_reverse_utf8(&mut utf8_ret, 1, bad_arg.as_mut_ptr());
+            assert_eq!({ utf8_ret.dt_data_type }, SDT_NULL);
+
             assert_eq!(NotifyLib(NL_FREE_LIB_DATA, 0, 0), NR_OK);
         }
     }

@@ -1,6 +1,6 @@
 # easy_migrate
 
-将旧版 `krnln` 易语言工程转换成使用 ERT 的独立副本（`convert`）或 `e26` 文本工程（`to-ez`），原工程和已有输出均不会被覆盖。
+将旧版 `krnln` 易语言工程转换成使用 ERT 的独立副本（`convert`）或 `Easy` 文本工程（`to-ez`），原工程和已有输出均不会被覆盖。
 
 ## 常用命令
 
@@ -28,5 +28,5 @@ chcp 65001 > $null
 cmake --fresh -S tools/easy_migrate -B tools/easy_migrate/build-x86 -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build tools/easy_migrate/build-x86 --target easy_migrate easy_migrate_test
 .\tools\easy_migrate\build-x86\easy_migrate_test.exe --unit-test
-python tools/easy_migrate/smoke.py --legacy-dir bin/ToBeDel --target-dir bin/libs --host ide_algui/build-x86/easy_fne_host32.exe
+python tools/easy_migrate/basic_test.py --legacy-dir bin/ToBeDel --target-dir bin/libs --host ide_algui/build-x86/easy_fne_host32.exe
 ```

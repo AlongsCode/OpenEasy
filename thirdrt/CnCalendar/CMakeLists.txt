@@ -5,7 +5,7 @@ set(EDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../edk/include" CACHE PATH "
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
     # Only the global date algorithms are portable. Do not link the two controls.
     file(GLOB calculations CONFIGURE_DEPENDS "commands/fn_Global_*.cpp")
-    add_library(edk_static STATIC library.cpp units/calendar_dates.cpp ${calculations})
+    add_library(edk_static STATIC library.cpp units/calendar_dates.cpp units/calendar_tables.cpp ${calculations})
     target_include_directories(edk_static PRIVATE "${EDK_INCLUDE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_definitions(edk_static PRIVATE __E_STATIC_LIB)
     target_compile_features(edk_static PRIVATE cxx_std_23)

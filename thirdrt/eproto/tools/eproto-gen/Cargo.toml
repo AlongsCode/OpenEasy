@@ -6,7 +6,7 @@ name = "eproto-gen"
 version = "1.0.0"
 edition = "2021"
 publish = false
-description = "Zero-dependency .proto -> OpenEasy e26 (.type.ez / .const.ez / .ez / .ec) code generator"
+description = "Zero-dependency .proto -> OpenEasy Easy (.type.ez / .const.ez / .ez / .ec) code generator"
 
 [[bin]]
 name = "eproto-gen"

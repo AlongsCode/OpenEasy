@@ -1,7 +1,8 @@
-// e26 (.eproj/.ez/.ui.ez) 工程加载、export-ez 往返、离线 lib.meta.json 与标准 libs/ 目录布局测试
+// Easy (.eproj/.ez/.ui.ez) 工程加载、export-ez 往返、历史 e26 清单兼容、离线 lib.meta.json 与标准 libs/ 目录布局测试
 
 #include <easy_lang/ez_compiler.hpp>
 #include <easy_lang/ez_project.hpp>
+#include <easy_libmeta/meta_abi_view.hpp>
 #include <easy_libmeta/meta_json_io.hpp>
 #include <edk/abi.hpp>
 #include <edk/platform.hpp>
@@ -15,6 +16,7 @@
 #include "easyc/project/ez_bridge.hpp"
 #include "easyc/project/support_library.hpp"
 #include "easyc/projection/input.hpp"
+#include "easyc/rt/offline_meta_loader.hpp"
 #include "easyc/rt/support_library_host.hpp"
 #include "easyc/semantics/checker.hpp"
 #include "easyc/util/text.hpp"
@@ -155,7 +157,7 @@ void TestMultiFileEzProjectCheck() {
     TempDir tmp("easycl_ez1");
     const fs::path manifest = tmp.path / easy_lang::utf8_to_fs_path("多文件测试.eproj");
     const fs::path mainEz = tmp.path / easy_lang::utf8_to_fs_path("src/启动程序集.ez");
-    CHECK(WriteFile(manifest, R"({"standard":"e26","name":"多文件测试","target":"WinConsole","libraries":["ert"]})"));
+    CHECK(WriteFile(manifest, R"({"standard":"easy","name":"多文件测试","target":"WinConsole","libraries":["ert"]})"));
     CHECK(WriteFile(tmp.path / easy_lang::utf8_to_fs_path("src/全局.global.ez"), ".版本 2\n.全局变量 全局计数, 整数型, 公开\n"));
     CHECK(WriteFile(tmp.path / easy_lang::utf8_to_fs_path("src/工具.cls.ez"),
                     ".版本 2\n.程序集 工具, , 公开\n.程序集变量 内部值, 整数型\n"
@@ -180,8 +182,15 @@ void TestMultiFileEzProjectCheck() {
         in.program = &loaded.project.program; in.resource = &loaded.project.resource;
         in.systemInfo = &loaded.project.system; in.userInfo = &loaded.project.user; in.sourceMap = &loaded.sourceMap;
         return std::pair{easyc::semantics::CheckProgram(
-            loaded.project.program, eobjparse::text::Charset::Utf8, &loaded.project.resource, &loaded.project.names,
-            nullptr, &loaded.project.packages, nullptr, {}, {}, &loaded.project.system, {}, &in, false, false, &idx),
+            loaded.project.program, eobjparse::text::Charset::Utf8,
+            {
+                .resource = &loaded.project.resource,
+                .savedNames = &loaded.project.names,
+                .packages = &loaded.project.packages,
+                .systemInfo = &loaded.project.system,
+                .compileInput = &in,
+                .sourceIndex = &idx,
+            }),
             std::pair{std::move(idx), std::move(loaded.sourceMap)}};
     };
     CHECK(runInProcess().first.ok());
@@ -223,7 +232,7 @@ void TestOfflineMetaAndCanonicalLibsLayout() {
     tbl.overrides.push_back({0u, 0u, 0u, 0u, tbl.lib_os});
     meta.platform_table = tbl;
 
-    // 缺失 .fne 文件时直接由旁车 meta.json 探测成功
+    // 缺失 .fne 文件时直接由离线元数据文件 meta.json 探测成功
     CHECK(easy_libmeta::save_library_meta_file(tmp.path / "harmony_sensor.meta.json", meta, true));
     const std::string fakeFne = easy_lang::fs_path_to_utf8(tmp.path / "harmony_sensor.fne");
     std::string err;
@@ -268,6 +277,41 @@ void TestOfflineMetaAndCanonicalLibsLayout() {
     const auto rep = easyc::project::InspectSupportLibraries(pm, easyc::config::PathToUtf8(libs), "",
         [](const std::string& p, std::string& e) { return easyc::rt::ProbeSupportLibrary(p, e); });
     CHECK(rep.probed && rep.Loaded() == 1 && fs::equivalent(easyc::config::Utf8ToPath(rep.libraries[0].resolvedPath), ertWin32, ec));
+
+    // 2b. 离线 MetaAbiView + arch_overrides["x64"] 加载与缺失元数据时明确中文诊断（零 LoadLibrary）
+    {
+        easy_libmeta::LibraryMeta ovMeta = meta;
+        ovMeta.file_stem = "netx";
+        ovMeta.guid = "11223344-5566-7788-99AA-BBCCDDEEFF00";
+        ovMeta.name = "网络扩展";
+        ovMeta.commands.front().return_type = edk::abi::sdt_int;
+        ovMeta.arch_overrides["x64"].commands.push_back({.index = 0, .return_type = edk::abi::sdt_int64, .args = {}});
+        CHECK(easy_libmeta::save_library_meta_file(libs / "netx" / "lib.meta.json", ovMeta, true));
+
+        easyc::rt::OfflineMetaResolveOptions ropts;
+        ropts.libraryDir = libs;
+        ropts.toolchainRoot = root;
+        ropts.fileName = "netx";
+        ropts.expectedGuid = ovMeta.guid;
+        easyc::rt::OfflineMetaLoadResult loaded;
+        CHECK(easyc::rt::LoadOfflineLibraryMeta(ropts, loaded) && loaded.fromDiskMeta);
+
+        const auto view32 = easy_libmeta::MetaAbiView::from_library_meta(loaded.meta, "x86");
+        const auto view64 = easy_libmeta::MetaAbiView::from_library_meta(loaded.meta, "x64");
+        CHECK(view32.valid() && view64.valid() &&
+              view32.data()->m_pBeginCmdInfo[0].m_dtRetValType == edk::abi::sdt_int &&
+              view64.data()->m_pBeginCmdInfo[0].m_dtRetValType == edk::abi::sdt_int64);
+
+        // 缺失 lib.meta.json 且禁用外部提取时，返回清晰中文提示 easy_pkg sync-meta
+        easyc::rt::OfflineMetaResolveOptions missOpts;
+        missOpts.libraryDir = libs;
+        missOpts.fileName = "missing_legacy";
+        missOpts.allowExternalProbe = false;
+        CHECK(WriteFile(libs / "missing_legacy" / "native" / "win32" / "missing_legacy.fne", "MZstub"));
+        easyc::rt::OfflineMetaLoadResult missRes;
+        CHECK(!easyc::rt::LoadOfflineLibraryMeta(missOpts, missRes) &&
+              missRes.error.find("easy_pkg sync-meta") != std::string::npos);
+    }
 }
 
 // 3. export-ez（目录导出与同目录 *.eproj 导出）往返与 .ui.ez / .win32.bin 加载
@@ -286,7 +330,9 @@ void TestExportEzAndUiDsl() {
         const fs::path mPath = easy_lang::find_eproj_in_dir(outDir);
         easy_lang::EzManifest mf; std::string mErr;
         CHECK(!mPath.empty() && easy_lang::load_ez_manifest_file(mPath, mf, &mErr) &&
-              mf.standard == "e26" && mf.libraries.front().stem == "ert");
+              mf.standard == "easy" && mf.edition == easy_lang::LanguageEdition::Easy26 &&
+              mf.libraries.front().stem == "ert");
+        CHECK(ReadFile(mPath).find("\"standard\": \"easy\"") != std::string::npos);
         easyc::project::LoadedEzProject rel;
         CHECK(easyc::project::LoadEzProject(outDir, rel) && !rel.project.program.handlers.empty() && !rel.sourceMap.statements.empty());
 
@@ -304,22 +350,32 @@ void TestExportEzAndUiDsl() {
     // *.ui.ez DSL 与 @文件 外部 Win32 二进制属性加载
     const fs::path uiDir = tmp.path / "ui";
     const std::string blob("\x01\x02\x03\x04BLOB", 8);
-    CHECK(WriteFile(uiDir / easy_lang::utf8_to_fs_path("界面.eproj"), R"({"standard":"e26","name":"界面","target":"WinForm","libraries":["ert"]})"));
+    CHECK(WriteFile(uiDir / easy_lang::utf8_to_fs_path("界面.eproj"), R"({"standard":"easy","name":"界面","target":"WinForm","libraries":["ert","win32"]})"));
     CHECK(WriteFile(uiDir / easy_lang::utf8_to_fs_path("forms/主窗口.列表1.win32.bin"), blob));
     CHECK(WriteFile(uiDir / easy_lang::utf8_to_fs_path("src/主窗口.ui.ez"),
                     "@后端: win32\n窗口 主窗口 {\n    宽: 640, 高: 480, 可视: 真\n"
                     "    按钮 列表1 { 左: 10, 顶: 20, 宽: 100, 高: 30, @私有数据: @文件(\"forms/主窗口.列表1.win32.bin\") }\n}\n"));
     CHECK(WriteFile(uiDir / easy_lang::utf8_to_fs_path("src/主窗口.win.ez"),
                     ".版本 2\n.程序集 窗口程序集_主窗口\n.子程序 _主窗口_创建完毕\n    返回 ()\n"));
+    easy_lang::EzCompileLoadOptions uiOpts;
+    uiOpts.resolve_external_type = [](const eobjparse::Project& proj, std::string_view typeName) -> uint32_t {
+        for (std::size_t li = 0; li < proj.program.libraries.size(); ++li) {
+            if (proj.program.libraries[li].file == "win32" && typeName == "按钮")
+                return (static_cast<uint32_t>(li + 1u) << 16u) | 11u;
+        }
+        return 0u;
+    };
     easy_lang::EzCompileLoadResult uiLoaded;
-    CHECK(easy_lang::load_ez_project_for_compile(uiDir, uiLoaded) && uiLoaded.project.resource.forms.size() == 1 &&
+    CHECK(easy_lang::load_ez_project_for_compile(uiDir, uiLoaded, uiOpts) &&
+          uiLoaded.project.resource.forms.size() == 1 &&
           uiLoaded.project.resource.forms[0].units.size() == 2 &&
+          uiLoaded.project.resource.forms[0].units[1].dataType == 0x0002000Bu &&
           uiLoaded.project.resource.forms[0].units[1].properties.size() == blob.size());
 
     // 无窗口 .eproj 常量集合必须填充 rawConstantCollection，且公开位为 bit1 (0x02)
     const fs::path modDir = tmp.path / "const_mod";
     CHECK(WriteFile(modDir / easy_lang::utf8_to_fs_path("常量模块.eproj"),
-                    R"({"standard":"e26","name":"常量模块","target":"WinModule","libraries":["ert"]})"));
+                    R"({"standard":"easy","name":"常量模块","target":"WinModule","libraries":["ert"]})"));
     CHECK(WriteFile(modDir / easy_lang::utf8_to_fs_path("src/consts.const.ez"),
                     ".版本 2\n.常量 公开值, 42, 公开\n.常量 私有值, 7\n"));
     CHECK(WriteFile(modDir / easy_lang::utf8_to_fs_path("src/mod.ez"),
@@ -336,7 +392,7 @@ void TestExportEzAndUiDsl() {
     // *.eproj 模块引用 reExport（继续公开）往返：JSON 解析/写回 -> ModuleRecord::flags & 1 / hidden / version=2
     const fs::path reDir = tmp.path / "reexport_mod";
     CHECK(WriteFile(reDir / easy_lang::utf8_to_fs_path("转发模块.eproj"),
-                    R"({"standard":"e26","name":"转发模块","target":"WinModule","libraries":["ert"],"modules":[{"path":"./sub.ec","alias":"子模块","reExport":true},{"path":"./priv.ec","alias":"内部模块"}]})"));
+                    R"({"standard":"easy","name":"转发模块","target":"WinModule","libraries":["ert"],"modules":[{"path":"./sub.ec","alias":"子模块","reExport":true},{"path":"./priv.ec","alias":"内部模块"}]})"));
     CHECK(WriteFile(reDir / easy_lang::utf8_to_fs_path("src/mod.ez"),
                     ".版本 2\n.程序集 转发集\n.子程序 入口, 整数型, 公开\n    返回 (1)\n"));
     easy_lang::EzCompileLoadResult reLoaded;
@@ -352,9 +408,46 @@ void TestExportEzAndUiDsl() {
     easy_lang::EzManifest reparsed;
     std::string parseErr;
     CHECK(easy_lang::parse_ez_manifest(emittedManifest, reparsed, &parseErr) &&
+          reparsed.standard == "easy" &&
           reparsed.modules.size() == 2 &&
           reparsed.modules[0].re_export &&
           !reparsed.modules[1].re_export);
+}
+
+// 4. 读取历史 "standard": "e26" 工程清单的向后兼容，以及写出统一为 "standard": "easy"
+void TestLegacyE26ManifestCompatibility() {
+    TempDir tmp("easycl_ez_legacy_e26");
+    const fs::path legacyManifest = tmp.path / easy_lang::utf8_to_fs_path("历史工程.eproj");
+    CHECK(WriteFile(legacyManifest,
+                    R"({"standard":"e26","name":"历史工程","target":"WinConsole","libraries":["ert"]})"));
+    CHECK(WriteFile(tmp.path / easy_lang::utf8_to_fs_path("src/启动程序集.ez"),
+                    ".版本 2\n.程序集 启动程序集\n.子程序 _启动子程序, 整数型\n    返回 (0)\n"));
+
+    easy_lang::EzManifest mf;
+    std::string err;
+    CHECK(easy_lang::load_ez_manifest_file(legacyManifest, mf, &err) &&
+          mf.standard == "easy" &&
+          mf.edition == easy_lang::LanguageEdition::Easy26);
+
+    const std::string rewritten = easy_lang::write_ez_manifest(mf);
+    CHECK(rewritten.find("\"standard\": \"easy\"") != std::string::npos &&
+          rewritten.find("\"standard\": \"e26\"") == std::string::npos);
+
+    easy_lang::EzCompileLoadResult compileLoaded;
+    CHECK(easy_lang::load_ez_project_for_compile(tmp.path, compileLoaded) &&
+          compileLoaded.manifest.standard == "easy" &&
+          compileLoaded.manifest.edition == easy_lang::LanguageEdition::Easy26);
+
+    easyc::project::LoadedEzProject loaded;
+    CHECK(easyc::project::LoadEzProject(tmp.path, loaded) &&
+          !loaded.project.program.handlers.empty());
+
+    easy_lang::EzManifest upperMf;
+    CHECK(easy_lang::parse_ez_manifest(
+              R"({"standard":" E26 ","edition":"e27","name":"版本演进","target":"WinConsole","libraries":["ert"]})",
+              upperMf, &err) &&
+          upperMf.standard == "easy" &&
+          upperMf.edition == easy_lang::LanguageEdition::Easy27);
 }
 
 }  // namespace
@@ -363,6 +456,7 @@ int main() {
     TestMultiFileEzProjectCheck();
     TestOfflineMetaAndCanonicalLibsLayout();
     TestExportEzAndUiDsl();
+    TestLegacyE26ManifestCompatibility();
     std::cout << (g_failures == 0 ? "PASS" : "FAIL") << ": " << (g_checks - g_failures) << '/'
               << g_checks << " checks\n";
     return g_failures == 0 ? 0 : 1;

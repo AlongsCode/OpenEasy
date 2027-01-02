@@ -1,10 +1,10 @@
 /**
- * @openeasy/mobile-rt — OpenEasy HarmonyOS NEXT (API 12+) Core, Stdlib & Pulsr Liquid Glass UI Runtime
+ * @openeasy/mobile-rt — OpenEasy HarmonyOS NEXT (API 12+) Core, Stdlib & Frosted Glass UI Runtime
  *
  * Barrel entry exporting all Core modules (`EMath`, `EText`, `EBytes`, `EDateTime`,
  * `ECollections`, `EAsync`, `EStorage`, `ESystem`, `MiniErtNapi`), OS-Native Support Libraries
- * (`EPermission`, `EMedia`, `EBluetooth`, `EDialogs`), and Pulsr Liquid Glass
- * ArkUI components (`ETheme`, `ELiquidGlassCard`, `EPulsrScoreHero`, `EBiometricScoreRing`,
+ * (`EPermission`, `EMedia`, `EBluetooth`, `EDialogs`), and Frosted Glass
+ * ArkUI components (`ETheme`, `E毛玻璃卡片`, `EPulsrScoreHero`, `EBiometricScoreRing`,
  * `EClinicalRangeBar`, `EElasticPullToRefresh`, `EQuickWidgets`, `EFormControls`) with 1:1 API isomorphism
  * to OpenEasy Android `:core` + `:stdlib` + `:ui`.
  */
@@ -124,7 +124,7 @@ export {
   EMiniErtNapiModule
 } from './src/main/ets/core/MiniErtNapi';
 
-// ==================== Pulsr Liquid Glass ArkUI ====================
+// ==================== Frosted Glass ArkUI ====================
 
 export {
   E主题色板,
@@ -143,15 +143,17 @@ export {
 } from './src/main/ets/ui/ETheme';
 
 export {
-  ELiquidGlassCard,
-  E液态玻璃卡片,
+  E毛玻璃卡片,
+  EFrostedCard,
   E香槟洞察卡,
   EChampagneInsightCard,
   E主操作按钮,
   EPrimaryActionButton,
   E胶囊标签,
-  EPillBadge
-} from './src/main/ets/ui/ELiquidGlassCard';
+  EPillBadge,
+  // 兼容外部旧导入名称（统一指向 E毛玻璃卡片）
+  E毛玻璃卡片 as E液态玻璃卡片, E毛玻璃卡片 as ELiquidGlassCard
+} from './src/main/ets/ui/EFrostedCard';
 
 export {
   EPulsrScoreHero,

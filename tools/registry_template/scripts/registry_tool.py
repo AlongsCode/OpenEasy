@@ -95,7 +95,7 @@ def validate_manifest(
     if owner and pkg_id and path.stem.lower() != expected_stem.lower():
         errs.append(f"{path}: 文件名必须遵循 '<owner>--<id>.json'（期望 '{expected_stem}.json'）")
 
-    # 2. 仓库归属核验：GitHub/Gitee 源仓库 owner 必须与清单 owner 一致，防止冒用他人仓库/身份
+    # 2. 仓库归属校验：GitHub/Gitee 源仓库 owner 必须与清单 owner 一致，防止冒用他人仓库/身份
     url_owner = parse_repo_owner(repo_url)
     if url_owner and owner and url_owner.lower() != owner.lower():
         errs.append(
@@ -136,7 +136,7 @@ def validate_manifest(
             if old_owner and owner.lower() != old_owner.lower():
                 errs.append(f"{path}: 禁止篡改已登记包的 owner（原='{old_owner}' 新='{owner}'）")
             if old_repo and new_repo.lower() != old_repo.lower():
-                errs.append(f"{path}: 禁止篡改已登记包的源仓库 repo_url（原='{old_repo}' 新='{new_repo}'），迁仓需由维护者人工核验")
+                errs.append(f"{path}: 禁止篡改已登记包的源仓库 repo_url（原='{old_repo}' 新='{new_repo}'），迁仓需由维护者人工复核")
             old_map = {str(v.get("version", "")): v for v in old_doc.get("versions", []) if isinstance(v, dict)}
             new_map = {str(v.get("version", "")): v for v in versions if isinstance(v, dict)}
             for ov, oitem in old_map.items():

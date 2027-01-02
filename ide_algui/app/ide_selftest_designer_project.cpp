@@ -1,5 +1,10 @@
 #include <algui/algui_desktop.h>
+#include "debug/debug_subsystem.hpp"
 #include "ide_selftest_common.hpp"
+#include "dialogs_config.h"
+#include "dialogs_debug.h"
+#include "dialogs_ide.h"
+#include "ide_designer_provider.hpp"
 
 namespace easycore_ide::selftest_detail {
 
@@ -51,7 +56,7 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
         const char* ht = alg_widget_get_text(app.hint_memo);
         req(ts_ok && alg_engine_window_count(app.engine) == 1 && tr_pre && tr_post && tr_other_blocked &&
             has_core && has_dt && ht && std::strstr(ht, "字符（13）+字符（10）") != nullptr,
-            "未信任支持库确认弹窗、SHA-256 授信门禁与支持库树实载/提示联动");
+            "未信任支持库确认弹窗、SHA-256 授信校验与支持库树实载/提示联动");
     }
 
     // 多支持库沙盒热载入（SHA-256 缓存校验、纯探测不隐式信任、lib_config 筛选、spec/iext 热载入与卸载恢复）
@@ -158,8 +163,9 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
             select_doc_tab(app, 0);
             select_designer_units(app, {1}, 1);
             int32_t name_row = -1;
-            for (size_t ri = 0; ri < app.live_prop_bindings.size(); ++ri) {
-                if (app.live_prop_bindings[ri].item.index == -1) { name_row = static_cast<int32_t>(ri); break; }
+            const auto& bindings = ensure_designer_subsystem(app).live_prop_bindings;
+            for (size_t ri = 0; ri < bindings.size(); ++ri) {
+                if (bindings[ri].item.index == -1) { name_row = static_cast<int32_t>(ri); break; }
             }
             const bool r1 = (name_row >= 0) &&
                 active_designer(app).apply_property(app, name_row, "登录按钮2", ALGUI_PROP_COLOR_UNSET);
@@ -379,7 +385,7 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
         app.project_doc.raw.userInfo.author = "覆写"; app.project_doc.dirty = true;
         const bool s2 = save_current_project(app, false, lc_e) && fs::is_regular_file(dir / "multi_form.bak", ec);
 
-        // 合并自 ide_project_io_tests.inc：失配设计器阻断保存/构建、安全预览拒覆写、自动保存冲突保护
+        // 工程读写保护校验：失配设计器阻断保存/构建、安全预览拒覆写、自动保存冲突保护
         bool io_guard = true;
         if (s2 && !app.fne_host.live_units().empty()) {
             const auto orig_sha = app.project_doc.file_sha256;
@@ -573,9 +579,11 @@ void run_selftest_designer_and_project(IdeSelfTestContext& ctx) {
                         int32_t ar = -1, ac = -1;
                         if (jumped_ed) algui_code_editor_active_cell(jumped_ed, &ar, &ac);
                         const char* line_txt = (jumped_ed && ar >= 0) ? algui_code_editor_cell_text(jumped_ed, ar, 0) : "";
+                        uint32_t err_h = 0u, err_o = 0u;
+                        get_debug_last_error_location(app, err_h, err_o);
                         jump_ok = dlg->closing &&
-                                  app.debug_err_handler == target_hid &&
-                                  app.debug_err_source == target_off &&
+                                  err_h == target_hid &&
+                                  err_o == target_off &&
                                   line_txt && std::strstr(line_txt, "甲 ＋ 2") != nullptr;
                     }
                     dlg.reset();

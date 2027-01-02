@@ -28,19 +28,19 @@ struct EzSaveOptions {
     bool emit_ui_dsl = true; // true: `<sourceDir>/<win>.ui.ez` via easy_lang::json_to_eui; false: `<sourceDir>/<win>.ui.json`
 };
 
-// Resolves a `*.eproj` manifest, a directory containing `*.eproj`, or a `.ez` file inside an e26 project
+// Resolves a `*.eproj` manifest, a directory containing `*.eproj`, or a `.ez` file inside an Easy project
 // to its `*.eproj` manifest path (empty if not found).
 [[nodiscard]] std::filesystem::path resolve_ez_manifest_path(const std::filesystem::path& path);
 
 // Returns true when `path` points to a `*.eproj` manifest, a directory containing `*.eproj`,
-// or a `.ez` file belonging to an e26 project.
+// or a `.ez` file belonging to an Easy project.
 [[nodiscard]] bool is_ez_project_path(const std::filesystem::path& path);
 [[nodiscard]] bool is_ez_project_path_utf8(std::string_view path_utf8);
 
 // 将 *.eproj、.ez 或工程目录解析为工程根目录
 [[nodiscard]] std::filesystem::path resolve_ez_project_root(const std::filesystem::path& dir_or_eproj);
 
-// 保存/导出为 e26 *.eproj 工程目录（源码、UI、资源与 .easy 工作区状态）
+// 保存/导出为 Easy *.eproj 工程目录（源码、UI、资源与 .easy 工作区状态）
 [[nodiscard]] bool save_project_as_ez_dir(
     const IdeProjectDoc& doc,
     const SdkMetadataIndex& sdk,
@@ -65,7 +65,7 @@ struct EzSaveOptions {
     const std::vector<std::string>& configured_module_dirs = {});
 void clear_module_reference_path_cache();
 
-// e26 惰性编译程序集追踪表（PreservePending 打开大工程时仅预编译首程序集，其余按需/保存/构建时实体化）
+// Easy 惰性编译程序集追踪表（PreservePending 打开大工程时仅预编译首程序集，其余按需/保存/构建时实体化）
 void register_deferred_ez_assembly(std::string_view project_path_utf8, uint32_t assembly_id);
 void clear_deferred_ez_assembly(std::string_view project_path_utf8, uint32_t assembly_id);
 void clear_deferred_ez_project(std::string_view project_path_utf8);

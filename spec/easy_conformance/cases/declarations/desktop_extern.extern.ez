@@ -1,0 +1,8 @@
+.版本 2
+
+.DLL命令 取系统毫秒, 整数型, 公开
+    .属性 @启用条件, WINDOWS
+    .DLL库 kernel32.dll
+    .DLL入口 GetTickCount
+    .DLL参数 缓冲, 字节型, 传址, 数组
+        .属性 @边界编码, GBK

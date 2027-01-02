@@ -7,6 +7,22 @@ pub(crate) const OS_WL: edk::abi::CommandState = edk::abi::CommandState(
 include!(concat!(env!("OUT_DIR"), "/commands.rs"));
 
 #[cfg(not(feature = "win32-provider"))]
+#[path = "ert_sys_io/mod.rs"]
+pub(crate) mod ert_sys_io_impl;
+#[cfg(not(feature = "win32-provider"))]
+#[path = "ert_text/mod.rs"]
+pub(crate) mod ert_text_impl;
+#[cfg(not(feature = "win32-provider"))]
+#[path = "ert_types/mod.rs"]
+pub(crate) mod ert_types_impl;
+#[cfg(not(feature = "win32-provider"))]
+#[path = "ert_edb/mod.rs"]
+pub(crate) mod ert_edb_impl;
+#[cfg(not(feature = "ert"))]
+#[path = "win32_sys/mod.rs"]
+pub(crate) mod win32_sys_impl;
+
+#[cfg(not(feature = "win32-provider"))]
 pub use ert_epk as fn_load_epk_file;
 
 // 供 thirdrt/win32/src/provider.rs 静态绑定打印与图片服务。

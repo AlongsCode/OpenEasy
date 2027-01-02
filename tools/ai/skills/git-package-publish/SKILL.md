@@ -5,13 +5,13 @@ description: 易镜（EasyLens）模块与工程的 Gitee/GitHub 建仓、提交
 
 # 易镜模块发布与社区包管理投稿技能（git-package-publish）
 
-当用户希望把自己的易语言工程（`e26`）、开源模块、成品 `.ec` 模块或独立 AI 技能发布到 **Gitee / GitHub** 并提交到 **OpenEasy 社区包管理审核**，或者需要**为自己的模块自动生成配套 `SKILL.md` 与包管理清单 JSON** 时，必须遵循本规范。
+当用户希望把自己的现代易语言文本工程（`standard: "easy"`）、开源模块、成品 `.ec` 模块或独立 AI 技能发布到 **Gitee / GitHub** 并提交到 **OpenEasy 社区包管理审核**，或者需要**为自己的模块自动生成配套 `SKILL.md` 与包管理清单 JSON** 时，必须遵循本规范。
 
 ---
 
 ## 一、快速引导清单（Gitee / GitHub → 包管理审核）
 
-1. **工程格式**：优先确保工程已转为 `e26` 纯文本目录（`*.eproj` + `src/*.ez`），并在根目录包含 `.gitignore`。
+1. **工程格式**：优先确保工程已转为 Easy 纯文本目录（`*.eproj` + `src/*.ez`），并在根目录包含 `.gitignore`。
 2. **托管账号与令牌权限**：
    - 在易镜左侧 **版本控制 → 账号** 绑定令牌：
      - **Gitee（码云）** 必须勾选 **`user_info`**、**`projects`**、**`pull_requests`**；
@@ -28,7 +28,7 @@ description: 易镜（EasyLens）模块与工程的 Gitee/GitHub 建仓、提交
    - 点击 **`提交包审核…`**（或包管理 → 社区工程与模块 → **`投稿我的仓库 / 模块…`**）；
    - 成品 `.ec` 须点击 **`选本地.ec算Hash`** 锁定 64 位大写 SHA-256 与 HTTPS 直链；
    - 如附带 `SKILL.md`，在 `AI 技能` 栏点 **`选 SKILL.md`** 绑定不可变 raw 链接与 SHA-256；
-   - 点击 **`自动提交 PR 审核`**，IDE 自动完成 Fork → 同步上游基线 → 建分支 → 合并多版本清单 JSON → 创建审核 PR。
+   - 点击 **`自动提交 PR 审核`**，IDE 自动完成 Fork → 同步上游主干 → 建分支 → 合并多版本清单 JSON → 创建审核 PR。
 
 ---
 

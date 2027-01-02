@@ -1,5 +1,6 @@
 #include "../../branding/product.h"
 #include "ide_app.hpp"
+#include "dialogs_ide.h"
 #include "ide_core/ide_updater.hpp"
 #include "platform/ec_platform_cpp.h"
 

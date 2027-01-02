@@ -122,6 +122,18 @@ unsafe extern "system" fn pwd_dlg_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    crate::runtime::ffi_guard::guard_or_else(
+        || DefWindowProcW(hwnd, msg, wparam, lparam),
+        || pwd_dlg_proc_inner(hwnd, msg, wparam, lparam),
+    )
+}
+
+unsafe fn pwd_dlg_proc_inner(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     let st_ptr = get_wnd_userdata(hwnd) as *mut PwdDlgState;
     match msg {
         WM_COMMAND => {
@@ -418,10 +430,8 @@ fn format_field_display(db: &mut Database, fidx: usize) -> String {
         1 => raw.first().copied().unwrap_or(0).to_string(),
         2 if raw.len() >= 2 => rd_i16(&raw, 0).to_string(),
         3 if raw.len() >= 4 => rd_i32(&raw, 0).to_string(),
-        4 if raw.len() >= 8 => i64::from_le_bytes(raw[..8].try_into().unwrap()).to_string(),
-        5 if raw.len() >= 4 => {
-            value::float_to_text(f32::from_le_bytes(raw[..4].try_into().unwrap()))
-        }
+        4 if raw.len() >= 8 => rd_i64(&raw, 0).to_string(),
+        5 if raw.len() >= 4 => value::float_to_text(rd_f32(&raw, 0)),
         6 if raw.len() >= 8 => value::double_to_text(rd_f64(&raw, 0)),
         7 => {
             if raw.first().copied().unwrap_or(0) != 0 {
@@ -439,6 +449,18 @@ fn format_field_display(db: &mut Database, fidx: usize) -> String {
 }
 
 unsafe extern "system" fn edit_dlg_proc(
+    hwnd: HWND,
+    msg: UINT,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    crate::runtime::ffi_guard::guard_or_else(
+        || DefWindowProcW(hwnd, msg, wparam, lparam),
+        || edit_dlg_proc_inner(hwnd, msg, wparam, lparam),
+    )
+}
+
+unsafe fn edit_dlg_proc_inner(
     hwnd: HWND,
     msg: UINT,
     wparam: WPARAM,

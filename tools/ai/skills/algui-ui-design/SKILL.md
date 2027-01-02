@@ -5,7 +5,7 @@ description: AlGUI 全平台界面（UniversalApp）JSON 布局结构、真实�
 
 # AlGUI 全平台界面设计指南（UniversalApp）
 
-本技能严格对齐仓库真源（`eobjparse::universal`、`algui/src/decl/{document,stylesheet,apply}.cpp`、`extras_reflect.cpp`、`thirdrt/algui` 与 `examples/universal_coffee.e`）。所有组件名、JSON 字段、CSS 属性与导航命令均经源码核实。
+本技能所有规则与组件字段均核实自仓库实现（`eobjparse::universal`、`algui/src/decl/{document,stylesheet,apply}.cpp`、`extras_reflect.cpp`、`thirdrt/algui` 与 `examples/全平台-日和咖啡/全平台-日和咖啡.eproj`）。所有组件名、JSON 字段、CSS 属性与导航命令均经源码核对。
 
 ---
 
@@ -471,11 +471,11 @@ description: AlGUI 全平台界面（UniversalApp）JSON 布局结构、真实�
 
 ---
 
-## 七、e26 `.eproj` 工程、`.ui.ez ⇄ .ui.json` JSONC 与 `lib.meta.json`
+## 七、Easy 文本工程（`.eproj`）、`.ui.ez ⇄ .ui.json` JSONC 与 `lib.meta.json`
 
-1. **工程格式识别**：调用 `get_project_overview` 可读取 `"projectFormat": "e26" | "e"`。`e26` 工程以 `<项目名>.eproj` 为单工程清单入口（只记录静态引用分析得出的真实依赖，并支持可选的 `"sourceDir"`、`"formsDir"`、`"assetsDir"` 字段，默认分别为 `"src"`、`"forms"`、`"assets"`），配合 `.easy/<name>.workspace.json`（按工程名隔离记录个人 IDE 勾选的支持库与打开标签页）以及源码、窗体与资源文件（`*.ez` / `*.cls.ez` / `*.win.ez` / `*.global.ez` / `*.type.ez` / `*.const.ez` / `*.extern.ez`）。原地迁移旧 `.e` 工程时，可在 `<name>.e` 同目录并存 `<name>.eproj` + `<name>.src/`（目录字段指向 `<name>.src` 与 `<name>.src/assets`）。
+1. **工程格式识别**：调用 `get_project_overview` 可读取 `"projectFormat": "easy" | "e"`。现代易语言文本工程（清单固定写入 `"standard": "easy"`，静默兼容历史 `"e26"`）以 `<项目名>.eproj` 为单工程清单入口（只记录静态引用分析得出的真实依赖，并支持可选的 `"sourceDir"`、`"formsDir"`、`"assetsDir"` 字段，默认分别为 `"src"`、`"forms"`、`"assets"`），配合 `.easy/<name>.workspace.json`（按工程名隔离记录个人 IDE 勾选的支持库与打开标签页）以及源码、窗体与资源文件（`*.ez` / `*.cls.ez` / `*.win.ez` / `*.global.ez` / `*.type.ez` / `*.const.ez` / `*.extern.ez`）。原地迁移旧 `.e` 工程时，可在 `<name>.e` 同目录并存 `<name>.eproj` + `<name>.src/`（目录字段指向 `<name>.src` 与 `<name>.src/assets`）。
 2. **宽松 JSONC 与 `.ui.ez` 双向互通**：
    - `update_universal_ui` 与 `easy_lang` 均以宽松 **JSONC** 模式解析布局（允许 `//`、`/* ... */` 注释与尾随逗号），无需担心注释或尾逗号导致校验失败。
-   - 在 `e26` 工程中，全平台窗口/页面的布局与 CSS 样式会合并导出为 `<sourceDir>/<窗口名>.ui.ez`（默认 `src/<窗口名>.ui.ez`，`backend: "algui"`，`kind: "algui_window" | "algui_page"`，`@样式:` 内嵌 CSS），不再向 `consts.const.ez` 写入隐藏的 `<窗口名>布局`/`<窗口名>样式` 常量；打开工程时自动通过 `eui_to_json` 还原到设计器与代码表中。
+   - 在文本工程中，全平台窗口/页面的布局与 CSS 样式会合并导出为 `<sourceDir>/<窗口名>.ui.ez`（默认 `src/<窗口名>.ui.ez`，`backend: "algui"`，`kind: "algui_window" | "algui_page"`，`@样式:` 内嵌 CSS），不再向 `consts.const.ez` 写入隐藏的 `<窗口名>布局`/`<窗口名>样式` 常量；打开工程时自动通过 `eui_to_json` 还原到设计器与代码表中。
 3. **离线 `lib.meta.json` 元数据**：跨平台支持库（如 `algui`、`internet` 等）通过 `lib.meta.json` v2 离线声明组件、属性、事件、扩展属性 Schema 与 64 位 `ExtOs` 平台掩码，并在启用对应支持库时向「插入 → [支持库名]」注册 Tier 1 声明式模板。
 

@@ -1,0 +1,171 @@
+{
+  "schema_version": 1,
+  "standard": "easy",
+  "display_name": "易语言（Easy）",
+  "default_edition": "e26",
+  "manifest_standard": {
+    "canonical": "easy",
+    "legacy_aliases": [
+      "e26"
+    ],
+    "case_insensitive": true,
+    "notes": "新建和导出的 *.eproj 工程清单统一写入 \"standard\": \"easy\"，采用 *.eproj + src/*.ez + *.ui.ez 标准文本工程结构；读取端静默兼容历史 \"standard\": \"e26\" 及大小写变体。可选字段 \"edition\" 省略时默认按 default_edition（\"e26\"）处理。"
+  },
+  "unification_principles": [
+    "易语言是一门统一的语言（规范名固定为 \"easy\"），全局只有一套统一语法体系，绝不拆分为桌面与移动两套方言。",
+    "e26（2026 稳定版标准）与 e27（2027 演进版标准，及别名 easy26、easy27）仅作为语言标准的版本演进标识，只出现在标准清单、可选 edition 字段、技术文档与版本演进注释（例如 // 27标准新增）中，绝不用于命名语言本身。",
+    "所有目标平台的工程结构统一为 *.eproj 工程清单 + src/*.ez 源码 + *.ui.ez 易语言界面描述（淘汰非标 .e.txt 单文件格式），不在代码或工程清单中硬编码年份代号。",
+    "桌面编译器（easy_lang / easycl / ert）与移动编译器（openeasy-mobilec / miniert）共用同一套词法、标准声明表、通用属性、控制流、错误处理、条件编译与工程模型；跨端差异仅体现在平台原生能力与后端目标代码生成方式上。"
+  ],
+  "conformance_suite": "spec/easy_conformance/manifest.json",
+  "editions": [
+    {
+      "id": "e26",
+      "aliases": [
+        "easy26"
+      ],
+      "status": "stable",
+      "year": 2026,
+      "summary": "2026 稳定版语言标准：定义纯 UTF-8 文本工程结构（*.eproj + src/*.ez + *.ui.ez）、标准声明表、通用属性机制、协程异步与结构化并发、Result 错误处理、内置 JSON 类型与结构体字段映射、C ABI 结构体对齐、外部调用字符编码检查及条件编译。",
+      "annotation_example": "// 26标准",
+      "features": [
+        {
+          "id": "utf8_text_project_layout",
+          "scope": "shared",
+          "summary": "纯 UTF-8 *.eproj 工程清单（standard 固定为 easy，兼容历史 e26）、src/*.ez 复合后缀源码分类（.ez / .cls.ez / .win.ez / .global.ez / .type.ez / .const.ez / .extern.ez / .ui.ez / .ui.json）与 .easy/ 本地工作区目录分离"
+        },
+        {
+          "id": "core_lexer_and_numeric_literals",
+          "scope": "shared",
+          "unification_status": "completed",
+          "unification_targets": [
+            "unified_numeric_literals"
+          ],
+          "summary": "UTF-8 BOM 自动剥离、全角/半角运算符等价、单引号与双斜杠行注释，以及十进制/小数/十六进制（0x）/二进制（0b）/数字下划线分隔符/科学计数法统一数值字面量（已纳入跨端共享测试集）"
+        },
+        {
+          "id": "conditional_compilation",
+          "scope": "shared",
+          "unification_status": "completed",
+          "unification_targets": [
+            "unified_cond_compile_negation"
+          ],
+          "summary": "语句级 .条件判断开始 / .条件判断 / .条件默认 / .条件判断结束 与声明级 @启用条件，桌面与移动统一支持 且/或/!/！/非 与 =真/=假 逻辑表达式及宏名边界识别（已纳入跨端共享测试集）"
+        },
+        {
+          "id": "unified_ui_dsl",
+          "scope": "shared",
+          "summary": "纯文本 *.ui.ez 易语言界面描述：无头大括号块跨端通用，通过 @后端（win32 / algui / mobile）声明目标渲染后端能力"
+        },
+        {
+          "id": "general_attribute_system",
+          "scope": "desktop",
+          "summary": "通用属性机制（.属性 / @属性，对应 EDK v2 AttrSchema ABI），统一语言内置属性与支持库扩展属性"
+        },
+        {
+          "id": "stackless_async_and_structured_concurrency",
+          "scope": "desktop",
+          "summary": "协程异步（@异步 / 异步 / 等待 / 等待全部）与结构化并发块（.并发 / .并发结束）"
+        },
+        {
+          "id": "fallible_error_handling",
+          "scope": "desktop",
+          "summary": "Result 错误处理与传播（@可错误 / 返回错误 / .尝试 / .出错 / .尝试结束 / 错误信息）"
+        },
+        {
+          "id": "builtin_json_and_struct_mapping",
+          "scope": "desktop",
+          "summary": "内置 JSON 类型与对象/数组字面量、链式下标及结构体字段映射属性（@JSON名 / @忽略JSON / @空值省略 / @必填 / @只读 / @范围）"
+        },
+        {
+          "id": "c_abi_packing_and_boundary_encoding",
+          "scope": "desktop",
+          "summary": "C ABI 结构体字节对齐（@对齐长度）、平台宽度整数类型与外部调用字符编码检查（@边界编码）"
+        },
+        {
+          "id": "declarative_scheduled_tasks",
+          "scope": "desktop",
+          "summary": "声明式定时任务（@定时执行）与面向对象定时器"
+        },
+        {
+          "id": "mobile_state_and_native_lowering",
+          "scope": "mobile",
+          "summary": "移动端响应式状态（@状态）、.移动程序 / .引用支持库 声明，以及面向 Kotlin Compose 与 ArkTS ArkUI 的原生代码生成"
+        }
+      ]
+    },
+    {
+      "id": "e27",
+      "aliases": [
+        "easy27"
+      ],
+      "status": "reserved",
+      "year": 2027,
+      "summary": "2027 演进版语言标准：在保持 \"standard\": \"easy\" 统一语言规范的前提下，已完成桌面与移动端核心语法与工程结构统一（统一采用 *.eproj + src/*.ez + *.ui.ez，移动端编译器已实现标准声明表、通用 .属性/@属性、结构化错误处理、@异步 子程序与复合赋值运算符，桌面专属能力如 .并发、.DLL命令 与内联 JSON 字面量仍保留清晰边界），并预留后续增量语言特性。",
+      "annotation_example": "// 27标准新增",
+      "features": [
+        {
+          "id": "shared_numeric_and_cond_conformance_promotion",
+          "scope": "shared",
+          "status": "completed",
+          "unification_targets": [
+            "unified_numeric_literals",
+            "unified_cond_compile_negation"
+          ],
+          "summary": "已完成并纳入跨端共享测试集：桌面与移动编译器均已实现扩展数值字面量（0x/0b/下划线分隔符/科学计数法）与条件编译逻辑表达式（!/！/非、=真/=假 互通及宏名边界识别）并完成双端一致性校验"
+        },
+        {
+          "id": "unified_eproj_ez_project_structure",
+          "scope": "shared",
+          "status": "completed",
+          "unification_targets": [
+            "unified_declaration_tables_and_attributes"
+          ],
+          "summary": "已完成双端落地：桌面（easy_lang）与移动端（openeasy-mobilec）均统一采用 *.eproj 清单（standard 固定为 easy，兼容历史 e26）+ src/*.ez 多文件源码（支持 .global.ez / .type.ez / .const.ez / .cls.ez / .win.ez 扫描合并）+ *.ui.ez 易语言界面描述；新建工程与模板不再使用 .e.txt，移动端仅保留旧 .e.txt 文件的只读兼容解析"
+        },
+        {
+          "id": "unified_standard_declaration_tables",
+          "scope": "shared",
+          "status": "completed",
+          "unification_targets": [
+            "unified_declaration_tables_and_attributes"
+          ],
+          "summary": "已完成双端落地：移动端编译器已实现 .程序集、.类、.程序集变量、.全局变量、.数据类型（含 .成员 与数组维度）、.常量、.子程序、.参数（参考/可空/数组）及标准 5 列 .局部变量（含静态局部变量与数组维度）的解析、语义校验（含 E2001/E2003/E2004）与 Kotlin/ArkTS 代码生成；.DLL命令、.图片/.声音 资源表及 OLE 日期时间常量仍属桌面原生特性"
+        },
+        {
+          "id": "unified_general_attributes",
+          "scope": "shared",
+          "status": "completed",
+          "unification_targets": [
+            "unified_declaration_tables_and_attributes"
+          ],
+          "summary": "已完成双端落地：移动端编译器已实现声明级与成员级通用 .属性 / @属性 统一语法解析、规范名归一化与静态校验（含 @启用条件 E1018、@状态、@异步、@可错误、@对齐长度、@易包、@JSON名、@忽略JSON、@空值省略、@必填、@只读、@范围 等），并与桌面共享用例保持一致；EDK v2 支持库 AttrSchema ABI 及 C ABI 内存对齐/边界编码底层语义仍属桌面原生后端"
+        },
+        {
+          "id": "cross_platform_error_handling_and_async",
+          "scope": "shared",
+          "status": "completed",
+          "unification_targets": [
+            "unified_error_handling_async_and_compound_ops"
+          ],
+          "summary": "已完成双端落地：移动端编译器已实现 @可错误、返回错误、.尝试 ... .出错 (错误) ... .尝试结束 结构化错误处理、错误信息 只读对象校验及 @异步 子程序声明，并分别映射至桌面 LLVM 协程 / Result 与移动端 Kotlin suspend/scope.launch、ArkTS async/Promise 及异常捕获机制；.并发 / .并发结束 结构化并发块、独立 异步 任务派生语句及 等待/等待全部 仍属桌面协程运行时特性"
+        },
+        {
+          "id": "unified_compound_assignment_operators",
+          "scope": "shared",
+          "status": "completed",
+          "unification_targets": [
+            "unified_error_handling_async_and_compound_ops"
+          ],
+          "summary": "已完成双端落地：移动端编译器已实现 +=、-=、*=、/=、%= 及前后置 ++、-- 复合赋值与自增自减语句（支持变量与数据类型成员链写回及双端原生代码生成）；桌面整除复合赋值 \\= 与内联 JSON 对象/数组字面量仍属桌面特性（移动端通过 EJson 运行时接口操作 JSON）"
+        },
+        {
+          "id": "incremental_edition_extensions",
+          "scope": "shared",
+          "status": "reserved",
+          "summary": "2027 标准后续增量语法、内置属性与标准库扩展预留项，对既有 easy 工程清单与 2026 标准源码保持向后兼容"
+        }
+      ]
+    }
+  ]
+}

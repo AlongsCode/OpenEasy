@@ -1,4 +1,8 @@
-// 32 位支持库元数据探测助手：读取请求文件里的 .fne 路径与查询项，按 TSV 输出 LIB_INFO 字段。
+// 32 位支持库元数据探测与独立 lib.meta.json v2 提取助手：
+// 1. 兼容批量 TSV 探测模式：sdkprobe <request_file> <output_file>
+// 2. 独立元数据提取模式：sdkprobe --emit-meta <out.json> ... / sdkprobe --emit-pkg <pkg_dir> ...
+
+#include "meta_extract.hpp"
 
 #include <edk/abi.hpp>
 #include <edk/attributes.hpp>
@@ -106,7 +110,7 @@ std::string ProbeUtf8Field(const char* bytes) {
 
 std::string ProbeOne(const std::wstring& path, std::optional<int> command, bool layout,
                      std::optional<int> property, bool numericConstant, bool enumElement, bool events, bool typeState,
-                     bool names, bool attrs, bool platforms) {
+                     bool names, bool attrs, bool attrsFull, bool platforms, bool superTemplate) {
     HMODULE module = ::LoadLibraryW(path.c_str());
     if (module == nullptr)
         return "ERR\tLoadLibrary 失败（" + Number(::GetLastError()) + "）";
@@ -172,6 +176,55 @@ std::string ProbeOne(const std::wstring& path, std::optional<int> command, bool 
             }
         }
         line += "\t0";
+        return line;
+    }
+    if (attrsFull) {
+        if (info->m_pfnNotify) {
+            const auto ret = info->m_pfnNotify(abi::NotifyLib::NasGetAttrSchema, 0, 0);
+            const auto rawAddr = static_cast<uintptr_t>(ret);
+            if (ret != 0 && ret != abi::nr_err && rawAddr >= 0x10000u &&
+                rawAddr <= (static_cast<uintptr_t>(-1) - 0x10000u)) {
+                const auto* tbl = reinterpret_cast<const edk::attrs::attr_schema_table*>(rawAddr);
+                if (IsReadableRange(tbl, edk::attrs::kAttrSchemaTableV1Size) &&
+                    (tbl->abi_version == edk::attrs::kAttrSchemaAbiVersionV1 ||
+                     IsReadableRange(tbl, sizeof(edk::attrs::attr_schema_table))) &&
+                    edk::attrs::is_valid_attr_schema_table(tbl, 4096u) &&
+                    tbl->items != nullptr && tbl->count > 0 &&
+                    IsReadableRange(tbl->items,
+                                    static_cast<std::size_t>(tbl->count) * edk::attrs::attr_schema_item_stride(*tbl))) {
+                    const std::string ns =
+                        (tbl->namespace_utf8 && IsReadableRange(tbl->namespace_utf8, 1) && *tbl->namespace_utf8)
+                            ? ProbeUtf8Field(tbl->namespace_utf8)
+                            : ProbeName(info->m_szName, language);
+                    line += '\t' + ns;
+                    line += '\t' + Number(tbl->count);
+                    for (std::uint32_t i = 0; i < tbl->count; ++i) {
+                        const auto it = edk::attrs::read_attr_schema_item_at(*tbl, i);
+                        line += '\t' + ProbeUtf8Field(it.name_utf8);
+                        line += '\t' + ProbeUtf8Field(it.alias_utf8);
+                        line += '\t' + ProbeUtf8Field(it.group_utf8);
+                        line += '\t' + ProbeUtf8Field(it.doc_utf8);
+                        line += '\t' + ProbeUtf8Field(it.default_value_utf8);
+                        line += '\t' + ProbeUtf8Field(it.enum_options_utf8);
+                        line += '\t' + Number(it.target_mask);
+                        line += '\t' + Number(it.value_kind);
+                        line += '\t' + Number(it.origin);
+                        line += '\t' + Number(it.flags);
+                        line += '\t' + Number(it.hook_cmd_slot);
+                        line += '\t' + Number(it.hook_flags);
+                    }
+                    return line;
+                }
+            }
+        }
+        line += "\t\t0";
+        return line;
+    }
+    if (superTemplate) {
+        const bool hasFlag = abi::HasFlag(info->m_dwState, abi::LibState::HasSuperTemplate);
+        const std::string tpl = ProbeName(info->m_szzSuperTemplateInfo, language);
+        line += hasFlag ? "\t1" : "\t0";
+        line += '\t' + tpl;
         return line;
     }
     if (platforms) {
@@ -413,9 +466,14 @@ std::vector<std::string> ReadRequestFile(const wchar_t* path) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3)
-        return 2;
     ::SetConsoleOutputCP(CP_UTF8);
+    if (argc >= 2 && argv[1][0] == L'-') {
+        return sdkprobe_meta::RunEmitMetaCli(argc, argv);
+    }
+    if (argc != 3) {
+        sdkprobe_meta::PrintUsage();
+        return 2;
+    }
     const std::vector<std::string> paths = ReadRequestFile(argv[1]);
     std::string output;
     for (const std::string& request : paths) {
@@ -427,12 +485,15 @@ int wmain(int argc, wchar_t** argv) {
         bool enumElement = false;
         bool events = false;
         bool typeState = false;
-        const bool names = tab != std::string_view::npos && line.substr(tab + 1) == "names";
-        const bool attrs = tab != std::string_view::npos && line.substr(tab + 1) == "attrs";
-        const bool platforms = tab != std::string_view::npos && line.substr(tab + 1) == "platforms";
+        const std::string_view suffix = tab != std::string_view::npos ? line.substr(tab + 1) : std::string_view{};
+        const bool names = tab != std::string_view::npos && suffix == "names";
+        const bool attrs = tab != std::string_view::npos && suffix == "attrs";
+        const bool attrsFull = tab != std::string_view::npos && suffix == "attrs_full";
+        const bool platforms = tab != std::string_view::npos && suffix == "platforms";
+        const bool superTemplate = tab != std::string_view::npos && suffix == "super_template";
         std::optional<int> property;
-        if (tab != std::string_view::npos && !names && !attrs && !platforms) {
-            auto field = line.substr(tab + 1);
+        if (tab != std::string_view::npos && !names && !attrs && !attrsFull && !platforms && !superTemplate) {
+            auto field = suffix;
             typeState = field.starts_with("state:");
             if (typeState)
                 field.remove_prefix(6);
@@ -448,9 +509,9 @@ int wmain(int argc, wchar_t** argv) {
                 const auto separator = field.find(':');
                 int index = 0;
                 if (separator != std::string_view::npos) {
-                    const auto suffix = field.substr(separator + 1);
-                    const auto parsed = std::from_chars(suffix.data(), suffix.data() + suffix.size(), index);
-                    if (parsed.ec == std::errc{} && parsed.ptr == suffix.data() + suffix.size() && index >= 0)
+                    const auto propSuffix = field.substr(separator + 1);
+                    const auto parsed = std::from_chars(propSuffix.data(), propSuffix.data() + propSuffix.size(), index);
+                    if (parsed.ec == std::errc{} && parsed.ptr == propSuffix.data() + propSuffix.size() && index >= 0)
                         property = index;
                 }
                 if (!property) {
@@ -470,7 +531,8 @@ int wmain(int argc, wchar_t** argv) {
             }
             command = index;
         }
-        output += ProbeOne(easyc::text::Utf8ToWide(line.substr(0, tab)), command, layout, property, numericConstant, enumElement, events, typeState, names, attrs, platforms);
+        output += ProbeOne(easyc::text::Utf8ToWide(line.substr(0, tab)), command, layout, property, numericConstant,
+                           enumElement, events, typeState, names, attrs, attrsFull, platforms, superTemplate);
         output += '\n';
     }
     std::ofstream stream(std::filesystem::path(argv[2]), std::ios::binary | std::ios::trunc);

@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "运算库",
   "target": "WinDll",
   "version": {

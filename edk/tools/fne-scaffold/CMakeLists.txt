@@ -17,6 +17,9 @@ add_executable(fne-scaffold
     meta_export.cpp
     metadata.cpp
     rust_gen.cpp
+    rust_gen_commands.cpp
+    rust_gen_format.cpp
+    rust_gen_types.cpp
     types.cpp
     ../../../easycl/src/util/text.cpp
 )

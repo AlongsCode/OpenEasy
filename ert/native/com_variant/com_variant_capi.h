@@ -15,7 +15,7 @@
  *     `gdi32`, `advapi32`, `kernel32`) and C runtime.
  *
  * Storage layout contract (locked to `ert/src/types/{com_object,variant,font}.rs`,
- * `edk/include/edk/abi.hpp`, and `easycl/src/codegen/llvm/records.inc`):
+ * `edk/include/edk/abi.hpp`, and `easycl/src/codegen/llvm/records.cpp`):
  *   - EasyComObjectStorage : 2 * sizeof(void*) ->  8 B (x86) / 16 B (x64/arm64)
  *   - EasyVariantStorage   : 4 * sizeof(void*) -> 16 B (x86) / 32 B (x64/arm64), align 8
  *       * Offset [0 .. sizeof(VARIANT)) stores the exact Win32 `VARIANT`

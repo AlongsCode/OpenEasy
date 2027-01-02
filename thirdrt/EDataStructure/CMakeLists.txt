@@ -15,10 +15,15 @@ option(EASY_SUPPORT_ERT "Declare ERT 1.0 as the core library for this FNE" OFF)
 set(EDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../edk/include" CACHE PATH "EDK 头文件目录")
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(core_sources
+    eds_node.cpp
+    eds_linear.cpp
+    eds_trees.cpp
+)
 file(GLOB commands CONFIGURE_DEPENDS "commands/*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
-add_library(edk_dynamic SHARED library.cpp ${commands} ${records})
+add_library(edk_dynamic SHARED library.cpp ${core_sources} ${commands} ${records})
 if(EASY_SUPPORT_ERT)
     target_compile_definitions(edk_dynamic PRIVATE EASY_SUPPORT_ERT=1)
 endif()
@@ -35,7 +40,7 @@ else()
         SUFFIX ".so")
 endif()
 
-add_library(edk_static STATIC library.cpp ${commands})
+add_library(edk_static STATIC library.cpp ${core_sources} ${commands})
 target_compile_definitions(edk_static PRIVATE __E_STATIC_LIB)
 set_target_properties(edk_static PROPERTIES
     PREFIX ""

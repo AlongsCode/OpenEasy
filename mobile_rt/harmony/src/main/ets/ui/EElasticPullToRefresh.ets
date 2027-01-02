@@ -3,9 +3,9 @@
  *
  * 1:1 API & visual isomorphic to Android `:ui` `E弹性下拉刷新` / `EElasticPullToRefresh`:
  * - Built on native HarmonyOS NEXT `Refresh({ refreshing, builder })` with spring motion physics
- * - Custom `@Builder 弹性表头` displaying Pulsr Liquid Glass capsule, top dynamic anchor pill,
+ * - Custom `@Builder 弹性表头` displaying frosted glass capsule, top dynamic anchor pill,
  *   unfolding 5-node bionic spine Canvas indicator, tactile haptic tick, and status label
- * - 100% Pulsr Liquid Glass theme tokens from `ETheme.ets` (zero hardcoded theme colors)
+ * - 100% theme tokens from `ETheme.ets` (zero hardcoded theme colors)
  */
 
 import { curves } from '@kit.ArkUI';
@@ -231,7 +231,7 @@ export struct EElasticPullToRefresh {
         .opacity(0.45 + 0.55 * (this.是否激活刷新态() ? 1.0 : this.下拉进度))
         .animation({ curve: curves.springMotion(0.38, 0.78) })
 
-      // Pulsr 液态玻璃刷新胶囊 + 展开式仿生脊柱 + 状态文本
+      // 毛玻璃刷新胶囊 + 展开式仿生脊柱 + 状态文本
       Row({ space: 10 }) {
         E仿生脊柱指示器({
           主题: this.主题,

@@ -1,6 +1,6 @@
 ---
 name: lib-eonnx
-description: ONNX 通用 AI 推理与视觉前后处理支持库（eonnx v1.0）开发指南：覆盖 onnxruntime 动态库探测与 OnceLock 陷阱、CPU/DirectML/CUDA/NNAPI/XNNPACK 执行提供器、ONNX会话同步与 @异步+@可错误 推理、图像转张量 scale/mean/std 归一化与仿射元信息反算、YOLO检测/RTMPose SimCC/YOLO姿态/抠图/标注链路避坑。
+description: ONNX 通用 AI 推理与视觉前后处理支持库（eonnx v1.0）开发指南：覆盖 onnxruntime 动态库探测与 OnceLock 陷阱、CPU/DirectML/CUDA/NNAPI/XNNPACK 执行提供器、ONNX会话同步与 @异步+@可错误 推理、图像转张量 scale/mean/std 归一化与仿射元信息反算、YOLO检测/RTMPose SimCC/YOLO姿态/抠图/标注流程避坑。
 ---
 
 # `eonnx` ONNX 推理与视觉前后处理支持库指南
@@ -21,7 +21,7 @@ description: ONNX 通用 AI 推理与视觉前后处理支持库（eonnx v1.0）
 
 ---
 
-## 二、核心心智模型与生命周期
+## 二、对象模型与生命周期
 
 1. **动态按需加载 `onnxruntime`（编译期不内嵌运行库）**：
    - `eonnx` 编译产物本身不含 `onnxruntime.dll` / `libonnxruntime.so`，运行期由首次 `初始化ONNX运行时` 或首次 `ONNX会话.从文件加载 / 从字节集加载` 自动探测加载；缺少运行库时安全返回错误而不崩溃进程。
@@ -29,14 +29,14 @@ description: ONNX 通用 AI 推理与视觉前后处理支持库（eonnx v1.0）
 2. **`ONNX会话` 模型复用与异步卸载**：
    - 加载模型权重成本高，应在启动期或懒加载单例中初始化一次并全局复用 `ONNX会话`，切勿每次推理重新加载模型；退出或切换模型时调用 `会话.关闭 ()` 释放显存/内存。
    - GUI 或高并发服务端务必使用 **`会话.异步推理 (输入集)`**（`@异步 + @可错误`）：底层自动卸载到共享 Tokio 阻塞线程池（`eonnx-rt`），绝不卡死 UI 主线程或网络事件循环。
-3. **预处理 `元信息JSON` 贯穿视觉检测与姿态链路**：
+3. **预处理 `元信息JSON` 贯穿视觉检测与姿态流程**：
    - `图像转张量` 自动完成手机 EXIF 转正与 `letterbox` / `stretch` / `topdown_affine` 变换，并把缩放/填充/仿射参数保存在返回张量的内部 `meta` 中；调用 `解码YOLO检测` / `解码SimCC姿态` / `解码YOLO姿态` 时必须把 **`输入张量.取元信息JSON ()`** 传进去，才能把模型坐标精确反算回原图坐标。
 
 ---
 
-## 三、高频可抄 e26 代码模板
+## 三、常用 Easy 代码模板
 
-### 模板 1：启动初始化 + 两阶段视觉链路（YOLOv8 人体检测 → TopDown-Affine RTMPose Halpe26 姿态 → 骨骼叠加图）
+### 模板 1：启动初始化 + 两阶段视觉流程（YOLOv8 人体检测 → TopDown-Affine RTMPose Halpe26 姿态 → 骨骼叠加图）
 
 ```e
 .版本 2

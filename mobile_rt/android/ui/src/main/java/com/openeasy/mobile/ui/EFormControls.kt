@@ -58,7 +58,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pulsr Liquid Glass translucent rounded text input field with specular glass rim border,
+ * Frosted glass translucent rounded text input field with subtle glass rim border,
  * smooth focus highlight, optional label, and optional password masking (`PasswordVisualTransformation`).
  *
  * Uses 100% [E当前主题] semantic tokens with zero hardcoded hex colors.
@@ -244,7 +244,7 @@ fun EGlassTextField(
 }
 
 /**
- * Tactile Pulsr Liquid Glass toggle row with label, optional subtitle, haptic feedback,
+ * Tactile frosted glass toggle row with label, optional subtitle, haptic feedback,
  * and smooth animated Emerald / Muted Material 3 [Switch].
  *
  * Uses 100% [E当前主题] semantic tokens with zero hardcoded hex colors.
@@ -395,7 +395,7 @@ fun EGlassSwitch(
 }
 
 /**
- * Refined Pulsr Liquid Glass slider with clean header row (`标签` + formatted value + `单位`)
+ * Frosted glass slider with clean header row (`标签` + formatted value + `单位`)
  * above a Material 3 [Slider] styled with [ELabPalette.Emerald] active track and
  * [ELabPalette.RingTrack] inactive track.
  *

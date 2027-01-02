@@ -171,8 +171,8 @@ static void file_test() {
 static void dll_test() {
     auto dir = fs::current_path();
     fs::create_directories("libs");
-    fs::create_symlink("/lib/x86_64-linux-gnu/libc.so.6", "libs/krnln-smoke-lib.so");
-    const char *files[] = {"krnln-smoke-lib.so"};
+    fs::create_symlink("/lib/x86_64-linux-gnu/libc.so.6", "libs/krnln-test-lib.so");
+    const char *files[] = {"krnln-test-lib.so"};
     const char *funcs[] = {"getpid"};
     krnl_SetStaticDllCommands(1, files, funcs);
     text(SetDllCmdLoadPath, str((dir / "libs").c_str()));

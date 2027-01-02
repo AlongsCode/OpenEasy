@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 use edk::abi::{UiTimerHostVTable, UI_TIMER_HOST_ABI_VERSION};
 
+use crate::runtime::ffi_guard::{guard_or, guard_void};
+
 /// Timer runs once after `interval_ms` and automatically stops.
 pub const TIMER_FLAG_ONESHOT: u32 = 1 << 0;
 /// Timer always executes on the background worker pool (never marshaled to UI thread).
@@ -134,12 +136,16 @@ fn worker_loop() {
     loop {
         let job = {
             let mut q = pool.queue.lock().unwrap_or_else(|e| e.into_inner());
-            while q.is_empty() {
+            loop {
+                if let Some(job) = q.pop_front() {
+                    break job;
+                }
                 q = pool.cv.wait(q).unwrap_or_else(|e| e.into_inner());
             }
-            q.pop_front().unwrap()
         };
-        execute_tick(job.id, job.generation, job.callback, job.oneshot, &job.in_flight);
+        guard_void(|| {
+            execute_tick(job.id, job.generation, job.callback, job.oneshot, &job.in_flight);
+        });
     }
 }
 
@@ -164,28 +170,32 @@ struct UiTickPayload {
 }
 
 unsafe extern "C" fn ui_tick_exec(raw: *mut c_void) {
-    if raw.is_null() {
-        return;
-    }
-    let payload = &*(raw as *const UiTickPayload);
-    payload.executed.store(true, Ordering::Release);
-    execute_tick(
-        payload.id,
-        payload.generation,
-        payload.callback,
-        payload.oneshot,
-        &payload.in_flight,
-    );
+    guard_void(|| {
+        if raw.is_null() {
+            return;
+        }
+        let payload = &*(raw as *const UiTickPayload);
+        payload.executed.store(true, Ordering::Release);
+        execute_tick(
+            payload.id,
+            payload.generation,
+            payload.callback,
+            payload.oneshot,
+            &payload.in_flight,
+        );
+    });
 }
 
 unsafe extern "C" fn ui_tick_release(raw: *mut c_void) {
-    if raw.is_null() {
-        return;
-    }
-    let payload = Box::from_raw(raw as *mut UiTickPayload);
-    if !payload.executed.load(Ordering::Acquire) {
-        payload.in_flight.store(false, Ordering::Release);
-    }
+    guard_void(|| {
+        if raw.is_null() {
+            return;
+        }
+        let payload = Box::from_raw(raw as *mut UiTickPayload);
+        if !payload.executed.load(Ordering::Acquire) {
+            payload.in_flight.store(false, Ordering::Release);
+        }
+    });
 }
 
 // Shared Tick Execution & Non-Reentrant Guard
@@ -332,14 +342,13 @@ fn wheel_loop() {
                         continue;
                     }
 
-                    let use_ui = !slot_bg && ui_host.is_some();
-                    if slot_req_ui && !use_ui {
+                    let ui_target = if !slot_bg { ui_host } else { None };
+                    if slot_req_ui && ui_target.is_none() {
                         slot_in_flight.store(false, Ordering::Release);
                         continue;
                     }
 
-                    if use_ui {
-                        let host = ui_host.unwrap();
+                    if let Some(host) = ui_target {
                         let payload = Box::new(UiTickPayload {
                             id: slot_id,
                             generation: slot_gen,
@@ -399,62 +408,66 @@ pub unsafe extern "C" fn easy_android_post(
     release: edk::abi::PfnUiTimerCallback,
     ctx: *mut c_void,
 ) -> i32 {
-    let Some(sched) = SCHEDULER.get() else { return 0 };
-    let host = sched.state.lock().unwrap_or_else(|e| e.into_inner()).ui_host;
-    match host {
-        Some(host) => unsafe { (host.post_ex)(run, release, ctx) },
-        None => 0,
-    }
+    guard_or(0, || {
+        let Some(sched) = SCHEDULER.get() else { return 0 };
+        let host = sched.state.lock().unwrap_or_else(|e| e.into_inner()).ui_host;
+        match host {
+            Some(host) => unsafe { (host.post_ex)(run, release, ctx) },
+            None => 0,
+        }
+    })
 }
 
 /// Registers (`Some(vtable)`) or unregisters (`None`) the active UI-thread dispatcher.
 /// Called via `NotifySys::NAS_REGISTER_UI_TIMER_HOST (1052)`.
 pub fn set_ui_timer_host(vtable_ptr: *const UiTimerHostVTable) -> bool {
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    if vtable_ptr.is_null() {
-        st.ui_host = None;
-        // Stop UI-bound timers cleanly so none can fire after the window closes.
+    guard_or(false, || {
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        if vtable_ptr.is_null() {
+            st.ui_host = None;
+            // Stop UI-bound timers cleanly so none can fire after the window closes.
+            for slot in st.slots.values_mut() {
+                if slot.active && (slot.require_ui || !slot.background) {
+                    slot.active = false;
+                    slot.waiting_for_ui = false;
+                    slot.generation = slot.generation.wrapping_add(1);
+                }
+            }
+            sched.cv.notify_all();
+            return true;
+        }
+
+        let vt = unsafe { *vtable_ptr };
+        if vt.abi_version != UI_TIMER_HOST_ABI_VERSION
+            || (vt.struct_size as usize) < core::mem::size_of::<UiTimerHostVTable>()
+        {
+            return false;
+        }
+
+        st.ui_host = Some(vt);
+        let now = Instant::now();
+        let mut to_push = Vec::new();
         for slot in st.slots.values_mut() {
-            if slot.active && (slot.require_ui || !slot.background) {
-                slot.active = false;
+            if slot.active && slot.waiting_for_ui {
                 slot.waiting_for_ui = false;
-                slot.generation = slot.generation.wrapping_add(1);
+                let deadline = now + Duration::from_millis(slot.interval_ms.max(1));
+                to_push.push(HeapEntry {
+                    deadline,
+                    id: slot.id,
+                    generation: slot.generation,
+                });
             }
         }
-        sched.cv.notify_all();
-        return true;
-    }
-
-    let vt = unsafe { *vtable_ptr };
-    if vt.abi_version != UI_TIMER_HOST_ABI_VERSION
-        || (vt.struct_size as usize) < core::mem::size_of::<UiTimerHostVTable>()
-    {
-        return false;
-    }
-
-    st.ui_host = Some(vt);
-    let now = Instant::now();
-    let mut to_push = Vec::new();
-    for slot in st.slots.values_mut() {
-        if slot.active && slot.waiting_for_ui {
-            slot.waiting_for_ui = false;
-            let deadline = now + Duration::from_millis(slot.interval_ms.max(1));
-            to_push.push(HeapEntry {
-                deadline,
-                id: slot.id,
-                generation: slot.generation,
-            });
+        if !to_push.is_empty() {
+            ensure_wheel_started(&mut st);
+            for e in to_push {
+                st.heap.push(Reverse(e));
+            }
+            sched.cv.notify_all();
         }
-    }
-    if !to_push.is_empty() {
-        ensure_wheel_started(&mut st);
-        for e in to_push {
-            st.heap.push(Reverse(e));
-        }
-        sched.cv.notify_all();
-    }
-    true
+        true
+    })
 }
 
 /// Registers and starts a declarative `@定时执行` task (Track 1).
@@ -464,131 +477,137 @@ pub fn register_auto_timer(
     thunk: unsafe extern "C" fn() -> i32,
     key: usize,
 ) -> usize {
-    if interval_ms <= 0 {
-        return 0;
-    }
-    let iv = interval_ms as u64;
-    let oneshot = (flags & TIMER_FLAG_ONESHOT) != 0;
-    let background = (flags & TIMER_FLAG_BACKGROUND) != 0;
-    let require_ui = (flags & TIMER_FLAG_REQUIRE_UI) != 0 && !background;
+    guard_or(0, || {
+        if interval_ms <= 0 {
+            return 0;
+        }
+        let iv = interval_ms as u64;
+        let oneshot = (flags & TIMER_FLAG_ONESHOT) != 0;
+        let background = (flags & TIMER_FLAG_BACKGROUND) != 0;
+        let require_ui = (flags & TIMER_FLAG_REQUIRE_UI) != 0 && !background;
 
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
 
-    let id = if key != 0 {
-        if let Some(&existing) = st.auto_keys.get(&key) {
-            existing
+        let id = if key != 0 {
+            if let Some(&existing) = st.auto_keys.get(&key) {
+                existing
+            } else {
+                let new_id = st.next_id;
+                st.next_id = st.next_id.wrapping_add(1).max(1);
+                st.auto_keys.insert(key, new_id);
+                new_id
+            }
         } else {
             let new_id = st.next_id;
             st.next_id = st.next_id.wrapping_add(1).max(1);
-            st.auto_keys.insert(key, new_id);
             new_id
-        }
-    } else {
-        let new_id = st.next_id;
-        st.next_id = st.next_id.wrapping_add(1).max(1);
-        new_id
-    };
+        };
 
-    let waiting_for_ui = require_ui && st.ui_host.is_none();
-    let next_gen = st
-        .slots
-        .get(&id)
-        .map(|s| s.generation.wrapping_add(1))
-        .unwrap_or(1);
+        let waiting_for_ui = require_ui && st.ui_host.is_none();
+        let next_gen = st
+            .slots
+            .get(&id)
+            .map(|s| s.generation.wrapping_add(1))
+            .unwrap_or(1);
 
-    let slot = TimerSlot {
-        id,
-        ref_count: 0,
-        active: true,
-        waiting_for_ui,
-        oneshot,
-        background,
-        require_ui,
-        interval_ms: iv,
-        generation: next_gen,
-        callback: Some(TimerCallback::AutoThunk(thunk)),
-        in_flight: Arc::new(AtomicBool::new(false)),
-    };
-    st.slots.insert(id, slot);
-
-    if !waiting_for_ui {
-        ensure_wheel_started(&mut st);
-        st.heap.push(Reverse(HeapEntry {
-            deadline: Instant::now() + Duration::from_millis(iv.max(1)),
+        let slot = TimerSlot {
             id,
+            ref_count: 0,
+            active: true,
+            waiting_for_ui,
+            oneshot,
+            background,
+            require_ui,
+            interval_ms: iv,
             generation: next_gen,
-        }));
-        sched.cv.notify_all();
-    }
-    id
+            callback: Some(TimerCallback::AutoThunk(thunk)),
+            in_flight: Arc::new(AtomicBool::new(false)),
+        };
+        st.slots.insert(id, slot);
+
+        if !waiting_for_ui {
+            ensure_wheel_started(&mut st);
+            st.heap.push(Reverse(HeapEntry {
+                deadline: Instant::now() + Duration::from_millis(iv.max(1)),
+                id,
+                generation: next_gen,
+            }));
+            sched.cv.notify_all();
+        }
+        id
+    })
 }
 
 /// Stops a declarative `@定时执行` task by its subprogram address (`&子程序`).
 pub fn stop_auto_timer_by_key(key: usize) -> bool {
-    if key == 0 {
-        return false;
-    }
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(&id) = st.auto_keys.get(&key) else {
-        return false;
-    };
-    let Some(slot) = st.slots.get_mut(&id) else {
-        return false;
-    };
-    let was_active = slot.active;
-    slot.active = false;
-    slot.waiting_for_ui = false;
-    slot.generation = slot.generation.wrapping_add(1);
-    sched.cv.notify_all();
-    was_active
+    guard_or(false, || {
+        if key == 0 {
+            return false;
+        }
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(&id) = st.auto_keys.get(&key) else {
+            return false;
+        };
+        let Some(slot) = st.slots.get_mut(&id) else {
+            return false;
+        };
+        let was_active = slot.active;
+        slot.active = false;
+        slot.waiting_for_ui = false;
+        slot.generation = slot.generation.wrapping_add(1);
+        sched.cv.notify_all();
+        was_active
+    })
 }
 
 /// Updates the interval (in ms) of a declarative `@定时执行` task by `&子程序`.
 /// Setting `interval_ms <= 0` stops the task; setting `> 0` restarts it if previously stopped.
 pub fn set_auto_timer_interval_by_key(key: usize, interval_ms: i64) -> bool {
-    if key == 0 {
-        return false;
-    }
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(&id) = st.auto_keys.get(&key) else {
-        return false;
-    };
-    let has_ui = st.ui_host.is_some();
-    let mut push_entry = None;
-    {
-        let Some(slot) = st.slots.get_mut(&id) else {
+    guard_or(false, || {
+        if key == 0 {
+            return false;
+        }
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(&id) = st.auto_keys.get(&key) else {
             return false;
         };
-        if interval_ms <= 0 {
-            slot.active = false;
-            slot.waiting_for_ui = false;
-            slot.generation = slot.generation.wrapping_add(1);
-        } else {
-            let iv = interval_ms as u64;
-            slot.interval_ms = iv;
-            slot.active = true;
-            slot.generation = slot.generation.wrapping_add(1);
-            if slot.require_ui && !has_ui {
-                slot.waiting_for_ui = true;
-            } else {
+        let has_ui = st.ui_host.is_some();
+        let mut push_entry = None;
+        {
+            let Some(slot) = st.slots.get_mut(&id) else {
+                return false;
+            };
+            if interval_ms <= 0 {
+                slot.active = false;
                 slot.waiting_for_ui = false;
-                push_entry = Some(HeapEntry {
-                    deadline: Instant::now() + Duration::from_millis(iv.max(1)),
-                    id: slot.id,
-                    generation: slot.generation,
-                });
+                slot.generation = slot.generation.wrapping_add(1);
+            } else {
+                let iv = interval_ms as u64;
+                slot.interval_ms = iv;
+                slot.active = true;
+                slot.generation = slot.generation.wrapping_add(1);
+                if slot.require_ui && !has_ui {
+                    slot.waiting_for_ui = true;
+                } else {
+                    slot.waiting_for_ui = false;
+                    push_entry = Some(HeapEntry {
+                        deadline: Instant::now() + Duration::from_millis(iv.max(1)),
+                        id: slot.id,
+                        generation: slot.generation,
+                    });
+                }
             }
         }
-    }
-    if let Some(e) = push_entry {
-        ensure_wheel_started(&mut st);
-        st.heap.push(Reverse(e));
-    }
-    sched.cv.notify_all();
-    true
+        if let Some(e) = push_entry {
+            ensure_wheel_started(&mut st);
+            st.heap.push(Reverse(e));
+        }
+        sched.cv.notify_all();
+        true
+    })
 }
 
 // Track 2: Reference-Counted `定时器` (`Timer`) Object Handles
@@ -619,42 +638,46 @@ fn ensure_object_slot_locked(st: &mut SchedulerState, handle: usize) -> usize {
 }
 
 pub fn obj_retain(handle: usize) -> usize {
-    if handle == 0 {
-        return 0;
-    }
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(slot) = st.slots.get_mut(&handle) {
-        slot.ref_count = slot.ref_count.saturating_add(1);
-        handle
-    } else {
-        0
-    }
+    guard_or(0, || {
+        if handle == 0 {
+            return 0;
+        }
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = st.slots.get_mut(&handle) {
+            slot.ref_count = slot.ref_count.saturating_add(1);
+            handle
+        } else {
+            0
+        }
+    })
 }
 
 pub fn obj_release(handle: usize) {
-    if handle == 0 {
-        return;
-    }
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    let remove = if let Some(slot) = st.slots.get_mut(&handle) {
-        slot.ref_count = slot.ref_count.saturating_sub(1);
-        if slot.ref_count == 0 {
-            slot.active = false;
-            slot.waiting_for_ui = false;
-            slot.generation = slot.generation.wrapping_add(1);
-            true
+    guard_void(|| {
+        if handle == 0 {
+            return;
+        }
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        let remove = if let Some(slot) = st.slots.get_mut(&handle) {
+            slot.ref_count = slot.ref_count.saturating_sub(1);
+            if slot.ref_count == 0 {
+                slot.active = false;
+                slot.waiting_for_ui = false;
+                slot.generation = slot.generation.wrapping_add(1);
+                true
+            } else {
+                false
+            }
         } else {
             false
+        };
+        if remove {
+            st.slots.remove(&handle);
+            sched.cv.notify_all();
         }
-    } else {
-        false
-    };
-    if remove {
-        st.slots.remove(&handle);
-        sched.cv.notify_all();
-    }
+    });
 }
 
 pub fn obj_start(
@@ -664,132 +687,146 @@ pub fn obj_start(
     oneshot: bool,
     background: bool,
 ) -> bool {
-    if interval_ms <= 0 || callback_addr == 0 {
-        return false;
-    }
-    let sub: unsafe extern "system" fn() = unsafe { core::mem::transmute(callback_addr) };
-    let iv = interval_ms as u64;
+    guard_or(false, || {
+        if interval_ms <= 0 || callback_addr == 0 {
+            return false;
+        }
+        let sub: unsafe extern "system" fn() = unsafe { core::mem::transmute(callback_addr) };
+        let iv = interval_ms as u64;
 
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    let id = ensure_object_slot_locked(&mut st, *handle_slot);
-    *handle_slot = id;
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        let id = ensure_object_slot_locked(&mut st, *handle_slot);
+        *handle_slot = id;
 
-    let gen = {
-        let slot = st.slots.get_mut(&id).unwrap();
-        slot.active = true;
-        slot.waiting_for_ui = false;
-        slot.oneshot = oneshot;
-        slot.background = background;
-        slot.require_ui = false;
-        slot.interval_ms = iv;
-        slot.callback = Some(TimerCallback::UserSub(sub));
-        slot.generation = slot.generation.wrapping_add(1);
-        slot.generation
-    };
+        let gen = {
+            let Some(slot) = st.slots.get_mut(&id) else {
+                return false;
+            };
+            slot.active = true;
+            slot.waiting_for_ui = false;
+            slot.oneshot = oneshot;
+            slot.background = background;
+            slot.require_ui = false;
+            slot.interval_ms = iv;
+            slot.callback = Some(TimerCallback::UserSub(sub));
+            slot.generation = slot.generation.wrapping_add(1);
+            slot.generation
+        };
 
-    ensure_wheel_started(&mut st);
-    st.heap.push(Reverse(HeapEntry {
-        deadline: Instant::now() + Duration::from_millis(iv.max(1)),
-        id,
-        generation: gen,
-    }));
-    sched.cv.notify_all();
-    true
+        ensure_wheel_started(&mut st);
+        st.heap.push(Reverse(HeapEntry {
+            deadline: Instant::now() + Duration::from_millis(iv.max(1)),
+            id,
+            generation: gen,
+        }));
+        sched.cv.notify_all();
+        true
+    })
 }
 
 pub fn obj_stop(handle: usize) -> bool {
-    if handle == 0 {
-        return false;
-    }
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(slot) = st.slots.get_mut(&handle) else {
-        return false;
-    };
-    let was_active = slot.active;
-    slot.active = false;
-    slot.waiting_for_ui = false;
-    slot.generation = slot.generation.wrapping_add(1);
-    sched.cv.notify_all();
-    was_active
-}
-
-pub fn obj_set_interval(handle: usize, interval_ms: i64) -> bool {
-    if handle == 0 {
-        return false;
-    }
-    let sched = scheduler();
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    let mut push_entry = None;
-    {
+    guard_or(false, || {
+        if handle == 0 {
+            return false;
+        }
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(slot) = st.slots.get_mut(&handle) else {
             return false;
         };
-        if interval_ms <= 0 {
-            slot.active = false;
-            slot.waiting_for_ui = false;
-            slot.interval_ms = 0;
-            slot.generation = slot.generation.wrapping_add(1);
-        } else {
-            let iv = interval_ms as u64;
-            slot.interval_ms = iv;
-            if slot.active {
+        let was_active = slot.active;
+        slot.active = false;
+        slot.waiting_for_ui = false;
+        slot.generation = slot.generation.wrapping_add(1);
+        sched.cv.notify_all();
+        was_active
+    })
+}
+
+pub fn obj_set_interval(handle: usize, interval_ms: i64) -> bool {
+    guard_or(false, || {
+        if handle == 0 {
+            return false;
+        }
+        let sched = scheduler();
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut push_entry = None;
+        {
+            let Some(slot) = st.slots.get_mut(&handle) else {
+                return false;
+            };
+            if interval_ms <= 0 {
+                slot.active = false;
+                slot.waiting_for_ui = false;
+                slot.interval_ms = 0;
                 slot.generation = slot.generation.wrapping_add(1);
-                push_entry = Some(HeapEntry {
-                    deadline: Instant::now() + Duration::from_millis(iv.max(1)),
-                    id: slot.id,
-                    generation: slot.generation,
-                });
+            } else {
+                let iv = interval_ms as u64;
+                slot.interval_ms = iv;
+                if slot.active {
+                    slot.generation = slot.generation.wrapping_add(1);
+                    push_entry = Some(HeapEntry {
+                        deadline: Instant::now() + Duration::from_millis(iv.max(1)),
+                        id: slot.id,
+                        generation: slot.generation,
+                    });
+                }
             }
         }
-    }
-    if let Some(e) = push_entry {
-        ensure_wheel_started(&mut st);
-        st.heap.push(Reverse(e));
-    }
-    sched.cv.notify_all();
-    true
+        if let Some(e) = push_entry {
+            ensure_wheel_started(&mut st);
+            st.heap.push(Reverse(e));
+        }
+        sched.cv.notify_all();
+        true
+    })
 }
 
 pub fn obj_is_running(handle: usize) -> bool {
-    if handle == 0 {
-        return false;
-    }
-    let sched = scheduler();
-    let st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    matches!(st.slots.get(&handle), Some(slot) if slot.active)
+    guard_or(false, || {
+        if handle == 0 {
+            return false;
+        }
+        let sched = scheduler();
+        let st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(st.slots.get(&handle), Some(slot) if slot.active)
+    })
 }
 
 pub fn obj_get_interval(handle: usize) -> i32 {
-    if handle == 0 {
-        return 0;
-    }
-    let sched = scheduler();
-    let st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    st.slots
-        .get(&handle)
-        .map(|s| s.interval_ms.min(i32::MAX as u64) as i32)
-        .unwrap_or(0)
+    guard_or(0, || {
+        if handle == 0 {
+            return 0;
+        }
+        let sched = scheduler();
+        let st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.slots
+            .get(&handle)
+            .map(|s| s.interval_ms.min(i32::MAX as u64) as i32)
+            .unwrap_or(0)
+    })
 }
 
 /// Stops and clears all active timers (called during `shutdown_user_program` / `FREE_LIB_DATA`).
 /// Keeps the scheduler thread alive and reusable for subsequent test runs in the same process.
 pub fn shutdown_all() {
-    let Some(sched) = SCHEDULER.get() else {
-        return;
-    };
-    let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
-    st.ui_host = None;
-    for slot in st.slots.values_mut() {
-        slot.active = false;
-        slot.waiting_for_ui = false;
-        slot.generation = slot.generation.wrapping_add(1);
-    }
-    st.slots.clear();
-    st.auto_keys.clear();
-    st.heap.clear();
-    sched.cv.notify_all();
+    guard_void(|| {
+        let Some(sched) = SCHEDULER.get() else {
+            return;
+        };
+        let mut st = sched.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.ui_host = None;
+        for slot in st.slots.values_mut() {
+            slot.active = false;
+            slot.waiting_for_ui = false;
+            slot.generation = slot.generation.wrapping_add(1);
+        }
+        st.slots.clear();
+        st.auto_keys.clear();
+        st.heap.clear();
+        sched.cv.notify_all();
+    });
 }
 
 #[allow(dead_code)]

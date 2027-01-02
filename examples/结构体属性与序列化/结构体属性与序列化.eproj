@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "扩展属性与JSON结构体编解码例程",
   "target": "WinConsole",
   "version": {

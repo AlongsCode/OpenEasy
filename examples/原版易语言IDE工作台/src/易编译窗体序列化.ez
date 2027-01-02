@@ -1,6 +1,6 @@
 .版本 2
 
-.程序集 易编译窗体序列化, , , 纯易语言原版 5.9 窗体事件绑定、运行时窗体二进制序列化与 E-Container 容器构建器（忠实移植自 F:\open-easy-core\src\packaging\form_serializer.h、container_writer.h、native_project_compiler.inl）
+.程序集 易编译窗体序列化, , , 纯易语言经典 5.9 窗体事件绑定、运行时窗体二进制序列化与 E-Container 容器构建模块
 
 ' ==================== 一、窗体单元二进制载荷解析辅助（form_serializer.h） ====================
 

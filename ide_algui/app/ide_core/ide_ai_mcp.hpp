@@ -30,7 +30,7 @@ std::string make_mcp_namespaced_tool_name(std::string_view server_id, std::strin
 // 跨平台外部 MCP (stdio JSON-RPC 2.0) 客户端管理器：
 //   - 按配置指纹惰性启动并复用子进程（Windows 绑定 KILL_ON_JOB_CLOSE 防孤儿进程）
 //   - 自动将已启用 MCP 服务的工具映射为 mcp__<server>__<tool> 挂载到内置 AI 工具表
-//   - 支持取消、单次调用超时、断线自动重连一次与 MCP 图像观察透传
+//   - 支持取消、单次调用超时、断线自动重连一次与 MCP 图像结果回传
 class AiMcpManager {
 public:
     AiMcpManager();

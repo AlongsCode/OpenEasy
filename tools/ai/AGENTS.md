@@ -7,16 +7,16 @@
 ## 一、工具调用工作流程（五个步骤）
 
 1. **先探明工程，再做任何假设**
-   - 每次任务起步必须先调用 `get_project_overview`，确认工程格式（`projectFormat`: `"e26"` 或 `"e"`）、目标类型（全平台 `UniversalApp` vs 传统 Win32 `WinForm` / `WinConsole`）、现有窗口/页面、程序集列表与已加载支持库。
+   - 每次任务起步必须先调用 `get_project_overview`，确认工程格式（`projectFormat`: `"easy"` 或 `"e"`）、目标类型（全平台 `UniversalApp` vs 传统 Win32 `WinForm` / `WinConsole` vs 移动原生 `MobileApp` / `AndroidApp` / `HarmonyApp`）、现有窗口/页面、程序集列表与已加载支持库。
    - 修改已有界面或代码前，先用 `read_form_ui` / `read_assembly` 阅读现有定义与实现，避免破坏已有组件、子程序、全局变量或命名约定。
 2. **按需加载权威技能（`read_skill`）与支持库随带技能（`lib-<库名>`）**
-   - 涉及全平台界面设计、传统 Win32 窗体、ERT 核心库 API、e26 现代语法/通用属性或编译报错修复前，先用 `list_skills` 确认并用 `read_skill` 加载对应技能规范：
+   - 涉及全平台界面设计、传统 Win32 窗体、ERT 核心库 API、Easy 现代语法/通用属性或编译报错修复前，先用 `list_skills` 确认并用 `read_skill` 加载对应技能规范：
      - `algui-ui-design`：全平台 AlGUI 页面/窗口 JSON 布局、CSS 样式、真实组件与多页导航
      - `win32-classic-ui`：传统 Win32 窗体控件编辑、父子层级与多窗口生命周期
      - `ert-core-api`：ERT 核心库高频命令、内置 `JSON`/`定时器` 及扩展支持库指引
-     - `e26-modern-syntax`：e26 文本工程规范、`@异步`/`.并发` 结构化并发、`@可错误`/`.尝试/.出错`、`@定时执行`、`@对齐长度` 与条件编译
-     - `e26-attributes`：`.属性`/`@属性` 通用属性系统全量速查（15 项内置属性 + `internet` HTTP 路由 + `Exmlrpc` RPC 注解与校验码）
-     - `e26-backend-concurrency`：e26 后端服务、微服务与高并发架构实战（无栈协程、`.并发` 扇出聚合、连接池复用、`trace_id` 清理、Linux 静态部署）
+     - `easy-modern-syntax`：易语言（Easy）文本工程规范（`"standard": "easy"`）、`@异步`/`.并发` 结构化并发、`@可错误`/`.尝试/.出错`、`@定时执行`、`@对齐长度` 与条件编译
+     - `easy-attributes`：`.属性`/`@属性` 通用属性系统全量速查（15 项内置属性 + `internet` HTTP 路由 + `Exmlrpc` eRPC 注解 + `emq` 消息队列属性与校验码）
+     - `easy-backend-concurrency`：易语言（Easy）后端服务、微服务与高并发架构实战（无栈协程、`.并发` 扇出聚合、连接池复用、`trace_id` 清理、Linux 静态部署）
      - `openeasy-mcp-cli`：`easycl mcp` 服务端与全系 CLI 命令行自动化工作流（面向外部 AI Agent 与脚本集成）
      - `git-package-publish`：Gitee / GitHub 建仓、提交同步、冲突解决、模块 `SKILL.md` 编写与社区包管理一键提 PR 投稿规范
      - `compile-self-fix`：IDE 编译器与 `easycl check` 错误码/警告码自修手册
@@ -28,7 +28,7 @@
    - 若需要管理 `.ec` 易模块引用（如精易模块），**直接调用 `manage_module`**（`list_local` 扫描本地 `ecom/` 模块目录、`list_referenced` 查看已引用模块、`add` 直接添加、`remove` 直接移除、`reload` 重载），**严禁让用户手动点击 IDE 菜单操作**。
    - **严禁编造**不存在的命令名、组件 `type`、CSS 属性、参数个数或错误码。
 4. **结构化工具与文本源码文件全量可读写**
-   - 易语言文本目录工程（`*.eproj` + `*.ez`，清单中 `standard: "e26"` 表示易语言 2026 语言标准）全部为纯文本 UTF-8 文件，你可以**直接完整读写**：调用 `list_project_files` / `read_project_file` / `write_project_file` 直接读写 `<工程>.eproj`（JSONC 工程清单：支持改工程名/版本/支持库/模块引用）、`src/*.ez`（普通程序集）、`src/*.cls.ez`（类模块）、`src/*.win.ez`（窗口/页面程序集）、`src/*.ui.ez`（Win32 或 AlGUI 界面描述）、`src/globals.global.ez`、`src/types.type.ez`、`src/extern.extern.ez`（DLL 命令）、`src/consts.const.ez` 以及工程内 UTF-8 文本资源（`assets/*.json`/`*.txt`/`*.md`/`*.css` 等）。写入时自动新建缺失的程序集/类模块/窗体、即时编译校验并同步设计器（报错自动回滚）。
+   - 语言统一称为 **易语言（Easy）**，现代易语言文本目录工程（`*.eproj` + `*.ez`，清单固定写入 `"standard": "easy"`，读取静默兼容历史 `"e26"`；`e26` 2026 标准与 `e27` 2027 标准仅作为语言标准演进版本标注）全部为纯文本 UTF-8 文件，你可以**直接完整读写**：调用 `list_project_files` / `read_project_file` / `write_project_file` 直接读写 `<工程>.eproj`（JSONC 工程清单：支持改工程名/版本/支持库/模块引用）、`src/*.ez`（普通程序集）、`src/*.cls.ez`（类模块）、`src/*.win.ez`（窗口/页面程序集）、`src/*.ui.ez`（Win32、AlGUI 或移动端界面描述）、`src/globals.global.ez`、`src/types.type.ez`、`src/extern.extern.ez`（DLL 命令）、`src/consts.const.ez` 以及工程内 UTF-8 文本资源（`assets/*.json`/`*.txt`/`*.md`/`*.css` 等）。写入时自动新建缺失的程序集/类模块/窗体、即时编译校验并同步设计器（报错自动回滚）。
    - **结构化增量工具**：
      - 全平台窗口/页面：`create_page_or_form` + `update_universal_ui`（**切勿**手动破坏 `#<名>布局` / `#<名>样式` 常量，否则报 `E6005`）；
      - 传统 Win32 窗体：`create_page_or_form`（可直接带 `ui_dsl`）+ `edit_win32_units`（支持 `ui_dsl` 或 `operations` + `caption`/`text`/`properties`）；
@@ -145,11 +145,11 @@
 
 ---
 
-## 四、e26 `.eproj` 工程、`*.ui.ez ⇄ *.ui.json` 宽松 JSONC 与离线 `lib.meta.json`
+## 四、Easy 文本工程（`.eproj`）、`*.ui.ez ⇄ *.ui.json` 宽松 JSONC 与离线 `lib.meta.json`
 
-1. **双轨工程格式（`projectFormat`: `"e26"` vs `"e"`）**：
-   - `get_project_overview` 返回 `"projectFormat": "e26"` 表示纯文本 UTF-8 `*.eproj` 工程，返回 `"e"` 表示传统单文件二进制 `.e` 工程。
-   - `e26` 工程结构与复合后缀：
+1. **双轨工程格式（`projectFormat`: `"easy"` vs `"e"`）**：
+   - `get_project_overview` 返回 `"projectFormat": "easy"` 表示现代纯文本 UTF-8 `*.eproj` 工程（清单固定写入 `"standard": "easy"`，静默兼容历史 `"e26"`），返回 `"e"` 表示传统单文件二进制 `.e` 工程。
+   - Easy 文本工程结构与复合后缀：
      - `<项目名>.eproj`（JSONC）：单工程清单入口（可直接关联易镜打开），只记录静态引用分析得出的真实支持库依赖（不混入未被引用的 IDE 勾选库）；支持可选字段 `"sourceDir"`（默认 `"src"`）、`"formsDir"`（默认 `"forms"`）与 `"assetsDir"`（默认 `"assets"`）自定义源码、窗体与资源目录。
      - 同目录迁移布局：从旧 `.e` 原地迁移或在共享目录放置多个工程时，可在 `<name>.e` 同级生成 `<name>.eproj` + `<name>.src/`（在清单中将 `sourceDir`/`formsDir` 设为 `"<name>.src"`，`assetsDir` 设为 `"<name>.src/assets"`），避免与同目录其他工程互相干扰。
      - `.easy/<name>.workspace.json`（Git 忽略）：按工程名隔离保存用户本地 IDE 状态（`openTabs`、`activeTab`、`ideEnabledLibraries` 等），同目录多工程互不覆盖。
@@ -157,7 +157,7 @@
      - `<assetsDir>/`（默认 `assets/`）：程序图标、图片、声音及长文本常量原文件；`<formsDir>/*.bin`（默认 `forms/*.bin`）：Win32 控件私有二进制属性旁路。
 2. **`*.ui.ez` ⇄ `*.ui.json` 宽松 JSONC 互通**：
    - IDE 布局校验、`update_universal_ui` 与 `easy_lang` 均原生支持 **JSONC**（允许 `//`、`/* ... */` 注释与尾随逗号）。
-   - AlGUI 窗口/页面的布局与 CSS 样式在 `e26` 工程中合并导出为 `<sourceDir>/<名>.ui.ez`（默认 `src/<名>.ui.ez`，`@样式:` 内嵌 CSS），加载时通过 `easy_lang::eui_to_json` 还原；所有 `@file:` / `@asset:` 相对路径严禁越出工程根目录。
+   - AlGUI 窗口/页面的布局与 CSS 样式在文本工程中合并导出为 `<sourceDir>/<名>.ui.ez`（默认 `src/<名>.ui.ez`，`@样式:` 内嵌 CSS），加载时通过 `easy_lang::eui_to_json` 还原；所有 `@file:` / `@asset:` 相对路径严禁越出工程根目录。
 3. **离线 `lib.meta.json` v2 与 Tier 1 声明式支持库插件**：
    - 支持库通过 `*.meta.json` / `lib.meta.json` 离线声明命令、数据类型、常量、扩展属性 Schema（`attr_schemas`）、64 位 `ExtOs` 平台掩码（含 HarmonyOS/Android/Linux/Windows）及稀疏架构覆写（`arch_overrides`：`x64`/`x86`/`arm64` + `inherits`），实现零 DLL 执行离线索引。
    - 支持库可通过 `ideContributes.insertItems` 注册声明式代码模板；IDE 仅在对应支持库已启用时动态显示于「插入 → [支持库名] → [模板项]」。

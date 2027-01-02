@@ -500,8 +500,17 @@ $gui = Join-Path $repoRoot 'ide_algui\algui'
 Copy-Artifact "$repoRoot\docs\ERT.md" 'ERT.md'
 # 易镜内置 AI Agent 知识规范层（AGENTS.md 与 9 套核心 SKILL.md，随易镜 IDE 内置分发）
 Copy-Artifact "$repoRoot\tools\ai\AGENTS.md" 'ai\AGENTS.md'
-foreach ($skill in 'algui-ui-design','win32-classic-ui','ert-core-api','compile-self-fix','e26-modern-syntax','e26-attributes','e26-backend-concurrency','git-package-publish','openeasy-mcp-cli') {
-    Copy-Artifact "$repoRoot\tools\ai\skills\$skill\SKILL.md" "ai\skills\$skill\SKILL.md"
+foreach ($oldSkill in 'e26-modern-syntax','e26-attributes','e26-backend-concurrency') {
+    $staleSkillDir = Join-Path $BinDir "ai\skills\$oldSkill"
+    if (Test-Path -LiteralPath $staleSkillDir -PathType Container) { Remove-Item -LiteralPath $staleSkillDir -Recurse -Force }
+}
+foreach ($skill in 'algui-ui-design','win32-classic-ui','ert-core-api','compile-self-fix','easy-modern-syntax','easy-attributes','easy-backend-concurrency','git-package-publish','openeasy-mcp-cli') {
+    $skillSrc = "$repoRoot\tools\ai\skills\$skill\SKILL.md"
+    if (!(Test-Path -LiteralPath $skillSrc -PathType Leaf) -and $skill.StartsWith('easy-')) {
+        $legacySkill = 'e26-' + $skill.Substring(5)
+        $skillSrc = "$repoRoot\tools\ai\skills\$legacySkill\SKILL.md"
+    }
+    Copy-Artifact $skillSrc "ai\skills\$skill\SKILL.md"
 }
 # 清理早期随包分发的 Python 脚本，统一替换为原生 Windows EXE 与 Linux x64 ELF（无 Python 依赖）。
 foreach ($oldPy in 'tools\package-android.py','tools\java_libraries.py','tools\android_aar.py',
@@ -671,7 +680,7 @@ foreach ($link in ($links | ForEach-Object { $_.Groups[1].Value } | Sort-Object 
     Copy-Artifact "$gui\third_party\$link" "licenses\AlGUI\third_party\$link"
 }
 
-# 同步各支持库随带 AI 避坑技能文档 libs/<name>/SKILL.md（随组件更新包与 easy_pkg 一并分发）
+# 同步各支持库配套技能文档 libs/<name>/SKILL.md（随组件更新包与 easy_pkg 一并分发）
 if (Test-Path -LiteralPath "$repoRoot\ert\SKILL.md" -PathType Leaf) {
     Copy-Artifact "$repoRoot\ert\SKILL.md" 'libs\ert\SKILL.md'
 }

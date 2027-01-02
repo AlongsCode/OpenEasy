@@ -210,7 +210,7 @@ fun GeneratedMobileApp() {
                                 操作文字 = "切换评估",
                                 onClick = { state.应用改善方案() },
                             )
-                            E液态玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
+                            E毛玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
                                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     E横向布局(modifier = Modifier.fillMaxWidth(), 间距 = 12.dp, 横向排列 = Arrangement.SpaceBetween) {
                                         E纵向布局(modifier = Modifier.weight(1f), 间距 = 4.dp) {
@@ -234,7 +234,7 @@ fun GeneratedMobileApp() {
                             )
                         }
                         if (state.当前页签 == 1) {
-                            E液态玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
+                            E毛玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
                                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text(text = "五维生物力学临床阈值", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = E当前主题.TextPrimary)
                                     Text(text = "头部倾斜角 " + (state.头倾角).toString() + "°（正常 ≤ 3°）", fontSize = 12.sp, lineHeight = 18.sp, color = E当前主题.TextSecondary)
@@ -307,7 +307,7 @@ fun GeneratedMobileApp() {
                             }
                         }
                         if (state.当前页签 == 2) {
-                            E液态玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
+                            E毛玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
                                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text(text = "双端同源运行时自检", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = E当前主题.TextPrimary)
                                     Text(text = "当前宿主：" + state.平台标识, fontSize = 14.sp, lineHeight = 20.sp, color = E当前主题.TextPrimary)

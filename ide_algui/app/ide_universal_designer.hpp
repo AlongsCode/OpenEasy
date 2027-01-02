@@ -1,4 +1,5 @@
 #pragma once
+#include <algui/algui.h>
 #include <cstdint>
 #include <string>
 #include <string_view>

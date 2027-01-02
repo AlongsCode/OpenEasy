@@ -36,7 +36,7 @@ enum class Command {
     Outline,  // AI/CLI 工程大纲（支持 --json / --merge-modules）
     Source,   // AI/CLI 可读易语言源码导出（支持 --assembly / --handler / --forms / --json）
     Search,   // AI/CLI 源码与符号全文搜索（--query，支持 --json）
-    ExportEz, // 将 .e 工程导出为 e26 .ez 目录工程
+    ExportEz, // 将 .e 工程导出为 Easy 文本目录工程 (.eproj/.ez)
     Doctor,   // 诊断安装目录、支持库与各平台工具链就绪状态
     Mcp,      // 以标准 stdio JSON-RPC 2.0 运行 OpenEasy MCP 服务端
     Version,  // 版本
@@ -95,7 +95,7 @@ struct CommandLine {
     bool tables = false;
     bool hex = false;  // ast：每条语句附原始字节（格式取证用）
     // check/ir/reach：先合并易模块声明（宿主签名 → 模块真实声明）再分析；
-    // 默认 false = 宿主未合并模型（基线行为不变）。
+    // 默认 false = 宿主未合并模型（默认行为不变）。
     bool mergeModules = false;
     std::size_t preview = 0;
     CompileOptions options;

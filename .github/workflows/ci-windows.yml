@@ -1,0 +1,282 @@
+name: CI Windows MSVC
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+      - ntv1
+      - ntv2
+  push:
+    branches:
+      - develop
+      - main
+      - ntv1
+      - ntv2
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Jobs to run"
+        type: choice
+        default: all
+        options:
+          - all
+          - easycl
+          - easycl-x86
+          - easycl-x64
+          - fne-host
+          - ide
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect Changed Areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_easycl: ${{ steps.detect.outputs.run_easycl }}
+      easycl_matrix: ${{ steps.detect.outputs.easycl_matrix }}
+      run_fne_host: ${{ steps.detect.outputs.run_fne_host }}
+      run_ide: ${{ steps.detect.outputs.run_ide }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect changed areas
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          DISPATCH_TARGET: ${{ inputs.target }}
+        run: |
+          python3 scripts/ci_detect_changes.py \
+            --workflow windows \
+            --event "$EVENT_NAME" \
+            --before "$BEFORE_SHA" \
+            --after "$AFTER_SHA" \
+            --target "${DISPATCH_TARGET:-all}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  easycl-build-and-ctest:
+    name: easycl (MSVC ${{ matrix.label }} + Clang + Ninja)
+    needs: changes
+    if: needs.changes.outputs.run_easycl == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.changes.outputs.easycl_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC ${{ matrix.label }} environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Locate Ninja and LLVM tools (clang, llvm-dlltool, lld-link)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            $vsNinja = if ($env:VSINSTALLDIR) {
+              Join-Path $env:VSINSTALLDIR "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+            } else { "" }
+            if ($vsNinja -and (Test-Path (Join-Path $vsNinja "ninja.exe"))) {
+              $vsNinja | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              & (Join-Path $vsNinja "ninja.exe") --version
+            } else {
+              throw "ninja.exe not found on PATH or in VS installation ($vsNinja)"
+            }
+          } else {
+            ninja --version
+          }
+
+          $candidates = @()
+          if ($env:VCINSTALLDIR) {
+            $candidates += (Join-Path $env:VCINSTALLDIR "Tools\Llvm\x64\bin")
+          }
+          $candidates += "C:\Program Files\LLVM\bin"
+          $clangCmd = Get-Command clang.exe -ErrorAction SilentlyContinue
+          if ($clangCmd) {
+            $candidates += (Split-Path -Parent $clangCmd.Source)
+          }
+
+          $llvmDir = $null
+          foreach ($dir in ($candidates | Select-Object -Unique)) {
+            if ($dir -and
+                (Test-Path (Join-Path $dir "clang.exe")) -and
+                (Test-Path (Join-Path $dir "llvm-dlltool.exe")) -and
+                (Test-Path (Join-Path $dir "lld-link.exe"))) {
+              $llvmDir = $dir
+              break
+            }
+          }
+          if (-not $llvmDir) {
+            throw "Could not find a complete LLVM bin directory containing clang.exe, llvm-dlltool.exe, and lld-link.exe"
+          }
+
+          $clangExe = (Join-Path $llvmDir "clang.exe") -replace '\\', '/'
+          $llvmDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "EASYCL_CLANG=$clangExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Using LLVM toolchain from: $llvmDir"
+          & (Join-Path $llvmDir "clang.exe") --version
+          cmake --version
+
+      - name: Configure and build easycl + tests
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          cmake -S easycl -B "${{ matrix.build_dir }}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DEASYCL_CLANG="%EASYCL_CLANG%" || exit /b 1
+          cmake --build "${{ matrix.build_dir }}" --parallel || exit /b 1
+
+      - name: Run all easycl CTests (14/14 blocking)
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          ctest --test-dir "${{ matrix.build_dir }}" --output-on-failure || exit /b 1
+
+  fne-host-exui-test:
+    name: FNE Host & EXUI Parenting (${{ matrix.label }})
+    needs: changes
+    if: needs.changes.outputs.run_fne_host == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86
+            msvc_arch: x86
+            host_exe: easy_fne_host32.exe
+            build_dir: build\fne-host-x86
+          - label: x64
+            msvc_arch: amd64
+            host_exe: easy_fne_host64.exe
+            build_dir: build\fne-host-x64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC ${{ matrix.label }} environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Ensure Ninja is on PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            $vsNinja = if ($env:VSINSTALLDIR) {
+              Join-Path $env:VSINSTALLDIR "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+            } else { "" }
+            if ($vsNinja -and (Test-Path (Join-Path $vsNinja "ninja.exe"))) {
+              $vsNinja | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              & (Join-Path $vsNinja "ninja.exe") --version
+            } else {
+              throw "ninja.exe not found on PATH or in VS installation ($vsNinja)"
+            }
+          } else {
+            ninja --version
+          }
+          cmake --version
+
+      - name: Build ${{ matrix.host_exe }} and run EXUI container parenting test
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          cmake -S ide_algui/fne_bridge -B "${{ matrix.build_dir }}" -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build "${{ matrix.build_dir }}" --parallel || exit /b 1
+          cl /nologo /std:c++20 /utf-8 /W4 /WX /permissive- /EHsc /O2 /MT /LD /Iedk/include /Fo"${{ matrix.build_dir }}\exui_mock.obj" /Fe:"${{ matrix.build_dir }}\exui_container_mock.fne" ide_algui/tests/exui_container_mock_fne.cpp /link /IMPLIB:"${{ matrix.build_dir }}\exui_mock.lib" user32.lib gdi32.lib || exit /b 1
+          cl /nologo /std:c++20 /utf-8 /W4 /WX /permissive- /EHsc /O2 /MT /Fo"${{ matrix.build_dir }}\exui_test.obj" /Fe:"${{ matrix.build_dir }}\exui_container_parenting_test.exe" ide_algui/tests/exui_container_parenting_test.cpp /link user32.lib || exit /b 1
+          "${{ matrix.build_dir }}\exui_container_parenting_test.exe" "${{ matrix.build_dir }}\${{ matrix.host_exe }}" "${{ matrix.build_dir }}\exui_container_mock.fne" || exit /b 1
+
+  ide-core-test:
+    name: IDE Core Self-Test & EasyLens Build (MSVC amd64)
+    needs: changes
+    if: needs.changes.outputs.run_ide == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Setup MSVC amd64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache ert Rust workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ert
+
+      - name: Ensure Ninja is on PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            $vsNinja = if ($env:VSINSTALLDIR) {
+              Join-Path $env:VSINSTALLDIR "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+            } else { "" }
+            if ($vsNinja -and (Test-Path (Join-Path $vsNinja "ninja.exe"))) {
+              $vsNinja | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              & (Join-Path $vsNinja "ninja.exe") --version
+            } else {
+              throw "ninja.exe not found on PATH or in VS installation ($vsNinja)"
+            }
+          } else {
+            ninja --version
+          }
+          cmake --version
+
+      # easy_ide_core_test loads real win64 ert.fne + win32.fne metadata via EASY_LIB_DIR
+      # (no offline fallback). Build debug cdylibs on the fly so clean CI checkouts pass.
+      - name: Build win64 ert.fne and win32.fne for IDE self-test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $stage = Join-Path $env:GITHUB_WORKSPACE "build\ide-libs"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          cargo rustc --manifest-path ert/Cargo.toml --no-default-features --locked --features ert --lib --crate-type cdylib
+          Copy-Item -Force "ert/target/debug/krnln.dll" (Join-Path $stage "ert.fne")
+
+          cargo rustc --manifest-path ert/Cargo.toml --no-default-features --locked --features win32-provider --lib --crate-type cdylib
+          Copy-Item -Force "ert/target/debug/krnln.dll" (Join-Path $stage "win32.fne")
+
+          "EASY_LIB_DIR=$stage" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Configure, build, and run easy_ide_core_test
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          cmake -S ide_algui -B build/ide-x64 -G Ninja -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build build/ide-x64 --target easy_ide_core_test --parallel || exit /b 1
+          build\ide-x64\easy_ide_core_test.exe || exit /b 1
+
+      - name: Build easy_ide_algui (EasyLens.exe)
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          cmake --build build/ide-x64 --target easy_ide_algui --parallel || exit /b 1
+          if not exist build\ide-x64\EasyLens.exe exit /b 1

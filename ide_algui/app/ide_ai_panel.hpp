@@ -1,8 +1,6 @@
 #pragma once
 
-#include "ide_core/ide_ai_agent.hpp"
-#include "ide_core/ide_ai_client.hpp"
-#include "ide_core/ide_settings.hpp"
+#include <algui/algui.h>
 
 #include <memory>
 #include <string>
@@ -11,13 +9,19 @@ namespace easycore_ide {
 
 struct IdeApp;
 struct DialogSession;
-struct IdeAiPanelState;
 
-// 将右侧「AI 助手」停靠面板挂载到 app.slot_ai（由 build_ide 调用）
+// 绑定/读取右侧「AI 助手」停靠槽句柄（由 build_ide 创建停靠面板后登记，封装在 AiSubsystem 内）
+void set_ai_panel_slot(IdeApp& app, alg_widget slot);
+alg_widget ai_panel_slot(const IdeApp& app) noexcept;
+
+// 将右侧「AI 助手」停靠面板挂载到已登记的停靠槽（由 build_ide 调用）
 void mount_ai_panel(IdeApp& app);
 
 // 显示并激活右侧「AI 助手」面板，可选聚焦底部输入框
 void show_ai_panel(IdeApp& app, bool focus_input = true);
+
+// 切换右侧「AI 助手」面板可见性（返回 false 表示停靠区或槽位未初始化）
+bool toggle_ai_panel(IdeApp& app);
 
 // 刷新面板主题配色与顶栏模型/撤销状态
 void refresh_ai_panel_theme(IdeApp& app);

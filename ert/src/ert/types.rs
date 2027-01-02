@@ -1,5 +1,9 @@
 use edk::abi::LibDataTypeInfo;
 
+#[path = "../types/type_ids.rs"]
+pub mod type_ids;
+pub use type_ids::*;
+
 #[path = "../types/field_inf.rs"]
 pub mod field_inf;
 #[path = "../types/json.rs"]
@@ -12,10 +16,10 @@ pub mod timer_obj;
 // These four type IDs are encoded in the current command signatures and EDK.
 pub static TYPES: edk::SyncTable<[LibDataTypeInfo; 54]> = edk::SyncTable::new({
     let mut entries = [crate::reserved::RESERVED_TYPE; 54];
-    entries[33] = field_inf::TYPE_INFO;
-    entries[51] = json::TYPE_INFO;
-    entries[52] = error_info::TYPE_INFO;
-    entries[53] = timer_obj::TYPE_INFO;
+    entries[OWNER_FIELD_INFO as usize] = field_inf::TYPE_INFO;
+    entries[OWNER_JSON as usize] = json::TYPE_INFO;
+    entries[OWNER_ERROR_INFO as usize] = error_info::TYPE_INFO;
+    entries[OWNER_TIMER_OBJ as usize] = timer_obj::TYPE_INFO;
     edk::library::with_android_types(entries)
 });
 

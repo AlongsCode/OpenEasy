@@ -1,6 +1,9 @@
+use crate::{commands, runtime, types};
+
 #[no_mangle]
 pub extern "C" fn win32_static_lib_info() -> *const edk::abi::LibInfo {
-    edk_lib_info()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(edk_lib_info))
+        .unwrap_or(core::ptr::null())
 }
 
 edk::edk_scaffold_library! {
@@ -69,5 +72,20 @@ fn localize_commands(commands: &mut [edk::abi::CmdInfo]) {
         }
         cmd.begin_arg_info = row.as_ptr().cast();
         pos += original.len();
+    }
+}
+
+#[cfg(test)]
+mod registry_ffi_tests {
+    use super::*;
+
+    #[test]
+    fn static_lib_info_exports_valid_descriptor() {
+        let ptr = win32_static_lib_info();
+        assert!(!ptr.is_null());
+        let info = unsafe { &*ptr };
+        assert_eq!(info.data_type_count, 55);
+        assert!(info.notify.is_some());
+        assert!(!info.guid.is_null());
     }
 }

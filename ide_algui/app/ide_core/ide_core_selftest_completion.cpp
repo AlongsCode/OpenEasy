@@ -187,7 +187,7 @@ void run_core_tests_completion(CoreTestContext& ctx) {
             "10 类悬停提示、声明表指南与扩展基本类型(正整数型/平台整数型)往返");
     }
 
-    // ERT/UniversalApp 模板、目标切换守卫、UiKind 视图切换、Page 生命周期与全量 :: 重名消歧（原 ide_qualified_tests.inc）
+    // ERT/UniversalApp 模板、目标切换守卫、UiKind 视图切换、Page 生命周期与全量 :: 重名消歧
     {
         using Target = eobjparse::sections::CompileTarget;
         CoreLibraryMeta runtime{edk::abi::kErtLibraryGuid, "ERT", 1, 0};
@@ -378,7 +378,7 @@ void run_core_tests_completion(CoreTestContext& ctx) {
                 commit_assembly_source(off.raw, 0, ".程序集 程序集1\n.子程序 _启动子程序\nExuiApi::RGB到ARGB ()\n", esdk, oq),
             "四方重名 :: 消歧、普通程序集可见性与 __HIDDEN_TEMP_MOD__ 模块桩零泄漏");
 
-        // 冲突前缀全链路：窗口程序集::（非公开）、模块别名/stem::、核心库别名(ert/krnln/系统核心支持库/核心支持库)、
+        // 冲突前缀完整流程：窗口程序集::（非公开）、模块别名/stem::、核心库别名(ert/krnln/系统核心支持库/核心支持库)、
         // 含空格支持库去空格显示名、#前缀::常量、&前缀::子程序、0x40 待编译语句库占用统计与 scoped_batch
         {
             SdkMetadataIndex pfx_sdk;
@@ -532,7 +532,7 @@ void run_core_tests_completion(CoreTestContext& ctx) {
                 resolve_call_signature(pq(""), "Win32基础支持库::重名库命令").active &&
                 resolve_call_signature(pq(""), "spec::重名库命令").active &&
                 !resolve_call_signature(pq(""), "禁止裸调类::类方法").active;
-            req(pfx_ok, "冲突前缀全链路(窗口程序集/模块stem/核心库别名/去空格库名/#::/&::/0x40库占用/scoped_batch)");
+            req(pfx_ok, "冲突前缀完整流程(窗口程序集/模块stem/核心库别名/去空格库名/#::/&::/0x40库占用/scoped_batch)");
         }
     }
 
@@ -583,10 +583,10 @@ void run_core_tests_completion(CoreTestContext& ctx) {
             "Windows/Linux 目标平台命令、类型与成员方法过滤及编译期拒绝");
     }
 
-    // 置入代码叶子子程序 @边界编码 补全与 10244-10249 门禁（表驱动）
+    // 置入代码叶子子程序 @边界编码 补全与 10244-10249 编译检查（表驱动）
     {
-        CompletionRequest qa{.sdk = &sdk, .role = CompletionCellRole::AttrName, .attr_target = edk::attrs::TargetMask::Handler, .line_utf8 = "@边界", .caret_byte = 7};
-        CompletionRequest qv{.sdk = &sdk, .role = CompletionCellRole::AttrValue, .attr_target = edk::attrs::TargetMask::Handler, .attr_name = "边界编码", .manual_trigger = true};
+        CompletionRequest qa{.sdk = &sdk, .line_utf8 = "@边界", .caret_byte = 7, .role = CompletionCellRole::AttrName, .attr_target = edk::attrs::TargetMask::Handler};
+        CompletionRequest qv{.sdk = &sdk, .role = CompletionCellRole::AttrValue, .manual_trigger = true, .attr_target = edk::attrs::TargetMask::Handler, .attr_name = "边界编码"};
         const auto rv = collect_ide_completions(qv);
         bool ok = find_completion_candidate(collect_ide_completions(qa), "边界编码") != nullptr &&
             find_completion_candidate(rv, "UTF-8") && find_completion_candidate(rv, "GBK") && find_completion_candidate(rv, "UTF-16");
@@ -633,7 +633,7 @@ void run_core_tests_completion(CoreTestContext& ctx) {
             const std::string src = std::string(".版本 2\n.程序集 集1\n.子程序 测, 整数型\n") + c.body;
             if (commit_assembly_source(gdoc.raw, 0, src, sdk, r) || !has_commit_error_code(r, c.code)) ok = false;
         }
-        req(ok, "@边界编码 补全、合法叶子放行与 10244-10249 负向门禁");
+        req(ok, "@边界编码 补全、合法叶子放行与 10244-10249 非法用法拦截");
     }
 
     // SDK 调用参数槽规范化(normalize_statement_call_args) + 格式化往返 + 实时非阻塞语句校验
@@ -647,7 +647,7 @@ void run_core_tests_completion(CoreTestContext& ctx) {
             ".子程序 我的助手\n.参数 值, 整数型, 可空\n返回 ()\n";
         auto nreq = [&](std::string_view ln) {
             return CompletionRequest{.project = &md.raw, .assembly = &md.raw.program.assemblies[ai], .sdk = &sdk,
-                                     .live_active_source = live, .live_active_sub = "_测试", .line_utf8 = std::string(ln), .caret_byte = ln.size()};
+                                     .line_utf8 = std::string(ln), .caret_byte = ln.size(), .live_active_source = live, .live_active_sub = "_测试"};
         };
         struct NormCase { const char* in; const char* out; bool changed; bool pad; };
         const NormCase ncases[] = {
@@ -735,6 +735,222 @@ void run_core_tests_completion(CoreTestContext& ctx) {
                     w_ok && wcr.ok && has_w2001,
                 "窗口程序集根窗口方法补全/签名/悬停(含 销毁)且保留 W2001 隐式调用警告");
         }
+    }
+
+    // 导入易模块公开 DLL 命令（如 精易模块::WriteFile）与核心库英文别名（写到文件 eg="WriteFile"）优先级对齐 easycl
+    {
+        auto make_dll_param = [](uint32_t id, const char* name, uint32_t type) {
+            eobjparse::sections::Variable v;
+            v.id = id;
+            v.name = name;
+            v.type = type;
+            return v;
+        };
+        auto make_writefile_stub = [&](uint32_t dll_id, const char* lib_name, const char* remark) {
+            eobjparse::sections::DllCommand d;
+            d.id = dll_id;
+            d.flags = eobjparse::sections::kDllCommandPublicFlag | eobjparse::sections::kDllCommandHiddenFlag;
+            d.returnType = edk::abi::sdt_bool;
+            d.name = "WriteFile";
+            d.library = lib_name;
+            d.api = "WriteFile";
+            d.remark = remark;
+            d.parameterList = {
+                make_dll_param(dll_id + 1u, "hFile", edk::abi::sdt_int),
+                make_dll_param(dll_id + 2u, "lpBuffer", edk::abi::sdt_int),
+                make_dll_param(dll_id + 3u, "nNumberOfBytesToWrite", edk::abi::sdt_int),
+                make_dll_param(dll_id + 4u, "lpNumberOfBytesWritten", edk::abi::sdt_int),
+                make_dll_param(dll_id + 5u, "lpOverlapped", edk::abi::sdt_int),
+            };
+            d.parameterCount = static_cast<uint32_t>(d.parameterList.size());
+            return d;
+        };
+
+        // 确认真实加载的 ERT 确实包含 写到文件 (eg="WriteFile")
+        const auto* core_wf = sdk.find_global_command("WriteFile", edk::abi::OsFlag::Windows);
+        const auto* ert_wf = sdk.find_global_command("ert::WriteFile", edk::abi::OsFlag::Windows);
+        bool wf_ok = (core_wf != nullptr && core_wf->name == "写到文件" && ert_wf == core_wf);
+
+        // 复制一套带 module_commands()（用文件名 stem "jy_mod" 登记，模拟 refresh_module_symbols）的 SDK 视图
+        SdkMetadataIndex wf_sdk;
+        wf_sdk.add_library_metadata(0u, core_lib.info, eobjparse::text::Charset::Utf8, core_lib.path_utf8);
+        {
+            std::promise<SdkMetadataIndex::ModuleIndex> mp;
+            mp.set_value({{"jy_mod", "WriteFile", "(hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten, lpOverlapped)", ""}});
+            wf_sdk.set_module_index("wf-mod", mp.get_future().share());
+        }
+
+        // 1) 单模块导出公开 DLL `WriteFile`：裸调优先命中模块 DLL（不报 E2001），显式 ert:: / 模块名:: / stem:: 各归其位
+        IdeProjectDoc doc1;
+        wf_ok = wf_ok && create_new_project(ProjectTemplateKind::WinConsole, "模块DLL优先", {}, doc1);
+        doc1.raw.program.dllCommands.push_back(
+            make_writefile_stub(0x0A090001u, "kernel32.dll", "精易模块写入文件API"));
+        // 同一模块内重复桩去重不误报歧义
+        doc1.raw.program.dllCommands.push_back(
+            make_writefile_stub(0x0A090002u, "kernel32.dll", "精易模块写入文件API"));
+        doc1.raw.moduleRecords.present = true;
+        doc1.raw.moduleRecords.modules.push_back(eobjparse::sections::ModuleRecord{
+            .name = "精易模块", .path = "$jy_mod.ec", .ranges = {{0x0A090000u, 16u}}
+        });
+
+        const std::string asm_single =
+            ".程序集 程序集1\n"
+            ".子程序 _启动子程序, 整数型\n"
+            "WriteFile (1, 2, 3, 4, 5)\n"
+            "精易模块::WriteFile (1, 2, 3, 4, 5)\n"
+            "jy_mod::WriteFile (1, 2, 3, 4, 5)\n"
+            "ert::WriteFile (“a.bin”, { 1 })\n"
+            "返回 (0)\n";
+        CodeCommitResult cr1;
+        wf_ok = wf_ok && commit_assembly_source(doc1.raw, 0, asm_single, wf_sdk, cr1) &&
+                cr1.ok && !has_commit_error_code(cr1, "E2001");
+
+        auto val1 = [&](std::string_view stmt) {
+            return validate_live_statement(doc1.raw, &doc1.raw.program.assemblies[0], wf_sdk,
+                                           asm_single, "_启动子程序", stmt);
+        };
+        const auto lv_bare = val1("WriteFile (1, 2, 3, 4, 5)");
+        const auto lv_bare_extra = val1("WriteFile (1, 2, 3, 4, 5, 6)");
+        const auto lv_mod = val1("精易模块::WriteFile (1, 2, 3, 4, 5)");
+        const auto lv_mod_extra = val1("精易模块::WriteFile (1, 2, 3, 4, 5, 6)");
+        const auto lv_stem = val1("jy_mod::WriteFile (1, 2, 3, 4, 5)");
+        const auto lv_ert_ok = val1("ert::WriteFile (“a.bin”, { 1 }, { 2 }, { 3 }, { 4 }, { 5 })");
+        const auto lv_ert_missing = val1("ert::WriteFile (“a.bin”)");
+        req(wf_ok && lv_bare.ok && !lv_bare.is_warning &&
+                !lv_bare_extra.ok && lv_bare_extra.code == "E1004" && lv_bare_extra.message.contains("DLL 命令「WriteFile」") &&
+                lv_mod.ok && !lv_mod_extra.ok && lv_mod_extra.code == "E1004" && lv_mod_extra.message.contains("DLL 命令「WriteFile」") &&
+                lv_stem.ok && lv_ert_ok.ok && !lv_ert_ok.is_warning &&
+                lv_ert_missing.is_warning && lv_ert_missing.code == "W1005" && lv_ert_missing.message.contains("命令「写到文件」"),
+            "导入模块公开 DLL(WriteFile) 优先于核心库英文别名(写到文件)且显式 ert::/模块名::/stem:: 绑定准确");
+
+        auto mk_req1 = [&](std::string_view line, bool manual = false) {
+            CompletionRequest r;
+            r.project = &doc1.raw;
+            r.assembly = &doc1.raw.program.assemblies[0];
+            r.sdk = &wf_sdk;
+            r.line_utf8 = line;
+            r.caret_byte = line.size();
+            r.manual_trigger = manual;
+            return r;
+        };
+        auto hover1 = [&](std::string_view line, std::string_view needle) {
+            HoverTipRequest hr;
+            hr.project = &doc1.raw;
+            hr.assembly = &doc1.raw.program.assemblies[0];
+            hr.sdk = &wf_sdk;
+            hr.line_utf8 = line;
+            const size_t pos = line.find(needle);
+            hr.hover_byte = (pos == std::string_view::npos) ? 0u : pos;
+            return resolve_ide_hover_tip(hr);
+        };
+
+        const auto sig_bare = resolve_signature_help(mk_req1("WriteFile (1, "));
+        const auto sig_mod = resolve_signature_help(mk_req1("精易模块::WriteFile ("));
+        const auto sig_stem = resolve_signature_help(mk_req1("jy_mod::WriteFile ("));
+        const auto sig_ert = resolve_signature_help(mk_req1("ert::WriteFile ("));
+        const auto hov_bare = hover1("WriteFile (1, 2, 3, 4, 5)", "WriteFile");
+        const auto hov_mod = hover1("精易模块::WriteFile (1, 2, 3, 4, 5)", "WriteFile");
+        const auto hov_stem = hover1("jy_mod::WriteFile (1, 2, 3, 4, 5)", "WriteFile");
+        const auto hov_ert = hover1("ert::WriteFile (“a.bin”, { 1 })", "WriteFile");
+        const auto comp_bare = collect_ide_completions(mk_req1("WriteFile", true));
+        const auto comp_mod = collect_ide_completions(mk_req1("精易模块::WriteFile", true));
+        const auto comp_stem = collect_ide_completions(mk_req1("jy_mod::WriteFile", true));
+        const auto comp_ert = collect_ide_completions(mk_req1("ert::WriteFile", true));
+        const auto exp_bare = resolve_exact_auto_expand(mk_req1("WriteFile"));
+        const auto norm_bare = normalize_statement_call_args(mk_req1("WriteFile (1, 2, 3, 4, 5)"), "WriteFile (1, 2, 3, 4, 5)");
+
+        req(sig_bare.active && !sig_bare.is_sdk && !sig_bare.variadic && sig_bare.kind_tag == "易模块" &&
+                sig_bare.library_name == "精易模块" && sig_bare.params.size() == 5 && sig_bare.active_param == 1 &&
+                sig_mod.active && !sig_mod.is_sdk && sig_mod.library_name == "精易模块" && sig_mod.params.size() == 5 &&
+                sig_stem.active && !sig_stem.is_sdk && sig_stem.library_name == "精易模块" && sig_stem.params.size() == 5 &&
+                sig_ert.active && sig_ert.is_sdk && sig_ert.variadic && sig_ert.kind_tag == "核心命令" && sig_ert.params.size() == 2 &&
+                hov_bare.active && hov_bare.kind_tag == "模块动态库命令" &&
+                hov_bare.meta_line.contains("kernel32.dll") && hov_bare.meta_line.contains("精易模块") &&
+                hov_bare.description.contains("精易模块写入文件API") &&
+                hov_mod.active && hov_mod.kind_tag == "模块动态库命令" && hov_mod.meta_line.contains("精易模块") &&
+                hov_stem.active && hov_stem.kind_tag == "模块动态库命令" && hov_stem.meta_line.contains("精易模块") &&
+                hov_ert.active && hov_ert.kind_tag == "核心命令" && hov_ert.meta_line.contains("WriteFile") &&
+                !hov_ert.meta_line.contains("kernel32.dll") && !hov_ert.meta_line.contains("精易模块") &&
+                !comp_bare.items.empty() && comp_bare.items[0].label == "WriteFile" &&
+                comp_bare.items[0].kind_tag == "易模块 · 精易模块" &&
+                !has_completion_label(comp_bare, "精易模块::WriteFile") &&
+                has_completion_label(comp_mod, "WriteFile") &&
+                has_completion_label(comp_stem, "WriteFile") &&
+                has_completion_label(comp_ert, "写到文件") &&
+                exp_bare.active && exp_bare.insert_text == "WriteFile" &&
+                !norm_bare.changed,
+            "导入模块公开 DLL(WriteFile) 签名提示/悬停/补全/精准展开与 ert::WriteFile 互不串扰");
+
+        // 2) 两个不同导入模块均导出公开 DLL `WriteFile`：裸调仍报 E2001 歧义，显式限定消歧可用
+        IdeProjectDoc doc2;
+        bool wf2_ok = create_new_project(ProjectTemplateKind::WinConsole, "双模块DLL歧义", {}, doc2);
+        doc2.raw.program.dllCommands.push_back(
+            make_writefile_stub(0x0A090001u, "kernel32.dll", "精易模块写入文件API"));
+        doc2.raw.program.dllCommands.push_back(
+            make_writefile_stub(0x0A0A0001u, "other.dll", "另一模块写入文件API"));
+        doc2.raw.moduleRecords.present = true;
+        doc2.raw.moduleRecords.modules.push_back(eobjparse::sections::ModuleRecord{
+            .name = "精易模块", .path = "$jy_mod.ec", .ranges = {{0x0A090000u, 16u}}
+        });
+        doc2.raw.moduleRecords.modules.push_back(eobjparse::sections::ModuleRecord{
+            .name = "另一模块", .path = "$other_mod.ec", .ranges = {{0x0A0A0000u, 16u}}
+        });
+
+        CodeCommitResult cr2_amb, cr2_ok;
+        const bool bare2_rejected =
+            !commit_assembly_source(doc2.raw, 0,
+                ".程序集 程序集1\n.子程序 _启动子程序, 整数型\nWriteFile (1, 2, 3, 4, 5)\n返回 (0)\n",
+                sdk, cr2_amb) &&
+            has_commit_error_code(cr2_amb, "E2001") &&
+            std::any_of(cr2_amb.diagnostics.begin(), cr2_amb.diagnostics.end(), [](const auto& d) {
+                return d.code == "E2001" && d.message.contains("有多个定义");
+            });
+        const bool qual2_ok =
+            commit_assembly_source(doc2.raw, 0,
+                ".程序集 程序集1\n.子程序 _启动子程序, 整数型\n"
+                "精易模块::WriteFile (1, 2, 3, 4, 5)\n"
+                "另一模块::WriteFile (1, 2, 3, 4, 5)\n"
+                "ert::WriteFile (“a.bin”, { 1 })\n"
+                "返回 (0)\n",
+                sdk, cr2_ok) && cr2_ok.ok;
+
+        const auto lv2_amb = validate_live_statement(
+            doc2.raw, &doc2.raw.program.assemblies[0], sdk,
+            ".程序集 程序集1\n.子程序 _启动子程序, 整数型\n返回 (0)\n", "_启动子程序",
+            "WriteFile (1, 2, 3, 4, 5)");
+
+        auto mk_req2 = [&](std::string_view line, bool manual = false) {
+            CompletionRequest r;
+            r.project = &doc2.raw;
+            r.assembly = &doc2.raw.program.assemblies[0];
+            r.sdk = &sdk;
+            r.line_utf8 = line;
+            r.caret_byte = line.size();
+            r.manual_trigger = manual;
+            return r;
+        };
+        HoverTipRequest h2_bare;
+        h2_bare.project = &doc2.raw;
+        h2_bare.assembly = &doc2.raw.program.assemblies[0];
+        h2_bare.sdk = &sdk;
+        h2_bare.line_utf8 = "WriteFile (1, 2, 3, 4, 5)";
+        h2_bare.hover_byte = 0;
+        HoverTipRequest h2_other = h2_bare;
+        h2_other.line_utf8 = "另一模块::WriteFile (1, 2, 3, 4, 5)";
+        h2_other.hover_byte = h2_other.line_utf8.find("WriteFile");
+
+        const auto comp2_bare = collect_ide_completions(mk_req2("WriteFile", true));
+        req(wf2_ok && bare2_rejected && qual2_ok &&
+                !lv2_amb.ok && lv2_amb.message.contains("有多个定义") &&
+                !resolve_signature_help(mk_req2("WriteFile (")).active &&
+                resolve_signature_help(mk_req2("另一模块::WriteFile (")).library_name == "另一模块" &&
+                resolve_signature_help(mk_req2("ert::WriteFile (")).is_sdk &&
+                !resolve_ide_hover_tip(h2_bare).active &&
+                resolve_ide_hover_tip(h2_other).meta_line.contains("other.dll") &&
+                has_completion_label(comp2_bare, "精易模块::WriteFile") &&
+                has_completion_label(comp2_bare, "另一模块::WriteFile") &&
+                !resolve_exact_auto_expand(mk_req2("WriteFile")).active,
+            "双模块导出同名公开 DLL(WriteFile) 裸调报 E2001 歧义且显式限定可消歧");
     }
 }
 

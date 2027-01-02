@@ -363,6 +363,7 @@ struct LibraryMeta {
     AuthorInfo                                   author;
     std::vector<std::string>                     categories;
     std::vector<std::string>                     depend_files;
+    std::string                                  super_template_info;
     StaticLinkInfo                               static_link;
     std::optional<edk::platform::TableSnapshot>  platform_table;
     std::vector<AttrSchemaMeta>                  attr_schemas;

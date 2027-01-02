@@ -11,37 +11,44 @@ Copyright (c) 2026 Along (AlongsCode) and contributors. All rights reserved.
     完整条款见：LICENSES/GPL-3.0.txt
     适用目录：
       - ide_algui/app/、ide_algui/fne_bridge/、ide_algui/CMakeLists.txt（易镜 IDE）
-      - easycl/、eobjparse/、easy_lang/、easy_libmeta/（编译器与前端）
-      - tools/（安装器、工具链管理器、迁移器、Android 打包工具、内置 AI 提示词等）
-      - scripts/（构建与发布脚本）
+      - easycl/、eobjparse/、easy_lang/、easy_libmeta/（桌面编译器与前端）
+      - mobile_rt/compiler/、mobile_rt/bindgen/（移动端双目标编译器与 AAR/HAR 绑定生成器）
+      - mobile_rt/spec/、mobile_rt/scripts/（移动端工具链规范定义与构建校验脚本）
+      - tools/（安装器、工具链管理器、迁移器、Android 打包工具、支持库检查器、内置 AI 提示词等）
+      - scripts/（构建、校验与发布脚本）
 
     【重要说明 —— 用户编译产物不受传染】
-    您使用易镜 IDE 或 EasyCL 编译器编写并编译生成的应用程序（包括可执行文件、
-    动态库、APK 等），其版权与许可方式完全归您所有，不受 GPL-3.0 传染，可自由
-    用于个人、开源或闭源商业分发。
+    您使用易镜 IDE、EasyCL 或 openeasy-mobilec 编译器编写并编译生成的应用程序（包括
+    可执行文件、动态库、APK、HAP 等），其版权与许可方式完全归您所有，不受 GPL-3.0
+    传染，可自由用于个人、开源或闭源商业分发。
 
 (2) 核心运行时与平台支持库 —— Mozilla Public License 2.0 (MPL-2.0)
     完整条款见：LICENSES/MPL-2.0.txt
     适用目录：
       - ert/（ERT 核心运行时）
-      - thirdrt/（官方维护的跨平台与 Win32 支持库，含 mvision 等）
+      - thirdrt/（官方维护的跨平台与 Win32 支持库，含 mvision、esql、emq、es3、eobs、eonnx、eproto 等）
+      - mobile_rt/miniert/、mobile_rt/edk_bridge/（移动端轻量原生运行时 MiniERT 及 EDK 桥接层）
+      - mobile_rt/android/、mobile_rt/harmony/（Android Jetpack Compose 与 HarmonyOS NEXT ArkUI 运行时库）
 
     【实际效果】
-    - 您的程序静态或动态链接 ert/、thirdrt/ 编译发布时，您的业务代码可以闭源商用，
-      仅需保留相应的版权与许可声明；
-    - 如果您修改了 ert/ 或 thirdrt/ 自身的源代码，修改过的文件须按 MPL-2.0 开源。
-    - 注：thirdrt/ 下个别支持库依赖的上游第三方库遵循其原始协议（例如 thirdrt/iconv
-      使用的 GNU libiconv 遵循 LGPL-2.1；thirdrt/btdownload 使用的 libtorrent 遵循
-      BSD-3-Clause），详情见 NOTICE 及各库目录内的 licenses/ 文件。
+    - 您的程序静态或动态链接 ert/、thirdrt/ 或上述 mobile_rt/ 运行时库编译发布时，
+      您的业务代码可以闭源商用，仅需保留相应的版权与许可声明；
+    - 如果您修改了 ert/、thirdrt/ 或上述 mobile_rt/ 运行时库自身的源代码，修改过的
+      文件须按 MPL-2.0 开源。
+    - 注：thirdrt/ 与 mobile_rt/ 下个别组件依赖的上游第三方库遵循其原始协议（例如
+      thirdrt/iconv 使用的 GNU libiconv 遵循 LGPL-2.1；thirdrt/btdownload 使用的
+      libtorrent 遵循 BSD-3-Clause），详情见 NOTICE 及各库目录内的 licenses/ 文件。
 
-(3) 支持库开发套件（SDK） —— Apache License 2.0 (Apache-2.0)
+(3) 支持库开发套件（SDK）与示例模板 —— Apache License 2.0 (Apache-2.0)
     完整条款见：LICENSES/Apache-2.0.txt，归属声明见 NOTICE
     适用目录：
-      - edk/（C++ / Rust / Java 支持库 SDK 头文件、库与 fne-scaffold 脚手架）
+      - edk/（C++23 `edk/include/`、Rust `edk/rust/`、Java / Kotlin `edk/java/`、
+        纯 Easy 易语言 `edk/easy/` 四套官方支持库 SDK，以及 fne-scaffold 脚手架与示例）
+      - mobile_rt/sdk/、mobile_rt/examples/（移动端社区扩展 SDK、起步模板与示例工程）
 
     【实际效果】
-    欢迎第三方开发者基于 edk/ 开发开源或闭源商业支持库，分发时须保留 NOTICE 中的
-    版权与归属声明。
+    欢迎第三方开发者基于 edk/ 与 mobile_rt/sdk/ 开发开源或闭源商业支持库及扩展模块，
+    分发时须保留 NOTICE 中的版权与归属声明。
 
 (4) 独立上游子模块 —— MIT License
     - ide_algui/algui/（AlGUI 跨平台界面库，上游仓库 AlongsCode/AlGUI）沿用其自身

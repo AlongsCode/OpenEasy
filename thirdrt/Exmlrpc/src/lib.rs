@@ -1,4 +1,4 @@
-//! 支持库入口与元数据注册（动态 .fne 与静态 _static.lib 同源编译）。
+//! 支持库入口与元数据注册（动态 .fne 与静态 _static.lib 共用同一套源码构建）。
 
 pub mod attr_schema;
 pub mod client;
@@ -329,7 +329,7 @@ mod abi_tests {
         assert_eq!(v1["error"], "未授权");
         assert_eq!(v1["trace"], "RPC[user.echo] -> RPC鉴权中间件");
 
-        // 2) 鉴权通过 -> 透传上下文 uid 并返回结果
+        // 2) 鉴权通过 -> 传递上下文 uid 并返回结果
         let r2 = rt.block_on(crate::rpc_dispatch::try_dispatch_rpc_method(
             1,
             "127.0.0.1".into(),
@@ -599,7 +599,7 @@ mod abi_tests {
 
         srv_tls.stop();
 
-        // 2) mTLS 双向认证服务端（通过 EDK ABI 槽位 53「启动TLS」与槽位 54「配置TLS」端到端验证）
+        // 2) mTLS 双向认证服务端（通过 EDK ABI 槽位 53「启动TLS」与槽位 54「配置TLS」完整验证）
         let mut srv_obj_slot: *mut c_void = ptr::null_mut();
         let mut srv_self = MDataInf::zeroed();
         srv_self.dt_data_type = DT_IS_VAR | 0x0001_0001;

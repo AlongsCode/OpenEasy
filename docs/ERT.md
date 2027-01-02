@@ -2,7 +2,7 @@
 
 ## 启动与目录布局
 
-双击 `EasyLens.exe` 启动易镜，新建工程默认使用 ERT：Windows 工程默认加载 `win32` 基础库，全平台程序使用 `algui`。复制整个发行目录即可迁移使用；`EasyLens` 与 `easycl` 共用目录内的支持库。示例工程均以「一例程一目录」的 `e26` 文本工程结构存放在 `examples/<例程名>/<例程名>.eproj`。升级旧 `krnln` 工程才需要 `easy_migrate.exe` 和 `ToBeDel`。缺少运行库或目标组件时可通过「工具 → 工具链管理器」或 `tools/easy_toolchain.exe` 补齐。
+双击 `EasyLens.exe` 启动易镜，新建工程默认使用 ERT：Windows 工程默认加载 `win32` 基础库，全平台程序使用 `algui`。复制整个发行目录即可迁移使用；`EasyLens` 与 `easycl` 共用目录内的支持库。示例工程均以「一例程一目录」的现代易语言文本工程结构（`standard: "easy"`）存放在 `examples/<例程名>/<例程名>.eproj`。升级旧 `krnln` 工程才需要 `easy_migrate.exe` 和 `ToBeDel`。缺少运行库或目标组件时可通过「工具 → 工具链管理器」或 `tools/easy_toolchain.exe` 补齐。
 
 Windows 可执行程序与 Android APK 默认使用内置应用图标，工程或打包配置指定的图标优先，修改后需重新编译。
 

@@ -137,7 +137,7 @@ bool encode_image_file_to_attachment(const std::string& path_utf8,
                                      std::string& out_error,
                                      const std::string& label_override = {});
 
-// 轻量中英文混合 token 估算（用于上下文窗口计量与无 usage 字段时的速率兜底）
+// 轻量中英文混合 token 估算（用于上下文窗口计量与无 usage 字段时的速率回退估算）
 int64_t estimate_text_tokens(std::string_view text) noexcept;
 int64_t estimate_message_tokens(const AiChatMessage& msg) noexcept;
 
@@ -147,7 +147,7 @@ std::string build_ai_request_body_json(const AiCompletionRequest& req, std::stri
 // 从 HTTP 非 200 响应体提取简明中文/服务端错误摘要
 std::string extract_ai_error_summary(std::string_view response_body, int32_t http_status);
 
-// 跨分片 UTF-8 安全、支持 CRLF/LF 混用与非流式 JSON 兜底的多协议 SSE 流式解析器
+// 跨分片 UTF-8 安全、支持 CRLF/LF 混用与非流式 JSON 回退解析的多协议 SSE 流式解析器
 class AiSseStreamParser {
 public:
     explicit AiSseStreamParser(AiProtocol protocol, AiStreamCallbacks callbacks = {});

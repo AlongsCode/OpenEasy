@@ -22,7 +22,7 @@
       "elseIf": "#否则如果",
       "else": "#否则",
       "endIf": "#结束如果",
-      "e26Block": ".条件判断开始 (Android | Harmony)"
+      "easyBlock": ".条件判断开始 (安卓 | 鸿蒙)"
     },
     "ideFilterPolicy": "hide-or-badge-unsupported-target-symbols"
   },
@@ -553,7 +553,7 @@
     },
     {
       "id": "collections",
-      "displayName": "集合容器与一等 JSON",
+      "displayName": "集合容器与内置 JSON",
       "description": "0-based 现代有序列表、有序键值字典与安全缺省读写的 EJson 封装。",
       "commands": [
         {
@@ -1045,9 +1045,10 @@
       ]
     },
     {
-      "id": "ui_liquid_glass",
-      "displayName": "Pulsr 液态玻璃原生组件库",
-      "description": "明暗瓷釉双色语义令牌（浅瓷白 #F2F1EE / 暖炭黑 #0E0E10）与 Jetpack Compose / ArkUI 声明式旗舰组件。",
+      "id": "ui_frosted_glass",
+      "legacyIds": ["ui_liquid_glass"],
+      "displayName": "毛玻璃原生界面组件库",
+      "description": "明暗双色语义主题令牌（浅瓷白 #F2F1EE / 暖炭黑 #0E0E10）与 Jetpack Compose / ArkUI 声明式原生组件（支持毛玻璃卡片与半透明容器效果）。",
       "commands": [
         {
           "command": "E易镜主题",
@@ -1076,12 +1077,15 @@
           "origin": "openeasy"
         },
         {
-          "command": "E液态玻璃卡片",
-          "signature": "E液态玻璃卡片(圆角: Dp = 24, onClick?: 回调) { 内容 }",
-          "android": "com.openeasy.mobile.ui.E液态玻璃卡片",
-          "harmony": "@openeasy/mobile-rt#E液态玻璃卡片",
+          "command": "E毛玻璃卡片",
+          "dslWidget": "毛玻璃卡片",
+          "aliases": ["半透明卡片", "毛玻璃", "\u6db2\u6001\u73bb\u7483\u5361\u7247", "\u6db2\u6001\u73bb\u7483", "E\u6db2\u6001\u73bb\u7483\u5361\u7247"],
+          "signature": "E毛玻璃卡片(圆角: Dp = 24, onClick?: 回调) { 内容 }",
+          "android": "com.openeasy.mobile.ui.E毛玻璃卡片",
+          "harmony": "@openeasy/mobile-rt#E毛玻璃卡片",
           "platforms": ["android", "harmony"],
-          "origin": "openeasy"
+          "origin": "openeasy",
+          "notes": "首选 DSL 组件名：毛玻璃卡片（兼容半透明卡片、毛玻璃及旧版卡片别名）；双端运行时同步保留旧版兼容导出。"
         },
         {
           "command": "E香槟洞察卡",
@@ -1209,7 +1213,7 @@
           "harmony": "@openeasy/mobile-rt#E输入框",
           "platforms": ["android", "harmony"],
           "origin": "openeasy",
-          "notes": "Pulsr 液态玻璃原生表单文本输入框（Android Compose BasicTextField / HarmonyOS ArkUI TextInput & TextArea），支持密码模式、单/多行与零硬编码色值焦点折射边。"
+          "notes": "毛玻璃效果原生表单文本输入框（Android Compose BasicTextField / HarmonyOS ArkUI TextInput & TextArea），支持密码模式、单/多行与零硬编码色值焦点边框。"
         },
         {
           "command": "E开关",
@@ -1219,7 +1223,7 @@
           "harmony": "@openeasy/mobile-rt#E开关",
           "platforms": ["android", "harmony"],
           "origin": "openeasy",
-          "notes": "Pulsr 液态玻璃胶囊开关控件（Android Compose Switch / HarmonyOS ArkUI Toggle），含触觉反馈，带标签/副标题时自动呈现液态玻璃行卡片。"
+          "notes": "毛玻璃风格胶囊开关控件（Android Compose Switch / HarmonyOS ArkUI Toggle），含触觉反馈，带标签/副标题时自动呈现半透明卡片行。"
         },
         {
           "command": "E滑块",
@@ -1229,7 +1233,7 @@
           "harmony": "@openeasy/mobile-rt#E滑块",
           "platforms": ["android", "harmony"],
           "origin": "openeasy",
-          "notes": "Pulsr 液态玻璃连续值滑块卡片（Android Compose Slider / HarmonyOS ArkUI Slider），右上角实时展示格式化读数胶囊。"
+          "notes": "毛玻璃风格连续值滑块卡片（Android Compose Slider / HarmonyOS ArkUI Slider），右上角实时展示格式化读数胶囊。"
         }
       ]
     }

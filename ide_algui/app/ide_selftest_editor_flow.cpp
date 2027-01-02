@@ -1,4 +1,6 @@
 #include "ide_selftest_common.hpp"
+#include "dialogs_ide.h"
+#include "ide_ai_panel.hpp"
 
 namespace easycore_ide::selftest_detail {
 
@@ -543,8 +545,9 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         alg_rect pr{};
         const bool prog_ok = algui_dock_pane_rect(app.dock, app.slot_prog, &pr) != 0;
         if (app.doc_list[0].nav_host && prog_ok) {
-            const auto it = app.win32_dsl_panels.find(app.doc_list[0].page);
-            if (it != app.win32_dsl_panels.end() && it->second.host) {
+            const auto& dsl_panels = ensure_designer_subsystem(app).win32_dsl_panels;
+            const auto it = dsl_panels.find(app.doc_list[0].page);
+            if (it != dsl_panels.end() && it->second.host) {
                 const alg_rect nh = alg_widget_get_bounds(app.doc_list[0].nav_host);
                 const alg_rect dh = alg_widget_get_bounds(it->second.host);
                 const alg_rect tabs = alg_widget_get_bounds(app.doc_tabs);
@@ -593,8 +596,9 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             const alg_rect page_above = alg_widget_get_bounds(app.doc_list[1].page);
             const alg_rect ed_above = alg_widget_get_bounds(app.doc_list[1].editor);
             const alg_rect nav_above = alg_widget_get_bounds(app.doc_list[1].nav_host);
+            const alg_widget slot_ai = ai_panel_slot(app);
             alg_rect ai_above{};
-            const bool ai_above_ok = pr_code_ok && algui_dock_pane_rect(app.dock, app.slot_ai, &ai_above) != 0 &&
+            const bool ai_above_ok = pr_code_ok && slot_ai && algui_dock_pane_rect(app.dock, slot_ai, &ai_above) != 0 &&
                                      std::fabs(ai_above.y - pr_code.y) < 1.5f;
             app.editor_settings.code_header_position = 1;
             apply_code_editor_settings(app);
@@ -603,7 +607,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             const alg_rect ed_below = alg_widget_get_bounds(app.doc_list[1].editor);
             const alg_rect nav_below = alg_widget_get_bounds(app.doc_list[1].nav_host);
             alg_rect ai_below{};
-            const bool ai_below_ok = pr_code_ok && algui_dock_pane_rect(app.dock, app.slot_ai, &ai_below) != 0 &&
+            const bool ai_below_ok = pr_code_ok && slot_ai && algui_dock_pane_rect(app.dock, slot_ai, &ai_below) != 0 &&
                                      std::fabs(ai_below.y - pr_code.y) < 1.5f;
             header_pos_ok = pr_code_ok &&
                             std::fabs(page_above.y - (pr_code.y + 22.0f)) < 1.5f &&
@@ -627,18 +631,19 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
     }
 
     // 多页签停靠组 VS 风格整组自动隐藏/钉回、布局往返与反序恢复防串入顶部工具条回归
-    if (app.doc_tabs && app.dock && app.slot_toolbox && app.slot_ai && app.slot_docs && app.slot_std_tb) {
+    if (const alg_widget slot_ai = ai_panel_slot(app);
+        app.doc_tabs && app.dock && app.slot_toolbox && slot_ai && app.slot_docs && app.slot_std_tb) {
         const int32_t prev_tab = algui_tab_selected(app.doc_tabs);
         select_doc_tab(app, 0);
         (void)algui_dock_set_pane_visible(app.dock, app.slot_toolbox, 1);
-        (void)algui_dock_set_pane_visible(app.dock, app.slot_ai, 1);
+        (void)algui_dock_set_pane_visible(app.dock, slot_ai, 1);
         (void)algui_dock_select(app.dock, app.slot_toolbox);
         alg_window_render_to_png(app.window, nullptr, 0, 0);
 
         alg_rect r_tb0{}, r_ai0{}, r_docs0{}, r_std0{};
         const bool init_ok =
             algui_dock_pane_rect(app.dock, app.slot_toolbox, &r_tb0) != 0 &&
-            algui_dock_pane_rect(app.dock, app.slot_ai, &r_ai0) != 0 &&
+            algui_dock_pane_rect(app.dock, slot_ai, &r_ai0) != 0 &&
             algui_dock_pane_rect(app.dock, app.slot_docs, &r_docs0) != 0 &&
             algui_dock_pane_rect(app.dock, app.slot_std_tb, &r_std0) != 0 &&
             std::fabs(r_tb0.x - r_ai0.x) < 1.5f && r_tb0.x > r_docs0.x;
@@ -653,7 +658,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         alg_rect tmp{};
         const bool both_unpinned =
             algui_dock_pane_rect(app.dock, app.slot_toolbox, &tmp) == 0 &&
-            algui_dock_pane_rect(app.dock, app.slot_ai, &tmp) == 0;
+            algui_dock_pane_rect(app.dock, slot_ai, &tmp) == 0;
 
         // 2) 自动隐藏状态下导出并重载停靠布局 JSON，再点侧边页签展开抽屉并点图钉整组钉回
         bool layout_rt_ok = false;
@@ -668,7 +673,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         alg_rect fly_rc{};
         const bool fly_opened =
             algui_dock_pane_rect(app.dock, app.slot_toolbox, &fly_rc) != 0 ||
-            algui_dock_pane_rect(app.dock, app.slot_ai, &fly_rc) != 0;
+            algui_dock_pane_rect(app.dock, slot_ai, &fly_rc) != 0;
         if (fly_opened) {
             click_pt(fly_rc.x + fly_rc.w - 33.0f, fly_rc.y + 13.0f);
         }
@@ -676,7 +681,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         alg_rect r_tb1{}, r_ai1{}, r_docs1{}, r_std1{};
         const bool group_repinned_ok =
             algui_dock_pane_rect(app.dock, app.slot_toolbox, &r_tb1) != 0 &&
-            algui_dock_pane_rect(app.dock, app.slot_ai, &r_ai1) != 0 &&
+            algui_dock_pane_rect(app.dock, slot_ai, &r_ai1) != 0 &&
             algui_dock_pane_rect(app.dock, app.slot_docs, &r_docs1) != 0 &&
             algui_dock_pane_rect(app.dock, app.slot_std_tb, &r_std1) != 0 &&
             std::fabs(r_tb1.x - r_ai1.x) < 1.5f &&
@@ -688,7 +693,7 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
         // 3) 逐个关闭再反序恢复（先关窗口组件箱 -> 再关 AI 助手 -> 先恢复窗口组件箱 -> 再恢复 AI 助手）
         const bool close_both =
             algui_dock_set_pane_visible(app.dock, app.slot_toolbox, 0) != 0 &&
-            algui_dock_set_pane_visible(app.dock, app.slot_ai, 0) != 0;
+            algui_dock_set_pane_visible(app.dock, slot_ai, 0) != 0;
         const bool reopen_first = algui_dock_set_pane_visible(app.dock, app.slot_toolbox, 1) != 0;
         alg_window_render_to_png(app.window, nullptr, 0, 0);
         alg_rect r_tb2{}, r_docs2{}, r_std2{};
@@ -700,13 +705,13 @@ void run_selftest_editor_flow_and_waves(IdeSelfTestContext& ctx) {
             r_tb2.x > r_docs2.x &&
             r_tb2.y >= r_std2.y + r_std2.h - 1.5f &&
             r_std2.h < 48.0f;
-        const bool reopen_second = algui_dock_set_pane_visible(app.dock, app.slot_ai, 1) != 0;
+        const bool reopen_second = algui_dock_set_pane_visible(app.dock, slot_ai, 1) != 0;
         alg_window_render_to_png(app.window, nullptr, 0, 0);
         alg_rect r_tb3{}, r_ai3{};
         const bool second_merged_ok =
             reopen_second &&
             algui_dock_pane_rect(app.dock, app.slot_toolbox, &r_tb3) != 0 &&
-            algui_dock_pane_rect(app.dock, app.slot_ai, &r_ai3) != 0 &&
+            algui_dock_pane_rect(app.dock, slot_ai, &r_ai3) != 0 &&
             std::fabs(r_tb3.x - r_ai3.x) < 1.5f &&
             std::fabs(r_tb3.w - r_ai3.w) < 1.5f;
 

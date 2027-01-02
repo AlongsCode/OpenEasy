@@ -1,8 +1,15 @@
 //! Target-aware conditional compilation preprocessor.
 //!
 //! Supports both:
-//! - Classic `#如果` / `#否则如果` / `#否则` / `#结束如果` (alias `#如果结束`)
-//! - Canonical `e26` `.条件判断开始 (<cond>)` / `.条件判断 (<cond>)` / `.条件默认` / `.条件判断结束`
+//! - Unified OpenEasy `.条件判断开始 (<cond>)` / `.条件判断 (<cond>)` / `.条件默认` / `.条件判断结束`
+//! - Compatibility `#如果` / `#否则如果` / `#否则` / `#结束如果` (alias `#如果结束`)
+//!
+//! Condition expressions align with desktop `eobjparse::sections::CompileConditions` while
+//! supporting mobile platform comparisons:
+//! - Logical operators: `且` / `&&` / `&`, `或` / `||` / `|`, prefix `!` / `！` / `非`
+//! - Equality comparisons: `=真` / `=假`, `＝` / `=` / `==` / `≠` / `!=` / `<>`
+//! - Platform comparisons: `平台 ＝ 安卓`, `platform == harmony`, `target != android`
+//! - Parenthesized grouping: `(WINDOWS 且 X64) 或 (安卓 且 鸿蒙=假)`
 //!
 //! Preserves exact 1-based original line numbers by replacing skipped and directive
 //! lines with empty lines.
@@ -16,20 +23,20 @@ struct BranchFrame {
     current_active: bool,
     seen_else: bool,
     open_line: usize,
-    is_e26_style: bool,
+    is_dot_style: bool,
 }
 
 enum ParsedDirective<'a> {
     If {
         cond: &'a str,
-        is_e26: bool,
+        is_dot: bool,
     },
     ElseIf {
         cond: &'a str,
-        is_e26: bool,
+        is_dot: bool,
     },
     Else {
-        is_e26: bool,
+        is_dot: bool,
     },
     EndIf,
     UnknownHash(&'a str),
@@ -56,12 +63,12 @@ pub fn preprocess(source: &str, target: Target) -> Result<String, Vec<Diagnostic
             let full_end_col = col + trimmed.chars().count();
 
             match directive {
-                ParsedDirective::If { cond, is_e26 } => {
+                ParsedDirective::If { cond, is_dot } => {
                     let parent_active = stack.last().map_or(true, |f| f.current_active);
                     let cond_val = match eval_condition(cond, target) {
                         Ok(v) => v,
                         Err(msg) => {
-                            let hint = if is_e26 {
+                            let hint = if is_dot {
                                 "示例: .条件判断开始 (安卓) 或 .条件判断开始 (平台 ＝ 鸿蒙)"
                             } else {
                                 "示例: #如果 平台 ＝ 安卓 或 #如果 平台 ＝ 鸿蒙"
@@ -80,13 +87,13 @@ pub fn preprocess(source: &str, target: Target) -> Result<String, Vec<Diagnostic
                         current_active: active,
                         seen_else: false,
                         open_line: line_no,
-                        is_e26_style: is_e26,
+                        is_dot_style: is_dot,
                     });
                 }
-                ParsedDirective::ElseIf { cond, is_e26 } => {
-                    let open_kw = if is_e26 { ".条件判断开始" } else { "#如果" };
-                    let self_kw = if is_e26 { ".条件判断" } else { "#否则如果" };
-                    let else_kw = if is_e26 { ".条件默认" } else { "#否则" };
+                ParsedDirective::ElseIf { cond, is_dot } => {
+                    let open_kw = if is_dot { ".条件判断开始" } else { "#如果" };
+                    let self_kw = if is_dot { ".条件判断" } else { "#否则如果" };
+                    let else_kw = if is_dot { ".条件默认" } else { "#否则" };
                     match stack.last_mut() {
                         None => {
                             diagnostics.push(Diagnostic::error(
@@ -105,7 +112,7 @@ pub fn preprocess(source: &str, target: Target) -> Result<String, Vec<Diagnostic
                                 let cond_val = match eval_condition(cond, target) {
                                     Ok(v) => v,
                                     Err(msg) => {
-                                        let hint = if is_e26 {
+                                        let hint = if is_dot {
                                             "示例: .条件判断 (鸿蒙)"
                                         } else {
                                             "示例: #否则如果 平台 ＝ 鸿蒙"
@@ -130,9 +137,9 @@ pub fn preprocess(source: &str, target: Target) -> Result<String, Vec<Diagnostic
                         }
                     }
                 }
-                ParsedDirective::Else { is_e26 } => {
-                    let open_kw = if is_e26 { ".条件判断开始" } else { "#如果" };
-                    let self_kw = if is_e26 { ".条件默认" } else { "#否则" };
+                ParsedDirective::Else { is_dot } => {
+                    let open_kw = if is_dot { ".条件判断开始" } else { "#如果" };
+                    let self_kw = if is_dot { ".条件默认" } else { "#否则" };
                     match stack.last_mut() {
                         None => {
                             diagnostics.push(Diagnostic::error(
@@ -190,7 +197,7 @@ pub fn preprocess(source: &str, target: Target) -> Result<String, Vec<Diagnostic
     }
 
     for frame in stack {
-        let (open_label, close_label) = if frame.is_e26_style {
+        let (open_label, close_label) = if frame.is_dot_style {
             (".条件判断开始", ".条件判断结束")
         } else {
             ("#如果", "#结束如果")
@@ -217,17 +224,17 @@ fn parse_directive_line(trimmed: &str) -> Option<ParsedDirective<'_>> {
         if let Some(cond) = strip_directive_keyword(directive_str, "如果") {
             return Some(ParsedDirective::If {
                 cond,
-                is_e26: false,
+                is_dot: false,
             });
         }
         if let Some(cond) = strip_directive_keyword(directive_str, "否则如果") {
             return Some(ParsedDirective::ElseIf {
                 cond,
-                is_e26: false,
+                is_dot: false,
             });
         }
         if is_exact_directive(directive_str, "否则") {
-            return Some(ParsedDirective::Else { is_e26: false });
+            return Some(ParsedDirective::Else { is_dot: false });
         }
         if is_exact_directive(directive_str, "结束如果")
             || is_exact_directive(directive_str, "如果结束")
@@ -240,16 +247,16 @@ fn parse_directive_line(trimmed: &str) -> Option<ParsedDirective<'_>> {
     if let Some(after_dot) = trimmed.strip_prefix('.') {
         let directive_str = strip_trailing_comment(after_dot).trim();
         if let Some(cond) = strip_directive_keyword(directive_str, "条件判断开始") {
-            return Some(ParsedDirective::If { cond, is_e26: true });
+            return Some(ParsedDirective::If { cond, is_dot: true });
         }
         if is_exact_directive(directive_str, "条件判断结束") {
             return Some(ParsedDirective::EndIf);
         }
         if is_exact_directive(directive_str, "条件默认") {
-            return Some(ParsedDirective::Else { is_e26: true });
+            return Some(ParsedDirective::Else { is_dot: true });
         }
         if let Some(cond) = strip_directive_keyword(directive_str, "条件判断") {
-            return Some(ParsedDirective::ElseIf { cond, is_e26: true });
+            return Some(ParsedDirective::ElseIf { cond, is_dot: true });
         }
     }
 
@@ -280,99 +287,287 @@ fn is_exact_directive(s: &str, kw: &str) -> bool {
     s == kw
 }
 
-fn eval_condition(raw_cond: &str, target: Target) -> Result<bool, String> {
-    let cond = strip_outer_parens(raw_cond.trim());
-    if cond.is_empty() {
+const MAX_COND_PAREN_DEPTH: usize = 64;
+
+/// Evaluate a conditional compilation predicate expression (used by `.条件判断开始` and `@启用条件`).
+pub fn eval_condition(raw_cond: &str, target: Target) -> Result<bool, String> {
+    let trimmed = raw_cond.trim();
+    if trimmed.is_empty() {
         return Err("条件编译指令缺少判断条件".to_string());
     }
+    let mut parser = CondParser {
+        rest: trimmed,
+        target,
+    };
+    let val = parser.parse_or(0)?;
+    parser.skip_ws();
+    if !parser.rest.is_empty() {
+        return Err(format!("无法解析条件编译表达式剩余内容: '{}'", parser.rest));
+    }
+    Ok(val)
+}
 
-    // Support disjunction like `Android | Harmony`, `安卓 || 鸿蒙`, `安卓 或 鸿蒙`.
-    if let Some(parts) = split_or_clauses(cond) {
-        let mut result = false;
-        for part in parts {
-            if eval_single_condition(part, target)? {
-                result = true;
+struct CondParser<'a> {
+    rest: &'a str,
+    target: Target,
+}
+
+impl<'a> CondParser<'a> {
+    fn skip_ws(&mut self) {
+        while let Some(ch) = self.rest.chars().next() {
+            if ch == ' ' || ch == '\t' || ch == '\u{3000}' {
+                self.rest = &self.rest[ch.len_utf8()..];
+            } else {
+                break;
             }
         }
-        return Ok(result);
     }
 
-    eval_single_condition(cond, target)
-}
-
-fn eval_single_condition(raw_cond: &str, target: Target) -> Result<bool, String> {
-    let cond = strip_outer_parens(raw_cond.trim());
-    if cond.is_empty() {
-        return Err("条件编译指令缺少判断条件".to_string());
+    fn take_str(&mut self, token: &str) -> bool {
+        self.skip_ws();
+        if let Some(after) = self.rest.strip_prefix(token) {
+            self.rest = after;
+            true
+        } else {
+            false
+        }
     }
 
-    // 1. Comparison form: `平台 ＝ 安卓`, `平台 = android`, `平台 == 鸿蒙`, `平台 ≠ 安卓`, `平台 != 鸿蒙`.
-    let comparison = if let Some((l, r)) = cond.split_once("==") {
-        Some((l.trim(), true, r.trim()))
-    } else if let Some((l, r)) = cond.split_once("!=") {
-        Some((l.trim(), false, r.trim()))
-    } else if let Some((l, r)) = cond.split_once('≠') {
-        Some((l.trim(), false, r.trim()))
-    } else if let Some((l, r)) = cond.split_once('＝') {
-        Some((l.trim(), true, r.trim()))
-    } else if let Some((l, r)) = cond.split_once('=') {
-        Some((l.trim(), true, r.trim()))
-    } else {
-        None
-    };
+    fn take_or_op(&mut self) -> bool {
+        self.take_str("||") || self.take_str("或") || self.take_str("|")
+    }
 
-    if let Some((lhs, op_eq, rhs)) = comparison {
-        let lhs_lower = lhs.to_ascii_lowercase();
-        if lhs != "平台" && lhs_lower != "platform" && lhs_lower != "target" {
-            return Err(format!(
-                "不支持的条件编译变量 '{lhs}'，目前仅支持 '平台'"
-            ));
+    fn take_and_op(&mut self) -> bool {
+        self.take_str("&&") || self.take_str("且") || self.take_str("&")
+    }
+
+    fn take_eq_op(&mut self) -> Option<bool> {
+        if self.take_str("!=") || self.take_str("！=") || self.take_str("!＝") || self.take_str("！＝") || self.take_str("≠") || self.take_str("<>") || self.take_str("＜＞") {
+            Some(false)
+        } else if self.take_str("==") || self.take_str("＝") || self.take_str("=") {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn take_not_prefix(&mut self) -> bool {
+        self.skip_ws();
+        if let Some(after) = self.rest.strip_prefix('!') {
+            if !after.starts_with('=') && !after.starts_with('＝') {
+                self.rest = after;
+                return true;
+            }
+        }
+        if let Some(after) = self.rest.strip_prefix('！') {
+            if !after.starts_with('=') && !after.starts_with('＝') {
+                self.rest = after;
+                return true;
+            }
+        }
+        // Treat `非` as logical NOT only on a clear token boundary so identifiers like `非常量` stay intact.
+        if let Some(after) = self.rest.strip_prefix("非") {
+            let boundary = match after.chars().next() {
+                None => true,
+                Some(ch) => {
+                    ch == ' '
+                        || ch == '\t'
+                        || ch == '\u{3000}'
+                        || matches!(ch, '(' | '（' | '!' | '！')
+                }
+            };
+            if boundary {
+                self.rest = after;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn parse_or(&mut self, depth: usize) -> Result<bool, String> {
+        let mut lhs = self.parse_and(depth)?;
+        while self.take_or_op() {
+            let rhs = self.parse_and(depth)?;
+            lhs = lhs || rhs;
+        }
+        Ok(lhs)
+    }
+
+    fn parse_and(&mut self, depth: usize) -> Result<bool, String> {
+        let mut lhs = self.parse_compare(depth)?;
+        while self.take_and_op() {
+            let rhs = self.parse_compare(depth)?;
+            lhs = lhs && rhs;
+        }
+        Ok(lhs)
+    }
+
+    fn parse_compare(&mut self, depth: usize) -> Result<bool, String> {
+        self.skip_ws();
+        // Handle `平台 ＝ 安卓` / `platform == harmony` / `target != android` directly.
+        if self.peek_is_platform_var() {
+            let var_name = self.take_token();
+            let Some(op_eq) = self.take_eq_op() else {
+                return Err(format!(
+                    "条件编译变量 '{var_name}' 后缺少比较运算符（期望 '＝' / '==' / '!='）"
+                ));
+            };
+            let rhs_raw = self.take_platform_value()?;
+            let rhs_clean = unquote_platform_token(rhs_raw);
+            let expected = Target::parse_loose(rhs_clean).ok_or_else(|| {
+                format!("未知的目标平台 '{rhs_clean}'，可选值: 安卓 / android / 鸿蒙 / harmony")
+            })?;
+            return Ok(if op_eq {
+                self.target == expected
+            } else {
+                self.target != expected
+            });
         }
 
-        let rhs_unquoted = unquote_platform_token(rhs);
-        let expected = Target::parse_loose(rhs_unquoted).ok_or_else(|| {
-            format!("未知的目标平台 '{rhs_unquoted}'，可选值: 安卓 / android / 鸿蒙 / harmony")
-        })?;
-
-        return Ok(if op_eq {
-            target == expected
+        let lhs = self.parse_unary(depth)?;
+        if let Some(op_eq) = self.take_eq_op() {
+            let rhs = self.parse_unary(depth)?;
+            Ok(if op_eq { lhs == rhs } else { lhs != rhs })
         } else {
-            target != expected
-        });
+            Ok(lhs)
+        }
     }
 
-    // 2. Canonical e26 shorthand: `(安卓)`, `(鸿蒙)`, `(Android)`, `(!安卓)`, `(非 鸿蒙)`.
-    let (negated, inner) = if let Some(rest) = cond
-        .strip_prefix('!')
-        .or_else(|| cond.strip_prefix('！'))
-        .or_else(|| cond.strip_prefix("非"))
-    {
-        (true, strip_outer_parens(rest.trim()))
-    } else {
-        (false, cond)
-    };
+    fn parse_unary(&mut self, depth: usize) -> Result<bool, String> {
+        if self.take_not_prefix() {
+            if depth >= MAX_COND_PAREN_DEPTH {
+                return Err("条件编译表达式嵌套过深".to_string());
+            }
+            let inner = self.parse_unary(depth + 1)?;
+            return Ok(!inner);
+        }
+        self.parse_primary(depth)
+    }
 
-    let token = unquote_platform_token(inner);
-    let expected = Target::parse_loose(token)
-        .ok_or_else(|| format!("无法解析条件编译表达式: '{raw_cond}'"))?;
-    Ok(if negated {
-        target != expected
-    } else {
-        target == expected
-    })
+    fn parse_primary(&mut self, depth: usize) -> Result<bool, String> {
+        self.skip_ws();
+        if self.take_str("(") || self.take_str("（") {
+            if depth >= MAX_COND_PAREN_DEPTH {
+                return Err("条件编译表达式括号嵌套过深".to_string());
+            }
+            let val = self.parse_or(depth + 1)?;
+            if !self.take_str(")") && !self.take_str("）") {
+                return Err("条件编译表达式缺少右括号 ')'".to_string());
+            }
+            return Ok(val);
+        }
+
+        let tok = self.take_token();
+        if tok.is_empty() {
+            return Err("条件编译表达式缺少条件项（期望平台名、宏名称、真/假或括号表达式）".to_string());
+        }
+        let cleaned = unquote_platform_token(tok);
+        if cleaned.is_empty() {
+            return Err("条件编译表达式包含空条件项".to_string());
+        }
+        Ok(eval_macro_name(cleaned, self.target))
+    }
+
+    fn peek_is_platform_var(&self) -> bool {
+        let s = self.rest;
+        let tok = peek_token_slice(s);
+        tok == "平台"
+            || tok.eq_ignore_ascii_case("platform")
+            || tok.eq_ignore_ascii_case("target")
+    }
+
+    fn take_token(&mut self) -> &'a str {
+        self.skip_ws();
+        let tok = peek_token_slice(self.rest);
+        self.rest = &self.rest[tok.len()..];
+        tok
+    }
+
+    fn take_platform_value(&mut self) -> Result<&'a str, String> {
+        self.skip_ws();
+        let tok = self.take_token();
+        if tok.is_empty() {
+            Err("平台比较表达式右侧缺少目标平台名称".to_string())
+        } else {
+            Ok(tok)
+        }
+    }
 }
 
-fn strip_outer_parens(mut cond: &str) -> &str {
-    loop {
-        if let Some(inner) = cond
-            .strip_prefix('(')
-            .and_then(|s| s.strip_suffix(')'))
-            .or_else(|| cond.strip_prefix('（').and_then(|s| s.strip_suffix('）')))
+fn peek_token_slice(s: &str) -> &str {
+    if s.is_empty() {
+        return "";
+    }
+    // Quoted token: `"..."` or `“...”`
+    if let Some(after) = s.strip_prefix('"') {
+        if let Some(end) = after.find('"') {
+            return &s[..1 + end + 1];
+        }
+        return s;
+    }
+    if let Some(after) = s.strip_prefix('“') {
+        if let Some(end) = after.find('”') {
+            return &s[..'“'.len_utf8() + end + '”'.len_utf8()];
+        }
+        return s;
+    }
+
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        if ch == ' '
+            || ch == '\t'
+            || ch == '\u{3000}'
+            || matches!(
+                ch,
+                '(' | ')'
+                    | '（'
+                    | '）'
+                    | '='
+                    | '＝'
+                    | '!'
+                    | '！'
+                    | '≠'
+                    | '<'
+                    | '>'
+                    | '＜'
+                    | '＞'
+                    | '&'
+                    | '|'
+                    | ','
+                    | '，'
+                    | '"'
+                    | '“'
+                    | '”'
+            )
         {
-            cond = inner.trim();
-        } else {
-            return cond;
+            break;
         }
+        let tail = &s[idx..];
+        if tail.starts_with("且") || tail.starts_with("或") {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    &s[..end]
+}
+
+fn eval_macro_name(name: &str, target: Target) -> bool {
+    if name == "真" || name.eq_ignore_ascii_case("true") {
+        return true;
+    }
+    if name == "假" || name.eq_ignore_ascii_case("false") {
+        return false;
+    }
+    if let Some(expected) = Target::parse_loose(name) {
+        return target == expected;
+    }
+    if name == "移动" || name.eq_ignore_ascii_case("mobile") {
+        return true;
+    }
+    match name.to_ascii_uppercase().as_str() {
+        "ARM64" | "64位" | "发布版" => true,
+        // Desktop / non-mobile built-in macros & undefined custom macros evaluate to false on mobile.
+        _ => false,
     }
 }
 
@@ -381,19 +576,6 @@ fn unquote_platform_token(s: &str) -> &str {
         .trim_matches('“')
         .trim_matches('”')
         .trim()
-}
-
-fn split_or_clauses(cond: &str) -> Option<Vec<&str>> {
-    if cond.contains("||") {
-        return Some(cond.split("||").map(str::trim).collect());
-    }
-    if cond.contains('|') {
-        return Some(cond.split('|').map(str::trim).collect());
-    }
-    if cond.contains(" 或 ") {
-        return Some(cond.split(" 或 ").map(str::trim).collect());
-    }
-    None
 }
 
 #[cfg(test)]
@@ -474,7 +656,7 @@ outer_h
     }
 
     #[test]
-    fn supports_e26_conditional_directives_preserving_line_numbers() {
+    fn supports_dot_conditional_directives_preserving_line_numbers() {
         let src = "\
 .版本 2
 .条件判断开始 (安卓)
@@ -485,7 +667,7 @@ h_only()
 other()
 .条件判断结束
 tail()";
-        let android = preprocess(src, Target::Android).expect("e26 android");
+        let android = preprocess(src, Target::Android).expect("dot cond android");
         let a_lines: Vec<&str> = android.lines().collect();
         assert_eq!(a_lines.len(), 9);
         assert_eq!(a_lines[0], ".版本 2");
@@ -494,12 +676,68 @@ tail()";
         assert_eq!(a_lines[6], "");
         assert_eq!(a_lines[8], "tail()");
 
-        let harmony = preprocess(src, Target::Harmony).expect("e26 harmony");
+        let harmony = preprocess(src, Target::Harmony).expect("dot cond harmony");
         let h_lines: Vec<&str> = harmony.lines().collect();
         assert_eq!(h_lines.len(), 9);
         assert_eq!(h_lines[2], "");
         assert_eq!(h_lines[4], "h_only()");
         assert_eq!(h_lines[6], "");
         assert_eq!(h_lines[8], "tail()");
+    }
+
+    #[test]
+    fn supports_unified_boolean_expressions_and_desktop_parity() {
+        let src = "\
+.版本 2
+.条件判断开始 (WINDOWS 且 X64)
+desktop_only()
+.条件判断 (ANDROID=真 且 鸿蒙=假)
+android_eq_branch()
+.条件判断 (!安卓 且 非 桌面)
+harmony_not_branch()
+.条件默认
+fallback_branch()
+.条件判断结束
+.条件判断开始 (非 (安卓 且 鸿蒙) 且 (LINUX 或 安卓 或 鸿蒙))
+both_mobile()
+.条件判断结束
+.条件判断开始 (非常量=假 且 非 非常量)
+ident_boundary_ok()
+.条件判断结束
+.条件判断开始 (！(平台 ＝ 鸿蒙))
+not_harmony_platform()
+.条件判断结束";
+
+        let android = preprocess(src, Target::Android).expect("unified android");
+        assert!(!android.contains("desktop_only()"));
+        assert!(android.contains("android_eq_branch()"));
+        assert!(!android.contains("harmony_not_branch()"));
+        assert!(android.contains("both_mobile()"));
+        assert!(android.contains("ident_boundary_ok()"));
+        assert!(android.contains("not_harmony_platform()"));
+
+        let harmony = preprocess(src, Target::Harmony).expect("unified harmony");
+        assert!(!harmony.contains("desktop_only()"));
+        assert!(!harmony.contains("android_eq_branch()"));
+        assert!(harmony.contains("harmony_not_branch()"));
+        assert!(harmony.contains("both_mobile()"));
+        assert!(harmony.contains("ident_boundary_ok()"));
+        assert!(!harmony.contains("not_harmony_platform()"));
+    }
+
+    #[test]
+    fn rejects_malformed_conditional_expressions() {
+        for bad in [
+            ".条件判断开始 ()\n.条件判断结束\n",
+            ".条件判断开始 (安卓 且)\n.条件判断结束\n",
+            ".条件判断开始 ((安卓)\n.条件判断结束\n",
+            ".条件判断开始 (平台 ＝ 不存在的平台)\n.条件判断结束\n",
+            "#如果 平台\n#结束如果\n",
+        ] {
+            assert!(
+                preprocess(bad, Target::Android).is_err(),
+                "expected error for malformed condition: {bad}"
+            );
+        }
     }
 }

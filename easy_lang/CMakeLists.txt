@@ -20,33 +20,40 @@ if(NOT TARGET eobjparse::eobjparse)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../eobjparse" "${CMAKE_CURRENT_BINARY_DIR}/eobjparse")
 endif()
 
-# Private internal yyjson compilation (strictly isolated, zero public header leak).
-# When included alongside easy_libmeta in a superbuild, reuse its yyjson object to avoid
-# duplicate symbol collisions on MSVC static linking while keeping `easy_lang_yyjson` valid.
-set(_easy_lang_yyjson_dir "${CMAKE_CURRENT_SOURCE_DIR}/../easycl/third_party/yyjson")
-if(TARGET easy_libmeta::easy_libmeta)
-    add_library(easy_lang_yyjson INTERFACE)
-    target_include_directories(easy_lang_yyjson INTERFACE "${_easy_lang_yyjson_dir}")
-    target_link_libraries(easy_lang_yyjson INTERFACE easy_libmeta::easy_libmeta)
-else()
-    add_library(easy_lang_yyjson STATIC "${_easy_lang_yyjson_dir}/yyjson.c")
-    target_include_directories(easy_lang_yyjson PUBLIC "${_easy_lang_yyjson_dir}")
-    if(MSVC)
-        target_compile_options(easy_lang_yyjson PRIVATE /W0 /utf-8)
-        target_compile_definitions(easy_lang_yyjson PRIVATE _CRT_SECURE_NO_WARNINGS)
-    else()
-        target_compile_options(easy_lang_yyjson PRIVATE -w)
-    endif()
-endif()
+# Private internal yyjson compilation via repository's canonical openeasy::yyjson target.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/EasyYyjson.cmake")
+easy_ensure_yyjson()
 
 add_library(easy_lang STATIC
+    src/decl_line.cpp
     src/lexer.cpp
-    src/ui_dsl.cpp
+    src/ui_dsl_dom.cpp
+    src/ui_dsl_parser.cpp
+    src/ui_dsl_ast.cpp
+    src/ui_dsl_emit.cpp
     src/source_map.cpp
-    src/ez_project.cpp
+    src/ez_project_manifest.cpp
+    src/ez_project_workspace.cpp
+    src/ez_project_scan.cpp
+    src/ez_project_skeleton.cpp
+    src/ez_project_export.cpp
     src/ez_compiler.cpp
+    src/ez_decl_parser.cpp
+    src/ez_decl_pass2.cpp
+    src/ez_project_assembler.cpp
+    src/ez_project_ui_forms.cpp
+    src/ez_reverse_export.cpp
+    src/statement_formatter_expr.cpp
     src/statement_formatter.cpp
     src/statement_compiler.cpp
+    src/stmt_lexer_utf8.cpp
+    src/stmt_lexer.cpp
+    src/stmt_emit.cpp
+    src/stmt_expr.cpp
+    src/stmt_call.cpp
+    src/stmt_call_assign.cpp
+    src/stmt_control.cpp
+    src/call_resolver.cpp
 )
 add_library(easy_lang::easy_lang ALIAS easy_lang)
 
@@ -54,8 +61,6 @@ target_include_directories(easy_lang
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
-    PRIVATE
-        "${_easy_lang_yyjson_dir}"
 )
 
 target_compile_features(easy_lang PUBLIC cxx_std_20)
@@ -64,7 +69,7 @@ target_link_libraries(easy_lang
         eobjparse::eobjparse
         edk::edk
     PRIVATE
-        easy_lang_yyjson
+        openeasy::yyjson
 )
 
 if(MSVC)
@@ -85,6 +90,10 @@ if(EASY_LANG_BUILD_TESTS)
     include(CTest)
     add_executable(easy_lang_tests
         tests/test_easy_lang.cpp
+        tests/test_lexer_and_ui_dsl.cpp
+        tests/test_project_and_decls.cpp
+        tests/test_conformance.cpp
+        tests/test_boundary_inputs.cpp
     )
     target_link_libraries(easy_lang_tests PRIVATE easy_lang::easy_lang)
     if(MSVC)
@@ -94,4 +103,16 @@ if(EASY_LANG_BUILD_TESTS)
         target_compile_options(easy_lang_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME easy_lang_tests COMMAND easy_lang_tests)
+
+    add_executable(test_call_resolver
+        tests/test_call_resolver.cpp
+    )
+    target_link_libraries(test_call_resolver PRIVATE easy_lang::easy_lang)
+    if(MSVC)
+        target_compile_options(test_call_resolver PRIVATE /W4 /permissive- /EHsc /utf-8)
+        target_compile_definitions(test_call_resolver PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_compile_options(test_call_resolver PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME test_call_resolver COMMAND test_call_resolver)
 endif()

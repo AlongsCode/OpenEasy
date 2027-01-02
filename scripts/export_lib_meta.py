@@ -255,9 +255,9 @@ def export_package(
         assert meta64 is not None
         meta = meta64
 
-    sidecar_contrib = ROOT / "thirdrt" / pkg_name / "ide_contributes.json"
-    if sidecar_contrib.is_file() and not meta.get("ideContributes"):
-        meta["ideContributes"] = json.loads(sidecar_contrib.read_text(encoding="utf-8-sig"))
+    contrib_file = ROOT / "thirdrt" / pkg_name / "ide_contributes.json"
+    if contrib_file.is_file() and not meta.get("ideContributes"):
+        meta["ideContributes"] = json.loads(contrib_file.read_text(encoding="utf-8-sig"))
     elif pkg_name.lower() == "internet" and not meta.get("ideContributes"):
         meta["ideContributes"] = copy.deepcopy(BUILTIN_INTERNET_IDE_CONTRIBUTES)
 

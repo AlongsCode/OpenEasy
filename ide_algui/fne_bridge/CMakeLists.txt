@@ -36,6 +36,17 @@ endif()
 
 add_executable(${EASY_FNE_HOST_TARGET} WIN32
   easy_fne_host.cpp
+  fne_host_sandbox.cpp
+  fne_host_library_rpc.cpp
+  fne_host_notify.cpp
+  fne_host_render.cpp
+  fne_host_units.cpp
+  fne_host_units_create.cpp
+  fne_host_units_ops.cpp
+  fne_host_props.cpp
+  fne_host_props_write.cpp
+  fne_host_dialogs.cpp
+  fne_host_dialogs_customize.cpp
   easy_fne_host.manifest
 )
 target_include_directories(${EASY_FNE_HOST_TARGET} PRIVATE

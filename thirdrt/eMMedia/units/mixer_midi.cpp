@@ -1,5 +1,5 @@
 #include "component.hpp"
-#include "instruments.inc"
+#include "instruments.hpp"
 
 namespace support_components {
 namespace {
@@ -150,7 +150,7 @@ struct Midi final : Component {
     void run(int cmd, Result& r, const Arg& a) override {
         const int value = a.integer(1);
         const unsigned channel = static_cast<unsigned>(a.integer(2));
-        const auto count = static_cast<int>(std::size(instruments));
+        const auto count = static_cast<int>(instrument_count);
         switch (cmd) {
         case 20: r.m_uint = midiOutGetNumDevs(); break;
         case 21: {

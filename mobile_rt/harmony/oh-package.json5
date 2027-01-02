@@ -1,7 +1,7 @@
 {
   "name": "@openeasy/mobile-rt",
   "version": "0.1.0",
-  "description": "OpenEasy HarmonyOS NEXT (API 12+) Core & Pulsr Liquid Glass ArkUI Runtime — 1:1 API-isomorphic to OpenEasy Android :core + :ui.",
+  "description": "OpenEasy HarmonyOS NEXT (API 12+) Core & Frosted Glass ArkUI Runtime — 1:1 API-isomorphic to OpenEasy Android :core + :ui.",
   "main": "Index.ets",
   "author": "OpenEasy",
   "license": "Apache-2.0",

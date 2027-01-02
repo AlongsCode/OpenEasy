@@ -89,7 +89,8 @@ std::string_view TakeMacroName(std::string_view& rest) {
         } else if (rest.starts_with("且") || rest.starts_with("或") ||
                    rest.starts_with("＝") || rest.starts_with("≠") ||
                    rest.starts_with("（") || rest.starts_with("）") ||
-                   rest.starts_with("，") || rest.starts_with("“") || rest.starts_with("”")) {
+                   rest.starts_with("，") || rest.starts_with("“") || rest.starts_with("”") ||
+                   rest.starts_with("！") || rest.starts_with("　")) {
             break;
         }
         rest.remove_prefix(1);
@@ -115,13 +116,44 @@ private:
     std::string_view rest_;
     std::string error_;
 
-    void Skip() { rest_.remove_prefix(SkipAsciiSpace(rest_, 0)); }
+    void Skip() {
+        for (;;) {
+            rest_.remove_prefix(SkipAsciiSpace(rest_, 0));
+            if (rest_.starts_with("　")) {
+                rest_.remove_prefix(std::string_view("　").size());
+                continue;
+            }
+            break;
+        }
+    }
 
     bool Take(std::string_view token) {
         Skip();
         if (!rest_.starts_with(token)) return false;
         rest_.remove_prefix(token.size());
         return true;
+    }
+
+    // 匹配前缀逻辑非：半角 '!'（排除 '!='）、全角 '！' 以及独立词元 '非'。
+    // '非' 必须作为完整词元出现（后接空白/括号/感叹号等分隔符），避免误切名为“非常量”的宏标识符。
+    bool TakeUnaryNot() {
+        Skip();
+        if (rest_.starts_with("!") && !rest_.starts_with("!=")) {
+            rest_.remove_prefix(1);
+            return true;
+        }
+        if (rest_.starts_with("！")) {
+            rest_.remove_prefix(std::string_view("！").size());
+            return true;
+        }
+        if (rest_.starts_with("非")) {
+            auto probe = rest_;
+            if (TakeMacroName(probe) == "非") {
+                rest_ = probe;
+                return true;
+            }
+        }
+        return false;
     }
 
     Value Fail(const char* message) {
@@ -148,10 +180,19 @@ private:
     }
 
     Value Compare(unsigned depth) {
-        const auto lhs = Atom(depth);
-        if (Take("!=") || Take("≠") || Take("<>")) return lhs != Atom(depth);
-        if (Take("==") || Take("=") || Take("＝")) return lhs == Atom(depth);
+        const auto lhs = Unary(depth);
+        if (Take("!=") || Take("≠") || Take("<>")) return lhs != Unary(depth);
+        if (Take("==") || Take("=") || Take("＝")) return lhs == Unary(depth);
         return lhs;
+    }
+
+    Value Unary(unsigned depth) {
+        bool negated = false;
+        while (TakeUnaryNot()) {
+            negated = !negated;
+        }
+        auto value = Atom(depth);
+        return negated ? !std::move(value) : std::move(value);
     }
 
     Value Atom(unsigned depth) {
@@ -204,6 +245,7 @@ struct Proof {
     Proof(bool value) { (value ? no : yes).targets = 0; }
 
     Proof inverted() const { auto copy = *this; std::swap(copy.yes, copy.no); return copy; }
+    Proof operator!() const { return inverted(); }
     Proof operator==(const Proof& b) const {
         if (!b.no.targets) return *this;
         if (!b.yes.targets) return inverted();

@@ -37,7 +37,7 @@ constexpr BuiltinEventArgument kWheelArguments[] = {
 
 // 顺序/索引/返回类型必须与原版静态表一致（索引 = -1 - 序号）：
 // state 0x70000010 → 返回逻辑；0x70000004 → 无返回；0x70000014 → 逻辑（按键事件）；
-// 0x7000000c → 返回整数。reference native_project_compiler.inl:590-852 与 e.exe 表逐项一致。
+// 0x7000000c → 返回整数（与原版 e.exe 内置窗口事件静态表逐项一致）。
 constexpr BuiltinWindowEvent kBuiltinWindowEvents[] = {
     {-1, "鼠标左键被按下", kTypeBool, kPositionArguments},
     {-2, "鼠标左键被放开", kTypeBool, kPositionArguments},
@@ -182,7 +182,7 @@ EventHandlers ResolveEventHandlers(const program::ProgramModel& model,
                         }
                     }
                 }
-                // 旧版属性页对 '_' 开头的窗口名省掉一个下划线（序列化器 186-188 行的兜底）。
+                // 旧版属性页对 '_' 开头的窗口名省掉一个下划线（对应序列化器 186-188 行的兼容回退）。
                 if (unitId == 0 && !form->name.empty() && form->name.front() == '_' &&
                     "_" + unitName == form->name && !form->units.empty()) {
                     selectedUnit = &form->units.front();

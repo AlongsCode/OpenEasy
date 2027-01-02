@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "demo_easy_lib",
   "version": "1.0.0.0",
   "target": "WinDll",
@@ -13,7 +13,7 @@
   ],
   "metadata": {
     "author": "OpenEasy",
-    "description": "纯易语言 (e26) EDK 支持库示例：零置入代码导出 GetNewInf、ProcessNotifyLib 与命令函数，支持动态库与 --static-lib 静态归档双模构建"
+    "description": "易语言（Easy）EDK 支持库示例：不使用置入代码导出 GetNewInf、ProcessNotifyLib 与命令函数，支持编译动态库与 --static-lib 静态库"
   },
   "build": {
     "defaultArch": "x64",

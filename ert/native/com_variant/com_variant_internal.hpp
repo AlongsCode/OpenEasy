@@ -40,7 +40,7 @@ namespace krnln::com {
 // 1. Compile-Time ABI Verification against Official Windows SDK Structs
 
 static_assert(sizeof(EasyVariantStorage) == 4 * sizeof(void*),
-              "EasyVariantStorage must match 4x intptr_t metadata & EasyCL records.inc");
+              "EasyVariantStorage must match 4x intptr_t metadata & EasyCL records.cpp");
 static_assert(alignof(EasyVariantStorage) == 8,
               "EasyVariantStorage must be 8-byte aligned for Win32 VARIANT");
 static_assert(sizeof(EasyVariantStorage) >= sizeof(VARIANT),
@@ -579,6 +579,61 @@ inline VARIANT* as_win_variant(EasyVariantStorage* s) noexcept {
 
 inline const VARIANT* as_win_variant(const EasyVariantStorage* s) noexcept {
     return reinterpret_cast<const VARIANT*>(s);
+}
+
+inline bool is_simple_nonowning_vt(VARTYPE vt) noexcept {
+    switch (vt) {
+    case VT_EMPTY:
+    case VT_NULL:
+    case VT_I2:
+    case VT_I4:
+    case VT_R4:
+    case VT_R8:
+    case VT_CY:
+    case VT_DATE:
+    case VT_ERROR:
+    case VT_BOOL:
+    case VT_DECIMAL:
+    case VT_I1:
+    case VT_UI1:
+    case VT_UI2:
+    case VT_UI4:
+    case VT_I8:
+    case VT_UI8:
+    case VT_INT:
+    case VT_UINT:
+        return true;
+    default:
+        return false;
+    }
+}
+
+inline void fast_clear_variant_slot(VARIANT* v) noexcept {
+    if (is_simple_nonowning_vt(v->vt)) {
+        v->vt = VT_EMPTY;
+        v->ullVal = 0;
+        return;
+    }
+    if (v->vt == VT_BSTR) {
+        if (v->bstrVal) {
+            SysFreeString(v->bstrVal);
+        }
+        v->vt = VT_EMPTY;
+        v->bstrVal = nullptr;
+        return;
+    }
+    ensure_com_init_impl();
+    (void)VariantClear(v);
+    memset(v, 0, sizeof(VARIANT));
+}
+
+inline const VARIANT* unwrap_variant_byref(const VARIANT* v) noexcept {
+    int depth = 0;
+    while (v && v->vt == (VT_BYREF | VT_VARIANT) && v->pvarVal && depth < 8) {
+        v = v->pvarVal;
+        ++depth;
+    }
+    return v;
 }
 
 // Encoding helpers (UTF-8 vs GBK driven by `host_is_utf8()`).

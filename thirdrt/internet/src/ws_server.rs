@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::runtime::tokio_rt;
 
-/// WebSocket 事件回调签名（对齐 `easycl` `@easy_subptr_` 回调 thunk：`文本型` 参数传 `const char*`）：
+/// WebSocket 事件回调签名（对应 `easycl` `@easy_subptr_` 回调 thunk：`文本型` 参数传 `const char*`）：
 /// `extern "system" fn(event_kind: i32, client_id: i64, text: *const c_char)`
 /// - `event_kind = 1`: 客户连接
 /// - `event_kind = 2`: 收到文本消息
@@ -318,7 +318,7 @@ async fn handle_ws_conn(
 
     if let Some(cb) = callback {
         let _ = tokio::task::spawn_blocking(move || {
-            let empty = CString::new("").unwrap();
+            let empty = CString::default();
             cb(1, client_id, empty.as_ptr());
         })
         .await;
@@ -372,7 +372,7 @@ async fn handle_ws_conn(
 
     if let Some(cb) = callback {
         let _ = tokio::task::spawn_blocking(move || {
-            let empty = CString::new("").unwrap();
+            let empty = CString::default();
             cb(3, client_id, empty.as_ptr());
         })
         .await;

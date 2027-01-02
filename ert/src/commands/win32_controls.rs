@@ -1,3 +1,4 @@
+use crate::types::type_ids::{OWNER_COMMON_DLG, OWNER_DLG_TEMPLATE, OWNER_EDIT_BOX, OWNER_HYPER_LINKER, OWNER_LABEL, OWNER_TAB};
 use crate::runtime::value;
 use crate::types::dlg_template::*;
 use edk::abi::*;
@@ -8,10 +9,10 @@ use crate::runtime::ui_host;
 #[cfg(windows)]
 use crate::types::label::K_MSG_LABEL_FEEDBACK;
 
-#[edk::edk_cmd(name = "取子夹数目", eg = "GetCount", owner_type = 20, symbol = "krnln_fnGetTabCount", const_name = CLASS_TAB_FN_GET_TAB_COUNT)]
+#[edk::edk_cmd(name = "取子夹数目", eg = "GetCount", owner_type = OWNER_TAB, symbol = "krnln_fnGetTabCount", const_name = CLASS_TAB_FN_GET_TAB_COUNT)]
 pub fn class_tab_fn_get_tab_count(unit: edk::UnitRef) -> i32 { crate::types::tab::tab_get_count(unit) }
 
-#[edk::edk_cmd(name = "取子夹名称", eg = "GetName", owner_type = 20, symbol = "krnln_fnGetTabName", const_name = CLASS_TAB_FN_GET_TAB_NAME)]
+#[edk::edk_cmd(name = "取子夹名称", eg = "GetName", owner_type = OWNER_TAB, symbol = "krnln_fnGetTabName", const_name = CLASS_TAB_FN_GET_TAB_NAME)]
 pub fn class_tab_fn_get_tab_name(
     unit: edk::UnitRef,
     #[arg(name = "子夹索引", explain = "1 代表子夹一，2 代表子夹二，如此类推")] arg1: i32,
@@ -20,7 +21,7 @@ pub fn class_tab_fn_get_tab_name(
 }
 
 #[edk::edk_cmd(
-    name = "置子夹名称", eg = "SetName", owner_type = 20, symbol = "krnln_fnSetTabName", const_name = CLASS_TAB_FN_SET_TAB_NAME,
+    name = "置子夹名称", eg = "SetName", owner_type = OWNER_TAB, symbol = "krnln_fnSetTabName", const_name = CLASS_TAB_FN_SET_TAB_NAME,
     explain = "置入成功返回真，否则返回假"
 )]
 pub fn class_tab_fn_set_tab_name(
@@ -32,7 +33,7 @@ pub fn class_tab_fn_set_tab_name(
 }
 
 #[edk::edk_cmd(
-    name = "打开", eg = "open", owner_type = 30, symbol = "krnln_fnOpenDlg", const_name = CLASS_COMMON_DLG_FN_OPEN_DLG,
+    name = "打开", eg = "open", owner_type = OWNER_COMMON_DLG, symbol = "krnln_fnOpenDlg", const_name = CLASS_COMMON_DLG_FN_OPEN_DLG,
     explain = "打开当前类型的对话框，返回一个逻辑值。对于类型为“打开文件”、“保存文件”、“字体选择”的对话框，如果为真，表示用户已通过该对话框输入了有效数据，否则表示用户取消了该对话框，且没有输入任何有效数据。对于类型为“打开帮助”的对话框，如打开帮助成功则返回真，否则返回假"
 )]
 pub fn class_common_dlg_fn_open_dlg(unit: edk::UnitRef) -> bool { crate::types::common_dlg::common_dlg_open(unit) }
@@ -52,7 +53,7 @@ mod class_edit_box_fn_add_text_m {
         name: "加入文本",
         eg: "AddText",
         explain: "将指定文本加入到编辑框内容的尾部",
-        owner_type: 4,
+        owner_type: OWNER_EDIT_BOX,
         state: CommandState(CommandState::ALLOW_APPEND_NEW_ARG.raw() | CommandState::OS_WIN.raw()),
         symbol: "krnln_fnAddText",
         args: [
@@ -99,13 +100,13 @@ mod class_edit_box_fn_add_text_m {
 pub use class_edit_box_fn_add_text_m::CMD as CLASS_EDIT_BOX_FN_ADD_TEXT;
 
 #[edk::edk_cmd(
-    name = "跳转", eg = "goto", owner_type = 28, symbol = "krnln_fnGotoInternet", const_name = CLASS_HYPER_LINKER_FN_GOTO_INTERNET,
+    name = "跳转", eg = "goto", owner_type = OWNER_HYPER_LINKER, symbol = "krnln_fnGotoInternet", const_name = CLASS_HYPER_LINKER_FN_GOTO_INTERNET,
     explain = "跳转到指定的邮件或 Internet 地址"
 )]
 pub fn class_hyper_linker_fn_goto_internet(unit: edk::UnitRef) { crate::types::hyper_linker::hyper_linker_goto(unit); }
 
 #[edk::edk_cmd(
-    name = "调用反馈事件", eg = "SendLabelMsg", owner_type = 9, level = secondary, symbol = "krnln_fnSendLabelMsg", const_name = CLASS_LABEL_FN_SEND_LABEL_MSG,
+    name = "调用反馈事件", eg = "SendLabelMsg", owner_type = OWNER_LABEL, level = secondary, symbol = "krnln_fnSendLabelMsg", const_name = CLASS_LABEL_FN_SEND_LABEL_MSG,
     explain = "产生标签的反馈事件，以调用此标签的“反馈事件”用户事件处理子程序，可以用作在多线程处理中将控制权转移到程序主线程上去执行。返回用户事件处理子程序所返回的值，如果没有相应的事件处理子程序或采用投递方式传递事件消息，将返回零"
 )]
 pub fn class_label_fn_send_label_msg(
@@ -142,7 +143,7 @@ pub fn class_label_fn_send_label_msg(
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CTOR, entry_name: class_dlg_tpl_ctor, name: "构造", eg: "DlgTpl_ctor",
     explain: "初始化空对话框模板对象",
-    owner_type: 54,
+    owner_type: OWNER_DLG_TEMPLATE,
     state: CommandState(DLG_TPL_CMD_OS.raw() | CommandState::HIDDEN.raw() | CommandState::OBJECT_CONSTRUCT.raw()),
     ret: SDT_NULL, symbol: "krnln_fnDlgTplCtor",
     args: [],
@@ -159,7 +160,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_COPY, entry_name: class_dlg_tpl_copy, name: "复制", eg: "DlgTpl_copy",
     explain: "引用计数共享拷贝对话框模板对象",
-    owner_type: 54,
+    owner_type: OWNER_DLG_TEMPLATE,
     state: CommandState(DLG_TPL_CMD_OS.raw() | CommandState::HIDDEN.raw() | CommandState::OBJECT_COPY.raw()),
     ret: SDT_NULL, symbol: "krnln_fnDlgTplCopy",
     args: [edk::edk_arg!("源对象", DLG_TPL_DATA_TYPE, ArgState::NONE, "被复制的源对话框模板对象")],
@@ -177,7 +178,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_DTOR, entry_name: class_dlg_tpl_dtor, name: "析构", eg: "DlgTpl_dtor",
     explain: "释放对话框模板对象内存",
-    owner_type: 54,
+    owner_type: OWNER_DLG_TEMPLATE,
     state: CommandState(DLG_TPL_CMD_OS.raw() | CommandState::HIDDEN.raw() | CommandState::OBJECT_FREE.raw()),
     ret: SDT_NULL, symbol: "krnln_fnDlgTplDtor",
     args: [],
@@ -198,7 +199,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_INIT, entry_name: class_dlg_tpl_init, name: "初始化", eg: "Init",
     explain: "初始化 Win32 内存对话框模板（DLU 坐标，默认 宋体 9pt 居中模态框）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplInit",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplInit",
     args: [
         edk::edk_arg!("标题", SDT_TEXT, ArgState::NONE, "对话框标题栏文本"),
         edk::edk_arg!("宽度", SDT_INT, ArgState::NONE, "对话框客户区宽度（DLU 对话框单位）"),
@@ -216,7 +217,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_LOAD_BIN, entry_name: class_dlg_tpl_load_bin, name: "从字节集载入", eg: "LoadFromBin",
     explain: "直接载入标准 Win32 DLGTEMPLATE 或 DLGTEMPLATEEX 二进制模板字节集",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplLoadBin",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplLoadBin",
     args: [edk::edk_arg!("模板字节集", SDT_BIN, ArgState::NONE, "标准 Win32 对话框资源二进制数据")],
     body: |ret, args| {
         value::write_bool(ret, op_load_bin(args));
@@ -226,7 +227,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_TO_BIN, entry_name: class_dlg_tpl_to_bin, name: "导出字节集", eg: "ToBin",
     explain: "导出按 DWORD 对齐的标准 Win32 DLGTEMPLATE 内存字节集",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BIN, symbol: "krnln_fnDlgTplToBin",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BIN, symbol: "krnln_fnDlgTplToBin",
     args: [],
     body: |ret, args| {
         let bin = op_to_bin(args); value::write_bytes(ret, &bin);
@@ -236,7 +237,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ADD_CONTROL, entry_name: class_dlg_tpl_add_control, name: "加入控件", eg: "AddControl",
     explain: "向对话框模板添加一个任意 Win32 类名的子控件（DLU 坐标）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddControl",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddControl",
     args: [
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "子控件 ID（1=确认，2=取消，其它自定义）"),
         edk::edk_arg!("类名", SDT_TEXT, ArgState::NONE, "Win32 控件类名（如 Button / Edit / Static / ListBox / ComboBox / SysListView32）"),
@@ -256,7 +257,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ADD_STATIC, entry_name: class_dlg_tpl_add_static, name: "加入标签", eg: "AddStatic",
     explain: "向对话框模板添加一个静态文本标签（Static，DLU 坐标）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddStatic",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddStatic",
     args: [
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "控件 ID（无需单独访问可传 -1）"),
         edk::edk_arg!("标题", SDT_TEXT, ArgState::NONE, "标签显示文本"),
@@ -274,7 +275,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ADD_EDIT, entry_name: class_dlg_tpl_add_edit, name: "加入编辑框", eg: "AddEdit",
     explain: "向对话框模板添加一个编辑框（Edit，DLU 坐标）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddEdit",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddEdit",
     args: [
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "控件 ID"),
         edk::edk_arg!("初始文本", SDT_TEXT, ArgState::NONE, "编辑框初始内容"),
@@ -294,7 +295,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ADD_BUTTON, entry_name: class_dlg_tpl_add_button, name: "加入按钮", eg: "AddButton",
     explain: "向对话框模板添加一个按钮（Button，支持 & 快捷键助记符，DLU 坐标）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddButton",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddButton",
     args: [
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "控件 ID（1=确认，2=取消）"),
         edk::edk_arg!("标题", SDT_TEXT, ArgState::NONE, "按钮文本（如 确认(&O)）"),
@@ -313,7 +314,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ADD_CHECKBOX, entry_name: class_dlg_tpl_add_checkbox, name: "加入选择框", eg: "AddCheckBox",
     explain: "向对话框模板添加一个自动复选框（BS_AUTOCHECKBOX，DLU 坐标）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddCheckBox",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddCheckBox",
     args: [
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "控件 ID"),
         edk::edk_arg!("标题", SDT_TEXT, ArgState::NONE, "选择框文本"),
@@ -331,7 +332,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ADD_LISTBOX, entry_name: class_dlg_tpl_add_listbox, name: "加入列表框", eg: "AddListBox",
     explain: "向对话框模板添加一个标准列表框（ListBox，DLU 坐标）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddListBox",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddListBox",
     args: [
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "控件 ID"),
         edk::edk_arg!("左边", SDT_INT, ArgState::NONE, "左边位置（DLU）"),
@@ -349,7 +350,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ADD_CHECK_LISTBOX, entry_name: class_dlg_tpl_add_check_listbox, name: "加入勾选列表框",
     eg: "AddCheckListBox",
     explain: "向对话框模板添加一个内置自绘勾选列表框（复刻 MFC CCheckListBox，点击/空格/双击切换，变更时发送 HIWORD(wParam)=32769 通知）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddCheckListBox",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddCheckListBox",
     args: [
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "控件 ID"),
         edk::edk_arg!("左边", SDT_INT, ArgState::NONE, "左边位置（DLU）"),
@@ -366,7 +367,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ADD_COMBOBOX, entry_name: class_dlg_tpl_add_combobox, name: "加入组合框", eg: "AddComboBox",
     explain: "向对话框模板添加一个下拉组合框（ComboBox，DLU 坐标）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddComboBox",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAddComboBox",
     args: [
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "控件 ID"),
         edk::edk_arg!("左边", SDT_INT, ArgState::NONE, "左边位置（DLU）"),
@@ -385,7 +386,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_ATTACH_CHECK_LIST, entry_name: class_dlg_tpl_attach_check_list, name: "注册勾选列表",
     eg: "AttachCheckList",
     explain: "为通过“从字节集载入”加载的模板中指定 OwnerDraw ListBox 控件 ID 启用内置勾选框自绘与交互",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAttachCheckList",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplAttachCheckList",
     args: [edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "待接管勾选绘制的列表框控件 ID")],
     body: |ret, args| {
         value::write_bool(ret, op_attach_check_list(args));
@@ -395,11 +396,11 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_DO_MODAL, entry_name: class_dlg_tpl_do_modal, name: "弹出模态", eg: "DoModal",
     explain: "调用 DialogBoxIndirectParamW 弹出原生模态对话框，返回“结束对话框”指定的整数值（取消或 Esc 返回 2）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplDoModal",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplDoModal",
     args: [
         edk::edk_arg!("父窗口", SDT_ALL, ArgState::OPTIONAL, "父窗口对象或窗口句柄，省略默认当前活动窗口"),
         edk::edk_arg!("消息回调", SDT_ALL, ArgState::OPTIONAL, "对话框消息回调子程序指针（签名：对话框句柄:指针型, 消息:整数型, 参数一:指针型, 参数二:指针型, 用户参数:指针型 -> 整数型）"),
-        edk::edk_arg!("用户参数", SDT_ALL, ArgState::OPTIONAL, "透传给消息回调的自定义用户参数"),
+        edk::edk_arg!("用户参数", SDT_ALL, ArgState::OPTIONAL, "原样传递给消息回调的自定义用户参数"),
     ],
     body: |ret, args| {
         value::write_int(ret, do_modal(args));
@@ -410,11 +411,11 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CREATE_MODELESS, entry_name: class_dlg_tpl_create_modeless, name: "创建非模态",
     eg: "CreateModeless",
     explain: "调用 CreateDialogIndirectParamW 创建并显示原生非模态对话框，成功返回对话框窗口句柄",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_PTR, symbol: "krnln_fnDlgTplCreateModeless",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_PTR, symbol: "krnln_fnDlgTplCreateModeless",
     args: [
         edk::edk_arg!("父窗口", SDT_ALL, ArgState::OPTIONAL, "父窗口对象或窗口句柄，省略默认当前活动窗口"),
         edk::edk_arg!("消息回调", SDT_ALL, ArgState::OPTIONAL, "对话框消息回调子程序指针"),
-        edk::edk_arg!("用户参数", SDT_ALL, ArgState::OPTIONAL, "透传给消息回调的自定义用户参数"),
+        edk::edk_arg!("用户参数", SDT_ALL, ArgState::OPTIONAL, "原样传递给消息回调的自定义用户参数"),
     ],
     body: |ret, args| {
         value::write_uintptr(ret, create_modeless(args));
@@ -424,7 +425,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_GET_ITEM, entry_name: class_dlg_tpl_get_item, name: "取控件句柄", eg: "GetDlgItem",
     explain: "按控件 ID 获取对话框中子控件的 Win32 窗口句柄（GetDlgItem）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_PTR, symbol: "krnln_fnDlgTplGetItem",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_PTR, symbol: "krnln_fnDlgTplGetItem",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "回调函数收到的对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "子控件 ID"),
@@ -440,7 +441,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_GET_ITEM_TEXT, entry_name: class_dlg_tpl_get_item_text, name: "取控件文本",
     eg: "GetDlgItemText",
     explain: "按控件 ID 读取对话框子控件的 UTF-8 文本（GetDlgItemTextW）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_TEXT, symbol: "krnln_fnDlgTplGetItemText",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_TEXT, symbol: "krnln_fnDlgTplGetItemText",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "回调函数收到的对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "子控件 ID"),
@@ -457,7 +458,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_SET_ITEM_TEXT, entry_name: class_dlg_tpl_set_item_text, name: "置控件文本",
     eg: "SetDlgItemText",
     explain: "按控件 ID 设置对话框子控件的 UTF-8 文本（SetDlgItemTextW）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplSetItemText",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplSetItemText",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "回调函数收到的对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "子控件 ID"),
@@ -474,7 +475,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_END_DIALOG, entry_name: class_dlg_tpl_end_dialog, name: "结束对话框", eg: "EndDialog",
     explain: "关闭模态或非模态对话框并返回结果码（EndDialog / DestroyWindow）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplEndDialog",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplEndDialog",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "回调函数收到的对话框句柄"),
         edk::edk_arg!("返回值", SDT_INT, ArgState::OPTIONAL, "模态对话框返回值（如 1=确认、2=取消），省略默认为 0"),
@@ -489,7 +490,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_CLEAR, entry_name: class_dlg_tpl_chk_clear, name: "勾选列表_清空", eg: "CheckListClear",
     explain: "清空指定勾选列表框中的所有表项与勾选状态",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_NULL, symbol: "krnln_fnDlgTplChkClear",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_NULL, symbol: "krnln_fnDlgTplChkClear",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),
@@ -504,7 +505,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_ADD, entry_name: class_dlg_tpl_chk_add, name: "勾选列表_加入项目", eg: "CheckListAdd",
     explain: "向勾选列表框尾部加入一项，返回 0 起始的行索引",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplChkAdd",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplChkAdd",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),
@@ -527,7 +528,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_COUNT, entry_name: class_dlg_tpl_chk_count, name: "勾选列表_取项目数", eg: "CheckListCount",
     explain: "取勾选列表框当前表项总数",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplChkCount",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplChkCount",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),
@@ -543,7 +544,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_GET_CUR_SEL, entry_name: class_dlg_tpl_chk_get_cur_sel, name: "勾选列表_取现行选中",
     eg: "CheckListGetCurSel",
     explain: "取勾选列表框当前高亮焦点行索引（0 起始，无选中返回 -1）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplChkGetCurSel",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplChkGetCurSel",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),
@@ -559,7 +560,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_SET_CUR_SEL, entry_name: class_dlg_tpl_chk_set_cur_sel, name: "勾选列表_置现行选中",
     eg: "CheckListSetCurSel",
     explain: "设置勾选列表框当前高亮焦点行索引",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplChkSetCurSel",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplChkSetCurSel",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),
@@ -577,7 +578,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_GET_DATA, entry_name: class_dlg_tpl_chk_get_data, name: "勾选列表_取项目数值",
     eg: "CheckListGetData",
     explain: "取勾选列表框指定行关联的整数项目数值",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplChkGetData",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_INT, symbol: "krnln_fnDlgTplChkGetData",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),
@@ -595,7 +596,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_IS_CHECKED, entry_name: class_dlg_tpl_chk_is_checked, name: "勾选列表_是否被选中",
     eg: "CheckListIsChecked",
     explain: "判断勾选列表框指定行复选框是否处于勾选状态",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplChkIsChecked",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplChkIsChecked",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),
@@ -613,7 +614,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_SET_CHECKED, entry_name: class_dlg_tpl_chk_set_checked, name: "勾选列表_置选中",
     eg: "CheckListSetChecked",
     explain: "设置勾选列表框指定行的复选框勾选状态",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplChkSetChecked",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplChkSetChecked",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),
@@ -633,7 +634,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_DLG_TPL_CHK_SET_ENABLED, entry_name: class_dlg_tpl_chk_set_enabled, name: "勾选列表_置允许",
     eg: "CheckListSetEnabled",
     explain: "允许或禁止用户切换指定行的勾选状态（假=灰显锁定）",
-    owner_type: 54, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplChkSetEnabled",
+    owner_type: OWNER_DLG_TEMPLATE, state: CommandState(DLG_TPL_CMD_OS.raw()), ret: SDT_BOOL, symbol: "krnln_fnDlgTplChkSetEnabled",
     args: [
         edk::edk_arg!("对话框句柄", SDT_PTR, ArgState::NONE, "对话框句柄"),
         edk::edk_arg!("控件ID", SDT_INT, ArgState::NONE, "勾选列表框控件 ID"),

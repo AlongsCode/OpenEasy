@@ -149,7 +149,7 @@ std::vector<Variable> DecodeVariables(u32 count, std::span<const u8> block,
         std::size_t effectiveSize = recordSize;
         if (recordSize > block.size() - bodyStart) {
             // 部分旧版 e.exe 会在变量表头写入含 4 字节前缀的总长，或原位编辑后残留脏长度；
-            // 若字段结构在 block 范围内自洽（type/flags/dim/bounds + NUL 结尾名称与可选备注），按实际结构回退解码。
+            // 若字段结构在 block 边界内完整有效（type/flags/dim/bounds + NUL 结尾名称与可选备注），按实际结构回退解码。
             if (block.size() - bodyStart < 7u)
                 continue;
             const u8 dim = block[bodyStart + 6u];

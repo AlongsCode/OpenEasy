@@ -100,7 +100,7 @@ void run_core_tests_git(CoreTestContext& ctx) {
                 return {200, R"({"login":"along-gh","name":"Along","email":"gh@example.com"})", ""};
             }
             if (req.url.find("https://api.github.com/user/repos") == 0 && req.method == "GET") {
-                return {200, R"([{"name":"demo-e26","full_name":"along-gh/demo-e26","description":"易镜示例","clone_url":"https://github.com/along-gh/demo-e26.git","html_url":"https://github.com/along-gh/demo-e26","default_branch":"main","private":false,"updated_at":"2026-12-28T08:00:00Z"}])", ""};
+                return {200, R"([{"name":"demo-easy","full_name":"along-gh/demo-easy","description":"易镜示例","clone_url":"https://github.com/along-gh/demo-easy.git","html_url":"https://github.com/along-gh/demo-easy","default_branch":"main","private":false,"updated_at":"2026-12-28T08:00:00Z"}])", ""};
             }
             if (req.url == "https://api.github.com/user/repos" && req.method == "POST") {
                 return {201, R"({"name":"new-app","full_name":"along-gh/new-app","clone_url":"https://github.com/along-gh/new-app.git","html_url":"https://github.com/along-gh/new-app","default_branch":"main","private":true})", ""};
@@ -140,7 +140,7 @@ void run_core_tests_git(CoreTestContext& ctx) {
         const bool p2 = poll_github_device_token("Iv1.test", df.device_code, oauth_tok, pend2, herr, mock_http);
 
         ctx.req(v_gh && gh_acc.username == "along-gh" && v_gt && gt_acc.username == "along-gt" &&
-                    l_gh && gh_repos.size() == 1 && gh_repos[0].name == "demo-e26" &&
+                    l_gh && gh_repos.size() == 1 && gh_repos[0].name == "demo-easy" &&
                     c_gh && created_gh.clone_url == "https://github.com/along-gh/new-app.git" &&
                     c_gt && created_gt.clone_url == "https://gitee.com/along-gt/new-app.git" &&
                     df.ok && df.user_code == "ABCD-EFGH" && !p1 && pend1 && p2 && !pend2 &&
@@ -148,7 +148,7 @@ void run_core_tests_git(CoreTestContext& ctx) {
                 "GitHub & Gitee 令牌校验/仓库枚举/建仓与 GitHub OAuth Device Flow");
     }
 
-    // 3. 真实本地 Git 仓库端到端回归（初始化/.gitignore/提交/状态/差异回滚/分支/历史恢复/双远程一键双推）
+    // 3. 真实本地 Git 仓库集成回归（初始化/.gitignore/提交/状态/差异回滚/分支/历史恢复/双远程一键双推）
     try {
         std::string git_exe, git_ver;
         if (probe_git_version(git_exe, git_ver)) {
@@ -225,7 +225,7 @@ void run_core_tests_git(CoreTestContext& ctx) {
                             brc1, brc2, rem1.ok, rem2.ok, dual.ok, dual.error.c_str());
             }
             ctx.req(git_e2e_ok,
-                    "本地 Git 全链路（初始化/提交/HEAD读取/回滚/历史还原/分支/双远程一键双推）");
+                    "本地 Git 完整流程（初始化/提交/HEAD读取/回滚/历史还原/分支/双远程一键双推）");
 
             // 3b. 真实合并冲突检测、三方版本读取、保留双方/单边解决、中止合并与指定 Commit SHA 检出
             {
@@ -298,11 +298,11 @@ void run_core_tests_git(CoreTestContext& ctx) {
                         "Git 冲突检测/三方版本读取/保留双方与单边解决/中止合并/锁定 Commit 检出");
             }
         } else {
-            ctx.req(true, "本地 Git 环境未安装（跳过本地 Git CLI 端到端测试）");
+            ctx.req(true, "本地 Git 环境未安装（跳过本地 Git CLI 集成测试）");
         }
     } catch (const std::exception& e) {
         std::printf("  [diag git e2e exception] %s\n", e.what());
-        ctx.req(false, "本地 Git 全链路（发生异常）");
+        ctx.req(false, "本地 Git 完整流程（发生异常）");
     }
 
     // 3c. 社区包管理注册表：SHA-256 校验、清单版本合并、自动 Fork+PR 提交流程与本地索引读取
@@ -412,7 +412,7 @@ void run_core_tests_git(CoreTestContext& ctx) {
                 "社区注册表 SHA-256 摘要/多版本清单合并/Fork 自动提 PR/本地索引回退与 AI 技能安装");
     }
 
-    // 4. e26 目录保存孤儿 .ez 清理回归（重命名/合并拆分文件后不再残留重名定义）
+    // 4. Easy 目录工程保存孤儿 .ez 清理回归（重命名/合并拆分文件后不再残留重名定义）
     try {
         IdeProjectDoc doc;
         CoreLibraryMeta cm;

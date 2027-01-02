@@ -50,8 +50,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Pulsr-style breathing luminous biometric aura orb + airy thin-weight big numeral
- * paired with two generalized side-by-side Liquid Glass metric capsules.
+ * Breathing luminous biometric aura orb + airy thin-weight big numeral
+ * paired with two generalized side-by-side frosted glass metric capsules.
  */
 @Composable
 fun E呼吸光晕评分(
@@ -240,7 +240,7 @@ fun E呼吸光晕评分(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                ELiquidGlassMetricCapsule(
+                EFrostedGlassMetricCapsule(
                     metricName = 左指标名,
                     metricScore = 左指标值,
                     unit = 单位,
@@ -250,7 +250,7 @@ fun E呼吸光晕评分(
                     onClick = 左点击,
                     modifier = Modifier.weight(1f)
                 )
-                ELiquidGlassMetricCapsule(
+                EFrostedGlassMetricCapsule(
                     metricName = 右指标名,
                     metricScore = 右指标值,
                     unit = 单位,
@@ -308,7 +308,7 @@ fun EPulsrScoreHero(
 }
 
 @Composable
-private fun ELiquidGlassMetricCapsule(
+private fun EFrostedGlassMetricCapsule(
     metricName: String,
     metricScore: Int,
     unit: String,
@@ -329,7 +329,7 @@ private fun ELiquidGlassMetricCapsule(
         label = "e_pill_ring"
     )
 
-    E液态玻璃卡片(
+    E毛玻璃卡片(
         modifier = modifier,
         形状 = RoundedCornerShape(999.dp),
         onClick = onClick

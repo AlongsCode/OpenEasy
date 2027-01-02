@@ -1,0 +1,230 @@
+name: CI Fast
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+      - ntv1
+      - ntv2
+  push:
+    branches:
+      - develop
+      - main
+      - ntv1
+      - ntv2
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Jobs to run"
+        type: choice
+        default: all
+        options:
+          - all
+          - rust-and-checks
+          - frontend-cpp
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect Changed Areas & Repo Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_rust_and_checks: ${{ steps.detect.outputs.run_rust_and_checks }}
+      run_frontend_cpp: ${{ steps.detect.outputs.run_frontend_cpp }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check repository hygiene & CI change detector
+        run: |
+          python3 scripts/check_repo_hygiene.py
+          python3 scripts/ci_detect_changes.py --self-test
+
+      - name: Detect changed areas
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          DISPATCH_TARGET: ${{ inputs.target }}
+        run: |
+          python3 scripts/ci_detect_changes.py \
+            --workflow fast \
+            --event "$EVENT_NAME" \
+            --before "$BEFORE_SHA" \
+            --after "$AFTER_SHA" \
+            --target "${DISPATCH_TARGET:-all}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  edk-sync-and-rust:
+    name: EDK Sync & Rust Suites
+    needs: changes
+    if: needs.changes.outputs.run_rust_and_checks == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup MSVC amd64 environment (for ert native yyjson build)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust workspaces
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            edk/rust
+            mobile_rt/compiler
+            mobile_rt/miniert
+            mobile_rt/bindgen
+            mobile_rt/edk_bridge
+            ert
+
+      - name: Check EDK sync & ABI consistency
+        shell: pwsh
+        run: .\scripts\sync-edk.ps1 -CheckOnly
+
+      - name: Verify Easy language conformance manifest & fixtures
+        shell: pwsh
+        run: python -X utf8 scripts/verify_easy_conformance.py
+
+      - name: Check repository hygiene (no .inc/.inl or banned jargon)
+        shell: pwsh
+        run: python -X utf8 scripts/check_repo_hygiene.py
+
+      - name: Test edk/rust
+        shell: pwsh
+        run: cargo test --manifest-path edk/rust/Cargo.toml --locked
+
+      # All four mobile_rt crates are verified warning-free under RUSTFLAGS="-D warnings".
+      # Clippy with -D warnings can be added once audited across the latest stable toolchain.
+      - name: Test mobile_rt/compiler
+        shell: pwsh
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path mobile_rt/compiler/Cargo.toml --locked
+
+      - name: Test mobile_rt/miniert
+        shell: pwsh
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path mobile_rt/miniert/Cargo.toml --locked
+
+      - name: Test mobile_rt/bindgen
+        shell: pwsh
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path mobile_rt/bindgen/Cargo.toml --locked
+
+      - name: Test mobile_rt/edk_bridge
+        shell: pwsh
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path mobile_rt/edk_bridge/Cargo.toml --locked
+
+      # ert builds warning-free across all 3 Cargo feature modes under RUSTFLAGS="-D warnings".
+      - name: Test ert (default --features ert, -D warnings)
+        shell: pwsh
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path ert/Cargo.toml --locked --lib
+
+      - name: Test ert (legacy --no-default-features, -D warnings)
+        shell: pwsh
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path ert/Cargo.toml --locked --no-default-features --lib
+
+      - name: Test ert (win32-provider, -D warnings)
+        shell: pwsh
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path ert/Cargo.toml --locked --no-default-features --features win32-provider --lib
+
+  frontend-cpp-tests:
+    name: Frontend C++ Unit Tests
+    needs: changes
+    if: needs.changes.outputs.run_frontend_cpp == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC amd64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Ensure Ninja is on PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            $vsNinja = if ($env:VSINSTALLDIR) {
+              Join-Path $env:VSINSTALLDIR "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+            } else { "" }
+            if ($vsNinja -and (Test-Path (Join-Path $vsNinja "ninja.exe"))) {
+              $vsNinja | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              & (Join-Path $vsNinja "ninja.exe") --version
+            } else {
+              throw "ninja.exe not found on PATH or in VS installation ($vsNinja)"
+            }
+          } else {
+            ninja --version
+          }
+          cmake --version
+
+      - name: Build and test edk
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          cmake -S edk -B build/edk -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDK_BUILD_TESTS=ON || exit /b 1
+          cmake --build build/edk --parallel || exit /b 1
+          ctest --test-dir build/edk --output-on-failure || exit /b 1
+
+      - name: Build and test eobjparse
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          cmake -S eobjparse -B build/eobjparse -G Ninja -DCMAKE_BUILD_TYPE=Release -DEOBJPARSE_BUILD_TESTS=ON || exit /b 1
+          cmake --build build/eobjparse --parallel || exit /b 1
+          ctest --test-dir build/eobjparse --output-on-failure || exit /b 1
+
+      # Runs both easy_lang_tests (including shared/desktop Easy language conformance cases)
+      # and test_call_resolver.
+      - name: Build and test easy_lang
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          cmake -S easy_lang -B build/easy_lang -G Ninja -DCMAKE_BUILD_TYPE=Release -DEASY_LANG_BUILD_TESTS=ON || exit /b 1
+          cmake --build build/easy_lang --parallel || exit /b 1
+          ctest --test-dir build/easy_lang --output-on-failure || exit /b 1
+
+      - name: Build and test easy_libmeta
+        shell: cmd
+        run: |
+          chcp 65001 >nul 2>nul
+          cmake -S easy_libmeta -B build/easy_libmeta -G Ninja -DCMAKE_BUILD_TYPE=Release -DEASY_LIBMETA_BUILD_TESTS=ON || exit /b 1
+          cmake --build build/easy_libmeta --parallel || exit /b 1
+          ctest --test-dir build/easy_libmeta --output-on-failure || exit /b 1

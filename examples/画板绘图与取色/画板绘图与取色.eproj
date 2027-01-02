@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "ELogoPanel 海龟绘图示例",
   "target": "WinForm",
   "version": {

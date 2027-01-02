@@ -374,7 +374,8 @@ void TestFullMergeAndSemantics() {
     CHECK(locDec && locDec->size() == 3 && (*locDec)[0].command == (*locDec)[2].command &&
           (*locDec)[1].arguments[1].id == merged.resource.constants[0].id);
 
-    const auto semaOk = easyc::semantics::CheckProgram(merged.model, easyc::text::Charset::Gbk, &merged.resource);
+    const auto semaOk = easyc::semantics::CheckProgram(
+        merged.model, easyc::text::Charset::Gbk, {.resource = &merged.resource});
     const auto semaNoRes = easyc::semantics::CheckProgram(merged.model, easyc::text::Charset::Gbk);
     CHECK(semaOk.ok() && semaOk.unresolvedReferences == 0 && semaNoRes.unresolvedReferences >= 2);
 
@@ -389,7 +390,7 @@ void TestFullMergeAndSemantics() {
     CHECK(merged.extendedAttributes.FindFirst(kHostDll, 0, "废弃") == nullptr);
 }
 
-// 4. 嵌套 .ec 清空类名但保留 _-@M<类名> 备注的兜底绑定，以及屏蔽语句(0x20)残留 0x25 ID 不误注入 _自身
+// 4. 嵌套 .ec 清空类名但保留 _-@M<类名> 备注的回退绑定，以及屏蔽语句(0x20)残留 0x25 ID 不误注入 _自身
 void TestStrippedClassRemarkAndMaskedImplicitThis() {
     auto callWithFlags = [](u32 cmd, u16 lib, u16 flags, const std::vector<edk::bytes>& args) {
         edk::bytes o{Byte(Tok::CallStatement)};

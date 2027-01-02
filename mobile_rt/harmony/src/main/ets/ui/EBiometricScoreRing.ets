@@ -4,7 +4,7 @@
  * 1:1 API & visual isomorphic to Android `:ui` `E评分环` / `EBiometricScoreRing`:
  * - ArkUI Canvas 2D smooth ring track + animated score progress arc (800ms cubic ease-out)
  * - Thin-weight center score numeral + unit with count-up animation synchronized to arc sweep
- * - Bottom primary label and optional muted subtitle using 100% Pulsr Liquid Glass theme tokens
+ * - Bottom primary label and optional muted subtitle using 100% theme tokens
  */
 
 import { E主题色板, eScoreAccentColor, 取当前主题色板, 颜色到CanvasRGBA } from './ETheme';

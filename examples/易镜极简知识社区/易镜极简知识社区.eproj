@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "易镜极简社区",
   "target": "WinConsole",
   "sourceDir": "src",

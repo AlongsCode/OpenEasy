@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "操作系统界面功能支持库示例",
   "target": "WinConsole",
   "version": {

@@ -276,7 +276,9 @@ fn sanitize_syslink_text(s: &str) -> String {
                 continue;
             }
         }
-        let ch = s[i..].chars().next().unwrap();
+        let Some(ch) = s[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -314,54 +316,42 @@ unsafe extern "system" fn runtime_error_td_callback(
     lparam: isize,
     ref_data: isize,
 ) -> i32 {
-    if ref_data == 0 {
-        return TD_S_OK;
-    }
-    let ctx = &*(ref_data as *const RuntimeErrorDialogCtx);
-    let update_footer = |tip: &str| {
-        if let Some(send_msg) = ctx.send_message_w {
-            let w_tip = edk::ui::to_wide_nul(tip);
-            let _ = send_msg(
-                hwnd,
-                TDM_SET_ELEMENT_TEXT,
-                TDE_FOOTER,
-                w_tip.as_ptr() as isize,
-            );
+    crate::runtime::ffi_guard::guard_or(TD_S_OK, || {
+        if ref_data == 0 {
+            return TD_S_OK;
         }
-    };
-
-    match msg {
-        TDN_HYPERLINK_CLICKED => {
-            let href = if lparam != 0 {
-                let mut len = 0usize;
-                let p = lparam as *const u16;
-                while len < 64 && *p.add(len) != 0 {
-                    len += 1;
-                }
-                String::from_utf16_lossy(core::slice::from_raw_parts(p, len))
-            } else {
-                String::new()
-            };
-            if href == "copy_all" {
-                if copy_text_to_clipboard_dynamic(hwnd, &ctx.full_text) {
-                    update_footer("已复制完整错误信息到剪贴板。");
-                } else {
-                    update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
-                }
-            } else if copy_text_to_clipboard_dynamic(hwnd, &ctx.loc_text) {
-                update_footer(&format!(
-                    "已复制错误位置码：{}（可在易镜 IDE「运行 → 跳到指定的运行时错误位置」直接粘贴定位）",
-                    ctx.loc_text
-                ));
-            } else {
-                update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+        let ctx = &*(ref_data as *const RuntimeErrorDialogCtx);
+        let update_footer = |tip: &str| {
+            if let Some(send_msg) = ctx.send_message_w {
+                let w_tip = edk::ui::to_wide_nul(tip);
+                let _ = send_msg(
+                    hwnd,
+                    TDM_SET_ELEMENT_TEXT,
+                    TDE_FOOTER,
+                    w_tip.as_ptr() as isize,
+                );
             }
-            TD_S_OK
-        }
-        TDN_BUTTON_CLICKED => {
-            let btn_id = wparam as i32;
-            if btn_id == TD_BTN_COPY_LOC {
-                if copy_text_to_clipboard_dynamic(hwnd, &ctx.loc_text) {
+        };
+
+        match msg {
+            TDN_HYPERLINK_CLICKED => {
+                let href = if lparam != 0 {
+                    let mut len = 0usize;
+                    let p = lparam as *const u16;
+                    while len < 64 && *p.add(len) != 0 {
+                        len += 1;
+                    }
+                    String::from_utf16_lossy(core::slice::from_raw_parts(p, len))
+                } else {
+                    String::new()
+                };
+                if href == "copy_all" {
+                    if copy_text_to_clipboard_dynamic(hwnd, &ctx.full_text) {
+                        update_footer("已复制完整错误信息到剪贴板。");
+                    } else {
+                        update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+                    }
+                } else if copy_text_to_clipboard_dynamic(hwnd, &ctx.loc_text) {
                     update_footer(&format!(
                         "已复制错误位置码：{}（可在易镜 IDE「运行 → 跳到指定的运行时错误位置」直接粘贴定位）",
                         ctx.loc_text
@@ -369,20 +359,34 @@ unsafe extern "system" fn runtime_error_td_callback(
                 } else {
                     update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
                 }
-                return TD_S_FALSE;
+                TD_S_OK
             }
-            if btn_id == TD_BTN_COPY_ALL {
-                if copy_text_to_clipboard_dynamic(hwnd, &ctx.full_text) {
-                    update_footer("已复制完整错误信息到剪贴板。");
-                } else {
-                    update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+            TDN_BUTTON_CLICKED => {
+                let btn_id = wparam as i32;
+                if btn_id == TD_BTN_COPY_LOC {
+                    if copy_text_to_clipboard_dynamic(hwnd, &ctx.loc_text) {
+                        update_footer(&format!(
+                            "已复制错误位置码：{}（可在易镜 IDE「运行 → 跳到指定的运行时错误位置」直接粘贴定位）",
+                            ctx.loc_text
+                        ));
+                    } else {
+                        update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+                    }
+                    return TD_S_FALSE;
                 }
-                return TD_S_FALSE;
+                if btn_id == TD_BTN_COPY_ALL {
+                    if copy_text_to_clipboard_dynamic(hwnd, &ctx.full_text) {
+                        update_footer("已复制完整错误信息到剪贴板。");
+                    } else {
+                        update_footer("复制到剪贴板失败，可尝试按 Ctrl+C。");
+                    }
+                    return TD_S_FALSE;
+                }
+                TD_S_OK
             }
-            TD_S_OK
+            _ => TD_S_OK,
         }
-        _ => TD_S_OK,
-    }
+    })
 }
 
 pub fn show_runtime_error_dialog(
@@ -643,6 +647,7 @@ mod window {
 
     #[allow(clashing_extern_declarations)]
     extern "system" {
+        #[allow(dead_code)]
         pub fn MessageBoxW(
             hwnd: *mut c_void,
             text: *const u16,

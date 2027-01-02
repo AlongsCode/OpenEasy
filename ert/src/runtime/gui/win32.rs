@@ -72,29 +72,34 @@ impl Widget {
     }
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let id = GetPropW(hwnd, TOKEN.as_ptr()) as usize;
-    if id != 0 {
-        match msg {
-            WM_COMMAND if lp != 0 && (wp >> 16) == 0 => {
-                let child = lp as HWND;
-                if GetParent(child) == hwnd {
-                    let child_id = GetPropW(child, TOKEN.as_ptr()) as usize;
-                    if child_id != 0 {
-                        service::click(child_id);
+    crate::runtime::ffi_guard::guard_or_else(
+        || DefWindowProcW(hwnd, msg, wp, lp),
+        || {
+            let id = GetPropW(hwnd, TOKEN.as_ptr()) as usize;
+            if id != 0 {
+                match msg {
+                    WM_COMMAND if lp != 0 && (wp >> 16) == 0 => {
+                        let child = lp as HWND;
+                        if GetParent(child) == hwnd {
+                            let child_id = GetPropW(child, TOKEN.as_ptr()) as usize;
+                            if child_id != 0 {
+                                service::click(child_id);
+                            }
+                        }
+                        return 0;
                     }
+                    WM_CLOSE if !service::allow_close(id) => return 0,
+                    WM_NCDESTROY => {
+                        RemovePropW(hwnd, TOKEN.as_ptr());
+                        service::forget(id);
+                        service::on_last_close();
+                    }
+                    _ => {}
                 }
-                return 0;
             }
-            WM_CLOSE if !service::allow_close(id) => return 0,
-            WM_NCDESTROY => {
-                RemovePropW(hwnd, TOKEN.as_ptr());
-                service::forget(id);
-                service::on_last_close();
-            }
-            _ => {}
-        }
-    }
-    DefWindowProcW(hwnd, msg, wp, lp)
+            DefWindowProcW(hwnd, msg, wp, lp)
+        },
+    )
 }
 
 pub fn create(id: GuiId, kind: u32, owner: Option<Widget>, r: Rect, text: &str) -> Option<Widget> {

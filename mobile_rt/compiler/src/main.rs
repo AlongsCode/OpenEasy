@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use openeasy_mobilec::project::E26MobileProject;
+use openeasy_mobilec::project::EasyMobileProject;
 use openeasy_mobilec::span::{Target, TargetSelection};
 use openeasy_mobilec::{
     check_input, compile_input, parse_input_for_target, resolve_spec, DiagnosticReport,
@@ -278,7 +278,7 @@ fn run_inspect(args: &[String]) -> Result<(), String> {
 
     let eproj_path =
         path.ok_or_else(|| format!("缺少工程文件 <App.eproj>。\n\n{USAGE}"))?;
-    let project = E26MobileProject::load_from_file(&eproj_path)?;
+    let project = EasyMobileProject::load_from_file(&eproj_path)?;
     print!("{}", project.to_inspect_json());
     Ok(())
 }

@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from verify_release import elf, pe, validate
 
 
-def smoke(setup, without_migration):
+def verify_setup(setup, without_migration):
     with tempfile.TemporaryDirectory(prefix="EasyMaxCore 安装 ") as tmp:
         target = Path(tmp) / "测试 EasyMaxCore"
         subprocess.run([setup, "--extract", target], check=True)
@@ -64,13 +64,13 @@ def smoke(setup, without_migration):
         if check_tools("unknown").returncode != 2 or Path(env["ANDROID_HOME"]).exists():
             raise RuntimeError("Invalid platform accepted or read-only scan created SDK files")
         # Out-of-the-box compilation without VS/WinSDK/system LLVM on PATH (outside target).
-        smoke_dir = Path(tmp) / "compile_smoke"
+        compile_root = Path(tmp) / "compile_test"
         for subdir, flags, out_name, verifier in (
             ("win32", [], "counter_x86.exe", lambda data: pe(data, 0x14C, False)),
             ("win64", ["--x64"], "counter_x64.exe", lambda data: pe(data, 0x8664, False)),
             ("linux", ["--linux-x64", "--static"], "counter_linux", lambda data: elf(data, True)),
         ):
-            out_dir = smoke_dir / subdir
+            out_dir = compile_root / subdir
             out_dir.mkdir(parents=True, exist_ok=True)
             out_bin = out_dir / out_name
             proc = subprocess.run(
@@ -159,4 +159,4 @@ if __name__ == "__main__":
     parser.add_argument("setup", type=Path)
     parser.add_argument("--without-migration", action="store_true")
     args = parser.parse_args()
-    smoke(args.setup.resolve(), args.without_migration)
+    verify_setup(args.setup.resolve(), args.without_migration)

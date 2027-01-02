@@ -265,6 +265,16 @@ impl TrackedAllocator {
         new_ptr
     }
 
+    /// Returns the requested byte size of a currently live tracked allocation, if tracked.
+    pub(crate) fn block_size(&self, ptr: *const u8) -> Option<usize> {
+        if ptr.is_null() {
+            return None;
+        }
+        let addr = ptr as usize;
+        let map = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&addr).map(|meta| meta.requested_size)
+    }
+
     /// Returns a snapshot of allocator counters.
     pub fn stats(&self) -> AllocStats {
         AllocStats {
@@ -305,6 +315,11 @@ pub fn mini_mfree(ptr: *mut u8) -> bool {
 #[inline]
 pub fn mini_mrealloc(ptr: *mut u8, new_size: usize) -> *mut u8 {
     global_allocator().mrealloc(ptr, new_size)
+}
+
+#[inline]
+pub(crate) fn mini_block_size(ptr: *const u8) -> Option<usize> {
+    global_allocator().block_size(ptr)
 }
 
 #[inline]

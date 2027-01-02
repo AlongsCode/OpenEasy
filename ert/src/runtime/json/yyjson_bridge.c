@@ -1,10 +1,6 @@
-/* Compile the existing vendored yyjson as private code inside the core archive.
- * Its public names must not collide with another copy linked by a consumer. */
-#define yyjson_api static
-#define YYJSON_READER_DEPTH_LIMIT 512
-#define YYJSON_DISABLE_INCR_READER 1
-#define YYJSON_DISABLE_UTILS 1
-#include "yyjson.c"
+#include <stdint.h>
+#include <stdlib.h>
+#include "yyjson.h"
 
 /* The first nine tags are the EDK JsonKind ABI. */
 enum node_kind { K_NULL, K_BOOL, K_INT, K_UINT, K_DOUBLE, K_TEXT, K_BYTES,

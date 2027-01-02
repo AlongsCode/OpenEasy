@@ -21,6 +21,7 @@ namespace easyc::cli {
 
 struct ExportProjectView {
     std::string sourcePath;
+    std::string projectFormat = "e";  // "easy"（Easy 文本工程 *.eproj / 目录）或 "e"（传统二进制工程）
     text::Charset charset = text::Charset::Gbk;
     const eobjparse::sections::SystemInfo* systemInfo = nullptr;
     const eobjparse::sections::UserInfo* userInfo = nullptr;

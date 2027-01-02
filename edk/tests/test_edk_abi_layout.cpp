@@ -1,6 +1,8 @@
-// ABI 布局回归：从公开头文件迁出的结构体尺寸与关键字段偏移核对，防止 C++ / Rust / 旧 .fne 跑偏。
+// ABI 布局回归：从公开头文件迁出的结构体尺寸与关键字段偏移核对，防止 C++ / Rust / Easy / MiniERT / 旧 .fne 跑偏。
 #include <edk/abi.hpp>
 #include <edk/attributes.hpp>
+#include <edk/gui.hpp>
+#include <edk/platform.hpp>
 #include <edk/reflect.hpp>
 #include <edk/service_registry.hpp>
 
@@ -10,6 +12,55 @@
 
 using namespace edk::abi;
 using namespace edk::services;
+
+// Core NotifyLib / NotifySys / SDT_* numeric ABI invariants (aligned with Rust edk-abi, Easy, MiniERT)
+static_assert(Raw(NotifyLib::SysNotifyFunction) == 1);
+static_assert(Raw(NotifyLib::FreeLibData) == 6);
+static_assert(Raw(NotifyLib::GetCmdFuncNames) == 14);
+static_assert(Raw(NotifyLib::GetNotifyLibFuncName) == 15);
+static_assert(Raw(NotifyLib::GetDependentLibs) == 16);
+static_assert(Raw(NotifySys::NasGetLangId) == 1004);
+static_assert(Raw(NotifySys::NasGetVer) == 1005);
+static_assert(Raw(NotifySys::NasGetPath) == 1006);
+static_assert(Raw(NotifySys::NasGetJsonVTable) == 1035);
+static_assert(Raw(NotifySys::NasGetAttrSchema) == 1040);
+static_assert(Raw(NotifySys::NasGetAsyncVTable) == 1045);
+static_assert(Raw(NotifySys::NasGetGuiVTable) == 1050);
+static_assert(Raw(NotifySys::NasGetPlatformTable) == 1055);
+static_assert(Raw(NotifySys::NasRegisterService) == 1056);
+static_assert(Raw(NotifySys::NasUnregisterService) == 1057);
+static_assert(Raw(NotifySys::NasQueryService) == 1058);
+static_assert(Raw(NotifySys::NrsFreeAry) == 2023);
+static_assert(Raw(NotifySys::NrsMalloc) == 2024);
+static_assert(Raw(NotifySys::NrsMfree) == 2025);
+static_assert(Raw(NotifySys::NrsMrealloc) == 2026);
+static_assert(Raw(NotifySys::NrsRuntimeErr) == 2027);
+static_assert(Raw(NotifySys::NrsExitProgram) == 2028);
+static_assert(Raw(NotifySys::NrsGetDataTypeKind) == 2029);
+static_assert(Raw(NotifySys::NrsGetPrgType) == 2030);
+static_assert(Raw(NotifySys::NrsChkTabVisible) == 2039);
+static_assert(Raw(NotifySys::NrsRefreshMenu) == 2040);
+
+static_assert(sdt_null == 0u && sdt_all == 0x80000000u);
+static_assert(sdt_byte == 0x80000101u && sdt_short == 0x80000201u && sdt_int == 0x80000301u);
+static_assert(sdt_int64 == 0x80000401u && sdt_float == 0x80000501u && sdt_double == 0x80000601u);
+static_assert(sdt_uint32 == 0x80000701u && sdt_uint64 == 0x80000801u && sdt_uint16 == 0x80000901u);
+static_assert(sdt_int_ptr == 0x80000A01u && sdt_ptr == 0x80000B01u);
+static_assert(sdt_bool == 0x80000002u && sdt_date_time == 0x80000003u && sdt_text == 0x80000004u);
+static_assert(sdt_bin == 0x80000005u && sdt_sub_ptr == 0x80000006u && sdt_statement == 0x80000008u);
+static_assert(dt_is_ary == 0x20000000u && dt_is_var == 0x20000000u);
+
+static_assert(std::is_standard_layout_v<edk::platform::platform_override> && sizeof(edk::platform::platform_override) == 24);
+static_assert(offsetof(edk::platform::platform_override, os_mask) == 16);
+static_assert(std::is_standard_layout_v<edk::platform::platform_support_table>);
+static_assert(offsetof(edk::platform::platform_support_table, lib_os) == 8);
+static_assert(offsetof(edk::platform::platform_support_table, default_cmd_os) == 16);
+static_assert(offsetof(edk::platform::platform_support_table, default_type_os) == 24);
+static_assert(offsetof(edk::platform::platform_support_table, override_count) == 32);
+static_assert(offsetof(edk::platform::platform_support_table, table_flags) == 36);
+static_assert(offsetof(edk::platform::platform_support_table, overrides) == 40);
+static_assert(std::is_standard_layout_v<edk::gui::Table> && sizeof(edk::gui::Table) == 16u + 10u * sizeof(void*));
+static_assert(alignof(mdata_inf) == 1u);
 
 static_assert(std::is_standard_layout_v<edk::reflect::attr_kv> && std::is_trivially_copyable_v<edk::reflect::attr_kv>);
 static_assert(std::is_standard_layout_v<edk::reflect::field_desc> && std::is_trivially_copyable_v<edk::reflect::field_desc>);

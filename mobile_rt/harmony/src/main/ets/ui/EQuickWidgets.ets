@@ -2,7 +2,7 @@
  * OpenEasy HarmonyOS ArkUI Components — 快捷交互微件组 (EQuickWidgets)
  *
  * 1:1 API & visual isomorphic to Android `:ui` `EQuickInteractions.kt`:
- * - `EFloatingGlassDock` / `E底部悬浮玻璃导航栏` (999vp liquid glass capsule bottom dock)
+ * - `EFloatingGlassDock` / `E底部悬浮玻璃导航栏` (999vp frosted glass capsule bottom dock)
  * - `EStaggeredQuickFab` / `E逐层上浮悬浮菜单` (monochrome `+ -> ×` FAB with ArkUI spring curve)
  * - `EHoldToConfirmDial` / `E长按确认表盘` (24-tick Swiss-watch-crown hold-to-confirm dial)
  */
@@ -34,7 +34,7 @@ export interface EQuickFabItem {
 export type E快捷菜单项 = EQuickFabItem;
 
 /**
- * Pulsr 风格悬浮液态玻璃胶囊底部导航栏（1:1 对齐 Android `EFloatingGlassDock` / `E底部悬浮玻璃导航栏`）
+ * 悬浮毛玻璃胶囊底部导航栏（1:1 对齐 Android `EFloatingGlassDock` / `E底部悬浮玻璃导航栏`）
  */
 @Component
 export struct EFloatingGlassDock {
@@ -125,7 +125,7 @@ export struct E底部悬浮玻璃导航栏 {
 }
 
 /**
- * 逐层上浮悬浮液态玻璃胶囊菜单（使用 ArkUI `curves.interpolatingSpring` 与 `curves.springMotion` 物理弹簧）
+ * 逐层上浮悬浮毛玻璃胶囊菜单（使用 ArkUI `curves.interpolatingSpring` 与 `curves.springMotion` 物理弹簧）
  *
  * 1:1 对齐 Android `EStaggeredQuickFab` / `E逐层上浮悬浮菜单`。
  */

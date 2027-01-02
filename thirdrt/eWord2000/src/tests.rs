@@ -1,5 +1,5 @@
 //! 基于进程内纯 Rust Mock COM 服务器 (`IDispatch` + `IConnectionPointContainer`)
-//! 对 `eWord2000` 全部 3 类组件、70 项属性、33 条命令与 6 个 COM 事件做端到端单元测试。
+//! 对 `eWord2000` 全部 3 类组件、70 项属性、33 条命令与 6 个 COM 事件做完整集成单元测试。
 
 use core::ffi::{c_char, c_void, CStr};
 use core::ptr;

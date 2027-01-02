@@ -3,7 +3,7 @@
 > **实验性目标声明**：本指南面向 OpenEasy 移动端原生目标 —— **`安卓原生程序 (实验性)`**（`AndroidApp` · Jetpack Compose + Kotlin + Rust `MiniERT` JNI）、**`鸿蒙原生程序 (实验性)`**（`HarmonyApp` · HarmonyOS NEXT 严格模式 ArkUI + `@openeasy/mobile-rt` + Rust `MiniERT` N-API）以及跨端目标 **`移动跨端原生程序（安卓 / 鸿蒙）(实验性)`**（`MobileApp`）。
 >
 > **SDK 起步模板枢纽**：[`mobile_rt/sdk/README.md`](../mobile_rt/sdk/README.md) · [`mobile_rt/sdk/templates/`](../mobile_rt/sdk/templates/)  
-> **配套阅读**：[移动原生开发手册](移动原生开发手册.md) · [移动原生运行时设计](移动原生运行时设计.md) · [模块发布与社区包管理指南](模块发布与社区包管理指南.md)
+> **配套阅读**：[移动原生开发手册](移动原生开发手册.md) · [移动原生运行时设计](移动原生运行时设计.md) · [易语言（Easy）语法结构标准](Easy语言语法结构标准.md) · [模块发布与社区包管理指南](模块发布与社区包管理指南.md)
 
 ---
 
@@ -12,7 +12,7 @@
 1. [扩展体系总览与选型决策树](#1-扩展体系总览与选型决策树)
 2. [路径一：三方 `.aar` / `.har` 零反射自动薄封装（推荐 80% 移动三方 SDK）](#2-路径一三方-aar--har-零反射自动薄封装推荐-80-移动三方-sdk)
 3. [路径二：跨平台原生 EDK `.so` 支持库（经 `MiniERT` 运行期动态加载）](#3-路径二跨平台原生-edk-so-支持库经-miniert-运行期动态加载)
-4. [路径三：纯中文 `e26` 移动端模块（零原生代码门槛）](#4-路径三纯中文-e26-移动端模块零原生代码门槛)
+4. [路径三：纯中文 Easy 移动端模块（零原生代码门槛）](#4-路径三纯中文-easy-移动端模块零原生代码门槛)
 5. [路径四：移动 OS 原生插件（Kotlin Compose / 鸿蒙 `@kit.*` 严格 ArkTS）](#5-路径四移动-os-原生插件kotlin-compose--鸿蒙-kit-严格-arkts)
 
 ---
@@ -26,9 +26,9 @@
 | 扩展路径 | 对应 SDK 模板 / 规范 | 开发语言 | 典型适用场景 | 性能与运行特征 |
 | --- | --- | --- | --- | --- |
 | **路径一：三方 `.aar` / `.har` 零反射薄封装** *(推荐 80% 移动三方 SDK)* | [`mobile_rt/sdk/templates/aar-har-binding-starter/`](../mobile_rt/sdk/templates/aar-har-binding-starter/) | `openeasy-bindgen` 自动生成（无需手写胶水） | 接入现有 Android `.aar`/`.jar` 或 HarmonyOS `.har`/`.ets`（支付、地图、推送、图表、工具库等） | 编译期静态绑定、**零反射**（0 `Class.forName` / 0 `Method.invoke`）、严格类型校验 |
-| **路径二：跨平台原生 EDK `.so` 支持库** | [`mobile_rt/sdk/templates/edk-native-plugin-starter/`](../mobile_rt/sdk/templates/edk-native-plugin-starter/) · [`mobile_rt/edk_bridge/`](../mobile_rt/edk_bridge/) · `edk/easy/` | Rust / C / C++ / 纯 `e26`（`edk/easy/`） | 高性能算力、密码学、协议编解码、数据库、AI 推理，或与桌面端 Windows/Linux 共用同一份支持库代码 | 标准 OpenEasy EDK C-ABI、16 KB 页对齐、经 `MiniERT` 动态 `dlopen` 装载且零内存泄漏 |
-| **路径三：纯中文 `e26` 移动端模块** | [`mobile_rt/sdk/templates/easy-mobile-module-starter/`](../mobile_rt/sdk/templates/easy-mobile-module-starter/) | 纯中文 `e26`（`*.ez`） | 零原生代码门槛封装业务算法、校验器、格式化器、领域状态工具 | 通过 `sourceDir` 多文件自动发现，在安卓与鸿蒙 **100% 同构编译复用** |
-| **路径四：移动 OS 原生插件** | [`mobile_rt/spec/mobile_stdlib.json`](../mobile_rt/spec/mobile_stdlib.json) | Android Kotlin Compose + HarmonyOS `@kit.*` 严格 ArkTS | 强绑定移动操作系统硬件权限、相机/图像管线、低功耗蓝牙、传感器与原生液态玻璃 UI 浮层 | 严守零冗余边界，双端 1:1 命名与语义对齐，受 `verify_core.mjs` + Gradle 单测门禁保护 |
+| **路径二：跨平台原生 EDK `.so` 支持库** | [`mobile_rt/sdk/templates/edk-native-plugin-starter/`](../mobile_rt/sdk/templates/edk-native-plugin-starter/) · [`mobile_rt/edk_bridge/`](../mobile_rt/edk_bridge/) · `edk/easy/` | Rust / C / C++ / 纯 Easy（`edk/easy/`） | 高性能算力、密码学、协议编解码、数据库、AI 推理，或与桌面端 Windows/Linux 共用同一份支持库代码 | 标准 OpenEasy EDK C-ABI、16 KB 页对齐、经 `MiniERT` 动态 `dlopen` 装载且零内存泄漏 |
+| **路径三：纯中文 Easy 移动端模块** | [`mobile_rt/sdk/templates/easy-mobile-module-starter/`](../mobile_rt/sdk/templates/easy-mobile-module-starter/) | 纯中文 Easy（`*.ez`） | 零原生代码门槛封装业务算法、校验器、格式化器、领域状态工具 | 通过 `sourceDir` 多文件自动发现，在安卓与鸿蒙 **100% 同构编译复用** |
+| **路径四：移动 OS 原生插件** | [`mobile_rt/spec/mobile_stdlib.json`](../mobile_rt/spec/mobile_stdlib.json) | Android Kotlin Compose + HarmonyOS `@kit.*` 严格 ArkTS | 强绑定移动操作系统硬件权限、相机/图像管线、低功耗蓝牙、传感器与原生毛玻璃 UI 浮层 | 严守零冗余边界，双端 1:1 命名与语义一致，由 `verify_core.mjs` + Gradle 单测校验 |
 
 ### 1.2 选型决策树
 
@@ -40,7 +40,7 @@ flowchart TD
     Q2 -->|是| P2["路径二：跨平台原生 EDK .so\n实现标准 EDK C-ABI\n经 MiniERT 运行期动态加载"]
     Q2 -->|否| Q3{"是否强绑定移动 OS 硬件/权限/\n相机/BLE/系统原生 UI 管线？"}
     Q3 -->|是| P4["路径四：移动 OS 原生插件\nKotlin Compose + 鸿蒙 @kit.* 严格 ArkTS\n注册至 mobile_stdlib.json"]
-    Q3 -->|否| P3["路径三：纯中文 e26 移动模块\n零原生代码编写 *.ez + .e.d.txt\n双端 100% 同构自动发现"]
+    Q3 -->|否| P3["路径三：纯中文 Easy 移动模块\n零原生代码编写 *.ez + .e.d.txt\n双端 100% 同构自动发现"]
 ```
 
 ### 1.3 与仓库现有 4 套官方 EDK 体系的关系
@@ -52,10 +52,10 @@ OpenEasy 仓库在 `edk/` 下现已正式提供 **4 套官方 EDK（支持库开
 | **C++23 EDK** | [`edk/include/`](../edk/include/) · [`edk/README.md`](../edk/README.md) · [`edk/include/edk/abi.hpp`](../edk/include/edk/abi.hpp) | 桌面与全平台 C++ 支持库标准 ABI 定义，支持动态 `.fne` 与静态库同源构建 |
 | **Rust EDK** | [`edk/rust/`](../edk/rust/) · [`edk/rust/README.md`](../edk/rust/README.md) · [`edk/rust/crates/edk-abi/src/lib.rs`](../edk/rust/crates/edk-abi/src/lib.rs) | 面向 `thirdrt/*` 与社区 Rust 原生库的零依赖 ABI crate 与声明宏，跨桌面与移动端 `MiniERT` |
 | **Java EDK** | [`edk/java/`](../edk/java/) · [`edk/java/README.md`](../edk/java/README.md) | 面向 Java / Kotlin Android 支持库与 JVM 桥接的声明式封装规范 |
-| **纯 `e26` 易语言 EDK（E-EDK）** | **`edk/easy/`** | 新增的纯 `e26` 易语言原生支持库 SDK：**零 `置入代码`**，通过 `平台整数型` + `调用子程序` 实现跨 32/64 位架构 ABI 兼容，可同时兼容**桌面端 ERT** 与**移动端 `MiniERT`** |
+| **纯 Easy 易语言 EDK（E-EDK）** | **`edk/easy/`** | 新增的纯 Easy 易语言原生支持库 SDK：**零 `置入代码`**，通过 `平台整数型` + `调用子程序` 实现跨 32/64 位架构 ABI 兼容，可同时兼容**桌面端 ERT** 与**移动端 `MiniERT`** |
 
-> **如何区分 `edk/easy/`（纯 `e26` 原生 EDK）与路径三（纯中文 `e26` 移动端模块）**：
-> - 若希望用纯 `e26` 易语言源码编写符合标准 EDK C-ABI 的**原生二进制支持库**（零 `置入代码`，借助 `平台整数型` 与 `调用子程序` 跨架构对接宿主回调），并同时在**桌面端 ERT 与移动端 `MiniERT`** 中复用，请直接使用官方易语言 EDK **`edk/easy/`**。
+> **如何区分 `edk/easy/`（纯 Easy 原生 EDK）与路径三（纯中文 Easy 移动端模块）**：
+> - 若希望用纯 Easy 易语言源码编写符合标准 EDK C-ABI 的**原生二进制支持库**（零 `置入代码`，借助 `平台整数型` 与 `调用子程序` 跨架构对接宿主回调），并同时在**桌面端 ERT 与移动端 `MiniERT`** 中复用，请直接使用官方易语言 EDK **`edk/easy/`**。
 > - 若仅面向移动端应用（**`安卓原生程序 (实验性)`** 与 **`鸿蒙原生程序 (实验性)`**）封装纯业务规则、格式化器与领域工具，并希望由 `openeasy-mobilec` 通过 `sourceDir` 自动发现且直接编译为 Kotlin / 严格模式 ArkTS，则优先采用**路径三**（[`easy-mobile-module-starter`](../mobile_rt/sdk/templates/easy-mobile-module-starter/)），并可结合[《模块发布与社区包管理指南》](模块发布与社区包管理指南.md)进行版本化分发。
 
 ---
@@ -132,7 +132,7 @@ openeasy-bindgen har <path/to/har_archive_or_dir> `
 
 #### 1. `<name>.ebind.json`（机器可读绑定清单，遵循 [`ebind_schema.json`](../mobile_rt/spec/ebind_schema.json)）
 
-由 `openeasy-mobilec` 在编译期读取，用于做类/方法存在性校验、重载参数匹配、平台归属门禁检查与代码发射：
+由 `openeasy-mobilec` 在编译期读取，用于做类/方法存在性校验、重载参数匹配、平台归属编译检查与代码生成：
 
 ```json
 {
@@ -218,24 +218,24 @@ HarmonyOS 侧生成的 `*ThinBinding.ets` 同样全程遵循严格模式 ArkTS�
 .移动程序 外部库直调演示, com.openeasy.mobile.binddemo
 .程序集 窗口程序集_主页面
 .引用支持库 移动核心
-.引用支持库 液态玻璃界面
+.引用支持库 移动界面
 .引用外部库 安卓数学库, “../bindings/androidx_math.ebind.json”
 
 @状态 原始输入值, 整数型, 135
 @状态 限幅结果, 整数型, 100
 
 .子程序 执行外部限幅计算
-' 必须使用条件编译守卫隔离单平台 .aar / .har 绑定调用！
-#如果 平台 ＝ 安卓
+' 必须使用条件编译隔离单平台 .aar / .har 绑定调用！
+.条件判断开始 (安卓)
     ' 支持 <别名>.<openEasyName>(...) 或 <别名>.<类名>.<方法名>(...) 两种写法
     限幅结果 ＝ 安卓数学库.MathUtils_clamp (原始输入值, 0, 100)
-#否则
-    ' 鸿蒙端调用 .har 绑定或使用双端同构核心库回退
+.条件默认
+    ' 鸿蒙端调用 .har 绑定或使用双端通用核心库命令
     限幅结果 ＝ EMath.夹紧 (原始输入值, 0, 100)
-#结束如果
+.条件判断结束
 ```
 
-> **编译期平台门禁**：若 `.ebind.json` 标记为 `"platform": "android"`，却未包裹在 `.条件判断开始 (安卓)` 或 `#如果 平台 ＝ 安卓` 块内，`openeasy-mobilec check --target both` 会立即拒绝编译并指出精确行号与修复建议。
+> **编译期平台能力检查**：若 `.ebind.json` 标记为 `"platform": "android"`，却未包裹在 `.条件判断开始 (安卓)`（或兼容的 `#如果 平台 ＝ 安卓`）块内，`openeasy-mobilec check --target both` 会立即拒绝编译并指出精确行号与修复建议。
 
 ### 2.4 原生工程打包集成
 
@@ -246,11 +246,11 @@ HarmonyOS 侧生成的 `*ThinBinding.ets` 同样全程遵循严格模式 ArkTS�
 
 ## 3. 路径二：跨平台原生 EDK `.so` 支持库（经 `MiniERT` 运行期动态加载）
 
-如果你要编写高性能底层算法（如密码学、图像处理、协议编解码、嵌入式存储、推理引擎），或者希望**一份 Rust / C++ / 纯 `e26`（`edk/easy/`）支持库源码同时服务 Windows、Linux、`安卓原生程序 (实验性)` 与 `鸿蒙原生程序 (实验性)`**，请走原生 EDK `.so` 路径。
+如果你要编写高性能底层算法（如密码学、图像处理、协议编解码、嵌入式存储、推理引擎），或者希望**一份 Rust / C++ / 纯 Easy（`edk/easy/`）支持库源码同时服务 Windows、Linux、`安卓原生程序 (实验性)` 与 `鸿蒙原生程序 (实验性)`**，请走原生 EDK `.so` 路径。
 
 ### 3.1 EDK C-ABI 内存与布局硬规范
 
-移动端 `MiniERT`（[`mobile_rt/miniert/src/abi.rs`](../mobile_rt/miniert/src/abi.rs) · [`mobile_rt/miniert/src/edk_loader.rs`](../mobile_rt/miniert/src/edk_loader.rs)）与仓库标准 EDK（`edk/include/edk/abi.hpp` · `edk/rust/crates/edk-abi/src/lib.rs` · `edk/easy/`）保持**逐字节一致**。任何动态 EDK `.so` 都必须满足以下硬性规范：
+移动端 `MiniERT`（[`mobile_rt/miniert/src/abi.rs`](../mobile_rt/miniert/src/abi.rs) · [`mobile_rt/miniert/src/edk_loader/mod.rs`](../mobile_rt/miniert/src/edk_loader/mod.rs)）与仓库标准 EDK（`edk/include/edk/abi.hpp` · `edk/rust/crates/edk-abi/src/lib.rs` · `edk/easy/`）保持**逐字节一致**。任何动态 EDK `.so` 都必须满足以下硬性规范：
 
 #### 1. `MDataInf` 结构体紧凑布局（`#[repr(C, packed(1))]`）
 
@@ -383,7 +383,7 @@ cargo build --release --target aarch64-unknown-linux-ohos
 
 #### 千次压测零泄漏验收标准
 
-任何准备向社区发布的原生 EDK `.so` 插件，发布前必须满足以下 **4 条硬性验收指标**（参考 `mobile_rt/miniert/src/edk_loader.rs`、`mobile_rt/edk_bridge/` 与 `mobile_rt/android/demo-app/.../MainActivity.kt`）：
+任何准备向社区发布的原生 EDK `.so` 插件，发布前必须满足以下 **4 条硬性验收指标**（参考 `mobile_rt/miniert/src/edk_loader/mod.rs`、`mobile_rt/edk_bridge/` 与 `mobile_rt/android/demo-app/.../MainActivity.kt`）：
 
 1. **单次调用零增量**：解析 `MiniErtNative.调用EDK文本命令(...)` 返回的 JSON，断言 `ok == true`、`active_blocks_delta == 0`、`active_bytes_delta == 0`。
 2. **千次连续压测零泄漏**：在循环中连续执行 **1,000 次**跨 ABI 字符串/字节集命令调用（包含中文多字节 UTF-8、空串、长文本与非法参数错误路径），比对循环前后 `MiniErtNative.取内存统计()` 的 `active_blocks` 与 `active_bytes` 差值**严格等于 `0`**。
@@ -392,9 +392,9 @@ cargo build --release --target aarch64-unknown-linux-ohos
 
 ---
 
-## 4. 路径三：纯中文 `e26` 移动端模块（零原生代码门槛）
+## 4. 路径三：纯中文 Easy 移动端模块（零原生代码门槛）
 
-如果你只想把业务规则、数据格式化、参数校验、状态评分等逻辑抽离为可跨项目复用的支持模块，**不需要写一行 Kotlin、ArkTS 或 Rust**——直接编写纯中文 `e26` 模块（`*.ez` + `.e.d.txt`）即可在 **`安卓原生程序 (实验性)`** 与 **`鸿蒙原生程序 (实验性)`** 间 100% 同构复用。
+如果你只想把业务规则、数据格式化、参数校验、状态评分等逻辑抽离为可跨项目复用的支持模块，**不需要写一行 Kotlin、ArkTS 或 Rust**——直接编写纯中文 Easy 模块（`*.ez` + `.e.d.txt`）即可在 **`安卓原生程序 (实验性)`** 与 **`鸿蒙原生程序 (实验性)`** 间 100% 同构复用。
 
 ### 4.1 工作原理：`sourceDir` 自动多文件发现
 
@@ -453,7 +453,7 @@ easy-mobile-module-starter/
 将 `src/格式工具模块.ez` 复制到业务工程的 `src/`（或 `src/modules/`）下，在 `src/主页面.win.ez` 中即可直接调用 `格式化分数等级 (88)`，随后执行 `openeasy-mobilec check <工程.eproj> --target both` 即可完成双端检查。
 
 **编写高质量纯中文模块的 4 条规范**：
-1. **优先调用双端同构核心库**：`EMath`、`EText`、`EBytes`（通用命令）、`EDateTime`、`EJson`、`MiniErtNative` 均双端 1:1 对齐。
+1. **优先调用双端同构核心库**：`EMath`、`EText`、`EBytes`（通用命令）、`EDateTime`、`EJson`、`MiniErtNative` 均双端 1:1 一致。
 2. **单端命令必须加条件编译守卫**：若模块内调用了单端独占命令或单平台 `.aar`/`.har` 绑定，必须包裹在 `.条件判断开始 (安卓)` / `.条件判断 (鸿蒙)` / `.条件判断结束` 内。
 3. **保持无副作用纯逻辑**：复用模块只暴露 `.子程序`，避免擅自声明顶层 `@状态` 污染宿主页面状态空间。
 4. **配套语义化版本与文档**：按[《模块发布与社区包管理指南》](模块发布与社区包管理指南.md)维护版本号、`.e.d.txt` 与双端测试用例。
@@ -462,23 +462,23 @@ easy-mobile-module-starter/
 
 ## 5. 路径四：移动 OS 原生插件（Kotlin Compose / 鸿蒙 `@kit.*` 严格 ArkTS）
 
-仅当你需要扩展**强绑定移动操作系统硬件、系统权限、多媒体/相机管线、低功耗蓝牙、传感器或原生 Pulsr 液态玻璃 UI 组件**时，才应走路径四（即扩展 `:stdlib` ↔ `@openeasy/mobile-rt/stdlib` 或 `:ui` ↔ `@openeasy/mobile-rt/ui`）。
+仅当你需要扩展**强绑定移动操作系统硬件、系统权限、多媒体/相机管线、低功耗蓝牙、传感器或原生毛玻璃 UI 组件**时，才应走路径四（即扩展 `:stdlib` ↔ `@openeasy/mobile-rt/stdlib` 或 `:ui` ↔ `@openeasy/mobile-rt/ui`）。
 
 > **避免重复实现约束**：以下 8 类全平台能力（`internet`、`esql`、`sqlite3`、`eonnx`、`eproto`、`es3`、`emq`、`eobs`）已由仓库 `thirdrt/*` 经 `MiniERT` 原生 EDK 覆盖，**严禁在路径四中用 Kotlin / ArkTS 重复实现第二套轮子**。
 
-### 5.1 双端目录结构与 1:1 对齐规范
+### 5.1 双端目录结构与 1:1 一致性规范
 
 | 维度 | Android 侧（`安卓原生程序 (实验性)`） | HarmonyOS 侧（`鸿蒙原生程序 (实验性)`） |
 | --- | --- | --- |
 | 源码目录 | `mobile_rt/android/stdlib/src/main/java/com/openeasy/mobile/stdlib/` | `mobile_rt/harmony/src/main/ets/stdlib/` |
 | 导出入口 | Kotlin 包 `com.openeasy.mobile.stdlib` | 必须在 [`mobile_rt/harmony/Index.ets`](../mobile_rt/harmony/Index.ets) 显式 `export` |
 | 系统能力 API | AndroidX / Android SDK（需要 `Context` 的方法可在 `emit_kotlin.rs` 自动注入） | HarmonyOS NEXT API 12+ `@kit.*`（如 `@kit.AbilityKit`、`@kit.ConnectivityKit`、`@kit.ArkUI`） |
-| 可测试性设计 | JUnit 单元测试位于 `mobile_rt/android/stdlib/src/test/` | 参照 `EPermission.ets` / `EBluetooth.ets`，将 `@kit.*` 系统调用封装为**可插拔适配器接口**，使纯算法与契约可在 Node 24 下零设备运行 |
-| 命名与语义对齐 | 中文类名与方法名（如 `E权限.是否已授权`、`E蓝牙.取信号等级文本`） | **必须与 Android 1:1 同名同语义**；如因 OS 特性存在单端独占方法（如 `取安卓权限名` vs `取鸿蒙权限名`），须在 `mobile_stdlib.json` 明确标注单端 `platforms` |
+| 可测试性设计 | JUnit 单元测试位于 `mobile_rt/android/stdlib/src/test/` | 参照 `EPermission.ets` / `EBluetooth.ets`，将 `@kit.*` 系统调用封装为**可插拔适配器接口**，使纯算法与约定可在 Node 24 下零设备运行 |
+| 命名与语义一致 | 中文类名与方法名（如 `E权限.是否已授权`、`E蓝牙.取信号等级文本`） | **必须与 Android 1:1 同名同语义**；如因 OS 特性存在单端独占方法（如 `取安卓权限名` vs `取鸿蒙权限名`），须在 `mobile_stdlib.json` 明确标注单端 `platforms` |
 
 ### 5.2 HarmonyOS NEXT 严格模式 ArkTS 7 条强制约束
 
-HarmonyOS NEXT 编译器与仓库门禁脚本 [`verify_generated_ets.mjs`](../mobile_rt/harmony/tests/verify_generated_ets.mjs) / [`verify_core.mjs`](../mobile_rt/harmony/tests/verify_core.mjs) 对所有 `.ets` 文件强制执行以下约束：
+HarmonyOS NEXT 编译器与仓库校验脚本 [`verify_generated_ets.mjs`](../mobile_rt/harmony/tests/verify_generated_ets.mjs) / [`verify_core.mjs`](../mobile_rt/harmony/tests/verify_core.mjs) 对所有 `.ets` 文件强制执行以下约束：
 
 1. **0 `any`、0 `unknown`**：所有属性、形参、局部变量、回调函数与返回值必须具有显式静态类型。
 2. **0 `var`**：一律使用 `const` 或 `let`。
@@ -494,7 +494,7 @@ HarmonyOS NEXT 编译器与仓库门禁脚本 [`verify_generated_ets.mjs`](../mo
 
 1. **注册到 [`mobile_rt/spec/mobile_stdlib.json`](../mobile_rt/spec/mobile_stdlib.json)**：
    - 在 `modules[]` 中新增模块条目，声明 `id`、`displayName`、`androidModule: ":stdlib"`、`harmonySubpath: "@openeasy/mobile-rt/stdlib"`、`types[]` 与 `commands[]`。
-   - 对每条命令准确标注 `platforms`（双端同构填 `["android", "harmony"]`；单端独占填 `["android"]` 或 `["harmony"]`，`openeasy-mobilec check` 将自动为独占命令开启编译期平台门禁）。
+   - 对每条命令准确标注 `platforms`（双端同构填 `["android", "harmony"]`；单端独占填 `["android"]` 或 `["harmony"]`，`openeasy-mobilec check` 将自动为独占命令执行编译期平台检查）。
 2. **如新增 DSL 声明式 UI 组件**（可选）：
    - 同步更新 `mobile_rt/compiler/src/ast.rs`（容器/叶子/浮层登记）、`checker.rs`（属性与回调检查）、`emit_kotlin.rs`、`emit_arkts.rs` 与 `mobile_rt/spec/mobile_dsl_grammar.md`。
 3. **补充双端测试**：
@@ -512,7 +512,7 @@ node mobile_rt/harmony/tests/verify_core.mjs
 # 2. 若新增或改动了页面发射代码，验证生成的 .ets 页面卫生与导出匹配
 node mobile_rt/harmony/tests/verify_generated_ets.mjs <路径/GeneratedMobileApp.ets>
 
-# 3. 完整 5 阶段回归门禁（Rust -D warnings + 4 示例编译 + Bindgen + 鸿蒙审计 + Android 单测与 APK 构建）
+# 3. 完整 5 阶段回归检查（Rust -D warnings + 示例编译 + Bindgen + 鸿蒙静态检查 + Android 单测与 APK 构建）
 .\mobile_rt\scripts\verify_mobile_rt.ps1
 
 # 4. （可选，连接安卓真机/模拟器时）实机安装、UI 树验证、8/8 自检与 logcat 零崩溃验收
@@ -522,7 +522,7 @@ node mobile_rt/harmony/tests/verify_generated_ets.mjs <路径/GeneratedMobileApp
 | 验收项 | 通过标准 |
 | --- | --- |
 | Rust 编译器 / Bindgen / MiniERT / EDK Bridge | `RUSTFLAGS="-D warnings"` 下 `cargo test` 零告警、100% 通过 |
-| 跨端平台能力门禁 | 单端独占 API 未加条件编译时被 `openeasy-mobilec check` 精准拦截；加守卫后双端编译通过 |
+| 跨端平台能力编译检查 | 单端独占 API 未加条件编译时被 `openeasy-mobilec check` 精准拦截；加条件分支后双端编译通过 |
 | HarmonyOS 严格 ArkTS 卫生 | `verify_core.mjs` 与 `verify_generated_ets.mjs` 全部通过（0 `any`/`unknown`/`var`/`for..in`/硬编码色值） |
 | Android 单元测试与打包 | `:core:testDebugUnitTest`、`:stdlib:testDebugUnitTest` 与全部 Debug APK 组装成功 |
 | 稳定性与边界标注 | 文档、模板与清单中均明确标注 **`安卓原生程序 (实验性)`** / **`鸿蒙原生程序 (实验性)`** 且严守零冗余边界 |

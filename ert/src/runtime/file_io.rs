@@ -8,13 +8,13 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::time::Instant;
 
-#[cfg(not(feature = "ert"))]
-use edk::abi::DataType;
 use edk::abi::{
     Byte, MDataInf, MDataValue, DT_IS_ARY, JSON_DATA_TYPE, SDT_BIN, SDT_BOOL, SDT_BYTE,
     SDT_DATE_TIME, SDT_DOUBLE, SDT_FLOAT, SDT_INT, SDT_INT64, SDT_INT_PTR, SDT_PTR, SDT_SHORT,
@@ -34,16 +34,19 @@ pub(crate) mod linux_audio;
 mod linux_desktop;
 use locking::DiskFile;
 
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 pub(crate) fn open_input(path: &str) -> std::io::Result<DiskFile> {
     DiskFile::open(Path::new(path), false, false, false, 1)
 }
 
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 pub(crate) fn open_output(path: &str) -> std::io::Result<DiskFile> {
     DiskFile::open(Path::new(path), true, true, true, 4)
 }
 
 // Hold both sharing claims during the copy. The exclusive destination open
 // rejects a second name for the same file before it can truncate the source.
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 pub(crate) fn copy_file(src: &str, dst: &str) -> std::io::Result<()> {
     let mut input = open_input(src)?;
     let meta = input.metadata()?;

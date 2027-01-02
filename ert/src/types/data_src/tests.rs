@@ -238,7 +238,7 @@ fn datasrc_live_win32_binding_methods_and_events() {
 
         // PrintInf raw get/set round-trip
         let mut pi_ret = MDataInf::zeroed();
-        let args_pi_get = [mk_unit_arg(0x0001_002A, fid, ds_uid)];
+        let args_pi_get = [mk_unit_arg(crate::types::DTP_DATA_SRC, fid, ds_uid)];
         ds_get_print_inf_raw(&mut pi_ret, &args_pi_get);
         assert!(!pi_ret.value.compound_data.is_null());
         let mut pi_copy = *(pi_ret.value.compound_data as *const PrintInfAbi);
@@ -251,10 +251,10 @@ fn datasrc_live_win32_binding_methods_and_events() {
         let mut v_pi = MDataValue::zeroed();
         v_pi.compound_data = (&mut pi_copy as *mut PrintInfAbi) as *mut c_void;
         let args_pi_set = [
-            mk_unit_arg(0x0001_002A, fid, ds_uid),
+            mk_unit_arg(crate::types::DTP_DATA_SRC, fid, ds_uid),
             MDataInf {
                 value: v_pi,
-                dt_data_type: 0x0001_0036,
+                dt_data_type: crate::types::DTP_PRINT_INFO,
             },
         ];
         let mut set_pi_ret = MDataInf::zeroed();

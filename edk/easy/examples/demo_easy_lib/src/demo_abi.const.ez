@@ -1,7 +1,7 @@
 .版本 2
 
 ' ============================================================================
-' demo_easy_lib —— 与 edk/easy/src/edk_abi_consts.const.ez 对齐的核心 ABI 常量
+' demo_easy_lib —— 与 edk/easy/src/edk_abi_consts.const.ez 一致的核心 ABI 常量
 ' 注：示例工程独立自包含以便直接 easycl 编译；正式工程亦可通过编译 edk_easy.eproj
 '     生成 edk_easy.ec 并在 .eproj 的 "modules" 中直接引用。
 ' ============================================================================

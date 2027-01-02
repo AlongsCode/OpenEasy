@@ -1,14 +1,19 @@
 //! Win32 自绘组件示例："Rust徽章"（`RustBadge`，直接调用 Win32 GDI）。
 
+#[cfg(windows)]
 use core::ffi::{c_char, c_void, CStr};
 use core::ptr;
+#[cfg(windows)]
 use std::ffi::CString;
 
+#[cfg(windows)]
 use edk::abi::{
-    Bool, Byte, DataTypeState, Dword, EventInfo2, HUnit, Handle, InterfaceId, LibDataTypeInfo,
-    PfnCnv, PfnInterface, PropertyKind, UnitProperty, UnitPropertyValue,
+    Bool, Byte, HUnit, Handle, InterfaceId, PfnCnv, PfnInterface, UnitPropertyValue,
 };
-use edk::props::{lang_cnv_string, PropReader, PropWriter};
+use edk::abi::{DataTypeState, Dword, EventInfo2, LibDataTypeInfo, PropertyKind, UnitProperty};
+#[cfg(windows)]
+use edk::props::lang_cnv_string;
+use edk::props::{PropReader, PropWriter};
 use edk::ui::HOST_PUBLIC_PROPS;
 use edk::{cstr, edk_event2, edk_unit_interface, edk_unit_prop};
 

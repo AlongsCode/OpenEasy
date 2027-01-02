@@ -1,6 +1,6 @@
 # 消息队列支持库（`emq`）
 
-跨平台纯 Rust NATS Core + JetStream 异步消息队列支持库（Windows / Linux / Android，动态 `.fne`/`.so` 与静态 `.lib`/`.a` 同源构建）。
+跨平台纯 Rust NATS Core + JetStream 异步消息队列支持库（Windows / Linux / Android，动态 `.fne`/`.so` 与静态 `.lib`/`.a` 共用同一套源码构建）。
 
 ## 核心特性
 

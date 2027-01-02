@@ -78,45 +78,64 @@ static PRINTER: PrinterService = PrinterService {
     next: crate::commands::class_printer_fn_new_page::CMD.func,
 };
 
+#[inline]
+fn catch_service_panic<R, F: FnOnce() -> R>(default: R, f: F) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(default)
+}
+
 unsafe extern "C" fn notify(msg: i32, p1: NotifyParam, p2: NotifyParam) -> NotifyRet {
-    if active_slot().is_none() { return 0; }
-    if msg == QUERY_PRINTER_SERVICE { return notify_ptr(&PRINTER); }
-    match msg {
-        unit_tree::INSTANTIATE => unit_tree::create(p1 as u32, p2 as u32) as NotifyRet,
-        unit_tree::FIND => unit_tree::find(p1 as *const edk::abi::UnitRef, p2 as u32) as NotifyRet,
-        _ => process_notify_sys(NotifySys(msg), p1, p2),
-    }
+    catch_service_panic(0, || {
+        if active_slot().is_none() { return 0; }
+        if msg == QUERY_PRINTER_SERVICE { return notify_ptr(&PRINTER); }
+        match msg {
+            unit_tree::INSTANTIATE => unit_tree::create(p1 as u32, p2 as u32) as NotifyRet,
+            unit_tree::FIND => unit_tree::find(p1 as *const edk::abi::UnitRef, p2 as u32) as NotifyRet,
+            _ => process_notify_sys(NotifySys(msg), p1, p2),
+        }
+    })
 }
 
 unsafe extern "C" fn load_archive(bytes: *const u8, len: usize, code: usize) -> i32 {
-    if active_slot().is_none() || bytes.is_null() || len == 0 || len > isize::MAX as usize { return 0; }
-    let mut g = app_state().lock().unwrap_or_else(|e| e.into_inner());
-    g.code_base = code;
-    g.forms.load_archive(core::slice::from_raw_parts(bytes, len), code).is_ok().into()
+    catch_service_panic(0, || {
+        if active_slot().is_none() || bytes.is_null() || len == 0 || len > isize::MAX as usize { return 0; }
+        let mut g = app_state().lock().unwrap_or_else(|e| e.into_inner());
+        g.code_base = code;
+        g.forms.load_archive(core::slice::from_raw_parts(bytes, len), code).is_ok().into()
+    })
 }
 
 extern "C" fn open(form: u32) {
-    if active_slot().is_some() { load_begin_win(form); }
+    catch_service_panic((), || {
+        if active_slot().is_some() { load_begin_win(form); }
+    });
 }
 
 extern "C" fn run(modal: i32) {
-    if active_slot().is_some() { message_loop(modal != 0); }
+    catch_service_panic((), || {
+        if active_slot().is_some() { message_loop(modal != 0); }
+    });
 }
 
 extern "C" fn read(form: u32, unit: u32, prop: i32, arg: i32) -> i64 {
-    if active_slot().is_none() { return 0; }
-    read_property(form, unit, prop, arg)
+    catch_service_panic(0, || {
+        if active_slot().is_none() { return 0; }
+        read_property(form, unit, prop, arg)
+    })
 }
 
 extern "C" fn write(form: u32, unit: u32, prop: i32, arg: i32, bits: u64) {
-    if active_slot().is_some() { write_property(form, unit, prop, arg, bits); }
+    catch_service_panic((), || {
+        if active_slot().is_some() { write_property(form, unit, prop, arg, bits); }
+    });
 }
 
 extern "C" fn shutdown() {
-    if SLOT.swap(NO_SLOT, Ordering::AcqRel) != NO_SLOT {
-        shutdown_user_program();
-        STARTED.store(false, Ordering::Release);
-    }
+    catch_service_panic((), || {
+        if SLOT.swap(NO_SLOT, Ordering::AcqRel) != NO_SLOT {
+            shutdown_user_program();
+            STARTED.store(false, Ordering::Release);
+        }
+    });
 }
 
 static SERVICE: WindowService = WindowService {
@@ -144,5 +163,28 @@ pub(crate) fn on_notify(msg: NotifyLib, p1: NotifyParam, p2: NotifyParam) -> Not
         _ => ui_host::try_dispatch_notify_lib(msg, p1, p2)
             .or_else(|| image::try_dispatch_notify_image(msg, p1, p2))
             .unwrap_or(notify_result::ERR),
+    }
+}
+
+#[cfg(test)]
+mod provider_ffi_tests {
+    use super::*;
+
+    #[test]
+    fn service_ffi_guard_isolates_panic() {
+        assert_eq!(catch_service_panic(0, || 123), 123);
+        assert_eq!(
+            catch_service_panic(-1, || -> i32 {
+                panic!("simulated win32 provider callback panic");
+            }),
+            -1
+        );
+    }
+
+    #[test]
+    fn inactive_service_callbacks_return_safe_defaults() {
+        assert_eq!(unsafe { load_archive(core::ptr::null(), 0, 0) }, 0);
+        assert_eq!(unsafe { notify(0, 0, 0) }, 0);
+        assert_eq!(read(0, 0, 0, 0), 0);
     }
 }

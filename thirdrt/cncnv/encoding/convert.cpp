@@ -1,25 +1,17 @@
 #include "convert.hpp"
+#include "encoding_tables.hpp"
 #include <array>
 #include <cstdint>
 namespace cncnv {
 namespace {
 using Byte = std::uint8_t;
 using Word = std::uint16_t;
-constexpr Byte big5Gbk[] = {
-#include "big5Gbk.inc"
-};
-constexpr Byte gbkBig5[] = {
-#include "gbkBig5.inc"
-};
-constexpr Byte gbkSimplified[] = {
-#include "gbkSimplified.inc"
-};
-constexpr Byte gbkTraditional[] = {
-#include "gbkTraditional.inc"
-};
-constexpr Byte sjisTable[] = {
-#include "sjisTable.inc"
-};
+using tables::big5Gbk;
+using tables::gbkBig5;
+using tables::gbkSimplified;
+using tables::gbkTraditional;
+using tables::sjisTable;
+using tables::sjisTableSize;
 static inline Word readPair(const Byte *bytes) {
     return Word(bytes[0] | (bytes[1] << 8));
 }
@@ -93,7 +85,7 @@ static Word toSjis(const Byte *text) {
     // 原表中的重复映射取首次出现的位置。
     static const auto reverse_sjis = [] {
         std::array<Word, 65536> result{};
-        for (size_t i = 0; i < sizeof(sjisTable) / 2; ++i) {
+        for (size_t i = 0; i < sjisTableSize / 2; ++i) {
             const Word target = readPair(sjisTable + 2 * i);
             if (result[target])
                 continue;

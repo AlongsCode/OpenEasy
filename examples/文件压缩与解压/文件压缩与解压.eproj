@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "eCompress ZIP 压缩类示例",
   "target": "WinConsole",
   "version": {

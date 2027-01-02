@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "ERPC_v21现代协程与声明式RPC演示",
   "target": "WinConsole",
   "version": {

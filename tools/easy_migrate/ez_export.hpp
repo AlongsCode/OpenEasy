@@ -48,7 +48,7 @@ Result load_ert_target_metadata(const Project& project,
                                 Report& report,
                                 const fs::path& extra_search_dir = {});
 
-// 导出内存中的 UTF-8/ERT 工程为 e26 文本工程（暂存目录原子提交，不覆盖已有目标）：
+// 导出内存中的 UTF-8/ERT 工程为 Easy 文本工程（暂存目录原子提交，不覆盖已有目标）：
 // out_path 以 .eproj 结尾时生成同目录 <stem>.eproj + <stem>.src/，否则生成独立目录结构
 std::expected<EzExportSummary, std::string> export_project_to_ez(
     const Project& project,

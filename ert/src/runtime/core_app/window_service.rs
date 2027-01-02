@@ -3,6 +3,7 @@
 //! The provider owns its code until unregister returns success.
 
 use super::{report_error, report_warning, CStr, LibInfo};
+use crate::runtime::ffi_guard::guard_or;
 use edk::abi::{notify_result, NotifyLib, NotifyParam, NotifyRet, NotifySys};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -37,57 +38,77 @@ impl Drop for ActiveCallGuard {
 /// and version match. All non-null callbacks must remain valid until teardown.
 #[no_mangle]
 pub unsafe extern "C" fn ert_register_window_service(table: *const WindowService) -> i32 {
-    if table.is_null() || (*table).size < core::mem::size_of::<WindowService>() as u32
-        || (*table).version != VERSION || (*table).notify.is_none()
-        || REGISTERED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err()
-    {
-        return 0;
-    }
-    let copy = *table;
-    let boxed = Box::into_raw(Box::new(copy));
-    let bridged = super::service_registry::register_bridge(
-        edk::abi::SERVICE_NAME_WINDOW,
-        copy.version,
-        edk::abi::SERVICE_FLAG_THREAD_CONFINED,
-        boxed.cast(),
-    );
-    let mut guard = SERVICE.write().unwrap_or_else(|e| e.into_inner());
-    *guard = Some(WindowServiceSlot {
-        table: copy,
-        boxed: boxed as usize,
-        bridged,
-        owner: thread::current().id(),
-    });
-    1
+    guard_or(0, || {
+        if table.is_null() || (*table).size < core::mem::size_of::<WindowService>() as u32
+            || (*table).version != VERSION || (*table).notify.is_none()
+            || REGISTERED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err()
+        {
+            return 0;
+        }
+        struct RegRollback(bool);
+        impl Drop for RegRollback {
+            fn drop(&mut self) {
+                if self.0 {
+                    REGISTERED.store(false, Ordering::Release);
+                }
+            }
+        }
+        let mut rollback = RegRollback(true);
+        let copy = *table;
+        let boxed = Box::into_raw(Box::new(copy));
+        let bridged = super::service_registry::register_bridge(
+            edk::abi::SERVICE_NAME_WINDOW,
+            copy.version,
+            edk::abi::SERVICE_FLAG_THREAD_CONFINED,
+            boxed.cast(),
+        );
+        let mut guard = SERVICE.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(WindowServiceSlot {
+            table: copy,
+            boxed: boxed as usize,
+            bridged,
+            owner: thread::current().id(),
+        });
+        rollback.0 = false;
+        1
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn ert_unregister_window_service() -> i32 {
-    let mut guard = SERVICE.write().unwrap_or_else(|e| e.into_inner());
-    let Some(slot) = *guard else { return 0 };
-    if slot.owner != thread::current().id() {
-        return 0;
-    }
-    if ACTIVE.load(Ordering::Acquire) != 0 {
-        return 0;
-    }
-    if slot.bridged
-        && !super::service_registry::unregister_bridge_if_present(edk::abi::SERVICE_NAME_WINDOW)
-    {
-        return 0;
-    }
-    *guard = None;
-    drop(guard);
-    if let Some(shutdown) = slot.table.shutdown {
-        shutdown();
-    }
-    if slot.boxed != 0 {
-        unsafe {
-            drop(Box::from_raw(slot.boxed as *mut WindowService));
+    guard_or(0, || {
+        let mut guard = SERVICE.write().unwrap_or_else(|e| e.into_inner());
+        let Some(slot) = *guard else { return 0 };
+        if slot.owner != thread::current().id() {
+            return 0;
         }
-    }
-    REGISTERED.store(false, Ordering::Release);
-    1
+        if ACTIVE.load(Ordering::Acquire) != 0 {
+            return 0;
+        }
+        if slot.bridged
+            && !super::service_registry::unregister_bridge_if_present(edk::abi::SERVICE_NAME_WINDOW)
+        {
+            return 0;
+        }
+        *guard = None;
+        drop(guard);
+        struct ReleaseFlag;
+        impl Drop for ReleaseFlag {
+            fn drop(&mut self) {
+                REGISTERED.store(false, Ordering::Release);
+            }
+        }
+        let _release = ReleaseFlag;
+        if let Some(shutdown) = slot.table.shutdown {
+            shutdown();
+        }
+        if slot.boxed != 0 {
+            unsafe {
+                drop(Box::from_raw(slot.boxed as *mut WindowService));
+            }
+        }
+        1
+    })
 }
 
 pub(crate) fn attach(libraries: &[usize]) -> bool {

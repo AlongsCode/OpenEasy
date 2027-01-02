@@ -1,8 +1,19 @@
 cmake_minimum_required(VERSION 3.20)
 project(winworkspace LANGUAGES CXX)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-add_library(edk_dynamic SHARED library.cpp workspace.cpp menu_strip.cpp doc_tabs.cpp)
-add_library(edk_static STATIC library.cpp workspace.cpp menu_strip.cpp doc_tabs.cpp)
+set(WINWORKSPACE_SOURCES
+    library.cpp
+    workspace.cpp
+    workspace_unit.cpp
+    workspace_layout.cpp
+    workspace_floating.cpp
+    workspace_dock_drag.cpp
+    workspace_chrome.cpp
+    menu_strip.cpp
+    doc_tabs.cpp
+)
+add_library(edk_dynamic SHARED ${WINWORKSPACE_SOURCES})
+add_library(edk_static STATIC ${WINWORKSPACE_SOURCES})
 target_compile_definitions(edk_static PRIVATE __E_STATIC_LIB)
 set_target_properties(edk_dynamic PROPERTIES PREFIX "" OUTPUT_NAME winworkspace SUFFIX .fne ARCHIVE_OUTPUT_NAME winworkspace_import)
 set_target_properties(edk_static PROPERTIES PREFIX "" OUTPUT_NAME winworkspace_static)

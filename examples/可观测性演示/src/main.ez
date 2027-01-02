@@ -76,7 +76,7 @@
 置追踪ID (追踪)
 全局日志.调试 (“日志系统初始化完成”, { "log_dir": 日志目录, "format": "json" })
 全局日志.信息 (“启动可观测性示例服务”, { "port": 端口, "trace_len": 取文本长度 (取追踪ID ()) })
-全局日志.警告 (“示例告警：演示结构化字段透传”, { "component": "bootstrap", "retry": 0 })
+全局日志.警告 (“示例告警：演示结构化字段附加”, { "component": "bootstrap", "retry": 0 })
 
 ' 2. 注册 Counter / Gauge / Histogram 指标
 全局指标.注册计数器 (“http_requests_total”, “HTTP 请求总次数”)
@@ -96,7 +96,7 @@
 标准输出行 (“  业务接口: http://127.0.0.1:” ＋ 到文本 (端口) ＋ “/ping”)
 标准输出行 (“  Prometheus: http://127.0.0.1:” ＋ 到文本 (端口) ＋ “/metrics”)
 
-' 4. 本机自检请求，验证 trace_id 透传与 /metrics 输出
+' 4. 本机自检请求，验证 trace_id 传递与 /metrics 输出
 客户端.置超时 (5000)
 响应文本 ＝ 客户端.GET (“http://127.0.0.1:” ＋ 到文本 (端口) ＋ “/ping”, )
 标准输出行 (“[自检] GET /ping -> ” ＋ 响应文本)

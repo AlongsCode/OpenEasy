@@ -323,7 +323,7 @@ async function main() {
   console.log('\n[3/9] EBytes.ets');
   await runTest('EBytes UTF-8 round-trip matches Node Buffer (ASCII + CJK + Emoji)', () => {
     const { EBytes } = EBytesMod;
-    const samples = ['', 'Hello OpenEasy!', '易镜鸿蒙核心运行时', 'Pulsr 液态玻璃 🚀✨🇨🇳'];
+    const samples = ['', 'Hello OpenEasy!', '易镜鸿蒙核心运行时', '易镜毛玻璃界面 🚀✨🇨🇳'];
     for (const text of samples) {
       const encoded = EBytes.到字节集(text);
       const nodeExpected = new Uint8Array(Buffer.from(text, 'utf8'));
@@ -1156,7 +1156,7 @@ async function main() {
         E主题色板,
         E主题控制器,
         取全局主题控制器,
-        ELiquidGlassCard,
+        E毛玻璃卡片,
         EBiometricScoreRing,
         E评分环,
         EElasticPullToRefresh,
@@ -1186,7 +1186,7 @@ async function main() {
           }) {
             Column({ space: 14 }) {
               EPulsrScoreHero({ 主题: this.当前主题(), 总分: 92, 标签: 'POSTURE', 等级: 'A' })
-              ELiquidGlassCard({ 主题: this.当前主题(), 内边距: 16 }) {
+              E毛玻璃卡片({ 主题: this.当前主题(), 内边距: 16 }) {
                 Row({ space: 16 }) {
                   E评分环({ 主题: this.当前主题(), 分数: 94, 标签: '正面', 副标题: '优秀', 刷新键: this.刷新键 })
                   EBiometricScoreRing({ 主题: this.当前主题(), 分数: 88, 标签: '侧面', 单位: '分', 刷新键: this.刷新键 })
@@ -1286,7 +1286,7 @@ async function main() {
         E主题色板,
         E主题控制器,
         取全局主题控制器,
-        ELiquidGlassCard,
+        E毛玻璃卡片,
         E主操作按钮,
         E输入框,
         EGlassTextField,
@@ -1425,7 +1425,7 @@ async function main() {
               ForEach(
                 this.任务列表,
                 (项: 任务项, 索引: number): void => {
-                  ELiquidGlassCard({ 主题: this.当前主题(), 内边距: 14 }) {
+                  E毛玻璃卡片({ 主题: this.当前主题(), 内边距: 14 }) {
                     Text(\`\${索引 + 1}. \${项.标题}\`)
                       .fontColor(this.当前主题().TextPrimary)
                   }
@@ -1532,8 +1532,8 @@ async function main() {
       'src/main/ets/ui/ETheme.ets': [
         'E主题色板', 'E浅瓷白主题', 'E暖炭黑主题', '@ObservedV2', 'AppStorageV2', 'E主题控制器'
       ],
-      'src/main/ets/ui/ELiquidGlassCard.ets': [
-        '@Component', '@BuilderParam', 'ELiquidGlassCard', 'E香槟洞察卡', 'E主操作按钮', 'E胶囊标签'
+      'src/main/ets/ui/EFrostedCard.ets': [
+        '@Component', '@BuilderParam', 'E毛玻璃卡片', 'EFrostedCard', 'E香槟洞察卡', 'E主操作按钮', 'E胶囊标签'
       ],
       'src/main/ets/ui/EPulsrScoreHero.ets': ['EPulsrScoreHero', 'E呼吸光晕评分', 'Canvas'],
       'src/main/ets/ui/EBiometricScoreRing.ets': [
@@ -1584,7 +1584,7 @@ async function main() {
       'EMath', 'EText', 'EBytes', 'EDateTime', 'E列表', 'E字典', 'EJson',
       'EAsync', 'E事件总线', 'E本地配置', 'E文件', 'ESystem', 'MiniErtNapi',
       'E主题色板', 'E浅瓷白主题', 'E暖炭黑主题', 'E主题控制器',
-      'ELiquidGlassCard', 'E香槟洞察卡', 'E主操作按钮',
+      'E毛玻璃卡片', 'EFrostedCard', 'E香槟洞察卡', 'E主操作按钮',
       'EPulsrScoreHero', 'E呼吸光晕评分',
       'EBiometricScoreRing', 'E评分环',
       'EClinicalRangeBar', 'E临床三色条',

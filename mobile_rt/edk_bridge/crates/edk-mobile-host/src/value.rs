@@ -298,7 +298,7 @@ impl EdkHostResult {
             return Some(&[]);
         }
         let (magic, byte_len) = self.raw_bin_header()?;
-        if magic != EASY_BIN_HEADER_MAGIC {
+        if magic != EASY_BIN_HEADER_MAGIC || byte_len > i32::MAX as u32 {
             return None;
         }
         // SAFETY: `ptr` points to `[u32 header = 1][u32 byte_len][byte_len payload bytes]`

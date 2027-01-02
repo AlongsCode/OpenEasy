@@ -11,6 +11,7 @@
 #include "eobjparse/sections/compile_conditions.hpp"
 #include "eobjparse/text.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -36,45 +37,8 @@ struct SdkArgMeta {
     std::vector<uint8_t> default_token; // 预先编码好的缺省参数令牌（空表示无默认值，回退 0x16）
 };
 
-inline std::string format_sdk_default_arg_literal(const SdkArgMeta& arg,
-                                                  eobjparse::text::Charset cs) {
-    const auto& tok = arg.default_token;
-    if (tok.empty()) return {};
-    if (tok[0] == 0x17u && tok.size() == 9u) {
-        double val = 0.0;
-        std::memcpy(&val, tok.data() + 1, sizeof(double));
-        if (!std::isfinite(val)) return {};
-        if (std::fabs(val) < 9007199254740992.0 && std::floor(val) == val) {
-            return std::to_string(static_cast<int64_t>(val));
-        }
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.15g", val);
-        return buf;
-    }
-    if (tok[0] == 0x18u && tok.size() == 3u) {
-        const uint16_t raw = static_cast<uint16_t>(tok[1]) |
-                             static_cast<uint16_t>(static_cast<uint16_t>(tok[2]) << 8u);
-        return raw != 0u ? "真" : "假";
-    }
-    if (tok[0] == 0x1Au && tok.size() >= 6u) {
-        uint32_t len = 0;
-        std::memcpy(&len, tok.data() + 1, sizeof(uint32_t));
-        if (len == 0u || static_cast<size_t>(len) > tok.size() - 5u) return {};
-        size_t str_len = static_cast<size_t>(len);
-        if (str_len > 0u && tok[5u + str_len - 1u] == 0u) --str_len;
-        const std::string_view raw_sv(reinterpret_cast<const char*>(tok.data() + 5u), str_len);
-        const std::string u8 = eobjparse::text::DecodeToUtf8(raw_sv, cs);
-        if (u8.find('\n') != std::string::npos || u8.find('\r') != std::string::npos) {
-            return {};
-        }
-        if (u8.find('"') != std::string::npos) {
-            if (u8.find("”") != std::string::npos) return {};
-            return "“" + u8 + "”";
-        }
-        return "\"" + u8 + "\"";
-    }
-    return {};
-}
+std::string format_sdk_default_arg_literal(const SdkArgMeta& arg,
+                                           eobjparse::text::Charset cs);
 
 struct SdkCommandMeta {
     uint16_t                library_slot = 0;
@@ -127,16 +91,11 @@ struct SdkEventMeta {
     std::string                  name;
     std::string                  explain;
     std::vector<SdkEventArgMeta> args;
-    std::string key;
+    std::string                  key;
     uint64_t                     ext_os_mask = 0;
     bool                         explicit_os_mask = false;
 
-    void decode_universal_description() {
-        const auto info = edk::universal::parse_event_description(explain);
-        if (info.key.empty()) return;
-        key.assign(info.key);
-        explain.erase(0, explain.size() - info.text.size());
-    }
+    void decode_universal_description();
 };
 
 struct SdkTypeMeta {
@@ -210,26 +169,9 @@ struct SdkAttrSchemaMeta {
     uint32_t    hook_flags = 0;
 };
 
-inline SdkAttrSchemaMeta make_sdk_attr_schema(const edk::attrs::attr_schema_item& item,
-                                              uint16_t library_slot = 0xFFFFu,
-                                              std::string_view ns_utf8 = "系统内置") {
-    SdkAttrSchemaMeta sm;
-    sm.library_slot   = library_slot;
-    sm.name           = item.name_utf8 ? item.name_utf8 : "";
-    sm.alias          = item.alias_utf8 ? item.alias_utf8 : "";
-    sm.group          = item.group_utf8 ? item.group_utf8 : "";
-    sm.doc            = item.doc_utf8 ? item.doc_utf8 : "";
-    sm.default_value  = item.default_value_utf8 ? item.default_value_utf8 : "";
-    sm.enum_options   = item.enum_options_utf8 ? item.enum_options_utf8 : "";
-    sm.namespace_name = std::string(ns_utf8);
-    sm.target_mask    = item.target_mask;
-    sm.value_kind     = item.value_kind;
-    sm.origin         = item.origin;
-    sm.flags          = item.flags;
-    sm.hook_cmd_slot  = item.hook_cmd_slot;
-    sm.hook_flags     = item.hook_flags;
-    return sm;
-}
+SdkAttrSchemaMeta make_sdk_attr_schema(const edk::attrs::attr_schema_item& item,
+                                       uint16_t library_slot = 0xFFFFu,
+                                       std::string_view ns_utf8 = "系统内置");
 
 struct CallName {
     std::string_view source;
@@ -279,7 +221,7 @@ public:
     [[nodiscard]] BatchGuard scoped_batch() noexcept { return BatchGuard(*this); }
     void flush_lookup_tables();
 
-    // Rebuild only the project view. Numeric lookup stays available to format existing code.
+    // 仅重建工程可用视图；数值 ID 查找保持全量可用以便反编译既有代码。
     void set_ui_kind(edk::runtime::UiKind kind, bool rebuild_now = true);
     edk::runtime::UiKind ui_kind() const noexcept { return ui_kind_; }
 
@@ -394,7 +336,7 @@ private:
     std::unordered_map<uint32_t, size_t>    const_by_id_;
 };
 
-// E 语言源码 -> eobjparse::Project 编译器结果与提交接口
+// 易语言源码 -> eobjparse::Project 编译器结果与提交接口
 
 struct CodeCompileDiagnostic {
     int32_t     line = 0; // 1-based 源码行号
@@ -428,211 +370,44 @@ struct CodeCommitResult {
 };
 
 // 目标操作系统（Windows / Linux / Android）支持库命令、类型、属性、事件可用性判定
-//   - 依据 EDK ABI 高位 OS 标志位（OsFlag::Windows / Linux / Unix / Android）：
-//     * 命令 CommandState:    高 4 位 0xF000 (OsWindows=0x8000, OsLinux=0x4000, OsUnix=0x2000, OsAndroid=0x1000)
-//     * 数据类型 DataTypeState: 高 4 位 0xF0000000 (OsWindows/OsLinux/OsUnix)
-//     * 组件属性 PropertyState: 高 4 位 0xF000
-//     * 组件事件 EventState:    bit 30..27 0x78000000 (OsFlag >> 1)
 
-inline edk::runtime::UiKind project_ui_kind(eobjparse::sections::CompileTarget target) noexcept {
-    using CT = eobjparse::sections::CompileTarget;
-    using UI = edk::runtime::UiKind;
-    if (target == CT::UniversalApp) return UI::AlGui;
-    if (target == CT::LinuxConsole || target == CT::LinuxModule ||
-        eobjparse::sections::IsMobileNativeTarget(target)) {
-        return UI::None;
-    }
-    return UI::Win32;
-}
-
-inline edk::abi::OsFlag project_target_os(eobjparse::sections::CompileTarget target) noexcept {
-    using CT = eobjparse::sections::CompileTarget;
-    if (target == CT::LinuxConsole || target == CT::LinuxModule) {
-        return edk::abi::OsFlag::Linux;
-    }
-    if (target == CT::AndroidNativeApp) {
-        return edk::abi::OsFlag::Android;
-    }
-    return edk::abi::OsFlag::Windows;
-}
-
-inline edk::abi::OsFlag project_target_os(const eobjparse::Project& project) noexcept {
-    const auto base = project_target_os(project.systemInfo.target);
-    if (base != edk::abi::OsFlag::Windows)
-        return base;
-    if (const auto& target = project.compileConditions.target)
-        return target->android() ? edk::abi::OsFlag::Android :
-               target->windows() ? edk::abi::OsFlag::Windows : edk::abi::OsFlag::Linux;
-    return edk::abi::OsFlag::Windows;
-}
+edk::runtime::UiKind project_ui_kind(eobjparse::sections::CompileTarget target) noexcept;
+edk::abi::OsFlag project_target_os(eobjparse::sections::CompileTarget target) noexcept;
+edk::abi::OsFlag project_target_os(const eobjparse::Project& project) noexcept;
 
 // 普通窗口随 WIN 一起生效。全平台项目的 AlGUI 窗口和页面不受此限制；移动原生程序不使用桌面窗体。
-inline bool project_windows_enabled(const eobjparse::Project& project) noexcept {
-    if (eobjparse::sections::IsMobileNativeTarget(project.systemInfo.target)) return false;
-    return project.systemInfo.target == eobjparse::sections::CompileTarget::UniversalApp ||
-           project_target_os(project) == edk::abi::OsFlag::Windows;
-}
+bool project_windows_enabled(const eobjparse::Project& project) noexcept;
+std::span<const eobjparse::sections::Form> visible_forms(const eobjparse::Project& project) noexcept;
 
-inline std::span<const eobjparse::sections::Form> visible_forms(const eobjparse::Project& project) noexcept {
-    if (!project_windows_enabled(project)) return {};
-    return project.resource.forms;
-}
+std::string strip_spaces_utf8(std::string_view s);
+bool is_core_runtime_qualifier(std::string_view source) noexcept;
+bool matches_name_or_compact_utf8(std::string_view source, std::string_view candidate);
+bool matches_library_descriptor_qualifier(uint16_t slot,
+                                          const eobjparse::sections::LibraryDescriptor& desc,
+                                          std::string_view source);
 
-inline std::string strip_spaces_utf8(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size();) {
-        if (s[i] == ' ' || s[i] == '\t') {
-            ++i;
-        } else if (s.substr(i).starts_with("\xE3\x80\x80")) { // U+3000
-            i += 3u;
-        } else {
-            out.push_back(s[i++]);
-        }
-    }
-    return out;
-}
+std::string_view module_path_stem(std::string_view path) noexcept;
+bool module_record_matches_qualifier(const eobjparse::sections::ModuleRecord& mod,
+                                     std::string_view qualifier) noexcept;
 
-inline bool is_core_runtime_qualifier(std::string_view source) noexcept {
-    return eobjparse::text::CaseInsensitiveEqualUtf8(source, "ert") ||
-           eobjparse::text::CaseInsensitiveEqualUtf8(source, "krnln") ||
-           source == "系统核心支持库" ||
-           source == "核心支持库";
-}
-
-inline bool matches_name_or_compact_utf8(std::string_view source, std::string_view candidate) {
-    if (candidate.empty()) return false;
-    if (eobjparse::text::CaseInsensitiveEqualUtf8(source, candidate)) return true;
-    const std::string compact = strip_spaces_utf8(candidate);
-    return compact.size() != candidate.size() &&
-           eobjparse::text::CaseInsensitiveEqualUtf8(source, compact);
-}
-
-inline bool matches_library_descriptor_qualifier(uint16_t slot,
-                                                 const eobjparse::sections::LibraryDescriptor& desc,
-                                                 std::string_view source) {
-    if (source.empty()) return true;
-    if (slot == 0u && is_core_runtime_qualifier(source)) return true;
-    const std::string_view file_stem = eobjparse::library_identity::stem(desc.file);
-    return matches_name_or_compact_utf8(source, file_stem) ||
-           matches_name_or_compact_utf8(source, desc.name);
-}
-
-inline std::string_view module_path_stem(std::string_view path) noexcept {
-    while (!path.empty() && (path.front() == ' ' || path.front() == '\t')) path.remove_prefix(1);
-    while (!path.empty() && (path.back() == ' ' || path.back() == '\t')) path.remove_suffix(1);
-    if (!path.empty() && path.front() == '$') path.remove_prefix(1);
-    if (const size_t slash = path.find_last_of("/\\"); slash != std::string_view::npos) {
-        path.remove_prefix(slash + 1u);
-    }
-    if (path.size() >= 3u &&
-        path[path.size() - 3u] == '.' &&
-        (path[path.size() - 2u] == 'e' || path[path.size() - 2u] == 'E') &&
-        (path[path.size() - 1u] == 'c' || path[path.size() - 1u] == 'C')) {
-        path.remove_suffix(3u);
-    }
-    return path;
-}
-
-inline bool module_record_matches_qualifier(const eobjparse::sections::ModuleRecord& mod,
-                                            std::string_view qualifier) noexcept {
-    if (qualifier.empty()) return false;
-    if (!mod.name.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(qualifier, mod.name)) {
-        return true;
-    }
-    const std::string_view stem = module_path_stem(mod.path);
-    return !stem.empty() && eobjparse::text::CaseInsensitiveEqualUtf8(qualifier, stem);
-}
-
-// 查找某 ID（handler 或 assembly）所属的导入易模块记录（基于 moduleRecords.ranges 的 Low24 区间）
-inline const eobjparse::sections::ModuleRecord* find_module_record_for_id(
+// 查找某 ID（handler 或 assembly）所属的导入易模块记录或名称（基于 moduleRecords.ranges 的 Low24 区间）
+const eobjparse::sections::ModuleRecord* find_module_record_for_id(
     const eobjparse::Project& proj,
-    uint32_t id) noexcept {
-    if (id == 0u || proj.moduleRecords.modules.empty()) return nullptr;
-    const uint32_t low = edk::ids::Low24(id);
-    for (const auto& mod : proj.moduleRecords.modules) {
-        for (const auto& r : mod.ranges) {
-            const uint32_t start = edk::ids::Low24(r.id);
-            if (low >= start && low - start < r.count) {
-                return &mod;
-            }
-        }
-    }
-    return nullptr;
-}
+    uint32_t id) noexcept;
+std::string_view find_module_name_for_id(const eobjparse::Project& proj, uint32_t id) noexcept;
 
-// 查找某 ID（handler 或 assembly）所属的导入易模块名（基于 moduleRecords.ranges 的 Low24 区间）
-inline std::string_view find_module_name_for_id(const eobjparse::Project& proj, uint32_t id) noexcept {
-    if (const auto* mod = find_module_record_for_id(proj, id)) return mod->name;
-    return {};
-}
-
-// 判断一个 Assembly 是否为导入易模块声明桩（__HIDDEN_TEMP_MOD__、ID 区间或程序集表连续区间），
-// 并尽量返回其所属模块名与模块记录（空串/nullptr 表示未在 moduleRecords 中登记的孤立内部桩）。
-inline bool is_imported_module_assembly(const eobjparse::Project& proj,
-                                        const eobjparse::sections::Assembly& asm_obj,
-                                        std::string_view* out_module_name = nullptr,
-                                        const eobjparse::sections::ModuleRecord** out_module_record = nullptr) noexcept {
-    if (const auto* mod = find_module_record_for_id(proj, asm_obj.id)) {
-        if (out_module_name) *out_module_name = mod->name;
-        if (out_module_record) *out_module_record = mod;
-        return true;
-    }
-    const auto& assemblies = proj.program.assemblies;
-    for (const auto& mod : proj.moduleRecords.modules) {
-        for (const auto& r : mod.ranges) {
-            for (size_t i = 0; i < assemblies.size(); ++i) {
-                if (assemblies[i].id == r.id) {
-                    const size_t end = std::min(assemblies.size(), i + static_cast<size_t>(r.count));
-                    for (size_t k = i; k < end; ++k) {
-                        if (assemblies[k].id == asm_obj.id) {
-                            if (out_module_name) *out_module_name = mod.name;
-                            if (out_module_record) *out_module_record = &mod;
-                            return true;
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-    }
-    if (asm_obj.name == "__HIDDEN_TEMP_MOD__") {
-        if (out_module_name) *out_module_name = {};
-        if (out_module_record) *out_module_record = nullptr;
-        return true;
-    }
-    return false;
-}
+// 判断一个 Assembly 是否为导入易模块声明桩，并返回其所属模块名与模块记录。
+bool is_imported_module_assembly(const eobjparse::Project& proj,
+                                 const eobjparse::sections::Assembly& asm_obj,
+                                 std::string_view* out_module_name = nullptr,
+                                 const eobjparse::sections::ModuleRecord** out_module_record = nullptr) noexcept;
 
 // 判断一个 Handler 是否为导入易模块的公开子程序桩，并提取其所属模块名与模块记录。
-inline bool is_imported_module_handler(const eobjparse::Project& proj,
-                                       const eobjparse::sections::Handler& h,
-                                       const eobjparse::sections::Assembly* owner,
-                                       std::string_view* out_module_name = nullptr,
-                                       const eobjparse::sections::ModuleRecord** out_module_record = nullptr) noexcept {
-    if (const auto* mod = find_module_record_for_id(proj, h.id)) {
-        if (out_module_name) *out_module_name = mod->name;
-        if (out_module_record) *out_module_record = mod;
-        return true;
-    }
-    if (owner) {
-        std::string_view mn;
-        const eobjparse::sections::ModuleRecord* mr = nullptr;
-        if (is_imported_module_assembly(proj, *owner, &mn, &mr)) {
-            if (out_module_name) *out_module_name = mn;
-            if (out_module_record) *out_module_record = mr;
-            return true;
-        }
-    }
-    if (h.assembly != 0u) {
-        if (const auto* mod = find_module_record_for_id(proj, h.assembly)) {
-            if (out_module_name) *out_module_name = mod->name;
-            if (out_module_record) *out_module_record = mod;
-            return true;
-        }
-    }
-    return false;
-}
+bool is_imported_module_handler(const eobjparse::Project& proj,
+                                const eobjparse::sections::Handler& h,
+                                const eobjparse::sections::Assembly* owner,
+                                std::string_view* out_module_name = nullptr,
+                                const eobjparse::sections::ModuleRecord** out_module_record = nullptr) noexcept;
 
 inline bool declaration_enabled(const eobjparse::Project& project, const auto& decl) {
     if constexpr (requires { decl.IsWindow(); }) {
@@ -649,148 +424,60 @@ inline bool declaration_enabled(const eobjparse::Project& project, const auto& d
     return true;
 }
 
-inline const char* target_os_display_name(edk::platform::ExtOs os) noexcept {
-    return edk::platform::display_name(os);
-}
-
-inline const char* target_os_display_name(edk::abi::OsFlag os) noexcept {
-    return target_os_display_name(edk::platform::from_legacy_os(os));
-}
-
-inline std::string format_supported_ext_os_list(uint64_t ext_os_mask, bool explicit_mask = false) {
-    if (explicit_mask && ext_os_mask == 0ull) return "无";
-    return edk::platform::format_os_list(ext_os_mask, "/");
-}
-
-inline std::string format_supported_os_list(uint16_t os_bits_hi16) {
-    return format_supported_ext_os_list(edk::platform::from_legacy_cmd_state(os_bits_hi16));
-}
+const char* target_os_display_name(edk::platform::ExtOs os) noexcept;
+const char* target_os_display_name(edk::abi::OsFlag os) noexcept;
+std::string format_supported_ext_os_list(uint64_t ext_os_mask, bool explicit_mask = false);
+std::string format_supported_os_list(uint16_t os_bits_hi16);
 
 inline constexpr uint32_t library_os_mask(uint32_t state) noexcept {
     const auto mask = state & edk::abi::os_all;
     return mask ? mask : edk::abi::os_win;
 }
 
-inline uint64_t library_ext_os_mask(const SdkLibraryInfo& lib) noexcept {
-    if (lib.ext_os_mask != 0ull) return lib.ext_os_mask;
-    return edk::platform::resolve_library_os(lib.state, nullptr);
-}
+uint64_t library_ext_os_mask(const SdkLibraryInfo& lib) noexcept;
 
 inline constexpr bool library_supports_ext_os(uint64_t ext_os_mask, edk::platform::ExtOs os) noexcept {
     const uint64_t mask = ext_os_mask != 0ull ? ext_os_mask : edk::platform::Raw(edk::platform::ExtOs::Windows);
     return edk::platform::HasOs(mask, os);
 }
 
-inline bool library_supports_os(const SdkLibraryInfo& lib, edk::platform::ExtOs os) noexcept {
-    return library_supports_ext_os(library_ext_os_mask(lib), os);
-}
+bool library_supports_os(const SdkLibraryInfo& lib, edk::platform::ExtOs os) noexcept;
 
 inline constexpr bool library_supports_os(uint32_t state, edk::abi::OsFlag os) noexcept {
     return (library_os_mask(state) & edk::abi::target_os_bits(os)) != 0;
 }
 
-inline uint64_t query_library_ext_os_mask(const edk::abi::lib_info* info) noexcept {
-    if (!info) return 0ull;
-    const edk::platform::platform_support_table* tbl = nullptr;
-    if (info->m_pfnNotify) {
-        const auto ret = info->m_pfnNotify(edk::abi::NotifyLib::NasGetPlatformTable, 0, 0);
-        const auto raw = static_cast<uintptr_t>(ret);
-        if (ret != 0 && ret != edk::abi::Raw(edk::abi::NotifyResult::Err) &&
-            raw >= 0x10000u && raw <= (static_cast<uintptr_t>(-1) - 0x10000u)) {
-            const auto* candidate = reinterpret_cast<const edk::platform::platform_support_table*>(raw);
-            if (edk::platform::is_valid_table(candidate)) tbl = candidate;
-        }
-    }
-    return edk::platform::resolve_library_os(edk::abi::Raw(info->m_dwState), tbl);
-}
+uint64_t query_library_ext_os_mask(const edk::abi::lib_info* info) noexcept;
 
-inline bool is_command_supported_on_os(const SdkCommandMeta& cmd,
-                                       edk::platform::ExtOs target_os,
-                                       bool live_lib_loaded) noexcept {
-    if (cmd.ui_unavailable) return false;
-    if (cmd.explicit_os_mask) {
-        return edk::platform::HasOs(cmd.ext_os_mask, target_os);
-    }
-    const uint64_t legacy_ext = edk::platform::from_legacy_cmd_state(cmd.state);
-    if (legacy_ext != 0ull) {
-        return edk::platform::HasOs(legacy_ext, target_os);
-    }
-    if (!live_lib_loaded) return true;
-    return target_os == edk::platform::ExtOs::Windows;
-}
+bool is_command_supported_on_os(const SdkCommandMeta& cmd,
+                                edk::platform::ExtOs target_os,
+                                bool live_lib_loaded) noexcept;
+bool is_command_supported_on_os(const SdkCommandMeta& cmd,
+                                edk::abi::OsFlag target_os,
+                                bool live_lib_loaded) noexcept;
 
-inline bool is_command_supported_on_os(const SdkCommandMeta& cmd,
-                                       edk::abi::OsFlag target_os,
-                                       bool live_lib_loaded) noexcept {
-    return is_command_supported_on_os(cmd, edk::platform::from_legacy_os(target_os), live_lib_loaded);
-}
+bool is_type_supported_on_os(const SdkTypeMeta& type,
+                             edk::platform::ExtOs target_os,
+                             bool live_lib_loaded) noexcept;
+bool is_type_supported_on_os(const SdkTypeMeta& type,
+                             edk::abi::OsFlag target_os,
+                             bool live_lib_loaded) noexcept;
 
-inline bool is_type_supported_on_os(const SdkTypeMeta& type,
-                                    edk::platform::ExtOs target_os,
-                                    bool live_lib_loaded) noexcept {
-    if (type.ui_unavailable) return false;
-    if (type.is_window_unit && target_os != edk::platform::ExtOs::Windows &&
-        !edk::runtime::is_universal_unit(type.state)) return false;
-    if (type.explicit_os_mask) {
-        return edk::platform::HasOs(type.ext_os_mask, target_os);
-    }
-    const uint64_t legacy_ext = edk::platform::from_legacy_bits(type.state);
-    if (legacy_ext != 0ull) {
-        return edk::platform::HasOs(legacy_ext, target_os);
-    }
-    if (!live_lib_loaded) return true;
-    return target_os == edk::platform::ExtOs::Windows;
-}
+bool is_property_supported_on_os(const SdkPropertyMeta& prop,
+                                 edk::platform::ExtOs target_os,
+                                 bool legacy_sys = false) noexcept;
+bool is_property_supported_on_os(const SdkPropertyMeta& prop,
+                                 edk::abi::OsFlag target_os,
+                                 bool legacy_sys = false) noexcept;
 
-inline bool is_type_supported_on_os(const SdkTypeMeta& type,
-                                    edk::abi::OsFlag target_os,
-                                    bool live_lib_loaded) noexcept {
-    return is_type_supported_on_os(type, edk::platform::from_legacy_os(target_os), live_lib_loaded);
-}
-
-inline bool is_property_supported_on_os(const SdkPropertyMeta& prop,
-                                        edk::platform::ExtOs target_os,
-                                        bool legacy_sys = false) noexcept {
-    if (prop.is_element) return true;
-    if (prop.explicit_os_mask) {
-        return edk::platform::HasOs(prop.ext_os_mask, target_os);
-    }
-    const uint64_t legacy_ext = edk::platform::from_legacy_cmd_state(prop.prop_state);
-    if (legacy_ext != 0ull) {
-        return edk::platform::HasOs(legacy_ext, target_os);
-    }
-    (void)legacy_sys;
-    return target_os == edk::platform::ExtOs::Windows;
-}
-
-inline bool is_property_supported_on_os(const SdkPropertyMeta& prop,
-                                        edk::abi::OsFlag target_os,
-                                        bool legacy_sys = false) noexcept {
-    return is_property_supported_on_os(prop, edk::platform::from_legacy_os(target_os), legacy_sys);
-}
-
-inline bool is_event_supported_on_os(const SdkEventMeta& ev,
-                                     edk::platform::ExtOs target_os,
-                                     bool legacy_sys = false) noexcept {
-    if (ev.explicit_os_mask) {
-        return edk::platform::HasOs(ev.ext_os_mask, target_os);
-    }
-    const uint64_t legacy_ext = edk::platform::from_legacy_event_state(ev.state);
-    if (legacy_ext != 0ull) {
-        return edk::platform::HasOs(legacy_ext, target_os);
-    }
-    (void)legacy_sys;
-    return target_os == edk::platform::ExtOs::Windows;
-}
-
-inline bool is_event_supported_on_os(const SdkEventMeta& ev,
-                                     edk::abi::OsFlag target_os,
-                                     bool legacy_sys = false) noexcept {
-    return is_event_supported_on_os(ev, edk::platform::from_legacy_os(target_os), legacy_sys);
-}
+bool is_event_supported_on_os(const SdkEventMeta& ev,
+                              edk::platform::ExtOs target_os,
+                              bool legacy_sys = false) noexcept;
+bool is_event_supported_on_os(const SdkEventMeta& ev,
+                              edk::abi::OsFlag target_os,
+                              bool legacy_sys = false) noexcept;
 
 // 解析数据类型名称（支持基础型、用户自定义数据类型、类模块、支持库类型与 类型_HEX）
-// 若命中了不支持当前工程目标平台的库数据类型，返回 0 并可选写入具体原因到 out_unsupported_reason
 uint32_t resolve_type_name(const eobjparse::Project& proj,
                            const SdkMetadataIndex& sdk,
                            std::string_view type_name_utf8,
@@ -815,8 +502,8 @@ struct LiveStatementDiagnostic {
     std::string message;
 };
 
-// 单行语句实时轻量校验（零弹窗、不修改 Project、复用编译器真实词法/表达式/参数表规则）：
-// 供编辑器回车/失焦提交后非阻塞标红或标黄；正常语句/空行/注释行返回 ok=true。
+// 单行语句实时轻量校验（无弹窗、不修改 Project、复用编译器词法/表达式/参数表规则）：
+// 供编辑器回车/失焦提交后标红或标黄；正常语句/空行/注释行返回 ok=true。
 [[nodiscard]] LiveStatementDiagnostic validate_live_statement(
     const eobjparse::Project& proj,
     const eobjparse::sections::Assembly* asm_obj,
@@ -855,40 +542,11 @@ struct LiveStatementDiagnostic {
                                               const SdkMetadataIndex& sdk,
                                               CodeCommitResult& out_result);
 
-// 常量表长文本 / 多行 / 含引号文本折叠占位符规则（对齐原版 e.exe 的 <文本长度: N> 样式）
+// 常量表长文本 / 多行 / 含引号文本折叠占位符规则（<文本长度: N> 样式）
 inline constexpr size_t kConstantInlineTextMaxBytes = 64u;
 
-inline bool constant_text_uses_length_placeholder(std::string_view text) noexcept {
-    if (text.size() > kConstantInlineTextMaxBytes) return true;
-    for (char ch : text) {
-        if (ch == '\r' || ch == '\n' || ch == '"') return true;
-    }
-    return false;
-}
-
-inline bool is_constant_length_placeholder(std::string_view val, size_t* out_len = nullptr) noexcept {
-    constexpr std::string_view kPrefix = "<文本长度";
-    if (val.size() < kPrefix.size() + 3 || !val.starts_with(kPrefix) || val.back() != '>') return false;
-    std::string_view inner = val.substr(kPrefix.size(), val.size() - kPrefix.size() - 1);
-    while (!inner.empty() && inner.front() == ' ') inner.remove_prefix(1);
-    if (inner.starts_with(":")) {
-        inner.remove_prefix(1);
-    } else if (inner.starts_with("：")) {
-        inner.remove_prefix(std::string_view("：").size());
-    } else {
-        return false;
-    }
-    while (!inner.empty() && inner.front() == ' ') inner.remove_prefix(1);
-    while (!inner.empty() && inner.back() == ' ') inner.remove_suffix(1);
-    if (inner.empty()) return false;
-    size_t n = 0;
-    for (char ch : inner) {
-        if (ch < '0' || ch > '9') return false;
-        n = n * 10u + static_cast<size_t>(ch - '0');
-    }
-    if (out_len) *out_len = n;
-    return true;
-}
+bool constant_text_uses_length_placeholder(std::string_view text) noexcept;
+bool is_constant_length_placeholder(std::string_view val, size_t* out_len = nullptr) noexcept;
 
 // 将常量/资源表代码页写回 proj.resource.constants（仅更新指定 kind 的可见条目）
 [[nodiscard]] bool commit_constants_source(eobjparse::Project& proj,

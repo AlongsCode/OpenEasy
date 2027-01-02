@@ -1,4 +1,5 @@
 #include "calendar_dates.hpp"
+#include "calendar_tables.hpp"
 
 #include "../library.hpp"
 #include <algorithm>
@@ -21,17 +22,9 @@ namespace {
 using namespace std::chrono;
 
 constexpr int days_in_week = 7;
-constexpr int lunar_table_last_year = 2049;
-constexpr int term_start_year = 1880;
-constexpr int term_count = 24;
 constexpr int first_lunar_year = first_date.year;
 constexpr int months_in_year = 12;
-
-struct SolarTerm {
-    std::uint8_t month, day, hour, minute, second;
-};
-
-#include "calendar_tables.inc"
+static_assert(first_lunar_year == lunar_table_first_year);
 
 constexpr std::wstring_view term_names[] = {
     L"小寒", L"大寒", L"立春", L"雨水", L"惊蛰", L"春分", L"清明", L"谷雨",
@@ -81,7 +74,7 @@ bool valid(Date date) {
 constexpr auto epoch = day_of(first_date);
 constexpr auto last_supported = day_of(last_date);
 
-constexpr int leap_month_of(int year) {
+int leap_month_of(int year) {
     if (year < first_lunar_year || year > lunar_table_last_year)
         return -1;
     const int index = year - first_lunar_year;
@@ -89,25 +82,13 @@ constexpr int leap_month_of(int year) {
     return index % 2 ? pair & 15 : pair >> 4;
 }
 
-constexpr int month_length(int year, int month, bool leap) {
+int month_length(int year, int month, bool leap) {
     const int leap_at = leap_month_of(year);
     if (leap_at < 0 || month < 1 || month > months_in_year || (leap && month != leap_at))
         return 0;
     const int bit = 16 - month - (leap_at != 0 && month > leap_at) - leap;
     return 29 + ((lunar_lengths[year - first_lunar_year] >> bit) & 1);
 }
-
-constexpr auto year_offsets = [] {
-    std::array<int, lunar_table_last_year - first_lunar_year + 2> offsets{};
-    for (int year = first_lunar_year; year <= lunar_table_last_year; ++year) {
-        int days = 0;
-        for (int month = 1; month <= months_in_year; ++month)
-            days += month_length(year, month, false) + month_length(year, month, true);
-        const int index = year - first_lunar_year;
-        offsets[index + 1] = offsets[index] + days;
-    }
-    return offsets;
-}();
 
 struct CivilTime {
     Date date;

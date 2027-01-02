@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "计数器",
   "target": "UniversalApp",
   "version": {

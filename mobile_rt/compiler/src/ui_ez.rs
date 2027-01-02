@@ -1,18 +1,18 @@
-//! Canonical OpenEasy `e26` brace-block UI DSL (`*.ui.ez`) parser.
+//! Canonical Easy language brace-block UI DSL (`*.ui.ez`) parser.
 //!
-//! Aligns `openeasy-mobilec` with OpenEasy's unified `*.ui.ez` format (`docs/e26语法结构标准.md`
+//! Aligns `openeasy-mobilec` with OpenEasy's unified `*.ui.ez` format (`docs/Easy语言语法结构标准.md`
 //! Section 7) shared by `@后端: win32`, `@后端: algui`, and `@后端: mobile`.
 //!
 //! Produces the exact same [`PageDecl`] and [`UiNode`] AST nodes as inline `@页面 ... @结束页面`,
 //! so `checker`, `emit_kotlin`, and `emit_arkts` require zero duplicated code.
 
-use crate::ast::{is_leaf_widget, PageDecl, UiNode, UiProp};
+use crate::ast::{canonical_widget_name, is_leaf_widget, PageDecl, UiNode, UiProp};
 use crate::lexer::{tokenize, Token, TokenKind};
 use crate::parser::parse_expr_from_cursor;
 use crate::preprocess::preprocess;
 use crate::span::{Diagnostic, Span, Target};
 
-/// Parsed metadata and declarative pages from a canonical `e26` `*.ui.ez` file.
+/// Parsed metadata and declarative pages from a standard Easy `*.ui.ez` file.
 #[derive(Debug, Clone)]
 pub struct UiEzDocument {
     pub version: Option<i64>,
@@ -340,12 +340,14 @@ impl<'a> UiEzParser<'a> {
             self.error(
                 format!("叶子组件 '{widget}' 不能包含子组件"),
                 Some(children[0].span),
-                Some("请将子组件移至容器组件（如 纵向布局 / 横向布局 / 液态玻璃卡片）内部"),
+                Some("请将子组件移至容器组件（如 纵向布局 / 横向布局 / 毛玻璃卡片）内部"),
             );
         }
 
+        let canonical_widget = canonical_widget_name(&widget).to_string();
+
         Some(UiNode {
-            widget,
+            widget: canonical_widget,
             props,
             children,
             span,
@@ -525,7 +527,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_canonical_e26_mobile_ui_ez_with_conditionals() {
+    fn parses_canonical_easy_mobile_ui_ez_with_conditionals() {
         let src = r#"
 @后端: mobile
 @程序集: 窗口程序集_主页面
@@ -603,5 +605,35 @@ mod tests {
 "#;
         let errs = parse_ui_ez_for_target(src, Target::Android).unwrap_err();
         assert!(errs.iter().any(|d| d.message.contains("win32")));
+    }
+
+    #[test]
+    fn normalizes_frosted_and_legacy_card_aliases_in_ui_ez() {
+        let legacy_card = ["液", "态", "玻", "璃", "卡", "片"].concat();
+        let src = format!(
+            r#"
+@后端: mobile
+页面 主页面 {{
+    毛玻璃卡片 新卡片 {{
+        圆角: 24
+        文本 t1 {{ 内容: "首选" }}
+    }}
+    {legacy_card} 旧卡片 {{
+        圆角: 20
+        文本 t2 {{ 内容: "旧名" }}
+    }}
+    半透明卡片 别名卡片 {{
+        圆角: 16
+        文本 t3 {{ 内容: "别名" }}
+    }}
+}}
+"#
+        );
+        let doc = parse_ui_ez_for_target(&src, Target::Android).expect("parse ui.ez aliases");
+        assert_eq!(doc.pages[0].children.len(), 3);
+        for card in &doc.pages[0].children {
+            assert_eq!(card.widget, "毛玻璃卡片");
+            assert_eq!(card.children.len(), 1);
+        }
     }
 }

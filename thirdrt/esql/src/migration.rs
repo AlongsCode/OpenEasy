@@ -346,16 +346,19 @@ pub fn split_sql_statements(sql: &str, dialect: Dialect) -> Vec<String> {
                     }
                 }
             }
-            b'$' if match_dollar_quote_tag(bytes, i).is_some() => {
+            b'$' => {
                 has_code = true;
-                let tag_len = match_dollar_quote_tag(bytes, i).unwrap();
-                let tag = &bytes[i..i + tag_len];
-                i += tag_len;
-                while i + tag_len <= len {
-                    if &bytes[i..i + tag_len] == tag {
-                        i += tag_len;
-                        break;
+                if let Some(tag_len) = match_dollar_quote_tag(bytes, i) {
+                    let tag = &bytes[i..i + tag_len];
+                    i += tag_len;
+                    while i + tag_len <= len {
+                        if &bytes[i..i + tag_len] == tag {
+                            i += tag_len;
+                            break;
+                        }
+                        i += 1;
                     }
+                } else {
                     i += 1;
                 }
             }

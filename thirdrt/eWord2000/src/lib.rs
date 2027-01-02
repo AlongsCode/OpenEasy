@@ -1,7 +1,7 @@
-//! Word办公支持库（兼容原 eWord2000 GUID 与 ABI，动态 .fne 与静态 _static.lib 同源编译）。
+//! Word办公支持库（兼容原 eWord2000 GUID 与 ABI，支持构建动态 .fne 与静态 _static.lib）。
 //!
 //! 纯 Rust Win32 COM Automation 实现：支持 Microsoft Word 2000–2021 / Microsoft 365
-//! 与 WPS 文字（`KWPS.Application` 自动回退），完整支持 Win32 (x86) 与 Win64 (x64)。
+//! 与 WPS 文字（默认回退 `KWPS.Application`），完整支持 Win32 (x86) 与 Win64 (x64)。
 
 pub mod com;
 pub mod commands;

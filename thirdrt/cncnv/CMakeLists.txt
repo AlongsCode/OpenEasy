@@ -16,8 +16,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 file(GLOB commands CONFIGURE_DEPENDS "commands/*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
+set(encoding_sources
+    encoding/convert.cpp
+    encoding/big5Gbk.cpp
+    encoding/gbkBig5.cpp
+    encoding/gbkSimplified.cpp
+    encoding/gbkTraditional.cpp
+    encoding/sjisTable.cpp
+)
 
-add_library(edk_dynamic SHARED library.cpp encoding/convert.cpp ${commands} ${records})
+add_library(edk_dynamic SHARED library.cpp ${encoding_sources} ${commands} ${records})
 if(WIN32)
     set_target_properties(edk_dynamic PROPERTIES PREFIX "" OUTPUT_NAME "${library_name}"
         SUFFIX ".fne" ARCHIVE_OUTPUT_NAME "${library_name}_import")
@@ -25,7 +33,7 @@ else()
     set_target_properties(edk_dynamic PROPERTIES PREFIX "" OUTPUT_NAME "${library_name}"
         SUFFIX ".so")
 endif()
-add_library(edk_static STATIC library.cpp encoding/convert.cpp ${commands})
+add_library(edk_static STATIC library.cpp ${encoding_sources} ${commands})
 target_compile_definitions(edk_static PRIVATE __E_STATIC_LIB)
 set_target_properties(edk_static PROPERTIES PREFIX "" OUTPUT_NAME "${library_name}_static")
 

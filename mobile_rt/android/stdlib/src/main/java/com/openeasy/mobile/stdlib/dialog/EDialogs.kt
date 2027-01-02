@@ -66,7 +66,7 @@ import com.openeasy.mobile.ui.eGlassRimBorder
 import java.util.Locale
 
 /**
- * Pulsr Liquid Glass 风格确认弹窗。
+ * 毛玻璃风格确认弹窗。
  * 全部色彩均取自 [E当前主题] 设计令牌，自动适配浅瓷白与暖炭黑双模式。
  */
 @Composable
@@ -177,7 +177,7 @@ fun E确认弹窗(
 }
 
 /**
- * Pulsr Liquid Glass 风格底部玻璃抽屉弹窗。
+ * 毛玻璃风格底部抽屉弹窗。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -279,7 +279,7 @@ private data class EToastVisualStyle(
 )
 
 /**
- * Pulsr Liquid Glass 风格顶部悬浮轻提示条。
+ * 毛玻璃风格顶部悬浮轻提示条。
  *
  * [类型] 语义配色映射（100% 取自 [E当前主题]）：
  * - `"success"` -> `Emerald`
@@ -488,7 +488,7 @@ fun E进度条(
 }
 
 /**
- * Pulsr Liquid Glass 风格全屏加载等待遮罩，自动拦截底层点击防止重复提交。
+ * 毛玻璃风格全屏加载等待遮罩，自动拦截底层点击防止重复提交。
  */
 @Composable
 fun E加载等待遮罩(

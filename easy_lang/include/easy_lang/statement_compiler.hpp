@@ -53,7 +53,7 @@ inline constexpr uint16_t kNot             = 29u;    // 取反
 inline constexpr uint16_t kAssign          = 30u;    // 赋值
 inline constexpr uint16_t kAssignChain     = 31u;    // 连续赋值
 
-// Modern e26 structured / async / error-handling reserved codes
+// Structured / async / error-handling reserved codes
 inline constexpr uint16_t kAsyncSpawn      = 63u;    // 异步 (0x003F)
 inline constexpr uint16_t kReturnError     = 66u;    // 返回错误 (0x0042)
 inline constexpr uint16_t kTryBegin        = 67u;    // 尝试 (0x0043)

@@ -10,8 +10,6 @@ use super::OS_WL;
 // and `krnl_EpkResolve` / `EasyDynamicRuntimeApi::epk*`.
 #[cfg(windows)]
 type EpkHandle = *mut c_void;
-#[cfg(not(windows))]
-type EpkHandle = usize;
 
 struct LoadedEpk {
     handle: usize,

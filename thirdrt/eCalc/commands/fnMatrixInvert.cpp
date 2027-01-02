@@ -12,7 +12,7 @@ void implement(
         return;
     }
 
-    // Matches original `_ecalc_fnMatrixInvert`: if optional arg 2 is provided, zero it.
+    // 若调用方传入了可选的第 2 个输出参数，先将其置零。
     if (argc > 2 && args[2].m_dtDataType != abi::sdt_null && args[2].m_pDouble) {
         *args[2].m_pDouble = 0.0;
     }

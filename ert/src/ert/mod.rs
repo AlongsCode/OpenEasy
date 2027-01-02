@@ -287,9 +287,9 @@ mod tests {
         crate::runtime::core_app::with_test_libraries(&libs, || {
             assert_eq!(crate::runtime::core_app::win32_provider_slot(), Some(2));
             // Core slot-0 and Win32 provider slot-2 match for ComObject (0x30) and Variant (0x31).
-            assert!(crate::runtime::core_app::is_core_or_win32_type(0x0001_0030, 0x0030));
+            assert!(crate::runtime::core_app::is_core_or_win32_type(crate::types::DTP_COM_OBJECT, 0x0030));
             assert!(crate::runtime::core_app::is_core_or_win32_type(0x0003_0030, 0x0030));
-            assert!(crate::runtime::core_app::is_core_or_win32_type(0x0001_0031, 0x0031));
+            assert!(crate::runtime::core_app::is_core_or_win32_type(crate::types::DTP_VARIANT, 0x0031));
             assert!(crate::runtime::core_app::is_core_or_win32_type(0x0003_0031, 0x0031));
             // Wrong ordinal, third-party slot-1, zero slot, and non-library types are rejected.
             assert!(!crate::runtime::core_app::is_core_or_win32_type(0x0003_0031, 0x0030));
@@ -303,12 +303,12 @@ mod tests {
                 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
             ];
 
-            // NRS_GET_COM_INTERFACE_IID returns IID_IUnknown for both 0x10030 and Win32 0x30030.
+            // NRS_GET_COM_INTERFACE_IID returns IID_IUnknown for both DTP_COM_OBJECT and Win32 0x30030.
             let mut iid = [0u8; 16];
             let r_core = unsafe {
                 crate::runtime::core_app::process_notify_sys(
                     NotifySys::NRS_GET_COM_INTERFACE_IID,
-                    0x0001_0030,
+                    crate::types::DTP_COM_OBJECT as usize,
                     iid.as_mut_ptr() as usize,
                 )
             };

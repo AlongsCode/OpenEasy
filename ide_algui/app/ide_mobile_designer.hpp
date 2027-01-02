@@ -27,7 +27,7 @@ void refresh_theme(IdeApp& app);
 // 当前活动页面的实时解析控件清单（供左侧属性目标下拉框联动）
 const std::vector<FneLiveUnit>& live_units(const IdeApp& app);
 
-// 从组件箱插入移动原生液态玻璃控件（支持双击组件箱直接插入或点选手机画布插入）
+// 从组件箱插入移动原生控件（支持双击组件箱直接插入或点选手机画布插入）
 bool insert_widget(IdeApp& app, const char* widget_type_utf8);
 
 // 左侧「属性」网格联动：读取当前选中控件属性、应用修改并回写 .ui.ez

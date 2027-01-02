@@ -24,7 +24,7 @@
       "elseIf": "#否则如果",
       "else": "#否则",
       "endIf": "#结束如果",
-      "e26Block": ".条件判断开始 (安卓 | 鸿蒙)"
+      "easyBlock": ".条件判断开始 (安卓 | 鸿蒙)"
     },
     "ideFilterPolicy": "hide-or-badge-unsupported-target-symbols"
   },
@@ -36,7 +36,7 @@
       "sourceDir": "thirdrt/internet",
       "runtime": "miniert-edk",
       "platforms": ["windows", "linux", "android", "harmony"],
-      "description": "纯 Rust 跨平台网络支持库，覆盖现代 HTTP/1.1/2、HTTPS、WebSocket、FTP、加解密与网页解析；移动端直接经 MiniERT EDK ABI 复用，不在 :stdlib 中重复实现 HTTP 轮子。"
+      "description": "纯 Rust 跨平台网络支持库，覆盖现代 HTTP/1.1/2、HTTPS、WebSocket、FTP、加解密与网页解析；移动端直接经 MiniERT EDK ABI 复用，不在 :stdlib 中重复实现 HTTP 模块。"
     },
     {
       "id": "esql",
@@ -44,7 +44,7 @@
       "sourceDir": "thirdrt/esql",
       "runtime": "miniert-edk",
       "platforms": ["windows", "linux", "android", "harmony"],
-      "description": "基于 SQLx 0.8 + Tokio + Rustls 的跨平台统一异步关系型数据库与连接池支持库；移动端直接经 MiniERT EDK ABI 复用，不在 :stdlib 中重复实现数据库轮子。"
+      "description": "基于 SQLx 0.8 + Tokio + Rustls 的跨平台统一异步关系型数据库与连接池支持库；移动端直接经 MiniERT EDK ABI 复用，不在 :stdlib 中重复实现数据库模块。"
     },
     {
       "id": "sqlite3",
@@ -60,7 +60,7 @@
       "sourceDir": "thirdrt/eonnx",
       "runtime": "miniert-edk",
       "platforms": ["windows", "linux", "android", "harmony"],
-      "description": "纯 Rust ONNX Runtime 推理（ort 2）与计算机视觉前后处理支持库，端侧体态识别与 AI 模型推理全平台同源复用。"
+      "description": "纯 Rust ONNX Runtime 推理（ort 2）与计算机视觉前后处理支持库，端侧体态识别与 AI 模型推理跨平台共用。"
     },
     {
       "id": "eproto",
@@ -99,7 +99,7 @@
     {
       "id": "permission",
       "displayName": "运行时权限管理",
-      "description": "移动 OS 原生能力模块：统一抽象相机、相册、定位、麦克风、蓝牙与通知等移动端运行时高敏权限，自动屏蔽 Android API 31/33 权限拆分与 HarmonyOS NEXT ohos.permission.* 命名差异，并对单端原生权限名映射提供编译期平台门禁。",
+      "description": "移动 OS 原生能力模块：统一抽象相机、相册、定位、麦克风、蓝牙与通知等移动端运行时高敏权限，自动屏蔽 Android API 31/33 权限拆分与 HarmonyOS NEXT ohos.permission.* 命名差异，并对单端原生权限名映射提供编译期平台检查。",
       "androidModule": ":stdlib",
       "harmonySubpath": "@openeasy/mobile-rt/stdlib",
       "types": [
@@ -239,7 +239,7 @@
     {
       "id": "bluetooth",
       "displayName": "低功耗蓝牙（BLE）设备工具",
-      "description": "移动 OS 原生能力模块：面向穿戴传感器、体态矫正带与 IoT 外设接入的蓝牙/BLE 状态与设备模型库；Android 侧对接 BluetoothManager 与 PackageManager，HarmonyOS NEXT 侧提供可插拔 @kit.ConnectivityKit (access/ble) 适配契约。",
+      "description": "移动 OS 原生能力模块：面向穿戴传感器、体态矫正带与 IoT 外设接入的蓝牙/BLE 状态与设备模型库；Android 侧对接 BluetoothManager 与 PackageManager，HarmonyOS NEXT 侧提供可插拔 @kit.ConnectivityKit (access/ble) 适配接口。",
       "androidModule": ":stdlib",
       "harmonySubpath": "@openeasy/mobile-rt/stdlib",
       "types": [
@@ -298,8 +298,8 @@
     },
     {
       "id": "dialogs",
-      "displayName": "Pulsr 液态玻璃浮层弹窗与进度反馈",
-      "description": "移动 OS 原生界面模块：延续 Pulsr 浅瓷白 / 暖炭黑双色液态玻璃设计令牌（零硬编码色值）的原生模态弹窗、底部抽屉、顶部轻提示、平滑进度条与加载等待遮罩，双端 1:1 对齐 Android :stdlib (Compose) 与 HarmonyOS @openeasy/mobile-rt (ArkUI)，并由 openeasy-mobilec 声明式 DSL 原生直出。",
+      "displayName": "毛玻璃浮层弹窗与进度反馈",
+      "description": "移动 OS 原生界面模块：延续浅瓷白 / 暖炭黑双色毛玻璃语义设计令牌（零硬编码色值）的原生模态弹窗、底部抽屉、顶部轻提示、平滑进度条与加载等待遮罩，双端 1:1 对应 Android :stdlib (Compose) 与 HarmonyOS @openeasy/mobile-rt (ArkUI)，由 openeasy-mobilec 从声明式 DSL 直接生成。",
       "androidModule": ":stdlib",
       "harmonySubpath": "@openeasy/mobile-rt/stdlib",
       "commands": [
@@ -311,17 +311,18 @@
           "harmony": "@openeasy/mobile-rt#E确认弹窗",
           "platforms": ["android", "harmony"],
           "origin": "e4a",
-          "notes": "Pulsr 28dp 圆角液态玻璃居中模态确认弹窗，自动响应浅瓷白 / 暖炭黑主题令牌。"
+          "notes": "28dp 圆角毛玻璃居中模态确认弹窗，自动响应浅瓷白 / 暖炭黑主题令牌。"
         },
         {
           "command": "E底部玻璃弹窗",
           "dslWidget": "底部玻璃弹窗",
+          "aliases": ["底部毛玻璃弹窗", "底部抽屉弹窗"],
           "signature": "E底部玻璃弹窗(显示: 逻辑型, 标题: 文本型, 关闭回调: 回调) { 内容 }",
           "android": "com.openeasy.mobile.stdlib.E底部玻璃弹窗",
           "harmony": "@openeasy/mobile-rt#E底部玻璃弹窗",
           "platforms": ["android", "harmony"],
           "origin": "volcano",
-          "notes": "底部滑出液态玻璃抽屉（Android ModalBottomSheet / HarmonyOS ArkUI 液态玻璃底抽屉），含顶部拖拽条与半透明遮罩。"
+          "notes": "底部滑出毛玻璃抽屉（Android ModalBottomSheet / HarmonyOS ArkUI 毛玻璃底抽屉），含顶部拖拽条与半透明遮罩。"
         },
         {
           "command": "E顶部轻提示",
@@ -331,7 +332,7 @@
           "harmony": "@openeasy/mobile-rt#E顶部轻提示",
           "platforms": ["android", "harmony"],
           "origin": "openeasy",
-          "notes": "顶部悬浮液态玻璃轻提示条，支持 info / success / warn / warning / error 语义色（Cyan / Emerald / Amber / Rose）。"
+          "notes": "顶部悬浮毛玻璃效果轻提示条，支持 info / success / warn / warning / error 语义色（Cyan / Emerald / Amber / Rose）。"
         },
         {
           "command": "E进度条",
@@ -341,7 +342,7 @@
           "harmony": "@openeasy/mobile-rt#E进度条",
           "platforms": ["android", "harmony"],
           "origin": "e4a",
-          "notes": "Pulsr 圆角胶囊线性进度条（0.0..1.0 自动安全夹紧），带平滑过渡动画与双色翡翠/青碧渐变轨道。"
+          "notes": "圆角胶囊线性进度条（0.0..1.0 自动安全夹紧），带平滑过渡动画与双色翡翠/青碧渐变轨道。"
         },
         {
           "command": "E加载等待遮罩",
@@ -351,7 +352,7 @@
           "harmony": "@openeasy/mobile-rt#E加载等待遮罩",
           "platforms": ["android", "harmony"],
           "origin": "volcano",
-          "notes": "全屏柔光遮罩 + 居中磨砂玻璃呼吸旋转加载卡片，自动拦截底层点击防止重复提交。"
+          "notes": "全屏半透明遮罩 + 居中磨砂毛玻璃呼吸旋转加载卡片，自动拦截底层点击防止重复提交。"
         }
       ]
     }

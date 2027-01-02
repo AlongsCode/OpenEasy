@@ -1,6 +1,7 @@
 #include <algui/algui_desktop.h>
 #include <cmath>
 #include "ide_selftest_common.hpp"
+#include "dialogs_ide.h"
 
 namespace easycore_ide::selftest_detail {
 

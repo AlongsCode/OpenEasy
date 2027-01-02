@@ -1,0 +1,768 @@
+{
+  "schema_version": 1,
+  "standard": "easy",
+  "edition": "e26",
+  "description": "Easy 语言跨端一致性测试集（当前默认标准版本 e26），供桌面 C++ 前端（easy_lang）与移动 Rust 前端（openeasy-mobilec）共同校验同一套语法体系与易语言界面描述规则，并持续跟踪桌面与移动端语法统一进度（e26 -> e27）。",
+  "capabilities": {
+    "shared": "桌面 C++ 前端（easy_lang）与移动 Rust 前端（openeasy-mobilec）已统一实现并共同校验的易语言（Easy）特性。",
+    "desktop": "当前仅由桌面 C++ 前端（easy_lang）校验的易语言（Easy）特性（包含桌面平台原生能力，如 .DLL命令、.图片/.声音 资源项、OLE 日期时间字面量、.并发 结构化并发块及内联 JSON 字面量）。",
+    "mobile": "当前仅由移动 Rust 前端（openeasy-mobilec）校验的移动端平台专属语法或历史兼容指令。"
+  },
+  "unification_targets": [
+    {
+      "id": "unified_numeric_literals",
+      "category": "lexer",
+      "status": "completed",
+      "edition_features": [
+        "e26:core_lexer_and_numeric_literals",
+        "e27:shared_numeric_and_cond_conformance_promotion"
+      ],
+      "description": "桌面 C++（easy_lang）与移动 Rust（openeasy-mobilec）词法器已统一支持扩展数值字面量：0x/0X 十六进制整数、0b/0B 二进制整数、数字下划线分隔符（1_000、0xFF_FF）与科学计数法（1.5e-3、2.5E+3）。三个非法数值字面量反向用例已提升为 shared，并由共享正向用例 lex_shared_extended_numeric_literals 覆盖校验。",
+      "promote_from_desktop": [
+        "lex_desktop_bad_underscore_number",
+        "lex_desktop_bad_hex_literal",
+        "lex_desktop_bad_binary_literal"
+      ],
+      "keep_desktop": [
+        "lex_desktop_extended_literals",
+        "lex_desktop_dangling_const_ref",
+        "lex_desktop_dangling_sub_addr"
+      ],
+      "keep_desktop_reason": "desktop_extended_literals.ez 同时包含桌面专属的中文单引号注释（‘/’）、\\uXXXX 转义、嵌套中文引号、OLE 日期时间字面量、#常量、&子程序、::、≈ 与整数除 ＼；跨端通用扩展数值字面量已由独立的 shared 用例 lex_shared_extended_numeric_literals 覆盖。",
+      "shared_cases": [
+        "lex_shared_extended_numeric_literals",
+        "lex_desktop_bad_underscore_number",
+        "lex_desktop_bad_hex_literal",
+        "lex_desktop_bad_binary_literal"
+      ],
+      "planned_shared_cases": []
+    },
+    {
+      "id": "unified_cond_compile_negation",
+      "category": "modern",
+      "status": "completed",
+      "edition_features": [
+        "e26:conditional_compilation",
+        "e27:shared_numeric_and_cond_conformance_promotion"
+      ],
+      "description": "桌面（easy_lang / eobjparse）与移动（openeasy-mobilec）已统一 .条件判断开始 / .条件判断 / .条件默认 / .条件判断结束 条件编译求值规则：支持前缀 ! / ！ / 非 逻辑取反、MACRO=真 / MACRO=假 判等、且 / 或 逻辑组合、括号分组，以及“非常量”等以“非”开头的宏名边界识别，由共享用例 modern_shared_cond_negation_and_logic 与 modern_desktop_cond_desktop_macros 共同校验。",
+      "promote_from_desktop": [
+        "modern_desktop_cond_desktop_macros"
+      ],
+      "keep_desktop": [],
+      "keep_desktop_reason": "本目标下全部跨端条件编译用例均已提升为 shared（桌面平台内置 WINDOWS / X64 / LINUX 目标宏在移动端预处理器中亦按非激活平台宏一致求值）。",
+      "shared_cases": [
+        "modern_shared_cond_negation_and_logic",
+        "modern_desktop_cond_desktop_macros"
+      ],
+      "planned_shared_cases": []
+    },
+    {
+      "id": "unified_declaration_tables_and_attributes",
+      "category": "declarations",
+      "status": "completed",
+      "edition_features": [
+        "e27:unified_eproj_ez_project_structure",
+        "e27:unified_standard_declaration_tables",
+        "e27:unified_general_attributes"
+      ],
+      "description": "桌面 C++ 前端（easy_lang）与移动 Rust 前端（openeasy-mobilec）已完成标准声明表（.程序集、.类、.程序集变量、.全局变量、.数据类型/.成员、.常量、标准 5 列 .局部变量）、通用 .属性/@属性 解析与语义校验，以及 *.eproj + src/*.ez + *.ui.ez 工程结构统一；相关跨端声明表与通用属性用例均已纳入 shared 一致性测试集。",
+      "promote_from_desktop": [
+        "decl_desktop_globals",
+        "decl_desktop_datatypes",
+        "decl_desktop_assembly_and_class",
+        "decl_desktop_unknown_type",
+        "decl_desktop_duplicate_datatype",
+        "decl_desktop_duplicate_member"
+      ],
+      "keep_desktop": [
+        "decl_desktop_extern",
+        "decl_desktop_constants"
+      ],
+      "keep_desktop_reason": "desktop_extern.extern.ez 测试桌面原生 .DLL命令 与 @边界编码；desktop_constants.const.ez 含桌面专属 OLE 日期时间字面量与 .图片/.声音 资源项；跨端通用常量与 .程序集变量/.属性 已由独立共享用例 decl_shared_constants 与 decl_shared_assembly_vars_and_attrs 覆盖。",
+      "shared_cases": [
+        "decl_shared_assembly_subroutines",
+        "decl_shared_unclosed_if_block",
+        "decl_shared_unclosed_while_loop",
+        "decl_shared_assembly_vars_and_attrs",
+        "decl_shared_constants",
+        "decl_desktop_globals",
+        "decl_desktop_datatypes",
+        "decl_desktop_assembly_and_class",
+        "decl_desktop_unknown_type",
+        "decl_desktop_duplicate_datatype",
+        "decl_desktop_duplicate_member"
+      ],
+      "planned_shared_cases": []
+    },
+    {
+      "id": "unified_error_handling_async_and_compound_ops",
+      "category": "modern",
+      "status": "completed",
+      "edition_features": [
+        "e27:cross_platform_error_handling_and_async",
+        "e27:unified_compound_assignment_operators"
+      ],
+      "description": "桌面 C++ 前端（easy_lang）与移动 Rust 前端（openeasy-mobilec）已完成 @可错误、返回错误、.尝试 ... .出错 ... .尝试结束 结构化错误处理、@异步 子程序属性以及 += / -= / *= / /= / %= / ++ / -- 复合赋值与自增自减语句统一；相关用例均已纳入 shared 一致性测试集。",
+      "promote_from_desktop": [
+        "modern_desktop_try_catch_and_return_error",
+        "modern_desktop_try_missing_catch",
+        "modern_desktop_return_error_outside_fallible"
+      ],
+      "keep_desktop": [
+        "modern_desktop_concurrent_and_async_spawn",
+        "modern_desktop_concurrent_same_var_race",
+        "modern_desktop_concurrent_nested",
+        "modern_desktop_async_in_expr",
+        "modern_desktop_json_literals_and_compound_ops"
+      ],
+      "keep_desktop_reason": ".并发 / .并发结束 结构化并发块与独立 异步 任务派生语句依赖桌面 ERT 协程调度；desktop_json_literals_and_compound_ops.ez 包含桌面内联 JSON 对象字面量；跨端通用复合赋值与 @异步 子程序声明已由独立共享用例 modern_shared_compound_assignments 与 decl_shared_async_subroutine 覆盖。",
+      "shared_cases": [
+        "modern_desktop_try_catch_and_return_error",
+        "modern_desktop_try_missing_catch",
+        "modern_desktop_return_error_outside_fallible",
+        "modern_shared_compound_assignments",
+        "decl_shared_async_subroutine"
+      ],
+      "planned_shared_cases": []
+    }
+  ],
+  "intentional_exclusions": [
+    {
+      "feature": "desktop_lexical_sigils_and_ole_datetime",
+      "supported_by": "desktop",
+      "excluded_in": "mobile",
+      "unification_status": "platform_specific",
+      "reason": "OLE 日期时间字面量 [YYYY年M月D日]、#常量 引用前缀、&子程序 函数指针、::、≈/?=、＼ 与 \\=、嵌套中文引号及 ‘/’ 中文单引号注释属于桌面 ERT 词法扩展；移动端使用标准类型方法与标识符回调。"
+    },
+    {
+      "feature": "desktop_dll_and_binary_resource_declarations",
+      "supported_by": "desktop",
+      "excluded_in": "mobile",
+      "unification_status": "platform_specific",
+      "reason": ".DLL命令 / .DLL库 / .DLL入口 / .DLL参数 外部原生动态库声明、.图片 / .声音 二进制资源表，以及 EDK v2 支持库 AttrSchema ABI 与 C ABI 内存对齐/边界编码底层语义属于桌面原生后端能力；跨端标准声明表与通用 .属性 / @属性 语法已在桌面与移动端统一实现。"
+    },
+    {
+      "feature": "desktop_structured_concurrency_and_json_literals",
+      "supported_by": "desktop",
+      "excluded_in": "mobile",
+      "unification_status": "backend_split",
+      "reason": "@可错误 / .尝试 / .出错 / 返回错误、@异步 子程序与复合赋值已在双端统一落地；仅 .并发 / .并发结束 结构化并发块、独立 异步 任务派生语句、等待/等待全部 及内联 JSON 对象/数组字面量当前基于桌面 LLVM 协程与 ERT 运行时实现，保留为桌面特性。"
+    },
+    {
+      "feature": "mobile_state_header_and_hash_directives",
+      "supported_by": "mobile",
+      "excluded_in": "desktop",
+      "unification_status": "platform_specific",
+      "reason": ".移动程序、.引用支持库、.引用外部库、@状态 响应式状态声明、内联 @页面/@结束页面 及历史兼容的 #如果 预处理指令属于移动前端专属构造；移动端新建工程统一采用 *.eproj + src/*.ez + *.ui.ez 标准结构。"
+    },
+    {
+      "feature": "ui_dsl_backend_directives",
+      "supported_by": "both_with_backend_split",
+      "excluded_in": "cross_backend",
+      "unification_status": "backend_split",
+      "reason": "无头大括号块格式的 *.ui.ez 易语言界面描述跨端通用；显式指定 @后端: win32|algui 时启用桌面窗体菜单、CSS 样式块与 @资源/@文件 特性，显式指定 @后端: mobile 时启用 Compose/ArkUI 移动控件属性、计算表达式与页面内条件编译。"
+    }
+  ],
+  "cases": [
+    {
+      "id": "lex_shared_literals_and_ops",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/lexer/shared_literals_and_ops.ez",
+      "expected_strings": [
+        "hello\nworld",
+        "中文文本常量"
+      ],
+      "expected_idents": [
+        "总分",
+        "user_1",
+        "标题"
+      ],
+      "notes": "Easy 语言基础十进制整数、小数、文本、逻辑字面量，单引号与双斜杠行注释，以及桌面 C++ 与移动 Rust 前端共用的全角/半角运算符。"
+    },
+    {
+      "id": "lex_shared_bom_and_fullwidth_ws",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/lexer/shared_bom_and_fullwidth_ws.ez",
+      "expected_strings": [
+        "已剥离BOM"
+      ],
+      "expected_idents": [
+        "版本",
+        "状态码"
+      ],
+      "notes": "文件首部 UTF-8 BOM 自动剥离与全角空格（U+3000）分隔符，桌面与移动前端均须正常解析。"
+    },
+    {
+      "id": "lex_shared_unterminated_ascii_string",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/lexer/shared_unterminated_ascii_string.ez",
+      "notes": "未闭合的半角双引号文本字面量，桌面与移动词法器均须报错。"
+    },
+    {
+      "id": "lex_shared_unterminated_cn_string",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/lexer/shared_unterminated_cn_string.ez",
+      "notes": "文件末尾未闭合的中文双引号文本字面量，桌面与移动词法器均须报错。"
+    },
+    {
+      "id": "lex_shared_illegal_char",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/lexer/shared_illegal_char.ez",
+      "notes": "字符串与注释之外出现非法反引号字符，桌面与移动词法器均须报错。"
+    },
+    {
+      "id": "lex_shared_extended_numeric_literals",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/lexer/shared_extended_numeric_literals.ez",
+      "expected_idents": [
+        "十六进制值",
+        "二进制值",
+        "十进制分组",
+        "小数分组",
+        "科学计数",
+        "汇总"
+      ],
+      "notes": "Easy 语言跨端通用扩展数值字面量：0x/0X 十六进制整数、0b/0B 二进制整数、数字下划线分隔符及科学计数法（e/E 带正负指数）。"
+    },
+    {
+      "id": "lex_desktop_extended_literals",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "desktop",
+      "expect": "pass",
+      "file": "cases/lexer/desktop_extended_literals.ez",
+      "expected_strings": [
+        "中\t字",
+        "外“内”文"
+      ],
+      "expected_idents": [
+        "掩码",
+        "日期",
+        "列表"
+      ],
+      "notes": "桌面前端扩展词法用例：覆盖中文单引号注释（‘/’）、嵌套中文引号、\\uXXXX 转义、OLE 日期时间字面量与列表区分、#常量、&子程序、::、≈/?= 及整数除 ＼（跨端通用扩展数值字面量已由 lex_shared_extended_numeric_literals 独立校验）。"
+    },
+    {
+      "id": "lex_desktop_bad_underscore_number",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/lexer/desktop_bad_underscore_number.ez",
+      "notes": "连续双下划线数值分隔符 1__000，桌面 C++ 与移动 Rust 词法器均须拒绝（已从 desktop 提升为 shared）。"
+    },
+    {
+      "id": "lex_desktop_bad_hex_literal",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/lexer/desktop_bad_hex_literal.ez",
+      "notes": "十六进制前缀后紧接下划线 0x_FF，桌面 C++ 与移动 Rust 词法器均须拒绝（已从 desktop 提升为 shared）。"
+    },
+    {
+      "id": "lex_desktop_bad_binary_literal",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/lexer/desktop_bad_binary_literal.ez",
+      "notes": "二进制字面量包含非二进制数字 0b102，桌面 C++ 与移动 Rust 词法器均须拒绝（已从 desktop 提升为 shared）。"
+    },
+    {
+      "id": "lex_desktop_dangling_const_ref",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "desktop",
+      "expect": "fail",
+      "file": "cases/lexer/desktop_dangling_const_ref.ez",
+      "notes": "悬空的 # 符号后缺少常量标识符，桌面词法器须报错拒绝。"
+    },
+    {
+      "id": "lex_desktop_dangling_sub_addr",
+      "category": "lexer",
+      "stage": "lex",
+      "capability": "desktop",
+      "expect": "fail",
+      "file": "cases/lexer/desktop_dangling_sub_addr.ez",
+      "notes": "悬空的 & 符号后缺少子程序标识符，桌面词法器须报错拒绝。"
+    },
+    {
+      "id": "decl_shared_assembly_subroutines",
+      "category": "declarations",
+      "stage": "parse",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/declarations/shared_assembly_subroutines.ez",
+      "file_kind": "Assembly",
+      "notes": "标准 .版本 2 / .程序集 / 4 列 .子程序 / .参数 / 2 列 .局部变量 声明，以及跨端通用控制流语句（如果真、如果/否则、计次循环、判断循环、返回）。"
+    },
+    {
+      "id": "decl_shared_unclosed_if_block",
+      "category": "declarations",
+      "stage": "parse",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/declarations/shared_unclosed_if_block.ez",
+      "file_kind": "Assembly",
+      "notes": "缺少 如果真结束 的未闭合 如果真 分支块，桌面与移动解析器均须报错。"
+    },
+    {
+      "id": "decl_shared_unclosed_while_loop",
+      "category": "declarations",
+      "stage": "parse",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/declarations/shared_unclosed_while_loop.ez",
+      "file_kind": "Assembly",
+      "notes": "缺少 判断循环尾 () 的未闭合 判断循环首 循环块，桌面与移动解析器均须报错。"
+    },
+    {
+      "id": "decl_shared_assembly_vars_and_attrs",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/declarations/shared_assembly_vars_and_attrs.ez",
+      "file_kind": "Assembly",
+      "expected_handlers": 1,
+      "expected_attrs": 3,
+      "notes": "易语言（Easy）跨端通用 .程序集、.程序集变量、标准 5 列 .局部变量及通用 .属性（易包、启用条件）声明表。"
+    },
+    {
+      "id": "decl_shared_constants",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/declarations/shared_constants.const.ez",
+      "file_kind": "Constants",
+      "expected_constants": 3,
+      "notes": "易语言（Easy）跨端通用 *.const.ez 常量声明表：覆盖数值、文本与逻辑常量（不含桌面专属 OLE 日期时间与 .图片/.声音 资源项）。"
+    },
+    {
+      "id": "decl_shared_async_subroutine",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/declarations/shared_async_subroutine.ez",
+      "file_kind": "Assembly",
+      "expected_handlers": 1,
+      "expected_attrs": 2,
+      "notes": "易语言（Easy）跨端通用 @异步 / @可错误 子程序声明（通过标准 .属性 异步 / .属性 可错误 语法表达，由桌面与移动前端共同校验）。"
+    },
+    {
+      "id": "decl_desktop_assembly_and_class",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/declarations/desktop_assembly_and_class.cls.ez",
+      "file_kind": "Class",
+      "expected_handlers": 1,
+      "expected_attrs": 3,
+      "notes": "Easy 语言 .类 模块声明：包含 .属性 易包、.程序集变量、带 @异步/@可错误 属性的 .子程序、参数修饰符（参考/可空）及静态数组局部变量。"
+    },
+    {
+      "id": "decl_desktop_globals",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/declarations/desktop_globals.global.ez",
+      "file_kind": "Globals",
+      "expected_globals": 2,
+      "expected_attrs": 1,
+      "notes": "Easy 语言 *.global.ez 全局变量声明表：包含公开全局变量、@启用条件 属性与二维数组全局变量。"
+    },
+    {
+      "id": "decl_desktop_datatypes",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/declarations/desktop_datatypes.type.ez",
+      "file_kind": "DataTypes",
+      "expected_datatypes": 2,
+      "expected_attrs": 4,
+      "notes": "Easy 语言 *.type.ez 自定义数据类型声明表：包含 @对齐长度、无符号整数类型、JSON 字段映射属性（@JSON名、@必填、@忽略JSON）及动态数组成员。"
+    },
+    {
+      "id": "decl_desktop_constants",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "desktop",
+      "expect": "pass",
+      "file": "cases/declarations/desktop_constants.const.ez",
+      "file_kind": "Constants",
+      "expected_constants": 6,
+      "notes": "Easy 语言 *.const.ez 常量与资源声明表：覆盖数值、文本、逻辑、OLE 日期时间常量，以及 @file: 外部 .图片 与 .声音 资源项。"
+    },
+    {
+      "id": "decl_desktop_extern",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "desktop",
+      "expect": "pass",
+      "file": "cases/declarations/desktop_extern.extern.ez",
+      "file_kind": "ExternalLibrary",
+      "expected_dlls": 1,
+      "expected_attrs": 2,
+      "notes": "桌面 *.extern.ez 外部动态库命令块声明：包含 .DLL库 / .DLL入口 / .DLL参数、@启用条件 及外部调用字符编码属性 @边界编码。"
+    },
+    {
+      "id": "decl_desktop_unknown_type",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/declarations/desktop_unknown_type.global.ez",
+      "file_kind": "Globals",
+      "expected_error_code": "E2001",
+      "notes": ".全局变量 引用未定义的数据类型时须报错并返回错误码 E2001。"
+    },
+    {
+      "id": "decl_desktop_duplicate_datatype",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/declarations/desktop_duplicate_datatype.type.ez",
+      "file_kind": "DataTypes",
+      "expected_error_code": "E2003",
+      "notes": "重复定义同名 .数据类型 时须报错并返回错误码 E2003。"
+    },
+    {
+      "id": "decl_desktop_duplicate_member",
+      "category": "declarations",
+      "stage": "decl",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/declarations/desktop_duplicate_member.type.ez",
+      "file_kind": "DataTypes",
+      "expected_error_code": "E2004",
+      "notes": "同一 .数据类型 内出现重名 .成员 时须报错并返回错误码 E2004。"
+    },
+    {
+      "id": "decl_mobile_state_and_headers",
+      "category": "declarations",
+      "stage": "parse",
+      "capability": "mobile",
+      "expect": "pass",
+      "file": "cases/declarations/mobile_state_and_headers.ez",
+      "file_kind": "Assembly",
+      "notes": "移动前端 .移动程序、.引用支持库、@状态（基础类型与文本列表）及带行内初值的 .局部变量 声明。"
+    },
+    {
+      "id": "decl_mobile_missing_param_type",
+      "category": "declarations",
+      "stage": "parse",
+      "capability": "mobile",
+      "expect": "fail",
+      "file": "cases/declarations/mobile_missing_param_type.ez",
+      "file_kind": "Assembly",
+      "notes": "移动前端 .参数 缺少逗号与类型声明时须解析报错。"
+    },
+    {
+      "id": "modern_shared_cond_compile",
+      "category": "modern",
+      "stage": "cond",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/modern/shared_cond_compile.ez",
+      "expected_active_android": [
+        "目标 ＝ “android”"
+      ],
+      "expected_active_non_android": [
+        "目标 ＝ “non-android”"
+      ],
+      "notes": "Easy 语言标准 .条件判断开始 (ANDROID) / .条件默认 / .条件判断结束 条件编译块，由桌面 C++ ConditionalFlow 与移动 Rust 预处理器共同校验。"
+    },
+    {
+      "id": "modern_shared_cond_negation_and_logic",
+      "category": "modern",
+      "stage": "cond",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/modern/shared_cond_negation_and_logic.ez",
+      "expected_active_android": [
+        "分支一 ＝ “android-unified”",
+        "分支二 ＝ “android-double-not-paren”",
+        "边界校验 ＝ “fei-ident-intact”"
+      ],
+      "expected_active_non_android": [
+        "分支一 ＝ “non-android-unified”",
+        "分支二 ＝ “non-android-fullwidth-not”",
+        "边界校验 ＝ “fei-ident-intact”"
+      ],
+      "notes": "Easy 语言跨端统一条件编译逻辑表达式（!、！、非、=真、=假、且、或、括号分组及“非常量”宏名边界识别），桌面 C++ 与移动 Rust 求值结果须完全一致。"
+    },
+    {
+      "id": "modern_shared_cond_unclosed",
+      "category": "modern",
+      "stage": "cond",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/modern/shared_cond_unclosed.ez",
+      "notes": "缺少 .条件判断结束 的未闭合 .条件判断开始 块，桌面与移动前端均须报错。"
+    },
+    {
+      "id": "modern_shared_cond_branch_after_default",
+      "category": "modern",
+      "stage": "cond",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/modern/shared_cond_branch_after_default.ez",
+      "notes": "在 .条件默认 分支之后再次出现 .条件判断 分支，桌面与移动前端均须报错。"
+    },
+    {
+      "id": "modern_desktop_try_catch_and_return_error",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/modern/desktop_try_catch_and_return_error.ez",
+      "handler_is_fallible": true,
+      "notes": "Easy 语言 .尝试 / .出错 (错误) / .尝试结束 结构化错误处理语句，配合可错误调用与 返回错误。"
+    },
+    {
+      "id": "modern_shared_compound_assignments",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/modern/shared_compound_assignments.ez",
+      "notes": "易语言（Easy）跨端通用复合赋值与自增自减语句（+=、-=、*=、/=、%= 及前后置 ++、--），桌面与移动前端均须通过。"
+    },
+    {
+      "id": "modern_desktop_concurrent_and_async_spawn",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "desktop",
+      "expect": "pass",
+      "file": "cases/modern/desktop_concurrent_and_async_spawn.ez",
+      "handler_is_fallible": true,
+      "notes": "Easy 语言 .并发 (3000) ... .并发结束 结构化并发块与独立 异步 任务派生语句。"
+    },
+    {
+      "id": "modern_desktop_json_literals_and_compound_ops",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "desktop",
+      "expect": "pass",
+      "file": "cases/modern/desktop_json_literals_and_compound_ops.ez",
+      "notes": "Easy 语言内置 JSON 对象/数组字面量与复合赋值、自增自减语句（+=、-=、++、--）。"
+    },
+    {
+      "id": "modern_desktop_cond_desktop_macros",
+      "category": "modern",
+      "stage": "cond",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/modern/desktop_cond_desktop_macros.ez",
+      "notes": "使用 WINDOWS 且 X64 与 LINUX 或 ANDROID 平台宏组合的条件编译块。"
+    },
+    {
+      "id": "modern_desktop_try_missing_catch",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/modern/desktop_try_missing_catch.ez",
+      "notes": "缺少 .出错 分支的 .尝试 ... .尝试结束 语句块须被拒绝。"
+    },
+    {
+      "id": "modern_desktop_concurrent_same_var_race",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "desktop",
+      "expect": "fail",
+      "file": "cases/modern/desktop_concurrent_same_var_race.ez",
+      "handler_is_fallible": true,
+      "notes": ".并发 块内两条语句同时写入同一标量变量（数据竞争）须被拒绝。"
+    },
+    {
+      "id": "modern_desktop_concurrent_nested",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "desktop",
+      "expect": "fail",
+      "file": "cases/modern/desktop_concurrent_nested.ez",
+      "handler_is_fallible": true,
+      "notes": "嵌套的 .并发 结构化并发块须被拒绝。"
+    },
+    {
+      "id": "modern_desktop_async_in_expr",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "desktop",
+      "expect": "fail",
+      "file": "cases/modern/desktop_async_in_expr.ez",
+      "notes": "启用现代关键字规则时，在赋值表达式右侧使用 异步 关键字须被拒绝。"
+    },
+    {
+      "id": "modern_desktop_return_error_outside_fallible",
+      "category": "modern",
+      "stage": "stmt",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/modern/desktop_return_error_outside_fallible.ez",
+      "handler_is_fallible": false,
+      "notes": "在非 @可错误 子程序且非 .尝试 块内调用 返回错误 须被拒绝。"
+    },
+    {
+      "id": "modern_mobile_hash_cond_compile",
+      "category": "modern",
+      "stage": "cond",
+      "capability": "mobile",
+      "expect": "pass",
+      "file": "cases/modern/mobile_hash_cond_compile.ez",
+      "expected_active_android": [
+        "标识 ＝ “Android”"
+      ],
+      "expected_active_non_android": [
+        "标识 ＝ “Harmony”"
+      ],
+      "notes": "移动前端历史兼容的 #如果 平台 ＝ 安卓 / #否则如果 平台 ＝ 鸿蒙 / #否则 / #结束如果 预处理指令。"
+    },
+    {
+      "id": "modern_mobile_unknown_hash_directive",
+      "category": "modern",
+      "stage": "cond",
+      "capability": "mobile",
+      "expect": "fail",
+      "file": "cases/modern/mobile_unknown_hash_directive.ez",
+      "notes": "移动预处理器遇到未知的 #未知指令 时须报错拒绝。"
+    },
+    {
+      "id": "ui_shared_page_basic",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/ui_dsl/shared_page_basic.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "省略 @后端 的跨端通用 *.ui.ez 易语言界面描述：包含 @版本/@程序集/@使用、页面根节点、嵌套布局容器及文本/数值/逻辑/数组属性，桌面与移动解析器均须通过。"
+    },
+    {
+      "id": "ui_shared_window_qualified_widget",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "shared",
+      "expect": "pass",
+      "file": "cases/ui_dsl/shared_window_qualified_widget.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "省略 @后端 的 *.ui.ez 易语言界面描述：包含窗口根节点、支持库命名空间限定控件（lib::Widget）与全角标点分隔，桌面与移动解析器均须通过。"
+    },
+    {
+      "id": "ui_shared_unclosed_brace",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/ui_dsl/shared_unclosed_brace.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "*.ui.ez 易语言界面描述存在未闭合的大括号时，桌面与移动解析器均须报错。"
+    },
+    {
+      "id": "ui_shared_unknown_directive",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "shared",
+      "expect": "fail",
+      "file": "cases/ui_dsl/shared_unknown_directive.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "*.ui.ez 顶层出现未定义的 @未知指令 时，桌面与移动解析器均须报错。"
+    },
+    {
+      "id": "ui_desktop_win32_form",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "desktop",
+      "expect": "pass",
+      "file": "cases/ui_dsl/desktop_win32_form.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "桌面 @后端: win32 易语言界面描述：包含嵌套菜单、支持库限定控件、@私有数据/@文件、@资源 及自定义属性块。"
+    },
+    {
+      "id": "ui_desktop_algui_css",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "desktop",
+      "expect": "pass",
+      "file": "cases/ui_dsl/desktop_algui_css.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "桌面 @后端: algui 易语言界面描述：包含 @样式 CSS 样式表块、控件内联样式块与样式类名列表。"
+    },
+    {
+      "id": "ui_desktop_path_traversal",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "desktop",
+      "expect": "fail",
+      "file": "cases/ui_dsl/desktop_path_traversal.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "桌面易语言界面描述解析器须拒绝包含路径越界（../）的 @资源 引用。"
+    },
+    {
+      "id": "ui_desktop_rejects_mobile_backend",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "desktop",
+      "expect": "fail",
+      "file": "cases/ui_dsl/desktop_rejects_mobile_backend.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "桌面 easy_lang::ui_dsl 解析器显式拒绝 @后端: mobile 界面文件（按渲染后端划分）。"
+    },
+    {
+      "id": "ui_mobile_canonical_page",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "mobile",
+      "expect": "pass",
+      "file": "cases/ui_dsl/mobile_canonical_page.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "移动端 @后端: mobile 易语言界面描述：包含 Compose/ArkUI 控件、属性计算表达式与 .条件判断开始 条件分支。"
+    },
+    {
+      "id": "ui_mobile_rejects_win32_backend",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "mobile",
+      "expect": "fail",
+      "file": "cases/ui_dsl/mobile_rejects_win32_backend.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "移动端 openeasy-mobilec 解析器显式拒绝 @后端: win32 界面文件（按渲染后端划分）。"
+    },
+    {
+      "id": "ui_mobile_leaf_widget_with_child",
+      "category": "ui_dsl",
+      "stage": "ui_dsl",
+      "capability": "mobile",
+      "expect": "fail",
+      "file": "cases/ui_dsl/mobile_leaf_widget_with_child.ui.ez",
+      "file_kind": "UiDsl",
+      "notes": "移动端易语言界面描述须拒绝在叶子控件（文本）内部嵌套子控件。"
+    }
+  ]
+}

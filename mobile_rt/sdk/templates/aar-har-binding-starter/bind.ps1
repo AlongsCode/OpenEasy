@@ -2,7 +2,7 @@
 .SYNOPSIS
     One-command wrapper around `openeasy-bindgen` for Android .aar and HarmonyOS .har thin bindings.
 .DESCRIPTION
-    Generates zero-reflection binding artifacts for OpenEasy Mobile e26 projects:
+    Generates zero-reflection binding artifacts for OpenEasy Mobile Easy projects:
       - <name>.ebind.json         (machine-readable manifest checked by openeasy-mobilec)
       - <Name>ThinBinding.kt/.ets (zero-reflection Kotlin or strict ArkTS wrapper)
       - <name>.e.d.txt            (Chinese IDE declaration stub)

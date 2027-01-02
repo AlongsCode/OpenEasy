@@ -12,7 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 file(GLOB commands CONFIGURE_DEPENDS "commands/*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
-set(component units/figures.cpp ../win32_units/native.cpp ../win32_units/appearance.cpp)
+set(component units/figures.cpp units/figure_commands.cpp ../win32_units/native.cpp ../win32_units/appearance.cpp)
 set(toolbox_res "${CMAKE_CURRENT_BINARY_DIR}/Figures_toolbox.res")
 add_custom_command(OUTPUT "${toolbox_res}"
     COMMAND "${CMAKE_RC_COMPILER}" /nologo "/fo${toolbox_res}" "${CMAKE_CURRENT_SOURCE_DIR}/resources/toolbox.rc"

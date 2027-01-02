@@ -82,7 +82,6 @@ pub(crate) const DEFAULT_COL_WIDTH: i32 = 260; // 26.0 mm (in 0.1 mm)
 pub(crate) const DEFAULT_FONT_SIZE: i32 = 40; // 4.0 mm (in 0.1 mm)
 pub(crate) const DEFAULT_EXTRA: i32 = 9; // 0.9 mm (in 0.1 mm)
 
-pub(crate) const TYPE_PRINT_INF: DataType = 0x0001_0028; // 打印设置信息 (type 39)
 pub(crate) const WM_EL_SET_UNIT_NAME: u32 = 0x806F;
 
 #[cfg(windows)]

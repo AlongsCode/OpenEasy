@@ -142,14 +142,16 @@ struct AsyncKeepAlive {
 }
 
 unsafe extern "C" fn on_async_sub_complete(tid: i64, ctx: *mut c_void) {
-    if !ctx.is_null() {
-        drop(Box::from_raw(ctx as *mut AsyncKeepAlive));
-    }
-    if tid > 0 {
-        if let Some(avt) = edk::host::async_vtable().as_ref() {
-            (avt.release_task)(tid);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if !ctx.is_null() {
+            drop(Box::from_raw(ctx as *mut AsyncKeepAlive));
         }
-    }
+        if tid > 0 {
+            if let Some(avt) = edk::host::async_vtable().as_ref() {
+                (avt.release_task)(tid);
+            }
+        }
+    }));
 }
 
 /// 通过 `AttrHookRegRef::invoke` 回调目标易语言子程序（兼容同步与 `@异步`）。

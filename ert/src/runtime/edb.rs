@@ -146,6 +146,23 @@ fn rd_i16(b: &[u8], off: usize) -> i16 {
     i16::from_le_bytes([b[off], b[off + 1]])
 }
 #[inline]
+fn rd_i64(b: &[u8], off: usize) -> i64 {
+    i64::from_le_bytes([
+        b[off],
+        b[off + 1],
+        b[off + 2],
+        b[off + 3],
+        b[off + 4],
+        b[off + 5],
+        b[off + 6],
+        b[off + 7],
+    ])
+}
+#[inline]
+fn rd_f32(b: &[u8], off: usize) -> f32 {
+    f32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+#[inline]
 fn rd_f64(b: &[u8], off: usize) -> f64 {
     f64::from_le_bytes([
         b[off],
@@ -411,14 +428,10 @@ pub fn compare_field_bytes(fi: &FieldInf, a: &[u8], b: &[u8]) -> Ordering {
         1 => a.first().copied().unwrap_or(0).cmp(&b.first().copied().unwrap_or(0)),
         2 if a.len() >= 2 && b.len() >= 2 => rd_i16(a, 0).cmp(&rd_i16(b, 0)),
         3 if a.len() >= 4 && b.len() >= 4 => rd_i32(a, 0).cmp(&rd_i32(b, 0)),
-        4 if a.len() >= 8 && b.len() >= 8 => {
-            let va = i64::from_le_bytes(a[0..8].try_into().unwrap());
-            let vb = i64::from_le_bytes(b[0..8].try_into().unwrap());
-            va.cmp(&vb)
-        }
+        4 if a.len() >= 8 && b.len() >= 8 => rd_i64(a, 0).cmp(&rd_i64(b, 0)),
         5 if a.len() >= 4 && b.len() >= 4 => {
-            let va = f32::from_le_bytes(a[0..4].try_into().unwrap());
-            let vb = f32::from_le_bytes(b[0..4].try_into().unwrap());
+            let va = rd_f32(a, 0);
+            let vb = rd_f32(b, 0);
             va.partial_cmp(&vb).unwrap_or(Ordering::Equal)
         }
         6 if a.len() >= 8 && b.len() >= 8 => {

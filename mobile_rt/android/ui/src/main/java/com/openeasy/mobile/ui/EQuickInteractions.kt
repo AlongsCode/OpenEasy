@@ -85,7 +85,7 @@ data class EQuickFabItem(
 typealias E快捷菜单项 = EQuickFabItem
 
 /**
- * Staggered Rising Liquid-Glass Pill Menu:
+ * Staggered Rising Frosted-Glass Pill Menu:
  * Monochrome Obsidian/Ivory circular FAB (`+ -> ×`) lifting frosted glass pills cleanly upward.
  */
 @Composable
@@ -218,7 +218,7 @@ fun E逐层上浮悬浮菜单(
                 }
             }
 
-            // Sleek Monochrome Obsidian / Ivory Liquid-Glass Circular FAB
+            // Sleek Monochrome Obsidian / Ivory Frosted-Glass Circular FAB
             Surface(
                 modifier = Modifier
                     .size(52.dp)
@@ -449,7 +449,7 @@ data class EDockItem(
 typealias E导航项 = EDockItem
 
 /**
- * Pulsr-style Floating Liquid Glass Capsule (`999.dp`) Bottom Navigation Bar
+ * Floating frosted glass capsule (`999.dp`) bottom navigation bar
  * with soft circular active lens pill.
  */
 @Composable

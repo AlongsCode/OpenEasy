@@ -26,7 +26,7 @@ if ($LASTEXITCODE) { throw "Android library verification failed" }
 if ($SetupPath) {
     & "$PSScriptRoot\build-setup.ps1" -BinDir $dest -OutputPath $SetupPath -ZipPath $ZipPath -WithoutMigration:$WithoutMigration
     & python -B -X utf8 "$PSScriptRoot\test_setup.py" $SetupPath @options
-    if ($LASTEXITCODE) { throw "Setup smoke test failed" }
+    if ($LASTEXITCODE) { throw "Setup verification failed" }
 } elseif ($ZipPath) {
     & python -X utf8 "$PSScriptRoot\verify_release.py" $dest --zip $ZipPath @options
     if ($LASTEXITCODE) { throw "ZIP creation failed" }

@@ -37,7 +37,7 @@ class SdkResult {
     u8 *data{};
     int capacity{}, size{};
 };
-static_assert(sizeof(SdkResult) == 20);
+static_assert(sizeof(SdkResult) == (sizeof(void *) == 8 ? 32 : 20));
 struct Services {
     const Libraries &libraries;
     u32 unsupported{};
@@ -127,13 +127,15 @@ void ModuleProperties::convert(PackageFormBytes &payload, const std::vector<u32>
     const auto start = static_cast<size_t>(start64);
     SdkPagePool pool;
     SdkResult result(pool);
-    DWORD args[] = {index,
-                    start == payload.size() ? 0 : reinterpret_cast<DWORD>(payload.data() + start),
-                    payload.size() - start,
-                    reinterpret_cast<DWORD>(oldIds.data()),
-                    reinterpret_cast<DWORD>(newIds.data()),
-                    oldIds.size(),
-                    reinterpret_cast<DWORD>(&result)};
+    std::uintptr_t args[] = {
+        static_cast<std::uintptr_t>(index),
+        start == payload.size() ? 0u : reinterpret_cast<std::uintptr_t>(payload.data() + start),
+        static_cast<std::uintptr_t>(payload.size() - start),
+        reinterpret_cast<std::uintptr_t>(oldIds.data()),
+        reinterpret_cast<std::uintptr_t>(newIds.data()),
+        static_cast<std::uintptr_t>(oldIds.size()),
+        reinterpret_cast<std::uintptr_t>(&result),
+    };
     if (lib->m_pfnNotify(edk::abi::NotifyLib::ConvertUnitProperty, edk::abi::NotifyPtr(args), 0)) {
         if (result.size < 0 || result.size > result.capacity || (result.size && !result.data))
             throw std::runtime_error("invalid SDK property conversion result");

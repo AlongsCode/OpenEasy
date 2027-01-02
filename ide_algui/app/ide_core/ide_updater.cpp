@@ -431,7 +431,7 @@ UpdateCheckResult check_for_updates(
             if (auto* v = yyjson_obj_get(p, "size"); yyjson_is_uint(v)) pkg.size = yyjson_get_uint(v);
             if (auto* v = yyjson_obj_get(p, "sha256"); yyjson_is_str(v)) pkg.sha256 = upper_ascii(yyjson_get_str(v));
 
-            // 对比组件内每个文件的 SHA-256：先查 ert-manifest.json，不一致或无清单时直接算磁盘文件兜底
+            // 对比组件内每个文件的 SHA-256：先查 ert-manifest.json，不一致或无清单时回退为直接计算磁盘文件哈希
             bool changed = false;
             const auto base_dir = to_fs_path(app_dir_utf8);
             yyjson_val* files = yyjson_obj_get(p, "files");

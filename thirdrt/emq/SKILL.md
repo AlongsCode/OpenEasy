@@ -5,13 +5,13 @@ description: 消息队列支持库（emq）使用规范，涵盖 NATS Core 与 J
 
 # 消息队列支持库（`emq`）使用指南
 
-> 完整命令、参数与类型索引见 `bin/libs/emq/lib.meta.json` 或调用 `search_sdk` 检索 `emq`。本手册聚焦 NATS Core / JetStream 心智模型、可直接编译的 `e26` 模板与源码级避坑要点。
+> 完整命令、参数与类型索引见 `bin/libs/emq/lib.meta.json` 或调用 `search_sdk` 检索 `emq`。本手册聚焦 NATS Core / JetStream 对象模型、可直接编译的 Easy 模板与源码级注意事项。
 
 ---
 
 ## 一、定位与平台支持
 
-- **适用场景**：跨进程/微服务异步解耦与可靠事件流，基于纯 Rust NATS 2.x 线协议引擎，同时覆盖 **Core NATS**（Pub/Sub、通配符 `*`/`>`、队列组负载均衡、收件箱请求-回复）与 **JetStream**（持久化流、`Nats-Msg-Id` 幂等去重、显式 `+ACK`/`-NAK`/`+TERM`/`+WPI`、声明式 `@消费队列` 自动消费）。
+- **适用场景**：跨进程/微服务异步消息通信与可靠事件流，基于纯 Rust NATS 2.x 线协议引擎，同时覆盖 **Core NATS**（Pub/Sub、通配符 `*`/`>`、队列组负载均衡、收件箱请求-回复）与 **JetStream**（持久化流、`Nats-Msg-Id` 幂等去重、显式 `+ACK`/`-NAK`/`+TERM`/`+WPI`、声明式 `@消费队列` 自动消费）。
 - **支持平台**：库元数据声明支持 **Windows（Win32 / Win64）、Linux x64 与 Android**（纯 Rust，`edk::tokio_rt` + `tokio-rustls`）；默认发行包预置 `win32` / `win64`（`.fne` + `_static.lib`）与 `linux-x64-glibc`（`libemq_static.a`）。
 - **工程前置条件**：
   - 在 `.eproj` 中启用 `emq`（GUID：`95c6b8147d0e4a62b3e94f7a2c8d1e06`），编译器自动加载 `@消费队列`、`@消费组`、`@消费流` 扩展属性。
@@ -19,7 +19,7 @@ description: 消息队列支持库（emq）使用规范，涵盖 NATS Core 与 J
 
 ---
 
-## 二、核心心智模型与生命周期
+## 二、对象模型与生命周期
 
 - **双对象模型与线程安全复用**：
   - `消息队列客户端`（`Arc<MqClientInner>`）：全双工独立 Reader/Writer 协程 + 共享通配符收件箱 `_INBOX.<uuid>.*` + 30 秒心跳保活；拷贝赋值共享同一底层异步会话，**推荐定义为 `.全局变量`** 跨路由与协程复用。
@@ -33,7 +33,7 @@ description: 消息队列支持库（emq）使用规范，涵盖 NATS Core 与 J
 
 ---
 
-## 三、高频可抄 e26 代码模板
+## 三、常用 Easy 代码模板
 
 ### 模板 1：声明式 `@消费队列`（Core 队列组 + JetStream `@异步/@可错误`）
 

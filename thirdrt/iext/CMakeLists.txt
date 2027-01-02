@@ -14,7 +14,16 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 file(GLOB commands CONFIGURE_DEPENDS "commands/*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
-file(GLOB native_units CONFIGURE_DEPENDS "units/*.cpp")
+set(native_units
+    units/appearance.cpp
+    units/designer.cpp
+    units/designer_listview.cpp
+    units/label.cpp
+    units/native.cpp
+    units/status.cpp
+    units/toolbar.cpp
+    units/tree.cpp
+)
 set(list_view ${native_units} list_view/window.cpp list_view/appearance.cpp list_view/properties.cpp
               list_view/events.cpp list_view/control.cpp list_view/sorting.cpp list_view/editing.cpp
               list_view/data_io.cpp)
@@ -41,17 +50,17 @@ foreach(target edk_dynamic edk_static)
 endforeach()
 
 # 显式构建此目标可用独立宿主验证动态库、静态入口及 Rust 核心库联调。
-add_executable(list_view_smoke EXCLUDE_FROM_ALL tests/list_view_smoke.cpp)
-target_link_libraries(list_view_smoke PRIVATE edk_static ole32)
-target_include_directories(list_view_smoke PRIVATE "${EDK_INCLUDE_DIR}")
-target_compile_features(list_view_smoke PRIVATE cxx_std_23)
-target_compile_options(list_view_smoke PRIVATE /utf-8)
-target_compile_definitions(list_view_smoke PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+add_executable(list_view_basic_test EXCLUDE_FROM_ALL tests/list_view_basic_test.cpp)
+target_link_libraries(list_view_basic_test PRIVATE edk_static ole32)
+target_include_directories(list_view_basic_test PRIVATE "${EDK_INCLUDE_DIR}")
+target_compile_features(list_view_basic_test PRIVATE cxx_std_23)
+target_compile_options(list_view_basic_test PRIVATE /utf-8)
+target_compile_definitions(list_view_basic_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
 # 比较窗体、选择夹和同级图片框的像素，并检查列表框原生扩展样式。
-add_executable(paint_smoke EXCLUDE_FROM_ALL tests/paint_smoke.cpp)
-target_link_libraries(paint_smoke PRIVATE edk_static dwmapi)
-target_include_directories(paint_smoke PRIVATE "${EDK_INCLUDE_DIR}")
-target_compile_features(paint_smoke PRIVATE cxx_std_23)
-target_compile_options(paint_smoke PRIVATE /utf-8 /EHsc /W3)
-target_compile_definitions(paint_smoke PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+add_executable(paint_basic_test EXCLUDE_FROM_ALL tests/paint_basic_test.cpp)
+target_link_libraries(paint_basic_test PRIVATE edk_static dwmapi)
+target_include_directories(paint_basic_test PRIVATE "${EDK_INCLUDE_DIR}")
+target_compile_features(paint_basic_test PRIVATE cxx_std_23)
+target_compile_options(paint_basic_test PRIVATE /utf-8 /EHsc /W3)
+target_compile_definitions(paint_basic_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

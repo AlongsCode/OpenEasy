@@ -75,44 +75,44 @@ void SetRows(easyc::program::Handler& h, const std::vector<edk::bytes>& rows) {
 
 void TestLocationFormattingAndMultiPassIndex() {
     CHECK(!SourceLocation{}.valid());
-    CHECK(!(SourceLocation{"m.e26", 0, 5}.valid()));
+    CHECK(!(SourceLocation{"m.ez", 0, 5}.valid()));
     CHECK(!(SourceLocation{"", 10, 2}.valid()));
-    CHECK((SourceLocation{"src/main.e26", 42, 0}.format() == "src/main.e26:42"));
-    CHECK((SourceLocation{"src/main.e26", 42, 7}.format() == "src/main.e26:42:7"));
+    CHECK((SourceLocation{"src/main.ez", 42, 0}.format() == "src/main.ez:42"));
+    CHECK((SourceLocation{"src/main.ez", 42, 7}.format() == "src/main.ez:42:7"));
 
     // 声明表 ownerId 归一化查找
     constexpr u32 kH = 0x04010001u, kAsm = 0x09010001u;
     SourceMap map;
-    map.declarations[{DiagnosticTargetKind::Subroutine, kH, 0u, 0u}] = {"app.e26", 10, 1};
-    map.declarations[{DiagnosticTargetKind::Parameter, kH, kAsm, 1u}] = {"app.e26", 11, 5};
+    map.declarations[{DiagnosticTargetKind::Subroutine, kH, 0u, 0u}] = {"app.ez", 10, 1};
+    map.declarations[{DiagnosticTargetKind::Parameter, kH, kAsm, 1u}] = {"app.ez", 11, 5};
     CHECK(map.findDeclaration(DiagnosticTargetKind::Subroutine, kH, kAsm, 0u) != nullptr);
     CHECK(map.findDeclaration(DiagnosticTargetKind::Parameter, kH, 0u, 1u) != nullptr);
     CHECK(map.findDeclaration(DiagnosticTargetKind::Parameter, kH, kAsm, 2u) == nullptr);
 
-    // 三趟改写（条件过滤 + 合成前缀 + 语句恢复）反查原偏移及兜底格式
+    // 三趟改写（条件过滤 + 合成前缀 + 语句恢复）反查原偏移及默认回退格式
     SourceIndex index;
     index.handlers[kH].passes = {{{0x00u, 0x30u}}, {{0x18u, 0x00u}}, {{0x00u, 0x00u}, {0x40u, 0x38u}}};
-    map.statements[{kH, 0x30u}] = {"src/entry.e26", 15, 4};
-    map.statements[{kH, 0x50u}] = {"src/entry.e26", 20, 0};
+    map.statements[{kH, 0x30u}] = {"src/entry.ez", 15, 4};
+    map.statements[{kH, 0x50u}] = {"src/entry.ez", 20, 0};
     CHECK(!index.handlers[kH].original(0x00u).has_value());
     CHECK(easyc::FormatStatementLocation(kH, 0x00u, &index, &map) == "(0x04010001 +0x0)");
-    CHECK(easyc::FormatStatementLocation(kH, 0x18u, &index, &map) == "src/entry.e26:15:4");
-    CHECK(easyc::FormatStatementLocation(kH, 0x40u, &index, &map) == "src/entry.e26:20");
+    CHECK(easyc::FormatStatementLocation(kH, 0x18u, &index, &map) == "src/entry.ez:15:4");
+    CHECK(easyc::FormatStatementLocation(kH, 0x40u, &index, &map) == "src/entry.ez:20");
     CHECK(easyc::FormatStatementLocation(kH, 0x44u, &index, &map) == "(0x04010001 +0x54)");
     CHECK(easyc::FormatStatementLocation(kH, 0x40u, &index, nullptr) == "(0x04010001 +0x50)");
 
     // 各类 DiagnosticTargetKind 命中与回退标签格式
-    map.declarations[{DiagnosticTargetKind::GlobalVariable, 0u, 0u, 0u}] = {"globals.e26", 1, 1};
-    map.declarations[{DiagnosticTargetKind::DataTypeMember, 0u, 0x41010002u, 2u}] = {"types.e26", 14, 5};
+    map.declarations[{DiagnosticTargetKind::GlobalVariable, 0u, 0u, 0u}] = {"globals.ez", 1, 1};
+    map.declarations[{DiagnosticTargetKind::DataTypeMember, 0u, 0x41010002u, 2u}] = {"types.ez", 14, 5};
     auto mkD = [](DiagnosticTargetKind k, u32 hid, u32 oid, int idx, u32 off = 0) {
         Diagnostic d; d.targetKind = k; d.handlerId = hid; d.ownerId = oid; d.itemIndex = idx; d.statementOffset = off; return d;
     };
     const auto dGlob = mkD(DiagnosticTargetKind::GlobalVariable, 0, 0, 0);
     const auto dMem = mkD(DiagnosticTargetKind::DataTypeMember, 0, 0x41010002u, 2);
     const auto dStmt = mkD(DiagnosticTargetKind::Statement, kH, 0, -1, 0x30u);
-    CHECK(easyc::FormatDiagnosticLocation(dGlob, nullptr, &map) == "globals.e26:1:1");
-    CHECK(easyc::FormatDiagnosticLocation(dMem, nullptr, &map) == "types.e26:14:5");
-    CHECK(easyc::semantics::FormatDiagnosticLocationTag(dStmt, nullptr, &map) == " src/entry.e26:15:4");
+    CHECK(easyc::FormatDiagnosticLocation(dGlob, nullptr, &map) == "globals.ez:1:1");
+    CHECK(easyc::FormatDiagnosticLocation(dMem, nullptr, &map) == "types.ez:14:5");
+    CHECK(easyc::semantics::FormatDiagnosticLocationTag(dStmt, nullptr, &map) == " src/entry.ez:15:4");
     CHECK(easyc::FormatDiagnosticLocation(dGlob, nullptr, nullptr) == "(@global:0)");
     CHECK(easyc::FormatDiagnosticLocation(dMem, nullptr, nullptr) == "(0x41010002 @member:2)");
     CHECK(easyc::semantics::FormatDiagnosticLocationTag(dStmt) == " (0x04010001 +0x30)");
@@ -129,7 +129,7 @@ void TestPipelineSourceMapIntegration() {
     const u32 origLive = h.code.offsets[3];
 
     SourceMap map;
-    map.statements[{h.id, origLive}] = {"src/cond.e26", 44, 5};
+    map.statements[{h.id, origLive}] = {"src/cond.ez", 44, 5};
     SourceIndex sources;
     sources.handlers.try_emplace(h.id);
     eobjparse::sections::ProgramResource res;
@@ -141,24 +141,24 @@ void TestPipelineSourceMapIntegration() {
     CHECK(easyc::project::FilterConditionalMethods(
         model, res, pkg, saved, cc, nullptr, easyc::text::Charset::Utf8, false, &sources, nullptr, &map).has_value());
     CHECK(h.code.offsets == std::vector<u32>{0u});
-    CHECK(easyc::FormatStatementLocation(h.id, 0u, &sources, &map) == "src/cond.e26:44:5");
+    CHECK(easyc::FormatStatementLocation(h.id, 0u, &sources, &map) == "src/cond.ez:44:5");
 
     easyc::projection::Input input;
     input.program = &model; input.resource = &res; input.savedNames = &saved; input.sourceMap = &map;
     std::vector<std::string> diags;
     easyc::codegen::llvm_ir::SavedReferences(input).check(h, asm0, easyc::text::Charset::Utf8, false, diags, &sources);
-    CHECK(diags.size() == 1 && diags[0].find("src/cond.e26:44:5") != std::string::npos);
+    CHECK(diags.size() == 1 && diags[0].find("src/cond.ez:44:5") != std::string::npos);
 
     // 2. 条件标记错误与待编译语句恢复失败均输出源码位置（无 SourceMap 时回退字节偏移）
     auto badCond = model;
     SetRows(badCond.handlers[0], {PendingRow(".条件判断结束")});
     SourceMap errMap;
-    errMap.statements[{h.id, 0u}] = {"src/bad.e26", 9, 1};
+    errMap.statements[{h.id, 0u}] = {"src/bad.ez", 9, 1};
     auto eMap = easyc::project::FilterConditionalMethods(
         badCond, res, pkg, saved, cc, nullptr, easyc::text::Charset::Utf8, false, nullptr, nullptr, &errMap);
     auto eRaw = easyc::project::FilterConditionalMethods(
         badCond, res, pkg, saved, cc, nullptr, easyc::text::Charset::Utf8, false, nullptr, nullptr, nullptr);
-    CHECK(!eMap && eMap.error().find("src/bad.e26:9:1") != std::string::npos);
+    CHECK(!eMap && eMap.error().find("src/bad.ez:9:1") != std::string::npos);
     CHECK(!eRaw && eRaw.error().find("字节偏移 0") != std::string::npos);
 
     auto badSaved = model;
@@ -174,7 +174,7 @@ void TestPipelineSourceMapIntegration() {
             return !e.diagnostics.empty() && e.diagnostics[0].find(needle) != std::string::npos;
         }
     };
-    CHECK(checkRestoreErr(&errMap, "src/bad.e26:9:1"));
+    CHECK(checkRestoreErr(&errMap, "src/bad.ez:9:1"));
     CHECK(checkRestoreErr(nullptr, "字节偏移 0"));
 
     // 3. CheckProgram 10042 缺参错误通过 SourceIndex + SourceMap 映射
@@ -193,22 +193,20 @@ void TestPipelineSourceMapIntegration() {
     SourceIndex ci;
     ci.handlers[caller.id].passes = {{{0x00u, 0x40u}}};
     SourceMap cmap;
-    cmap.statements[{caller.id, 0x40u}] = {"src/caller.e26", 12, 5};
+    cmap.statements[{caller.id, 0x40u}] = {"src/caller.ez", 12, 5};
     easyc::projection::Input cin;
     cin.program = &cm; cin.sourceMap = &cmap;
     eobjparse::sections::SystemInfo sys;
     sys.target = eobjparse::sections::CompileTarget::WindowsConsole;
     sys.charset = easyc::text::Charset::Utf8;
     const auto withMap = easyc::semantics::CheckProgram(
-        cm, easyc::text::Charset::Utf8, nullptr, nullptr, nullptr, nullptr, nullptr,
-        {}, {}, &sys, {}, &cin, false, false, &ci);
+        cm, easyc::text::Charset::Utf8, {.systemInfo = &sys, .compileInput = &cin, .sourceIndex = &ci});
     CHECK(std::ranges::any_of(withMap.diagnostics, [&](const Diagnostic& d) {
-        return d.code == "10042" && d.message.find("src/caller.e26:12:5") != std::string::npos;
+        return d.code == "10042" && d.message.find("src/caller.ez:12:5") != std::string::npos;
     }));
     cin.sourceMap = nullptr;
     const auto noMap = easyc::semantics::CheckProgram(
-        cm, easyc::text::Charset::Utf8, nullptr, nullptr, nullptr, nullptr, nullptr,
-        {}, {}, &sys, {}, &cin, false, false, nullptr);
+        cm, easyc::text::Charset::Utf8, {.systemInfo = &sys, .compileInput = &cin});
     CHECK(std::ranges::any_of(noMap.diagnostics, [](const Diagnostic& d) {
         return d.code == "10042" && d.message.find("语句 0x00000000") != std::string::npos;
     }));

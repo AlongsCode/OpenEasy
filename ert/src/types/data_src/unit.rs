@@ -450,67 +450,69 @@ pub(super) unsafe extern "system" fn create_datasrc(
     _h_design_wnd: Handle,
     bl_in_design_mode: Bool,
 ) -> HUnit {
-    let mut props = DataSrcProps::default();
-    if !props.load(all_data, all_data_size) {
-        return 0;
-    }
-    let null_br = w32::GetStockObject(ds_w32::NULL_BRUSH);
-    ensure_window_class_registered("_EL_DataSource", w32::CS_DBLCLKS, null_br);
+    crate::types::catch_ffi_panic(0, || {
+        let mut props = DataSrcProps::default();
+        if !props.load(all_data, all_data_size) {
+            return 0;
+        }
+        let null_br = w32::GetStockObject(ds_w32::NULL_BRUSH);
+        ensure_window_class_registered("_EL_DataSource", w32::CS_DBLCLKS, null_br);
 
-    let wnd_style = style | w32::WS_CHILD | w32::WS_CLIPSIBLINGS;
-    let hwnd = crate::runtime::ui_common::create_window_utf8(
-        0,
-        "_EL_DataSource",
-        "",
-        wnd_style,
-        x,
-        y,
-        cx,
-        cy,
-        h_parent_raw,
-        (u_id as usize) as Handle,
-    );
-    if hwnd.is_null() {
-        return 0;
-    }
+        let wnd_style = style | w32::WS_CHILD | w32::WS_CLIPSIBLINGS;
+        let hwnd = crate::runtime::ui_common::create_window_utf8(
+            0,
+            "_EL_DataSource",
+            "",
+            wnd_style,
+            x,
+            y,
+            cx,
+            cy,
+            h_parent_raw,
+            (u_id as usize) as Handle,
+        );
+        if hwnd.is_null() {
+            return 0;
+        }
 
-    let core = Arc::new(Mutex::new(DataSourceCore::new()));
-    let provider_name = props.provider_name.clone();
-    let state = Box::new(DataSrcState {
-        hwnd,
-        form_id: win_form_id,
-        unit_id,
-        in_design: bl_in_design_mode != 0,
-        props,
-        core: core.clone(),
-        reg_id: 0,
-        pressed_btn: -1,
-        text_cache: Vec::new(),
-    });
-    state.apply_state_flags();
+        let core = Arc::new(Mutex::new(DataSourceCore::new()));
+        let provider_name = props.provider_name.clone();
+        let state = Box::new(DataSrcState {
+            hwnd,
+            form_id: win_form_id,
+            unit_id,
+            in_design: bl_in_design_mode != 0,
+            props,
+            core: core.clone(),
+            reg_id: 0,
+            pressed_btn: -1,
+            text_cache: Vec::new(),
+        });
+        state.apply_state_flags();
 
-    let hunit = ui_host::register_native_unit(
-        hwnd,
-        h_parent_raw,
-        win_form_id,
-        unit_id,
-        bl_in_design_mode != 0,
-        KIND_DATA_SRC,
-        state,
-        Some(datasrc_msg_handler),
-        None,
-        Some(datasrc_on_nc_destroy),
-    );
-    if hunit == 0 {
-        w32::DestroyWindow(hwnd);
-        return 0;
-    }
-    let reg_id = reg_register_datasrc(win_form_id, unit_id, hunit, core, &provider_name);
-    let _ = ui_host::with_unit_state::<DataSrcState, ()>(hunit, KIND_DATA_SRC, |st| {
-        st.reg_id = reg_id;
-        st.repaint();
-    });
-    hunit
+        let hunit = ui_host::register_native_unit(
+            hwnd,
+            h_parent_raw,
+            win_form_id,
+            unit_id,
+            bl_in_design_mode != 0,
+            KIND_DATA_SRC,
+            state,
+            Some(datasrc_msg_handler),
+            None,
+            Some(datasrc_on_nc_destroy),
+        );
+        if hunit == 0 {
+            w32::DestroyWindow(hwnd);
+            return 0;
+        }
+        let reg_id = reg_register_datasrc(win_form_id, unit_id, hunit, core, &provider_name);
+        let _ = ui_host::with_unit_state::<DataSrcState, ()>(hunit, KIND_DATA_SRC, |st| {
+            st.reg_id = reg_id;
+            st.repaint();
+        });
+        hunit
+    })
 }
 
 #[cfg(windows)]
@@ -519,32 +521,34 @@ pub(super) unsafe extern "system" fn get_property_data_datasrc(
     index: i32,
     out: *mut UnitPropertyValue,
 ) -> Bool {
-    if out.is_null() {
-        return 0;
-    }
-    ui_host::with_unit_state::<DataSrcState, Bool>(h_unit, KIND_DATA_SRC, |st| {
-        let o = &mut *out;
-        match index {
-            0 => {
-                o.text = write_cstring_cache(&mut st.text_cache, &st.props.provider_name);
-                1
-            }
-            1 => {
-                o.bool_val = st.props.read_only;
-                1
-            }
-            2 => {
-                o.bool_val = st.props.allow_append;
-                1
-            }
-            3 => {
-                o.bool_val = st.props.allow_delete;
-                1
-            }
-            _ => 0,
+    crate::types::catch_ffi_panic(0, || {
+        if out.is_null() {
+            return 0;
         }
+        ui_host::with_unit_state::<DataSrcState, Bool>(h_unit, KIND_DATA_SRC, |st| {
+            let o = &mut *out;
+            match index {
+                0 => {
+                    o.text = write_cstring_cache(&mut st.text_cache, &st.props.provider_name);
+                    1
+                }
+                1 => {
+                    o.bool_val = st.props.read_only;
+                    1
+                }
+                2 => {
+                    o.bool_val = st.props.allow_append;
+                    1
+                }
+                3 => {
+                    o.bool_val = st.props.allow_delete;
+                    1
+                }
+                _ => 0,
+            }
+        })
+        .unwrap_or(0)
     })
-    .unwrap_or(0)
 }
 
 #[cfg(windows)]
@@ -554,58 +558,62 @@ pub(super) unsafe extern "system" fn notify_property_changed_datasrc(
     value: *mut UnitPropertyValue,
     tip: *mut *mut c_char,
 ) -> Bool {
-    if !tip.is_null() {
-        *tip = ptr::null_mut();
-    }
-    if value.is_null() {
-        return 0;
-    }
-    let val = &*value;
-    let rebind: Option<(usize, String)> =
-        ui_host::with_unit_state::<DataSrcState, Option<(usize, String)>>(
-            h_unit,
-            KIND_DATA_SRC,
-            |st| {
-                match index {
-                    0 => {
-                        st.props.provider_name = cstr_to_string(val.text);
-                        return Some((st.reg_id, st.props.provider_name.clone()));
+    crate::types::catch_ffi_panic(0, || {
+        if !tip.is_null() {
+            *tip = ptr::null_mut();
+        }
+        if value.is_null() {
+            return 0;
+        }
+        let val = &*value;
+        let rebind: Option<(usize, String)> =
+            ui_host::with_unit_state::<DataSrcState, Option<(usize, String)>>(
+                h_unit,
+                KIND_DATA_SRC,
+                |st| {
+                    match index {
+                        0 => {
+                            st.props.provider_name = cstr_to_string(val.text);
+                            return Some((st.reg_id, st.props.provider_name.clone()));
+                        }
+                        1 => {
+                            st.props.read_only = if val.bool_val != 0 { 1 } else { 0 };
+                            st.apply_state_flags();
+                        }
+                        2 => {
+                            st.props.allow_append = if val.bool_val != 0 { 1 } else { 0 };
+                            st.apply_state_flags();
+                        }
+                        3 => {
+                            st.props.allow_delete = if val.bool_val != 0 { 1 } else { 0 };
+                            st.apply_state_flags();
+                        }
+                        _ => {}
                     }
-                    1 => {
-                        st.props.read_only = if val.bool_val != 0 { 1 } else { 0 };
-                        st.apply_state_flags();
-                    }
-                    2 => {
-                        st.props.allow_append = if val.bool_val != 0 { 1 } else { 0 };
-                        st.apply_state_flags();
-                    }
-                    3 => {
-                        st.props.allow_delete = if val.bool_val != 0 { 1 } else { 0 };
-                        st.apply_state_flags();
-                    }
-                    _ => {}
-                }
-                None
-            },
-        )
-        .flatten();
-    if let Some((reg_id, pname)) = rebind {
-        reg_update_datasrc_provider_name(reg_id, &pname);
-        let _ = ui_host::with_unit_state::<DataSrcState, ()>(h_unit, KIND_DATA_SRC, |st| {
-            st.repaint();
-        });
-    }
-    0
+                    None
+                },
+            )
+            .flatten();
+        if let Some((reg_id, pname)) = rebind {
+            reg_update_datasrc_provider_name(reg_id, &pname);
+            let _ = ui_host::with_unit_state::<DataSrcState, ()>(h_unit, KIND_DATA_SRC, |st| {
+                st.repaint();
+            });
+        }
+        0
+    })
 }
 
 #[cfg(windows)]
 pub(super) unsafe extern "system" fn get_all_property_data_datasrc(h_unit: HUnit) -> Handle {
-    ui_host::with_unit_state::<DataSrcState, Handle>(h_unit, KIND_DATA_SRC, |st| {
-        let mut wr = PropWriter::new();
-        st.props.save(&mut wr);
-        wr.to_hglobal(None)
+    crate::types::catch_ffi_panic(ptr::null_mut(), || {
+        ui_host::with_unit_state::<DataSrcState, Handle>(h_unit, KIND_DATA_SRC, |st| {
+            let mut wr = PropWriter::new();
+            st.props.save(&mut wr);
+            wr.to_hglobal(None)
+        })
+        .unwrap_or(ptr::null_mut())
     })
-    .unwrap_or(ptr::null_mut())
 }
 
 #[cfg(windows)]
@@ -615,15 +623,17 @@ pub(super) unsafe extern "system" fn lang_cnv_datasrc(
     fn_cnv: Option<PfnCnv>,
     param: isize,
 ) -> Handle {
-    if all_data_size.is_null() || fn_cnv.is_none() {
-        return ptr::null_mut();
-    }
-    let mut p = DataSrcProps::default();
-    if !p.load(all_data, *all_data_size) {
-        return ptr::null_mut();
-    }
-    apply_lang_cnv_string(&mut p.provider_name, fn_cnv, param);
-    let mut wr = PropWriter::new();
-    p.save(&mut wr);
-    wr.to_hglobal(Some(&mut *all_data_size))
+    crate::types::catch_ffi_panic(ptr::null_mut(), || {
+        if all_data_size.is_null() || fn_cnv.is_none() {
+            return ptr::null_mut();
+        }
+        let mut p = DataSrcProps::default();
+        if !p.load(all_data, *all_data_size) {
+            return ptr::null_mut();
+        }
+        apply_lang_cnv_string(&mut p.provider_name, fn_cnv, param);
+        let mut wr = PropWriter::new();
+        p.save(&mut wr);
+        wr.to_hglobal(Some(&mut *all_data_size))
+    })
 }

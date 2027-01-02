@@ -3,6 +3,7 @@
 #[cfg(windows)]
 use super::edk_abi;
 use super::platform::{self, Widget};
+use crate::runtime::ffi_guard::{guard_or, guard_void};
 use edk_abi::gui::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -91,25 +92,34 @@ pub fn forget(id: GuiId) {
 }
 
 unsafe extern "system" fn run(callback: Option<Callback>, user: *mut c_void) -> i32 {
-    let Some(callback) = callback else { return 0 };
-    if RUNNING.swap(true, Ordering::AcqRel) {
-        return 0;
-    }
-    SESSION.with(|slot| {
-        *slot.borrow_mut() = Some(Session {
-            callback,
-            user,
-            widgets: HashMap::new(),
-            closing: Vec::new(),
-            stopping: false,
-        })
-    });
-    let ok = platform::event_loop();
-    SESSION.with(|slot| {
-        slot.borrow_mut().take();
-    });
-    RUNNING.store(false, Ordering::Release);
-    ok.into()
+    guard_or(0, || {
+        let Some(callback) = callback else { return 0 };
+        if RUNNING.swap(true, Ordering::AcqRel) {
+            return 0;
+        }
+        struct SessionReset;
+        impl Drop for SessionReset {
+            fn drop(&mut self) {
+                SESSION.with(|slot| {
+                    if let Ok(mut s) = slot.try_borrow_mut() {
+                        s.take();
+                    }
+                });
+                RUNNING.store(false, Ordering::Release);
+            }
+        }
+        let _reset = SessionReset;
+        SESSION.with(|slot| {
+            *slot.borrow_mut() = Some(Session {
+                callback,
+                user,
+                widgets: HashMap::new(),
+                closing: Vec::new(),
+                stopping: false,
+            })
+        });
+        platform::event_loop().into()
+    })
 }
 
 fn rect_ok(r: Rect) -> bool {
@@ -121,83 +131,99 @@ fn rect_ok(r: Rect) -> bool {
         && r.y.checked_add(r.height).is_some()
 }
 unsafe extern "system" fn create(kind: u32, parent: GuiId, r: Rect, name: *const c_char) -> GuiId {
-    if session(|s| s.stopping) != Some(false) || !rect_ok(r) || name.is_null() {
-        return 0;
-    }
-    let Ok(name) = CStr::from_ptr(name).to_str() else {
-        return 0;
-    };
-    let owner = match kind {
-        FRAME if parent == 0 => None,
-        BUTTON | LABEL | EDIT if parent != 0 => {
-            let Some(w) = widget(parent).filter(|w| w.is_frame()) else {
-                return 0;
-            };
-            Some(w)
+    guard_or(0, || {
+        if session(|s| s.stopping) != Some(false) || !rect_ok(r) || name.is_null() {
+            return 0;
         }
-        _ => return 0,
-    };
-    // RUNNING admits just one UI thread. Reserve before calling into native code.
-    let id = NEXT.load(Ordering::Relaxed);
-    let Some(next) = id.checked_add(1) else {
-        return 0;
-    };
-    NEXT.store(next, Ordering::Relaxed);
-    let Some(w) = platform::create(id, kind, owner, r, name) else {
-        return 0;
-    };
-    if !w.valid() {
-        return 0;
-    }
-    session(|s| s.widgets.insert(id, (parent, w)));
-    id
+        let Ok(name) = CStr::from_ptr(name).to_str() else {
+            return 0;
+        };
+        let owner = match kind {
+            FRAME if parent == 0 => None,
+            BUTTON | LABEL | EDIT if parent != 0 => {
+                let Some(w) = widget(parent).filter(|w| w.is_frame()) else {
+                    return 0;
+                };
+                Some(w)
+            }
+            _ => return 0,
+        };
+        // RUNNING admits just one UI thread. Reserve before calling into native code.
+        let id = NEXT.load(Ordering::Relaxed);
+        let Some(next) = id.checked_add(1) else {
+            return 0;
+        };
+        NEXT.store(next, Ordering::Relaxed);
+        let Some(w) = platform::create(id, kind, owner, r, name) else {
+            return 0;
+        };
+        if !w.valid() {
+            return 0;
+        }
+        session(|s| s.widgets.insert(id, (parent, w)));
+        id
+    })
 }
 unsafe extern "system" fn set_text(id: GuiId, text: *const c_char) -> i32 {
-    if text.is_null() {
-        return 0;
-    }
-    let (Some(w), Ok(text)) = (widget(id), CStr::from_ptr(text).to_str()) else {
-        return 0;
-    };
-    w.set_text(text).into()
+    guard_or(0, || {
+        if text.is_null() {
+            return 0;
+        }
+        let (Some(w), Ok(text)) = (widget(id), CStr::from_ptr(text).to_str()) else {
+            return 0;
+        };
+        w.set_text(text).into()
+    })
 }
 unsafe extern "system" fn copy_text(id: GuiId, buf: *mut c_char, len: usize) -> usize {
-    let Some(text) = widget(id).map(|w| w.text()) else {
-        return 0;
-    };
-    let required = text.len() + 1;
-    if !buf.is_null() && len >= required {
-        std::ptr::copy_nonoverlapping(text.as_ptr(), buf.cast(), text.len());
-        *buf.add(text.len()) = 0;
-    }
-    required
+    guard_or(0, || {
+        let Some(text) = widget(id).map(|w| w.text()) else {
+            return 0;
+        };
+        let required = text.len() + 1;
+        if !buf.is_null() && len >= required {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), buf.cast(), text.len());
+            *buf.add(text.len()) = 0;
+        }
+        required
+    })
 }
 unsafe extern "system" fn set_bounds(id: GuiId, rect: Rect) -> i32 {
-    (rect_ok(rect) && widget(id).is_some_and(|w| w.set_bounds(rect))).into()
+    guard_or(0, || {
+        (rect_ok(rect) && widget(id).is_some_and(|w| w.set_bounds(rect))).into()
+    })
 }
 unsafe extern "system" fn enable(id: GuiId, yes: i32) -> i32 {
-    let Some(w) = widget(id) else { return 0 };
-    w.enable(yes != 0);
-    1
+    guard_or(0, || {
+        let Some(w) = widget(id) else { return 0 };
+        w.enable(yes != 0);
+        1
+    })
 }
 unsafe extern "system" fn show(id: GuiId, yes: i32) -> i32 {
-    let Some(w) = widget(id) else { return 0 };
-    w.show(yes != 0);
-    1
+    guard_or(0, || {
+        let Some(w) = widget(id) else { return 0 };
+        w.show(yes != 0);
+        1
+    })
 }
 unsafe extern "system" fn native(id: GuiId) -> usize {
-    widget(id).map_or(0, |w| w.native())
+    guard_or(0, || widget(id).map_or(0, |w| w.native()))
 }
 unsafe extern "system" fn destroy(id: GuiId) -> i32 {
-    let Some(w) = widget(id) else { return 0 };
-    forget(id);
-    w.destroy();
-    1
+    guard_or(0, || {
+        let Some(w) = widget(id) else { return 0 };
+        forget(id);
+        w.destroy();
+        1
+    })
 }
 unsafe extern "system" fn quit() {
-    if session(|s| std::mem::replace(&mut s.stopping, true)) == Some(false) {
-        platform::exit();
-    }
+    guard_void(|| {
+        if session(|s| std::mem::replace(&mut s.stopping, true)) == Some(false) {
+            platform::exit();
+        }
+    });
 }
 pub static API: Table = Table {
     version: VERSION,

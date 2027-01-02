@@ -10,6 +10,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#ifdef __linux__
+#include "exports.hpp"
+#endif
 namespace a=edk::abi;
 using V=a::mdata_inf;
 using U=std::u16string;
@@ -61,9 +64,6 @@ void check_array(V val,int mode) {
     }
     drop(raw);
 }
-#ifdef __linux__
-#include "exports.inc"
-#endif
 int main(int argc,char** argv){
 #ifdef _WIN32
     CHECK(argc>1);
@@ -73,7 +73,7 @@ int main(int argc,char** argv){
     funcs=lib->m_pCmdsFunc;
     lib->m_pfnNotify(a::NotifyLib::SysNotifyFunction,(a::notify_param_t)notify,0);
 #else
-    funcs=entries;
+    funcs=deelx_test::entries;
     DeelxRegEx_ProcessNotifyLib(a::NotifyLib::SysNotifyFunction,(a::notify_param_t)notify,0);
 #endif
     original=argc>2;

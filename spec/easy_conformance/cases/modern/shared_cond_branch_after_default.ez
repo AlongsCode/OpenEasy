@@ -1,0 +1,8 @@
+.版本 2
+.条件判断开始 (ANDROID)
+    目标 ＝ “android”
+.条件默认
+    目标 ＝ “default”
+.条件判断 (ANDROID)
+    目标 ＝ “invalid_after_default”
+.条件判断结束

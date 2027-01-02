@@ -30,6 +30,8 @@ namespace easyc::projection {
 struct Input {
     text::Charset runtimeCharset = text::Charset::Gbk;
     bool debugBuild = false;
+    // 目标 Clang/LLVM 主版本号（0 表示默认按 LLVM 21+ 规则发射；<=20 时 @llvm.coro.end 返回 i1，>=21 时返回 void）。
+    int llvmMajorVersion = 0;
     // 归档（解析来源；模型字节已自持有，后端不需要依赖它存活）。
     const eobjparse::archive::Archive* archive = nullptr;
     // 程序段模型（调用前先跑 program::PrepareStaticLocals，后端的全局变量集合是迁移后的）。
@@ -46,6 +48,8 @@ struct Input {
     const eobjparse::sections::CompileConditions* compileConditions = nullptr;
     const eobjparse::sections::ExtendedAttributes* extendedAttributes = nullptr;
     std::vector<project::LibraryAttrSchema> libraryAttrSchemas;
+    // 各支持库在元数据中声明的原始语言编码（用于离线 MetaAbiView 在字符串统一 UTF-8 后保留非 UTF-8 边界自动转码判定）。
+    std::vector<edk::abi::lang> libraryDeclaredLanguages;
 
     // 源文件路径（原版会把路径写进产物；字节对拍时路径要固定，否则产物必有差异）。
     std::string sourcePath;

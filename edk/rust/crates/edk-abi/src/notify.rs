@@ -1,0 +1,159 @@
+//! Host <-> support library notification codes (`NL_*`, `NES_*`, `NAS_*`, `NRS_*`, `NU_*`).
+
+use crate::primitives::{NotifyParam, NotifyRet};
+
+define_abi_enum! {
+    /// Host-to-library notification codes (`NL_*`, 4 bytes).
+    pub struct NotifyLib(i32);
+    SYS_NOTIFY_FUNCTION = 1;
+    FREE_LIB_DATA = 6;
+    GET_COM_INTERFACE_IID = 8;
+    CONVERT_UNIT_PROPERTY = 9;
+    GET_CMD_FUNC_NAMES = 14;
+    GET_NOTIFY_LIB_FUNC_NAME = 15;
+    GET_DEPENDENT_LIBS = 16;
+    UNLOAD_FROM_IDE = 17;
+    IDE_READY = 18;
+    RIGHT_POPUP_MENU_SHOW = 19;
+    ADD_NEW_ELEMENT = 20;
+    NAS_GET_HBITMAP = 1003;
+    NAS_CREATE_CWND_OBJECT_FROM_HWND = 1007;
+    NAS_DELETE_CWND_OBJECT = 1008;
+    NAS_DETACH_CWND_OBJECT = 1009;
+    NAS_GET_HWND_OF_CWND_OBJECT = 1010;
+    NAS_ATTACH_CWND_OBJECT = 1011;
+    NAS_GET_PIC_DATA_TYPE = 1030;
+    NAS_DECODE_IMAGE_RGBA = 1031;
+    NAS_FREE_DECODED_IMAGE = 1032;
+    NAS_GET_JSON_VTABLE = 1035;
+    NAS_GET_ATTR_SCHEMA = 1040;
+    NAS_GET_ASYNC_VTABLE = 1045;
+    NAS_GET_GUI_VTABLE = 1050;
+    REGISTER_UNIVERSAL_WIDGETS = 1051;
+    NAS_GET_PLATFORM_TABLE = 1055;
+    REGISTER_SERVICES = 1056;
+}
+
+/// Notification result codes (`NR_*`, pointer-sized).
+pub mod notify_result {
+    use super::NotifyRet;
+    pub const OK: NotifyRet = 0;
+    pub const ERR: NotifyRet = !0usize;
+    pub const DELAY_FREE: NotifyRet = 2015;
+}
+
+define_abi_enum! {
+    /// Library-to-host notification codes (`NES_*` / `NAS_*` / `NRS_*`, 4 bytes).
+    pub struct NotifySys(i32);
+    // NES_* (IDE only)
+    NES_GET_MAIN_HWND = 1;
+    NES_RUN_FUNC = 2;
+    NES_PICK_IMAGE_INDEX_DLG = 7;
+    // NAS_* (IDE & runtime)
+    NAS_GET_APP_ICON = 1000;
+    NAS_GET_FORM_OBJECT_MAP = 1001;
+    NAS_GET_LIB_DATA_TYPE_INFO = 1002;
+    NAS_GET_HBITMAP = 1003;
+    NAS_GET_LANG_ID = 1004;
+    NAS_GET_VER = 1005;
+    NAS_GET_PATH = 1006;
+    NAS_CREATE_CWND_OBJECT_FROM_HWND = 1007;
+    NAS_DELETE_CWND_OBJECT = 1008;
+    NAS_DETACH_CWND_OBJECT = 1009;
+    NAS_GET_HWND_OF_CWND_OBJECT = 1010;
+    NAS_ATTACH_CWND_OBJECT = 1011;
+    NAS_REGISTER_IDLE_CALLBACK = 1012;
+    NAS_UNREGISTER_IDLE_CALLBACK = 1013;
+    NAS_IS_EWIN = 1014;
+    NAS_GET_PIC_DATA_TYPE = 1030;
+    NAS_DECODE_IMAGE_RGBA = 1031;
+    NAS_FREE_DECODED_IMAGE = 1032;
+    NAS_GET_JSON_VTABLE = 1035;
+    NAS_GET_ATTR_SCHEMA = 1040;
+    NAS_GET_ASYNC_VTABLE = 1045;
+    NAS_GET_GUI_VTABLE = 1050;
+    NAS_BROADCAST_UNIVERSAL_WIDGETS = 1051;
+    NAS_REGISTER_UI_TIMER_HOST = 1052;
+    NAS_GET_PLATFORM_TABLE = 1055;
+    NAS_REGISTER_SERVICE = 1056;
+    NAS_UNREGISTER_SERVICE = 1057;
+    NAS_QUERY_SERVICE = 1058;
+    // NRS_* (runtime)
+    NRS_UNIT_DESTROIED = 2000;
+    NRS_CONVERT_NUM_TO_INT = 2001;
+    NRS_GET_CMD_LINE_STR = 2002;
+    NRS_GET_EXE_PATH_STR = 2003;
+    NRS_GET_EXE_NAME = 2004;
+    NRS_LOAD_WINFORM = 2005;
+    NRS_GET_UNIT_PTR = 2006;
+    NRS_GET_AND_CHECK_UNIT_PTR = 2007;
+    NRS_EVENT_NOTIFY = 2008;
+    NRS_DO_EVENTS_DISABLE_EVENT = 2009;
+    NRS_DO_EVENTS_ENABLE_EVENT = 2010;
+    NRS_GET_FILE_OPEN_MODE = 2011;
+    NRS_REGISTER_OPEN_FILE = 2012;
+    NRS_UNREGISTER_OPEN_FILE = 2013;
+    NRS_CLOSE_ALL_FILE = 2014;
+    NRS_PLAY_MUSIC = 2015;
+    NRS_STOP_PLAY = 2016;
+    NRS_GET_EVENT_SOURCE_ID = 2017;
+    NRS_DO_EVENTS = 2018;
+    NRS_REGISTER_BACKPIC_CACHE = 2019;
+    NRS_FREE_BACKPIC_CACHE = 2020;
+    NRS_IS_BACKPIC_CACHE = 2021;
+    NRS_GET_UNIT_DATA_TYPE = 2022;
+    NRS_FREE_ARY = 2023;
+    NRS_MALLOC = 2024;
+    NRS_MFREE = 2025;
+    NRS_MREALLOC = 2026;
+    NRS_RUNTIME_ERR = 2027;
+    NRS_EXIT_PROGRAM = 2028;
+    NRS_GET_DATA_TYPE_KIND = 2029;
+    NRS_GET_PRG_TYPE = 2030;
+    NRS_EVENT_NOTIFY2 = 2031;
+    NRS_GET_WINFORM_COUNT = 2032;
+    NRS_GET_WINFORM_HWND = 2033;
+    NRS_GET_BITMAP_DATA = 2034;
+    NRS_FREE_COM_OBJECT = 2035;
+    NRS_GET_COM_INTERFACE_IID = 2036;
+    NRS_SET_MENU_CHANGED = 2037;
+    NRS_GET_MENU_ITEM_INFO = 2038;
+    NRS_CHK_TAB_VISIBLE = 2039;
+    NRS_REFRESH_MENU = 2040;
+}
+
+define_abi_enum! {
+    /// Unit additional notification codes (`NU_*`, 4 bytes).
+    pub struct NotifyUnit(i32);
+    GET_CREATE_SIZE_IN_DESIGNER = 0;
+}
+
+define_abi_enum! {
+    /// `NAS_GET_PATH` kind (`dwParam1`, pointer-sized).
+    pub struct NasPathKind(NotifyParam);
+    SYSTEM_DIR = 1;
+    SAMPLE_DIR = 1001;
+    TOOLS_DIR = 1002;
+    HELP_DIR = 1003;
+    MODULE_DIR = 1004;
+    LIB_DIR = 1005;
+    SETUP_DIR = 1006;
+    USER_EXE_DIR = 2001;
+    USER_EXE_NAME = 2002;
+}
+
+define_abi_enum! {
+    /// `NL_ADD_NEW_ELEMENT` kind (4 bytes).
+    pub struct AddNewElementType(i32);
+    NEW_VAR = 0;
+    NEW_SUB = 1;
+    NEW_CONST_RES = 2;
+}
+
+define_abi_enum! {
+    /// `NL_ADD_NEW_ELEMENT` variable scope (4 bytes).
+    pub struct NewVarExtentType(i32);
+    GLOBAL_VAR = 0;
+    MOD_VAR = 1;
+    LOCAL_VAR = 2;
+}

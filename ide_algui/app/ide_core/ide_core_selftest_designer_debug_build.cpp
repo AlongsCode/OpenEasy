@@ -92,7 +92,7 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
         namespace fc = easycore_ide::fne_codec;
         int32_t cid = -1;
         fc::UnitFontSpec f0{"微软雅黑", 125, 700, true, true, true}, f1{}, fdef{};
-        double o1 = 0, o2 = 0, o0 = 1, ob = 0;
+        double o2 = 0, o0 = 1, ob = 0;
         static constexpr uint8_t kPng[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
         std::vector<fc::MultiPropInput> u1 = {
             {-1, edk::abi::PropertyKind::Text, "名称", "按钮1"},
@@ -220,7 +220,7 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
             "语句行偏移映射支持分支跳过、未完成语句与缩略块展开对齐");
     }
 
-    // 构建服务（原 ide_build_tests.inc）：库兼容诊断、CLI 参数契约、平台守卫、真实 easycl 编译、动作链与 MD5
+    // 构建服务：库兼容诊断、CLI 参数校验、平台守卫、真实 easycl 编译、动作链与 MD5
     {
         auto arg_val = [](const std::vector<std::string>& v, std::string_view k) -> std::string {
             for (size_t i = 0; i + 1 < v.size(); ++i) if (v[i] == k) return v[i + 1];
@@ -246,7 +246,7 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
                 d_ver.size() == 1 && d_ver[0].message.contains("3.2") && d_ver[0].message.contains("2.8"),
             "支持库类型容量与第三方版本号不匹配诊断");
 
-        // build_easycl_compile_args + build_android_package_args 契约表
+        // build_easycl_compile_args + build_android_package_args 参数校验表
         BuildCompilerOptions copts; copts.manifest_mode = 1;
         const auto a_s86 = build_easycl_compile_args("s.e", "o.e", "a.exe", BuildMode::Static, BuildArch::X86, false, "/tc");
         const auto a_s64 = build_easycl_compile_args("s.e", "o.e", "a.exe", BuildMode::Static, BuildArch::X64, false, "/tc", false, &copts, "Pw1");
@@ -283,7 +283,7 @@ void run_core_tests_designer_debug_build(CoreTestContext& ctx) {
                 arg_val(apk2, "--device") == "emu-1" && arg_val(apk2, "--source-origin") == mob.path_utf8 &&
                 default_build_output_path(mob, BuildMode::Static, BuildArch::AndroidArm64) !=
                     default_build_output_path(mob, BuildMode::Dynamic, BuildArch::AndroidX64),
-            "easycl 与 Android 打包命令行参数契约");
+            "easycl 与 Android 打包命令行参数生成");
 
         // 平台预检阻断 + 调试暂存失败不删兄弟会话
         {

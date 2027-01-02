@@ -1,5 +1,6 @@
 #pragma once
 #include "backend.hpp"
+#include "llvm/ir_emitter.hpp"
 #include "llvm/x86_leaf_validator.hpp"
 #include "edk/dynamic_runtime_abi.h"
 #include "sdk/property.hpp"
@@ -36,37 +37,18 @@
 #include <set>
 #include <tuple>
 
-namespace easyc::codegen::llvm_ir {
-namespace {
+namespace easyc::codegen::llvm_ir::detail {
 namespace abi = ::edk::abi;
 using std::string;
 using std::to_string;
 struct Incomplete {};
-struct Writer {
-    std::ostringstream out;
-    unsigned next = 0;
-    string debugLocSuffix;
-    static bool needsDebugLoc(std::string_view s) {
-        return s.starts_with("call ") || s.starts_with("ret ");
-    }
-    string value(const string &expr) {
-        const string name = "%v" + to_string(next++);
-        out << "  " << name << " = " << expr
-            << (!debugLocSuffix.empty() && needsDebugLoc(expr) ? debugLocSuffix : "") << '\n';
-        return name;
-    }
-    void line(const string &s) {
-        out << "  " << s
-            << (!debugLocSuffix.empty() && needsDebugLoc(s) ? debugLocSuffix : "") << '\n';
-    }
-};
 
 using command::ReservedCode;
 using program::Argument;
 using program::Statement;
 using eobjparse::program::Token;
 
-std::optional<int> consoleInteger(const Argument &a) {
+inline std::optional<int> consoleInteger(const Argument &a) {
     if (a.kind == Argument::Kind::Number && a.token == TokenByte(Token::IntegerArrayIndex))
         return static_cast<int>(a.id);
     if (a.kind != Argument::Kind::Number || !a.accessors.empty() || !std::isfinite(a.number) ||
@@ -83,16 +65,11 @@ struct ScalarValue {
     bool fitsI64 = false; // Known finite and strictly below 2^63.
 };
 
-string llvmBytes(std::string_view value) {
-    string result;
-    for (unsigned char c : value) {
-        if (c < 32 || c > 126 || c == '"' || c == '\\')
-            result += std::format("\\{:02X}", c);
-        else
-            result += static_cast<char>(c);
-    }
-    return result;
+inline string llvmBytes(std::string_view value) {
+    return IrEmitter::escapeBytes(value);
 }
+
+inline constexpr u32 kAsyncRuntimeOpCmd = 749u;
 
 constexpr u32 coreComObject = 0x10030, coreVariant = 0x10031;
 
@@ -108,6 +85,7 @@ constexpr bool isSignedLongAddition(u32 left, u32 right) {
 struct IrTypes {
     std::span<const abi::lib_info *const> libraries;
     config::TargetSpec target;
+    std::span<const abi::lang> libraryDeclaredLanguages = {};
     bool isDynamicLink() const { return target.isDynamic(); }
     bool emitCodeViewDebug() const {
         return target.debug == config::SourceDebug::CodeView &&
@@ -188,7 +166,10 @@ struct IrTypes {
     u32 libraryTranscodeCp(u16 library) const {
         if (!target.usesBoundaryTranscode() || library == 0 || library >= libraries.size() || !libraries[library])
             return 0u;
-        const auto lang = libraries[library]->m_nLanguage;
+        const auto lang = (library < libraryDeclaredLanguages.size() &&
+                           abi::Raw(libraryDeclaredLanguages[library]) != 0)
+            ? libraryDeclaredLanguages[library]
+            : libraries[library]->m_nLanguage;
         if (lang == abi::lang::utf8)
             return 0u;
         const unsigned cp = text::LibraryCodePage(lang);
@@ -406,7 +387,7 @@ struct IrTypes {
 
 };
 
-string scalarName(u32 id) { return std::format("easy_method_{:08X}", id); }
+inline string scalarName(u32 id) { return std::format("easy_method_{:08X}", id); }
 
 inline bool isAsyncHandler(const program::Handler &h, const projection::Input &input) {
     if (!input.extendedAttributes) return false;
@@ -503,8 +484,6 @@ inline bool hasStaticLibrarySuffix(std::string_view libList) noexcept {
     }
     return false;
 }
-
-#include "llvm/records.inc"
 
 struct DebugPointEmit {
     u32 handler;
@@ -639,5 +618,4 @@ struct DebugEmitState {
     }
 };
 
-} // namespace
-} // namespace easyc::codegen::llvm_ir
+} // namespace easyc::codegen::llvm_ir::detail

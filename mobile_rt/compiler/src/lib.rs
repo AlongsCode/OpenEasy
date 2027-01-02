@@ -1,6 +1,6 @@
 //! OpenEasy Mobile Dual-Target Compiler (`openeasy-mobilec`).
 //!
-//! Compiles OpenEasy `e26` mobile projects (`*.eproj` + `*.ez` / `*.win.ez` + `*.ui.ez`) and
+//! Compiles Easy (`"standard": "easy"`) mobile projects (`*.eproj` + `src/*.ez` + `*.ui.ez`) and
 //! legacy `*.e.txt` mobile programs into both:
 //! - Android Jetpack Compose (`GeneratedMobileApp.kt`)
 //! - HarmonyOS NEXT strict ArkTS + ArkUI (`GeneratedMobileApp.ets`)
@@ -30,12 +30,12 @@ use emit_kotlin::emit_kotlin_with_bindings;
 use lexer::tokenize;
 use parser::parse;
 use preprocess::preprocess;
-use project::{discover_paired_ui_ez, is_eproj_path, E26MobileProject};
+use project::{discover_paired_ui_ez, is_eproj_path, EasyMobileProject};
 use span::{Diagnostic, Severity, Target, TargetSelection};
 use ui_ez::parse_ui_ez_for_target;
 
 /// An additional source (`*.ez` / `*.win.ez`) or UI (`*.ui.ez`) file loaded from `sourceDir`
-/// of a multi-file `e26` project.
+/// of a multi-file OpenEasy project.
 #[derive(Debug, Clone)]
 pub struct ExtraSourceFile {
     pub path: PathBuf,
@@ -43,7 +43,7 @@ pub struct ExtraSourceFile {
     pub text: String,
 }
 
-/// A resolved compiler input loaded from either an `e26` `*.eproj` project or a standalone
+/// A resolved compiler input loaded from either a `*.eproj` project or a standalone
 /// `*.ez` / `*.win.ez` / `*.e.txt` source file (with optional paired `*.ui.ez`).
 #[derive(Debug, Clone)]
 pub struct ResolvedInput {
@@ -55,17 +55,17 @@ pub struct ResolvedInput {
     pub ui_text: Option<String>,
     pub extra_sources: Vec<ExtraSourceFile>,
     pub extra_uis: Vec<ExtraSourceFile>,
-    pub project: Option<E26MobileProject>,
+    pub project: Option<EasyMobileProject>,
     pub default_selection: TargetSelection,
     pub default_ast_target: Target,
     pub preloaded_bindings: ExternalBindings,
 }
 
 impl ResolvedInput {
-    /// Load either an `e26` `*.eproj` project or a `*.ez` / `*.win.ez` / `*.e.txt` source file.
+    /// Load either a `*.eproj` project or a `*.ez` / `*.win.ez` / `*.e.txt` source file.
     pub fn load(input_path: &Path) -> Result<Self, String> {
         if is_eproj_path(input_path) {
-            let proj = E26MobileProject::load_from_file(input_path)?;
+            let proj = EasyMobileProject::load_from_file(input_path)?;
             let preloaded_bindings = proj.load_external_bindings()?;
             let source_text = fs::read_to_string(&proj.entry_source_path).map_err(|e| {
                 format!(
@@ -363,6 +363,13 @@ pub fn parse_input_for_target(
             .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf);
 
+        for mut asm in extra_prog.assemblies {
+            asm.source_file = Some(extra.label.clone());
+            if program.assembly_name.is_none() {
+                program.assembly_name = Some(asm.name.clone());
+            }
+            program.assemblies.push(asm);
+        }
         for lib in extra_prog.imports {
             if !program.imports.contains(&lib) {
                 program.imports.push(lib);
@@ -372,6 +379,22 @@ pub fn parse_input_for_target(
             eb.source_file = Some(extra.label.clone());
             eb.base_dir = extra_dir.clone();
             program.external_bindings.push(eb);
+        }
+        for mut g in extra_prog.globals {
+            g.source_file = Some(extra.label.clone());
+            program.globals.push(g);
+        }
+        for mut av in extra_prog.assembly_vars {
+            av.source_file = Some(extra.label.clone());
+            program.assembly_vars.push(av);
+        }
+        for mut c in extra_prog.constants {
+            c.source_file = Some(extra.label.clone());
+            program.constants.push(c);
+        }
+        for mut dt in extra_prog.data_types {
+            dt.source_file = Some(extra.label.clone());
+            program.data_types.push(dt);
         }
         for mut state in extra_prog.states {
             state.source_file = Some(extra.label.clone());

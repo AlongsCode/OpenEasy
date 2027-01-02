@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "数据库迁移与查询构造器演示",
   "target": "WinConsole",
   "sourceDir": "src",

@@ -1,0 +1,24 @@
+@后端: algui
+@程序集: 窗口程序集_主界面
+@样式 {
+    .primary-btn { background-color: #0F8A62; border-radius: 8px; }
+}
+
+窗口 主界面 {
+    标题: "AlGUI"
+    宽: 420
+    高: 300
+    布局: "column"
+    样式 {
+        gap: 12
+    }
+
+    标签 计数 {
+        文本: "0"
+    }
+
+    按钮 加一 {
+        标题: "+1"
+        类: ["primary-btn"]
+    }
+}

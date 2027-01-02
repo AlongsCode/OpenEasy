@@ -18,9 +18,18 @@ file(GLOB real_commands CONFIGURE_DEPENDS "commands/fn_*.cpp")
 file(GLOB placeholder_commands CONFIGURE_DEPENDS "commands/edk_commobj_cmd_*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
+set(commobj_engine_sources
+    commobj_engine.cpp
+    commobj_search.cpp
+    commobj_codec.cpp
+    commobj_strobj_core.cpp
+    commobj_strobj_ops.cpp
+    commobj_binobj.cpp
+)
+
 add_library(edk_dynamic SHARED
     library.cpp
-    commobj_engine.cpp
+    ${commobj_engine_sources}
     ${real_commands}
     ${placeholder_commands}
     ${records}
@@ -40,7 +49,7 @@ endif()
 
 add_library(edk_static STATIC
     library.cpp
-    commobj_engine.cpp
+    ${commobj_engine_sources}
     ${real_commands}
 )
 target_compile_definitions(edk_static PRIVATE __E_STATIC_LIB)

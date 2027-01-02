@@ -1,4 +1,4 @@
-// 配置 JSON 往返、兼容兜底、便携路径隔离与 libs/ 包优先级测试
+// 配置 JSON 往返、兼容回退、便携路径隔离与 libs/ 包优先级测试
 #ifdef NDEBUG
 #undef NDEBUG
 #endif

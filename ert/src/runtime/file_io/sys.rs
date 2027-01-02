@@ -246,13 +246,11 @@ pub fn resolve_parent_hwnd(arg: Option<&MDataInf>) -> *mut c_void {
         return ptr::null_mut();
     };
     let slot = value::copy_slot(a);
-    #[cfg(not(feature = "ert"))]
-    const DTP_WIN: DataType = 0x0001_0001;
     let data_type = slot.dt_data_type;
     unsafe {
         match data_type {
             #[cfg(not(feature = "ert"))]
-            dt if dt == crate::runtime::form_archive::window_data_type(DTP_WIN) => {
+            dt if dt == crate::runtime::form_archive::window_data_type(crate::types::DTP_WIN) => {
                 let hunit = edk::host::notify(
                     edk::abi::NotifySys::NRS_GET_UNIT_PTR,
                     slot.value.unit.form_id as usize,

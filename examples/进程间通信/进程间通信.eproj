@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "进程通讯支持库示例",
   "target": "WinConsole",
   "version": {

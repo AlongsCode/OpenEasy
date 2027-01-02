@@ -2,38 +2,71 @@ cmake_minimum_required(VERSION 3.25)
 if(POLICY CMP0091)
   cmake_policy(SET CMP0091 NEW)
 endif()
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/EasyCompilerOptions.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/EasyYyjson.cmake")
+
+easy_enable_static_msvc_runtime()
 project(easycl LANGUAGES C CXX VERSION 0.1.0)
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+easy_set_cxx_standard(23)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if(MSVC)
-  # /utf-8: 源码与执行字符集都用 UTF-8（源码里有中文注释与字符串）
-  # /external:W0: third_party/e_sdk 等外部厂商头不产生海量 C4828/C4819 噪音
-  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/EHsc;/external:W0>")
-  add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
-  # Debug instantiations of the shared operation stream exceed the COFF section limit.
-else()
-  add_compile_options(-Wall -Wextra -Wpedantic)
-endif()
+# /utf-8: 源码与执行字符集都用 UTF-8（源码里有中文注释与字符串）
+# /external:W0: third_party/e_sdk 等外部厂商头不产生海量 C4828/C4819 噪音
+easy_configure_directory_compiler_options(
+  EHSC
+  EXTERNAL_W0
+  PEDANTIC
+  WIN32_COMMON
+  NO_CRT_SECURE_WARNINGS
+)
 
-if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-  message(FATAL_ERROR "Configure with the MSVC x86 developer environment")
+if(NOT MSVC OR (NOT CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT CMAKE_SIZEOF_VOID_P EQUAL 8))
+  message(FATAL_ERROR "Configure with the MSVC x86 or x64 developer environment")
 endif()
 # The program object linked by easycl is compiled from semantic LLVM IR.
 find_program(EASYCL_CLANG NAMES clang HINTS "$ENV{VCINSTALLDIR}/Tools/Llvm/x64/bin" REQUIRED)
 get_filename_component(EASYCL_CLANG_DIR "${EASYCL_CLANG}" DIRECTORY)
 find_program(EASYCL_DLLTOOL NAMES llvm-dlltool HINTS "${EASYCL_CLANG_DIR}" REQUIRED)
-add_library(easyc_codegen STATIC src/codegen/llvm/module.cpp)
+add_library(easyc_codegen STATIC
+  src/codegen/llvm/ir_emitter.cpp
+  src/codegen/llvm/records.cpp
+  src/codegen/llvm/text_compare.cpp
+  src/codegen/llvm/boundary_encoding.cpp
+  src/codegen/llvm/auto_routes.cpp
+  src/codegen/llvm/auto_rpc.cpp
+  src/codegen/llvm/auto_attr_hooks.cpp
+  src/codegen/llvm/auto_timers.cpp
+  src/codegen/llvm/android_exports.cpp
+  src/codegen/llvm/scalar_values.cpp
+  src/codegen/llvm/scalar_async_error.cpp
+  src/codegen/llvm/scalar_json_array.cpp
+  src/codegen/llvm/scalar_sdk_call.cpp
+  src/codegen/llvm/scalar_sdk_intrinsics.cpp
+  src/codegen/llvm/statement_argument.cpp
+  src/codegen/llvm/scalar_dll_call.cpp
+  src/codegen/llvm/scalar_user_call.cpp
+  src/codegen/llvm/scalar_expr.cpp
+  src/codegen/llvm/scalar_expr_ownership.cpp
+  src/codegen/llvm/scalar_control_flow.cpp
+  src/codegen/llvm/source_assembly.cpp
+  src/codegen/llvm/mixed_native_frame.cpp
+  src/codegen/llvm/mixed_native_frame_emit.cpp
+  src/codegen/llvm/scalar_method_emit.cpp
+  src/codegen/llvm/x86_leaf_validator.cpp
+  src/codegen/llvm/x86_leaf_liveness.cpp
+  src/codegen/llvm/x86_leaf_frame.cpp
+  src/codegen/llvm/module_runtime_helpers.cpp
+  src/codegen/llvm/module_startup.cpp
+  src/codegen/llvm/module_app_info.cpp
+  src/codegen/llvm/module.cpp
+)
 target_compile_definitions(easyc_codegen PRIVATE EASYC_CODEGEN_LIBRARY _MBCS _WIN32_WINNT=0x0601)
 target_include_directories(easyc_codegen PRIVATE src/codegen)
-target_compile_options(easyc_codegen PRIVATE /utf-8 /wd4996 /wd4819 /wd4505)
-add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
+target_compile_options(easyc_codegen PRIVATE /wd4996 /wd4819 /wd4505)
 
 # 共享跨平台基础 ABI（edk）、全 17 段 .e/.ec 解析前端（eobjparse）、
-# 离线支持库元数据（easy_libmeta）与 e26 文本语言层（easy_lang）。
+# 唯一一份 yyjson（openeasy::yyjson）、离线支持库元数据（easy_libmeta）与文本语言层（easy_lang）。
+easy_ensure_yyjson()
 set(EOBJPARSE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../eobjparse" "${CMAKE_CURRENT_BINARY_DIR}/eobjparse")
 set(EASY_LIBMETA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -48,8 +81,10 @@ add_library(easyc_core STATIC
   src/config/command_line.cpp
   src/config/options.cpp
   src/config/settings.cpp
+  src/config/settings_paths.cpp
   src/config/target_spec.cpp
   src/semantics/macro_plugin.cpp
+  src/semantics/macro_plugin_ipc.cpp
   src/semantics/preprocess.cpp
   src/program/calls.cpp
   src/program/classes.cpp
@@ -67,13 +102,23 @@ add_library(easyc_core STATIC
   src/project/ez_bridge.cpp
   src/project/module_loader.cpp
   src/project/module_merge.cpp
+  src/project/module_merge_analyze.cpp
   src/project/model.cpp
   src/project/package_functions.cpp
   src/project/reachability.cpp
   src/project/support_library.cpp
+  src/rt/offline_meta_loader.cpp
   src/rt/platform_stub.cpp
   src/rt/support_library_host.cpp
   src/semantics/checker.cpp
+  src/semantics/checker_attrs.cpp
+  src/semantics/checker_boundary_encoding.cpp
+  src/semantics/checker_calls.cpp
+  src/semantics/checker_decls.cpp
+  src/semantics/checker_expr.cpp
+  src/semantics/checker_platform.cpp
+  src/semantics/checker_stmts.cpp
+  src/semantics/checker_stmt_text.cpp
   src/semantics/symbols.cpp
   src/util/prompt.cpp
   src/util/reader.cpp
@@ -81,7 +126,7 @@ add_library(easyc_core STATIC
 )
 target_include_directories(easyc_core PUBLIC include)
 target_include_directories(easyc_core SYSTEM PUBLIC third_party)
-target_link_libraries(easyc_core PUBLIC eobjparse::eobjparse easy_libmeta::easy_libmeta easy_lang::easy_lang)
+target_link_libraries(easyc_core PUBLIC eobjparse::eobjparse easy_libmeta::easy_libmeta easy_lang::easy_lang openeasy::yyjson)
 target_link_libraries(easyc_codegen PRIVATE easyc_core)
 
 # Precompile the freestanding pure-char* dynamic bootstrap (EXE + DLL, x86 + x64) once at build time
@@ -170,21 +215,43 @@ add_custom_command(OUTPUT "${EASYCL_DYN_HEADER}"
 add_library(easyc_driver STATIC
   src/codegen/packaging/pe_resources.cpp
   src/codegen/driver/compile.cpp
+  src/codegen/driver/compile_ir_pipeline.cpp
+  src/codegen/driver/compile_link_package.cpp
+  src/codegen/driver/compile_metadata.cpp
+  src/codegen/driver/compile_modules.cpp
   src/codegen/driver/event_binding.cpp
   src/codegen/driver/llvm_debug_map.cpp
   src/codegen/driver/module_compile.cpp
   src/codegen/driver/pe_link_utils.cpp
   src/codegen/driver/static_link.cpp
+  src/codegen/driver/static_link_common.cpp
+  src/codegen/driver/static_link_elf.cpp
+  src/codegen/driver/static_link_android.cpp
   src/codegen/driver/module_projection.cpp
   src/codegen/driver/module_properties.cpp
   src/codegen/driver/saved_statement.cpp
+  src/codegen/driver/saved_statement_calls.cpp
+  src/codegen/driver/saved_statement_refs.cpp
   src/codegen/driver/restore_statements.cpp
   "${EASYCL_DYN_HEADER}"
 )
 set_property(SOURCE src/codegen/driver/static_link.cpp APPEND PROPERTY OBJECT_DEPENDS "${EASYCL_DYN_HEADER}")
 target_include_directories(easyc_driver PRIVATE src resources src/codegen "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(easyc_driver PUBLIC easyc_core PRIVATE easyc_codegen ole32 advapi32)
-add_executable(easycl src/cli/main.cpp src/cli/source_export.cpp src/cli/mcp_server.cpp)
+add_executable(easycl
+  src/cli/main.cpp
+  src/cli/cli_common.cpp
+  src/cli/cmd_check.cpp
+  src/cli/cmd_compile.cpp
+  src/cli/cmd_info.cpp
+  src/cli/cmd_inspect.cpp
+  src/cli/cmd_help.cpp
+  src/cli/source_export.cpp
+  src/cli/source_export_metadata.cpp
+  src/cli/source_export_render.cpp
+  src/cli/mcp_server.cpp
+  src/cli/mcp_server_tools.cpp
+)
 target_link_libraries(easycl PRIVATE easyc_driver)
 
 find_program(EASYCL_RC rc REQUIRED)
@@ -200,11 +267,27 @@ target_sources(easyc_driver INTERFACE "${resource_object}")
 # ---- 测试 ----
 enable_testing()
 add_subdirectory(tests)
+add_executable(x86_leaf_validator_tests
+  tests/x86_leaf_validator_tests.cpp
+  src/codegen/llvm/x86_leaf_validator.cpp
+  src/codegen/llvm/x86_leaf_liveness.cpp
+  src/codegen/llvm/x86_leaf_frame.cpp
+)
+target_include_directories(x86_leaf_validator_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/codegen")
+add_test(NAME x86_leaf_validator_tests COMMAND x86_leaf_validator_tests)
 
-# The inspection commands use the same standalone SDK metadata probe as easyc.
-add_executable(sdkprobe tools/sdkprobe/sdkprobe.cpp)
-target_link_libraries(sdkprobe PRIVATE easyc_core)
-add_dependencies(easycl sdkprobe)
+# 仅在 32 位 x86 构建下生成 32 位外部辅助工具（sdkprobe.exe 与 macrohost32.exe）；
+# 64 位原生 easycl.exe 可在运行期按需通过外部子进程调用同目录预置的 32 位辅助工具，主进程绝不加载 .fne。
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+  # The inspection commands use the same standalone SDK metadata probe as easyc.
+  add_executable(sdkprobe tools/sdkprobe/sdkprobe.cpp)
+  target_link_libraries(sdkprobe PRIVATE easyc_core)
+  add_dependencies(easycl sdkprobe)
+
+  # Standalone 32-bit helper process for legacy compile-time 宏(...) plugins.
+  add_executable(macrohost32 tools/macrohost32/macrohost32.cpp)
+  add_dependencies(easycl macrohost32)
+endif()
 
 # Freestanding Win64 helper for 32-bit easycl.exe to inspect lib_x64/*.fne 64-bit ABI layouts.
 find_program(EASYCL_LLD_LINK NAMES lld-link HINTS "${EASYCL_CLANG_DIR}" REQUIRED)

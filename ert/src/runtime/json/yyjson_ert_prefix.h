@@ -1,0 +1,65 @@
+/* Internal compile-time configuration and symbol prefixing for ERTs private yyjson TU.
+ * Force-included when compiling yyjson.c and yyjson_bridge.c into krnln_native so
+ * public yyjson_* symbols never collide with another copy linked by a static consumer. */
+#ifndef OE_ERT_YYJSON_PREFIX_H
+#define OE_ERT_YYJSON_PREFIX_H
+
+#define yyjson_api
+#define YYJSON_READER_DEPTH_LIMIT 512
+#define YYJSON_DISABLE_INCR_READER 1
+#define YYJSON_DISABLE_UTILS 1
+
+#define unsafe_yyjson_equals oe_ert_unsafe_yyjson_equals
+#define unsafe_yyjson_mut_equals oe_ert_unsafe_yyjson_mut_equals
+#define unsafe_yyjson_mut_ptr_getx oe_ert_unsafe_yyjson_mut_ptr_getx
+#define unsafe_yyjson_mut_ptr_putx oe_ert_unsafe_yyjson_mut_ptr_putx
+#define unsafe_yyjson_mut_ptr_removex oe_ert_unsafe_yyjson_mut_ptr_removex
+#define unsafe_yyjson_mut_ptr_replacex oe_ert_unsafe_yyjson_mut_ptr_replacex
+#define unsafe_yyjson_ptr_getx oe_ert_unsafe_yyjson_ptr_getx
+#define unsafe_yyjson_str_pool_grow oe_ert_unsafe_yyjson_str_pool_grow
+#define unsafe_yyjson_val_pool_grow oe_ert_unsafe_yyjson_val_pool_grow
+#define yyjson_alc_dyn_free oe_ert_yyjson_alc_dyn_free
+#define yyjson_alc_dyn_new oe_ert_yyjson_alc_dyn_new
+#define yyjson_alc_pool_init oe_ert_yyjson_alc_pool_init
+#define yyjson_doc_mut_copy oe_ert_yyjson_doc_mut_copy
+#define yyjson_incr_free oe_ert_yyjson_incr_free
+#define yyjson_incr_new oe_ert_yyjson_incr_new
+#define yyjson_incr_read oe_ert_yyjson_incr_read
+#define yyjson_locate_pos oe_ert_yyjson_locate_pos
+#define yyjson_merge_patch oe_ert_yyjson_merge_patch
+#define yyjson_mut_doc_free oe_ert_yyjson_mut_doc_free
+#define yyjson_mut_doc_imut_copy oe_ert_yyjson_mut_doc_imut_copy
+#define yyjson_mut_doc_mut_copy oe_ert_yyjson_mut_doc_mut_copy
+#define yyjson_mut_doc_new oe_ert_yyjson_mut_doc_new
+#define yyjson_mut_doc_set_str_pool_size oe_ert_yyjson_mut_doc_set_str_pool_size
+#define yyjson_mut_doc_set_val_pool_size oe_ert_yyjson_mut_doc_set_val_pool_size
+#define yyjson_mut_merge_patch oe_ert_yyjson_mut_merge_patch
+#define yyjson_mut_patch oe_ert_yyjson_mut_patch
+#define yyjson_mut_val_imut_copy oe_ert_yyjson_mut_val_imut_copy
+#define yyjson_mut_val_mut_copy oe_ert_yyjson_mut_val_mut_copy
+#define yyjson_mut_val_write_buf oe_ert_yyjson_mut_val_write_buf
+#define yyjson_mut_val_write_file oe_ert_yyjson_mut_val_write_file
+#define yyjson_mut_val_write_fp oe_ert_yyjson_mut_val_write_fp
+#define yyjson_mut_val_write_opts oe_ert_yyjson_mut_val_write_opts
+#define yyjson_mut_write_buf oe_ert_yyjson_mut_write_buf
+#define yyjson_mut_write_file oe_ert_yyjson_mut_write_file
+#define yyjson_mut_write_fp oe_ert_yyjson_mut_write_fp
+#define yyjson_mut_write_opts oe_ert_yyjson_mut_write_opts
+#define yyjson_patch oe_ert_yyjson_patch
+#define yyjson_read_file oe_ert_yyjson_read_file
+#define yyjson_read_fp oe_ert_yyjson_read_fp
+#define yyjson_read_number oe_ert_yyjson_read_number
+#define yyjson_read_opts oe_ert_yyjson_read_opts
+#define yyjson_val_mut_copy oe_ert_yyjson_val_mut_copy
+#define yyjson_val_write_buf oe_ert_yyjson_val_write_buf
+#define yyjson_val_write_file oe_ert_yyjson_val_write_file
+#define yyjson_val_write_fp oe_ert_yyjson_val_write_fp
+#define yyjson_val_write_opts oe_ert_yyjson_val_write_opts
+#define yyjson_version oe_ert_yyjson_version
+#define yyjson_write_buf oe_ert_yyjson_write_buf
+#define yyjson_write_file oe_ert_yyjson_write_file
+#define yyjson_write_fp oe_ert_yyjson_write_fp
+#define yyjson_write_number oe_ert_yyjson_write_number
+#define yyjson_write_opts oe_ert_yyjson_write_opts
+
+#endif /* OE_ERT_YYJSON_PREFIX_H */

@@ -30,7 +30,12 @@ pub(super) fn alloc_block(size: u32, zeroed: bool) -> *mut c_void {
     }
     #[cfg(not(windows))]
     unsafe {
-        let layout = std::alloc::Layout::from_size_align(bytes + 8, 8).unwrap();
+        let Some(total) = bytes.checked_add(8) else {
+            return ptr::null_mut();
+        };
+        let Ok(layout) = std::alloc::Layout::from_size_align(total, 8) else {
+            return ptr::null_mut();
+        };
         let raw = if zeroed { std::alloc::alloc_zeroed(layout) } else { std::alloc::alloc(layout) };
         if raw.is_null() {
             ptr::null_mut()
@@ -56,6 +61,14 @@ fn local_host() -> Option<bool> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn report_oom_guarded(bytes: u32) {
+    crate::runtime::ffi_guard::guard_void(|| {
+        report_error(&format!("分配 {bytes} 字节内存失败!"), 0, 0, 0);
+    });
+}
+
 fn alloc_local_output(bytes: u32, mimalloc: bool) -> *mut c_void {
     let p = if mimalloc {
         notification_heap::alloc(bytes, false)
@@ -63,7 +76,7 @@ fn alloc_local_output(bytes: u32, mimalloc: bool) -> *mut c_void {
         alloc_block(bytes, false)
     };
     if p.is_null() {
-        report_error(&format!("分配 {bytes} 字节内存失败!"), 0, 0, 0);
+        report_oom_guarded(bytes);
     }
     p
 }
@@ -134,8 +147,7 @@ pub(crate) fn clone_split_text_array(parts: &[&str]) -> *mut c_void {
 pub fn krnl_malloc(size: u32) -> *mut c_void {
     let p = krnl_malloc_no_check(size);
     if p.is_null() {
-        let msg = format!("分配 {size} 字节内存失败!");
-        report_error(&msg, 0, 0, 0);
+        report_oom_guarded(size);
     }
     p
 }
@@ -248,7 +260,7 @@ pub fn krnl_realloc(p: *mut c_void, new_size: u32) -> *mut c_void {
     if notification_heap::owns(p) {
         let out = unsafe { notification_heap::realloc(p, new_size) };
         if out.is_null() {
-            report_error(&format!("分配 {new_size} 字节内存失败!"), 0, 0, 0);
+            report_oom_guarded(new_size);
         }
         return out;
     }
@@ -282,8 +294,7 @@ pub fn krnl_realloc(p: *mut c_void, new_size: u32) -> *mut c_void {
             };
             let out = unsafe { win_sys::HeapReAlloc(heap, win_sys::HEAP_ZERO_MEMORY, p, req) };
             if out.is_null() {
-                let msg = format!("分配 {new_size} 字节内存失败!");
-                report_error(&msg, 0, 0, 0);
+                report_oom_guarded(new_size);
             }
             return out;
         }
@@ -291,8 +302,7 @@ pub fn krnl_realloc(p: *mut c_void, new_size: u32) -> *mut c_void {
             win_sys::HeapReAlloc(heap, win_sys::HEAP_ZERO_MEMORY, p, bytes)
         };
         if out.is_null() {
-            let msg = format!("分配 {new_size} 字节内存失败!");
-            report_error(&msg, 0, 0, 0);
+            report_oom_guarded(new_size);
         }
         out
     }
@@ -305,14 +315,12 @@ pub fn krnl_realloc(p: *mut c_void, new_size: u32) -> *mut c_void {
                 return ptr::null_mut();
             };
             let Some(new_total) = bytes.checked_add(8) else {
-                let msg = format!("分配 {new_size} 字节内存失败!");
-                report_error(&msg, 0, 0, 0);
+                report_oom_guarded(new_size);
                 return ptr::null_mut();
             };
             let new_raw = std::alloc::realloc(old_raw, old_layout, new_total);
             if new_raw.is_null() {
-                let msg = format!("分配 {new_size} 字节内存失败!");
-                report_error(&msg, 0, 0, 0);
+                report_oom_guarded(new_size);
                 return ptr::null_mut();
             }
             *(new_raw as *mut usize) = bytes;

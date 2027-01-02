@@ -1,5 +1,5 @@
 /**
- * OpenEasy HarmonyOS ArkUI Design System — Pulsr Liquid Glass 主题系统 (ETheme)
+ * OpenEasy HarmonyOS ArkUI Design System — 毛玻璃主题系统 (ETheme)
  *
  * 1:1 API & hex-token isomorphic to Android `:ui` `ETheme.kt`:
  * - Warm Porcelain Alabaster Light (`#F2F1EE`, default)
@@ -10,7 +10,7 @@
 import { AppStorageV2 } from '@kit.ArkUI';
 
 /**
- * OpenEasy Pulsr Liquid Glass 主题色板（全部色值采用 ArkUI `#AARRGGBB` 十六进制格式，与 Android 逐字节对齐）
+ * OpenEasy 移动主题色板（全部色值采用 ArkUI `#AARRGGBB` 十六进制格式，与 Android 逐字节对齐）
  */
 export interface E主题色板 {
   readonly isDark: boolean;

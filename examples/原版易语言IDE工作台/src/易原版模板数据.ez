@@ -1,6 +1,6 @@
 .版本 2
 
-.程序集 易原版模板数据, , , VC6 5.9 原版二进制 DLGTEMPLATE 资源与图标数据（逐字节源自 program_config281.rc / form_menu_template.inl / eclone.rc / bmp_288.bmp）
+.程序集 易原版模板数据, , , 经典 5.9 对话框二进制 DLGTEMPLATE 资源与工具栏图标数据
 .程序集变量 缓存_程序配置模板, 字节集
 .程序集变量 缓存_编译条件模板, 字节集
 .程序集变量 缓存_菜单编辑模板, 字节集

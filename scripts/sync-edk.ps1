@@ -1,6 +1,7 @@
 ﻿<#
 .SYNOPSIS
-    把 EDK 源目录 edk/ 同步到本地 EDK 支持库工程生成器分发目录 dist/EDK支持库工程生成器/。
+    把 EDK 源目录 edk/ 同步到本地 EDK 支持库工程生成器分发目录 dist/EDK支持库工程生成器/，
+    并校验 C++ / Rust / 纯 Easy / Mobile MiniERT 四方 ABI 一致性。
 
 .DESCRIPTION
     OpenEasy 中 ert/ 与 thirdrt/<库>/ 已直接引用 edk/（Cargo path 依赖指向
@@ -11,9 +12,10 @@
       dist/EDK支持库工程生成器/{x86,x64}/include 与 rust-sdk/{crates,tools}
 
     同步范围仅覆盖源码与工具文件（crates/{edk,edk-abi,edk-macros}、tools/ 与 include/edk*），不会删除 Cargo.lock 或 target/。
+    每次运行都会调用 scripts/verify_edk_abi.py 交叉校验四方 ABI 定义（即使 dist/ 目录尚未生成也会执行）。
 
 .PARAMETER CheckOnly
-    仅做哈希比对并输出漂移报告，不写入任何文件。存在漂移时退出码为 1。
+    仅做哈希比对与四方 ABI 一致性校验，不写入任何文件。存在漂移或 ABI 不一致时退出码为 1。
 .EXAMPLE
     .\scripts\sync-edk.ps1 -CheckOnly
     .\scripts\sync-edk.ps1
@@ -129,16 +131,51 @@ foreach ($arch in @('x86', 'x64')) {
     }
 }
 
+# 4-way ABI consistency verification (C++ / Rust / pure Easy / MiniERT)
+$AbiVerifyScript = Join-Path $ScriptDir 'verify_edk_abi.py'
+if (-not (Test-Path $AbiVerifyScript)) {
+    throw "缺少 4 方 ABI 校验脚本: $AbiVerifyScript"
+}
+$script:AbiExitCode = 0
+$pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+$pyLauncher = if (-not $pythonCmd) { Get-Command py -ErrorAction SilentlyContinue } else { $null }
+if (-not $pythonCmd -and -not $pyLauncher) {
+    throw "未找到 Python 解释器（python 或 py），无法执行 $AbiVerifyScript"
+}
+
+$prevErrPref = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    if ($pythonCmd) {
+        & $pythonCmd.Source -X utf8 $AbiVerifyScript --repo-root $RepoRoot
+    } else {
+        & $pyLauncher.Source -3 -X utf8 $AbiVerifyScript --repo-root $RepoRoot
+    }
+    $script:AbiExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevErrPref
+}
+
 Write-Host ""
 if ($CheckOnly) {
-    if ($script:TotalDrifts -eq 0) {
-        Write-Host "CHECK_RESULT=CLEAN (0 处漂移)"
+    if ($script:TotalDrifts -eq 0 -and $script:AbiExitCode -eq 0) {
+        Write-Host "CHECK_RESULT=CLEAN (0 处漂移，4 方 ABI 一致性通过)"
         exit 0
+    } elseif ($script:TotalDrifts -gt 0 -and $script:AbiExitCode -ne 0) {
+        Write-Host "CHECK_RESULT=DRIFT_AND_ABI_MISMATCH (共 $($script:TotalDrifts) 处同步差异，且 4 方 ABI 校验失败)"
+        exit 1
+    } elseif ($script:AbiExitCode -ne 0) {
+        Write-Host "CHECK_RESULT=ABI_MISMATCH (4 方 ABI 校验失败，请修复上述不一致项)"
+        exit 1
     } else {
-        Write-Host "CHECK_RESULT=DRIFT (共 $($script:TotalDrifts) 处差异，可运行 .\scripts\sync-edk.ps1 一键对齐)"
+        Write-Host "CHECK_RESULT=DRIFT (共 $($script:TotalDrifts) 处差异，可运行 .\scripts\sync-edk.ps1 自动对齐)"
         exit 1
     }
 } else {
-    Write-Host "SYNC_DONE (共同步 $($script:TotalUpdated) 项)"
+    if ($script:AbiExitCode -ne 0) {
+        Write-Host "SYNC_FAILED (已同步 $($script:TotalUpdated) 项，但 4 方 ABI 校验失败)"
+        exit 1
+    }
+    Write-Host "SYNC_DONE (共同步 $($script:TotalUpdated) 项，4 方 ABI 一致性通过)"
     exit 0
 }

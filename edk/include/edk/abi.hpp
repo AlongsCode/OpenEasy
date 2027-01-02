@@ -196,7 +196,7 @@ enum class DataTypeState : std::uint32_t {
     NoElementTable       = 1u << 23, // e.exe 0x462DD0：无成员表标志
     HasPropertyConverter = 1u << 25, // 模块导入时需调用 NotifyLib::ConvertUnitProperty
     // 注：1u << 26 (0x04000000) 已被原版 krnln（标签/图片框/外形框/进度条/分组框等）占用
-    UniversalUnit        = 1u << 27, // 全平台声明式界面组件（JSON + CSS + AlGUI 反射协议，正交于 WindowUnit）
+    UniversalUnit        = 1u << 27, // 全平台声明式界面组件（JSON + CSS + AlGUI 反射协议，独立于 WindowUnit）
 };
 
 EDK_ABI_NODISCARD constexpr DataTypeState operator|(DataTypeState a, DataTypeState b) noexcept {
@@ -1087,9 +1087,9 @@ struct decoded_image_rgba {
     std::uint16_t hotspot_y;
 };
 
-// EDK 跨支持库标准 JSON / 有序字典 C-ABI 契约（不跨边界耦合 CRT 堆，x86/x64 统一）
+// EDK 跨支持库标准 JSON / 有序字典 C-ABI 接口定义（不跨模块共享 CRT 堆，x86/x64 统一）
 // 约定：
-//   - 核心库 JSON 对象的 1 槽位化合物内存（m_pCompoundData）存储 `json_handle*`（允许 nullptr 代表空值）
+//   - 核心库 JSON 对象的单槽位复合对象内存（m_pCompoundData）存储 `json_handle*`（允许 nullptr 代表空值）
 //   - 每个非空 `json_handle` 首偏移必为 `const json_vtable* vtable`，任意第三方支持库可直接读写/拷贝/释放
 //   - 所有写操作遵循 COW（写时复制）值语义：返回可能更新后的 `json_handle*`（若 refcount>1 则克隆并释放旧句柄）
 enum class JsonKind : std::int32_t {
@@ -1263,7 +1263,7 @@ struct ui_timer_host_vtable {
     bool_t (EDK_ABI_CDECL* is_ui_thread)();
 };
 
-// 结构体尺寸与字段偏移核验统一放在 edk/tests/test_edk_abi_layout.cpp，不堆在头文件里。
+// 结构体尺寸与字段偏移校验统一放在 edk/tests/test_edk_abi_layout.cpp，不堆在头文件里。
 
 } // namespace abi
 } // namespace edk

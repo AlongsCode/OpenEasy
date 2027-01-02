@@ -78,7 +78,7 @@ struct FormUnitSnapshot {
 
 enum class ProjectFormat : uint8_t {
     BinaryE = 0, // Legacy / single-file binary `.e` archive
-    EzDir   = 1, // e26 text project (`*.eproj` + `<sourceDir>/*.ez`)
+    EzDir   = 1, // Easy text project (`*.eproj` + `<sourceDir>/*.ez`)
 };
 
 // 工程主文档模型（跨平台，零 Win32 / 零 AlGUI 依赖）：
@@ -443,7 +443,7 @@ bool create_new_project(ProjectTemplateKind kind,
                         IdeProjectDoc& out_doc,
                         uint32_t entry_preference = 1u);
 
-// 写出标准 e26 移动原生工程目录脚手架（<name>.eproj + src/主页面.win.ez + src/主页面.ui.ez）
+// 写出标准 Easy 移动原生工程目录脚手架（<name>.eproj + src/主页面.win.ez + src/主页面.ui.ez）
 bool scaffold_mobile_native_project_dir(eobjparse::sections::CompileTarget target,
                                         const std::string& project_name_utf8,
                                         const std::filesystem::path& project_dir,

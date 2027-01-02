@@ -7,4 +7,4 @@ cmake -S . -B out/win64 -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build out/win64 --target edk_dynamic edk_static
 ```
 
-基础验证目标：`list_view_smoke`、`paint_smoke`（`EXCLUDE_FROM_ALL`）。
+基础验证目标：`list_view_basic_test`、`paint_basic_test`（`EXCLUDE_FROM_ALL`）。

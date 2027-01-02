@@ -2,11 +2,11 @@
 .程序集 窗口程序集_主页面
 .移动程序 示例安卓应用, com.example.openeasy.android
 .引用支持库 移动核心
-.引用支持库 液态玻璃界面
+.引用支持库 移动界面
 .引用支持库 移动标准库
 .引用支持库 MiniERT
 
-' 安卓原生程序 (实验性) — e26 极简起步模板（Jetpack Compose + Rust MiniERT）
+' 安卓原生程序 (实验性) — Easy 极简起步模板（Jetpack Compose + Rust MiniERT）
 
 @状态 深色模式, 逻辑型, 假
 @状态 点击次数, 整数型, 0

@@ -19,7 +19,7 @@ void run_core_tests_compiler(CoreTestContext& ctx) {
     const fs::path& tmp = ctx.tmp;
     const SdkMetadataIndex& sdk = ctx.sdk;
 
-    // JSON 类型解析/无离线兜底/链式下标往返/隐藏方法过滤/引号链补全与签名
+    // JSON 类型解析/无离线回退/链式下标往返/隐藏方法过滤/引号链补全与签名
     {
         IdeProjectDoc doc;
         req(create_new_project(ProjectTemplateKind::WinConsole, "JSON自检", {}, doc), "创建 JSON 测试工程");

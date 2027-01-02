@@ -107,8 +107,8 @@ struct InstalledLibrarySnapshot {
     std::string path_utf8;        // 实际加载的 .fne 路径（如有）
     int32_t     major_ver = 0;    // LIB_INFO::m_nMajorVersion
     int32_t     minor_ver = 0;    // LIB_INFO::m_nMinorVersion
-    int32_t     cmd_count = 0;    // LIB_INFO::m_nCmdCount（不含离线兜底）
-    int32_t     type_count = 0;   // LIB_INFO::m_nDataTypeCount（不含离线兜底）
+    int32_t     cmd_count = 0;    // LIB_INFO::m_nCmdCount（不含离线回退数据）
+    int32_t     type_count = 0;   // LIB_INFO::m_nDataTypeCount（不含离线回退数据）
     int32_t     const_count = 0;  // LIB_INFO::m_nLibConstCount
     bool        loaded = false;   // 是否为真实从 .fne 探测到的数据
 };

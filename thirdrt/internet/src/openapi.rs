@@ -1,4 +1,4 @@
-//! OpenAPI 3.0.3 自动规范生成与零外链内网离线交互式 API 文档页面（`/docs` + `/openapi.json`）。
+//! OpenAPI 3.0.3 自动规范生成与无外部资源依赖的内网离线交互式 API 文档页面（`/docs` + `/openapi.json`）。
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -406,7 +406,7 @@ fn escape_html(s: &str) -> String {
     out
 }
 
-/// 生成零外链、内网离线可用的单页交互式 OpenAPI 3.0.3 文档查看与在线调试器 HTML。
+/// 生成无外部资源依赖、内网离线可用的单页交互式 OpenAPI 3.0.3 文档查看与在线调试器 HTML。
 pub fn render_openapi_docs_html(title: &str, spec_path: &str) -> String {
     let safe_title = escape_html(if title.trim().is_empty() {
         "OpenEasy API Docs"

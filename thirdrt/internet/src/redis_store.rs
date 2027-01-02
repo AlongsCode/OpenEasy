@@ -1,6 +1,6 @@
 //! 轻量级自包含异步 Redis RESP2 客户端（支持 `redis://` 与 `rediss://` TLS、连接复用/断线重连、
 //! `GET`/`SETEX`/`DEL`/`INCR`/`PEXPIRE`/`PTTL`/`EVAL`），用于分布式 Session 与分布式令牌桶限流。
-//! 零依赖 `thirdrt/redis`，仅复用本支持库已有的 `tokio` / `tokio-rustls` / `rustls` / `webpki-roots`。
+//! 不依赖 `thirdrt/redis`，仅复用本支持库已有的 `tokio` / `tokio-rustls` / `rustls` / `webpki-roots`。
 
 use core::fmt;
 use core::future::Future;
@@ -666,9 +666,9 @@ impl RedisClient {
 }
 
 /// 在任意线程上下文（普通 OS 线程、`spawn_blocking` 或 Tokio 工作线程）安全同步等待异步 Future，避免嵌套 `block_on` Panic。
-pub fn run_async_blocking<F, T>(fut: F) -> T
+pub fn run_async_blocking<F, T>(fut: F) -> Result<T, RedisError>
 where
-    F: Future<Output = T> + Send + 'static,
+    F: Future<Output = Result<T, RedisError>> + Send + 'static,
     T: Send + 'static,
 {
     let rt = crate::runtime::tokio_rt();
@@ -678,10 +678,14 @@ where
             let res = fut.await;
             let _ = tx.send(res);
         });
-        if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-            tokio::task::block_in_place(|| rx.recv().expect("redis async task cancelled"))
+        let recv_res = if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            tokio::task::block_in_place(|| rx.recv())
         } else {
-            rx.recv().expect("redis async task cancelled")
+            rx.recv()
+        };
+        match recv_res {
+            Ok(inner) => inner,
+            Err(_) => Err(RedisError::Io("redis async task cancelled".to_string())),
         }
     } else {
         rt.block_on(fut)

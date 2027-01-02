@@ -2,7 +2,7 @@
 
 > **适用目标**：**`安卓原生程序 (实验性)`**（`AndroidApp`，解析 `.aar` / `.jar`） · **`鸿蒙原生程序 (实验性)`**（`HarmonyApp`，解析 `.har` / `.ets` 模块目录） · **`移动跨端原生程序（安卓 / 鸿蒙）(实验性)`**（`MobileApp`）
 
-通过 `openeasy-bindgen` 直接解析第三方 Android `.aar`（JVM 字节码）或 HarmonyOS `.har`/`.ets`（ArkTS 声明），**一键生成零反射、强类型的薄封装**，让你在纯中文 `e26` 工程中静态安全地直接调用海量外部原生生态库。
+通过 `openeasy-bindgen` 直接解析第三方 Android `.aar`（JVM 字节码）或 HarmonyOS `.har`/`.ets`（ArkTS 声明），**一键生成零反射、强类型的薄封装**，让你在纯中文 Easy 工程中静态安全地直接调用海量外部原生生态库。
 
 ---
 
@@ -46,7 +46,7 @@
 
 ```json
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "示例外部库应用",
   "version": "1.0.0.0",
   "target": "MobileApp",
@@ -80,7 +80,7 @@
 .程序集 窗口程序集_主页面
 .移动程序 示例外部库应用, com.example.openeasy.bindapp
 .引用支持库 移动核心
-.引用支持库 液态玻璃界面
+.引用支持库 移动界面
 .引用外部库 安卓数学库, “../bindings/androidx_math.ebind.json”
 .引用外部库 鸿蒙扩展库, “../bindings/vendor_kit.ebind.json”
 
@@ -96,7 +96,7 @@
 .条件判断结束
 ```
 
-> **编译期平台门禁提醒**：当 `.ebind.json` 标记为 `"platform": "android"` 或 `"platform": "harmony"` 时，调用点必须位于对应平台的 `.条件判断开始 (安卓|鸿蒙)` 或 `#如果 平台 ＝ 安卓|鸿蒙` 块内，否则 `openeasy-mobilec check` 会在编译期拦截并报出精确行号。
+> **编译期平台校验提醒**：当 `.ebind.json` 标记为 `"platform": "android"` 或 `"platform": "harmony"` 时，调用点必须位于对应平台的 `.条件判断开始 (安卓|鸿蒙)` 或 `#如果 平台 ＝ 安卓|鸿蒙` 块内，否则 `openeasy-mobilec check` 会在编译期拦截并报出精确行号。
 
 ---
 
@@ -112,4 +112,4 @@ openeasy-mobilec compile <你的应用.eproj> --target both `
 - **Android Gradle 集成**：将生成的 `bindings/*ThinBinding.kt` 放入模块的 Kotlin 源码目录（与 `-Package` 对应，例如 `src/main/java/com/example/openeasy/bindings/`），并在 `build.gradle.kts` 中保留原 `.aar` 依赖即可零反射原生编译。
 - **HarmonyOS OHPM 集成**：将生成的 `bindings/*ThinBinding.ets` 放入 ArkTS 页面同目录（或在 `oh-package.json5` 引入目标 `.har` 包），全程满足严格模式 ArkTS（0 `any`、0 `unknown`、0 `var`）。
 
-完整端到端范例请参考仓库 [`mobile_rt/examples/外部库直调演示/`](../../examples/外部库直调演示/)。
+完整集成范例请参考仓库 [`mobile_rt/examples/外部库直调演示/`](../../examples/外部库直调演示/)。

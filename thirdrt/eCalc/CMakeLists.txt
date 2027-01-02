@@ -14,10 +14,21 @@ set(library_name [[eCalc]])
 set(EDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../edk/include" CACHE PATH "EDK 头文件目录")
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+set(engine_sources
+    ecalc_core.cpp
+    ecalc_linalg.cpp
+    ecalc_analysis_num.cpp
+    ecalc_analysis_expr.cpp
+    ecalc_special_bessel.cpp
+    ecalc_special_poly.cpp
+    ecalc_unlnum_conv.cpp
+    ecalc_unlnum_arith.cpp
+    ecalc_unlnum_math.cpp
+)
 file(GLOB commands CONFIGURE_DEPENDS "commands/*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
-add_library(edk_dynamic SHARED library.cpp ${commands} ${records})
+add_library(edk_dynamic SHARED library.cpp ${engine_sources} ${commands} ${records})
 if(WIN32)
     set_target_properties(edk_dynamic PROPERTIES
         PREFIX ""
@@ -31,7 +42,7 @@ else()
         SUFFIX ".so")
 endif()
 
-add_library(edk_static STATIC library.cpp ${commands})
+add_library(edk_static STATIC library.cpp ${engine_sources} ${commands})
 target_compile_definitions(edk_static PRIVATE __E_STATIC_LIB)
 set_target_properties(edk_static PROPERTIES
     PREFIX ""

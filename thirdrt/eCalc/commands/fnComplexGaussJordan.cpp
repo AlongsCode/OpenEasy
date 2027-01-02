@@ -31,7 +31,7 @@ void implement(
             return;
         }
 
-        // Validate output inverse array (2D Complex, n x n)
+        // 校验输出逆阵（n x n 二维复数数组）
         std::int32_t inv_rows = 0, inv_cols = 0;
         void* inv_raw = nullptr;
         if (!ecalc::get_raw_ary_2d(args, argc, 4, inv_rows, inv_cols, inv_raw) ||
@@ -41,11 +41,8 @@ void implement(
             return;
         }
 
-        // Original metadata declares arg[2] (`args[3]`) as `sdt_double`, while
-        // the documentation describes a 1D complex solution vector. Dispatch
-        // cleanly at runtime on `args[3].m_dtDataType`:
-        //   - `sdt_double`: accepts count == 2*n (interleaved Re/Im) or count == n (Re)
-        //   - `local_type(0)` / untyped compound: accepts 1D Complex array of count == n
+        // 元数据中参数 2（args[3]）声明为双精度小数数组，而命令说明描述为一维复数解向量；
+        // 按运行时实际传入的元素类型分别兼容双精度数组（长度为 2*n 交错实虚部或 n 个实部）与复数数组（长度为 n）。
         const abi::data_type_t x_elem_dt = args[3].m_dtDataType & ~abi::dt_is_ary;
         const bool x_is_double = (x_elem_dt == abi::sdt_double);
         ecalc::Array1DView x_dbl{};

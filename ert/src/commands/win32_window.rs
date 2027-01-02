@@ -1,3 +1,4 @@
+use crate::types::type_ids::{DTP_MENU, OWNER_WINDOW};
 use crate::runtime::{ui_common, ui_host, value};
 use edk::abi::*;
 #[cfg(windows)]
@@ -8,7 +9,7 @@ use crate::runtime::{image, ui_common::w32};
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_GET_H_WND, entry_name: class_window_fn_get_h_wnd, name: "取窗口句柄", eg: "GetHWnd",
     explain: "取出本窗口或窗口组件的窗口句柄（即HWND）",
-    owner_type: 0, ret: SDT_INT_PTR, level: CommandLevel::HIGH, symbol: "krnln_fnGetHWnd",
+    owner_type: OWNER_WINDOW, ret: SDT_INT_PTR, level: CommandLevel::HIGH, symbol: "krnln_fnGetHWnd",
     body: |ret, args| {
     let hwnd = ui_host::resolve_arg_hwnd(args, 0, true);
         value::write_intptr(ret, hwnd as isize);
@@ -18,7 +19,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_DESTROY, entry_name: class_window_fn_destroy, name: "销毁", eg: "destroy",
     explain: "销毁本窗口或窗口组件。窗口被销毁后，所有在载入本窗口之后对本窗口及其内窗口组件所进行的修改或设置都将被抛弃，窗口被销毁后如想再次使用必须重新装载。注意：当窗口调用本方法进行销毁时，窗口并不会被立即销毁，而会被推迟到其它所有现存窗口事件处理完毕后才会被真正销毁",
-    owner_type: 0, symbol: "krnln_fnDestroy",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnDestroy",
     args: [
         edk::edk_arg!(
             "立即销毁",
@@ -61,7 +62,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_SET_FOCUS, entry_name: class_window_fn_set_focus, name: "获取焦点", eg: "SetFocus",
     explain: "将焦点移动到窗口组件。如果对窗口使用本方法，窗口将自动把焦点转移到第一个有能力保留焦点的窗口组件上去",
-    owner_type: 0, symbol: "krnln_fnSetFocus",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnSetFocus",
     body: |ret, args| {
     value::write_null(ret);
         #[cfg(windows)]
@@ -83,7 +84,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_IS_HAVE_FOCUS, entry_name: class_window_fn_is_have_focus, name: "可有焦点", eg: "IsFocus",
     explain: "如果当前窗口组件具有焦点，则返回真，否则返回假",
-    owner_type: 0, ret: SDT_BOOL, symbol: "krnln_fnIsHaveFocus",
+    owner_type: OWNER_WINDOW, ret: SDT_BOOL, symbol: "krnln_fnIsHaveFocus",
     body: |ret, args| {
     let mut focused = false;
         #[cfg(windows)]
@@ -110,7 +111,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_GET_CLIENT_WIDTH, entry_name: class_window_fn_get_client_width, name: "取用户区宽度",
     eg: "GetClientWidth",
     explain: "返回窗口或窗口组件用户区域的宽度，单位为像素点。对窗口而言，用户区域为窗口区域减去标题栏、菜单栏、边框后的区域；对窗口组件而言，用户区域等同于其窗口组件区域",
-    owner_type: 0, ret: SDT_INT, symbol: "krnln_fnGetClientWidth",
+    owner_type: OWNER_WINDOW, ret: SDT_INT, symbol: "krnln_fnGetClientWidth",
     body: |ret, args| {
     let mut width = 0i32;
         #[cfg(windows)]
@@ -135,7 +136,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_GET_CLIENT_HEIGHT, entry_name: class_window_fn_get_client_height, name: "取用户区高度",
     eg: "GetClientHeight",
     explain: "返回窗口或窗口组件用户区域的高度，单位为像素点。对窗口而言，用户区域为窗口区域减去标题栏、菜单栏、边框后的区域；对窗口组件而言，用户区域等同于其窗口组件区域",
-    owner_type: 0, ret: SDT_INT, symbol: "krnln_fnGetClientHeight",
+    owner_type: OWNER_WINDOW, ret: SDT_INT, symbol: "krnln_fnGetClientHeight",
     body: |ret, args| {
     let mut height = 0i32;
         #[cfg(windows)]
@@ -160,7 +161,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_LOCK_WINDOW_UPDATE, entry_name: class_window_fn_lock_window_update, name: "禁止重画",
     eg: "LockWindowUpdate",
     explain: "禁止窗口或窗口组件重画，以避免当频繁进行操作时引起闪烁。注意调用本命令后必须调用“允许重画”命令进行恢复",
-    owner_type: 0, symbol: "krnln_fnLockWindowUpdate",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnLockWindowUpdate",
     body: |ret, args| {
     value::write_null(ret);
         #[cfg(windows)]
@@ -183,7 +184,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_UNLOCK_WINDOW_UPDATE, entry_name: class_window_fn_unlock_window_update, name: "允许重画",
     eg: "UnlockWindowUpdate",
     explain: "重新允许被禁止的窗口或窗口组件重画",
-    owner_type: 0, symbol: "krnln_fnUnlockWindowUpdate",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnUnlockWindowUpdate",
     body: |ret, args| {
     value::write_null(ret);
         #[cfg(windows)]
@@ -203,7 +204,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_INVALIDATE, entry_name: class_window_fn_invalidate, name: "重画", eg: "invalidate",
     explain: "通知 Windows 系统本窗口或窗口组件上的显示内容需要在以后被全部重画",
-    owner_type: 0, symbol: "krnln_fnInvalidate",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnInvalidate",
     body: |ret, args| {
     value::write_null(ret);
         #[cfg(windows)]
@@ -226,7 +227,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_INVALIDATE_RECT, entry_name: class_window_fn_invalidate_rect, name: "部分重画",
     eg: "InvalidateRect",
     explain: "通知 Windows 系统本窗口或窗口组件上的显示内容需要在以后被部分重画",
-    owner_type: 0, symbol: "krnln_fnInvalidateRect",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnInvalidateRect",
     args: [
         edk::edk_arg!("欲重画区域的左边", SDT_INT, ArgState::NONE, "单位为像素点，相对于用户区域的左边"),
         edk::edk_arg!("欲重画区域的顶边", SDT_INT, ArgState::NONE, "单位为像素点，相对于用户区域的顶边"),
@@ -268,7 +269,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_VALIDATE, entry_name: class_window_fn_validate, name: "取消重画", eg: "validate",
     explain: "通知 Windows 系统本窗口或窗口组件不再需要被重画，保留现有的全部显示内容",
-    owner_type: 0, symbol: "krnln_fnValidate",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnValidate",
     body: |ret, args| {
     value::write_null(ret);
         #[cfg(windows)]
@@ -291,7 +292,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_UPDATE_WINDOW, entry_name: class_window_fn_update_window, name: "刷新显示",
     eg: "UpdateWindow",
     explain: "如果本窗口或窗口组件上的显示内容需要被全部或部分重画，则立即进行重画更新，否则不进行任何操作直接返回",
-    owner_type: 0, symbol: "krnln_fnUpdateWindow",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnUpdateWindow",
     body: |ret, args| {
     value::write_null(ret);
         #[cfg(windows)]
@@ -313,7 +314,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_MOVE, entry_name: class_window_fn_move, name: "移动", eg: "move",
     explain: "改变窗口或窗口组件的位置或尺寸",
-    owner_type: 0, symbol: "krnln_fnMove",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnMove",
     args: [
         edk::edk_arg!("左边", SDT_INT, ArgState::OPTIONAL, "单位为像素点。如被省略则不改变左边原位置"),
         edk::edk_arg!("顶边", SDT_INT, ArgState::OPTIONAL, "单位为像素点。如被省略则不改变顶边原位置"),
@@ -395,7 +396,7 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_Z_ORDER, entry_name: class_window_fn_z_order, name: "调整层次", eg: "ZOrder",
     explain: "改变窗口或窗口组件的现行所处层次",
-    owner_type: 0, symbol: "krnln_fnZOrder",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnZOrder",
     args: [
         edk::edk_arg!(
             "欲调整到的层次",
@@ -455,9 +456,9 @@ edk::edk_raw_cmd! {
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_POPUP_MENU, entry_name: class_window_fn_popup_menu, name: "弹出菜单", eg: "PopupMenu",
     explain: "用于在窗口上的当前鼠标位置或指定坐标位置显示弹出式菜单，如果调用对象为窗口组件，则自动使用其所在的窗口",
-    owner_type: 0, symbol: "krnln_fnPopupMenu",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnPopupMenu",
     args: [
-        edk::edk_arg!("欲弹出的菜单", 0x00010003u32, ArgState::NONE, "指定菜单内必须包含有子菜单，且所处窗口必须与调用对象窗口一致"),
+        edk::edk_arg!("欲弹出的菜单", DTP_MENU, ArgState::NONE, "指定菜单内必须包含有子菜单，且所处窗口必须与调用对象窗口一致"),
         edk::edk_arg!("水平显示位置", SDT_INT, ArgState::OPTIONAL, "单位为像素点，相对于屏幕左边。如果被省略，将自动使用当前鼠标位置"),
         edk::edk_arg!("垂直显示位置", SDT_INT, ArgState::OPTIONAL, "单位为像素点，相对于屏幕顶边。如果被省略，将自动使用当前鼠标位置"),
     ],
@@ -615,7 +616,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_SEND_MESSAGE, entry_name: class_window_fn_send_message, name: "发送信息",
     eg: "SendMessage",
     explain: "将指定信息发送到窗口或窗口组件，并等待且取回信息反馈值",
-    owner_type: 0, ret: SDT_INT_PTR, level: CommandLevel::SECONDARY, symbol: "krnln_fnSendMessage",
+    owner_type: OWNER_WINDOW, ret: SDT_INT_PTR, level: CommandLevel::SECONDARY, symbol: "krnln_fnSendMessage",
     args: [
         edk::edk_arg!("信息值", SDT_INT),
         edk::edk_arg!("参数1", SDT_INT_PTR, ArgState::HAS_DEFAULT_VALUE),
@@ -649,7 +650,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_POST_MESSAGE, entry_name: class_window_fn_post_message, name: "投递信息",
     eg: "PostMessage",
     explain: "将指定信息发送到窗口或窗口组件，不等待直接返回",
-    owner_type: 0, level: CommandLevel::SECONDARY, symbol: "krnln_fnPostMessage",
+    owner_type: OWNER_WINDOW, level: CommandLevel::SECONDARY, symbol: "krnln_fnPostMessage",
     args: [
         edk::edk_arg!("信息值", SDT_INT),
         edk::edk_arg!("参数1", SDT_INT_PTR, ArgState::HAS_DEFAULT_VALUE),
@@ -686,7 +687,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_GET_SPEC_TAG_UNIT, entry_name: class_window_fn_get_spec_tag_unit, name: "取标记组件",
     eg: "GetSpecTagUnit",
     explain: "返回当前窗口中具有指定标记数值文本的组件。如果不存在，将产生运行时错误",
-    owner_type: 0, ret: SDT_ALL, symbol: "krnln_fnGetSpecTagUnit",
+    owner_type: OWNER_WINDOW, ret: SDT_ALL, symbol: "krnln_fnGetSpecTagUnit",
     args: [edk::edk_arg!("欲寻找组件的标记数值", SDT_INT, ArgState::NONE, "即该组件的“标记”属性文本的数值形式")],
     body: |ret, args| {
     value::write_null(ret);
@@ -711,7 +712,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_SET_SHAPE_PIC, entry_name: class_window_fn_set_shape_pic, name: "置外形图片",
     eg: "SetShapePic",
     explain: "使用图片来设置窗口的外形，注意图片类型不能为图标及鼠标指针。另外，图片的轮廓应该尽量简单，以免影响窗口的刷新速度。如果调用对象为窗口组件，将自动使用其所在的窗口。成功返回真，失败返回假",
-    owner_type: 0, ret: SDT_BOOL, symbol: "krnln_fnSetShapePic",
+    owner_type: OWNER_WINDOW, ret: SDT_BOOL, symbol: "krnln_fnSetShapePic",
     args: [
         edk::edk_arg!("图片数据", SDT_ALL, ArgState::NONE, "参数值可以为 .JPG、.GIF、.BMP、.DIB 等等被支持格式的图片数据、图片资源或图片文件名"),
         edk::edk_arg!("透明颜色", SDT_INT, ArgState::OPTIONAL, "指定图片中透明部分的颜色。如果被省略，默认为白色"),
@@ -760,7 +761,7 @@ edk::edk_raw_cmd! {
 
 edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_ACTIVATE_WND, entry_name: class_window_fn_activate_wnd, name: "激活", eg: "Activate",
-    owner_type: 0, symbol: "krnln_fnActivateWnd",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnActivateWnd",
     body: |ret, args| {
     value::write_null(ret);
         #[cfg(windows)]
@@ -784,7 +785,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_SET_TRAY_ICON, entry_name: class_window_fn_set_tray_icon, name: "置托盘图标",
     eg: "SetTrayIcon",
     explain: "设置本程序在系统托盘中的图标",
-    owner_type: 0, symbol: "krnln_fnSetTrayIcon",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnSetTrayIcon",
     args: [
         edk::edk_arg!("图标数据", SDT_ALL, ArgState::OPTIONAL, "参数值可以为图标字节集数据、图标资源或图标文件名。如果省略本参数，默认为清除已有的本程序图标"),
         edk::edk_arg!("提示信息", SDT_TEXT, ArgState::OPTIONAL, "本参数指定当鼠标移动到图标上后显示的提示信息。如果省略本参数，默认为空文本"),
@@ -832,8 +833,8 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_POPUP_TRAY_MENU, entry_name: class_window_fn_popup_tray_menu, name: "弹出托盘菜单",
     eg: "PopupTrayMenu",
     explain: "在当前鼠标位置弹出指定菜单，本命令一般用作支持托盘菜单的弹出",
-    owner_type: 0, symbol: "krnln_fnPopupTrayMenu",
-    args: [edk::edk_arg!("欲弹出的菜单", 0x00010003u32, ArgState::NONE, "指定菜单内必须包含有子菜单，且所处窗口必须与调用对象窗口一致")],
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnPopupTrayMenu",
+    args: [edk::edk_arg!("欲弹出的菜单", DTP_MENU, ArgState::NONE, "指定菜单内必须包含有子菜单，且所处窗口必须与调用对象窗口一致")],
     body: |ret, args| {
     value::write_null(ret);
         #[cfg(windows)]
@@ -850,7 +851,7 @@ edk::edk_raw_cmd! {
     const_name: CLASS_WINDOW_FN_SET_PARENT_WND, entry_name: class_window_fn_set_parent_wnd, name: "置父窗口",
     eg: "SetParentWnd",
     explain: "设置指定窗口或窗口组件为本对象窗口或窗口组件的父窗口",
-    owner_type: 0, symbol: "krnln_fnSetParentWnd",
+    owner_type: OWNER_WINDOW, symbol: "krnln_fnSetParentWnd",
     args: [edk::edk_arg!("父窗口或窗口组件", SDT_ALL, ArgState::NONE, "参数值提供欲设置为本对象窗口组件父窗口的窗口或窗口组件")],
     body: |ret, args| {
     value::write_null(ret);

@@ -207,7 +207,7 @@ fn compile_to_ec(
     };
     let eproj_path = tmp_dir.join(format!("{stem}.eproj"));
     let eproj_json = format!(
-        "{{\n  \"standard\": \"e26\",\n  \"name\": \"{stem}\",\n  \"version\": \"1.0.0.0\",\n  \"target\": \"{target_kind}\",\n  \"sourceDir\": \"src\",\n  \"libraries\": [\n    {{ \"stem\": \"ert\", \"minVersion\": \"1.0\" }},\n    {{ \"stem\": \"eproto\", \"minVersion\": \"1.0\" }}\n  ]\n}}\n"
+        "{{\n  \"standard\": \"easy\",\n  \"name\": \"{stem}\",\n  \"version\": \"1.0.0.0\",\n  \"target\": \"{target_kind}\",\n  \"sourceDir\": \"src\",\n  \"libraries\": [\n    {{ \"stem\": \"ert\", \"minVersion\": \"1.0\" }},\n    {{ \"stem\": \"eproto\", \"minVersion\": \"1.0\" }}\n  ]\n}}\n"
     );
     fs::write(&eproj_path, eproj_json)
         .map_err(|e| format!("写入临时工程清单失败: {e}"))?;

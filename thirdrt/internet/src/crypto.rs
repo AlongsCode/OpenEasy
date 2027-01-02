@@ -110,7 +110,7 @@ impl NetCryptoInner {
     /// AES-256-GCM AEAD encryption. Output is Base64(`12B nonce || ciphertext || 16B tag`).
     pub fn aes_gcm_encrypt(&self, plaintext: &[u8], key: &[u8], aad: &[u8]) -> String {
         let k = Self::derive_aes256_key(key);
-        let cipher = <Aes256Gcm as aes_gcm::KeyInit>::new_from_slice(&k).expect("32-byte key");
+        let cipher = <Aes256Gcm as aes_gcm::KeyInit>::new(&k.into());
         let mut nonce_bytes = [0u8; 12];
         OsRng.fill_bytes(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
@@ -142,7 +142,7 @@ impl NetCryptoInner {
             return None;
         }
         let k = Self::derive_aes256_key(key);
-        let cipher = <Aes256Gcm as aes_gcm::KeyInit>::new_from_slice(&k).expect("32-byte key");
+        let cipher = <Aes256Gcm as aes_gcm::KeyInit>::new(&k.into());
         let nonce = Nonce::from_slice(&combined[..12]);
         match cipher.decrypt(nonce, Payload { msg: &combined[12..], aad }) {
             Ok(pt) => {

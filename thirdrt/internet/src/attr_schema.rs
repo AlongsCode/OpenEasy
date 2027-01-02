@@ -1,6 +1,6 @@
 //! 互联网扩展支持库（enet）的扩展属性元数据表（NotifyLib::NAS_GET_ATTR_SCHEMA = 1040）。
 //!
-//! 供 IDE（AlGUI 代码提示/下拉枚举/悬停文档）与编译器（路由自动装配、参数自动绑定）共享同一份契约。
+//! 供 IDE（AlGUI 代码提示/下拉枚举/悬停文档）与编译器（路由自动装配、参数自动绑定）共享同一套属性定义。
 
 use core::ffi::c_char;
 use core::ptr;

@@ -10,16 +10,59 @@ Third-Party Components & Upstream Attributions
 
 1. AlGUI (https://github.com/AlongsCode/AlGUI)
    License: MIT License (see ide_algui/algui/LICENSE)
+   Upstream graphics and layout dependencies used by AlGUI (PlutoVG, PlutoSVG,
+   FreeType, stb, Lexbor, Skia, ICU, HarfBuzz, etc.) are documented in
+   ide_algui/algui/third_party/NOTICES.md.
 
 2. LLVM / Clang / LLD
    License: Apache-2.0 WITH LLVM-exception (see tools/toolchain/LICENSE-llvm.txt)
 
 3. GNU C Library (glibc) / GNU libiconv
-   License: LGPL-2.1 (see bin/licenses/LICENSE-libiconv.txt)
+   License: LGPL-2.1 (see thirdrt/iconv/vendor/libiconv/COPYING.LIB and
+   release licenses/LICENSE-libiconv.txt)
 
 4. yyjson
-   License: MIT License
+   License: MIT License (see easycl/third_party/yyjson/LICENSE)
 
-5. libtorrent / Boost / OpenSSL / SQLite / Scintilla / stb / mimalloc / Tokio
-   Each component retains its original copyright notice and license terms as
-   recorded in the respective source directories and release licenses/ folder.
+5. ONNX Runtime (runtime dynamic loading only — not bundled)
+   License: MIT License (Microsoft Corporation)
+   thirdrt/eonnx uses the Rust `ort` binding (MIT OR Apache-2.0) with
+   `load-dynamic` (`libloading`) to load user-provided `onnxruntime.dll` /
+   `libonnxruntime.so` / `libonnxruntime.dylib` at runtime. OpenEasy does not
+   vendor or redistribute ONNX Runtime binaries; applications distributing
+   ONNX Runtime must include its upstream license and notices.
+
+6. Mobile & Android Runtime / Toolchain Dependencies
+   - mobile_rt/compiler, mobile_rt/bindgen, mobile_rt/miniert, and
+     mobile_rt/edk_bridge are written in Rust with zero external crates.io
+     dependencies.
+   - mobile_rt/android builds against AndroidX / Jetpack Compose
+     (androidx.core, androidx.compose.*), Kotlin standard library,
+     kotlinx.coroutines, and kotlinx.serialization (Apache-2.0).
+   - edk/java/merger bundles Android Manifest Merger / SDK tools, Google Gson,
+     Google Guava, and Kotlin stdlib (Apache-2.0; see
+     edk/java/merger/licenses/README.md and Kotlin-NOTICE.txt).
+   - thirdrt/android_qr uses ZXing / zxing-android-embedded (Apache-2.0; see
+     thirdrt/android_qr/licenses/); thirdrt/android_proto uses Protocol Buffers
+     (BSD-3-Clause; see thirdrt/android_proto/licenses/protobuf/LICENSE).
+
+7. Vendored C / C++ Libraries in thirdrt/ & edk/
+   - zlib (zlib License, thirdrt/dp1/third_party/zlib/LICENSE)
+   - pugixml (MIT License, thirdrt/EXMLParser/third_party/pugixml/LICENSE.md)
+   - PCRE2 (BSD-3-Clause WITH PCRE2-exception, thirdrt/RegEx/third_party/pcre2/LICENCE.md)
+   - DEELX (RegExLab, thirdrt/DeelxRegEx/third_party/deelx.h)
+   - SQLite (Public Domain, thirdrt/sqlite3/third_party/sqlite3/)
+   - Scintilla (Scintilla License, thirdrt/CodeStyleEdit/scintilla/License.txt)
+   - libtorrent / Boost / OpenSSL (BSD-3-Clause / BSL-1.0 / Apache-2.0,
+     thirdrt/btdownload/licenses/)
+   - stb (MIT / Public Domain, edk/include/edk/detail/stb_image.h)
+
+8. Rust Crate Dependencies (ert/, thirdrt/, tools/)
+   - ert/: mimalloc / mimalloc-sys (MIT), memx, smallvec, libc, shlex.
+   - thirdrt/ (including internet, esql, emq, es3, eobs, eonnx, redis,
+     Exmlrpc, eCompress, eImgConverter, etc.) and tools/: Tokio, Hyper,
+     reqwest, rustls / ring / webpki-roots, SQLx, ort, ndarray, image,
+     kamadak-exif, DashMap, serde_json, chrono, uuid, zip, flate2, regex,
+     scraper, and transitive crates.
+   Each crate retains its original copyright notice and license terms as
+   recorded in the respective Cargo.lock and release licenses/ folder.

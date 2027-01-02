@@ -18,7 +18,7 @@ void VariableIndex::Add(u32 id, u32 type, std::string_view name, u16 dimensions)
 const VariableInfo* VariableIndex::Find(u32 id) const {
     if (const auto found = byId_.find(id); found != byId_.end())
         return &entries_[found->second];
-    // 低 24 位兜底：跨工程/模块的引用可能只带低 24 位。
+    // 低 24 位回退：跨工程/模块的引用可能只带低 24 位。
     if (const auto found = byLow24_.find(id & edk::ids::kLow24Mask); found != byLow24_.end())
         return &entries_[found->second];
     return nullptr;

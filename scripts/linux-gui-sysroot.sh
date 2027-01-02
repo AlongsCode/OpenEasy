@@ -1,4 +1,13 @@
 # Sourced by Linux IDE and AlGUI builds after resolving root, lib and work.
+#
+# Requires a local Debian Buster (glibc 2.28) sysroot at:
+#   $root/tools/linux-x64-glibc-sysroot/
+# That directory is intentionally gitignored (not committed to source control).
+# To prepare it locally from upstream Debian Buster (amd64) packages, extract
+# libc6, libc6-dev, linux-libc-dev, libgcc-8-dev and libgcc1 with:
+#   dpkg-deb -x <pkg>.deb "$root/tools/linux-x64-glibc-sysroot"
+# Windows build scripts (scripts/sync-bin.ps1, ert/build.ps1) also accept
+# -GlibcSysrootDir or EASYCL_GLIBC_SYSROOT to use an external sysroot path.
 mkdir -p "$work"
 cat > "$work/glibc228.h.new" <<'EOF'
 #include <bits/c++config.h>

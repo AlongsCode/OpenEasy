@@ -1,6 +1,7 @@
 // 跨平台 edk::image（格式识别/解码/BMP编码/限额校验/1030..1032）与 Win32 GDI/PicPreviewWnd 测试
 #include "edk.hpp"
 #include "edk/image.hpp"
+#include "test_edk_image_common.hpp"
 
 #if defined(_WINDOWS_) || defined(WINAPI) || defined(WM_USER) || defined(DECLARE_HANDLE) || defined(CP_UTF8)
 #error "Header isolation violation: edk.hpp + edk/image.hpp must NOT include <windows.h>!"
@@ -19,16 +20,7 @@ namespace {
 int g_pass = 0;
 int g_fail = 0;
 
-void check(bool cond, const char* msg, int line) {
-    if (cond) {
-        ++g_pass;
-    } else {
-        ++g_fail;
-        std::cerr << "[FAIL] line " << line << ": " << msg << '\n';
-    }
-}
-
-#define CHECK(expr, msg) check((expr), (msg), __LINE__)
+#define CHECK(expr, msg) edk_image_test::check((expr), (msg), __LINE__)
 
 // Valid 2x2 RGBA PNG:
 //   (0,0)=(255,0,0,255), (1,0)=(0,255,0,128), (0,1)=(0,0,255,0), (1,1)=(255,255,255,255)
@@ -110,41 +102,6 @@ constexpr std::uint8_t kGifAnim2x2[] = {
     0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x81, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x06, 0x00, 0x01, 0x08, 0x04, 0x10, 0x10, 0x00, 0x3B
 };
-
-// Build a valid 2x2 32-bit DIB ICO or CUR (type=1 ICO, type=2 CUR with hotspot).
-std::vector<std::uint8_t> make_ico_cur_dib(std::uint16_t type, std::uint16_t hx = 0, std::uint16_t hy = 0) {
-    // 6-byte ICONDIR + 16-byte ICONDIRENTRY + 40-byte BITMAPINFOHEADER + 16-byte XOR (2x2 BGRA) + 8-byte AND mask
-    const std::uint32_t dib_size = 40u + 16u + 8u;
-    std::vector<std::uint8_t> buf(22u + dib_size, 0u);
-    edk::image::detail::write_le16(buf.data() + 0, 0u);
-    edk::image::detail::write_le16(buf.data() + 2, type);
-    edk::image::detail::write_le16(buf.data() + 4, 1u);
-    buf[6] = 2u; // width
-    buf[7] = 2u; // height
-    edk::image::detail::write_le16(buf.data() + 10, type == 2u ? hx : 1u);
-    edk::image::detail::write_le16(buf.data() + 12, type == 2u ? hy : 32u);
-    edk::image::detail::write_le32(buf.data() + 14, dib_size);
-    edk::image::detail::write_le32(buf.data() + 18, 22u);
-
-    std::uint8_t* dib = buf.data() + 22u;
-    edk::image::detail::write_le32(dib + 0, 40u);
-    edk::image::detail::write_le32(dib + 4, 2u);
-    edk::image::detail::write_le32(dib + 8, 4u); // 2 * height (XOR + AND)
-    edk::image::detail::write_le16(dib + 12, 1u);
-    edk::image::detail::write_le16(dib + 14, 32u);
-
-    // Bottom-up XOR rows: row 0 (bottom: y=1) = blue transparent, white opaque; row 1 (top: y=0) = red opaque, green semi
-    std::uint8_t* x = dib + 40u;
-    // y=1, x=0: (0,0,255,0) in BGRA
-    x[0] = 255; x[1] = 0; x[2] = 0; x[3] = 0;
-    // y=1, x=1: (255,255,255,255)
-    x[4] = 255; x[5] = 255; x[6] = 255; x[7] = 255;
-    // y=0, x=0: (255,0,0,255) in BGRA -> B=0, G=0, R=255, A=255
-    x[8] = 0; x[9] = 0; x[10] = 255; x[11] = 255;
-    // y=0, x=1: (0,255,0,128) in BGRA -> B=0, G=255, R=0, A=128
-    x[12] = 0; x[13] = 255; x[14] = 0; x[15] = 128;
-    return buf;
-}
 
 // Build a valid ICO wrapping embedded PNG bytes (Vista+ style).
 std::vector<std::uint8_t> make_ico_embedded_png() {
@@ -261,11 +218,11 @@ void test_layer1_cross_platform() {
     // ICO（DIB 与内嵌 PNG）及 CUR（热点坐标）
     {
         ImageRGBA ico1, ico2, curImg;
-        CHECK(decode(make_ico_cur_dib(1u), ico1, 32) && ico1.format == Format::Ico && ico1.has_alpha &&
+        CHECK(decode(edk_image_test::make_ico_cur_dib(1u), ico1, 32) && ico1.format == Format::Ico && ico1.has_alpha &&
               ico1.rgba[0] == 255 && ico1.rgba[7] == 128 && ico1.rgba[11] == 0, "ICO(DIB) 解码");
         CHECK(decode(make_ico_embedded_png(), ico2, 32) && ico2.format == Format::Ico && ico2.has_alpha &&
               ico2.rgba[7] == 128 && ico2.rgba[11] == 0, "ICO(内嵌PNG) 解码");
-        CHECK(decode(make_ico_cur_dib(2u, 7u, 9u), curImg, 32) && curImg.format == Format::Cur &&
+        CHECK(decode(edk_image_test::make_ico_cur_dib(2u, 7u, 9u), curImg, 32) && curImg.format == Format::Cur &&
               curImg.hotspot_x == 7 && curImg.hotspot_y == 9, "CUR 热点坐标保留");
     }
 
@@ -307,7 +264,7 @@ void test_layer1_cross_platform() {
     {
         CHECK(host_get_pic_data_type(&mock_image_notify_sys, kPng2x2Alpha) == Format::Png, "1030 识别格式");
         ImageRGBA hostOut;
-        CHECK(host_decode_image_rgba(&mock_image_notify_sys, make_ico_cur_dib(2u, 5u, 6u), hostOut, 32) &&
+        CHECK(host_decode_image_rgba(&mock_image_notify_sys, edk_image_test::make_ico_cur_dib(2u, 5u, 6u), hostOut, 32) &&
               hostOut.format == Format::Cur && hostOut.has_alpha && hostOut.hotspot_x == 5 && hostOut.hotspot_y == 6,
               "1031/1032 宿主解码保留 Alpha 与热点");
     }
@@ -315,163 +272,62 @@ void test_layer1_cross_platform() {
 
 } // namespace
 
-#ifdef _WIN32
-#include "edk/os/win32/image.hpp"
+namespace edk_image_test {
 
-namespace {
-
-namespace winui = edk::os::win32;
-
-void test_layer2_win32_image() {
-    edk::image::ImageRGBA png;
-    CHECK(edk::image::decode(kPng2x2Alpha, png), "Win32 前置 PNG 解码");
-
-    // 预乘与铺平 DIBSection 像素校验
-    HBITMAP hPremul = winui::create_hbitmap_premul(png);
-    BITMAP bm{};
-    if (hPremul && ::GetObjectW(hPremul, sizeof(bm), &bm) && bm.bmBits) {
-        const auto* px = static_cast<const std::uint8_t*>(bm.bmBits);
-        CHECK(bm.bmWidth == 2 && bm.bmHeight == 2 &&
-              px[4] == 0 && px[5] == 128 && px[6] == 0 && px[7] == 128 &&
-              px[8] == 0 && px[9] == 0 && px[10] == 0 && px[11] == 0, "预乘 HBITMAP BGRA 像素");
-        ::DeleteObject(hPremul);
+void check(bool cond, const char* msg, int line) {
+    if (cond) {
+        ++g_pass;
     } else {
-        CHECK(false, "create_hbitmap_premul 失败");
-    }
-
-    HBITMAP hFlat = winui::create_hbitmap_flattened(png, RGB(200, 100, 50));
-    if (hFlat && ::GetObjectW(hFlat, sizeof(bm), &bm) && bm.bmBits) {
-        const auto* px = static_cast<const std::uint8_t*>(bm.bmBits);
-        CHECK(px[8] == 50 && px[9] == 100 && px[10] == 200 && px[11] == 255, "铺平 HBITMAP 背景色填充");
-        ::DeleteObject(hFlat);
-    } else {
-        CHECK(false, "create_hbitmap_flattened 失败");
-    }
-
-    // NasGetHbitmap (1003) 与 ICO/PNG 转 HICON
-    {
-        bool handled = false;
-        HBITMAP h = reinterpret_cast<HBITMAP>(winui::dispatch_notify_image_win32(
-            edk::abi::NotifyLib::NasGetHbitmap, edk::abi::NotifyPtr(kPng2x2Alpha), sizeof(kPng2x2Alpha), handled));
-        CHECK(handled && h != nullptr, "1003 NasGetHbitmap(PNG)");
-        if (h) ::DeleteObject(h);
-
-        auto check_icon = [](HICON hi, const char* msg) {
-            ICONINFO ii{};
-            CHECK(hi && ::GetIconInfo(hi, &ii) && ii.fIcon, msg);
-            if (ii.hbmColor) ::DeleteObject(ii.hbmColor);
-            if (ii.hbmMask) ::DeleteObject(ii.hbmMask);
-            if (hi) ::DestroyIcon(hi);
-        };
-        check_icon(winui::create_hicon_from_bytes(make_ico_cur_dib(1u), 16), "ICO -> HICON");
-        check_icon(winui::create_hicon_from_bytes(kPng2x2Alpha, 16), "PNG -> HICON");
-    }
-
-    // draw_image 四种模式 + 实际离屏 GdiAlphaBlend 混色校验
-    {
-        HBITMAP hSrc = winui::create_hbitmap_premul(png);
-        void* dstBits = nullptr;
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = 8; bmi.bmiHeader.biHeight = -8;
-        bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = BI_RGB;
-        HBITMAP hDst = ::CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &dstBits, nullptr, 0);
-        HDC memDC = ::CreateCompatibleDC(nullptr);
-        HGDIOBJ oldDst = ::SelectObject(memDC, hDst);
-        const RECT rc{0, 0, 8, 8};
-        const auto* outPx = static_cast<const std::uint8_t*>(dstBits);
-
-        CHECK(winui::draw_image(memDC, hSrc, 2, 2, true, rc, &rc, winui::ImageDrawMode::TopLeft, RGB(0, 0, 200), true),
-              "draw_image TopLeft");
-        ::GdiFlush();
-        const std::uint8_t* row1 = outPx + 8 * 4;
-        CHECK(outPx[2] == 255 && outPx[5] >= 120 && outPx[5] <= 136 && outPx[4] >= 90 && outPx[4] <= 110 &&
-              row1[0] == 200 && row1[2] == 0, "GdiAlphaBlend 混色与透明背景透出");
-
-        CHECK(winui::draw_image(memDC, hSrc, 2, 2, true, rc, &rc, winui::ImageDrawMode::Tile, RGB(10, 20, 30), true),
-              "draw_image Tile");
-        ::GdiFlush();
-        CHECK(outPx[2 * 4 + 2] == 255, "Tile 平铺重复");
-
-        CHECK(winui::draw_image(memDC, hSrc, 2, 2, true, rc, &rc, winui::ImageDrawMode::CenterFit, RGB(10, 20, 30), true),
-              "draw_image CenterFit");
-        ::GdiFlush();
-        CHECK(outPx[(3 * 8 + 3) * 4 + 2] == 255 && outPx[0] == 30, "CenterFit 居中偏移与边框填充");
-
-        CHECK(winui::draw_image(memDC, hSrc, 2, 2, true, rc, &rc, winui::ImageDrawMode::Stretch, RGB(10, 20, 30), true),
-              "draw_image Stretch");
-
-        ::SelectObject(memDC, oldDst);
-        ::DeleteDC(memDC);
-        ::DeleteObject(hDst);
-        ::DeleteObject(hSrc);
-    }
-
-    // create_region_from_image（Alpha 剔除与色键剔除）
-    {
-        HRGN rgnAlpha = winui::create_region_from_image(png, CLR_INVALID);
-        CHECK(rgnAlpha && ::PtInRegion(rgnAlpha, 0, 0) && ::PtInRegion(rgnAlpha, 1, 0) &&
-              !::PtInRegion(rgnAlpha, 0, 1) && ::PtInRegion(rgnAlpha, 1, 1), "Alpha 区域裁剪");
-        if (rgnAlpha) ::DeleteObject(rgnAlpha);
-
-        HRGN rgnKey = winui::create_region_from_image(png, RGB(255, 0, 0));
-        CHECK(rgnKey && !::PtInRegion(rgnKey, 0, 0) && ::PtInRegion(rgnKey, 1, 1), "色键区域裁剪");
-        if (rgnKey) ::DeleteObject(rgnKey);
-    }
-
-    // PicPreviewWnd：PNG、WM_PRINTCLIENT、AutoSize、动画 GIF 定时器翻帧、empty_data、1008 清理
-    {
-        HWND hHost = winui::create_window(0, "STATIC", "PicHost", WS_POPUP, 0, 0, 200, 200, nullptr, nullptr);
-        winui::WindowRegistry reg;
-        auto preview = std::make_unique<winui::PicPreviewWnd>();
-        auto* rawPreview = preview.get();
-        CHECK(rawPreview->create(hHost, RECT{10, 10, 90, 90}, WS_CHILD | WS_VISIBLE | WS_BORDER, 114, RGB(255, 255, 255)) &&
-              winui::get_class_name(rawPreview->m_hWnd) == "_EL_PicWnd", "创建 _EL_PicWnd");
-
-        const auto hunit = reg.register_existing(std::move(preview));
-        CHECK(hunit != 0 && reg.get_native(hunit) == rawPreview->m_hWnd, "WindowRegistry 注册预览窗");
-
-        rawPreview->set_draw_way(2);
-        CHECK(rawPreview->put_data(kPng2x2Alpha) &&
-              rawPreview->packed_pic_size() == ((std::int64_t{2} << 32) | 2), "PNG 载入与尺寸打包");
-
-        HDC screenDC = ::GetDC(nullptr), memDC = ::CreateCompatibleDC(screenDC);
-        HBITMAP memBmp = ::CreateCompatibleBitmap(screenDC, 80, 80);
-        HGDIOBJ old = ::SelectObject(memDC, memBmp);
-        ::SendMessageW(rawPreview->m_hWnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memDC), PRF_CLIENT);
-        ::SelectObject(memDC, old); ::DeleteObject(memBmp); ::DeleteDC(memDC); ::ReleaseDC(nullptr, screenDC);
-
-        rawPreview->set_draw_way(3);
-        RECT clientRc{};
-        ::GetClientRect(rawPreview->m_hWnd, &clientRc);
-        CHECK((clientRc.right - clientRc.left) == 2 && (clientRc.bottom - clientRc.top) == 2, "draw_way=3 自动缩放到 2x2");
-
-        CHECK(rawPreview->put_data(kGifAnim2x2) && rawPreview->is_gif() &&
-              rawPreview->frame_count() == 2 && rawPreview->is_playing() && rawPreview->current_frame() == 0,
-              "动画 GIF 载入播放");
-        ::SendMessageW(rawPreview->m_hWnd, WM_TIMER, 0x45444B47u, 0);
-        CHECK(rawPreview->current_frame() == 1, "GIF WM_TIMER 步进到帧 1");
-        ::SendMessageW(rawPreview->m_hWnd, WM_TIMER, 0x45444B47u, 0);
-        CHECK(rawPreview->current_frame() == 0, "GIF WM_TIMER 循环回帧 0");
-
-        rawPreview->empty_data();
-        CHECK(rawPreview->pic_size().cx == 0 && rawPreview->frame_count() == 0 && !rawPreview->is_playing(),
-              "empty_data 清空状态与定时器");
-
-        HWND picHwnd = rawPreview->m_hWnd;
-        CHECK(reg.destroy(hunit, true) && !::IsWindow(picHwnd) && reg.empty(), "1008 销毁预览窗");
-        ::DestroyWindow(hHost);
-        CHECK(winui::active_parent_reflector_count() == 0, "无反射器泄漏");
+        ++g_fail;
+        std::cerr << "[FAIL] line " << line << ": " << msg << '\n';
     }
 }
 
-} // namespace
-#endif // _WIN32
+std::span<const std::uint8_t> png_2x2_alpha() noexcept {
+    return kPng2x2Alpha;
+}
+
+std::span<const std::uint8_t> gif_anim_2x2() noexcept {
+    return kGifAnim2x2;
+}
+
+// Build a valid 2x2 32-bit DIB ICO or CUR (type=1 ICO, type=2 CUR with hotspot).
+std::vector<std::uint8_t> make_ico_cur_dib(std::uint16_t type, std::uint16_t hx, std::uint16_t hy) {
+    // 6-byte ICONDIR + 16-byte ICONDIRENTRY + 40-byte BITMAPINFOHEADER + 16-byte XOR (2x2 BGRA) + 8-byte AND mask
+    const std::uint32_t dib_size = 40u + 16u + 8u;
+    std::vector<std::uint8_t> buf(22u + dib_size, 0u);
+    edk::image::detail::write_le16(buf.data() + 0, 0u);
+    edk::image::detail::write_le16(buf.data() + 2, type);
+    edk::image::detail::write_le16(buf.data() + 4, 1u);
+    buf[6] = 2u; // width
+    buf[7] = 2u; // height
+    edk::image::detail::write_le16(buf.data() + 10, type == 2u ? hx : 1u);
+    edk::image::detail::write_le16(buf.data() + 12, type == 2u ? hy : 32u);
+    edk::image::detail::write_le32(buf.data() + 14, dib_size);
+    edk::image::detail::write_le32(buf.data() + 18, 22u);
+
+    std::uint8_t* dib = buf.data() + 22u;
+    edk::image::detail::write_le32(dib + 0, 40u);
+    edk::image::detail::write_le32(dib + 4, 2u);
+    edk::image::detail::write_le32(dib + 8, 4u); // 2 * height (XOR + AND)
+    edk::image::detail::write_le16(dib + 12, 1u);
+    edk::image::detail::write_le16(dib + 14, 32u);
+
+    // Bottom-up XOR rows: row 0 (bottom: y=1) = blue transparent, white opaque; row 1 (top: y=0) = red opaque, green semi
+    std::uint8_t* x = dib + 40u;
+    x[0] = 255; x[1] = 0; x[2] = 0; x[3] = 0;
+    x[4] = 255; x[5] = 255; x[6] = 255; x[7] = 255;
+    x[8] = 0; x[9] = 0; x[10] = 255; x[11] = 255;
+    x[12] = 0; x[13] = 255; x[14] = 0; x[15] = 128;
+    return buf;
+}
+
+} // namespace edk_image_test
 
 int main() {
     test_layer1_cross_platform();
 #ifdef _WIN32
-    test_layer2_win32_image();
+    edk_image_test::test_layer2_win32_image();
 #endif
     std::printf("=== test_edk_image: PASS=%d FAIL=%d ===\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

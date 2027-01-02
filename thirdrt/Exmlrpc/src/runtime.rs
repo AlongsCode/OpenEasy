@@ -40,7 +40,7 @@ pub fn copy_slot(arg: &MDataInf) -> MDataInf {
 }
 
 // ============================================================================
-// 参数读取 & 返回值/参考变量写回助手（支持 32/64 位与 UTF-8/GBK 字节透传）
+// 参数读取 & 返回值/参考变量写回助手（支持 32/64 位与 UTF-8/GBK 原始字节传递）
 // ============================================================================
 
 #[inline]
@@ -393,7 +393,7 @@ pub fn arg_sub_ptr(args: &[MDataInf], idx: usize) -> usize {
     }
 }
 
-/// 读取 `SDT_TEXT` 实参的原始 C 字符串字节（透传 UTF-8 / GBK，不含末尾 NUL）。
+/// 读取 `SDT_TEXT` 实参的原始 C 字符串字节（保留原始 UTF-8 / GBK 字节，不含末尾 NUL）。
 pub fn arg_text_bytes(args: &[MDataInf], idx: usize) -> Vec<u8> {
     let Some(a) = args.get(idx) else {
         return Vec::new();

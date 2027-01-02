@@ -25,7 +25,7 @@
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
-    <ClCompile Include="$(EobjparseRoot)\src\program\token.cpp;$(EobjparseRoot)\src\program\statement.cpp">
+    <ClCompile Include="$(EobjparseRoot)\src\program\token.cpp;$(EobjparseRoot)\src\program\statement_expr.cpp;$(EobjparseRoot)\src\program\statement.cpp;$(EobjparseRoot)\src\program\statement_refs.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ObjectFileName>$(IntDir)eobjparse_program_%(Filename).obj</ObjectFileName>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>

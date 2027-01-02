@@ -2,6 +2,7 @@ pub mod async_rt;
 pub mod core_app;
 pub mod command_buffer;
 pub mod datetime;
+pub(crate) mod ffi_guard;
 pub(crate) mod legacy_text;
 pub mod edb;
 pub mod file_io;

@@ -11,7 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 file(GLOB commands CONFIGURE_DEPENDS "commands/*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 set(implementation units/component.cpp units/mci.cpp units/capture.cpp units/mixer_midi.cpp
-    units/convert.cpp ../win32_units/native.cpp ../win32_units/appearance.cpp)
+    units/instruments.cpp units/convert.cpp ../win32_units/native.cpp ../win32_units/appearance.cpp)
 set(toolbox_res "${CMAKE_CURRENT_BINARY_DIR}/eMMedia_toolbox.res")
 add_custom_command(OUTPUT "${toolbox_res}"
     COMMAND "${CMAKE_RC_COMPILER}" /nologo "/fo${toolbox_res}" "${CMAKE_CURRENT_SOURCE_DIR}/resources/toolbox.rc"

@@ -1,6 +1,8 @@
 // 独立命令行支持库包管理器（easy_pkg）
-// 从 OpenEasy-Releases 拉取 packages-index.json，按需下载支持库并做 SHA-256 校验。
+// 从 OpenEasy-Releases 拉取 packages-index.json，按需下载支持库并做 SHA-256 校验，
+// 同时对接 .meta-cache.json 指纹缓存与 sdkprobe.exe 离线元数据提取钩子。
 
+#include "meta_sync.hpp"
 #include <yyjson.h>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -379,12 +381,15 @@ void print_usage() {
         << "  easy_pkg list [--json] [--source mirror|github|custom] [--mirror URL]\n"
         << "  easy_pkg install <库名...> [--json] [--source mirror|github|custom] [--mirror URL]\n"
         << "  easy_pkg remove <库名> [--json]\n"
+        << "  easy_pkg sync-meta [<库名...>] [--force] [--sdkprobe <路径>] [--json]\n"
         << "选项:\n"
-        << "  --root <目录>     指定安装目录（默认自动按程序位置推导）\n"
-        << "  --repo <o/r>      包仓库（默认 AlongsCode/OpenEasy-Releases）\n"
-        << "  --source <模式>   mirror（默认国内镜像）/ github / custom\n"
-        << "  --mirror <前缀>   自定义反代前缀\n"
-        << "  --json            输出 JSON（供 IDE 界面调用）\n";
+        << "  --root <目录>       指定安装目录（默认自动按程序位置推导）\n"
+        << "  --repo <o/r>        包仓库（默认 AlongsCode/OpenEasy-Releases）\n"
+        << "  --source <模式>     mirror（默认国内镜像）/ github / custom\n"
+        << "  --mirror <前缀>     自定义反代前缀\n"
+        << "  --sdkprobe <路径>   指定独立 .fne 提取工具 sdkprobe.exe 路径\n"
+        << "  --force             忽略 .meta-cache.json 指纹缓存强制重新提取\n"
+        << "  --json              输出 JSON（供 IDE 界面调用）\n";
 }
 
 } // namespace
@@ -401,15 +406,21 @@ int main(int argc, char** argv) {
     std::string custom_mirror;
     SourceMode mode = SourceMode::Mirror;
     fs::path root = detect_install_root();
+    fs::path sdkprobe_path;
     bool as_json = false;
+    bool force_meta = false;
     std::vector<std::string> targets;
 
     for (int i = 2; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--json") {
             as_json = true;
+        } else if (a == "--force") {
+            force_meta = true;
         } else if (a == "--root" && i + 1 < argc) {
             root = fs::path(to_wide(argv[++i]));
+        } else if (a == "--sdkprobe" && i + 1 < argc) {
+            sdkprobe_path = fs::path(to_wide(argv[++i]));
         } else if (a == "--repo" && i + 1 < argc) {
             repo = argv[++i];
         } else if (a == "--mirror" && i + 1 < argc) {
@@ -502,12 +513,61 @@ int main(int argc, char** argv) {
             else std::cerr << msg << "\n";
             return 2;
         }
+        std::error_code cache_ec;
+        fs::remove(root / L"libs" / to_wide(name) / L".meta-cache.json", cache_ec);
         if (as_json) {
             std::cout << "{\"ok\":true,\"removed\":\"" << json_escape(name) << "\"}\n";
         } else {
             std::cout << "已卸载支持库二进制：" << name << "（保留了离线元数据便于以后重新识别）\n";
         }
         return 0;
+    }
+
+    if (cmd == "sync-meta") {
+        std::error_code ec;
+        std::vector<std::string> names = targets;
+        if (names.empty()) {
+            const fs::path libs_dir = root / L"libs";
+            if (fs::is_directory(libs_dir, ec)) {
+                for (const auto& entry : fs::directory_iterator(libs_dir, ec)) {
+                    if (ec) break;
+                    std::error_code dec;
+                    if (!entry.is_directory(dec) || dec) continue;
+                    names.push_back(to_utf8(entry.path().filename().wstring()));
+                }
+            }
+            std::sort(names.begin(), names.end());
+        }
+        std::size_t hits = 0, extracted = 0, skipped = 0, failed = 0;
+        if (as_json) std::cout << "{\"ok\":true,\"items\":[";
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto res = easy_pkg_meta::sync_package_meta(root, names[i], sdkprobe_path, force_meta);
+            switch (res.status) {
+                case easy_pkg_meta::MetaSyncStatus::CacheHit:           ++hits; break;
+                case easy_pkg_meta::MetaSyncStatus::Extracted:
+                case easy_pkg_meta::MetaSyncStatus::CachedExistingMeta: ++extracted; break;
+                case easy_pkg_meta::MetaSyncStatus::NoBinary:           ++skipped; break;
+                case easy_pkg_meta::MetaSyncStatus::MissingExtractor:
+                case easy_pkg_meta::MetaSyncStatus::Error:              ++failed; break;
+            }
+            if (as_json) {
+                if (i) std::cout << ",";
+                std::cout << "{\"pkg\":\"" << json_escape(names[i])
+                          << "\",\"status\":\"" << easy_pkg_meta::status_code_name(res.status)
+                          << "\",\"detail\":\"" << json_escape(res.detail) << "\"}";
+            } else {
+                std::cout << "  [" << easy_pkg_meta::status_code_name(res.status) << "] "
+                          << names[i] << ": " << res.detail << "\n";
+            }
+        }
+        if (as_json) {
+            std::cout << "],\"cache_hits\":" << hits << ",\"updated\":" << extracted
+                      << ",\"skipped\":" << skipped << ",\"failed\":" << failed << "}\n";
+        } else {
+            std::cout << "元数据同步完成：命中缓存 " << hits << "，更新 " << extracted
+                      << "，跳过 " << skipped << "，失败 " << failed << "。\n";
+        }
+        return failed == 0 ? 0 : 2;
     }
 
     if (cmd == "install") {
@@ -639,6 +699,18 @@ int main(int argc, char** argv) {
                 return 2;
             }
             fs::remove(dst_zip, ec);
+
+            const auto meta_res = easy_pkg_meta::sync_package_meta(root, pkg.name, sdkprobe_path, force_meta);
+            if (as_json) {
+                std::cout << "{\"type\":\"meta\",\"pkg\":\"" << json_escape(pkg.name)
+                          << "\",\"status\":\"" << easy_pkg_meta::status_code_name(meta_res.status)
+                          << "\",\"detail\":\"" << json_escape(meta_res.detail) << "\"}\n" << std::flush;
+            } else if (meta_res.status == easy_pkg_meta::MetaSyncStatus::Error ||
+                       meta_res.status == easy_pkg_meta::MetaSyncStatus::MissingExtractor) {
+                std::cerr << "提示 (" << pkg.name << "): " << meta_res.detail << "\n";
+            } else if (meta_res.status != easy_pkg_meta::MetaSyncStatus::NoBinary) {
+                std::cout << "元数据 (" << pkg.name << "): " << meta_res.detail << "\n";
+            }
         }
 
         if (as_json) {

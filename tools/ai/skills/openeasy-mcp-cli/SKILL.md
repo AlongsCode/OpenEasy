@@ -5,7 +5,7 @@ description: OpenEasy MCP 服务端（easycl mcp）与全系命令行工具链�
 
 # OpenEasy MCP 服务端与 CLI 自动化开发指南
 
-本技能用于指导**外部 AI Agent**（Cursor / Claude Code / Codex / Antigravity / OpenCode 等）通过标准 **stdio MCP** 或命令行直接开发、校验、阅读和跨平台编译 OpenEasy 易语言（`.e` 与纯文本 `e26` `*.eproj` + `*.ez`）工程。
+本技能用于指导**外部 AI Agent**（Cursor / Claude Code / Codex / Antigravity / OpenCode 等）通过标准 **stdio MCP** 或命令行直接开发、校验、阅读和跨平台编译 OpenEasy 易语言（`.e` 与现代纯文本 `*.eproj` + `*.ez`，清单 `"standard": "easy"`）工程。
 
 ---
 
@@ -38,32 +38,32 @@ description: OpenEasy MCP 服务端（easycl mcp）与全系命令行工具链�
 | `openeasy_list_libraries` | 列出全部已安装支持库及是否自带避坑 `SKILL.md` | `query?`、`only_with_skill?`；返回 `stem`/`commands`/`types`/`attributes`/`hasSkill`/`skillName` |
 | `openeasy_search_sdk` | 离线检索全部 `libs/*/lib.meta.json` | `query`、`kind?`（`all\|command\|method\|type\|control\|constant\|attribute`）、`library?`、`limit?`；命中带技能库时自动附带 `relatedSkills` |
 | `openeasy_list_skills` | 列出通用技能（`ai/skills/`）与支持库避坑技能（`libs/*/SKILL.md`） | `library?`、`source?`（`builtin\|library`） |
-| `openeasy_read_skill` | 读取完整 `SKILL.md` | `name`（可传完整技能名如 `e26-backend-concurrency` / `lib-esql`，也可直接传支持库短名如 `esql`） |
+| `openeasy_read_skill` | 读取完整 `SKILL.md` | `name`（可传完整技能名如 `easy-backend-concurrency` / `lib-esql`，也可直接传支持库短名如 `esql`） |
 | `openeasy_outline` | 读取 `.e` 或 `.eproj` 工程结构大纲 | `project`、`merge_modules?`、`json?`（默认 `true`） |
 | `openeasy_source` | 导出 `.e` 或 `.eproj` 可读易语言源码 | `project`、`assembly?`、`handler?`、`forms?`、`merge_modules?`、`json?` |
 | `openeasy_search` | 全文检索工程源码、注释与声明符号 | `project`、`query`、`merge_modules?`、`json?` |
-| `openeasy_check` | 对 `.e` / `.eproj` / e26 目录做完整语义与类型校验 | `project`、`target?`（`win32\|win64\|linux-x64\|android-arm64\|android-x64\|android-armv7a`）、`merge_modules?`、`verbose?` |
+| `openeasy_check` | 对 `.e` / `.eproj` / 文本工程目录做完整语义与类型校验 | `project`、`target?`（`win32\|win64\|linux-x64\|android-arm64\|android-x64\|android-armv7a`）、`merge_modules?`、`verbose?` |
 | `openeasy_compile` | 编译工程为目标产物 | `project`、`output`、`target?`、`static_link?`、`static_lib?`、`debug?` |
 
 ---
 
-## 二、外部 Agent 标准五步开发流程（纯文本 e26 工程）
+## 二、外部 Agent 标准五步开发流程（纯文本 Easy 工程）
 
 外部 Agent 无需打开易镜 GUI，直接用自身文件读写工具操作 `*.eproj` + `src/*.ez`：
 
 1. **环境与技能就绪**：
    - 先调 `openeasy_doctor` 确认目标平台（Win64 / Linux x64 / Android）工具链就绪；
-   - 按任务类型调用 `openeasy_read_skill` 读取通用技能（`e26-modern-syntax`、`e26-attributes`、`e26-backend-concurrency`、`compile-self-fix`）。
+   - 按任务类型调用 `openeasy_read_skill` 读取通用技能（`easy-modern-syntax`、`easy-attributes`、`easy-backend-concurrency`、`compile-self-fix`）。
 2. **先读支持库技能再查签名（零臆造 API）**：
    - 凡涉及扩展支持库（如 `esql`、`internet`、`Exmlrpc`、`emq`、`es3`、`eobs`、`eonnx`、`redis`、`eproto`、`sqlite3`、`EDataStructure`），先调 `openeasy_read_skill("<库短名>")` 读避坑手册；
    - 细节签名不确定时再调 `openeasy_search_sdk(query, library="<库短名>")` 核对参数顺序与返回类型。
-3. **直接编写纯文本 e26 工程文件**：
-   - 根目录创建 `<工程名>.eproj`（JSONC），`libraries` 中显式列出用到的支持库短名（如 `["ert", "internet", "esql", "eobs"]`）；
+3. **直接编写纯文本 Easy 工程文件**：
+   - 根目录创建 `<工程名>.eproj`（JSONC，固定写入 `"standard": "easy"`），`libraries` 中显式列出用到的支持库短名（如 `["ert", "internet", "esql", "eobs"]`）；
    - `src/` 下按职责拆分 `main.ez`、`globals.global.ez`、`types.type.ez`、`consts.const.ez`、`extern.extern.ez` 与业务程序集 `api_*.ez`（**严格 UTF-8 无 BOM**）。
 4. **校验归零**：
-   - 每次改动后调用 `openeasy_check(project, target="win64")`（或目标平台），对照人话化中文报错逐条修复直至 **错误 0 / 警告 0**。
+   - 每次改动后调用 `openeasy_check(project, target="win64")`（或目标平台），对照中文诊断逐条修复直至 **错误 0 / 警告 0**。
 5. **编译与运行验证**：
-   - 调用 `openeasy_compile` 产出可执行文件（控制台程序建议自带 `SMOKE=1` 环境变量自检模式），直接运行二进制验证真实行为与日志输出。
+   - 调用 `openeasy_compile` 生成可执行文件（控制台程序建议支持环境变量触发的快速自检模式，如 `SELF_TEST=1`），直接运行二进制验证真实行为与日志输出。
 
 ---
 
@@ -103,5 +103,5 @@ easy_android --project app.e --abi arm64-v8a -o app.apk
 
 1. **`.eproj` 漏写 `libraries`**：代码里用了 `数据库连接池` / `HTTP服务器` 却未在 `.eproj` 的 `"libraries"` 数组加入 `"esql"` / `"internet"`，会直接报未定义类型；写代码前先在 `.eproj` 登记依赖库。
 2. **文件编码带 BOM 或全角引号未闭合**：所有 `.ez` / `.eproj` 文件必须保存为 **UTF-8 无 BOM**；文本常量内若含换行不要直接跨行写进双引号，改用 `＋ #换行符 ＋`。
-3. **JSON 数组字面量 vs 易语言日期字面量**：在 e26 源码里传给 `esql` 等库的含中文字符串 JSON 参数数组（如 `“["标题", 100]”`），建议用全角文本引号包成标准 JSON 字符串或通过 `SQL查询构造器.取参数JSON ()` / `JSON` 变量构造，避免 `[...]` 被词法误判为日期时间字面量（错误 26）。
+3. **JSON 数组字面量 vs 易语言日期字面量**：在 Easy 源码里传给 `esql` 等库的含中文字符串 JSON 参数数组（如 `“["标题", 100]”`），建议用全角文本引号包成标准 JSON 字符串或通过 `SQL查询构造器.取参数JSON ()` / `JSON` 变量构造，避免 `[...]` 被词法误判为日期时间字面量（错误 26）。
 4. **Windows 动态编译依赖运行时 DLL 定位**：若产出物要拷到脱离安装目录的其他机器或容器直接运行，Windows 务必加 `--static`（`--x64 --static`），Linux 一律使用 `--linux-x64 --static`。

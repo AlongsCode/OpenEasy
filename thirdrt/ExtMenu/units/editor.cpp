@@ -30,7 +30,8 @@ abi::bool_t EDK_WINAPI customize(abi::hunit_t handle, int property, abi::bool_t 
             int index;
             std::wstring trailing;
             if (!(line >> id >> index) || (line >> trailing)) {
-                MessageBoxW(menu->window, L"每行应包含两个整数。", L"菜单项图片索引", MB_OK | MB_ICONWARNING);
+                MessageBoxW(editor_detail::resolve_dialog_owner(menu->window), L"每行应包含两个整数。",
+                            L"菜单项图片索引", MB_OK | MB_ICONWARNING);
                 return TRUE;
             }
             items.emplace_back(id, index);

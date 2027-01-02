@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "多文档与停靠面板",
   "target": "WinForm",
   "version": {

@@ -12,7 +12,7 @@
       "author": "AlongsCode",
       "license": "MPL-2.0",
       "category": "示例",
-      "description": "社区包管理注册表示例清单（开源 e26 工程，锁定不可变 Commit SHA，拉取后可直接打开编译）",
+      "description": "社区包管理注册表示例清单（开源 Easy 工程，锁定不可变 Commit SHA，拉取后可直接打开编译）",
       "repo_url": "https://github.com/AlongsCode/OpenEasy.git",
       "host": "github",
       "commit": "603d86eaf8c6bfccf5e99b8af92a0eeee79eaec1",

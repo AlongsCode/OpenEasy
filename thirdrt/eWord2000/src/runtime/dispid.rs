@@ -1,0 +1,127 @@
+//! Word Automation DISPID 常量（兼容 Microsoft Word 9..16 与 WPS 文字）。
+
+use crate::com::DISPID;
+
+// _Application
+pub const APP_ACTIVE_WINDOW: DISPID = 4;
+pub const APP_SELECTION: DISPID = 5;
+pub const APP_DOCUMENTS: DISPID = 6;
+pub const APP_VISIBLE: DISPID = 23;
+pub const APP_VERSION: DISPID = 24;
+pub const APP_ACTIVE_PRINTER: DISPID = 66;
+pub const APP_CAPTION: DISPID = 80;
+pub const APP_LEFT: DISPID = 87;
+pub const APP_TOP: DISPID = 88;
+pub const APP_WIDTH: DISPID = 89;
+pub const APP_HEIGHT: DISPID = 90;
+pub const APP_WINDOW_STATE: DISPID = 91;
+pub const APP_OPTIONS: DISPID = 93;
+pub const APP_ACTIVATE: DISPID = 385;
+pub const APP_RUN: DISPID = 445;
+pub const APP_QUIT: DISPID = 1105;
+
+// Window / Pane / View / Zoom / Options
+pub const WINDOW_ACTIVE_PANE: DISPID = 1;
+pub const WINDOW_VIEW: DISPID = 14;
+pub const PANE_VIEW: DISPID = 10;
+pub const VIEW_FULL_SCREEN: DISPID = 1;
+pub const VIEW_ZOOM: DISPID = 10;
+pub const ZOOM_PERCENTAGE: DISPID = 0;
+pub const OPTIONS_DISPLAY_GRID_LINES: DISPID = 306;
+
+// Documents
+pub const DOCS_ITEM: DISPID = 0;
+pub const DOCS_COUNT: DISPID = 2;
+pub const DOCS_ADD: DISPID = 14;
+pub const DOCS_OPEN: DISPID = 15;
+pub const DOCS_PARENT: DISPID = 1002;
+
+// _Document
+pub const DOC_APPLICATION: DISPID = 1;
+pub const DOC_SHAPES: DISPID = 62;
+pub const DOC_SAVE_AS: DISPID = 102;
+pub const DOC_ACTIVATE: DISPID = 113;
+pub const DOC_PRINT_PREVIEW: DISPID = 114;
+pub const DOC_CLOSE_PRINT_PREVIEW: DISPID = 258;
+pub const DOC_PRINT_OUT: DISPID = 444;
+pub const DOC_PAGE_SETUP: DISPID = 1101;
+pub const DOC_CLOSE: DISPID = 1105;
+
+// Selection
+pub const SEL_TEXT: DISPID = 0;
+pub const SEL_START: DISPID = 3;
+pub const SEL_END: DISPID = 4;
+pub const SEL_FONT: DISPID = 5;
+pub const SEL_STORY_LENGTH: DISPID = 152;
+pub const SEL_GOTO: DISPID = 173;
+pub const SEL_MOVE_LEFT: DISPID = 500;
+pub const SEL_MOVE_RIGHT: DISPID = 501;
+pub const SEL_MOVE_UP: DISPID = 502;
+pub const SEL_MOVE_DOWN: DISPID = 503;
+pub const SEL_TYPE_TEXT: DISPID = 507;
+pub const SEL_TYPE_PARAGRAPH: DISPID = 512;
+pub const SEL_TYPE_BACKSPACE: DISPID = 513;
+pub const SEL_PARAGRAPH_FORMAT: DISPID = 1102;
+
+// _ParagraphFormat
+pub const PARA_ALIGNMENT: DISPID = 101;
+
+// _Font
+pub const FONT_BOLD: DISPID = 130;
+pub const FONT_ITALIC: DISPID = 131;
+pub const FONT_HIDDEN: DISPID = 132;
+pub const FONT_SMALL_CAPS: DISPID = 133;
+pub const FONT_ALL_CAPS: DISPID = 134;
+pub const FONT_STRIKE_THROUGH: DISPID = 135;
+pub const FONT_DOUBLE_STRIKE_THROUGH: DISPID = 136;
+pub const FONT_SUBSCRIPT: DISPID = 138;
+pub const FONT_SUPERSCRIPT: DISPID = 139;
+pub const FONT_UNDERLINE: DISPID = 140;
+pub const FONT_SIZE: DISPID = 141;
+pub const FONT_NAME: DISPID = 142;
+pub const FONT_POSITION: DISPID = 143;
+pub const FONT_SPACING: DISPID = 144;
+pub const FONT_SCALING: DISPID = 145;
+pub const FONT_SHADOW: DISPID = 146;
+pub const FONT_OUTLINE: DISPID = 147;
+pub const FONT_EMBOSS: DISPID = 148;
+pub const FONT_KERNING: DISPID = 149;
+pub const FONT_ENGRAVE: DISPID = 150;
+pub const FONT_ANIMATION: DISPID = 151;
+pub const FONT_EMPHASIS_MARK: DISPID = 154;
+pub const FONT_NAME_FAR_EAST: DISPID = 156;
+pub const FONT_COLOR: DISPID = 159;
+pub const FONT_UNDERLINE_COLOR: DISPID = 166;
+
+// PageSetup
+pub const PAGE_TOP_MARGIN: DISPID = 100;
+pub const PAGE_BOTTOM_MARGIN: DISPID = 101;
+pub const PAGE_LEFT_MARGIN: DISPID = 102;
+pub const PAGE_RIGHT_MARGIN: DISPID = 103;
+pub const PAGE_GUTTER: DISPID = 104;
+pub const PAGE_WIDTH: DISPID = 105;
+pub const PAGE_HEIGHT: DISPID = 106;
+pub const PAGE_ORIENTATION: DISPID = 107;
+pub const PAGE_FIRST_PAGE_TRAY: DISPID = 108;
+pub const PAGE_OTHER_PAGES_TRAY: DISPID = 109;
+pub const PAGE_VERTICAL_ALIGNMENT: DISPID = 110;
+pub const PAGE_MIRROR_MARGINS: DISPID = 111;
+pub const PAGE_HEADER_DISTANCE: DISPID = 112;
+pub const PAGE_FOOTER_DISTANCE: DISPID = 113;
+pub const PAGE_SECTION_START: DISPID = 114;
+pub const PAGE_PAPER_SIZE: DISPID = 120;
+pub const PAGE_TWO_PAGES_ON_ONE: DISPID = 121;
+pub const PAGE_CHARS_LINE: DISPID = 123;
+pub const PAGE_LINES_PAGE: DISPID = 124;
+pub const PAGE_GUTTER_STYLE: DISPID = 129;
+pub const PAGE_SECTION_DIRECTION: DISPID = 130;
+pub const PAGE_LAYOUT_MODE: DISPID = 131;
+pub const PAGE_GUTTER_POS: DISPID = 1222;
+
+// Shapes / Shape
+pub const SHAPES_ADD_PICTURE: DISPID = 15;
+pub const SHAPES_ADD_SHAPE: DISPID = 17;
+pub const SHAPES_ADD_TEXT_EFFECT: DISPID = 18;
+pub const SHAPES_ADD_TEXTBOX: DISPID = 19;
+pub const SHAPES_APPLICATION: DISPID = 8000;
+pub const SHAPE_SELECT: DISPID = 21;

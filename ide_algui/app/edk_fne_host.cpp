@@ -3,26 +3,189 @@
 
 #include "ide_core/ide_lib_discovery.hpp"
 #include "ide_core/ide_settings.hpp"
+#include "platform/ec_os_platform.h"
 #include "platform/ec_platform.h"
 
 #include <edk/abi.hpp>
 #include <edk/ids.hpp>
 #include <edk/lib_package.hpp>
-#include <eobjparse/text.hpp>
 #include <eobjparse/library_identity.hpp>
+#include <eobjparse/text.hpp>
 
 #if defined(_WIN32)
-
-// Windows 统一经独立沙盒宿主（easy_fne_host64/32.exe）+ IPC 加载 .fne
-#include "edk_fne_host_bridge.inc"
-
-#else // !_WIN32 (Linux / macOS POSIX 宿主：必须加载真实系统核心支持库运行时，不允许离线回退)
-
-#include "platform/ec_os_platform.h"
+// Windows 统一经独立沙盒宿主（easy_fne_host64/32.exe）+ IPC 加载 .fne；
+// 其余桥接实现拆分在 app/fne_host/fne_bridge_*.cpp 独立编译单元中。
+#include "fne_host/fne_bridge_internal.hpp"
+#endif
 
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+
+#if defined(_WIN32)
+
+namespace easycore_ide {
+
+using namespace fne_host_detail;
+
+EdkFneHost::EdkFneHost() : bridge_(std::make_unique<FneBridgeImpl>()) {}
+EdkFneHost::~EdkFneHost() {
+    destroy_all_forms();
+    if (bridge_) bridge_->shutdown(true);
+}
+
+bool EdkFneHost::is_bridged() const noexcept { return true; }
+uint32_t EdkFneHost::bridge_pid() const noexcept { return bridge_ ? bridge_->child_pid : 0u; }
+uint8_t EdkFneHost::bridge_bitness() const noexcept { return bridge_ ? bridge_->host_bitness : 0u; }
+bool EdkFneHost::bridge_sandboxed() const noexcept { return bridge_ && bridge_->sandboxed; }
+uint32_t EdkFneHost::crash_recovery_count() const noexcept { return bridge_ ? bridge_->recovery_count : 0u; }
+const edk::abi::lib_info* EdkFneHost::core_lib_info() const noexcept { return nullptr; }
+
+std::string EdkFneHost::core_stem() const {
+    if (!core_.file_name.empty()) {
+        const std::string stem = core::normalize_core_aware_lib_stem(core_.file_name);
+        if (!stem.empty()) return stem;
+    }
+    return core::kCanonicalCoreLibStem;
+}
+
+bool EdkFneHost::is_property_kind_editable(edk::abi::PropertyKind kind) noexcept {
+    switch (kind) {
+        case abi::PropertyKind::Bool:
+        case abi::PropertyKind::Int:
+        case abi::PropertyKind::Double:
+        case abi::PropertyKind::DateTime:
+        case abi::PropertyKind::PickInt:
+        case abi::PropertyKind::PickSpecInt:
+        case abi::PropertyKind::PickText:
+        case abi::PropertyKind::EditPickText:
+        case abi::PropertyKind::Cursor:
+        case abi::PropertyKind::Font:
+        case abi::PropertyKind::Color:
+        case abi::PropertyKind::ColorTrans:
+        case abi::PropertyKind::FileName:
+        case abi::PropertyKind::ColorBack:
+            return true;
+        default:
+            return abi::IsUnitTextProperty(kind);
+    }
+}
+
+bool EdkFneHost::is_property_kind_blob_editable(edk::abi::PropertyKind kind) noexcept {
+    switch (kind) {
+        case abi::PropertyKind::Pic:
+        case abi::PropertyKind::Icon:
+        case abi::PropertyKind::Cursor:
+        case abi::PropertyKind::Music:
+        case abi::PropertyKind::Font:
+        case abi::PropertyKind::ImageList:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool EdkFneHost::is_win32_fne(const std::string& path_utf8) {
+    return detect_pe_bitness(path_utf8) == kIdeFneHostBitness;
+}
+
+std::vector<std::pair<uint16_t, FneLibrarySummary>> EdkFneHost::active_libraries() const {
+    std::vector<std::pair<uint16_t, FneLibrarySummary>> out;
+    if (core_.loaded) out.emplace_back(static_cast<uint16_t>(0u), core_);
+    for (const auto& kv : active_extra_) out.emplace_back(kv.first, kv.second);
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    return out;
+}
+
+size_t EdkFneHost::find_scanned_index(std::string_view file_or_stem, std::string_view guid) const {
+    const std::string target_guid = to_lower_hex(std::string(guid));
+    const std::string target_stem = core::normalize_core_aware_lib_stem(file_or_stem);
+    using edk::runtime::CoreKind;
+    const auto expected = edk::runtime::from_guid(target_guid);
+    const auto named = edk::runtime::from_stem(target_stem);
+    if (named != CoreKind::Unknown || expected != CoreKind::Unknown) {
+        if (!target_guid.empty() && !target_stem.empty() && named != expected)
+            return static_cast<size_t>(-1);
+        const auto kind = expected != CoreKind::Unknown ? expected : named;
+        for (size_t i = 0; i < scanned_.size(); ++i) {
+            const auto& candidate = scanned_[i];
+            if (candidate.loaded_slot == 0u && edk::runtime::from_guid(candidate.guid) == kind) return i;
+        }
+        return static_cast<size_t>(-1);
+    }
+    const bool allow_guid = !target_guid.empty() && !eobjparse::library_identity::shared_guid(target_guid);
+    auto search_pass = [&](bool want_project_dir) -> size_t {
+        if (allow_guid) {
+            for (size_t i = 0; i < scanned_.size(); ++i) {
+                const auto& s = scanned_[i];
+                if (s.from_project_dir != want_project_dir) continue;
+                if (want_project_dir && (core::is_core_lib_stem(s.file_name) || core::is_core_lib_guid(s.guid))) continue;
+                if (!s.guid.empty() && to_lower_hex(s.guid) == target_guid) return i;
+            }
+        }
+        if (!target_stem.empty()) {
+            for (size_t i = 0; i < scanned_.size(); ++i) {
+                const auto& s = scanned_[i];
+                if (s.from_project_dir != want_project_dir) continue;
+                if (want_project_dir && (core::is_core_lib_stem(s.file_name) || core::is_core_lib_guid(s.guid))) continue;
+                if (core::normalize_core_aware_lib_stem(s.file_name) == target_stem) return i;
+            }
+        }
+        return static_cast<size_t>(-1);
+    };
+    // 优先级：IDE lib/ 永远高于当前工程目录回退（GUID 与短名均先检索 lib/）
+    if (const size_t hit = search_pass(false); hit != static_cast<size_t>(-1)) return hit;
+    return search_pass(true);
+}
+
+uint32_t EdkFneHost::find_unit_type_by_name(const char* name_utf8) const {
+    if (!name_utf8) return 0;
+    for (const auto& u : core_.win_units) {
+        if (u.name == name_utf8) return u.data_type;
+    }
+    std::vector<uint16_t> slots;
+    slots.reserve(active_extra_.size());
+    for (const auto& kv : active_extra_) slots.push_back(kv.first);
+    std::sort(slots.begin(), slots.end());
+    for (uint16_t s : slots) {
+        const auto& lib = active_extra_.at(s);
+        for (const auto& u : lib.win_units) {
+            if (u.name == name_utf8) return u.data_type;
+        }
+    }
+    return 0;
+}
+
+const FneUnitTypeInfo* EdkFneHost::find_unit_type_info(uint32_t data_type) const noexcept {
+    for (const auto& u : core_.win_units) {
+        if (u.data_type == data_type) return &u;
+    }
+    for (const auto& kv : active_extra_) {
+        for (const auto& u : kv.second.win_units) {
+            if (u.data_type == data_type) return &u;
+        }
+    }
+    return nullptr;
+}
+
+bool EdkFneHost::is_unit_type_container(uint32_t data_type) const noexcept {
+    const auto* info = find_unit_type_info(data_type);
+    return info && info->is_container && !info->is_window;
+}
+
+bool EdkFneHost::is_unit_type_function_provider(uint32_t data_type) const noexcept {
+    const auto* info = find_unit_type_info(data_type);
+    return info && info->is_function_provider;
+}
+
+bool EdkFneHost::is_unit_type_tab(uint32_t data_type) const noexcept {
+    const auto* info = find_unit_type_info(data_type);
+    return info && info->is_tab_unit;
+}
+
+} // namespace easycore_ide
+
+#else // !_WIN32 (Linux / macOS POSIX 宿主：必须加载真实系统核心支持库运行时，不允许离线回退)
 
 namespace easycore_ide {
 

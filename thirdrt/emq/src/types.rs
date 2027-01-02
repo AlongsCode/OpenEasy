@@ -496,12 +496,18 @@ pub fn read_text_opt(args: &[MDataInf], idx: usize) -> Option<String> {
 }
 
 unsafe extern "C" fn json_sink_collect(data: *const c_char, size: usize, ctx: *mut c_void) {
-    if data.is_null() || size == 0 || ctx.is_null() {
-        return;
-    }
-    let out = &mut *(ctx as *mut String);
-    let bytes = slice::from_raw_parts(data as *const u8, size);
-    out.push_str(&String::from_utf8_lossy(bytes));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if data.is_null() || size == 0 || ctx.is_null() {
+            return;
+        }
+        let (out, bytes) = unsafe {
+            (
+                &mut *(ctx as *mut String),
+                slice::from_raw_parts(data as *const u8, size),
+            )
+        };
+        out.push_str(&String::from_utf8_lossy(bytes));
+    }));
 }
 
 pub fn read_json_or_text_opt(args: &[MDataInf], idx: usize) -> Option<String> {

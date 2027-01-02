@@ -1,9 +1,9 @@
 /**
- * OpenEasy HarmonyOS Standard Library — Pulsr Liquid Glass 弹窗与反馈组件库 (EDialogs)
+ * OpenEasy HarmonyOS Standard Library — 毛玻璃弹窗与反馈组件库 (EDialogs)
  *
  * 1:1 API & visual isomorphic to Android `:stdlib` `EDialogs.kt`:
- * - `E确认弹窗` (Pulsr Liquid Glass confirmation modal dialog)
- * - `E底部玻璃弹窗` (Pulsr Liquid Glass bottom sheet with `@BuilderParam` content slot)
+ * - `E确认弹窗` (Frosted glass confirmation modal dialog)
+ * - `E底部玻璃弹窗` (Frosted glass bottom sheet with `@BuilderParam` content slot)
  * - `E顶部轻提示` (Floating semantic toast banner: info / success / warning / error)
  * - `E进度条` (Animated pill linear progress bar with label & trailing status text)
  * - `E加载等待遮罩` (Full-screen frosted glass loading overlay)
@@ -17,7 +17,7 @@ import { curves } from '@kit.ArkUI';
 import { E主题色板, 取当前主题色板 } from '../ui/ETheme';
 
 /**
- * Pulsr Liquid Glass 居中确认弹窗（1:1 对齐 Android `E确认弹窗`）
+ * 毛玻璃居中确认弹窗（1:1 对齐 Android `E确认弹窗`）
  */
 @Component
 export struct E确认弹窗 {
@@ -45,7 +45,7 @@ export struct E确认弹窗 {
             }
           })
 
-        // Pulsr 液态玻璃居中弹窗卡片
+        // 毛玻璃居中弹窗卡片
         Column({ space: 12 }) {
           if (this.标题.length > 0) {
             Text(this.标题)
@@ -147,7 +147,7 @@ export struct E确认弹窗 {
 }
 
 /**
- * Pulsr Liquid Glass 底部半屏玻璃抽屉弹窗（1:1 对齐 Android `E底部玻璃弹窗`）
+ * 毛玻璃底部半屏抽屉弹窗（1:1 对齐 Android `E底部玻璃弹窗`）
  */
 @Component
 export struct E底部玻璃弹窗 {
@@ -177,7 +177,7 @@ export struct E底部玻璃弹窗 {
             }
           })
 
-        // 底部液态玻璃容器
+        // 底部毛玻璃容器
         Column({ space: 12 }) {
           // 顶部拖拽指示胶囊
           Row()
@@ -269,7 +269,7 @@ export struct E底部玻璃弹窗 {
 }
 
 /**
- * Pulsr Liquid Glass 顶部语义悬浮轻提示横幅（1:1 对齐 Android `E顶部轻提示`）
+ * 毛玻璃顶部语义悬浮轻提示横幅（1:1 对齐 Android `E顶部轻提示`）
  *
  * 支持 `类型`: `'info'` / `'success'` / `'warning'` / `'error'`（及中文 `'信息'` / `'成功'` / `'警告'` / `'错误'`）。
  */
@@ -492,7 +492,7 @@ export struct E进度条 {
 }
 
 /**
- * Pulsr Liquid Glass 全屏毛玻璃加载等待遮罩（1:1 对齐 Android `E加载等待遮罩`）
+ * 全屏毛玻璃加载等待遮罩（1:1 对齐 Android `E加载等待遮罩`）
  */
 @Component
 export struct E加载等待遮罩 {

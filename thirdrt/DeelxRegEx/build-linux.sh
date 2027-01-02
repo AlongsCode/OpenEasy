@@ -46,13 +46,13 @@ mv "$archive.tmp" "$archive"
 g++ -std=c++23 -O2 -I"$src/../../edk/include" "$src/tests/verify.cpp" "$archive" -o verify
 ./verify
 g++ --sysroot="$sys" -isystem "$sys/usr/include/x86_64-linux-gnu" -I"$src/../../edk/include" \
-    -std=c++23 -O2 -c "$src/tests/glibc_smoke.cpp" -o test.o
+    -std=c++23 -O2 -c "$src/tests/glibc_basic_test.cpp" -o test.o
 ld -dynamic-linker /lib64/ld-linux-x86-64.so.2 --gc-sections --eh-frame-hdr -L"$lib" \
-   -o glibc_smoke "$lib/Scrt1.o" "$lib/crti.o" "$lib/crtbeginS.o" test.o \
+   -o glibc_basic_test "$lib/Scrt1.o" "$lib/crti.o" "$lib/crtbeginS.o" test.o \
    --start-group "$archive" -lgcc_s -lgcc -lgcc_eh -lpthread -ldl -lm -lrt -lc \
    --end-group "$lib/crtendS.o" "$lib/crtn.o"
-./glibc_smoke
-ver=$(readelf --version-info glibc_smoke | grep -oE "GLIBC_[0-9.]+" | sort -Vu | tail -1)
-echo "Target smoke: $ver"
+./glibc_basic_test
+ver=$(readelf --version-info glibc_basic_test | grep -oE "GLIBC_[0-9.]+" | sort -Vu | tail -1)
+echo "Target basic test: $ver"
 [[ $(printf "%s\n" "$ver" GLIBC_2.28 | sort -V | tail -1) == GLIBC_2.28 ]]
 sha256sum "$archive"

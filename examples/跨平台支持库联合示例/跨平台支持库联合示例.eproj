@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "Linux 支持库联合验证",
   "target": "WinConsole",
   "version": {

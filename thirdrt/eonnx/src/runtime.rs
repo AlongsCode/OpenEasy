@@ -284,10 +284,17 @@ pub fn read_json_bytes(args: &[MDataInf], idx: usize) -> Vec<u8> {
             if !h.is_null() {
                 let mut buf = Vec::<u8>::with_capacity(128);
                 unsafe extern "C" fn sink(data: *const c_char, len: usize, user: *mut c_void) {
-                    if !data.is_null() && !user.is_null() && len > 0 {
-                        let out = &mut *(user as *mut Vec<u8>);
-                        out.extend_from_slice(slice::from_raw_parts(data as *const u8, len));
-                    }
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if !data.is_null() && !user.is_null() && len > 0 {
+                            let (out, bytes) = unsafe {
+                                (
+                                    &mut *(user as *mut Vec<u8>),
+                                    slice::from_raw_parts(data as *const u8, len),
+                                )
+                            };
+                            out.extend_from_slice(bytes);
+                        }
+                    }));
                 }
                 unsafe {
                     (jvt.stringify)(h, 0, Some(sink), &mut buf as *mut Vec<u8> as *mut c_void);

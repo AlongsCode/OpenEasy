@@ -1,4 +1,5 @@
 #include "ide_pinyin.hpp"
+#include "ide_pinyin_data.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,89 +13,10 @@ namespace easycore_ide::core {
 
 namespace {
 
-constexpr uint32_t MIN_CN_CHAR_UNICODE_VALUE = 0x4E00u;
-constexpr uint32_t MAX_CN_CHAR_UNICODE_VALUE = 0x9FA5u;
-
-enum class pysm : uint8_t {
-    nop,
-    b, c, d, f, g, h, j, k, l, m, n, p, q, r, s, t, w, x, y, z,
-    ch, sh, zh
-};
-
-enum class pyym : uint8_t {
-    nop,
-    a, ai, an, ang, ao,
-    e, ei, en, eng, er,
-    g,
-    i, ia, ian, iang, iao, ie, in, ing, iong, iu,
-    m, n, ng,
-    o, ong, ou,
-    u, ua, uai, uan, uang, ue, ui, un, uo,
-    v, ve,
-    ê
-};
-
-struct PinYin {
-    pysm sm;
-    pyym ym;
-};
-
-struct HanZiInfo {
-    uint8_t  MultiCount;
-    uint16_t MultiIndex;
-    PinYin   MultiTone;
-};
-
-using PinYin2 = PinYin[2];
-using PinYin3 = PinYin[3];
-using PinYin4 = PinYin[4];
-using PinYin5 = PinYin[5];
-using PinYin6 = PinYin[6];
-using PinYin7 = PinYin[7];
-using PinYin8 = PinYin[8];
-using PinYin9 = PinYin[9];
-
-constexpr const char* kPinYinSm[] = {
-    "", "b", "c", "d", "f", "g", "h", "j", "k", "l", "m", "n",
-    "p", "q", "r", "s", "t", "w", "x", "y", "z", "ch", "sh", "zh"
-};
-
-constexpr const char* kPinYinYm[] = {
-    "", "a", "ai", "an", "ang", "ao",
-    "e", "ei", "en", "eng", "er",
-    "g",
-    "i", "ia", "ian", "iang", "iao", "ie", "in", "ing", "iong", "iu",
-    "m", "n", "ng",
-    "o", "ong", "ou",
-    "u", "ua", "uai", "uan", "uang", "ue", "ui", "un", "uo",
-    "v", "ve",
-    "e" // 将罕见韵母 ê 归一化为 ASCII 'e'，便于键盘直接键入匹配
-};
-
-#include "ide_pinyin_data.inl"
-
-const PinYin* lookup_hanzi_pinyins(uint32_t cp, uint8_t& out_count) noexcept {
-    out_count = 0u;
-    if (cp < MIN_CN_CHAR_UNICODE_VALUE || cp > MAX_CN_CHAR_UNICODE_VALUE) return nullptr;
-    const auto& info = all_pinyin[cp - MIN_CN_CHAR_UNICODE_VALUE];
-    if (info.MultiCount == 0u) return nullptr;
-    if (info.MultiCount == 1u) {
-        out_count = 1u;
-        return &info.MultiTone;
-    }
-    const uint16_t idx = info.MultiIndex;
-    switch (info.MultiCount) {
-        case 2u: if (idx < s_pinyin2_cout) { out_count = 2u; return s_pinyin2[idx]; } break;
-        case 3u: if (idx < s_pinyin3_cout) { out_count = 3u; return s_pinyin3[idx]; } break;
-        case 4u: if (idx < s_pinyin4_cout) { out_count = 4u; return s_pinyin4[idx]; } break;
-        case 5u: if (idx < s_pinyin5_cout) { out_count = 5u; return s_pinyin5[idx]; } break;
-        case 6u: if (idx < s_pinyin6_cout) { out_count = 6u; return s_pinyin6[idx]; } break;
-        case 7u: if (idx < s_pinyin7_cout) { out_count = 7u; return s_pinyin7[idx]; } break;
-        case 8u: if (idx < s_pinyin8_cout) { out_count = 8u; return s_pinyin8[idx]; } break;
-        default: break;
-    }
-    return nullptr;
-}
+using pinyin_data::PinYin;
+using pinyin_data::kPinYinSm;
+using pinyin_data::kPinYinYm;
+using pinyin_data::lookup_hanzi_pinyins;
 
 std::string format_syllable(const PinYin& py) {
     std::string s = kPinYinSm[static_cast<uint8_t>(py.sm)];

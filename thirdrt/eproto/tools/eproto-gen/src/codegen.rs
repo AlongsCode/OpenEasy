@@ -1,4 +1,4 @@
-//! 将解析后的 `ProtoFile` AST 生成规范 OpenEasy e26 源码：
+//! 将解析后的 `ProtoFile` AST 生成规范 OpenEasy Easy 源码：
 //! - `<stem>.type.ez`：自定义数据类型（带 `@PB包名`、`@字段号` 与必要的 `@PB类型`）
 //! - `<stem>.const.ez`：枚举常量表（若存在 `enum`）
 //! - `<stem>_service.ez`：gRPC 声明式服务骨架（若存在 `service`/`rpc`，带 `@gRPC服务`、`@gRPC方法`、`@异步`）

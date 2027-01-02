@@ -18,8 +18,8 @@
 ### 外部贡献者（Fork 流程）
 
 ```bash
-# 1. Fork 本仓库后克隆到本地（带上 AlGUI 子模块）
-git clone --recursive https://github.com/<你的用户名>/OpenEasy.git
+# 1. Fork 本仓库后克隆到本地（ide_algui/algui/ 已通过 git subtree 直接合入，无需 --recursive）
+git clone https://github.com/<你的用户名>/OpenEasy.git
 cd OpenEasy
 
 # 2. 添加上游仓库并同步 develop
@@ -94,7 +94,7 @@ cmake --build ide_algui/build-x64 --target easy_ide_algui easy_ide_core_test
 
 ### 4. 修改或新增支持库（`thirdrt/`）
 
-- 仓库内置支持库统一放在 `thirdrt/<库名>/`，并在 [scripts/thirdrt.json](scripts/thirdrt.json) 里登记；开发方式参考 [edk/README.md](edk/README.md)（C++）、[edk/rust/README.md](edk/rust/README.md)（Rust）或 [edk/java/README.md](edk/java/README.md)（Java/Kotlin）。
+- 仓库内置支持库统一放在 `thirdrt/<库名>/`，并在 [scripts/thirdrt.json](scripts/thirdrt.json) 里登记；开发方式参考 [edk/README.md](edk/README.md)（C++23）、[edk/rust/README.md](edk/rust/README.md)（Rust）、[edk/java/README.md](edk/java/README.md)（Java/Kotlin）或 [edk/easy/README.md](edk/easy/README.md)（纯 Easy 易语言）。
 - 单独编译指定库（在对应位宽的 VS 开发者终端中运行）：
 
 ```powershell
@@ -102,7 +102,21 @@ cmake --build ide_algui/build-x64 --target easy_ide_algui easy_ide_core_test
 .\scripts\sync-bin.ps1
 ```
 
-- 如果你想开发独立的第三方支持库供大家通过包管理器安装，也可以单独建库并使用 `edk/` 下的 `fne-scaffold` 生成工程，再向发布索引提交收录申请。
+- 如果你想开发独立的第三方支持库供大家通过包管理器安装，也可以单独建库并使用 `edk/` 下的 `fne-scaffold` 生成工程（或基于 `edk/easy/` 编写纯 Easy 支持库），再向发布索引提交收录申请。
+
+### 5. 只改移动端原生运行时（`mobile_rt/`，实验性）
+
+移动端原生编译链（Android Jetpack Compose / HarmonyOS ArkUI + Rust `MiniERT`）与桌面 `easycl`/`ert` 解耦，详见 [docs/移动原生开发手册.md](docs/移动原生开发手册.md) 与 [docs/移动支持库SDK开发指南.md](docs/移动支持库SDK开发指南.md)：
+
+```powershell
+# 构建 openeasy-mobilec / openeasy-bindgen release 工具并同步到 bin/
+.\scripts\sync-bin.ps1 -BuildMobileTools
+
+# 运行移动端编译器 / 绑定生成器 / MiniERT Rust 单元测试
+cargo test --manifest-path mobile_rt/compiler/Cargo.toml
+cargo test --manifest-path mobile_rt/bindgen/Cargo.toml
+cargo test --manifest-path mobile_rt/miniert/Cargo.toml
+```
 
 ---
 
@@ -111,14 +125,16 @@ cmake --build ide_algui/build-x64 --target easy_ide_algui easy_ide_core_test
 这几个地方容易踩坑，改代码前留意一下：
 
 1. **改动 `edk/` 的 SDK 或 ABI**  
-   C++ 侧的 `edk/include/edk/abi.hpp` 与 Rust 侧的 `edk/rust/crates/edk-abi/src/lib.rs` 需要保持结构体布局对齐。改完 `edk/` 后请运行 `.\scripts\sync-edk.ps1` 同步脚手架模板，不要只改生成目录里的副本。
+   C++ 侧的 `edk/include/edk/abi.hpp`、Rust 侧的 `edk/rust/crates/edk-abi/src/lib.rs`、纯 Easy 侧的 `edk/easy/src/edk_abi_consts.const.ez` / `edk/easy/src/edk_abi_types.type.ez` 以及移动端 `mobile_rt/miniert/` 需要保持结构体字节布局与常量定义一致。改完 `edk/` 后请运行 `.\scripts\sync-edk.ps1` 同步脚手架模板，不要只改生成目录里的副本。
 2. **改动 `ide_algui/algui/`（上游界面库）**  
-   `ide_algui/algui/` 是上游 [AlGUI](https://github.com/AlongsCode/AlGUI) 的 git submodule，只放通用 GUI 引擎代码。易镜 IDE 自己的功能请写在 `ide_algui/app/` 或 `ide_algui/fne_bridge/`。如果确实要改 AlGUI 本身，请先去 AlGUI 仓库提 PR，合入后再在这边更新子模块引用。
-3. **关于 `ToBeDel/`（旧版 `krnln.fne`）**  
+   `ide_algui/algui/` 是上游 [AlGUI](https://github.com/AlongsCode/AlGUI) 通过 **git subtree** 直接合入并跟踪在本仓库的通用 GUI 引擎代码（不存在 `.gitmodules`）。易镜 IDE 自己的功能请写在 `ide_algui/app/` 或 `ide_algui/fne_bridge/`；不要把 IDE 专属逻辑写进 `ide_algui/algui/`。如果确实要改 AlGUI 通用能力，请保持与上游接口一致，便于后续通过 `git subtree` 同步。
+3. **关于 `mobile_rt/`（实验性移动原生链）**  
+   `mobile_rt/spec/` 中的规范定义需与 `mobile_rt/compiler/`、`mobile_rt/sdk/` 及移动端运行时保持同步；改动移动原生链时请勿影响桌面 `easycl`/`ert` 默认构建。
+4. **关于 `ToBeDel/`（旧版 `krnln.fne`）**  
    仅用于 `tools/easy_migrate/` 迁移老 `.e` 工程，ERT 运行时、正常编译流程和新建工程都不要依赖它。
-4. **不要提交本地产物和敏感信息**  
-   `bin/`、`dist/`、`build*/`、`target/`、`out*/`、预编译的 glibc sysroot 或第三方闭源二进制文件、以及任何本地测试用的 API Key / Token 都不要提交进仓库。
-5. **保持改动聚焦、代码好读**  
+5. **不要提交本地产物和敏感信息**  
+   `bin/`、`dist/`、`build*/`、`target/`、`out*/`、本地准备的 `/tools/linux-x64-glibc-sysroot/`（已通过 `.gitignore` 忽略，准备方式见 [scripts/linux-gui-sysroot.sh](scripts/linux-gui-sysroot.sh)）或第三方闭源二进制文件、以及任何本地测试用的 API Key / Token 都不要提交进仓库。
+6. **保持改动聚焦、代码好读**  
    一个 PR 尽量只做一件事，少把无关格式化混进功能改动里；注释写清意图或边界条件就行，不用给显而易见的代码堆长篇大论。
 
 ---
@@ -161,10 +177,10 @@ python -X utf8 scripts/test_matrix.py
 
 向本仓库提交 PR，即表示你同意所提交的改动按对应目录的开源协议发布（详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）：
 
-- `ide_algui/app/`、`easycl/`、`eobjparse/`、`easy_lang/`、`easy_libmeta/`、`tools/`：**GPL-3.0**
-- `ert/`、`thirdrt/`：**MPL-2.0**
-- `edk/`：**Apache-2.0**
-- `ide_algui/algui/`：**MIT**（上游 AlGUI 仓库）
+- `ide_algui/app/`、`ide_algui/fne_bridge/`、`ide_algui/CMakeLists.txt`、`easycl/`、`eobjparse/`、`easy_lang/`、`easy_libmeta/`、`mobile_rt/compiler/`、`mobile_rt/bindgen/`、`mobile_rt/spec/`、`mobile_rt/scripts/`、`tools/`、`scripts/`：**GPL-3.0**
+- `ert/`、`thirdrt/`、`mobile_rt/miniert/`、`mobile_rt/edk_bridge/`、`mobile_rt/android/`、`mobile_rt/harmony/`：**MPL-2.0**
+- `edk/`（含 C++23 `edk/include/`、Rust `edk/rust/`、Java / Kotlin `edk/java/`、纯 Easy 易语言 `edk/easy/`）、`mobile_rt/sdk/`、`mobile_rt/examples/`：**Apache-2.0**
+- `ide_algui/algui/`：**MIT**（上游 AlGUI 仓库，通过 git subtree 合入）
 
 如果 PR 中引入了新的第三方源码依赖，请确认许可证与所在目录兼容，并在根目录 [NOTICE](NOTICE) 中补充版权和协议信息；请勿合入来源不明或存在版权争议的逆向、闭源资源。
 

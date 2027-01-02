@@ -1,0 +1,27 @@
+.版本 2
+' 块 1：前缀 ! / 非 / =真 / =假 与 且 组合
+.条件判断开始 (ANDROID=真 且 !LINUX 且 非 调试版)
+    分支一 ＝ “android-unified”
+.条件判断 (!ANDROID 且 ANDROID=假 且 非 LINUX)
+    分支一 ＝ “non-android-unified”
+.条件默认
+    分支一 ＝ “unexpected-1”
+.条件判断结束
+
+' 块 2：全角 ！否定、双重否定 !!、括号分组与 且 / 或 组合
+.条件判断开始 (！(ANDROID 或 LINUX) 且 (64位=真 或 发布版=真))
+    分支二 ＝ “non-android-fullwidth-not”
+.条件判断 (!!ANDROID 且 非 (LINUX 或 调试版))
+    分支二 ＝ “android-double-not-paren”
+.条件默认
+    分支二 ＝ “unexpected-2”
+.条件判断结束
+
+' 块 3：以“非”开头的宏名（非常量）边界保护，不得误切分为“非”+“常量”
+.条件判断开始 (非常量)
+    边界校验 ＝ “broken-fei-split”
+.条件判断 (非常量=假 且 非 非常量 且 !非常量 且 ！非常量)
+    边界校验 ＝ “fei-ident-intact”
+.条件默认
+    边界校验 ＝ “unexpected-3”
+.条件判断结束

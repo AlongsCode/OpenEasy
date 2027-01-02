@@ -1,9 +1,32 @@
 cmake_minimum_required(VERSION 3.20)
+if(POLICY CMP0091)
+  cmake_policy(SET CMP0091 NEW)
+endif()
 project(EasyLibView VERSION 1.0.0 LANGUAGES CXX C)
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/EasyCompilerOptions.cmake")
+
+easy_set_cxx_standard(20)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  easy_enable_static_msvc_runtime()
+  if(NOT TARGET algui AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../ide_algui/algui/CMakeLists.txt")
+    set(ALGUI_BACKEND d2d CACHE STRING "" FORCE)
+    set(ALGUI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(ALGUI_BUILD_DEMO OFF CACHE BOOL "" FORCE)
+    set(ALGUI_BUILD_DECL OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../ide_algui/algui" "${CMAKE_CURRENT_BINARY_DIR}/algui" EXCLUDE_FROM_ALL)
+  endif()
+endif()
+
+if(NOT TARGET eobjparse::eobjparse)
+  set(EOBJPARSE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../eobjparse" "${CMAKE_CURRENT_BINARY_DIR}/eobjparse")
+endif()
+if(NOT TARGET easy_libmeta::easy_libmeta)
+  set(EASY_LIBMETA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../easy_libmeta" "${CMAKE_CURRENT_BINARY_DIR}/easy_libmeta")
+endif()
 
 # Core inspection (.fne/.fnl sandbox + lib.meta.json + .ec static module parser + Win32 assoc)
 add_library(easy_libview_core STATIC
@@ -21,20 +44,40 @@ target_link_libraries(easy_libview_core PUBLIC
   easy_libmeta::easy_libmeta
   eobjparse::eobjparse
 )
+easy_apply_target_compiler_options(easy_libview_core
+  EHSC
+  ZC_CPLUSPLUS
+  WIN32_COMMON
+  WIN32_UNICODE
+  WIN10
+)
 if(WIN32)
   target_link_libraries(easy_libview_core PUBLIC comdlg32 shell32 advapi32)
 endif()
 
-# Flagship AlGUI Showcase Desktop Executable (bin/EasyLibView.exe)
+# EasyLibView 桌面图形查看器 (bin/EasyLibView.exe)
 if(TARGET algui)
   add_executable(easy_libview WIN32
     main.cpp
+    libview_ui_theme.cpp
     libview_ui.cpp
+    libview_ui_tree.cpp
+    libview_ui_actions.cpp
     libview_ui_draw.cpp
+    libview_ui_draw_lib_deps.cpp
+    libview_ui_draw_lib_items.cpp
     libview_ui_ec_draw.cpp
+    libview_ui_ec_items.cpp
   )
   set_target_properties(easy_libview PROPERTIES OUTPUT_NAME "EasyLibView")
   target_link_libraries(easy_libview PRIVATE easy_libview_core algui)
+  easy_apply_target_compiler_options(easy_libview
+    EHSC
+    ZC_CPLUSPLUS
+    WIN32_COMMON
+    WIN32_UNICODE
+    WIN10
+  )
   if(WIN32)
     target_link_libraries(easy_libview PRIVATE shell32 comdlg32)
     set(_lv_brand "${CMAKE_CURRENT_SOURCE_DIR}/../../branding")
@@ -59,3 +102,10 @@ endif()
 # Unit & live 32/64-bit sandbox + .ec module integration tests
 add_executable(easy_libview_test libview_test.cpp)
 target_link_libraries(easy_libview_test PRIVATE easy_libview_core)
+easy_apply_target_compiler_options(easy_libview_test
+  EHSC
+  ZC_CPLUSPLUS
+  WIN32_COMMON
+  WIN32_UNICODE
+  WIN10
+)

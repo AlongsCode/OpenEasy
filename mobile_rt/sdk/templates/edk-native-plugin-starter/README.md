@@ -57,7 +57,7 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 ## 三、在 OpenEasy 移动应用中运行时动态加载
 
-将编译好的 `libopeneasy_edk_plugin_starter.so` 打包进 Android `src/main/jniLibs/<abi>/`（或 HarmonyOS `libs/<abi>/`）后，即可在 `e26` 源码中通过 `MiniErtNative` 动态加载与调用（无需重新编译 `libopeneasy_miniert.so`）：
+将编译好的 `libopeneasy_edk_plugin_starter.so` 打包进 Android `src/main/jniLibs/<abi>/`（或 HarmonyOS `libs/<abi>/`）后，即可在 Easy 源码中通过 `MiniErtNative` 动态加载与调用（无需重新编译 `libopeneasy_miniert.so`）：
 
 ```e
 .子程序 调用社区EDK插件

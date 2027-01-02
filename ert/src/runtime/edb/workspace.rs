@@ -221,12 +221,14 @@ pub fn with_workspace<R>(f: impl FnOnce(&mut Workspace) -> R) -> R {
     f(&mut guard)
 }
 
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 #[derive(Debug, PartialEq)]
 pub(super) enum DbLockError {
     Busy,
     Status(i32),
 }
 
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 pub(crate) enum LockTarget {
     Database,
     RecordCount,
@@ -234,6 +236,7 @@ pub(crate) enum LockTarget {
 }
 
 impl LockTarget {
+    #[cfg_attr(feature = "win32-provider", allow(dead_code))]
     pub(super) fn range(&self, db: &Database) -> Result<(u64, u64), i32> {
         match *self {
             Self::Database => Ok((0x7fff_f000, 1)),
@@ -246,6 +249,7 @@ impl LockTarget {
 
 /// Pin the original table by workspace ID. Closing it cancels a waiter, and
 /// selecting another table during a wait never redirects the outstanding lock.
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 pub(crate) fn lock_current(targets: impl IntoIterator<Item = LockTarget>) -> bool {
     let selected = with_workspace(|ws| {
         if let Some(db) = ws.cur_db() {

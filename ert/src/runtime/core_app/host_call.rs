@@ -3,6 +3,7 @@
 //! still use the normal non-returning path.
 
 use super::{heap::clone_text_bytes, krnl_free};
+use crate::runtime::ffi_guard::guard_or;
 use edk::abi::ErrorInfoData;
 use std::cell::Cell;
 
@@ -14,18 +15,22 @@ thread_local! {
 /// Re-entry must not overwrite the caller's error or transfer its ownership.
 #[no_mangle]
 pub extern "C" fn krnl_BeginHostCall() -> i32 {
-    CALL.with(|slot| {
-        if slot.get().is_some() {
-            return 0;
-        }
-        slot.set(Some(ErrorInfoData::zeroed()));
-        1
+    guard_or(0, || {
+        CALL.with(|slot| {
+            if slot.get().is_some() {
+                return 0;
+            }
+            slot.set(Some(ErrorInfoData::zeroed()));
+            1
+        })
     })
 }
 
 #[no_mangle]
 pub extern "C" fn krnl_HostErrorPending() -> i32 {
-    CALL.with(|slot| i32::from(slot.get().is_some_and(|e| e.code != 0)))
+    guard_or(0, || {
+        CALL.with(|slot| i32::from(slot.get().is_some_and(|e| e.code != 0)))
+    })
 }
 
 /// The generated code checks this state before using a failed operation's
@@ -63,17 +68,19 @@ pub(super) fn record(text: &str, code: i32, method: u32, offset: u32) -> bool {
 /// its strings (krnl_MFree). A null destination discards the failure.
 #[no_mangle]
 pub unsafe extern "C" fn krnl_EndHostCall(out: *mut ErrorInfoData) -> i32 {
-    let Some(error) = CALL.with(Cell::take).filter(|e| e.code != 0) else {
-        return 0;
-    };
-    if out.is_null() {
-        krnl_free(error.msg.cast());
-        krnl_free(error.source.cast());
-        krnl_free(error.trace.cast());
-    } else {
-        unsafe { out.write_unaligned(error) };
-    }
-    1
+    guard_or(0, || {
+        let Some(error) = CALL.with(Cell::take).filter(|e| e.code != 0) else {
+            return 0;
+        };
+        if out.is_null() {
+            krnl_free(error.msg.cast());
+            krnl_free(error.source.cast());
+            krnl_free(error.trace.cast());
+        } else {
+            unsafe { out.write_unaligned(error) };
+        }
+        1
+    })
 }
 
 #[cfg(test)]

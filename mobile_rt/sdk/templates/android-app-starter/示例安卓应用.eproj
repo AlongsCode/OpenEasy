@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "示例安卓应用",
   "version": "1.0.0.0",
   "target": "AndroidApp",
@@ -18,6 +18,6 @@
   "metadata": {
     "displayTarget": "安卓原生程序 (实验性)",
     "experimental": true,
-    "description": "OpenEasy e26 安卓原生程序 (实验性) 起步模板（Jetpack Compose + Pulsr 液态玻璃 + Rust MiniERT）"
+    "description": "OpenEasy 安卓原生程序 (实验性) 起步模板（Jetpack Compose + 毛玻璃组件库 + Rust MiniERT）"
   }
 }

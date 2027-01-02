@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
 /**
- * OpenEasy Pulsr-Inspired Liquid Glass Design System Palette.
+ * OpenEasy Frosted Glass Design System Palette.
  *
  * Dual-mode architecture:
  * - Warm Porcelain Alabaster (`#F2F1EE`, default Light)
@@ -228,7 +228,7 @@ val EThemeColors: ELabPalette
     get() = LocalETheme.current
 
 /**
- * Specular vertical-gradient liquid glass rim border.
+ * Specular vertical-gradient frosted glass rim border.
  */
 @Composable
 fun eGlassRimBorder(
@@ -259,7 +259,7 @@ fun eScoreAccentColor(score: Int): Color = when {
 }
 
 /**
- * OpenEasy Liquid Glass Material 3 root theme provider.
+ * OpenEasy frosted glass Material 3 root theme provider.
  */
 @Composable
 fun E易镜主题(

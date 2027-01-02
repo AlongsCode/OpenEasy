@@ -27,7 +27,7 @@ cxxopts::Options MakeParser(bool linuxTarget = false, bool hasDestPositional = f
     parser.add_options()
         ("command", "命令：compile / check / doctor / export-ez / dump / info / version",
          cxxopts::value<std::string>()->default_value(""))
-        ("source", "源文件（.e）、e26 工程清单（.eproj）或 e26 工程目录", cxxopts::value<std::string>()->default_value(""))
+        ("source", "源文件（.e）、Easy 工程清单（.eproj）或 Easy 工程目录", cxxopts::value<std::string>()->default_value(""))
         ("dest", "导出目标路径（export-ez：.eproj 文件或目录）", cxxopts::value<std::string>()->default_value(""))
         ("source-origin", "编译内存快照时的原工程路径，用于解析相对依赖",
          cxxopts::value<std::string>()->default_value(""))
@@ -247,7 +247,7 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
                                                        "dump / info / ast / refs / scan / reach / merge / version / help）"));
     if (line.command != Command::Version && line.command != Command::Doctor &&
         line.command != Command::Mcp && line.source.empty())
-        return std::unexpected(MakeError("C0003", "命令 " + line.commandText + " 需要源文件（.e）、.eproj 清单或 e26 工程目录"));
+        return std::unexpected(MakeError("C0003", "命令 " + line.commandText + " 需要源文件（.e）、.eproj 清单或 Easy 工程目录"));
     if (line.command == Command::ExportEz) {
         if (!destPositional.empty() && !line.output.empty())
             return std::unexpected(MakeError("C0001", "export-ez 不能同时指定位置输出路径和 -o"));
@@ -365,7 +365,7 @@ std::expected<CommandLine, Diagnostic> ParseCommandLine(
 }
 
 std::string UsageText(std::string_view topic) {
-    const std::string header = "easycl " + std::string(kVersion) + " —— OpenEasy 易语言 / e26 编译器\n\n";
+    const std::string header = "easycl " + std::string(kVersion) + " —— OpenEasy 易语言 / Easy 编译器\n\n";
     if (topic == "compile") {
         return header +
                "用法:\n"
@@ -420,7 +420,7 @@ std::string UsageText(std::string_view topic) {
                "  openeasy_doctor           诊断工具链与支持库就绪状态\n"
                "  openeasy_list_libraries   列出已安装支持库及是否自带 SKILL.md\n"
                "  openeasy_search_sdk       检索离线 lib.meta.json（命令/类型/方法/常量/扩展属性）并附带 relatedSkills\n"
-               "  openeasy_list_skills      列出通用 AI 技能（ai/skills）与支持库避坑技能（libs/*/SKILL.md）\n"
+               "  openeasy_list_skills      列出通用 AI 技能（ai/skills）与支持库配套技能（libs/*/SKILL.md）\n"
                "  openeasy_read_skill       读取完整 SKILL.md 文档（支持技能名或支持库短名）\n"
                "  openeasy_outline          读取工程结构大纲\n"
                "  openeasy_source           导出可读易语言源码\n"
@@ -444,7 +444,7 @@ std::string UsageText(std::string_view topic) {
                "用法:\n"
                "  easycl export-ez <file.e> <out.eproj|out_dir> [--toolchain <目录>] [--password <密码>]\n\n"
                "说明:\n"
-               "  将传统二进制 .e 工程导出为纯文本 UTF-8 e26 工程（*.eproj + *.ez 源码目录）。\n";
+               "  将传统二进制 .e 工程导出为纯文本 UTF-8 Easy 工程（*.eproj + *.ez 源码目录）。\n";
     }
     if (topic == "doctor") {
         return header +
@@ -459,10 +459,10 @@ std::string UsageText(std::string_view topic) {
            "  easycl help <command>                  查看指定子命令详细帮助（如 easycl help compile / easycl mcp --help）\n\n"
            "核心命令:\n"
            "  compile   <工程> -o <输出> [目标选项]  按目标架构编译（exe/dll/ec/epk/so/aar/lib/a）\n"
-           "  check     <工程> [选项]                校验归档/e26 工程与语义类型\n"
+           "  check     <工程> [选项]                校验归档/Easy 工程与语义类型\n"
            "  doctor    [--toolchain <目录>]         诊断安装目录、支持库与各平台编译工具链状态\n"
            "  mcp       [--toolchain <目录>]         启动标准 stdio MCP 服务端（供外部 AI 工具接入）\n"
-           "  export-ez <file.e> <out.eproj|dir>     将二进制 .e 工程导出为纯文本 e26 工程\n"
+           "  export-ez <file.e> <out.eproj|dir>     将二进制 .e 工程导出为纯文本 Easy 工程\n"
            "  version                                打印编译器版本\n\n"
            "源码阅读与分析命令（支持 --merge-modules 合并 .ec 模块真实声明）:\n"
            "  outline   <工程> [--json]              输出工程大纲（程序集/类/子程序/窗体/声明）\n"

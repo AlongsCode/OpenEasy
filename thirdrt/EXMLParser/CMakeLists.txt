@@ -18,9 +18,15 @@ file(GLOB real_commands CONFIGURE_DEPENDS "commands/fn*.cpp")
 file(GLOB placeholder_commands CONFIGURE_DEPENDS "commands/edk_EXMLParser_cmd_*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
+set(exml_core
+    exml_engine.cpp
+    exml_query.cpp
+    exml_mutate.cpp
+)
+
 add_library(edk_dynamic SHARED
     library.cpp
-    exml_engine.cpp
+    ${exml_core}
     ${real_commands}
     ${placeholder_commands}
     ${records}
@@ -41,7 +47,7 @@ endif()
 
 add_library(edk_static STATIC
     library.cpp
-    exml_engine.cpp
+    ${exml_core}
     ${real_commands}
 )
 target_compile_definitions(edk_static PRIVATE __E_STATIC_LIB)

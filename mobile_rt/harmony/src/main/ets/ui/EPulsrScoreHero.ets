@@ -4,17 +4,17 @@
  * 1:1 API & visual isomorphic to Android `:ui` `E呼吸光晕评分` / `EPulsrScoreHero`:
  * - ArkUI Canvas 2D organic luminous breathing aura orb with 3 layered flowing silk ribbons
  * - Airy thin-weight 58fp score numeral with smooth ease-out count-up animation
- * - Two side-by-side Liquid Glass metric capsules with animated Canvas progress rings
+ * - Two side-by-side frosted glass metric capsules with animated Canvas progress rings
  */
 
-import { ELiquidGlassCard } from './ELiquidGlassCard';
+import { E毛玻璃卡片 } from './EFrostedCard';
 import { E主题色板, eScoreAccentColor, 取当前主题色板, 颜色到CanvasRGBA } from './ETheme';
 
 /**
- * 内部双列液态玻璃指标胶囊（含 34vp Canvas 进度环）
+ * 内部双列毛玻璃指标胶囊（含 34vp Canvas 进度环）
  */
 @Component
-struct ELiquidGlassMetricPill {
+struct EFrostedMetricPill {
   @Prop 主题: E主题色板 = 取当前主题色板();
   @Prop 指标名: string = '';
   @Prop @Watch('重绘进度环') 指标值: number = 0;
@@ -66,7 +66,7 @@ struct ELiquidGlassMetricPill {
   }
 
   build(): void {
-    ELiquidGlassCard({
+    E毛玻璃卡片({
       主题: this.主题,
       圆角: 999,
       内边距: 0,
@@ -372,11 +372,11 @@ export struct EPulsrScoreHero {
         .alignItems(VerticalAlign.Center)
       }
 
-      // 左右并排液态玻璃指标胶囊
+      // 左右并排毛玻璃指标胶囊
       if (this.是否显示双指标胶囊()) {
         Row({ space: 12 }) {
           Column() {
-            ELiquidGlassMetricPill({
+            EFrostedMetricPill({
               主题: this.主题,
               指标名: this.左指标名,
               指标值: this.左指标值,
@@ -389,7 +389,7 @@ export struct EPulsrScoreHero {
           .layoutWeight(1)
 
           Column() {
-            ELiquidGlassMetricPill({
+            EFrostedMetricPill({
               主题: this.主题,
               指标名: this.右指标名,
               指标值: this.右指标值,

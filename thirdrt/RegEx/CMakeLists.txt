@@ -15,7 +15,7 @@ set(EDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../edk/include" CACHE PATH "
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Vendored PCRE2 10.49 (8-bit + Unicode + SLJIT) compiled once with zero pcre2_*/_pcre2_*/sljit_* leaks
+# 内嵌 PCRE2 10.49（8-bit + Unicode + SLJIT），静态内部链接避免导出第三方符号
 add_library(edk_regex_pcre2 OBJECT
     "third_party/pcre2/edk_pcre2_bridge.c"
 )
@@ -31,11 +31,16 @@ set_target_properties(edk_regex_pcre2 PROPERTIES
     INTERPROCEDURAL_OPTIMIZATION OFF
 )
 
+set(core_sources
+    regex_core.cpp
+    regex_replace.cpp
+)
 file(GLOB commands CONFIGURE_DEPENDS "commands/*.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
 add_library(edk_dynamic SHARED
     library.cpp
+    ${core_sources}
     ${commands}
     ${records}
     $<TARGET_OBJECTS:edk_regex_pcre2>
@@ -56,6 +61,7 @@ endif()
 
 add_library(edk_static STATIC
     library.cpp
+    ${core_sources}
     ${commands}
     $<TARGET_OBJECTS:edk_regex_pcre2>
 )

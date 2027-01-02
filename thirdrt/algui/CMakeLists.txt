@@ -15,7 +15,18 @@ set(ALGUI_BUILD_DECL ON CACHE BOOL "" FORCE)
 set(ALGUI_BUILD_DEMO OFF CACHE BOOL "" FORCE)
 add_subdirectory(../../ide_algui/algui along EXCLUDE_FROM_ALL)
 
-add_library(algui_static STATIC library.cpp)
+set(ALGUI_BINDING_SOURCES
+  library.cpp
+  canvas_api.cpp
+  canvas_draw.cpp
+  canvas_objects.cpp
+  page_navigation.cpp
+  desktop_ext.cpp
+  desktop_tray_menu.cpp
+  desktop_subwindow.cpp
+)
+
+add_library(algui_static STATIC ${ALGUI_BINDING_SOURCES})
 if(ANDROID)
   # Compile the maintained bitmap/touch bridge with a dedicated application JNI namespace.
   set(host "${CMAKE_CURRENT_SOURCE_DIR}/../../ide_algui/algui/examples/mobile")
@@ -23,7 +34,10 @@ if(ANDROID)
   file(READ "${host}/android/android_host.cpp" bridge)
   string(REPLACE "Java_org_alongscode_algui_demo_" "Java_org_alongscode_openeasy_" bridge "${bridge}")
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/android_host.cpp" "${bridge}")
-  target_sources(algui_static PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/android_host.cpp")
+  target_sources(algui_static PRIVATE
+    android_scene.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/android_host.cpp"
+  )
   target_include_directories(algui_static PRIVATE "${host}/android" "${host}")
   target_compile_features(algui_static PRIVATE cxx_std_20)
   target_compile_definitions(algui_static PRIVATE __E_STATIC_LIB)
@@ -31,7 +45,7 @@ if(ANDROID)
   target_link_libraries(algui_static PRIVATE AlGUI::algui algui_yyjson)
   return()
 endif()
-add_library(algui_fne SHARED library.cpp)
+add_library(algui_fne SHARED ${ALGUI_BINDING_SOURCES})
 target_compile_definitions(algui_static PRIVATE __E_STATIC_LIB)
 foreach(t algui_fne algui_static)
   target_include_directories(${t} PRIVATE ../../edk/include)

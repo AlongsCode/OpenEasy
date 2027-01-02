@@ -100,7 +100,7 @@ void TestTextTypesAndNameIndex() {
     easyc::program::NameIndex index;
     index.Add(0x250130E8u, "i");
     CHECK(index.Find(0x250130E8u) && *index.Find(0x250130E8u) == "i");
-    CHECK(index.Find(0x000130E8u) && *index.Find(0x000130E8u) == "i");  // 低 24 位兜底
+    CHECK(index.Find(0x000130E8u) && *index.Find(0x000130E8u) == "i");  // 低 24 位回退
     CHECK(index.Find(0x12345678u) == nullptr);
 }
 
@@ -390,7 +390,7 @@ void TestSupportLibraries() {
     unk.guid = unkInfo.guid = "1111111122474f6ca841f0e224f4b620";
     CHECK(!project::ValidateInstalledLibrary(unk, unkInfo, &core).empty());
 
-    // 用量检查与 InspectSupportLibraries 端到端
+    // 用量检查与 InspectSupportLibraries 集成测试
     std::string detail;
     CHECK(!project::LibraryRequirementSatisfied(core, {700, 60, 400}, detail) && !detail.empty());
     CHECK(project::LibraryRequirementSatisfied(core, {600, 40, 300}, detail) && detail.empty());

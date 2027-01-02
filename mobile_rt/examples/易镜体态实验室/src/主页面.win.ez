@@ -1,7 +1,7 @@
 .版本 2
 .移动程序 易镜体态实验室, com.openeasy.mobile.posturelab
 .引用支持库 移动核心
-.引用支持库 液态玻璃界面
+.引用支持库 移动界面
 .引用支持库 移动标准库
 .引用支持库 MiniERT
 
@@ -48,11 +48,11 @@
 ' ==================== 生命周期与业务子程序 ====================
 
 .子程序 初始化
-#如果 平台 ＝ 安卓
+.条件判断开始 (安卓)
     平台标识 ＝ “Android 原生 Compose · JNI”
-#否则如果 平台 ＝ 鸿蒙
+.条件判断 (鸿蒙)
     平台标识 ＝ “HarmonyOS NEXT ArkUI · NAPI”
-#结束如果
+.条件判断结束
     重算评估 ()
     内核版本 ＝ MiniErtNative.取内核版本 ()
     报告指纹 ＝ EText.取文本左边 (MiniErtNative.原生SHA256 (“OpenEasy-PostureLab-Report-v1”), 16)

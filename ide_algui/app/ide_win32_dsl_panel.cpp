@@ -1,4 +1,5 @@
 #include "ide_app.hpp"
+#include "ide_designer_provider.hpp"
 #include "ide_core/ide_ez_project_io.hpp"
 
 #include <algui/algui_edit.h>
@@ -61,7 +62,7 @@ void style_dsl_btn(alg_widget btn, bool lt, bool primary) {
     alg_widget_set_style_number(btn, ALG_STYLE_PADDING_Y, 0.0f, ALG_STYLE_ANY_STATE);
 }
 
-void cancel_dsl_sync_timer(IdeApp& app, IdeApp::Win32DslPanel& d) {
+void cancel_dsl_sync_timer(IdeApp& app, Win32DslPanel& d) {
     if (d.sync_timer && app.engine) {
         alg_timer_cancel(app.engine, d.sync_timer);
         d.sync_timer = 0;
@@ -69,7 +70,9 @@ void cancel_dsl_sync_timer(IdeApp& app, IdeApp::Win32DslPanel& d) {
 }
 
 void prune_closed_dsl_panels(IdeApp& app) {
-    for (auto it = app.win32_dsl_panels.begin(); it != app.win32_dsl_panels.end(); ) {
+    auto* ds = find_designer_subsystem(app);
+    if (!ds) return;
+    for (auto it = ds->win32_dsl_panels.begin(); it != ds->win32_dsl_panels.end(); ) {
         const alg_widget pg = it->first;
         bool alive = (pg == app.form_page);
         if (!alive) {
@@ -81,15 +84,17 @@ void prune_closed_dsl_panels(IdeApp& app) {
             cancel_dsl_sync_timer(app, it->second);
             cancel_dsl_refresh_timer(app, pg);
             g_dsl_sync_meta.erase(pg);
-            it = app.win32_dsl_panels.erase(it);
+            it = ds->win32_dsl_panels.erase(it);
         } else {
             ++it;
         }
     }
 }
 
-IdeApp::Win32DslPanel* active_dsl_panel(IdeApp& app) {
+Win32DslPanel* active_dsl_panel(IdeApp& app) {
     prune_closed_dsl_panels(app);
+    auto* ds = find_designer_subsystem(app);
+    if (!ds) return nullptr;
     alg_widget page = app.form_page;
     const int32_t sel = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
     if (sel >= 0 && static_cast<size_t>(sel) < app.doc_list.size() &&
@@ -97,20 +102,22 @@ IdeApp::Win32DslPanel* active_dsl_panel(IdeApp& app) {
         app.doc_list[static_cast<size_t>(sel)].page != 0) {
         page = app.doc_list[static_cast<size_t>(sel)].page;
     }
-    auto it = app.win32_dsl_panels.find(page);
-    return it == app.win32_dsl_panels.end() ? nullptr : &it->second;
+    auto it = ds->win32_dsl_panels.find(page);
+    return it == ds->win32_dsl_panels.end() ? nullptr : &it->second;
 }
 
-IdeApp::Win32DslPanel* find_dsl_panel_by_widget(IdeApp& app, alg_widget w) {
-    for (auto& [_, d] : app.win32_dsl_panels) {
-        if (w == d.editor || w == d.btn_toggle || w == d.btn_apply || w == d.btn_revert || w == d.host) {
-            return &d;
+Win32DslPanel* find_dsl_panel_by_widget(IdeApp& app, alg_widget w) {
+    if (auto* ds = find_designer_subsystem(app)) {
+        for (auto& [_, d] : ds->win32_dsl_panels) {
+            if (w == d.editor || w == d.btn_toggle || w == d.btn_apply || w == d.btn_revert || w == d.host) {
+                return &d;
+            }
         }
     }
     return active_dsl_panel(app);
 }
 
-void update_dsl_status_ui(IdeApp& app, IdeApp::Win32DslPanel& d, const std::string& err_msg = {}, bool typing = false) {
+void update_dsl_status_ui(IdeApp& app, Win32DslPanel& d, const std::string& err_msg = {}, bool typing = false) {
     if (!d.status_lbl) return;
     const bool lt = app.light_theme;
     if (!err_msg.empty()) {
@@ -133,7 +140,7 @@ void update_dsl_status_ui(IdeApp& app, IdeApp::Win32DslPanel& d, const std::stri
     if (d.btn_revert) alg_widget_set_enabled(d.btn_revert, d.dirty ? 1 : 0);
 }
 
-void apply_dsl_collapse_layout(IdeApp& app, IdeApp::Win32DslPanel& d) {
+void apply_dsl_collapse_layout(IdeApp& app, Win32DslPanel& d) {
     if (!d.host) return;
     const bool exp = !d.collapsed;
     algui::layout_item(d.host).width(exp ? kDslExpandedW : kDslCollapsedW);
@@ -214,9 +221,9 @@ std::vector<core::Win32UnitPropList> collect_live_fne_props(IdeApp& app, size_t 
     return out;
 }
 
-void apply_editor_dsl_to_form(IdeApp& app, IdeApp::Win32DslPanel& d, bool silent_auto) {
+void apply_editor_dsl_to_form(IdeApp& app, Win32DslPanel& d, bool silent_auto) {
     if (!d.editor || !app.project_doc.loaded) return;
-    if (app.safe_view_only || app.debug_readonly) {
+    if (app.safe_view_only || is_debug_readonly(app)) {
         if (!silent_auto) show_ide_toast(app, "当前工程处于只读或调试状态，无法修改窗体源码", 1);
         return;
     }
@@ -357,7 +364,9 @@ void apply_editor_dsl_to_form(IdeApp& app, IdeApp::Win32DslPanel& d, bool silent
 void ALG_CALL dsl_auto_sync_cb(alg_engine, alg_timer tid, void* user) {
     auto* app = static_cast<IdeApp*>(user);
     if (!app) return;
-    for (auto& [_, d] : app->win32_dsl_panels) {
+    auto* ds = find_designer_subsystem(*app);
+    if (!ds) return;
+    for (auto& [_, d] : ds->win32_dsl_panels) {
         if (d.sync_timer == tid) {
             d.sync_timer = 0;
             if (d.dirty && !d.collapsed && active_dsl_panel(*app) == &d) {
@@ -368,7 +377,7 @@ void ALG_CALL dsl_auto_sync_cb(alg_engine, alg_timer tid, void* user) {
     }
 }
 
-void schedule_dsl_auto_sync(IdeApp& app, IdeApp::Win32DslPanel& d) {
+void schedule_dsl_auto_sync(IdeApp& app, Win32DslPanel& d) {
     cancel_dsl_sync_timer(app, d);
     if (!app.engine) return;
     // 500ms 防抖：类似 XAML 实时预览，输入停顿后自动应用有效改动，不拖慢打字
@@ -429,7 +438,7 @@ bool build_live_form_preview_and_props(IdeApp& app, size_t form_idx,
     return true;
 }
 
-void run_sync_win32_dsl_panel_now(IdeApp& app, IdeApp::Win32DslPanel& d, DslPanelSyncMeta& meta, bool force) {
+void run_sync_win32_dsl_panel_now(IdeApp& app, Win32DslPanel& d, DslPanelSyncMeta& meta, bool force) {
     if (!d.host || !d.editor || d.syncing) return;
     if ((d.collapsed || d.dirty) && !force) return;
 
@@ -482,7 +491,7 @@ void ALG_CALL dsl_refresh_debounce_cb(alg_engine, alg_timer tid, void* user) {
     run_sync_win32_dsl_panel_now(*app, *dp, it->second, false);
 }
 
-void style_single_dsl_panel(IdeApp& app, IdeApp::Win32DslPanel& d) {
+void style_single_dsl_panel(IdeApp& app, Win32DslPanel& d) {
     if (!d.host) return;
     const bool lt = app.light_theme;
     d.has_styled = true;
@@ -542,7 +551,9 @@ void style_single_dsl_panel(IdeApp& app, IdeApp::Win32DslPanel& d) {
 
 void refresh_win32_dsl_panel_theme(IdeApp& app) {
     prune_closed_dsl_panels(app);
-    for (auto& [_, d] : app.win32_dsl_panels) {
+    auto* ds = find_designer_subsystem(app);
+    if (!ds) return;
+    for (auto& [_, d] : ds->win32_dsl_panels) {
         style_single_dsl_panel(app, d);
     }
 }
@@ -551,10 +562,11 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
     if (!page || !parent_row) return;
     cancel_dsl_refresh_timer(app, page);
     g_dsl_sync_meta[page] = DslPanelSyncMeta{};
-    auto& d = app.win32_dsl_panels[page];
-    d = IdeApp::Win32DslPanel{};
+    auto& ds = ensure_designer_subsystem(app);
+    auto& d = ds.win32_dsl_panels[page];
+    d = Win32DslPanel{};
     d.page = page;
-    d.collapsed = app.win32_dsl_default_collapsed;
+    d.collapsed = ds.win32_dsl_default_collapsed;
 
     // 统一风格：源码侧栏占满设计页右侧（顶部与文档导航条对齐），和全平台面板保持一致
     auto host = algui::column(algui::Ui(parent_row)).gap(0.0f).padding(0.0f, 6.0f, 8.0f, 6.0f);
@@ -576,7 +588,7 @@ void mount_win32_dsl_panel(IdeApp& app, alg_widget page, alg_widget parent_row) 
         auto* p = find_dsl_panel_by_widget(a, w);
         if (!p) return;
         p->collapsed = !p->collapsed;
-        a.win32_dsl_default_collapsed = p->collapsed;
+        ensure_designer_subsystem(a).win32_dsl_default_collapsed = p->collapsed;
         a.general_settings.dsl_source_collapsed = p->collapsed;
         apply_dsl_collapse_layout(a, *p);
         if (!p->collapsed) {
@@ -689,29 +701,31 @@ void sync_win32_dsl_panel(IdeApp& app, bool force) {
                       active_designer(app).kind() == DesignerKind::Win32 &&
                       !app.project_doc.raw.resource.forms.empty();
     if (!show) {
-        for (auto& [pg, d] : app.win32_dsl_panels) {
-            cancel_dsl_sync_timer(app, d);
-            cancel_dsl_refresh_timer(app, pg);
-            if (auto mit = g_dsl_sync_meta.find(pg); mit != g_dsl_sync_meta.end()) {
-                mit->second.has_synced = false;
-                mit->second.last_form_id = 0;
-                mit->second.last_form_index = -1;
-                mit->second.last_content_rev = 0;
-            }
-            d.dirty = false;
-            if (!d.last_dsl.empty()) {
-                d.last_dsl.clear();
-                if (d.editor) {
-                    d.syncing = true;
-                    alg_widget_set_text(d.editor, "");
-                    d.syncing = false;
+        if (auto* ds = find_designer_subsystem(app)) {
+            for (auto& [pg, d] : ds->win32_dsl_panels) {
+                cancel_dsl_sync_timer(app, d);
+                cancel_dsl_refresh_timer(app, pg);
+                if (auto mit = g_dsl_sync_meta.find(pg); mit != g_dsl_sync_meta.end()) {
+                    mit->second.has_synced = false;
+                    mit->second.last_form_id = 0;
+                    mit->second.last_form_index = -1;
+                    mit->second.last_content_rev = 0;
                 }
-            }
-            if (d.host && alg_widget_is_visible(d.host) != 0) {
-                alg_widget_set_visible(d.host, 0);
-                if (d.page) {
-                    algui_layout_apply(d.page);
-                    alg_widget_invalidate(d.page);
+                d.dirty = false;
+                if (!d.last_dsl.empty()) {
+                    d.last_dsl.clear();
+                    if (d.editor) {
+                        d.syncing = true;
+                        alg_widget_set_text(d.editor, "");
+                        d.syncing = false;
+                    }
+                }
+                if (d.host && alg_widget_is_visible(d.host) != 0) {
+                    alg_widget_set_visible(d.host, 0);
+                    if (d.page) {
+                        algui_layout_apply(d.page);
+                        alg_widget_invalidate(d.page);
+                    }
                 }
             }
         }

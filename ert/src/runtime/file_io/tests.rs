@@ -153,7 +153,7 @@ fn ini_utf8_and_utf16le_roundtrip() {
 
 #[cfg(windows)]
 #[test]
-fn disk_sys_and_net_smoke() {
+fn disk_sys_and_net_basic() {
     assert!(disk::disk_space_kb(None, false) != 0);
     #[cfg(not(feature = "ert"))]
     {

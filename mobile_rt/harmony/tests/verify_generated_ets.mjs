@@ -7,7 +7,7 @@
  *
  * Validates:
  *   1. Strict ArkTS hygiene: ZERO `any`, ZERO `unknown`, ZERO `var` declarations.
- *   2. Pulsr Liquid Glass theme purity: ZERO hardcoded theme hex colors (`#F2F1EE`, `#0E0E10`, etc.);
+ *   2. Theme token purity: ZERO hardcoded theme hex colors (`#F2F1EE`, `#0E0E10`, etc.);
  *      pages must consume `E主题色板` / `this.当前主题()` tokens.
  *   3. Exact `@openeasy/mobile-rt` import contract: every named symbol imported from
  *      `@openeasy/mobile-rt` MUST exist in `mobile_rt/harmony/Index.ets`.

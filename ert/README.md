@@ -31,4 +31,4 @@ Windows 目标统一通过 `build.ps1` 开启 `+crt-static`；JSON 解析编入 
 
 - **运行目录**：正式运行返回可执行文件目录；Windows IDE 源码调试已保存工程时，`EASY_IDE_DEBUG_SOURCE` 将用户运行目录（`取运行目录`、`NRS_GET_EXE_PATH_STR`、`NAS_GET_PATH(UserExeDir)`）、进程当前目录（`SetCurrentDirectoryW`）以及默认 DLL 搜索目录（`SetDllDirectoryW` 与默认 `dll_search_path`）一并指向工程目录，执行文件名与 `SystemDir` 仍指实际程序。
 - **Unix 文件锁与时间**：Linux/macOS 使用 OFD 文件描述级锁隔离同进程句柄（缺 OFD 支持的内核/文件系统会打开失败）；本地时间走 `localtime_r`（`src/runtime/unix.c`），交叉编译通过 `CC_<target>` / `AR_<target>` 指定工具。
-- **原生窗口服务（通知 1050）**：Windows 通过 `edk/gui.hpp` 或 `edk::gui` 查询 Win32 薄封装（示例见 `examples/gui.rs`，回归见 `tests/gui_smoke.cpp`）；Linux 当前返回空。
+- **原生窗口服务（通知 1050）**：Windows 通过 `edk/gui.hpp` 或 `edk::gui` 查询 Win32 薄封装（示例见 `examples/gui.rs`，回归见 `tests/gui_basic_test.cpp`）；Linux 当前返回空。

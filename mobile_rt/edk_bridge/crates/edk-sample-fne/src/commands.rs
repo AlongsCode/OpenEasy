@@ -11,7 +11,53 @@ use core::slice;
 use crate::edk_abi::{
     MDataInf, LANG_UTF8, SDT_BIN_HEADER_BYTES, SDT_BIN_HEADER_MAGIC, SDT_INT, SDT_TEXT,
 };
-use crate::{host_lang_id, host_malloc, host_mfree, host_mrealloc, host_report_err_cstr, is_host_bound};
+use crate::{
+    catch_edk_cmd, host_lang_id, host_malloc, host_mfree, host_mrealloc, host_report_err_cstr,
+    is_host_bound,
+};
+
+/// RAII guard for a host-allocated buffer (`NRS_MALLOC` / `NRS_MREALLOC`) inside
+/// an EDK command body. Releases the buffer via `NRS_MFREE` on early return or
+/// panic unwind unless ownership is transferred via `into_raw`.
+struct HostBufGuard {
+    ptr: *mut u8,
+}
+
+impl HostBufGuard {
+    #[inline]
+    fn new(ptr: *mut u8) -> Self {
+        Self { ptr }
+    }
+
+    #[inline]
+    fn as_ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
+    #[inline]
+    fn replace(&mut self, next: *mut u8) {
+        self.ptr = next;
+    }
+
+    #[inline]
+    fn into_raw(mut self) -> *mut u8 {
+        let ptr = self.ptr;
+        self.ptr = ptr::null_mut();
+        ptr
+    }
+}
+
+impl Drop for HostBufGuard {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            let ptr = self.ptr;
+            self.ptr = ptr::null_mut();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                host_mfree(ptr);
+            }));
+        }
+    }
+}
 
 /// Initial deliberately tiny buffer capacity used by `edk_cmd_join_grow_text`
 /// so real calls exercise `NRS_MREALLOC` growth + zero-tail verification.
@@ -89,7 +135,7 @@ unsafe fn extract_text_arg<'a>(slot: MDataInf) -> Result<&'a str, &'static [u8]>
 /// On failure, frees `*buf` via `NRS_MFREE`, sets `*buf = null`, and reports
 /// the error via `NRS_RUNTIME_ERR`.
 unsafe fn grow_and_append(
-    buf: &mut *mut u8,
+    buf: &mut HostBufGuard,
     cap: &mut usize,
     len: &mut usize,
     bytes: &[u8],
@@ -98,8 +144,6 @@ unsafe fn grow_and_append(
         .checked_add(bytes.len())
         .and_then(|n| n.checked_add(1))
     else {
-        host_mfree(*buf);
-        *buf = ptr::null_mut();
         host_report_err_cstr(b"edk_cmd_join_grow_text: output length overflow\0");
         return Err(());
     };
@@ -117,31 +161,27 @@ unsafe fn grow_and_append(
             }
         }
 
-        let grown = host_mrealloc(*buf, new_cap);
+        let grown = host_mrealloc(buf.as_ptr(), new_cap);
         if grown.is_null() {
-            host_mfree(*buf);
-            *buf = ptr::null_mut();
             host_report_err_cstr(b"edk_cmd_join_grow_text: NRS_MREALLOC failed\0");
             return Err(());
         }
+        buf.replace(grown);
 
         // Enforce the ERT / MiniERT zero-tail contract on every realloc grow.
         let tail = slice::from_raw_parts(grown.add(old_cap), new_cap - old_cap);
         if tail.iter().any(|&b| b != 0) {
-            host_mfree(grown);
-            *buf = ptr::null_mut();
             host_report_err_cstr(
                 b"edk_cmd_join_grow_text: NRS_MREALLOC zero-tail contract violated\0",
             );
             return Err(());
         }
 
-        *buf = grown;
         *cap = new_cap;
     }
 
     if !bytes.is_empty() {
-        ptr::copy_nonoverlapping(bytes.as_ptr(), (*buf).add(*len), bytes.len());
+        ptr::copy_nonoverlapping(bytes.as_ptr(), buf.as_ptr().add(*len), bytes.len());
         *len += bytes.len();
     }
     Ok(())
@@ -166,56 +206,63 @@ pub unsafe extern "C" fn edk_cmd_reverse_utf8(
     arg_count: i32,
     arg_inf: *mut MDataInf,
 ) {
-    if ret_data.is_null() {
-        return;
-    }
-    ptr::write_unaligned(ret_data, MDataInf::zeroed());
+    catch_edk_cmd(
+        ret_data,
+        b"edk_cmd_reverse_utf8: internal panic caught at FFI boundary\0",
+        || {
+            if ret_data.is_null() {
+                return;
+            }
+            ptr::write_unaligned(ret_data, MDataInf::zeroed());
 
-    if !is_host_bound() {
-        return;
-    }
+            if !is_host_bound() {
+                return;
+            }
 
-    if arg_count != 1 || arg_inf.is_null() {
-        host_report_err_cstr(
-            b"edk_cmd_reverse_utf8: expected exactly 1 SDT_TEXT argument\0",
-        );
-        return;
-    }
+            if arg_count != 1 || arg_inf.is_null() {
+                host_report_err_cstr(
+                    b"edk_cmd_reverse_utf8: expected exactly 1 SDT_TEXT argument\0",
+                );
+                return;
+            }
 
-    let Some(arg0) = read_arg_slot(arg_inf, arg_count, 0) else {
-        host_report_err_cstr(b"edk_cmd_reverse_utf8: missing argument 0\0");
-        return;
-    };
-    let input = match extract_text_arg(arg0) {
-        Ok(s) => s,
-        Err(msg) => {
-            host_report_err_cstr(msg);
-            return;
-        }
-    };
+            let Some(arg0) = read_arg_slot(arg_inf, arg_count, 0) else {
+                host_report_err_cstr(b"edk_cmd_reverse_utf8: missing argument 0\0");
+                return;
+            };
+            let input = match extract_text_arg(arg0) {
+                Ok(s) => s,
+                Err(msg) => {
+                    host_report_err_cstr(msg);
+                    return;
+                }
+            };
 
-    // Reversing Unicode scalar values preserves total UTF-8 byte length exactly.
-    let Some(alloc_bytes) = input.len().checked_add(1) else {
-        host_report_err_cstr(b"edk_cmd_reverse_utf8: string length overflow\0");
-        return;
-    };
+            // Reversing Unicode scalar values preserves total UTF-8 byte length exactly.
+            let Some(alloc_bytes) = input.len().checked_add(1) else {
+                host_report_err_cstr(b"edk_cmd_reverse_utf8: string length overflow\0");
+                return;
+            };
 
-    let out_buf = host_malloc(alloc_bytes);
-    if out_buf.is_null() {
-        host_report_err_cstr(b"edk_cmd_reverse_utf8: NRS_MALLOC returned null\0");
-        return;
-    }
+            let out_ptr = host_malloc(alloc_bytes);
+            if out_ptr.is_null() {
+                host_report_err_cstr(b"edk_cmd_reverse_utf8: NRS_MALLOC returned null\0");
+                return;
+            }
+            let out_buf = HostBufGuard::new(out_ptr);
 
-    let mut cursor = 0usize;
-    let mut enc = [0u8; 4];
-    for ch in input.chars().rev() {
-        let bytes = ch.encode_utf8(&mut enc).as_bytes();
-        ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf.add(cursor), bytes.len());
-        cursor += bytes.len();
-    }
-    *out_buf.add(cursor) = 0;
+            let mut cursor = 0usize;
+            let mut enc = [0u8; 4];
+            for ch in input.chars().rev() {
+                let bytes = ch.encode_utf8(&mut enc).as_bytes();
+                ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf.as_ptr().add(cursor), bytes.len());
+                cursor += bytes.len();
+            }
+            *out_buf.as_ptr().add(cursor) = 0;
 
-    ptr::write_unaligned(ret_data, MDataInf::from_text(out_buf as *mut c_char));
+            ptr::write_unaligned(ret_data, MDataInf::from_text(out_buf.into_raw() as *mut c_char));
+        },
+    );
 }
 
 // ============================================================================
@@ -239,85 +286,95 @@ pub unsafe extern "C" fn edk_cmd_join_grow_text(
     arg_count: i32,
     arg_inf: *mut MDataInf,
 ) {
-    if ret_data.is_null() {
-        return;
-    }
-    ptr::write_unaligned(ret_data, MDataInf::zeroed());
-
-    if !is_host_bound() {
-        return;
-    }
-
-    if arg_count < 2 || arg_inf.is_null() {
-        host_report_err_cstr(
-            b"edk_cmd_join_grow_text: expected at least 2 SDT_TEXT arguments (separator, part1, ...)\0",
-        );
-        return;
-    }
-
-    let argc = arg_count as usize;
-
-    // Validate all arguments before allocating so malformed input cannot leak.
-    for idx in 0..argc {
-        let Some(slot) = read_arg_slot(arg_inf, arg_count, idx) else {
-            host_report_err_cstr(b"edk_cmd_join_grow_text: argument index out of range\0");
-            return;
-        };
-        if let Err(msg) = extract_text_arg(slot) {
-            host_report_err_cstr(msg);
-            return;
-        }
-    }
-
-    let sep = match read_arg_slot(arg_inf, arg_count, 0)
-        .ok_or(&b"edk_cmd_join_grow_text: missing separator\0"[..])
-        .and_then(|s| extract_text_arg(s))
-    {
-        Ok(s) => s,
-        Err(msg) => {
-            host_report_err_cstr(msg);
-            return;
-        }
-    };
-
-    let mut cap = JOIN_INITIAL_CAP;
-    let mut len = 0usize;
-    let mut buf = host_malloc(cap);
-    if buf.is_null() {
-        host_report_err_cstr(b"edk_cmd_join_grow_text: initial NRS_MALLOC failed\0");
-        return;
-    }
-
-    // Verify `NRS_MALLOC` zero-initialization guarantee on the initial block.
-    if slice::from_raw_parts(buf, cap).iter().any(|&b| b != 0) {
-        host_mfree(buf);
-        host_report_err_cstr(b"edk_cmd_join_grow_text: NRS_MALLOC buffer was not zeroed\0");
-        return;
-    }
-
-    for idx in 1..argc {
-        if idx > 1 && !sep.is_empty() && grow_and_append(&mut buf, &mut cap, &mut len, sep.as_bytes()).is_err() {
-            return;
-        }
-        let part = match read_arg_slot(arg_inf, arg_count, idx)
-            .ok_or(&b"edk_cmd_join_grow_text: missing part\0"[..])
-            .and_then(|s| extract_text_arg(s))
-        {
-            Ok(s) => s,
-            Err(msg) => {
-                host_mfree(buf);
-                host_report_err_cstr(msg);
+    catch_edk_cmd(
+        ret_data,
+        b"edk_cmd_join_grow_text: internal panic caught at FFI boundary\0",
+        || {
+            if ret_data.is_null() {
                 return;
             }
-        };
-        if grow_and_append(&mut buf, &mut cap, &mut len, part.as_bytes()).is_err() {
-            return;
-        }
-    }
+            ptr::write_unaligned(ret_data, MDataInf::zeroed());
 
-    // Ensure final NUL terminator is present.
-    *buf.add(len) = 0;
-    ptr::write_unaligned(ret_data, MDataInf::from_text(buf as *mut c_char));
+            if !is_host_bound() {
+                return;
+            }
+
+            if arg_count < 2 || arg_inf.is_null() {
+                host_report_err_cstr(
+                    b"edk_cmd_join_grow_text: expected at least 2 SDT_TEXT arguments (separator, part1, ...)\0",
+                );
+                return;
+            }
+
+            let argc = arg_count as usize;
+
+            // Validate all arguments before allocating so malformed input cannot leak.
+            for idx in 0..argc {
+                let Some(slot) = read_arg_slot(arg_inf, arg_count, idx) else {
+                    host_report_err_cstr(b"edk_cmd_join_grow_text: argument index out of range\0");
+                    return;
+                };
+                if let Err(msg) = extract_text_arg(slot) {
+                    host_report_err_cstr(msg);
+                    return;
+                }
+            }
+
+            let sep = match read_arg_slot(arg_inf, arg_count, 0)
+                .ok_or(&b"edk_cmd_join_grow_text: missing separator\0"[..])
+                .and_then(|s| extract_text_arg(s))
+            {
+                Ok(s) => s,
+                Err(msg) => {
+                    host_report_err_cstr(msg);
+                    return;
+                }
+            };
+
+            let mut cap = JOIN_INITIAL_CAP;
+            let mut len = 0usize;
+            let init_ptr = host_malloc(cap);
+            if init_ptr.is_null() {
+                host_report_err_cstr(b"edk_cmd_join_grow_text: initial NRS_MALLOC failed\0");
+                return;
+            }
+            let mut buf = HostBufGuard::new(init_ptr);
+
+            // Verify `NRS_MALLOC` zero-initialization guarantee on the initial block.
+            if slice::from_raw_parts(buf.as_ptr(), cap).iter().any(|&b| b != 0) {
+                host_report_err_cstr(
+                    b"edk_cmd_join_grow_text: NRS_MALLOC buffer was not zeroed\0",
+                );
+                return;
+            }
+
+            for idx in 1..argc {
+                if idx > 1
+                    && !sep.is_empty()
+                    && grow_and_append(&mut buf, &mut cap, &mut len, sep.as_bytes()).is_err()
+                {
+                    return;
+                }
+                let part = match read_arg_slot(arg_inf, arg_count, idx)
+                    .ok_or(&b"edk_cmd_join_grow_text: missing part\0"[..])
+                    .and_then(|s| extract_text_arg(s))
+                {
+                    Ok(s) => s,
+                    Err(msg) => {
+                        host_report_err_cstr(msg);
+                        return;
+                    }
+                };
+                if grow_and_append(&mut buf, &mut cap, &mut len, part.as_bytes()).is_err() {
+                    return;
+                }
+            }
+
+            // Ensure final NUL terminator is present.
+            *buf.as_ptr().add(len) = 0;
+            ptr::write_unaligned(ret_data, MDataInf::from_text(buf.into_raw() as *mut c_char));
+        },
+    );
 }
 
 // ============================================================================
@@ -343,98 +400,154 @@ pub unsafe extern "C" fn edk_cmd_pack_record_bin(
     arg_count: i32,
     arg_inf: *mut MDataInf,
 ) {
-    if ret_data.is_null() {
-        return;
-    }
-    ptr::write_unaligned(ret_data, MDataInf::zeroed());
+    catch_edk_cmd(
+        ret_data,
+        b"edk_cmd_pack_record_bin: internal panic caught at FFI boundary\0",
+        || {
+            if ret_data.is_null() {
+                return;
+            }
+            ptr::write_unaligned(ret_data, MDataInf::zeroed());
 
-    if !is_host_bound() {
-        return;
-    }
+            if !is_host_bound() {
+                return;
+            }
 
-    if arg_count != 2 || arg_inf.is_null() {
-        host_report_err_cstr(
-            b"edk_cmd_pack_record_bin: invalid arg count, expected 2 (tag: SDT_TEXT, score: SDT_INT)\0",
-        );
-        return;
-    }
+            if arg_count != 2 || arg_inf.is_null() {
+                host_report_err_cstr(
+                    b"edk_cmd_pack_record_bin: invalid arg count, expected 2 (tag: SDT_TEXT, score: SDT_INT)\0",
+                );
+                return;
+            }
 
-    let lang_id = host_lang_id();
-    if lang_id != LANG_UTF8 {
-        host_report_err_cstr(
-            b"edk_cmd_pack_record_bin: host NAS_GET_LANG_ID must be LANG_UTF8 (5)\0",
-        );
-        return;
-    }
+            let lang_id = host_lang_id();
+            if lang_id != LANG_UTF8 {
+                host_report_err_cstr(
+                    b"edk_cmd_pack_record_bin: host NAS_GET_LANG_ID must be LANG_UTF8 (5)\0",
+                );
+                return;
+            }
 
-    let Some(arg0) = read_arg_slot(arg_inf, arg_count, 0) else {
-        host_report_err_cstr(b"edk_cmd_pack_record_bin: missing tag argument\0");
-        return;
-    };
-    let Some(arg1) = read_arg_slot(arg_inf, arg_count, 1) else {
-        host_report_err_cstr(b"edk_cmd_pack_record_bin: missing score argument\0");
-        return;
-    };
+            let Some(arg0) = read_arg_slot(arg_inf, arg_count, 0) else {
+                host_report_err_cstr(b"edk_cmd_pack_record_bin: missing tag argument\0");
+                return;
+            };
+            let Some(arg1) = read_arg_slot(arg_inf, arg_count, 1) else {
+                host_report_err_cstr(b"edk_cmd_pack_record_bin: missing score argument\0");
+                return;
+            };
 
-    let tag = match extract_text_arg(arg0) {
-        Ok(s) => s,
-        Err(msg) => {
-            host_report_err_cstr(msg);
-            return;
-        }
-    };
+            let tag = match extract_text_arg(arg0) {
+                Ok(s) => s,
+                Err(msg) => {
+                    host_report_err_cstr(msg);
+                    return;
+                }
+            };
 
-    let dt1 = { arg1.dt_data_type };
-    if dt1 != SDT_INT {
-        host_report_err_cstr(b"edk_cmd_pack_record_bin: argument 1 must be SDT_INT\0");
-        return;
-    }
-    let val1 = { arg1.value };
-    let score = val1.int_val;
+            let dt1 = { arg1.dt_data_type };
+            if dt1 != SDT_INT {
+                host_report_err_cstr(b"edk_cmd_pack_record_bin: argument 1 must be SDT_INT\0");
+                return;
+            }
+            let val1 = { arg1.value };
+            let score = val1.int_val;
 
-    let tag_bytes = tag.as_bytes();
-    let Some(payload_len) = RECORD_HEADER_BYTES.checked_add(tag_bytes.len()) else {
-        host_report_err_cstr(b"edk_cmd_pack_record_bin: payload length overflow\0");
-        return;
-    };
-    if payload_len > i32::MAX as usize {
-        host_report_err_cstr(b"edk_cmd_pack_record_bin: payload exceeds SDT_BIN limit\0");
-        return;
-    }
-    let Some(total_bytes) = SDT_BIN_HEADER_BYTES.checked_add(payload_len) else {
-        host_report_err_cstr(b"edk_cmd_pack_record_bin: total allocation overflow\0");
-        return;
-    };
+            let tag_bytes = tag.as_bytes();
+            let Some(payload_len) = RECORD_HEADER_BYTES.checked_add(tag_bytes.len()) else {
+                host_report_err_cstr(b"edk_cmd_pack_record_bin: payload length overflow\0");
+                return;
+            };
+            if payload_len > i32::MAX as usize {
+                host_report_err_cstr(b"edk_cmd_pack_record_bin: payload exceeds SDT_BIN limit\0");
+                return;
+            }
+            let Some(total_bytes) = SDT_BIN_HEADER_BYTES.checked_add(payload_len) else {
+                host_report_err_cstr(b"edk_cmd_pack_record_bin: total allocation overflow\0");
+                return;
+            };
 
-    let bin_buf = host_malloc(total_bytes);
-    if bin_buf.is_null() {
-        host_report_err_cstr(b"edk_cmd_pack_record_bin: NRS_MALLOC returned null\0");
-        return;
-    }
+            let raw_buf = host_malloc(total_bytes);
+            if raw_buf.is_null() {
+                host_report_err_cstr(b"edk_cmd_pack_record_bin: NRS_MALLOC returned null\0");
+                return;
+            }
+            let bin_buf = HostBufGuard::new(raw_buf);
 
-    // Standard OpenEasy SDT_BIN header: [u32 header = 1][u32 byte_len]
-    let header_magic = SDT_BIN_HEADER_MAGIC.to_ne_bytes();
-    let header_len = (payload_len as u32).to_ne_bytes();
-    ptr::copy_nonoverlapping(header_magic.as_ptr(), bin_buf, 4);
-    ptr::copy_nonoverlapping(header_len.as_ptr(), bin_buf.add(4), 4);
+            // Standard OpenEasy SDT_BIN header: [u32 header = 1][u32 byte_len]
+            let header_magic = SDT_BIN_HEADER_MAGIC.to_ne_bytes();
+            let header_len = (payload_len as u32).to_ne_bytes();
+            ptr::copy_nonoverlapping(header_magic.as_ptr(), bin_buf.as_ptr(), 4);
+            ptr::copy_nonoverlapping(header_len.as_ptr(), bin_buf.as_ptr().add(4), 4);
 
-    // Structured payload: [magic="OER1"][lang_id: u32 LE][score: i32 LE][tag_len: u32 LE][tag UTF-8]
-    let payload = bin_buf.add(SDT_BIN_HEADER_BYTES);
-    ptr::copy_nonoverlapping(RECORD_MAGIC.as_ptr(), payload, 4);
-    ptr::copy_nonoverlapping((lang_id as u32).to_le_bytes().as_ptr(), payload.add(4), 4);
-    ptr::copy_nonoverlapping(score.to_le_bytes().as_ptr(), payload.add(8), 4);
-    ptr::copy_nonoverlapping(
-        (tag_bytes.len() as u32).to_le_bytes().as_ptr(),
-        payload.add(12),
-        4,
+            // Structured payload: [magic="OER1"][lang_id: u32 LE][score: i32 LE][tag_len: u32 LE][tag UTF-8]
+            let payload = bin_buf.as_ptr().add(SDT_BIN_HEADER_BYTES);
+            ptr::copy_nonoverlapping(RECORD_MAGIC.as_ptr(), payload, 4);
+            ptr::copy_nonoverlapping((lang_id as u32).to_le_bytes().as_ptr(), payload.add(4), 4);
+            ptr::copy_nonoverlapping(score.to_le_bytes().as_ptr(), payload.add(8), 4);
+            ptr::copy_nonoverlapping(
+                (tag_bytes.len() as u32).to_le_bytes().as_ptr(),
+                payload.add(12),
+                4,
+            );
+            if !tag_bytes.is_empty() {
+                ptr::copy_nonoverlapping(
+                    tag_bytes.as_ptr(),
+                    payload.add(RECORD_HEADER_BYTES),
+                    tag_bytes.len(),
+                );
+            }
+
+            ptr::write_unaligned(ret_data, MDataInf::from_bin(bin_buf.into_raw()));
+        },
     );
-    if !tag_bytes.is_empty() {
-        ptr::copy_nonoverlapping(
-            tag_bytes.as_ptr(),
-            payload.add(RECORD_HEADER_BYTES),
-            tag_bytes.len(),
-        );
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+    use crate::edk_abi::{NL_FREE_LIB_DATA, NL_SYS_NOTIFY_FUNCTION, NRS_MFREE, NR_OK, NotifyParam, NotifyRet};
+    use crate::NotifyLib;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    static LAST_FREED_ADDR: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn mock_free_tracking_host(
+        msg: i32,
+        param1: NotifyParam,
+        _param2: NotifyParam,
+    ) -> NotifyRet {
+        if msg == NRS_MFREE {
+            LAST_FREED_ADDR.store(param1, Ordering::SeqCst);
+        }
+        NR_OK
     }
 
-    ptr::write_unaligned(ret_data, MDataInf::from_bin(bin_buf));
+    #[test]
+    fn test_host_buf_guard_releases_on_panic_unwind() {
+        let _lock = crate::tests::SAMPLE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        LAST_FREED_ADDR.store(0, Ordering::SeqCst);
+        let sentinel_ptr = 0x1234_5678usize as *mut u8;
+
+        unsafe {
+            assert_eq!(
+                NotifyLib(
+                    NL_SYS_NOTIFY_FUNCTION,
+                    mock_free_tracking_host as *const () as usize,
+                    0
+                ),
+                NR_OK
+            );
+            let mut ret = MDataInf::from_int(7);
+            catch_edk_cmd(&mut ret, b"simulated panic\0", || {
+                let _guard = HostBufGuard::new(sentinel_ptr);
+                panic!("unwind with host buffer live");
+            });
+            assert_eq!(LAST_FREED_ADDR.load(Ordering::SeqCst), sentinel_ptr as usize);
+            assert_eq!({ ret.dt_data_type }, crate::edk_abi::SDT_NULL);
+            assert_eq!(NotifyLib(NL_FREE_LIB_DATA, 0, 0), NR_OK);
+        }
+    }
 }

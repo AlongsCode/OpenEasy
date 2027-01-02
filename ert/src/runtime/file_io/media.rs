@@ -1,9 +1,11 @@
 use super::*;
 
 /// Active MP3 playback state: `0` = stopped, `1` = playing, `-1` = paused.
+#[cfg(windows)]
 static MP3_STATE: AtomicI32 = AtomicI32::new(0);
 #[cfg(windows)]
 static MIDI_ACTIVE: AtomicI32 = AtomicI32::new(0);
+#[cfg(windows)]
 static SOUND_MEM: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
 
 #[cfg(windows)]

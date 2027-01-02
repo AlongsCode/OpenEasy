@@ -253,11 +253,14 @@ edk_library! {
 mod tests {
     use super::*;
     use core::ffi::{c_char, c_void, CStr};
+    #[cfg(windows)]
     use edk::abi::{
-        ArgState, CommandState, InterfaceId, MDataInf, NotifyLib, NotifySys,
-        PfnCreateUnit, PfnGetAllPropertyData, PfnGetPropertyData, PfnLangCnv,
-        PfnNotifyPropertyChanged, UnitPropertyValue, DT_IS_ARY, SDT_BOOL, SDT_INT, SDT_NULL,
-        SDT_TEXT,
+        InterfaceId, PfnCreateUnit, PfnGetAllPropertyData, PfnGetPropertyData, PfnLangCnv,
+        PfnNotifyPropertyChanged, UnitPropertyValue,
+    };
+    use edk::abi::{
+        ArgState, CommandState, MDataInf, NotifyLib, NotifySys, DT_IS_ARY, SDT_BOOL, SDT_INT,
+        SDT_NULL, SDT_TEXT,
     };
     use std::alloc::{alloc_zeroed, dealloc, Layout};
     use std::collections::HashMap;

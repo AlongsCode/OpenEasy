@@ -56,9 +56,13 @@ if (EDK_BUILD_TESTS)
     target_link_libraries(test_edk_lib_package PRIVATE edk::edk)
     add_test(NAME test_edk_lib_package COMMAND test_edk_lib_package)
 
-    add_executable(test_edk_image
+    set(_edk_image_test_sources
         tests/test_edk_image.cpp
         tests/test_edk_image_impl.cpp)
+    if (WIN32)
+        list(APPEND _edk_image_test_sources tests/test_edk_image_win32.cpp)
+    endif()
+    add_executable(test_edk_image ${_edk_image_test_sources})
     target_link_libraries(test_edk_image PRIVATE edk::edk)
     if (WIN32)
         target_link_libraries(test_edk_image PRIVATE user32 gdi32 comctl32)
@@ -88,7 +92,9 @@ if (EDK_BUILD_TESTS)
     endif()
 
     if (WIN32)
-        add_executable(test_edk_win32_ui tests/test_edk_win32_ui.cpp)
+        add_executable(test_edk_win32_ui
+            tests/test_edk_win32_ui.cpp
+            tests/test_edk_ui_handle_neutral.cpp)
         target_link_libraries(test_edk_win32_ui PRIVATE edk::edk user32 gdi32 comctl32)
         if (MSVC)
             target_compile_options(test_edk_win32_ui PRIVATE /utf-8 /EHsc /W4)

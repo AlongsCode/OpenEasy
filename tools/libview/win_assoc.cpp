@@ -224,7 +224,7 @@ bool register_suite_associations(const std::filesystem::path& install_root, std:
     if (fs::is_regular_file(ide_exe, ec) && !ec) {
         ok &= register_one_progid(kProgIdEproj, L"易镜工程文件 (.eproj)", ide_exe, {L".eproj"});
         ok &= register_one_progid(kProgIdE, L"易码灵枢 / 易语言工程源码 (.e)", ide_exe, {L".e"});
-        ok &= register_one_progid(kProgIdEz, L"易码灵枢 e26 文本源码 (.ez)", ide_exe, {L".ez"});
+        ok &= register_one_progid(kProgIdEz, L"易码灵枢 Easy 文本源码 (.ez)", ide_exe, {L".ez"});
     }
     if (fs::is_regular_file(viewer_exe, ec) && !ec) {
         ok &= register_one_progid(kProgIdFne, L"易码灵枢支持库 (.fne/.fnl)", viewer_exe, {L".fne", L".fnl"});

@@ -49,6 +49,7 @@ fn take_slot(slots: &Bin) -> Option<*mut c_void> {
 
 // Initialize every output slot, including misses, before the caller starts
 // allocating. This also makes partially constructed arrays easy to unwind.
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 pub(super) unsafe fn take_text_nodes(parts: &[&str], slots: *mut *mut u8) {
     let shard = SHARD.with(|&s| s);
     let mut cache = tiny_shard(shard);

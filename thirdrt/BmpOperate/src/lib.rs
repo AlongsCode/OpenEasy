@@ -36,4 +36,4 @@ edk::edk_scaffold_library! {
 }
 
 #[cfg(test)]
-mod smoke;
+mod basic_test;

@@ -79,7 +79,7 @@ public:
     }
 };
 
-// Formatting options. Defaults produce canonical e26 source syntax.
+// Formatting options. Defaults produce canonical Easy source syntax.
 struct StatementFormatOptions {
     bool use_fullwidth_assign = true;    // " ＝ " vs " = " for 赋值 / 连续赋值
     bool use_fullwidth_operators = true; // × ÷ ＋ － ＜ ＞ vs * / + - < >

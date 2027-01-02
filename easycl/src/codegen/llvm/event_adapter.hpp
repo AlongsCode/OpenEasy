@@ -1,7 +1,7 @@
 #pragma once
-#include "llvm/scalar_method.hpp"
+#include "llvm/records.hpp"
 
-namespace easyc::codegen::llvm_ir {
+namespace easyc::codegen::llvm_ir::detail {
 
 // EVENT_NOTIFY2 may point at a single byte, a double, or a native pointer slot.
 inline void emitEventValueWidth(std::ostream& out, const config::TargetSpec& target) {
@@ -256,4 +256,4 @@ inline void emitEventAdapter(std::ostream& out, RecordEmitter& types, const prog
     out << "  br label %done\ndone:\n  ret void\n}\n";
 }
 
-} // namespace easyc::codegen::llvm_ir
+} // namespace easyc::codegen::llvm_ir::detail

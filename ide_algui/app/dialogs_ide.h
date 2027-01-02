@@ -143,14 +143,6 @@ size_t handle_statement_undefined_vars(IdeApp& app,
                                        bool interactive,
                                        std::vector<core::SmartVarCandidate>* out_candidates = nullptr);
 
-} // namespace easycore_ide
-
-#include "dialogs_config.h"
-#include "dialogs_debug.h"
-#include "dialogs_assets.h"
-
-namespace easycore_ide {
-
 /// 统一按名字打开对话框（供 --shot-dialog / --self-test / 菜单演示索引共用）
 std::unique_ptr<DialogSession> open_dialog_by_name(
     IdeApp& app, const char* name, bool show, bool* out_zero_diag = nullptr);

@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "edk_easy",
   "version": "1.0.0.0",
   "target": "WinModule",
@@ -13,7 +13,7 @@
   ],
   "metadata": {
     "author": "OpenEasy",
-    "description": "OpenEasy 官方纯易语言 (e26) EDK —— 零置入代码、跨 32/64 位与全平台（Win32 / Win64 / Linux x64 / Android ARM64）ABI 逐字节对齐的支持库开发套件"
+    "description": "OpenEasy 纯易语言（Easy）EDK 支持库开发套件，不使用置入代码，兼容 32/64 位与多平台（Win32 / Win64 / Linux x64 / Android ARM64）C ABI"
   },
   "build": {
     "defaultArch": "x64",

@@ -375,23 +375,25 @@ async fn await_async_consumer_task(task_id: i64) -> Result<(), String> {
     }
 
     unsafe extern "C" fn on_done(tid: i64, user: *mut c_void) {
-        if user.is_null() {
-            return;
-        }
-        let mut ctx = Box::from_raw(user as *mut CbCtx);
-        let outcome = if let Some(avt) = edk::host::async_vtable().as_ref() {
-            let mut err = ErrorInfoData::zeroed();
-            if (avt.take_error)(tid, &mut err) != 0 {
-                Err(extract_and_free_error_info(&err))
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if user.is_null() {
+                return;
+            }
+            let mut ctx = unsafe { Box::from_raw(user as *mut CbCtx) };
+            let outcome = if let Some(avt) = unsafe { edk::host::async_vtable().as_ref() } {
+                let mut err = ErrorInfoData::zeroed();
+                if unsafe { (avt.take_error)(tid, &mut err) != 0 } {
+                    Err(unsafe { extract_and_free_error_info(&err) })
+                } else {
+                    Ok(())
+                }
             } else {
                 Ok(())
+            };
+            if let Some(tx) = ctx.tx.take() {
+                let _ = tx.send(outcome);
             }
-        } else {
-            Ok(())
-        };
-        if let Some(tx) = ctx.tx.take() {
-            let _ = tx.send(outcome);
-        }
+        }));
     }
 
     let (tx, rx) = oneshot::channel::<Result<(), String>>();

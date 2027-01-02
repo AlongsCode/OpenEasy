@@ -133,48 +133,48 @@
 131	指定时间	krnln_fnTimeSerial	krnln_fnTimeSerial	src/commands/ert_datetime.rs::FN_TIME_SERIAL	-
 132	取现行时间	krnln_fnNow	krnln_fnNow	src/commands/ert_datetime.rs::FN_NOW	-
 133	置现行时间	krnln_fnSetSysTime	krnln_fnSetSysTime	src/commands/ert_datetime.rs::FN_SET_SYS_TIME	-
-134	取磁盘总空间	krnln_fnGetDiskTotalSpace	krnln_fnGetDiskTotalSpace	src/commands/ert_sys_io.rs::FN_GET_DISK_TOTAL_SPACE	-
-135	取磁盘剩余空间	krnln_fnGetDiskFreeSpace	krnln_fnGetDiskFreeSpace	src/commands/ert_sys_io.rs::FN_GET_DISK_FREE_SPACE	-
-136	取磁盘卷标	krnln_fnGetDiskLabel	krnln_fnGetDiskLabel	src/commands/ert_sys_io.rs::FN_GET_DISK_LABEL	-
-137	置磁盘卷标	krnln_fnSetDiskLabel	krnln_fnSetDiskLabel	src/commands/ert_sys_io.rs::FN_SET_DISK_LABEL	-
+134	取磁盘总空间	krnln_fnGetDiskTotalSpace	krnln_fnGetDiskTotalSpace	src/commands/ert_sys_io_fs.rs::FN_GET_DISK_TOTAL_SPACE	-
+135	取磁盘剩余空间	krnln_fnGetDiskFreeSpace	krnln_fnGetDiskFreeSpace	src/commands/ert_sys_io_fs.rs::FN_GET_DISK_FREE_SPACE	-
+136	取磁盘卷标	krnln_fnGetDiskLabel	krnln_fnGetDiskLabel	src/commands/ert_sys_io_fs.rs::FN_GET_DISK_LABEL	-
+137	置磁盘卷标	krnln_fnSetDiskLabel	krnln_fnSetDiskLabel	src/commands/ert_sys_io_fs.rs::FN_SET_DISK_LABEL	-
 138	改变驱动器	krnln_fnChDrive	krnln_fnChDrive	src/commands/win32_sys.rs::FN_CH_DRIVE	-
-139	改变目录	krnln_fnChDir	krnln_fnChDir	src/commands/ert_sys_io.rs::FN_CH_DIR	-
-140	取当前目录	krnln_fnCurDir	krnln_fnCurDir	src/commands/ert_sys_io.rs::FN_CUR_DIR	-
-141	创建目录	krnln_fnMkDir	krnln_fnMkDir	src/commands/ert_sys_io.rs::FN_MK_DIR	-
-142	删除目录	krnln_fnRmDir	krnln_fnRmDir	src/commands/ert_sys_io.rs::FN_RM_DIR	-
-143	复制文件	krnln_fnFileCopy	krnln_fnFileCopy	src/commands/ert_sys_io.rs::FN_FILE_COPY	-
-144	移动文件	krnln_fnFileMove	krnln_fnFileMove	src/commands/ert_sys_io.rs::FN_FILE_MOVE	-
-145	删除文件	krnln_fnKill	krnln_fnKill	src/commands/ert_sys_io.rs::FN_KILL	-
-146	文件更名	krnln_fnName	krnln_fnName	src/commands/ert_sys_io.rs::FN_NAME	-
-147	文件是否存在	krnln_fnIsFileExist	krnln_fnIsFileExist	src/commands/ert_sys_io.rs::FN_IS_FILE_EXIST	-
-148	寻找文件		krnln_dir	src/commands/ert_sys_io.rs::DIR	-
-149	取文件时间	krnln_fnFileDateTime	krnln_fnFileDateTime	src/commands/ert_sys_io.rs::FN_FILE_DATE_TIME	-
-150	取文件尺寸	krnln_fnFileLen	krnln_fnFileLen	src/commands/ert_sys_io.rs::FN_FILE_LEN	-
-151	取文件属性	krnln_fnGetAttr	krnln_fnGetAttr	src/commands/ert_sys_io.rs::FN_GET_ATTR	-
-152	置文件属性	krnln_fnSetAttr	krnln_fnSetAttr	src/commands/ert_sys_io.rs::FN_SET_ATTR	-
-153	取临时文件名	krnln_fnGetTempFileName	krnln_fnGetTempFileName	src/commands/ert_sys_io.rs::FN_GET_TEMP_FILE_NAME	-
-154	读入文件	krnln_fnReadFile	krnln_fnReadFile	src/commands/ert_sys_io.rs::FN_READ_FILE	-
-155	写到文件	krnln_fnWriteFile	krnln_fnWriteFile	src/commands/ert_sys_io.rs::FN_WRITE_FILE	-
-156	打开文件	krnln_fnOpen	krnln_fnOpen	src/commands/ert_sys_io.rs::FN_OPEN	-
-157	打开内存文件	krnln_fnOpenMemFile	krnln_fnOpenMemFile	src/commands/ert_sys_io.rs::FN_OPEN_MEM_FILE	-
-158	关闭文件	krnln_fnClose	krnln_fnClose	src/commands/ert_sys_io.rs::FN_CLOSE	-
-159	关闭所有文件	krnln_fnReset	krnln_fnReset	src/commands/ert_sys_io.rs::FN_RESET	-
-160	锁住文件	krnln_fnLock	krnln_fnLock	src/commands/ert_sys_io.rs::FN_LOCK	-
-161	解锁文件	krnln_fnUnlock	krnln_fnUnlock	src/commands/ert_sys_io.rs::FN_UNLOCK	-
-162	移动读写位置	krnln_fnFSeek	krnln_fnFSeek	src/commands/ert_sys_io.rs::FN_F_SEEK	-
-163	移到文件首	krnln_fnSeekToBegin	krnln_fnSeekToBegin	src/commands/ert_sys_io.rs::FN_SEEK_TO_BEGIN	-
-164	移到文件尾	krnln_fnSeekToEnd	krnln_fnSeekToEnd	src/commands/ert_sys_io.rs::FN_SEEK_TO_END	-
-165	读入字节集	krnln_fnReadBin	krnln_fnReadBin	src/commands/ert_sys_io.rs::FN_READ_BIN	-
-166	写出字节集	krnln_fnWriteBin	krnln_fnWriteBin	src/commands/ert_sys_io.rs::FN_WRITE_BIN	-
-167	读入文本	krnln_fnReadText	krnln_fnReadText	src/commands/ert_sys_io.rs::FN_READ_TEXT	-
-168	写出文本	krnln_fnWriteText	krnln_fnWriteText	src/commands/ert_sys_io.rs::FN_WRITE_TEXT	-
-169	读入一行	krnln_fnReadLine	krnln_fnReadLine	src/commands/ert_sys_io.rs::FN_READ_LINE	-
-170	写文本行	krnln_fnWriteLine	krnln_fnWriteLine	src/commands/ert_sys_io.rs::FN_WRITE_LINE	-
-171	读入数据	krnln_fnRead	krnln_fnRead	src/commands/ert_sys_io.rs::FN_READ	-
-172	写出数据	krnln_fnWrite	krnln_fnWrite	src/commands/ert_sys_io.rs::FN_WRITE	-
-173	是否在文件尾	krnln_fnFEof	krnln_fnFEof	src/commands/ert_sys_io.rs::FN_F_EOF	-
-174	取读写位置	krnln_fnLoc	krnln_fnLoc	src/commands/ert_sys_io.rs::FN_LOC	-
-175	取文件长度	krnln_fnLof	krnln_fnLof	src/commands/ert_sys_io.rs::FN_LOF	-
+139	改变目录	krnln_fnChDir	krnln_fnChDir	src/commands/ert_sys_io_fs.rs::FN_CH_DIR	-
+140	取当前目录	krnln_fnCurDir	krnln_fnCurDir	src/commands/ert_sys_io_fs.rs::FN_CUR_DIR	-
+141	创建目录	krnln_fnMkDir	krnln_fnMkDir	src/commands/ert_sys_io_fs.rs::FN_MK_DIR	-
+142	删除目录	krnln_fnRmDir	krnln_fnRmDir	src/commands/ert_sys_io_fs.rs::FN_RM_DIR	-
+143	复制文件	krnln_fnFileCopy	krnln_fnFileCopy	src/commands/ert_sys_io_fs.rs::FN_FILE_COPY	-
+144	移动文件	krnln_fnFileMove	krnln_fnFileMove	src/commands/ert_sys_io_fs.rs::FN_FILE_MOVE	-
+145	删除文件	krnln_fnKill	krnln_fnKill	src/commands/ert_sys_io_fs.rs::FN_KILL	-
+146	文件更名	krnln_fnName	krnln_fnName	src/commands/ert_sys_io_fs.rs::FN_NAME	-
+147	文件是否存在	krnln_fnIsFileExist	krnln_fnIsFileExist	src/commands/ert_sys_io_fs.rs::FN_IS_FILE_EXIST	-
+148	寻找文件		krnln_dir	src/commands/ert_sys_io_fs.rs::DIR	-
+149	取文件时间	krnln_fnFileDateTime	krnln_fnFileDateTime	src/commands/ert_sys_io_fs.rs::FN_FILE_DATE_TIME	-
+150	取文件尺寸	krnln_fnFileLen	krnln_fnFileLen	src/commands/ert_sys_io_fs.rs::FN_FILE_LEN	-
+151	取文件属性	krnln_fnGetAttr	krnln_fnGetAttr	src/commands/ert_sys_io_fs.rs::FN_GET_ATTR	-
+152	置文件属性	krnln_fnSetAttr	krnln_fnSetAttr	src/commands/ert_sys_io_fs.rs::FN_SET_ATTR	-
+153	取临时文件名	krnln_fnGetTempFileName	krnln_fnGetTempFileName	src/commands/ert_sys_io_fs.rs::FN_GET_TEMP_FILE_NAME	-
+154	读入文件	krnln_fnReadFile	krnln_fnReadFile	src/commands/ert_sys_io_fs.rs::FN_READ_FILE	-
+155	写到文件	krnln_fnWriteFile	krnln_fnWriteFile	src/commands/ert_sys_io_fs.rs::FN_WRITE_FILE	-
+156	打开文件	krnln_fnOpen	krnln_fnOpen	src/commands/ert_sys_io_fs.rs::FN_OPEN	-
+157	打开内存文件	krnln_fnOpenMemFile	krnln_fnOpenMemFile	src/commands/ert_sys_io_fs.rs::FN_OPEN_MEM_FILE	-
+158	关闭文件	krnln_fnClose	krnln_fnClose	src/commands/ert_sys_io_fs.rs::FN_CLOSE	-
+159	关闭所有文件	krnln_fnReset	krnln_fnReset	src/commands/ert_sys_io_fs.rs::FN_RESET	-
+160	锁住文件	krnln_fnLock	krnln_fnLock	src/commands/ert_sys_io_fs.rs::FN_LOCK	-
+161	解锁文件	krnln_fnUnlock	krnln_fnUnlock	src/commands/ert_sys_io_fs.rs::FN_UNLOCK	-
+162	移动读写位置	krnln_fnFSeek	krnln_fnFSeek	src/commands/ert_sys_io_fs.rs::FN_F_SEEK	-
+163	移到文件首	krnln_fnSeekToBegin	krnln_fnSeekToBegin	src/commands/ert_sys_io_fs.rs::FN_SEEK_TO_BEGIN	-
+164	移到文件尾	krnln_fnSeekToEnd	krnln_fnSeekToEnd	src/commands/ert_sys_io_fs.rs::FN_SEEK_TO_END	-
+165	读入字节集	krnln_fnReadBin	krnln_fnReadBin	src/commands/ert_sys_io_fs.rs::FN_READ_BIN	-
+166	写出字节集	krnln_fnWriteBin	krnln_fnWriteBin	src/commands/ert_sys_io_fs.rs::FN_WRITE_BIN	-
+167	读入文本	krnln_fnReadText	krnln_fnReadText	src/commands/ert_sys_io_fs.rs::FN_READ_TEXT	-
+168	写出文本	krnln_fnWriteText	krnln_fnWriteText	src/commands/ert_sys_io_fs.rs::FN_WRITE_TEXT	-
+169	读入一行	krnln_fnReadLine	krnln_fnReadLine	src/commands/ert_sys_io_fs.rs::FN_READ_LINE	-
+170	写文本行	krnln_fnWriteLine	krnln_fnWriteLine	src/commands/ert_sys_io_fs.rs::FN_WRITE_LINE	-
+171	读入数据	krnln_fnRead	krnln_fnRead	src/commands/ert_sys_io_fs.rs::FN_READ	-
+172	写出数据	krnln_fnWrite	krnln_fnWrite	src/commands/ert_sys_io_fs.rs::FN_WRITE	-
+173	是否在文件尾	krnln_fnFEof	krnln_fnFEof	src/commands/ert_sys_io_fs.rs::FN_F_EOF	-
+174	取读写位置	krnln_fnLoc	krnln_fnLoc	src/commands/ert_sys_io_fs.rs::FN_LOC	-
+175	取文件长度	krnln_fnLof	krnln_fnLof	src/commands/ert_sys_io_fs.rs::FN_LOF	-
 176	运行	krnln_fnRun	krnln_fnRun	src/commands/ert_sys_io.rs::FN_RUN	-
 177	取剪辑板文本	krnln_fnGetClipBoardText	krnln_fnGetClipBoardText	src/commands/win32_sys.rs::FN_GET_CLIP_BOARD_TEXT	-
 178	置剪辑板文本	krnln_fnSetClipBoardText	krnln_fnSetClipBoardText	src/commands/win32_sys.rs::FN_SET_CLIP_BOARD_TEXT	-
@@ -196,16 +196,16 @@
 194	取启动时间	krnln_fnGetTickCount	krnln_fnGetTickCount	src/commands/ert_sys_io.rs::FN_GET_TICK_COUNT	-
 195	播放音乐	krnln_fnPlayMusic	krnln_fnPlayMusic	src/commands/win32_sys.rs::FN_PLAY_MUSIC	-
 196	停止播放	krnln_fnPlayStop	krnln_fnPlayStop	src/commands/win32_sys.rs::FN_PLAY_STOP	-
-197	输出调试文本	krnln_fnOutputDebugText	krnln_fnOutputDebugText	src/commands/ert_sys_io.rs::FN_OUTPUT_DEBUG_TEXT	-
-198	暂停	krnln_fnStop	krnln_fnStop	src/commands/ert_sys_io.rs::FN_STOP	-
-199	检查	krnln_fnAssert	krnln_fnAssert	src/commands/ert_sys_io.rs::FN_ASSERT	-
+197	输出调试文本	krnln_fnOutputDebugText	krnln_fnOutputDebugText	src/commands/ert_sys_io_dbg.rs::FN_OUTPUT_DEBUG_TEXT	-
+198	暂停	krnln_fnStop	krnln_fnStop	src/commands/ert_sys_io_dbg.rs::FN_STOP	-
+199	检查	krnln_fnAssert	krnln_fnAssert	src/commands/ert_sys_io_dbg.rs::FN_ASSERT	-
 200	载入	krnln_fnLoadWin	krnln_fnLoadWin	src/commands/win32_sys.rs::FN_LOAD_WIN	-
-201	选择		krnln_iif	src/commands/ert_sys_io.rs::IIF	-
-202	多项选择		krnln_choose	src/commands/ert_sys_io.rs::CHOOSE	-
-203	是否为空		krnln_IsMissing	src/commands/ert_sys_io.rs::IS_MISSING	-
+201	选择		krnln_iif	src/commands/ert_sys_io_dbg.rs::IIF	-
+202	多项选择		krnln_choose	src/commands/ert_sys_io_dbg.rs::CHOOSE	-
+203	是否为空		krnln_IsMissing	src/commands/ert_sys_io_dbg.rs::IS_MISSING	-
 204	是否已创建	krnln_fnIsCreated	krnln_fnIsCreated	src/commands/win32_sys.rs::FN_IS_CREATED	-
-205	取数据类型尺寸	krnln_fnGetDataTypeSize	krnln_fnGetDataTypeSize	src/commands/ert_sys_io.rs::FN_GET_DATA_TYPE_SIZE	-
-206	取颜色值	krnln_fnRgb	krnln_fnRgb	src/commands/ert_sys_io.rs::FN_RGB	-
+205	取数据类型尺寸	krnln_fnGetDataTypeSize	krnln_fnGetDataTypeSize	src/commands/ert_sys_io_dbg.rs::FN_GET_DATA_TYPE_SIZE	-
+206	取颜色值	krnln_fnRgb	krnln_fnRgb	src/commands/ert_sys_io_dbg.rs::FN_RGB	-
 207	取子程序地址	krnln_fnGetSubAdr	krnln_fnGetSubAdr	src/commands/win32_sys.rs::FN_GET_SUB_ADR	-
 208	压缩图片	krnln_fnCompressBMP	krnln_fnCompressBMP	src/commands/win32_sys.rs::FN_COMPRESS_BMP	-
 209	取事件组件	krnln_fnGetEventUnit	krnln_fnGetEventUnit	src/commands/win32_sys.rs::FN_GET_EVENT_UNIT	-
@@ -334,7 +334,7 @@
 332	加入文本	krnln_fnAddText	krnln_fnAddText	src/commands/win32_controls.rs::CLASS_EDIT_BOX_FN_ADD_TEXT	4
 333	发送信息	krnln_fnSendMessage	krnln_fnSendMessage	src/commands/win32_window.rs::CLASS_WINDOW_FN_SEND_MESSAGE	0
 334	投递信息	krnln_fnPostMessage	krnln_fnPostMessage	src/commands/win32_window.rs::CLASS_WINDOW_FN_POST_MESSAGE	0
-335	指针是否有效	krnln_fnIsSubPtr	krnln_fnIsSubPtr	src/commands/ert_sys_io.rs::FN_IS_SUB_PTR	-
+335	指针是否有效	krnln_fnIsSubPtr	krnln_fnIsSubPtr	src/commands/ert_sys_io_dbg.rs::FN_IS_SUB_PTR	-
 336	是否支持多用户	krnln_fnMutiUser	krnln_fnMutiUser	src/commands/ert_edb.rs::FN_MUTI_USER	-
 337	取错误码	krnln_fnGetErrCode	krnln_fnGetErrCode	src/commands/ert_edb.rs::FN_GET_ERR_CODE	-
 338	取错误信息	krnln_fnGetErrMsg	krnln_fnGetErrMsg	src/commands/ert_edb.rs::FN_GET_ERR_MSG	-
@@ -416,11 +416,11 @@
 414	恢复鼠标	krnln_fnRestroeCursor	krnln_fnRestroeCursor	src/commands/win32_sys.rs::FN_RESTROE_CURSOR	-
 415	延时	krnln_fnSleep	krnln_fnSleep	src/commands/ert_sys_io.rs::FN_SLEEP	-
 416	播放MID	krnln_fnPlayMidi	krnln_fnPlayMidi	src/commands/win32_sys.rs::FN_PLAY_MIDI	-
-417	是否为调试版		krnln_IsDebugVer	src/commands/ert_sys_io.rs::IS_DEBUG_VER	-
-418	插入字节集	krnln_fnInsBin	krnln_fnInsBin	src/commands/ert_sys_io.rs::FN_INS_BIN	-
-419	插入文本	krnln_fnInsText	krnln_fnInsText	src/commands/ert_sys_io.rs::FN_INS_TEXT	-
-420	插入文本行	krnln_fnInsLine	krnln_fnInsLine	src/commands/ert_sys_io.rs::FN_INS_LINE	-
-421	删除数据	krnln_fnRemoveData	krnln_fnRemoveData	src/commands/ert_sys_io.rs::FN_REMOVE_DATA	-
+417	是否为调试版		krnln_IsDebugVer	src/commands/ert_sys_io_dbg.rs::IS_DEBUG_VER	-
+418	插入字节集	krnln_fnInsBin	krnln_fnInsBin	src/commands/ert_sys_io_fs.rs::FN_INS_BIN	-
+419	插入文本	krnln_fnInsText	krnln_fnInsText	src/commands/ert_sys_io_fs.rs::FN_INS_TEXT	-
+420	插入文本行	krnln_fnInsLine	krnln_fnInsLine	src/commands/ert_sys_io_fs.rs::FN_INS_LINE	-
+421	删除数据	krnln_fnRemoveData	krnln_fnRemoveData	src/commands/ert_sys_io_fs.rs::FN_REMOVE_DATA	-
 422	取文本注册项	krnln_fnGetTextRegItem	krnln_fnGetTextRegItem	src/commands/win32_sys.rs::FN_GET_TEXT_REG_ITEM	-
 423	取数值注册项	krnln_fnGetNumRegItem	krnln_fnGetNumRegItem	src/commands/win32_sys.rs::FN_GET_NUM_REG_ITEM	-
 424	取字节集注册项	krnln_fnGetBinRegItem	krnln_fnGetBinRegItem	src/commands/win32_sys.rs::FN_GET_BIN_REG_ITEM	-
@@ -565,7 +565,7 @@
 563	写配置项	krnln_fnSetKeyText	krnln_fnSetKeyText	src/commands/ert_sys_io.rs::FN_SET_KEY_TEXT	-
 564	取配置节名	krnln_fnGetSectionNames	krnln_fnGetSectionNames	src/commands/ert_sys_io.rs::FN_GET_SECTION_NAMES	-
 565	取操作系统类别	krnln_fnGetSysVer	krnln_fnGetSysVer	src/commands/ert_sys_io.rs::FN_GET_SYS_VER	-
-566	打开加密文件	krnln_fnCryptOpen	krnln_fnCryptOpen	src/commands/ert_sys_io.rs::FN_CRYPT_OPEN	-
+566	打开加密文件	krnln_fnCryptOpen	krnln_fnCryptOpen	src/commands/ert_sys_io_fs.rs::FN_CRYPT_OPEN	-
 567	是否已加密	krnln_fnIsEncrypted	krnln_fnIsEncrypted	src/commands/ert_edb.rs::FN_IS_ENCRYPTED	-
 568	置数据库密码	krnln_fnSetPassword	krnln_fnSetPassword	src/commands/ert_edb.rs::FN_SET_PASSWORD	-
 569	密码输入框	krnln_fnIptDBPwd	krnln_fnIptDBPwd	src/commands/win32_sys.rs::FN_IPT_DB_PWD	-
@@ -576,11 +576,11 @@
 574	打开SQL数据库	krnln_fnOpenSqlServerDB	krnln_fnOpenSqlServerDB	src/commands/win32_odbcdb.rs::CLASS_ODBCDB_FN_OPEN_SQL_SERVER_DB	45
 575	取只读方式	krnln_fnDSGetReadOnly	krnln_fnDSGetReadOnly	src/commands/win32_data_src.rs::CLASS_DATA_SRC_FN_DS_GET_READ_ONLY	41
 576	置只读方式	krnln_fnDSSetReadOnly	krnln_fnDSSetReadOnly	src/commands/win32_data_src.rs::CLASS_DATA_SRC_FN_DS_SET_READ_ONLY	41
-577	标准输出	krnln_fnfputs	krnln_fnfputs	src/commands/ert_sys_io.rs::FNFPUTS	-
-578	标准输入	krnln_fnfgets	krnln_fnfgets	src/commands/ert_sys_io.rs::FNFGETS	-
+577	标准输出	krnln_fnfputs	krnln_fnfputs	src/commands/ert_sys_io_dbg.rs::FNFPUTS	-
+578	标准输入	krnln_fnfgets	krnln_fnfgets	src/commands/ert_sys_io_dbg.rs::FNFGETS	-
 579	指针到文本	krnln_fnpstr	krnln_fnpstr	src/commands/ert_bin.rs::FNPSTR	-
 580	指针到字节集	krnln_fnpbin	krnln_fnpbin	src/commands/ert_bin.rs::FNPBIN	-
-581	写到内存	krnln_fnWriteMem	krnln_fnWriteMem	src/commands/ert_sys_io.rs::FN_WRITE_MEM	-
+581	写到内存	krnln_fnWriteMem	krnln_fnWriteMem	src/commands/ert_sys_io_dbg.rs::FN_WRITE_MEM	-
 582	复制	krnln_fnObjCopy	krnln_fnObjCopy	src/commands/win32_com.rs::CLASS_COM_OBJECT_FN_OBJ_COPY	47
 583	创建	krnln_fnObjCreateObject	krnln_fnObjCreateObject	src/commands/win32_com.rs::CLASS_COM_OBJECT_FN_OBJ_CREATE_OBJECT	47
 584	获取	krnln_fnObjGetObject	krnln_fnObjGetObject	src/commands/win32_com.rs::CLASS_COM_OBJECT_FN_OBJ_GET_OBJECT	47
@@ -655,24 +655,24 @@
 653	取找到组件数目	krnln_fnGetFoundUnitCount	krnln_fnGetFoundUnitCount	src/commands/win32_sys.rs::FN_GET_FOUND_UNIT_COUNT	-
 654	取所找到组件	krnln_fnGetFoundUnit	krnln_fnGetFoundUnit	src/commands/win32_sys.rs::FN_GET_FOUND_UNIT	-
 655	清除组件寻找句柄	krnln_fnReleaseFoundHandle	krnln_fnReleaseFoundHandle	src/commands/win32_sys.rs::FN_RELEASE_FOUND_HANDLE	-
-656	置入代码		krnln_MachineCode	src/commands/ert_sys_io.rs::MACHINE_CODE	-
+656	置入代码		krnln_MachineCode	src/commands/ert_sys_io_dbg.rs::MACHINE_CODE	-
 657	取设备名称	krnln_fnPrinterGetDeviceName	krnln_fnPrinterGetDeviceName	src/commands/win32_printer.rs::CLASS_PRINTER_FN_PRINTER_GET_DEVICE_NAME	32
 658	载入易包文件	krnln_fnLoadEPKFile	krnln_fnLoadEPKFile	src/commands/ert_epk.rs::FN_LOAD_EPK_FILE	-
 659	载入易包数据	krnln_fnLoadEPKData	krnln_fnLoadEPKData	src/commands/ert_epk.rs::FN_LOAD_EPK_DATA	-
 660	卸载易包	krnln_fnUnloadEPK	krnln_fnUnloadEPK	src/commands/ert_epk.rs::FN_UNLOAD_EPK	-
 661	易包是否被载入	krnln_fnIsEPKLoaded	krnln_fnIsEPKLoaded	src/commands/ert_epk.rs::FN_IS_EPK_LOADED	-
-662	复制易包常量		krnln_CloneConstData	src/commands/ert_sys_io.rs::CLONE_CONST_DATA	-
+662	复制易包常量		krnln_CloneConstData	src/commands/ert_sys_io_dbg.rs::CLONE_CONST_DATA	-
 663	指针到整数	krnln_fnp2int	krnln_fnp2int	src/commands/ert_bin.rs::FNP2INT	-
 664	指针到小数	krnln_fnp2float	krnln_fnp2float	src/commands/ert_bin.rs::FNP2FLOAT	-
 665	指针到双精度小数	krnln_fnp2double	krnln_fnp2double	src/commands/ert_bin.rs::FNP2DOUBLE	-
 666	十六进制		krnln_hex	src/commands/ert_bin.rs::HEX	-
 667	二进制		krnln_binary	src/commands/ert_math.rs::BINARY	-
 668	取程序名称		krnln_GetAppName	src/commands/ert_sys_io.rs::GET_APP_NAME	-
-669	交换变量		krnln_XchgVar	src/commands/ert_sys_io.rs::XCHG_VAR	-
-670	强制交换变量		krnln_ForceXchgVar	src/commands/ert_sys_io.rs::FORCE_XCHG_VAR	-
-671	取运行时数据类型	krnln_fnGetRuntimeDataType	krnln_fnGetRuntimeDataType	src/commands/ert_sys_io.rs::FN_GET_RUNTIME_DATA_TYPE	-
-672	宏		krnln_Macro	src/commands/ert_sys_io.rs::MACRO_ITEM	-
-673	类自身		edk_krnln_cmd_673	src/commands/ert_sys_io.rs::EDK_KRNLN_CMD_673	-
+669	交换变量		krnln_XchgVar	src/commands/ert_sys_io_dbg.rs::XCHG_VAR	-
+670	强制交换变量		krnln_ForceXchgVar	src/commands/ert_sys_io_dbg.rs::FORCE_XCHG_VAR	-
+671	取运行时数据类型	krnln_fnGetRuntimeDataType	krnln_fnGetRuntimeDataType	src/commands/ert_sys_io_dbg.rs::FN_GET_RUNTIME_DATA_TYPE	-
+672	宏		krnln_Macro	src/commands/ert_sys_io_dbg.rs::MACRO_ITEM	-
+673	类自身		edk_krnln_cmd_673	src/commands/ert_sys_io_dbg.rs::EDK_KRNLN_CMD_673	-
 674	取操作系统类别2	krnln_fnGetSysVer2	krnln_fnGetSysVer2	src/commands/ert_sys_io.rs::FN_GET_SYS_VER2	-
 675	取最后错误	krnln_fnGetLastError	krnln_fnGetLastError	src/commands/ert_sys_io.rs::FN_GET_LAST_ERROR	-
 676	取统一文本		krnln_GetUTextBin	src/commands/ert_sys_io.rs::GET_U_TEXT_BIN	-
@@ -684,7 +684,7 @@
 682	取字节集内整数	krnln_fnGetIntInsideBin	krnln_fnGetIntInsideBin	src/commands/ert_bin.rs::FN_GET_INT_INSIDE_BIN	-
 683	置字节集内整数	krnln_fnSetIntInsideBin	krnln_fnSetIntInsideBin	src/commands/ert_bin.rs::FN_SET_INT_INSIDE_BIN	-
 684	反转整数字节序	krnln_fnReverseIntBytes	krnln_fnReverseIntBytes	src/commands/ert_bin.rs::FN_REVERSE_INT_BYTES	-
-685	条件宏是否存在		krnln_IsCondMacroDefined	src/commands/ert_sys_io.rs::IS_COND_MACRO_DEFINED	-
+685	条件宏是否存在		krnln_IsCondMacroDefined	src/commands/ert_sys_io_dbg.rs::IS_COND_MACRO_DEFINED	-
 686	文本到UTF16	krnln_fnStrToUTF16	krnln_fnStrToUTF16	src/commands/ert_text.rs::FN_STR_TO_UTF16	-
 687	UTF16到文本	krnln_fnUTF16ToStr	krnln_fnUTF16ToStr	src/commands/ert_text.rs::FN_UTF16_TO_STR	-
 688	取数据类型标准尺寸		krnln_StandardTypeSize	src/commands/ert_intrinsics.rs::STANDARD_TYPE_SIZE	-
@@ -742,8 +742,8 @@
 740	到结构		krnln_fnJsonToStruct	src/commands/ert_types.rs::CLASS_JSON_TO_STRUCT	51
 741	_从结构描述		krnln_fnJsonFromStructDesc	src/commands/ert_types.rs::CLASS_JSON_FROM_STRUCT_DESC	51
 742	_到结构描述		krnln_fnJsonToStructDesc	src/commands/ert_types.rs::CLASS_JSON_TO_STRUCT_DESC	51
-743	标准输出行		krnln_fnStdoutLine	src/commands/ert_sys_io.rs::FN_STDOUT_LINE	-
-744	标准错误行		krnln_fnStderrLine	src/commands/ert_sys_io.rs::FN_STDERR_LINE	-
+743	标准输出行		krnln_fnStdoutLine	src/commands/ert_sys_io_dbg.rs::FN_STDOUT_LINE	-
+744	标准错误行		krnln_fnStderrLine	src/commands/ert_sys_io_dbg.rs::FN_STDERR_LINE	-
 745	异步	AsyncSpawn	krnln_AsyncSpawn	src/commands/ert_async.rs::FN_ASYNC_SPAWN	-
 746	等待	Await	krnln_AsyncAwait	src/commands/ert_async.rs::FN_ASYNC_AWAIT	-
 747	异步延时	AsyncSleep	krnln_fnAsyncSleep	src/commands/ert_async.rs::FN_ASYNC_SLEEP	-
@@ -801,12 +801,12 @@
 799	勾选列表_是否被选中	CheckListIsChecked	krnln_fnDlgTplChkIsChecked	src/commands/win32_controls.rs::CLASS_DLG_TPL_CHK_IS_CHECKED	54
 800	勾选列表_置选中	CheckListSetChecked	krnln_fnDlgTplChkSetChecked	src/commands/win32_controls.rs::CLASS_DLG_TPL_CHK_SET_CHECKED	54
 801	勾选列表_置允许	CheckListSetEnabled	krnln_fnDlgTplChkSetEnabled	src/commands/win32_controls.rs::CLASS_DLG_TPL_CHK_SET_ENABLED	54
-802	申请内存	AllocMem	krnln_fnAllocMem	src/commands/ert_sys_io.rs::FN_ALLOC_MEM	-
-803	释放内存	FreeMem	krnln_fnFreeMem	src/commands/ert_sys_io.rs::FN_FREE_MEM	-
-804	调试输出	Trace	krnln_fnTrace	src/commands/ert_sys_io.rs::FN_TRACE	-
-805	验证	Verify	krnln_fnVerify	src/commands/ert_sys_io.rs::FN_VERIFY	-
+802	申请内存	AllocMem	krnln_fnAllocMem	src/commands/ert_sys_io_dbg.rs::FN_ALLOC_MEM	-
+803	释放内存	FreeMem	krnln_fnFreeMem	src/commands/ert_sys_io_dbg.rs::FN_FREE_MEM	-
+804	调试输出	Trace	krnln_fnTrace	src/commands/ert_sys_io_dbg.rs::FN_TRACE	-
+805	验证	Verify	krnln_fnVerify	src/commands/ert_sys_io_dbg.rs::FN_VERIFY	-
 806	延迟	Delay	krnln_fnDelay	src/commands/ert_sys_io.rs::FN_DELAY	-
-807	读自内存	ReadMem	krnln_fnReadMem	src/commands/ert_sys_io.rs::FN_READ_MEM	-
+807	读自内存	ReadMem	krnln_fnReadMem	src/commands/ert_sys_io_dbg.rs::FN_READ_MEM	-
 808	文本拷贝到指针	CopyTextToPtr	krnln_fnCopyTextToPtr	src/commands/ert_bin.rs::FN_COPY_TEXT_TO_PTR	-
 809	取变量地址	GetVarAddress	krnln_GetVarAddress	src/commands/ert_intrinsics.rs::GET_VAR_ADDRESS	-
 810	取变量数据地址	GetVarDataAddr	krnln_GetVarDataAddr	src/commands/ert_intrinsics.rs::GET_VAR_DATA_ADDR	-

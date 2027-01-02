@@ -171,7 +171,7 @@ std::int32_t MachineVision::AiYoloDetectObjectsToFile(std::int32_t x1, std::int3
     return save_bmp_24(ResolvePath(file), img) ? 1 : 0;
 }
 
-// 逆向自 sub_1000A030：按行高阈值分组气泡排序 (y, x)
+// 按行高阈值分组冒泡排序 (y, x)
 std::string MachineVision::AiYoloSortsObjects(std::string_view objects, std::int32_t height) {
     auto items = split_by(objects, '|');
     if (items.empty()) return {};
@@ -201,7 +201,7 @@ std::string MachineVision::AiYoloSortsObjects(std::string_view objects, std::int
     return out;
 }
 
-// 逆向自 sub_1000A470：拼接每条 6 字段记录的标签
+// 拼接每条 6 字段检测记录的类别标签
 std::string MachineVision::AiYoloObjectsToString(std::string_view objects) {
     auto items = split_by(objects, '|');
     if (items.empty()) return {};
@@ -245,5 +245,109 @@ std::int32_t MachineVision::AiEnableFindPicWindow(std::int32_t enable) {
     ai_findpic_window_ = (enable != 0);
     return 1;
 }
+
+// ==================== ModelVision 转发实现 ====================
+ModelVision::ModelVision() : engine_(std::make_shared<MachineVision>()) {}
+
+ModelVision::ModelVision(std::shared_ptr<MachineVision> eng)
+    : engine_(eng ? std::move(eng) : std::make_shared<MachineVision>()) {}
+
+MachineVision& ModelVision::engine() { return *engine_; }
+
+const MachineVision& ModelVision::engine() const { return *engine_; }
+
+std::int32_t ModelVision::LoadAi(std::string_view file) { return engine_->LoadAi(file); }
+
+std::int32_t ModelVision::LoadAiMemory(std::int32_t addr, std::int32_t size) {
+    return engine_->LoadAiMemory(addr, size);
+}
+
+std::int32_t ModelVision::AiYoloFreeModel(std::int32_t index) {
+    return engine_->AiYoloFreeModel(index);
+}
+
+std::int32_t ModelVision::AiYoloSetVersion(std::string_view Ver) {
+    return engine_->AiYoloSetVersion(Ver);
+}
+
+std::int32_t ModelVision::AiYoloSetModel(std::int32_t index, std::string_view file, std::string_view pwd) {
+    return engine_->AiYoloSetModel(index, file, pwd);
+}
+
+std::int32_t ModelVision::AiYoloSetModelMemory(
+    std::int32_t index, std::int32_t addr, std::int32_t size, std::string_view pwd) {
+    return engine_->AiYoloSetModelMemory(index, addr, size, pwd);
+}
+
+std::int32_t ModelVision::AiYoloUseModel(std::int32_t index) {
+    return engine_->AiYoloUseModel(index);
+}
+
+std::string ModelVision::AiYoloDetectObjects(
+    std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, double prob, double iou) {
+    return engine_->AiYoloDetectObjects(x1, y1, x2, y2, prob, iou);
+}
+
+std::int32_t ModelVision::AiYoloDetectObjectsToDataBmp(
+    std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
+    double prob, double iou, std::int32_t& data, std::int32_t& size, std::int32_t mode) {
+    return engine_->AiYoloDetectObjectsToDataBmp(x1, y1, x2, y2, prob, iou, data, size, mode);
+}
+
+std::int32_t ModelVision::AiYoloDetectObjectsToFile(
+    std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
+    double prob, double iou, std::string_view file, std::int32_t mode) {
+    return engine_->AiYoloDetectObjectsToFile(x1, y1, x2, y2, prob, iou, file, mode);
+}
+
+std::string ModelVision::AiYoloSortsObjects(std::string_view objects, std::int32_t height) {
+    return engine_->AiYoloSortsObjects(objects, height);
+}
+
+std::string ModelVision::AiYoloObjectsToString(std::string_view objects) {
+    return engine_->AiYoloObjectsToString(objects);
+}
+
+std::int32_t ModelVision::AiFindPic(
+    std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
+    std::string_view pic_name, double sim, std::int32_t dir, std::int32_t& x, std::int32_t& y) {
+    return engine_->AiFindPic(x1, y1, x2, y2, pic_name, sim, dir, x, y);
+}
+
+std::string ModelVision::AiFindPicEx(
+    std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
+    std::string_view pic_name, double sim, std::int32_t dir) {
+    return engine_->AiFindPicEx(x1, y1, x2, y2, pic_name, sim, dir);
+}
+
+std::int32_t ModelVision::AiFindPicMem(
+    std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
+    std::string_view pic_info, double sim, std::int32_t dir, std::int32_t& x, std::int32_t& y) {
+    return engine_->AiFindPicMem(x1, y1, x2, y2, pic_info, sim, dir, x, y);
+}
+
+std::string ModelVision::AiFindPicMemEx(
+    std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2,
+    std::string_view pic_info, double sim, std::int32_t dir) {
+    return engine_->AiFindPicMemEx(x1, y1, x2, y2, pic_info, sim, dir);
+}
+
+std::int32_t ModelVision::AiEnableFindPicWindow(std::int32_t enable) {
+    return engine_->AiEnableFindPicWindow(enable);
+}
+
+std::int32_t ModelVision::SetPath(std::string_view path) { return engine_->SetPath(path); }
+
+std::int32_t ModelVision::SetDisplayInput(std::string_view mode) {
+    return engine_->SetDisplayInput(mode);
+}
+
+std::int32_t ModelVision::BindWindow(
+    std::int32_t hwnd, std::string_view display, std::string_view mouse,
+    std::string_view keypad, std::int32_t mode) {
+    return engine_->BindWindow(hwnd, display, mouse, keypad, mode);
+}
+
+std::int32_t ModelVision::UnBindWindow() { return engine_->UnBindWindow(); }
 
 } // namespace mv

@@ -1,6 +1,6 @@
 //! 远程服务支持库（Exmlrpc v2.2）扩展属性元数据表（NotifyLib::NAS_GET_ATTR_SCHEMA = 1040）。
 //!
-//! 保持极简精炼：仅注册 4 个 eRPC 专属扩展属性（与 `gRPC服务` / `gRPC方法` 命名规范对齐），
+//! 保持简洁清晰：仅注册 4 个 eRPC 专属扩展属性（与 `gRPC服务` / `gRPC方法` 命名风格一致），
 //! 与核心语言内置属性（@异步 / @可错误）无缝配合。
 
 use core::ffi::c_char;

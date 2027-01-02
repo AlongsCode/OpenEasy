@@ -102,7 +102,7 @@ def built_program(package, project, target):
 def compile_case(package, project, target, legacy=False, expected=None):
     with built_program(package, project, target) as (cwd, command):
         if project.name == Path(EXAMPLES["json_struct_attrs_demo"]).name:
-            run(sys.executable, "-X", "utf8", ROOT / "easycl/tests/json_struct_smoke.py", *command, cwd=cwd)
+            run(sys.executable, "-X", "utf8", ROOT / "easycl/tests/json_struct_check.py", *command, cwd=cwd)
         if expected is not None:
             raw = run(*command, cwd=cwd)
             require(raw == expected, f"{target}: {project.name} expected {expected!r}, got {raw!r}")
@@ -249,10 +249,10 @@ def main():
             compile_case(package, fne_projects["WNet_demo"], target,
                          expected=b"SPEED=4294967295 LEN=0")
     mobilec = package / "tools/openeasy-mobilec.exe"
-    mobile_demo = examples / "移动端-液态玻璃起步演示"
+    mobile_demo = examples / "移动端-毛玻璃起步演示"
     mobile_checks = 0
     if mobilec.is_file() and mobile_demo.is_dir():
-        mobile_project = mobile_demo / "液态玻璃起步演示.eproj"
+        mobile_project = mobile_demo / "毛玻璃起步演示.eproj"
         if not mobile_project.is_file():
             mobile_project = next(mobile_demo.glob("*.eproj"), None)
         require(mobile_project is not None and mobile_project.is_file(),

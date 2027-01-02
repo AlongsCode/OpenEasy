@@ -20,19 +20,38 @@ add_subdirectory("${ROOT}/easy_lang" easy_lang)
 add_subdirectory("${ROOT}/easy_libmeta" easy_libmeta)
 
 add_library(migration_support STATIC
-  bridge.cpp declarations.cpp statements.cpp ez_export.cpp
+  bridge.cpp
+  declarations.cpp
+  statements_reconnect.cpp
+  statements_resolver.cpp
+  statements_relocate.cpp
+  statements.cpp
+  ez_export_meta.cpp
+  ez_export_forms.cpp
+  ez_export.cpp
+  "${IDE}/ec_core/ec_formatter.cpp"
   "${IDE}/edk_fne_host.cpp"
+  "${IDE}/fne_host/fne_bridge_process.cpp"
+  "${IDE}/fne_host/fne_bridge_libraries.cpp"
+  "${IDE}/fne_host/fne_bridge_forms.cpp"
+  "${IDE}/fne_host/fne_bridge_properties.cpp"
   "${IDE}/ide_core/ide_code_compiler.cpp"
   "${IDE}/ide_core/ide_sdk_metadata.cpp"
   "${IDE}/ide_core/ide_boundary_gate.cpp"
   "${IDE}/ide_core/ide_table_commit.cpp"
   "${IDE}/ide_core/ide_statement_env.cpp"
   "${IDE}/ide_core/ide_settings.cpp"
+  "${IDE}/ide_core/ide_settings_general.cpp"
+  "${IDE}/ide_core/ide_settings_libraries.cpp"
+  "${IDE}/ide_core/ide_settings_ai.cpp"
   "${IDE}/ide_core/ide_project_store.cpp"
+  "${IDE}/ide_core/ide_project_store_forms.cpp"
+  "${IDE}/ide_core/ide_project_store_decls.cpp"
+  "${IDE}/ide_core/ide_project_store_decls_module_inspect.cpp"
+  "${IDE}/ide_core/ide_project_store_decls_module_stubs.cpp"
+  "${IDE}/ide_core/ide_project_store_decls_module_refs.cpp"
   "${IDE}/platform/ec_sha256.cpp"
   "${IDE}/platform/win32/ec_os_win32.cpp")
-set_source_files_properties("${IDE}/edk_fne_host.cpp" PROPERTIES
-  OBJECT_DEPENDS "${IDE}/edk_fne_host_bridge.inc")
 target_include_directories(migration_support PUBLIC
   "${IDE}" "${ROOT}/ide_algui/algui/include" "${ROOT}/ide_algui")
 target_compile_definitions(migration_support PUBLIC EASY_FNE_METADATA_ONLY NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
@@ -41,10 +60,10 @@ target_link_options(migration_support INTERFACE /OPT:REF /INCREMENTAL:NO)
 target_link_libraries(migration_support PUBLIC
   eobjparse::eobjparse
   easy_lang::easy_lang
-  easy_lang_yyjson
+  openeasy::yyjson
   easy_libmeta::easy_libmeta
   advapi32 userenv shell32)
 add_executable(easy_migrate main.cpp)
 target_link_libraries(easy_migrate PRIVATE migration_support)
-add_executable(easy_migrate_test EXCLUDE_FROM_ALL test.cpp)
+add_executable(easy_migrate_test EXCLUDE_FROM_ALL test.cpp test_cases_ext.cpp)
 target_link_libraries(easy_migrate_test PRIVATE migration_support)

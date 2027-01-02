@@ -11,17 +11,34 @@
 #include <string_view>
 #include <vector>
 
-// e26 文本工程布局：
-//   <名>.eproj        工程清单（JSONC），libraries 只放真实依赖，IDE 勾选的支持库在 workspace 里
+// Easy 文本工程布局（e26/e27 仅作为语言演进版本元数据）：
+//   <名>.eproj        工程清单（JSONC，standard 规范为 "easy"，兼容旧 "e26"），libraries 只放真实依赖，IDE 勾选的支持库在 workspace 里
 //   src/              sourceDir：*.ez 普通程序集，*.cls.ez 类，*.win.ez 窗口程序集（与同名 *.ui.json/*.ui.ez 配对），
 //                     *.global.ez / *.type.ez / *.const.ez / *.extern.ez 分别是全局变量、数据类型、常量资源、DLL 命令
-//   forms/            formsDir：窗口定义及闭源控件属性旁路 *.bin
+//   forms/            formsDir：窗口定义及闭源控件二进制属性文件 *.bin
 //   assets/           assetsDir：图片、声音等，常量里用 "@file:assets/..." 引用
 //   .easy/<名>.workspace.json   本机 IDE 状态，不入库
 // 同目录迁移时用 <名>.eproj + <名>.src/，靠 sourceDir/formsDir/assetsDir 隔离多个工程。
 // 未写 sources 时按字典序递归扫描 sourceDir 与 formsDir，跳过 .easy/。
 
 namespace easy_lang {
+
+// 0. 语言标准标识与演进版本元数据
+
+inline constexpr std::string_view kCanonicalProjectStandard = "easy";
+
+enum class LanguageEdition : uint8_t {
+    Easy26 = 0, // 26 标准（当前稳定版本）
+    Easy27 = 1, // 27 标准（演进预留）
+};
+
+// 规范化工程 standard 字段：接受 "easy" 与历史 "e26"（含大小写及首尾空白变体），统一返回 "easy"；未知标准返回 nullopt。
+[[nodiscard]] std::optional<std::string_view> normalize_project_standard(std::string_view raw) noexcept;
+[[nodiscard]] bool is_supported_project_standard(std::string_view raw) noexcept;
+
+// 语言版本元数据（edition）："e26"/"easy26"/"26" <-> Easy26，"e27"/"easy27"/"27" <-> Easy27。
+[[nodiscard]] std::string_view language_edition_to_string(LanguageEdition edition) noexcept;
+[[nodiscard]] std::optional<LanguageEdition> language_edition_from_string(std::string_view raw) noexcept;
 
 // 1. .ez / .ui 文件分类
 
@@ -127,7 +144,8 @@ struct EzBuildHints {
 };
 
 struct EzManifest {
-    std::string standard = "e26";
+    std::string standard = std::string(kCanonicalProjectStandard);
+    LanguageEdition edition = LanguageEdition::Easy26;
     std::string name;
     EzVersion version;
     eobjparse::sections::CompileTarget target = eobjparse::sections::CompileTarget::UniversalApp;
@@ -248,7 +266,7 @@ struct EzProjectScan {
     std::vector<EzScannedFile> source_files; // Sorted lexicographically by rel_path
     std::vector<EzScannedFile> ui_files;     // Sorted lexicographically by rel_path
     std::vector<std::string> asset_files;    // Sorted lexicographically by rel_path
-    std::vector<std::string> blob_files;     // Sidecar *.bin blobs, sorted lexicographically
+    std::vector<std::string> blob_files;     // External *.bin property blobs, sorted lexicographically
 };
 
 [[nodiscard]] bool scan_ez_project_dir(const std::filesystem::path& root_dir,

@@ -1,4 +1,5 @@
 #include "ide_universal_document.hpp"
+#include "ide_universal_designer.hpp"
 #include <algui/algui_edit.h>
 #include <algorithm>
 
@@ -337,7 +338,7 @@ void refresh_source(IdeApp& app) {
     auto& u = app.universal;
     if (!u.source || u.source_syncing) return;
     const auto index = app.selected_live_unit < u.units.size() ? app.selected_live_unit : 0;
-    const bool can_edit = !app.safe_view_only && !app.debug_readonly && !u.preview;
+    const bool can_edit = !app.safe_view_only && !is_debug_readonly(app) && !u.preview;
     const bool events = u.page == 2;
     const auto box = u.view ? alg_widget_get_bounds(u.view) : alg_rect{0, 0, float(app.form_w), float(app.form_h)};
     std::string dim = std::to_string(int(box.w)) + " × " + std::to_string(int(box.h));

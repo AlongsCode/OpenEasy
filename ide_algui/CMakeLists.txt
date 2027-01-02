@@ -4,9 +4,10 @@ if(POLICY CMP0091)
 endif()
 project(EasyIdeAlGUI VERSION 0.1.0 LANGUAGES CXX C)
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/EasyCompilerOptions.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/EasyYyjson.cmake")
+
+easy_set_cxx_standard(20)
 
 # 后端选择：Windows 默认使用 Direct2D（配合静态 CRT /MT，零 VC++ 运行库依赖且免携 icudtl.dat）；
 # Linux x64 使用 Skia m153。如需 Windows 侧显式切回 Skia，传 -DEASY_IDE_ALGUI_BACKEND=skia。
@@ -21,15 +22,17 @@ else()
   set(_ALGUI_WIN_BACKEND "skia")
 endif()
 
-if(MSVC)
-  # D2D 后端不链接预编译 /MD Skia 库，全构建统一静态链接 MSVC CRT（/MT），免装 VC++ 运行库
-  if(NOT _ALGUI_WIN_BACKEND STREQUAL "skia")
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  endif()
-  add_compile_options(/utf-8 /W4 /permissive- /Zc:__cplusplus /MP)
-  add_compile_definitions(UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
-                          WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+# D2D 后端不链接预编译 /MD Skia 库，全构建统一静态链接 MSVC CRT（/MT），免装 VC++ 运行库
+if(MSVC AND NOT _ALGUI_WIN_BACKEND STREQUAL "skia")
+  easy_enable_static_msvc_runtime()
 endif()
+easy_configure_directory_compiler_options(
+  ZC_CPLUSPLUS
+  MP
+  WIN32_COMMON
+  WIN32_UNICODE
+  WIN10
+)
 
 # ---- 共享前端：edk & eobjparse（与 easycl 共用同一套定义） ----
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../eobjparse" "${CMAKE_CURRENT_BINARY_DIR}/eobjparse")
@@ -55,56 +58,17 @@ if(_ALGUI_BUILD_NATIVE)
   message(STATUS "EasyIdeAlGUI: AlGUI backend = ${ALGUI_BACKEND}")
 endif()
 
-# ---- 跨平台 JSON 依赖（yyjson）：全构建统一复用唯一一份 0.13.0 yyjson.c，避免 MSVC 与 easy_lang / easy_libmeta / algui 符号碰撞 ----
-set(_shared_yyjson_dir "${CMAKE_CURRENT_SOURCE_DIR}/../easycl/third_party/yyjson")
-if(TARGET algui_yyjson)
-  set_target_properties(algui_yyjson PROPERTIES
-    SOURCES "${_shared_yyjson_dir}/yyjson.c"
-    INTERFACE_INCLUDE_DIRECTORIES "$<BUILD_INTERFACE:${_shared_yyjson_dir}>"
-  )
-  if(MSVC)
-    target_compile_definitions(algui_yyjson PRIVATE _CRT_SECURE_NO_WARNINGS)
-  endif()
-  set(_ide_yyjson algui_yyjson)
-else()
-  add_library(yyjson STATIC "${_shared_yyjson_dir}/yyjson.c")
-  target_include_directories(yyjson SYSTEM PUBLIC "${_shared_yyjson_dir}")
-  if(MSVC)
-    target_compile_options(yyjson PRIVATE /W0 /utf-8)
-    target_compile_definitions(yyjson PRIVATE _CRT_SECURE_NO_WARNINGS)
-  else()
-    target_compile_options(yyjson PRIVATE -w)
-  endif()
-  set(_ide_yyjson yyjson)
-endif()
+# ---- 跨平台 JSON 依赖（yyjson）：统一提供 openeasy::yyjson（存在 algui_yyjson 时直接桥接复用） ----
+easy_ensure_yyjson()
 
-# ---- 共享基础库：easy_lang (.eproj / .ez / .ui.ez) 与 easy_libmeta (离线 lib.meta.json v2) ----
-set(EASY_LANG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../easy_lang" "${CMAKE_CURRENT_BINARY_DIR}/easy_lang")
-if(TARGET easy_lang_yyjson)
-  get_target_property(_ely_type easy_lang_yyjson TYPE)
-  if(NOT _ely_type STREQUAL "INTERFACE_LIBRARY")
-    set_target_properties(easy_lang_yyjson PROPERTIES EXCLUDE_FROM_ALL TRUE)
-  endif()
-  foreach(_prop IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
-    get_target_property(_el_libs easy_lang ${_prop})
-    if(_el_libs)
-      string(REPLACE "easy_lang_yyjson" "${_ide_yyjson}" _el_libs "${_el_libs}")
-      set_target_properties(easy_lang PROPERTIES ${_prop} "${_el_libs}")
-    endif()
-  endforeach()
-endif()
-
+# ---- 共享基础库：easy_libmeta (离线 lib.meta.json v2) 与 easy_lang (.eproj / .ez / .ui.ez) ----
+# 先引入 easy_libmeta 再引入 easy_lang，兼容当前未改动的 easy_lang/CMakeLists.txt
+# （其检测到 easy_libmeta::easy_libmeta 后自动创建 INTERFACE 桥接目标，避免重复编译 yyjson.c）。
 set(EASY_LIBMETA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../easy_libmeta" "${CMAKE_CURRENT_BINARY_DIR}/easy_libmeta")
-if(TARGET easy_libmeta)
-  get_target_property(_elm_sources easy_libmeta SOURCES)
-  if(_elm_sources)
-    list(FILTER _elm_sources EXCLUDE REGEX "yyjson\\.c$")
-    set_target_properties(easy_libmeta PROPERTIES SOURCES "${_elm_sources}")
-  endif()
-  target_link_libraries(easy_libmeta PRIVATE ${_ide_yyjson})
-endif()
+
+set(EASY_LANG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../easy_lang" "${CMAKE_CURRENT_BINARY_DIR}/easy_lang")
 
 # ---- 精简 zlib 解压子集（供自更新器纯原生解压 .zip，彻底摆脱 PowerShell 签名策略限制） ----
 set(_ide_zlib_dir "${CMAKE_CURRENT_SOURCE_DIR}/../thirdrt/dp1/third_party/zlib")
@@ -117,12 +81,7 @@ add_library(ide_zlib_inflate STATIC
   "${_ide_zlib_dir}/zutil.c"
 )
 target_include_directories(ide_zlib_inflate PUBLIC "${_ide_zlib_dir}")
-if(MSVC)
-  target_compile_options(ide_zlib_inflate PRIVATE /W0 /utf-8)
-  target_compile_definitions(ide_zlib_inflate PRIVATE _CRT_SECURE_NO_WARNINGS)
-else()
-  target_compile_options(ide_zlib_inflate PRIVATE -w)
-endif()
+easy_suppress_third_party_c_warnings(ide_zlib_inflate)
 
 # ---- 跨平台 IDE 业务内核（不依赖 AlGUI / MFC / Win32 头文件；Windows / Linux 均可直接编译） ----
 set(IDE_CORE_OS_SOURCE app/platform/posix/ec_os_posix.cpp)
@@ -133,39 +92,92 @@ endif()
 add_library(easy_ide_core STATIC
   app/platform/ec_sha256.cpp
   ${IDE_CORE_OS_SOURCE}
+  app/ec_core/ec_formatter.cpp
+  app/ec_core/ec_formatter_context.cpp
   app/ide_core/ide_project_store.cpp
+  app/ide_core/ide_project_store_lifecycle.cpp
+  app/ide_core/ide_project_store_forms.cpp
+  app/ide_core/ide_project_store_forms_controls.cpp
+  app/ide_core/ide_project_store_decls.cpp
+  app/ide_core/ide_project_store_decls_module_inspect.cpp
+  app/ide_core/ide_project_store_decls_module_stubs.cpp
+  app/ide_core/ide_project_store_decls_module_refs.cpp
   app/ide_core/ide_build_service.cpp
+  app/ide_core/ide_build_service_diag.cpp
+  app/ide_core/ide_build_service_toolchain.cpp
+  app/ide_core/ide_build_service_android.cpp
   app/ide_core/ide_debug_link.cpp
   app/ide_core/ide_debug_session.cpp
+  app/ide_core/ide_debug_transport.cpp
+  app/ide_core/ide_debug_live_win32.cpp
+  app/ide_core/ide_debug_eval.cpp
+  app/ide_core/ide_debug_step_planner.cpp
+  app/ide_core/ide_debug_variables.cpp
   app/ide_core/ide_code_compiler.cpp
+  app/ide_core/ide_code_compiler_target.cpp
+  app/ide_core/ide_code_compiler_decls.cpp
+  app/ide_core/ide_lib_hint.cpp
+  app/ide_core/ide_lib_hint_table.cpp
   app/ide_core/ide_sdk_metadata.cpp
   app/ide_core/ide_boundary_gate.cpp
   app/ide_core/ide_table_commit.cpp
+  app/ide_core/ide_table_commit_decls.cpp
   app/ide_core/ide_statement_env.cpp
+  app/ide_core/ide_statement_env_calls.cpp
+  app/ide_core/ide_statement_env_live.cpp
   app/ide_core/ide_pinyin.cpp
+  app/ide_core/ide_pinyin_data.cpp
   app/ide_core/ide_text_utils.cpp
   app/ide_core/ide_live_source_index.cpp
   app/ide_core/ide_completion.cpp
+  app/ide_core/ide_completion_categories.cpp
+  app/ide_core/ide_completion_statement.cpp
   app/ide_core/ide_hover_tip.cpp
+  app/ide_core/ide_hover_tip_context.cpp
+  app/ide_core/ide_hover_tip_callable.cpp
+  app/ide_core/ide_hover_tip_symbols.cpp
   app/ide_core/ide_signature_help.cpp
+  app/ide_core/ide_signature_help_format.cpp
   app/ide_core/ide_smart_var.cpp
+  app/ide_core/ide_smart_var_context.cpp
+  app/ide_core/ide_smart_var_parser.cpp
   app/ide_core/ide_settings.cpp
+  app/ide_core/ide_settings_general.cpp
+  app/ide_core/ide_settings_libraries.cpp
+  app/ide_core/ide_settings_ai.cpp
   app/ide_core/ide_color_share.cpp
   app/ide_core/ide_productivity.cpp
+  app/ide_core/ide_productivity_workspace.cpp
   app/ide_core/ide_ai_client.cpp
+  app/ide_core/ide_ai_client_protocol.cpp
+  app/ide_core/ide_ai_client_stream.cpp
+  app/ide_core/ide_ai_client_transport.cpp
   app/ide_core/ide_ai_mcp.cpp
+  app/ide_core/ide_ai_mcp_runtime.cpp
   app/ide_core/ide_updater.cpp
   app/ide_core/ide_ai_agent.cpp
+  app/ide_core/ide_ai_agent_context.cpp
+  app/ide_core/ide_ai_agent_tools.cpp
+  app/ide_core/ide_ai_agent_tools_inspect.cpp
+  app/ide_core/ide_ai_agent_tools_workspace.cpp
+  app/ide_core/ide_ai_agent_edits.cpp
+  app/ide_core/ide_ai_agent_edits_code.cpp
   app/ide_core/ide_lib_usage.cpp
   app/ide_core/ide_lib_trust.cpp
   app/ide_core/ide_libmeta_adapter.cpp
   app/ide_core/ide_plugin_contributes.cpp
   app/ide_core/ide_ez_project_io.cpp
+  app/ide_core/ide_ez_project_io_save.cpp
+  app/ide_core/ide_ez_project_io_load.cpp
+  app/ide_core/ide_ez_project_io_ui_dsl.cpp
   app/ide_core/ide_module_catalog.cpp
   app/ide_core/ide_symbol_rename.cpp
   app/ide_core/ide_diff_engine.cpp
   app/ide_core/ide_git_service.cpp
+  app/ide_core/ide_git_service_branches.cpp
+  app/ide_core/ide_git_service_sync.cpp
   app/ide_core/ide_git_hosting.cpp
+  app/ide_core/ide_git_hosting_registry.cpp
 )
 target_link_libraries(easy_ide_core
   PUBLIC
@@ -173,7 +185,7 @@ target_link_libraries(easy_ide_core
     easy_lang::easy_lang
     easy_libmeta::easy_libmeta
   PRIVATE
-    ${_ide_yyjson}
+    openeasy::yyjson
     ide_zlib_inflate
 )
 if(WIN32)
@@ -190,15 +202,18 @@ target_include_directories(easy_ide_core PUBLIC
 add_executable(easy_ide_core_test
   app/ide_core/ide_core_selftest.cpp
   app/ide_core/ide_core_selftest_project_io.cpp
+  app/ide_core/ide_core_selftest_project_modules_mobile.cpp
   app/ide_core/ide_core_selftest_completion.cpp
   app/ide_core/ide_core_selftest_libraries.cpp
   app/ide_core/ide_core_selftest_designer_debug_build.cpp
   app/ide_core/ide_core_selftest_compiler.cpp
   app/ide_core/ide_core_selftest_attrs_flow.cpp
   app/ide_core/ide_core_selftest_ai_wave3.cpp
+  app/ide_core/ide_core_selftest_ai_multimodal.cpp
+  app/ide_core/ide_core_selftest_ai_mcp_plugins.cpp
   app/ide_core/ide_core_selftest_git.cpp
 )
-target_link_libraries(easy_ide_core_test PRIVATE easy_ide_core ${_ide_yyjson})
+target_link_libraries(easy_ide_core_test PRIVATE easy_ide_core openeasy::yyjson)
 
 if(_ALGUI_BUILD_NATIVE)
 # ---- AlGUI 控件演示与回归测试（IDE 侧维护，默认不参与 all） ----
@@ -256,47 +271,148 @@ configure_file(app/assets/title_icon.h.in "${CMAKE_CURRENT_BINARY_DIR}/easycore_
 include(app/embed_dialogs.cmake)
 
 set(IDE_UI_PLATFORM_SOURCE app/platform/posix/ec_platform_posix.cpp)
+set(IDE_FNE_HOST_SOURCES app/edk_fne_host.cpp)
 if(WIN32)
   set(IDE_UI_PLATFORM_SOURCE app/platform/win32/ec_platform_win32.cpp)
+  list(APPEND IDE_FNE_HOST_SOURCES
+    app/fne_host/fne_bridge_process.cpp
+    app/fne_host/fne_bridge_libraries.cpp
+    app/fne_host/fne_bridge_forms.cpp
+    app/fne_host/fne_bridge_properties.cpp
+  )
 endif()
 
 add_library(easy_ide_app OBJECT
+  app/theme.cpp
+  app/tree_icons_data.cpp
+  app/tree_icons_phosphor_data.cpp
   app/ide_state_helpers.cpp
-  app/ide_designer.cpp
+  app/ide_designer_subsystem.cpp
+  app/ide_designer_tray.cpp
+  app/ide_designer_canvas.cpp
+  app/ide_designer_drag.cpp
+  app/ide_designer_props.cpp
+  app/ide_designer_selection.cpp
   app/ide_designer_provider.cpp
   app/ide_trees_theme.cpp
+  app/ide_trees_theme_models.cpp
+  app/ide_trees_theme_diags.cpp
+  app/ide_workspace.cpp
+  app/ide_workspace_intellisense.cpp
+  app/ide_workspace_sig_help.cpp
+  app/ide_workspace_tooltips.cpp
   app/ide_workspace_trees.cpp
+  app/ide_workspace_trees_prog.cpp
+  app/ide_workspace_trees_docs.cpp
   app/ide_hint_table.cpp
+  app/ide_hint_table_parser.cpp
+  app/ide_hint_table_parser_dt.cpp
+  app/ide_hint_table_render.cpp
   app/ide_support_libs.cpp
+  app/ide_support_libs_meta_cache.cpp
+  app/ide_support_libs_scan.cpp
+  app/ide_support_libs_sync.cpp
   app/ide_code_workspace.cpp
+  app/ide_code_appearance.cpp
+  app/ide_code_live_check.cpp
+  app/ide_code_diag_merge.cpp
+  app/ide_code_rename.cpp
+  app/ide_code_tabs.cpp
   app/ide_code_intellisense.cpp
   app/ide_code_smart_var.cpp
   app/ide_conditions.cpp
   app/ide_project_io.cpp
+  app/ide_project_forms.cpp
+  app/ide_project_folders.cpp
+  app/ide_project_diag_map.cpp
+  app/ide_project_open_save.cpp
+  app/ide_project_save.cpp
+  app/ide_project_import_export.cpp
+  app/ide_project_migrate.cpp
+  app/ide_project_build_run.cpp
+  app/debug/debug_subsystem.cpp
   app/ide_debugger_ui.cpp
+  app/ide_debugger_telemetry.cpp
+  app/ide_debugger_source_bp.cpp
+  app/ide_debugger_panels.cpp
   app/ide_commands.cpp
+  app/ide_commands_insert.cpp
+  app/ide_commands_find.cpp
+  app/ide_commands_nav.cpp
+  app/ide_commands_workspace.cpp
   app/ide_context_menu.cpp
+  app/ide_context_menu_nav.cpp
+  app/ide_context_menu_code.cpp
+  app/ide_context_menu_panels.cpp
+  app/ide_context_menu_designer.cpp
+  app/ide_context_menu_trees.cpp
   app/ide_chrome.cpp
+  app/ide_chrome_find_bar.cpp
+  app/ide_chrome_theme_worm.cpp
+  app/ide_chrome_menus.cpp
+  app/ide_chrome_toolbars.cpp
+  app/ide_chrome_docks.cpp
+  app/ide_chrome_prop_panel.cpp
+  app/ide_resource_preview.cpp
+  app/ide_resource_preview_inspect.cpp
+  app/ide_chrome_welcome.cpp
   app/ide_launcher.cpp
+  app/ide_launcher_splash.cpp
+  app/ide_launcher_pages.cpp
   app/ide_win32_dsl_panel.cpp
   app/ide_mobile_designer.cpp
+  app/ide_mobile_designer_canvas.cpp
+  app/ide_mobile_designer_props.cpp
   app/ide_universal_designer.cpp
+  app/ide_universal_designer_preview.cpp
+  app/ide_universal_designer_props.cpp
   app/ide_universal_panel.cpp
   app/ide_ai_panel.cpp
+  app/ai/ai_panel_bridge.cpp
+  app/ai/ai_panel_bridge_hooks.cpp
+  app/ai/ai_panel_bridge_host.cpp
+  app/ai/ai_panel_ui.cpp
+  app/ai/ai_panel_ui_media.cpp
+  app/ai/ai_panel_ui_sessions.cpp
+  app/ai/ai_chat_feed.cpp
+  app/ai/ai_settings_dialog.cpp
+  app/ai/ai_mcp_dialog.cpp
   app/ide_diff_view.cpp
   app/ide_git_panel.cpp
+  app/git/git_panel_bridge.cpp
+  app/git/git_panel_ui.cpp
+  app/git/git_panel_ui_actions.cpp
+  app/git/git_panel_ui_events.cpp
+  app/git/git_cloud_dialogs.cpp
   app/ide_productivity_ui.cpp
+  app/ide_productivity_dialogs.cpp
+  app/ide_productivity_const_edit.cpp
   app/ide_module_quick_bar.cpp
+  app/ide_module_quick_bar_model.cpp
+  app/ide_module_quick_bar_ui.cpp
   app/dialogs_ide.cpp
+  app/dialogs_ide_file.cpp
+  app/dialogs_ide_standard.cpp
+  app/dialogs_ide_editor.cpp
+  app/dialogs_ide_preferences.cpp
+  app/dialogs_ide_sys_config.cpp
+  app/dialogs_ide_sys_config_colors.cpp
   app/dialogs_update.cpp
   app/dialogs_pkg.cpp
   app/dialogs_config.cpp
+  app/dialogs_config_lib.cpp
   app/dialogs_debug.cpp
+  app/dialogs_debug_module_info.cpp
+  app/dialogs_debug_module_mgr.cpp
+  app/dialogs_debug_build_tools.cpp
   app/dialogs_assets.cpp
-  app/edk_fne_host.cpp
+  app/dialogs_assets_media.cpp
+  app/dialogs_assets_input.cpp
+  app/dialogs_assets_tools.cpp
+  ${IDE_FNE_HOST_SOURCES}
   ${IDE_UI_PLATFORM_SOURCE}
 )
-target_link_libraries(easy_ide_app PUBLIC ${_ide_yyjson})
+target_link_libraries(easy_ide_app PUBLIC openeasy::yyjson)
 target_include_directories(easy_ide_app PUBLIC
   "${CMAKE_CURRENT_BINARY_DIR}/easycore_ide_gen")
 
@@ -306,6 +422,8 @@ target_link_libraries(easy_ide_algui PRIVATE easy_ide_app)
 
 add_executable(easy_ide_selftest
   app/ide_selftest.cpp
+  app/ide_selftest_hint_tables.cpp
+  app/ide_selftest_showcase.cpp
   app/ide_selftest_workspace.cpp
   app/ide_selftest_editor_ux.cpp
   app/ide_selftest_editor_flow.cpp
@@ -383,7 +501,16 @@ else()
     if(NOT EXISTS "${EASY_IDE_ERT_STATIC}")
       message(FATAL_ERROR "Build Linux ERT first or set EASY_IDE_ERT_STATIC to libert_static.a")
     endif()
-    target_sources(easy_ide_app PRIVATE ../thirdrt/algui/library.cpp)
+    target_sources(easy_ide_app PRIVATE
+      ../thirdrt/algui/library.cpp
+      ../thirdrt/algui/canvas_api.cpp
+      ../thirdrt/algui/canvas_draw.cpp
+      ../thirdrt/algui/canvas_objects.cpp
+      ../thirdrt/algui/page_navigation.cpp
+      ../thirdrt/algui/desktop_ext.cpp
+      ../thirdrt/algui/desktop_tray_menu.cpp
+      ../thirdrt/algui/desktop_subwindow.cpp
+    )
     target_link_libraries(easy_ide_app PUBLIC "${EASY_IDE_ERT_STATIC}" Threads::Threads dl)
   endif()
   if(_ALGUI_BUILD_NATIVE)

@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "示例鸿蒙应用",
   "version": "1.0.0.0",
   "target": "HarmonyApp",
@@ -19,6 +19,6 @@
     "displayTarget": "鸿蒙原生程序 (实验性)",
     "experimental": true,
     "harmonyRuntime": "@openeasy/mobile-rt",
-    "description": "OpenEasy e26 鸿蒙原生程序 (实验性) 起步模板（HarmonyOS NEXT 严格模式 ArkUI + @openeasy/mobile-rt + Rust MiniERT）"
+    "description": "OpenEasy 鸿蒙原生程序 (实验性) 起步模板（HarmonyOS NEXT 严格模式 ArkUI + @openeasy/mobile-rt + Rust MiniERT）"
   }
 }

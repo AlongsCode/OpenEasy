@@ -5,27 +5,13 @@
 #include <windows.h>
 
 // 取消与方法名冲突的 Win32 宏
-#ifdef FindWindow
 #undef FindWindow
-#endif
-#ifdef FindWindowEx
 #undef FindWindowEx
-#endif
-#ifdef SetWindowText
 #undef SetWindowText
-#endif
-#ifdef CopyFile
 #undef CopyFile
-#endif
-#ifdef DeleteFile
 #undef DeleteFile
-#endif
-#ifdef MoveFile
 #undef MoveFile
-#endif
-#ifdef GetCommandLine
 #undef GetCommandLine
-#endif
 
 #include <cstdint>
 #include <memory>
@@ -130,12 +116,7 @@ struct FoobarWindow {
     bool save_enabled = false;
     std::string save_header;
 
-    ~FoobarWindow() {
-        if (font) DeleteObject(font);
-        if (bmp) DeleteObject(bmp);
-        if (mem_dc) DeleteDC(mem_dc);
-        if (hwnd && IsWindow(hwnd)) DestroyWindow(hwnd);
-    }
+    ~FoobarWindow();
 };
 
 struct ExcludeRect {
@@ -168,6 +149,8 @@ std::string  wide_to_gbk(std::wstring_view w);
 std::string  gbk_to_utf8(std::string_view s);
 std::string  utf8_to_gbk(std::string_view s);
 bool         is_valid_utf8(std::string_view s);
+std::string  bytes_to_hex_lower(const std::uint8_t* p, std::size_t n);
+std::string  bytes_to_hex_upper(const std::uint8_t* p, std::size_t n);
 
 void rgb_to_hsv_mv(int r, int g, int b, int& h, int& s, int& v) noexcept;
 int  rgb_to_gray_pic(int r, int g, int b) noexcept; // (85*(r+g+b))>>8
@@ -780,34 +763,33 @@ private:
 // 模型识图（Type 2）
 class ModelVision {
 public:
-    ModelVision() : engine_(std::make_shared<MachineVision>()) {}
-    explicit ModelVision(std::shared_ptr<MachineVision> eng)
-        : engine_(eng ? std::move(eng) : std::make_shared<MachineVision>()) {}
+    ModelVision();
+    explicit ModelVision(std::shared_ptr<MachineVision> eng);
 
-    MachineVision& engine() { return *engine_; }
-    const MachineVision& engine() const { return *engine_; }
+    MachineVision& engine();
+    const MachineVision& engine() const;
 
-    std::int32_t LoadAi(std::string_view file) { return engine_->LoadAi(file); }
-    std::int32_t LoadAiMemory(std::int32_t addr, std::int32_t size) { return engine_->LoadAiMemory(addr, size); }
-    std::int32_t AiYoloFreeModel(std::int32_t index) { return engine_->AiYoloFreeModel(index); }
-    std::int32_t AiYoloSetVersion(std::string_view Ver) { return engine_->AiYoloSetVersion(Ver); }
-    std::int32_t AiYoloSetModel(std::int32_t index, std::string_view file, std::string_view pwd) { return engine_->AiYoloSetModel(index, file, pwd); }
-    std::int32_t AiYoloSetModelMemory(std::int32_t index, std::int32_t addr, std::int32_t size, std::string_view pwd) { return engine_->AiYoloSetModelMemory(index, addr, size, pwd); }
-    std::int32_t AiYoloUseModel(std::int32_t index) { return engine_->AiYoloUseModel(index); }
-    std::string  AiYoloDetectObjects(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, double prob, double iou) { return engine_->AiYoloDetectObjects(x1, y1, x2, y2, prob, iou); }
-    std::int32_t AiYoloDetectObjectsToDataBmp(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, double prob, double iou, std::int32_t& data, std::int32_t& size, std::int32_t mode) { return engine_->AiYoloDetectObjectsToDataBmp(x1, y1, x2, y2, prob, iou, data, size, mode); }
-    std::int32_t AiYoloDetectObjectsToFile(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, double prob, double iou, std::string_view file, std::int32_t mode) { return engine_->AiYoloDetectObjectsToFile(x1, y1, x2, y2, prob, iou, file, mode); }
-    std::string  AiYoloSortsObjects(std::string_view objects, std::int32_t height) { return engine_->AiYoloSortsObjects(objects, height); }
-    std::string  AiYoloObjectsToString(std::string_view objects) { return engine_->AiYoloObjectsToString(objects); }
-    std::int32_t AiFindPic(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::string_view pic_name, double sim, std::int32_t dir, std::int32_t& x, std::int32_t& y) { return engine_->AiFindPic(x1, y1, x2, y2, pic_name, sim, dir, x, y); }
-    std::string  AiFindPicEx(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::string_view pic_name, double sim, std::int32_t dir) { return engine_->AiFindPicEx(x1, y1, x2, y2, pic_name, sim, dir); }
-    std::int32_t AiFindPicMem(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::string_view pic_info, double sim, std::int32_t dir, std::int32_t& x, std::int32_t& y) { return engine_->AiFindPicMem(x1, y1, x2, y2, pic_info, sim, dir, x, y); }
-    std::string  AiFindPicMemEx(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::string_view pic_info, double sim, std::int32_t dir) { return engine_->AiFindPicMemEx(x1, y1, x2, y2, pic_info, sim, dir); }
-    std::int32_t AiEnableFindPicWindow(std::int32_t enable) { return engine_->AiEnableFindPicWindow(enable); }
-    std::int32_t SetPath(std::string_view path) { return engine_->SetPath(path); }
-    std::int32_t SetDisplayInput(std::string_view mode) { return engine_->SetDisplayInput(mode); }
-    std::int32_t BindWindow(std::int32_t hwnd, std::string_view display, std::string_view mouse, std::string_view keypad, std::int32_t mode) { return engine_->BindWindow(hwnd, display, mouse, keypad, mode); }
-    std::int32_t UnBindWindow() { return engine_->UnBindWindow(); }
+    std::int32_t LoadAi(std::string_view file);
+    std::int32_t LoadAiMemory(std::int32_t addr, std::int32_t size);
+    std::int32_t AiYoloFreeModel(std::int32_t index);
+    std::int32_t AiYoloSetVersion(std::string_view Ver);
+    std::int32_t AiYoloSetModel(std::int32_t index, std::string_view file, std::string_view pwd);
+    std::int32_t AiYoloSetModelMemory(std::int32_t index, std::int32_t addr, std::int32_t size, std::string_view pwd);
+    std::int32_t AiYoloUseModel(std::int32_t index);
+    std::string  AiYoloDetectObjects(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, double prob, double iou);
+    std::int32_t AiYoloDetectObjectsToDataBmp(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, double prob, double iou, std::int32_t& data, std::int32_t& size, std::int32_t mode);
+    std::int32_t AiYoloDetectObjectsToFile(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, double prob, double iou, std::string_view file, std::int32_t mode);
+    std::string  AiYoloSortsObjects(std::string_view objects, std::int32_t height);
+    std::string  AiYoloObjectsToString(std::string_view objects);
+    std::int32_t AiFindPic(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::string_view pic_name, double sim, std::int32_t dir, std::int32_t& x, std::int32_t& y);
+    std::string  AiFindPicEx(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::string_view pic_name, double sim, std::int32_t dir);
+    std::int32_t AiFindPicMem(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::string_view pic_info, double sim, std::int32_t dir, std::int32_t& x, std::int32_t& y);
+    std::string  AiFindPicMemEx(std::int32_t x1, std::int32_t y1, std::int32_t x2, std::int32_t y2, std::string_view pic_info, double sim, std::int32_t dir);
+    std::int32_t AiEnableFindPicWindow(std::int32_t enable);
+    std::int32_t SetPath(std::string_view path);
+    std::int32_t SetDisplayInput(std::string_view mode);
+    std::int32_t BindWindow(std::int32_t hwnd, std::string_view display, std::string_view mouse, std::string_view keypad, std::int32_t mode);
+    std::int32_t UnBindWindow();
 
 private:
     std::shared_ptr<MachineVision> engine_;

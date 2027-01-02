@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
         req(pok != 0 && rc == 0 && out.find("EASY_CORE_PROC_OK") != std::string::npos, "子进程执行与标准输出采集");
     }
 
-    // 加载真实 ERT + Win32 支持库元数据（禁止离线兜底）
+    // 加载真实 ERT + Win32 支持库元数据（禁止离线回退数据）
     CoreLibGuard core_lib, win32_lib;
     {
         SdkMetadataIndex empty_sdk;
@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
     run_core_tests_git(ctx);
     ok = ctx.ok;
 
-    // 真实 .e 语料解析与程序集反编译（test_matrix.py 契约：保留 --corpus / corpus= / RESULT=PASS）
+    // 真实 .e 语料解析与程序集反编译（供 test_matrix.py 调用：保留 --corpus / corpus= / RESULT=PASS）
     if (corpus_dir && corpus_dir[0]) {
         std::vector<fs::path> efiles;
         for (const auto& entry : fs::recursive_directory_iterator(utf8_to_fs_path(corpus_dir), ec)) {

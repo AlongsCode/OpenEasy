@@ -60,7 +60,7 @@ class MiniErtEdkBridgeTest {
     @Test
     fun testEdkArgsJsonSerializationWithChineseUtf8AndSpecialCharacters() {
         val trickyArgs = listOf(
-            "易镜移动底座",
+            "易镜移动运行时",
             "含\"双引号\"与'单引号'",
             "反斜杠\\路径\\C:\\test",
             "多行文本\n第二行\r\n制表\t缩进",
@@ -75,7 +75,7 @@ class MiniErtEdkBridgeTest {
         assertEquals(trickyArgs, decoded)
 
         // Verify Chinese UTF-8 characters remain intact and raw special chars are properly escaped
-        assertTrue(serialized.contains("易镜移动底座"))
+        assertTrue(serialized.contains("易镜移动运行时"))
         assertTrue(serialized.contains("\\\"双引号\\\""))
         assertTrue(serialized.contains("\\\\路径\\\\"))
         assertTrue(serialized.contains("\\n第二行\\r\\n制表\\t缩进"))

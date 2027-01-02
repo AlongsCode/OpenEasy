@@ -208,7 +208,7 @@
             "string",
             "null"
           ],
-          "description": "Optional OpenEasy Chinese alias exposed to `.e.txt` callers."
+          "description": "Optional OpenEasy Chinese alias exposed to `.ez` / `.e.txt` callers."
         },
         "isStatic": {
           "type": "boolean",

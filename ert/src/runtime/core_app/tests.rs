@@ -412,7 +412,7 @@ fn krnl_free_safe_ignores_static_stack_and_foreign_heap_pointers() {
     small_blocks::close();
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "win32-provider")))]
 #[test]
 fn krnl_free_safe_validates_mimalloc_notification_heap_end_to_end() {
     struct HeapGuard(*mut mimalloc_sys::mi_heap_t, *mut mimalloc_sys::mi_heap_t);

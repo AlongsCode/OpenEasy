@@ -103,7 +103,7 @@ inline std::string form_target_error(const sections::ProgramResource& resource,
     if (sections::IsMobileNativeTarget(target)) {
         for (const auto& form : resource.forms) {
             if (!is_mobile_page(form)) {
-                return "移动原生程序 (实验性) 使用 e26 *.ui.ez 声明式界面，不支持 Win32 或 AlGUI 桌面窗体。";
+                return "移动原生程序 (实验性) 使用 Easy *.ui.ez 声明式界面，不支持 Win32 或 AlGUI 桌面窗体。";
             }
         }
         return {};

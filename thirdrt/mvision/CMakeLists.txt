@@ -10,7 +10,19 @@ set(EDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../edk/include" CACHE PATH "
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-file(GLOB MV_CORE_SOURCES CONFIGURE_DEPENDS "core/*.cpp")
+set(MV_CORE_SOURCES
+    core/mv_ai.cpp
+    core/mv_capture.cpp
+    core/mv_color.cpp
+    core/mv_file_ini.cpp
+    core/mv_input.cpp
+    core/mv_memory.cpp
+    core/mv_ocr.cpp
+    core/mv_ocr_dict.cpp
+    core/mv_pic.cpp
+    core/mv_system.cpp
+    core/mv_window.cpp
+)
 file(GLOB MV_METHOD_SOURCES CONFIGURE_DEPENDS "lib/methods_*.cpp")
 
 add_library(mvision_core OBJECT ${MV_CORE_SOURCES})

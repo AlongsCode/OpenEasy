@@ -1,5 +1,6 @@
 #include "controls.hpp"
 #include "properties.hpp"
+#include "property_defaults.hpp"
 
 namespace vclbase {
 namespace prop = property;
@@ -55,13 +56,7 @@ std::string join_lines(const std::vector<std::string>& lines){
 
 Control::Control(Kind kind): Unit({}),kind(kind) {
     version=1;
-    const auto reset_properties=[&](int count, std::initializer_list<int> text={},
-                                    std::initializer_list<int> binary={}) {
-        props.assign(count,0);
-        for(int index:text) props[index]=std::string{};
-        for(int index:binary) props[index]=edk::bytes{};
-    };
-    #include "property_defaults.inc"
+    init_property_defaults(kind, props);
     switch(kind) {
     case Kind::Form: num(prop::Form::BackColor)=static_cast<int>(0xff00000f); break;
     case Kind::Panel: num(prop::Panel::BkColor)=static_cast<int>(0xff00000f); break;

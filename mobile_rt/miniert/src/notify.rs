@@ -19,8 +19,9 @@ use crate::abi::{
     NRS_FREE_ARY, NRS_GET_DATA_TYPE_KIND, NRS_GET_PRG_TYPE, NRS_MALLOC, NRS_MFREE, NRS_MREALLOC,
     NRS_RUNTIME_ERR, PT_RELEASE_RUN_VER, SDT_BIN, SDT_TEXT,
 };
-use crate::allocator::{alloc_stats, mini_malloc, mini_mfree, mini_mrealloc};
+use crate::allocator::{alloc_stats, mini_block_size, mini_malloc, mini_mfree, mini_mrealloc};
 use crate::crypto_algo::sha256_hex;
+use crate::ffi_guard::catch_ffi_or;
 
 static LAST_RUNTIME_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static RUNTIME_ERR_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -66,37 +67,49 @@ unsafe fn free_easy_array(data_type: u32, arr_ptr: *mut u8) {
     if arr_ptr.is_null() {
         return;
     }
+    let Some(buf_bytes) = mini_block_size(arr_ptr) else {
+        return;
+    };
 
     let base_ty = data_type & !DT_IS_ARY;
-    if base_ty == SDT_TEXT || base_ty == SDT_BIN {
+    if (base_ty == SDT_TEXT || base_ty == SDT_BIN) && buf_bytes >= size_of::<i32>() {
         let dims = ptr::read_unaligned(arr_ptr as *const i32);
         if dims > 0 && dims <= 64 {
             let dims_usize = dims as usize;
-            let mut count: usize = 1;
-            let mut valid = true;
-            for i in 0..dims_usize {
-                let d = ptr::read_unaligned((arr_ptr as *const i32).add(1 + i));
-                if d <= 0 {
-                    valid = false;
-                    break;
-                }
-                match count.checked_mul(d as usize) {
-                    Some(next) => count = next,
-                    None => {
-                        valid = false;
-                        break;
+            let header_bytes = size_of::<i32>()
+                .checked_add(dims_usize.saturating_mul(size_of::<i32>()));
+            if let Some(hdr_len) = header_bytes {
+                if hdr_len <= buf_bytes {
+                    let mut count: usize = 1;
+                    let mut valid = true;
+                    for i in 0..dims_usize {
+                        let d = ptr::read_unaligned((arr_ptr as *const i32).add(1 + i));
+                        if d <= 0 {
+                            valid = false;
+                            break;
+                        }
+                        match count.checked_mul(d as usize) {
+                            Some(next) => count = next,
+                            None => {
+                                valid = false;
+                                break;
+                            }
+                        }
                     }
-                }
-            }
 
-            if valid {
-                let items_base = arr_ptr.add(4 + dims_usize * 4);
-                for i in 0..count {
-                    let elem_ptr = ptr::read_unaligned(
-                        items_base.add(i * size_of::<*mut u8>()) as *const *mut u8,
-                    );
-                    if !elem_ptr.is_null() {
-                        mini_mfree(elem_ptr);
+                    let total_needed = count
+                        .checked_mul(size_of::<*mut u8>())
+                        .and_then(|bytes| hdr_len.checked_add(bytes));
+                    if valid && total_needed.is_some_and(|n| n <= buf_bytes) {
+                        let items_base = arr_ptr.add(hdr_len);
+                        for i in 0..count {
+                            let elem_ptr = ptr::read_unaligned(
+                                items_base.add(i * size_of::<*mut u8>()) as *const *mut u8,
+                            );
+                            if !elem_ptr.is_null() {
+                                mini_mfree(elem_ptr);
+                            }
+                        }
                     }
                 }
             }
@@ -117,7 +130,7 @@ pub unsafe extern "C" fn mini_ert_notify_sys(
     param1: NotifyParam,
     param2: NotifyParam,
 ) -> NotifyRet {
-    match msg {
+    catch_ffi_or(0, || match msg {
         NRS_MALLOC => mini_malloc(param1) as NotifyRet,
         NRS_MFREE => {
             mini_mfree(param1 as *mut u8);
@@ -147,7 +160,7 @@ pub unsafe extern "C" fn mini_ert_notify_sys(
             NR_OK
         }
         _ => 0,
-    }
+    })
 }
 
 /// Binds an EDK support library to MiniERT by sending `NL_SYS_NOTIFY_FUNCTION`
@@ -298,26 +311,28 @@ pub fn run_abi_self_check() -> AbiSelfCheckReport {
         param1: NotifyParam,
         _param2: NotifyParam,
     ) -> NotifyRet {
-        if msg != NL_SYS_NOTIFY_FUNCTION || param1 == 0 {
-            return crate::abi::NR_ERR;
-        }
-        let sys_fn: PfnNotifySys = core::mem::transmute(param1);
-        let lang = sys_fn(NAS_GET_LANG_ID, 0, 0);
-        if lang != LANG_UTF8 as usize {
-            return crate::abi::NR_ERR;
-        }
-        let buf = sys_fn(NRS_MALLOC, 32, 0) as *mut u8;
-        if buf.is_null() {
-            return crate::abi::NR_ERR;
-        }
-        ptr::write(buf, 0x7F);
-        let ok = ptr::read(buf) == 0x7F;
-        sys_fn(NRS_MFREE, buf as usize, 0);
-        if ok {
-            NR_OK
-        } else {
-            crate::abi::NR_ERR
-        }
+        catch_ffi_or(crate::abi::NR_ERR, || {
+            if msg != NL_SYS_NOTIFY_FUNCTION || param1 == 0 {
+                return crate::abi::NR_ERR;
+            }
+            let sys_fn: PfnNotifySys = core::mem::transmute(param1);
+            let lang = sys_fn(NAS_GET_LANG_ID, 0, 0);
+            if lang != LANG_UTF8 as usize {
+                return crate::abi::NR_ERR;
+            }
+            let buf = sys_fn(NRS_MALLOC, 32, 0) as *mut u8;
+            if buf.is_null() {
+                return crate::abi::NR_ERR;
+            }
+            ptr::write(buf, 0x7F);
+            let ok = ptr::read(buf) == 0x7F;
+            sys_fn(NRS_MFREE, buf as usize, 0);
+            if ok {
+                NR_OK
+            } else {
+                crate::abi::NR_ERR
+            }
+        })
     }
 
     let bind_baseline = alloc_stats();

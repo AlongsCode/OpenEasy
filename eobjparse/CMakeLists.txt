@@ -22,7 +22,9 @@ set(_eobjparse_sources
     src/crypto/md5.cpp
     src/crypto/wtle.cpp
     src/program/token.cpp
+    src/program/statement_expr.cpp
     src/program/statement.cpp
+    src/program/statement_refs.cpp
     src/sections/system_info.cpp
     src/sections/user_info.cpp
     src/sections/program.cpp
@@ -73,7 +75,13 @@ endif()
 option(EOBJPARSE_BUILD_TESTS "Build eobjparse unit and corpus verification tests" ON)
 if(EOBJPARSE_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
     enable_testing()
-    add_executable(eobjparse_tests tests/eobjparse_tests.cpp)
+    add_executable(eobjparse_tests
+        tests/eobjparse_tests.cpp
+        tests/test_archive_crypto.cpp
+        tests/test_sections_roundtrip.cpp
+        tests/test_statements.cpp
+        tests/test_compatibility_boundary.cpp
+    )
     target_link_libraries(eobjparse_tests PRIVATE eobjparse::eobjparse)
     if(MSVC)
         target_compile_options(eobjparse_tests PRIVATE /W4 /permissive- /EHsc /utf-8)

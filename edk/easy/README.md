@@ -1,21 +1,21 @@
-# `edk/easy` — 纯易语言（`e26`）官方支持库 SDK（OpenEasy 第 4 套官方 EDK）
+# `edk/easy` — 纯易语言（Easy）官方支持库 SDK（OpenEasy 第 4 套官方 EDK）
 
-面向 **EasyCL / ERT / MiniERT** 的纯 `e26` 易语言支持库开发套件，与 **C++23（`edk/include/`）**、**Rust（`edk/rust/`）** 和 **Java / Kotlin（`edk/java/`）** 并列为 OpenEasy 四大官方 EDK：
+面向 **EasyCL / ERT / MiniERT** 的纯 Easy 易语言支持库开发套件，与 **C++23（`edk/include/`）**、**Rust（`edk/rust/`）** 和 **Java / Kotlin（`edk/java/`）** 并列为 OpenEasy 四大官方 EDK：
 
 | 官方 EDK | 目录 | 语言 | 典型定位 |
 | --- | --- | --- | --- |
-| C++23 EDK | `edk/include/` | C++20/23 | 系统原生封装、Win32/POSIX 底层库、头文件零样板反射 |
-| Rust EDK | `edk/rust/` | Rust | 内存安全现代网络/异步/加密/数据库核心支持库 |
-| Java / Kotlin EDK | `edk/java/` | Java / Kotlin | Android 生态 AAR / Maven / Gradle 桥接支持库 |
-| **EasyLanguage (`e26`) EDK** | **`edk/easy/`** | **纯 `e26` 易语言** | **零 C++/Rust 门槛、100% 中文易语言编写跨架构支持库（动态 `.fne`/`.dll`/`.so` 与 `--static-lib` 静态归档同源构建）** |
+| C++23 EDK | `edk/include/` | C++20/23 | 系统原生封装、Win32/POSIX 底层库、基于头文件的编译期反射 |
+| Rust EDK | `edk/rust/` | Rust | 网络、异步、加密、数据库等支持库 |
+| Java / Kotlin EDK | `edk/java/` | Java / Kotlin | Android 平台 AAR / Maven / Gradle 桥接支持库 |
+| **EasyLanguage (Easy) EDK** | **`edk/easy/`** | **纯 Easy 易语言** | **无需 C++/Rust，直接用中文易语言编写跨架构支持库（同一份源码可编译动态 `.fne`/`.dll`/`.so` 与 `--static-lib` 静态库）** |
 
 ---
 
-## 核心理念：零 `置入代码`，全架构同源编译
+## 设计说明：不使用 `置入代码`，支持多架构编译
 
-传统易语言写底层回调或指针桥接时往往依赖 x86 硬编码机器码（`置入代码`），导致一旦切换 **Win64 (x64)**、**Linux x64** 或 **Android ARM64 (MiniERT)** 便彻底失效。
+传统易语言编写底层回调或指针桥接时往往依赖 x86 机器码（`置入代码`），切换到 **Win64 (x64)**、**Linux x64** 或 **Android ARM64 (MiniERT)** 后便无法使用。
 
-`edk/easy/` 全程 **零 `置入代码`**，仅依赖现代 `e26` 与 `ert` 内置跨架构原语，同一份源码即可经 LLVM 后端编译到全部目标平台：
+`edk/easy/` 不使用 `置入代码`，仅使用标准 Easy 语法与 `ert` 内置的跨架构内存与调用指令，同一份源码可经 LLVM 后端编译到各目标平台：
 
 - **指针宽度整数**：`平台整数型`（`intptr_t`）与 `平台正整数型`（`uintptr_t`），32 位自动为 4 字节、64 位自动为 8 字节。
 - **C-ABI 结构体对齐**：`.属性 对齐长度, 1`（对应 `#pragma pack(1)`）与 `.属性 对齐长度, 自然`（对应目标平台 C ABI 自然对齐）。
@@ -30,15 +30,15 @@
 ```text
 edk/easy/
 ├── README.md                           # 本说明文档
-├── edk_easy.eproj                      # e26 易模块工程清单（target: WinModule）
+├── edk_easy.eproj                      # Easy 易模块工程清单（target: WinModule）
 ├── src/
 │   ├── edk_abi_consts.const.ez         # EDK ABI 常量表（与 abi.hpp / MiniERT 逐值一致）
 │   ├── edk_abi_types.type.ez           # 跨位宽 C-ABI 结构体（EDK_MDATA_INF / ARG / CMD / LIB_INFO）
 │   └── edk_host.ez                     # 宿主通知、宿主堆内存、UTF-8 文本克隆与参数/返回值封送助手
 └── examples/
-    └── demo_easy_lib/                  # 完整可运行的纯 e26 支持库示例
-        ├── demo_easy_lib.eproj         # WinDll 工程清单（动态与 --static-lib 同源）
-        ├── build.ps1                   # 一键构建 edk_easy.ec + 多架构动态/静态产物
+    └── demo_easy_lib/                  # 完整可运行的纯 Easy 易语言支持库示例
+        ├── demo_easy_lib.eproj         # WinDll 工程清单（可编译动态库与 --static-lib 静态库）
+        ├── build.ps1                   # 构建 edk_easy.ec + 多架构动态/静态产物
         └── src/
             ├── demo_abi.const.ez       # 示例自包含 ABI 常量
             ├── demo_abi.type.ez        # 示例自包含 ABI 结构体
@@ -47,7 +47,7 @@ edk/easy/
 
 ---
 
-## C-ABI 布局不变量（逐字节对齐 `edk/include/edk/abi.hpp` & `MiniERT`）
+## C-ABI 结构体布局（与 `edk/include/edk/abi.hpp` 及 `MiniERT` 一致）
 
 | 结构体 | 对齐属性 | 32 位尺寸（x86 / armv7a） | 64 位尺寸（x64 / arm64） | 关键字段偏移 |
 | --- | --- | --- | --- | --- |
@@ -85,7 +85,7 @@ edk/easy/
 
 ## 构建与使用方式
 
-### 1. 编译 `edk_easy` 易模块（供其他 `e26` 支持库工程引用）
+### 1. 编译 `edk_easy` 易模块（供其他 Easy 支持库工程引用）
 
 ```powershell
 # 校验语法与语义
@@ -100,11 +100,11 @@ edk/easy/
 .\bin\easycl\easycl.exe compile .\edk\easy\edk_easy.eproj --linux-x64 --static-lib -o .\out\libedk_easy.a
 ```
 
-在自己的纯 `e26` 支持库工程（`*.eproj`）中直接引用 `edk_easy.ec`：
+在自己的纯 Easy 支持库工程（`*.eproj`）中直接引用 `edk_easy.ec`：
 
 ```json
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "my_easy_lib",
   "version": "1.0.0.0",
   "target": "WinDll",
@@ -114,7 +114,7 @@ edk/easy/
 }
 ```
 
-### 2. 一键构建纯 `e26` 示例支持库（`examples/demo_easy_lib/`）
+### 2. 构建纯 Easy 示例支持库（`examples/demo_easy_lib/`）
 
 ```powershell
 # 同时构建 edk_easy.ec 与 x86 / x64 动态 (.dll / .fne) + 静态 (_static.lib)

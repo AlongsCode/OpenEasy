@@ -1,7 +1,7 @@
 #pragma once
 
 // ERT 命名服务注册表 C-ABI（NotifyLib 1056 / NotifySys 1056–1058 及直接导出函数）。
-// 结构体布局与 edk/rust/crates/edk-abi/src/lib.rs 一致，尺寸偏移校验在 test_edk_abi_layout.cpp。
+// 结构体布局与 edk/rust/crates/edk-abi 一致，尺寸偏移校验在 test_edk_abi_layout.cpp。
 
 #include <edk.hpp>
 

@@ -191,10 +191,10 @@ impl<'a> MemoStore<'a> {
 
         while offset < data.len() {
             let pos = if old_pos == 0 {
-                if hdr_opt.is_none() {
-                    hdr_opt = Some(self.read_header()?);
-                }
-                let hdr = hdr_opt.as_mut().unwrap();
+                let hdr = match hdr_opt.as_mut() {
+                    Some(h) => h,
+                    None => hdr_opt.insert(self.read_header()?),
+                };
                 if hdr.free_count <= 0 {
                     let p = hdr.page_count;
                     hdr.page_count += 1;
@@ -235,10 +235,10 @@ impl<'a> MemoStore<'a> {
 
         // Recycle remaining pages from old chain
         if old_pos != 0 {
-            if hdr_opt.is_none() {
-                hdr_opt = Some(self.read_header()?);
-            }
-            let hdr = hdr_opt.as_mut().unwrap();
+            let hdr = match hdr_opt.as_mut() {
+                Some(h) => h,
+                None => hdr_opt.insert(self.read_header()?),
+            };
             let mut removed = 0i32;
             let mut reached_end = false;
             let mut pos = old_pos;

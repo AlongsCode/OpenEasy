@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "微服务eRPC与消息队列演示",
   "target": "WinConsole",
   "sourceDir": "src",

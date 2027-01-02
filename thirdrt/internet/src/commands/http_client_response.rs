@@ -2,7 +2,7 @@
 //!
 //! 不可变强类型 HTTP 客户端响应对象，底层封装 `Arc<HttpClientResponseInner>`：
 //! - 多协程共享同一 `HTTP客户端` 连接池并发请求时零状态串值；
-//! - 原始二进制正文零转义保存，按需读取 UTF-8 文本、原始字节集或直接解析原生 `JSON`。
+//! - 原始二进制正文按原样保存，按需读取 UTF-8 文本、原始字节集或直接解析原生 `JSON`。
 
 use crate::http_client::HttpClientResponseInner;
 

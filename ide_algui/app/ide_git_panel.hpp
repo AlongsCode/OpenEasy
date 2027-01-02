@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algui/algui.h>
+
 #include <memory>
 #include <string>
 
@@ -9,11 +11,18 @@ struct IdeApp;
 struct DialogSession;
 struct IdeGitPanelState;
 
-// 将左侧「版本控制 (Git)」停靠面板挂载到 app.slot_git（由 build_ide 调用）
+// 绑定/读取左侧「版本控制 (Git)」停靠槽句柄（由 build_ide 创建停靠面板后登记，封装在 IdeGitPanelState 内）
+void set_git_panel_slot(IdeApp& app, alg_widget slot);
+alg_widget git_panel_slot(const IdeApp& app) noexcept;
+
+// 将左侧「版本控制 (Git)」停靠面板挂载到已登记的停靠槽（由 build_ide 调用）
 void mount_git_panel(IdeApp& app);
 
 // 显示并聚焦「版本控制」停靠面板
 void show_git_panel(IdeApp& app);
+
+// 切换左侧「版本控制」停靠面板可见性（返回 false 表示停靠区或槽位未初始化）
+bool toggle_git_panel(IdeApp& app);
 
 // 刷新面板主题配色
 void refresh_git_panel_theme(IdeApp& app);

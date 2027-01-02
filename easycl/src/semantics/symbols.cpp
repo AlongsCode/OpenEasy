@@ -30,7 +30,7 @@ bool Scope::Add(Symbol symbol, bool allowDuplicateName) {
 const Symbol* Scope::FindById(u32 id) const {
     if (const auto found = byId_.find(id); found != byId_.end())
         return &found->second;
-    // 低 24 位兜底：引用可能只保留低 24 位（模块/跨工程）。
+    // 低 24 位回退：引用可能只保留低 24 位（模块/跨工程）。
     if (const auto found = byLow24_.find(id & edk::ids::kLow24Mask); found != byLow24_.end())
         return &found->second;
     return parent_ ? parent_->FindById(id) : nullptr;

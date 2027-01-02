@@ -1,10 +1,33 @@
 #include "grid.hpp"
 
+#include <algorithm>
 #include <commctrl.h>
 
 // 属性「表头」的可视化设计对话框：设置表头行数/列数、列标题、列宽（含自适应）与行标题。
 namespace egrid {
 namespace {
+
+bool is_window_on_screen(HWND w) {
+    if (!w || !IsWindow(w) || !IsWindowVisible(w) || IsIconic(w))
+        return false;
+    RECT rc{};
+    if (!GetWindowRect(w, &rc) || rc.right <= rc.left || rc.bottom <= rc.top)
+        return false;
+    HMONITOR mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONULL);
+    if (!mon)
+        return false;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, &mi))
+        return false;
+    RECT inter{};
+    if (!IntersectRect(&inter, &rc, &mi.rcWork))
+        return false;
+    if (!IsZoomed(w) && rc.top < mi.rcWork.top)
+        return false;
+    return (inter.right - inter.left) >= std::min<int>(rc.right - rc.left, 120) &&
+           (inter.bottom - inter.top) >= std::min<int>(rc.bottom - rc.top, 48);
+}
 
 constexpr int id_list = 1000;
 constexpr int id_rows = 1001;
@@ -190,7 +213,8 @@ bool commit(Designer &d) {
 void close_designer(Designer &d, HWND window) {
     if (d.owner && IsWindow(d.owner)) {
         EnableWindow(d.owner, TRUE);
-        SetActiveWindow(d.owner);
+        if (is_window_on_screen(d.owner))
+            SetActiveWindow(d.owner);
     }
     DestroyWindow(window);
 }
@@ -429,22 +453,31 @@ bool design_header(Grid &grid, bool &modified) {
                                                               ? grid.header_rows[static_cast<std::size_t>(row)]
                                                               : grid.read_cell({row, 0}).text;
 
-    const HWND owner = GetAncestor(grid.window, GA_ROOT);
+    const HWND root = GetAncestor(grid.window, GA_ROOT);
+    const HWND owner = is_window_on_screen(root) ? root : nullptr;
     state.owner = owner;
     // 设计期由 IDE 触发时前台窗口就是 IDE 主窗口，以它的中心为准；运行期则用表格所属的顶层窗口。
     HWND anchor_window = owner;
     if (HWND foreground = GetForegroundWindow()) {
-        if (foreground != owner && IsWindowVisible(foreground))
+        if (foreground != owner && is_window_on_screen(foreground))
             anchor_window = foreground;
     }
     RECT anchor{};
     if (!anchor_window || !GetWindowRect(anchor_window, &anchor) || IsRectEmpty(&anchor)) {
         anchor_window = owner;
-        if (!owner || !GetWindowRect(owner, &anchor) || IsRectEmpty(&anchor))
-            anchor = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        if (!owner || !GetWindowRect(owner, &anchor) || IsRectEmpty(&anchor)) {
+            POINT pt{};
+            GetCursorPos(&pt);
+            MONITORINFO cursor_mon{sizeof(cursor_mon)};
+            if (GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &cursor_mon))
+                anchor = cursor_mon.rcWork;
+            else
+                anchor = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        }
     }
     MONITORINFO monitor{sizeof(monitor)};
-    GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor);
+    if (!GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor))
+        monitor.rcWork = RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     // 只取锚窗口与所在显示器工作区的交集，避免跨屏窗口把对话框挤到另一块屏幕。
     RECT scope = anchor;
     if (scope.left < monitor.rcWork.left)
@@ -496,7 +529,8 @@ bool design_header(Grid &grid, bool &modified) {
     }
     if (owner && IsWindow(owner)) {
         EnableWindow(owner, TRUE);
-        SetActiveWindow(owner);
+        if (is_window_on_screen(owner))
+            SetActiveWindow(owner);
     }
     if (IsWindow(window))
         DestroyWindow(window);

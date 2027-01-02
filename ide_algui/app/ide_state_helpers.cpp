@@ -1,5 +1,8 @@
 #include "../../branding/product.h"
 #include "ide_app.hpp"
+#include "ide_designer_provider.hpp"
+#include "ide_git_panel.hpp"
+#include "ide_mobile_designer.hpp"
 
 namespace easycore_ide {
 
@@ -113,7 +116,7 @@ void sync_all_doc_tabs_dirty_ui(IdeApp& app) {
 
 
 void mark_doc_tab_unsaved(IdeApp& app, size_t idx) {
-    if (app.safe_view_only || app.debug_readonly) return;
+    if (app.safe_view_only || is_debug_readonly(app)) return;
     if (idx < app.doc_list.size()) {
         app.doc_list[idx].unsaved = true;
         if (app.doc_list[idx].kind == DocTabInfo::Kind::Code) {
@@ -126,7 +129,7 @@ void mark_doc_tab_unsaved(IdeApp& app, size_t idx) {
 
 
 void mark_code_editor_unsaved(IdeApp& app, alg_widget ed) {
-    if (app.safe_view_only || app.debug_readonly) return;
+    if (app.safe_view_only || is_debug_readonly(app)) return;
     if (ed) {
         for (size_t i = 0; i < app.doc_list.size(); ++i) {
             if (app.doc_list[i].editor == ed) {
@@ -140,7 +143,7 @@ void mark_code_editor_unsaved(IdeApp& app, alg_widget ed) {
 
 
 void mark_active_form_tab_unsaved(IdeApp& app) {
-    if (app.safe_view_only || app.debug_readonly) return;
+    if (app.safe_view_only || is_debug_readonly(app)) return;
     const int32_t sel = app.doc_tabs ? algui_tab_selected(app.doc_tabs) : -1;
     if (sel >= 0 && static_cast<size_t>(sel) < app.doc_list.size() &&
         app.doc_list[static_cast<size_t>(sel)].kind == DocTabInfo::Kind::Form &&
@@ -351,17 +354,17 @@ static std::string project_title_label(const IdeApp& app) {
     const auto p = core::utf8_to_fs_path(app.project_doc.path_utf8);
     if (easy_lang::is_eproj_path(p)) {
         const std::string stem = core::fs_path_to_utf8(p.stem());
-        return (stem.empty() ? core::fs_path_to_utf8(p.filename()) : stem) + " [e26]";
+        return (stem.empty() ? core::fs_path_to_utf8(p.filename()) : stem) + " [Easy]";
     }
     if (core::is_ez_project_path(p)) {
         const auto manifest = core::resolve_ez_manifest_path(p);
         if (!manifest.empty()) {
             const std::string stem = core::fs_path_to_utf8(manifest.stem());
-            if (!stem.empty()) return stem + " [e26]";
+            if (!stem.empty()) return stem + " [Easy]";
         }
         const auto root = core::resolve_ez_project_root(p);
         const std::string dir_name = core::fs_path_to_utf8(root.filename());
-        return (dir_name.empty() ? core::fs_path_to_utf8(p.filename()) : dir_name) + " [e26]";
+        return (dir_name.empty() ? core::fs_path_to_utf8(p.filename()) : dir_name) + " [Easy]";
     }
     return core::fs_path_to_utf8(p.filename());
 }
@@ -393,8 +396,10 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
     sync_build_toolbar(app);
     static const char* kModeNames[] = {"报表", "列表", "图标", "平铺"};
     char mode_buf[48];
+    const auto* ds = find_designer_subsystem(app);
+    const alg_list_view_mode tb_mode = ds ? ds->toolbox_mode : ALG_LIST_VIEW_LIST;
     std::snprintf(mode_buf, sizeof(mode_buf), "\t组件箱: %s",
-                  kModeNames[static_cast<int>(app.toolbox_mode) & 3]);
+                  kModeNames[static_cast<int>(tb_mode) & 3]);
     const char* arch_panel = format_build_arch_statusbar(effective_build_arch(app));
     if (using_mobile_native(app)) {
         arch_panel = (app.project_doc.raw.systemInfo.target == eobjparse::sections::CompileTarget::HarmonyNativeApp)
@@ -436,7 +441,7 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
             if (is_ide_project_dirty(app)) full += " *";
             if (app.project_doc.loaded && app.project_doc.raw.wasEncrypted) full += " [加密]";
             if (app.has_loaded_project && app.safe_view_only) full += " [安全查看]";
-            if (app.debug_readonly) full += " [调试只读]";
+            if (is_debug_readonly(app)) full += " [调试只读]";
             alg_widget_set_text(lbl, full.c_str());
             sync_title_label_tooltip(app, lbl);
         }
@@ -479,7 +484,7 @@ void sync_status_and_title(IdeApp& app, const char* msg, const char* ctx_overrid
         if (is_ide_project_dirty(app)) full += " *";
         if (app.project_doc.loaded && app.project_doc.raw.wasEncrypted) full += " [加密]";
         if (app.has_loaded_project && app.safe_view_only) full += " [安全查看]";
-        if (app.debug_readonly) full += " [调试只读]";
+        if (is_debug_readonly(app)) full += " [调试只读]";
         alg_widget_set_text(lbl, full.c_str());
         sync_title_label_tooltip(app, lbl);
     }

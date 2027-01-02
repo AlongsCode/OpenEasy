@@ -1,3 +1,4 @@
+#include "debug/debug_subsystem.hpp"
 #include "ide_selftest_common.hpp"
 #ifdef _WIN32
 #include <windows.h>
@@ -83,7 +84,7 @@ int run_ide_e2e_verify(IdeApp& app, bool test_clipboard) {
 
     place_component_from_toolbox(app, "按钮");
     select_designer_units(app, {1}, 1);
-    const bool cp_aln = click_std(5) && app.designer_clipboard.size() == 1 && enabled(6);
+    const bool cp_aln = click_std(5) && ensure_designer_subsystem(app).designer_clipboard.size() == 1 && enabled(6);
     execute_standard_toolbar_command(app, 6);
     select_designer_units(app, {1, 2}, 1);
     const bool aln2 = enabled(102) && !enabled(110);
@@ -232,57 +233,58 @@ int run_ide_e2e_verify(IdeApp& app, bool test_clipboard) {
         dopts.new_console = false;
         collect_all_ide_breakpoints(app, dopts.initial_breakpoints);
         std::string derr;
+        auto& dbg = ensure_debug_subsystem(app);
         const bool started = launch_debug_session(app, dopts, derr);
         if (started) {
-            const bool p1 = app.debug_session.wait_for_paused(8000);
+            const bool p1 = dbg.session.wait_for_paused(8000);
             poll_debug_session_events(app);
-            const auto g_val = app.debug_session.evaluate("全局偏置");
-            const auto w_val = app.debug_session.evaluate("全局偏置 + 40");
-            const bool ro_ok = app.debug_readonly && algui_code_editor_readonly(app.code_editor) &&
+            const auto g_val = dbg.session.evaluate("全局偏置");
+            const auto w_val = dbg.session.evaluate("全局偏置 + 40");
+            const bool ro_ok = is_debug_readonly(app) && algui_code_editor_readonly(app.code_editor) &&
                                !algui_code_editor_set_active_text(app.code_editor, "禁写");
 
-            const bool p2 = debug_step_cmd(app, core::DebugStepMode::Into) && app.debug_session.wait_for_paused(8000);
+            const bool p2 = debug_step_cmd(app, core::DebugStepMode::Into) && dbg.session.wait_for_paused(8000);
             poll_debug_session_events(app);
-            const bool in_callee = p2 && app.debug_frames.size() >= 2 && app.debug_frames[0].handler_name == "计算和" &&
-                                   app.debug_session.evaluate("甲 + 乙 + 全局偏置").value_text == "32";
+            const bool in_callee = p2 && dbg.frames.size() >= 2 && dbg.frames[0].handler_name == "计算和" &&
+                                   dbg.session.evaluate("甲 + 乙 + 全局偏置").value_text == "32";
 
             // 切到调用方栈帧修改局部变量并拒绝过期快照
             select_debug_frame(app, 1);
             const auto deadline = ::GetTickCount64() + 2000;
-            while (app.debug_view_frame != 1 && ::GetTickCount64() < deadline) { ::Sleep(2); poll_debug_session_events(app); }
-            auto it_res = std::find_if(app.debug_variables.begin(), app.debug_variables.end(),
+            while (dbg.view_frame != 1 && ::GetTickCount64() < deadline) { ::Sleep(2); poll_debug_session_events(app); }
+            auto it_res = std::find_if(dbg.variables.begin(), dbg.variables.end(),
                 [](const auto& v) { return v.name == "结果" && v.group == 2; });
             bool frame_write = false;
-            if (it_res != app.debug_variables.end() && it_res->editable) {
+            if (it_res != dbg.variables.end() && it_res->editable) {
                 const auto snap_v = *it_res;
-                frame_write = app.debug_session.set_variable(snap_v, "17", derr);
+                frame_write = dbg.session.set_variable(snap_v, "17", derr);
                 const auto dl2 = ::GetTickCount64() + 2000;
-                while (frame_write && (app.debug_variables.empty() || app.debug_variables.front().revision == snap_v.revision) &&
+                while (frame_write && (dbg.variables.empty() || dbg.variables.front().revision == snap_v.revision) &&
                        ::GetTickCount64() < dl2) { ::Sleep(2); poll_debug_session_events(app); }
-                frame_write = frame_write && app.debug_session.evaluate("结果").value_text == "17" &&
-                              !app.debug_session.set_variable(snap_v, "18", derr);
+                frame_write = frame_write && dbg.session.evaluate("结果").value_text == "17" &&
+                              !dbg.session.set_variable(snap_v, "18", derr);
             }
 
-            const bool p3 = debug_step_cmd(app, core::DebugStepMode::Over) && app.debug_session.wait_for_paused(8000);
+            const bool p3 = debug_step_cmd(app, core::DebugStepMode::Over) && dbg.session.wait_for_paused(8000);
             poll_debug_session_events(app);
-            const bool over_ok = p3 && app.debug_session.evaluate("合计").value_text == "42";
-            const bool p4 = debug_step_cmd(app, core::DebugStepMode::Out) && app.debug_session.wait_for_paused(8000);
+            const bool over_ok = p3 && dbg.session.evaluate("合计").value_text == "42";
+            const bool p4 = debug_step_cmd(app, core::DebugStepMode::Out) && dbg.session.wait_for_paused(8000);
             poll_debug_session_events(app);
-            const bool out_ok = p4 && !app.debug_frames.empty() && app.debug_frames[0].handler_name == "_启动子程序" &&
-                                app.debug_session.evaluate("结果").value_text == "42";
-            const bool exited = run_current_project(app) && app.debug_session.wait_for_exit(8000);
+            const bool out_ok = p4 && !dbg.frames.empty() && dbg.frames[0].handler_name == "_启动子程序" &&
+                                dbg.session.evaluate("结果").value_text == "42";
+            const bool exited = run_current_project(app) && dbg.session.wait_for_exit(8000);
             poll_debug_session_events(app);
             req(p1 && ro_ok && g_val.value_text == "2" && w_val.value_text == "42" &&
-                in_callee && frame_write && over_ok && out_ok && exited && app.debug_session.exit_code() == 0 && !app.debug_readonly,
+                in_callee && frame_write && over_ok && out_ok && exited && dbg.session.exit_code() == 0 && !is_debug_readonly(app),
                 "交互调试完整流程（断点/只读保护/求值/步入/改写调用帧/步过/步出/继续退出）");
 
             // break_at_entry + Ctrl+F5 强停
             core::DebugStartOptions sopts = dopts;
             sopts.initial_breakpoints.clear(); sopts.break_at_entry = true; sopts.stage_dir_to_cleanup = r_dbg.stage_dir_utf8;
-            const bool s2 = launch_debug_session(app, sopts, derr) && app.debug_session.wait_for_paused(8000);
+            const bool s2 = launch_debug_session(app, sopts, derr) && dbg.session.wait_for_paused(8000);
             poll_debug_session_events(app);
             stop_running_project(app);
-            req(s2 && !app.debug_session.is_active() && !app.debug_readonly, "入口中断与 Ctrl+F5 强停清理");
+            req(s2 && !dbg.session.is_active() && !is_debug_readonly(app), "入口中断与 Ctrl+F5 强停清理");
         } else {
             req(false, "启动交互调试会话");
         }

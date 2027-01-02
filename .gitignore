@@ -7,17 +7,26 @@ out/
 out_*/
 target/
 Debug/
+!/ide_algui/app/debug/
 Release/
 x64/
 Win32/
 !/ide_algui/algui/src/backend/win32/
 !/ide_algui/app/platform/win32/
 !/edk/include/edk/os/win32/
+!/edk/rust/crates/edk/src/ui/win32/
+!/thirdrt/win32/
 obj-*/
 .vs/
 .vscode/
+.cache/
+.easy/
+debug_out/
+compile_commands.json
+CMakeUserPresets.json
 
 # ---- Compiler / linker intermediates ----
+*.o
 *.obj
 *.pch
 *.pdb
@@ -38,10 +47,21 @@ obj-*/
 *.fne
 *.fnr
 *.lib
+*.a
+*.so
+*.so.*
+*.dylib
+*.apk
+*.aab
+*.hap
+*.har
+# Local Debian Buster (glibc 2.28) sysroot for Linux x64 cross-builds.
+# Intentionally untracked; see scripts/linux-gui-sysroot.sh and README.md.
 /tools/linux-x64-glibc-sysroot/
 
 # ---- Misc ----
 *.log
+*.tmp
 *.bak
 .openeasy_backup/
 *.user
@@ -53,6 +73,9 @@ temp_*
 _commit_msg.txt
 __pycache__/
 *.pyc
+
+# Local packaged example archives (never commit)
+/examples/*.zip
 
 # Local reverse-engineering material; never publish.
 /dm_re/

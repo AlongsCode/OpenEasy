@@ -70,7 +70,7 @@ abi::notify_ret_t EDK_WINAPI bad_alignment_notify_sys(
     abi::NotifySys msg, abi::notify_param_t p1, abi::notify_param_t)
 {
     if (msg == abi::NotifySys::NasQueryService && p1) {
-        static alignas(16) unsigned char buf[32]{};
+        alignas(16) static unsigned char buf[32]{};
         auto* q = reinterpret_cast<svc::ServiceQuery*>(p1);
         q->out_version = 1;
         q->out_vtable = buf + 1; // 故意不对齐

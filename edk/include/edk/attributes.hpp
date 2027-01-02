@@ -269,7 +269,7 @@ struct attr_hook_registration {
 static_assert(sizeof(attr_hook_registration) == 10u * sizeof(void*) + 40u,
               "edk::attrs::attr_hook_registration must have zero implicit padding");
 
-// 系统内置扩展属性表（JSON 映射属性作为一等系统内置属性内置于此）。
+// 系统内置扩展属性表（JSON 映射属性直接作为系统内置属性收录于此）。
 [[nodiscard]] inline std::span<const attr_schema_item> builtin_attr_schemas() noexcept {
     static constexpr std::array<attr_schema_item, 17> kBuiltins{{
         {
@@ -314,7 +314,7 @@ static_assert(sizeof(attr_hook_registration) == 10u * sizeof(void*) + 40u,
         // ---- 语言特性（系统内置）----
         {
             "可错误", "fallible", "语言特性",
-            "标记该子程序为可错误子程序（零异常开销 Result 语义）：支持“返回错误”，调用其它 @可错误 子程序自动早退传播，调用方须位于 @可错误 子程序或 .尝试/.出错 块内。",
+            "标记该子程序为可错误子程序（无异常表开销 Result 语义）：支持“返回错误”，调用其它 @可错误 子程序自动早退传播，调用方须位于 @可错误 子程序或 .尝试/.出错 块内。",
             "真", "真|假",
             Raw(TargetMask::Handler),
             static_cast<std::uint8_t>(ValueKind::Bool),
@@ -499,7 +499,7 @@ static_assert(sizeof(attr_hook_registration) == 10u * sizeof(void*) + 40u,
             break;
         pos = sep + 1;
     }
-    // 兼容历史/简写别名（不改变 attr_schema_item::alias_utf8 主别名字符串，保持 IDE 契约稳定）
+    // 兼容历史/简写别名（不改变 attr_schema_item::alias_utf8 主别名字符串，保持 IDE 接口稳定）
     if (schema_name == "边界编码") {
         if (norm == "编码" || ascii_iequals(norm, "encoding"))
             return true;

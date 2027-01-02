@@ -10,15 +10,17 @@ use edk::abi::{DataType, HUnit, Handle};
 #[cfg(windows)]
 use crate::runtime::{ui_common::w32, ui_host};
 
+use crate::types::{DTP_MENU, DTP_TAB, DTP_WIN};
+
 /// `0x2600_0000` (`kScopeMenu | kKindUnit`) — menu item unit ID prefix.
 pub const KIND_FORM_MENU_MASK: u32 = 0xFF00_0000;
 pub const KIND_FORM_MENU_PREFIX: u32 = 0x2600_0000;
 /// `(core_lib=1 << 16) | 3` — built-in menu item data type ID.
-pub const FORM_MENU_DATA_TYPE: DataType = 0x0001_0003;
+pub const FORM_MENU_DATA_TYPE: DataType = DTP_MENU;
 /// `(core_lib=1 << 16) | 1` — built-in top-level window data type ID.
-pub const FORM_WINDOW_DATA_TYPE: DataType = 0x0001_0001;
+pub const FORM_WINDOW_DATA_TYPE: DataType = DTP_WIN;
 /// `(core_lib=1 << 16) | 21` (`0x10015`) — built-in Tab (`选择夹`) data type ID.
-pub const FORM_TAB_DATA_TYPE: DataType = 0x0001_0015;
+pub const FORM_TAB_DATA_TYPE: DataType = DTP_TAB;
 
 pub(crate) fn window_data_type(original: DataType) -> DataType {
     #[cfg(feature = "win32-provider")]

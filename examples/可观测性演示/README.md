@@ -1,6 +1,6 @@
 # `eobs` 可观测性支持库例程
 
-演示如何使用 `eobs`（可观测性支持库）配合 `internet` 构建结构化日志、链路追踪 `trace_id` 透传与 Prometheus `/metrics` 监控端点。
+演示如何使用 `eobs`（可观测性支持库）配合 `internet` 构建结构化日志、请求追踪 `trace_id` 传递与 Prometheus `/metrics` 监控端点。
 
 ## 涵盖特性
 

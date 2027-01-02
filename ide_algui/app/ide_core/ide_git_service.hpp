@@ -207,7 +207,7 @@ GitOpResult git_checkout_commit_branch(const std::string& repo_root,
                                        const std::string& commit_sha,
                                        const std::string& local_branch_name);
 
-// 解析当前工程对应的工作目录（e26 为 .eproj 所在目录，.e 为文件所在目录）
+// 解析当前工程对应的工作目录（Easy 文本工程为 .eproj 所在目录，.e 为文件所在目录）
 std::string resolve_project_git_workdir(const std::string& project_path_utf8);
 
 } // namespace easycore_ide::core

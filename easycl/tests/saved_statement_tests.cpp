@@ -216,7 +216,7 @@ int main() {
     std::vector<const abi::lib_info*> wLibs{&ertLib, &wLib, &gridLib};
     project::TargetAvailability wt;
     auto cw = [&](std::string_view src) {
-        return codegen::CompileSavedStatement(wm, wh, wr, wLibs, src, text::Charset::Utf8, 0x6a, 0x40, {}, wt, {});
+        return codegen::CompileSavedStatement(wm, wm.handlers.front(), wr, wLibs, src, text::Charset::Utf8, 0x6a, 0x40, {}, wt, {});
     };
     const auto imp = cw("取窗口句柄 ()");
     if (ReadU16At(imp, 5) != 1 || ReadU32At(imp, 1) != 0 || imp[17] != 0x36) return 22;
@@ -235,11 +235,12 @@ int main() {
     {
         auto& wa2 = wm.assemblies.emplace_back(); wa2.id = 0x19000002u; wa2.owner = 0x52000002u; wa2.name = "窗口程序集_下载";
         auto& cb = wm.handlers.emplace_back(); cb.id = 0x04000020u; cb.assembly = wa2.id; cb.name = "DownCallback";
+        const u32 cbId = cb.id;
         auto& passAddr = wm.handlers.emplace_back(); passAddr.id = 0x04000021u; passAddr.assembly = wa2.id; passAddr.name = "下载文件";
         passAddr.argumentVariables.push_back({.id = 0x05000010u, .type = abi::sdt_sub_ptr, .name = "回调"});
         auto decAddr = program::DecodeStatementStream(cw("下载文件 (&DownCallback)"), text::Charset::Utf8);
         if (!decAddr || decAddr->empty() || decAddr->front().arguments.empty() ||
-            decAddr->front().arguments[0].id != cb.id) return 27;
+            decAddr->front().arguments[0].id != cbId) return 27;
 
         // spec 的隐藏兼容命令在显式写 spec::延迟 时允许解析，不带限定时不参与未限定解析
         abi::cmd_info specWait{}; specWait.m_szName = "延迟"; specWait.m_shtCategory = 1;

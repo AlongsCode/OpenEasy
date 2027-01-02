@@ -40,12 +40,12 @@
 | **WSS (`wss://`)** | `tokio-tungstenite` (`rustls`) | 需手工封装流升级 | **同套 Chrome BoringSSL（H1 RFC 6455 + H2 RFC 8441 双模式均抓包实测通过，Text/Binary 回显通过）** |
 | **HTTP/2 Akamai 指纹** | `h2` 默认 | Chromium H2 | **`SETTINGS 1:65536;2:0;4:6291456;6:262144`、连接窗口 `15728640`（`WINDOW_UPDATE 15663105`）、伪头 `m,a,s,p`、流依赖 `0:219:E`** |
 | **内置预设范围** | 无 | 单一固定版本 | **`Chrome 100–149`、`Edge 101–148`、`Opera 116–131`、`Firefox 109–151`、`Safari 15.3–26.4`、`OkHttp 3.9–5` + 5 大平台** |
-| **单协程 1000 次** | 109.0 ms (**9,174 QPS**，e26 跨 FFI) | 312.2 ms (**3,203 QPS**，Rust FFI) | **96.71 ms (10,340 QPS，纯 Rust)** |
-| **8 并发 2000 次** | 47.0 ms (**42,553 QPS**，e26 跨 FFI) | 554.9 ms (**3,604 QPS**，Rust FFI) | **41.08 ms (48,684 QPS，纯 Rust)** |
+| **单协程 1000 次** | 109.0 ms (**9,174 QPS**，Easy 跨 FFI) | 312.2 ms (**3,203 QPS**，Rust FFI) | **96.71 ms (10,340 QPS，纯 Rust)** |
+| **8 并发 2000 次** | 47.0 ms (**42,553 QPS**，Easy 跨 FFI) | 554.9 ms (**3,604 QPS**，Rust FFI) | **41.08 ms (48,684 QPS，纯 Rust)** |
 | **纯静态单文件体积** | ~4–5 MB | **无法静态编译**（DLL 本体 9.07 MB） | **Win64 `6.32 MB` / Win32 `4.93 MB`** |
 | **外部 DLL 依赖** | 仅系统 DLL | 依赖 `sscronet.dll` | **仅系统 DLL（`KERNEL32`/`ws2_32`/`ntdll`/`bcryptprimitives`/`api-ms-win-core-synch-l1-2-0`，无 `vcruntime140`）** |
 
-> 性能口径备注：`wreq` 与 `reqwest` 底层同属 Tokio + Hyper + h2 架构，吞吐处于同一梯队（两者均领先 `sscronet.dll` 3× ~ 13×）；上表 `wreq` 略高于 `internet` 的 ~10% 主要来自纯 Rust 直跑 vs 易语言 e26 协程 FFI 桥接开销。
+> 性能口径备注：`wreq` 与 `reqwest` 底层同属 Tokio + Hyper + h2 架构，吞吐处于同一梯队（两者均领先 `sscronet.dll` 3× ~ 13×）；上表 `wreq` 略高于 `internet` 的 ~10% 主要来自纯 Rust 直跑 vs Easy 语言协程 FFI 桥接开销。
 
 ---
 
@@ -132,4 +132,4 @@ wreq-util = { version = "3.0.0-rc.14", features = ["emulation", "emulation-compr
 - [ ] **回归与验收**：
   - [ ] Rust 单元测试：HTTPS / WSS(H1) / WSS(H2) 原始 ClientHello 抓包断言（GREASE、Brotli、ALPS、PQ、扩展排布）、HTTP/2 SETTINGS 断言、WS 升级头净化断言、高并发心跳压测；
   - [ ] 同步构建 Win64 / Win32 / Linux-x64-glibc / Android 产物到 `bin/`，导出 `lib.meta.json`；
-  - [ ] 通过 `python -X utf8 scripts/verify_release.py bin`、`python -X utf8 scripts/test_semantics.py --bin bin --desktop-only` 与 e26 静态编译真机验证。
+  - [ ] 通过 `python -X utf8 scripts/verify_release.py bin`、`python -X utf8 scripts/test_semantics.py --bin bin --desktop-only` 与 Easy 静态编译真机验证。

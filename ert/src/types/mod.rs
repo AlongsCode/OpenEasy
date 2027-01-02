@@ -1,5 +1,8 @@
 //! 支持库自定义数据类型表（按原库 0..N-1 顺序注册）。
 
+pub mod type_ids;
+pub use type_ids::*;
+
 pub mod window;
 pub mod rpt;
 pub mod menu;
@@ -134,6 +137,61 @@ pub static TYPES: edk::SyncTable<[edk::abi::LibDataTypeInfo; 55]> = edk::SyncTab
 pub fn init_text_defaults() {
     unsafe {
         let table = &mut *TYPES.get();
-        font::init_text_defaults(&mut table[3]);
+        font::init_text_defaults(&mut table[OWNER_FONT as usize]);
+    }
+}
+
+/// 捕获组件 FFI 回调中的意外 panic，避免跨 `extern` 边界展开；发生 panic 时返回给定默认值。
+#[cfg(windows)]
+#[inline]
+pub(crate) fn catch_ffi_panic<R, F: FnOnce() -> R>(default: R, f: F) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(default)
+}
+
+/// 捕获组件 FFI 回调中的意外 panic，发生 panic 时惰性执行 `fallback`（适用于需调用默认窗口过程等场景）。
+#[cfg(windows)]
+#[inline]
+pub(crate) fn catch_ffi_panic_or_else<R, D: FnOnce() -> R, F: FnOnce() -> R>(
+    fallback: D,
+    f: F,
+) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| fallback())
+}
+
+#[cfg(all(test, windows))]
+mod ffi_guard_tests {
+    use super::{catch_ffi_panic, catch_ffi_panic_or_else};
+
+    #[test]
+    fn catch_ffi_panic_returns_value_or_default() {
+        assert_eq!(catch_ffi_panic(0, || 42), 42);
+        assert_eq!(
+            catch_ffi_panic(-1, || -> i32 {
+                panic!("simulated component callback panic");
+            }),
+            -1
+        );
+    }
+
+    #[test]
+    fn catch_ffi_panic_or_else_is_lazy_and_catches_unwind() {
+        let mut called = false;
+        let ok = catch_ffi_panic_or_else(
+            || {
+                called = true;
+                -1
+            },
+            || 7,
+        );
+        assert_eq!(ok, 7);
+        assert!(!called);
+
+        let caught = catch_ffi_panic_or_else(
+            || 99,
+            || -> i32 {
+                panic!("simulated wndproc panic");
+            },
+        );
+        assert_eq!(caught, 99);
     }
 }

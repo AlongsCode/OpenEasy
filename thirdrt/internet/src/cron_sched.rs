@@ -14,7 +14,7 @@ use tokio::sync::watch;
 
 use crate::runtime::tokio_rt;
 
-/// 定时任务回调签名（对齐 `easycl` `@easy_subptr_` 回调 thunk：`文本型` 参数传 `const char*`）：
+/// 定时任务回调签名（对应 `easycl` `@easy_subptr_` 回调 thunk：`文本型` 参数传 `const char*`）：
 /// `extern "system" fn(job_name: *const c_char)`
 pub type PfnCronCallback = extern "system" fn(job_name: *const c_char);
 

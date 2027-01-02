@@ -877,7 +877,7 @@ const SdkCommandMeta* SdkMetadataIndex::find_global_command(std::string_view spe
         match = &cmd;
     }
     if (!match && !key.source.empty()) {
-        // 显式指定 支持库名::命令（如 spec::调试输出、spec::延迟）时，兜底匹配该库中的隐藏兼容命令
+        // 显式指定 支持库名::命令（如 spec::调试输出、spec::延迟）时，回退匹配该库中的隐藏兼容命令
         auto hidden_os_available = [&](const SdkCommandMeta& cmd) {
             if (cmd.ui_unavailable || cmd.category == -1 ||
                 edk::abi::HasFlag(cmd.state, edk::abi::CommandState::Error)) return false;

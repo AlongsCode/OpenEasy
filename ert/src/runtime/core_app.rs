@@ -19,9 +19,6 @@ use edk::abi::{
     SDT_INT64, SDT_NULL, SDT_SHORT, SDT_TEXT, SDT_UINT16, SDT_UINT32, SDT_UINT64,
 };
 
-#[cfg(not(feature = "win32-provider"))]
-use crate::commands::fn_load_epk_file;
-
 #[cfg(feature = "win32-provider")]
 #[path = "../../../thirdrt/win32/src/provider.rs"]
 pub(crate) mod provider;
@@ -35,7 +32,7 @@ use crate::runtime::form_archive::{
 use crate::runtime::form_archive::FORM_WINDOW_DATA_TYPE;
 #[cfg(not(feature = "ert"))]
 use crate::runtime::menu_runtime::{self, MenuItemQuery};
-use crate::runtime::{async_rt, edb, file_io, json};
+use crate::runtime::{async_rt, file_io, json};
 #[cfg(not(feature = "ert"))]
 use crate::runtime::{image, ui_common, ui_host};
 
@@ -188,10 +185,12 @@ fn program_paths() -> &'static ProgramPaths {
     PATHS.get_or_init(|| ProgramPaths::new(&std::env::current_exe().unwrap_or_default()))
 }
 
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 pub(crate) fn run_directory() -> &'static str {
     program_paths().run_dir().to_str().unwrap_or_default()
 }
 
+#[cfg_attr(feature = "win32-provider", allow(dead_code))]
 pub(crate) fn executable_name() -> &'static str {
     program_paths().exe_name.to_str().unwrap_or_default()
 }

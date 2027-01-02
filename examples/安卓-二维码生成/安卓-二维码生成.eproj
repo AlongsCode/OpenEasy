@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "二维码生成器",
   "target": "UniversalApp",
   "version": {

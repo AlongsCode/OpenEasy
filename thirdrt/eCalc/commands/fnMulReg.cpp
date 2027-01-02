@@ -28,8 +28,7 @@ void implement(
         return;
     }
 
-    // Accept both `X.cols + 1` (full intercept + slopes) and legacy `X.cols`
-    // without overflowing `b_vec` or `sb_vec`.
+    // 同时兼容长度为 X.cols + 1（含截距项）与 X.cols 的系数和标准误输出数组。
     const bool b_ok = (b_vec.count == x_mat.cols + 1) || (b_vec.count == x_mat.cols);
     const bool sb_ok = (sb_vec.count == x_mat.cols + 1) || (sb_vec.count == x_mat.cols);
     if (y_vec.count != x_mat.rows

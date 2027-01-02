@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const YYJSON: &str = "../easycl/third_party/yyjson";
+const YYJSON_SRC: &str = "../easycl/third_party/yyjson/yyjson.c";
 const JSON_BRIDGE: &str = "src/runtime/json/yyjson_bridge.c";
+const JSON_PREFIX_HDR: &str = "src/runtime/json/yyjson_ert_prefix.h";
 
 fn msvc_arch_and_crt() -> (&'static str, &'static str) {
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
@@ -22,6 +24,7 @@ fn msvc_arch_and_crt() -> (&'static str, &'static str) {
 
 fn build_native_runtime() {
     println!("cargo:rerun-if-changed={JSON_BRIDGE}");
+    println!("cargo:rerun-if-changed={JSON_PREFIX_HDR}");
     for file in ["yyjson.c", "yyjson.h"] {
         println!("cargo:rerun-if-changed={YYJSON}/{file}");
     }
@@ -45,8 +48,14 @@ fn build_com_variant() {
         "build/com_variant-msvc.cmd",
         "native/com_variant/com_variant_capi.h",
         "native/com_variant/com_variant_internal.hpp",
+        "native/com_variant/com_object_internal.hpp",
         "native/com_variant/variant_impl.cpp",
+        "native/com_variant/variant_host.cpp",
+        "native/com_variant/variant_safearray.cpp",
         "native/com_variant/com_object_impl.cpp",
+        "native/com_variant/com_object_media.cpp",
+        "native/com_variant/com_object_marshal.cpp",
+        "native/com_variant/com_object_dispatch.cpp",
     ] {
         println!("cargo:rerun-if-changed={path}");
     }
@@ -84,14 +93,17 @@ fn build_with_cc(out: &Path) {
     println!("cargo:rerun-if-env-changed=KRNLN_CLANG_GLIBC_SYSROOT");
     let clang_sysroot = env::var_os("KRNLN_CLANG_GLIBC_SYSROOT")
         .filter(|_| target == "x86_64-unknown-linux-gnu");
-    let mut sources = vec![(JSON_BRIDGE, "json.o")];
+    let mut sources = vec![
+        (YYJSON_SRC, "yyjson.o", true),
+        (JSON_BRIDGE, "yyjson_bridge.o", true),
+    ];
     if env::var_os("CARGO_CFG_UNIX").is_some() {
         println!("cargo:rerun-if-changed=src/runtime/unix.c");
-        sources.push(("src/runtime/unix.c", "unix.o"));
+        sources.push(("src/runtime/unix.c", "unix.o", false));
     }
     let mut ar = Command::new(tool("AR", "ar"));
     ar.arg("crs").arg(out.join("libkrnln_native.a"));
-    for (source, name) in sources {
+    for (source, name, is_json) in sources {
         let object = out.join(name);
         let mut compiler = Command::new(&cc);
         if target == "armv7-linux-androideabi" {
@@ -110,8 +122,15 @@ fn build_with_cc(out: &Path) {
                 .arg("-isystem")
                 .arg(root_path.join("usr").join("include"));
         }
-        let status = compiler.args(["-std=c11", "-O2", "-fPIC", "-I", YYJSON, "-c", source, "-o"])
-            .arg(&object).status().expect("launch target C compiler");
+        compiler.args(["-std=c11", "-O2", "-fPIC", "-fvisibility=hidden"]);
+        if is_json {
+            compiler.args(["-I", YYJSON, "-I", "src/runtime/json", "-include", "yyjson_ert_prefix.h"]);
+        }
+        let status = compiler
+            .args(["-c", source, "-o"])
+            .arg(&object)
+            .status()
+            .expect("launch target C compiler");
         assert!(status.success(), "compile {source} for {target}");
         ar.arg(object);
     }

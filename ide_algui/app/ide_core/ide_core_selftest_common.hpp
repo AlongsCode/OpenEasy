@@ -95,12 +95,15 @@ inline bool has_commit_error_code(const core::CodeCommitResult& cr, std::string_
 }
 
 void run_core_tests_project_io(CoreTestContext& ctx);
+void run_core_tests_project_modules_mobile(CoreTestContext& ctx);
 void run_core_tests_completion(CoreTestContext& ctx);
 void run_core_tests_libraries(CoreTestContext& ctx);
 void run_core_tests_designer_debug_build(CoreTestContext& ctx);
 void run_core_tests_compiler(CoreTestContext& ctx);
 void run_core_tests_attrs_flow(CoreTestContext& ctx);
 void run_core_tests_ai_wave3(CoreTestContext& ctx);
+void run_core_tests_ai_multimodal(CoreTestContext& ctx, const core::SdkMetadataIndex& ai_sdk);
+void run_core_tests_ai_mcp_plugins(CoreTestContext& ctx, const core::SdkMetadataIndex& ai_sdk);
 void run_core_tests_git(CoreTestContext& ctx);
 
 } // namespace easycore_ide::core_selftest

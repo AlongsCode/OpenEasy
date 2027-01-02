@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "对象存储演示",
   "target": "WinConsole",
   "sourceDir": "src",

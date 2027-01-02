@@ -1,4 +1,4 @@
-//! 轻量级零依赖 S3 XML 解析与构造器。
+//! 轻量级内置 S3 XML 解析与构造器（无外部 XML 库依赖）。
 //!
 //! 覆盖：
 //! - `ListObjectsV2`（`<ListBucketResult>`）解析；

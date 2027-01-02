@@ -15,7 +15,7 @@ set(EDK_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../edk/include" CACHE PATH "
 set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Vendored SQLite 3.54.1 compiled once with static internal linkage (zero sqlite3_* symbol leaks)
+# 内嵌 SQLite 3.54.1，静态内部链接避免导出第三方符号
 add_library(edk_sqlite3_engine OBJECT
     "third_party/sqlite3/edk_sqlite3_bridge.c"
 )
@@ -39,12 +39,19 @@ set_target_properties(edk_sqlite3_engine PROPERTIES
     INTERPROCEDURAL_OPTIMIZATION OFF
 )
 
+set(core_sources
+    sqlite3_core.cpp
+    sqlite3_db.cpp
+    sqlite3_table.cpp
+    sqlite3_query.cpp
+)
 file(GLOB real_commands CONFIGURE_DEPENDS "commands/fn_*.cpp")
 set(placeholder_commands "commands/reserved.cpp")
 file(GLOB records CONFIGURE_DEPENDS "types/*.cpp" "constants/*.cpp")
 
 add_library(edk_dynamic SHARED
     library.cpp
+    ${core_sources}
     ${real_commands}
     ${placeholder_commands}
     ${records}
@@ -66,6 +73,7 @@ endif()
 
 add_library(edk_static STATIC
     library.cpp
+    ${core_sources}
     ${real_commands}
     $<TARGET_OBJECTS:edk_sqlite3_engine>
 )

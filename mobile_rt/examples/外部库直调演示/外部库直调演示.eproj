@@ -1,5 +1,5 @@
 {
-  "standard": "e26",
+  "standard": "easy",
   "name": "外部库直调演示",
   "version": "1.0.0.0",
   "target": "MobileApp",
@@ -18,6 +18,6 @@
   ],
   "metadata": {
     "author": "OpenEasy",
-    "description": "演示将真实 AndroidX AAR 通过 openeasy-bindgen 自动生成零反射薄封装后，在 e26 配对工程（*.win.ez + *.ui.ez）中直接中文调用并在鸿蒙端优雅回退至 EMath。"
+    "description": "演示将真实 AndroidX AAR 通过 openeasy-bindgen 自动生成零反射薄封装后，在 Easy 配对工程（*.win.ez + *.ui.ez）中直接中文调用并在鸿蒙端回退至 EMath。"
   }
 }

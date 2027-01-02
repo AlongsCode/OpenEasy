@@ -160,7 +160,7 @@ object MiniErtNative {
     }
 
     /**
-     * 安全计算字节集的 SHA-256（64 位小写十六进制）；原生库加载时走 Rust 实现，未加载时无缝降级至 `EBytes.取SHA256`。
+     * 安全计算字节集的 SHA-256（64 位小写十六进制）；原生库加载时走 Rust 实现，未加载时自动回退至 `EBytes.取SHA256`。
      */
     @JvmStatic
     fun 原生SHA256(数据: ByteArray): String {

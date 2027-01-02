@@ -3,10 +3,13 @@
 //! `ITF_LANG_CNV` string-conversion helpers.
 
 use core::ffi::c_char;
+#[cfg(windows)]
 use core::ptr;
 use core::slice;
 
-use edk_abi::{Byte, Handle, PfnCnv};
+#[cfg(windows)]
+use edk_abi::Handle;
+use edk_abi::{Byte, PfnCnv};
 
 /// Binary property reader matching `krnln_next::ui::PropReader`.
 pub struct PropReader<'a> {

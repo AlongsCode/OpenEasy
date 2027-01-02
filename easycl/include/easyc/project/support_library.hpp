@@ -1,7 +1,7 @@
 #pragma once
 
 // 支持库依赖与元数据探测：候选路径查找（e.exe 4602E0）、LIB_INFO 与用量范围校验（sub_45DAC0）。
-// 通过回调隔离进程外探测（Windows 由 sdkprobe.exe 或旁车 lib.meta.json 提供）。
+// 通过回调隔离进程外探测（Windows 由 sdkprobe.exe 或离线元数据文件 lib.meta.json 提供）。
 
 #include <cstddef>
 #include <functional>

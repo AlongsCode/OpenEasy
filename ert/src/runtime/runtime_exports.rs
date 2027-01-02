@@ -8,6 +8,7 @@ use core::ffi::{c_char, c_void, CStr};
 use crate::commands::fn_load_epk_file;
 #[allow(unused_imports)]
 use crate::runtime::core_app::{self, EAppInfo, EasyDynamicAppConfig};
+use crate::runtime::ffi_guard::{guard_or, guard_or_else, guard_void};
 
 // The split C ABI carries two 32-bit words on every architecture.
 fn split_property_bits(low: u32, high: u32) -> u64 {
@@ -91,44 +92,47 @@ mod dyn_api {
     use super::*;
 
     extern "C" fn dyn_configure_app(cfg: *const EasyDynamicAppConfig) -> i32 {
-        core_app::configure_dynamic_app(cfg)
+        guard_or(0, || core_app::configure_dynamic_app(cfg))
     }
 
     extern "C" fn dyn_run_with_module_state(entry: EasyDynamicEntryFn) -> i32 {
-        match entry {
+        guard_or(0, || match entry {
             Some(f) => f(),
             None => 0,
-        }
+        })
     }
 
     extern "C" fn dyn_init_user_program() {
-        core_app::init_user_program();
+        guard_void(core_app::init_user_program);
     }
 
     extern "C" fn dyn_shutdown_user_program() {
-        core_app::shutdown_user_program();
+        guard_void(core_app::shutdown_user_program);
     }
 
     extern "C" fn dyn_get_lib_command_table(
         lib_info: *const c_void,
         count_out: *mut u32,
     ) -> *const EasyDynamicCmdFn {
-        if !count_out.is_null() {
-            unsafe { *count_out = 0 };
-        }
-        if lib_info.is_null() {
-            return core::ptr::null();
-        }
-        let info = unsafe { &*(lib_info as *const edk::abi::LibInfo) };
-        if info.cmds_func.is_null() || info.cmd_count <= 0 {
-            return core::ptr::null();
-        }
-        if !count_out.is_null() {
-            unsafe { *count_out = info.cmd_count as u32 };
-        }
-        info.cmds_func as *const EasyDynamicCmdFn
+        guard_or(core::ptr::null(), || {
+            if !count_out.is_null() {
+                unsafe { *count_out = 0 };
+            }
+            if lib_info.is_null() {
+                return core::ptr::null();
+            }
+            let info = unsafe { &*(lib_info as *const edk::abi::LibInfo) };
+            if info.cmds_func.is_null() || info.cmd_count <= 0 {
+                return core::ptr::null();
+            }
+            if !count_out.is_null() {
+                unsafe { *count_out = info.cmd_count as u32 };
+            }
+            info.cmds_func as *const EasyDynamicCmdFn
+        })
     }
 
+    // 分配器热路径保持直接调用；内存不足分支的错误上报已在 core_app::heap 内部拦截 panic。
     extern "C" fn dyn_malloc(size: u32) -> *mut c_void {
         core_app::krnl_malloc(size)
     }
@@ -142,27 +146,30 @@ mod dyn_api {
     }
 
     extern "C" fn dyn_load_begin_win(form_id: u32) {
-        core_app::load_begin_win(form_id);
+        guard_void(|| core_app::load_begin_win(form_id));
     }
 
     extern "C" fn dyn_message_loop() {
-        core_app::message_loop(false);
+        guard_void(|| core_app::message_loop(false));
     }
 
     extern "C" fn dyn_notify_free_func(callback: EasyDynamicFreeFn) {
-        core_app::register_free_func(callback);
+        guard_void(|| core_app::register_free_func(callback));
     }
 
     extern "C" fn dyn_report_error(err_idx: i32, method_id: u32, offset: u32) {
-        core_app::report_error_index(err_idx, method_id, offset);
+        guard_void(|| core_app::report_error_index(err_idx, method_id, offset));
     }
 
     extern "C" fn dyn_exit_process(exit_code: i32) {
-        core_app::exit_process(exit_code);
+        guard_or_else(
+            || std::process::exit(exit_code),
+            || core_app::exit_process(exit_code),
+        )
     }
 
     extern "C" fn dyn_read_property(form_id: u32, unit_id: u32, prop_index: i32, arg: i32) -> i64 {
-        core_app::read_property(form_id, unit_id, prop_index, arg)
+        guard_or(0, || core_app::read_property(form_id, unit_id, prop_index, arg))
     }
 
     extern "C" fn dyn_write_property(
@@ -173,13 +180,15 @@ mod dyn_api {
         val1: u32,
         val2: u32,
     ) {
-        core_app::write_property(
-            form_id,
-            unit_id,
-            prop_index,
-            arg,
-            split_property_bits(val1, val2),
-        );
+        guard_void(|| {
+            core_app::write_property(
+                form_id,
+                unit_id,
+                prop_index,
+                arg,
+                split_property_bits(val1, val2),
+            );
+        });
     }
 
     extern "C" fn dyn_write_property_native(
@@ -190,17 +199,19 @@ mod dyn_api {
         val1: usize,
         val2: usize,
     ) {
-        core_app::write_property(
-            form_id,
-            unit_id,
-            prop_index,
-            arg,
-            native_property_bits(val1, val2),
-        );
+        guard_void(|| {
+            core_app::write_property(
+                form_id,
+                unit_id,
+                prop_index,
+                arg,
+                native_property_bits(val1, val2),
+            );
+        });
     }
 
     extern "C" fn dyn_resolve_dll_command(index: u32) -> *mut c_void {
-        core_app::resolve_dll_command(index)
+        guard_or(core::ptr::null_mut(), || core_app::resolve_dll_command(index))
     }
 
     extern "C" fn dyn_dir(
@@ -209,15 +220,17 @@ mod dyn_api {
         kind: i32,
         handle_out: *mut *mut c_void,
     ) -> *mut c_char {
-        core_app::krnl_dir(pattern, attr, kind, handle_out)
+        guard_or(core::ptr::null_mut(), || {
+            core_app::krnl_dir(pattern, attr, kind, handle_out)
+        })
     }
 
     extern "C" fn dyn_find_close(handle: *mut c_void) {
-        core_app::krnl_find_close(handle);
+        guard_void(|| core_app::krnl_find_close(handle));
     }
 
     extern "C" fn dyn_is_app_configured() -> i32 {
-        if core_app::is_app_configured() { 1 } else { 0 }
+        guard_or(0, || if core_app::is_app_configured() { 1 } else { 0 })
     }
 
     pub(super) static DYNAMIC_RUNTIME_API: EasyDynamicRuntimeApi = EasyDynamicRuntimeApi {
@@ -252,31 +265,39 @@ mod dyn_api {
 }
 
 extern "C" fn dyn_epk_load_file(file_path: *const c_char, pkg_name_opt: *const c_char) -> i32 {
-    let path = cstr_lossy(file_path);
-    if path.is_empty() {
-        return 0;
-    }
-    let pkg = cstr_opt(pkg_name_opt);
-    if fn_load_epk_file::load_file(&path, pkg) { 1 } else { 0 }
+    guard_or(0, || {
+        let path = cstr_lossy(file_path);
+        if path.is_empty() {
+            return 0;
+        }
+        let pkg = cstr_opt(pkg_name_opt);
+        if fn_load_epk_file::load_file(&path, pkg) { 1 } else { 0 }
+    })
 }
 
 extern "C" fn dyn_epk_load_data(pkg_name: *const c_char, data: *const c_void, size: u32) -> i32 {
-    let name = cstr_lossy(pkg_name);
-    if name.is_empty() || data.is_null() || size == 0 {
-        return 0;
-    }
-    let slice = unsafe { core::slice::from_raw_parts(data as *const u8, size as usize) };
-    if fn_load_epk_file::load_data(&name, slice) { 1 } else { 0 }
+    guard_or(0, || {
+        let name = cstr_lossy(pkg_name);
+        if name.is_empty() || data.is_null() || size == 0 {
+            return 0;
+        }
+        let slice = unsafe { core::slice::from_raw_parts(data as *const u8, size as usize) };
+        if fn_load_epk_file::load_data(&name, slice) { 1 } else { 0 }
+    })
 }
 
 extern "C" fn dyn_epk_unload(pkg_name: *const c_char) -> i32 {
-    let name = cstr_lossy(pkg_name);
-    if fn_load_epk_file::unload(&name) { 1 } else { 0 }
+    guard_or(0, || {
+        let name = cstr_lossy(pkg_name);
+        if fn_load_epk_file::unload(&name) { 1 } else { 0 }
+    })
 }
 
 extern "C" fn dyn_epk_is_loaded(pkg_name: *const c_char) -> i32 {
-    let name = cstr_lossy(pkg_name);
-    if fn_load_epk_file::is_loaded(&name) { 1 } else { 0 }
+    guard_or(0, || {
+        let name = cstr_lossy(pkg_name);
+        if fn_load_epk_file::is_loaded(&name) { 1 } else { 0 }
+    })
 }
 
 extern "C" fn dyn_epk_resolve(
@@ -284,7 +305,9 @@ extern "C" fn dyn_epk_resolve(
     export_sym_ascii: *const c_char,
     cache_slot: *mut *mut c_void,
 ) -> *mut c_void {
-    fn_load_epk_file::resolve_symbol(pkg_name_utf8, export_sym_ascii, cache_slot)
+    guard_or(core::ptr::null_mut(), || {
+        fn_load_epk_file::resolve_symbol(pkg_name_utf8, export_sym_ascii, cache_slot)
+    })
 }
 
 /// Dynamic `.fne` entry point queried by `easy_dynamic_bootstrap.c` via `GetProcAddress`.
@@ -299,7 +322,7 @@ pub extern "C" fn EasyclGetDynamicRuntimeApi() -> *const EasyDynamicRuntimeApi {
 #[cfg(not(feature = "static-lib"))]
 #[no_mangle]
 pub extern "C" fn krnl_MFreeSafe(ptr: *mut c_void) -> i32 {
-    i32::from(core_app::krnl_free_safe(ptr))
+    guard_or(0, || i32::from(core_app::krnl_free_safe(ptr)))
 }
 
 // ERT Named Service Registry C-ABI Exports (Shared by Dynamic .fne & Static .lib)
@@ -310,7 +333,7 @@ pub extern "C" fn krnl_MFreeSafe(ptr: *mut c_void) -> i32 {
 /// `desc` must be null or point to a valid C-ABI `ServiceDesc`.
 #[no_mangle]
 pub unsafe extern "C" fn ert_register_service(desc: *const edk::abi::ServiceDesc) -> i32 {
-    core_app::service_registry::register_service_raw(desc)
+    guard_or(0, || core_app::service_registry::register_service_raw(desc))
 }
 
 /// Unregisters a named service by UTF-8 NUL-terminated name.
@@ -319,7 +342,7 @@ pub unsafe extern "C" fn ert_register_service(desc: *const edk::abi::ServiceDesc
 /// `name_utf8` must be null or point to a valid NUL-terminated UTF-8 C string.
 #[no_mangle]
 pub unsafe extern "C" fn ert_unregister_service(name_utf8: *const c_char) -> i32 {
-    core_app::service_registry::unregister_service_raw(name_utf8)
+    guard_or(0, || core_app::service_registry::unregister_service_raw(name_utf8))
 }
 
 /// Queries a registered service via a C-ABI `ServiceQuery` packet.
@@ -328,7 +351,7 @@ pub unsafe extern "C" fn ert_unregister_service(name_utf8: *const c_char) -> i32
 /// `query` must be null or point to a writable `ServiceQuery`.
 #[no_mangle]
 pub unsafe extern "C" fn ert_query_service(query: *mut edk::abi::ServiceQuery) -> *const c_void {
-    core_app::service_registry::query_service_raw(query)
+    guard_or(core::ptr::null(), || core_app::service_registry::query_service_raw(query))
 }
 
 // Static Library (`krnln_static.lib`) Link Symbols (x86 & x64, Zero MFC)
@@ -340,17 +363,17 @@ mod static_exports {
 
     #[no_mangle]
     pub extern "C" fn krnl_RunStaticExe(startup: EasyDynamicEntryFn) -> i32 {
-        core_app::run_static_exe(startup)
+        guard_or(0, || core_app::run_static_exe(startup))
     }
 
     #[no_mangle]
     pub extern "C" fn krnl_ShutdownUserProgram() {
-        core_app::shutdown_user_program();
+        guard_void(core_app::shutdown_user_program);
     }
 
     #[no_mangle]
     pub extern "C" fn krnl_SetStaticEAppInfo(info: *const EAppInfo) {
-        core_app::set_static_eapp_info(info);
+        guard_void(|| core_app::set_static_eapp_info(info));
     }
 
     #[no_mangle]
@@ -361,7 +384,9 @@ mod static_exports {
         initial_id: u32,
         is_dll: i32,
     ) {
-        core_app::set_static_program_info(code, forms, form_size, initial_id, is_dll);
+        guard_void(|| {
+            core_app::set_static_program_info(code, forms, form_size, initial_id, is_dll);
+        });
     }
 
     #[no_mangle]
@@ -370,19 +395,20 @@ mod static_exports {
         files: *const *const c_char,
         commands: *const *const c_char,
     ) {
-        core_app::set_static_dll_commands(count, files, commands);
+        guard_void(|| core_app::set_static_dll_commands(count, files, commands));
     }
 
     #[no_mangle]
     pub extern "C" fn krnl_InitUserProgram() {
-        core_app::init_user_program();
+        guard_void(core_app::init_user_program);
     }
 
     #[no_mangle]
     pub extern "C" fn _krnl_MANotifyFreeFunc(callback: EasyDynamicFreeFn) {
-        core_app::register_free_func(callback);
+        guard_void(|| core_app::register_free_func(callback));
     }
 
+    // 分配器热路径保持直接调用；内存不足分支的错误上报已在 core_app::heap 内部拦截 panic。
     #[no_mangle]
     pub extern "C" fn krnl_MMalloc(size: u32) -> *mut c_void {
         core_app::krnl_malloc(size)
@@ -425,52 +451,58 @@ mod static_exports {
 
     #[no_mangle]
     pub extern "C" fn krnl_MFreeSafe(ptr: *mut c_void) -> i32 {
-        i32::from(core_app::krnl_free_safe(ptr))
+        guard_or(0, || i32::from(core_app::krnl_free_safe(ptr)))
     }
 
     #[no_mangle]
     pub extern "C" fn _krnl_MFreeSafe(ptr: *mut c_void) -> i32 {
-        i32::from(core_app::krnl_free_safe(ptr))
+        guard_or(0, || i32::from(core_app::krnl_free_safe(ptr)))
     }
 
     #[no_mangle]
     pub extern "C" fn krnl_MLoadBeginWin(form_id: u32) {
-        core_app::load_begin_win(form_id);
+        guard_void(|| core_app::load_begin_win(form_id));
     }
 
     #[no_mangle]
     pub extern "C" fn _krnl_MLoadBeginWin(form_id: u32) {
-        core_app::load_begin_win(form_id);
+        guard_void(|| core_app::load_begin_win(form_id));
     }
 
     #[no_mangle]
     pub extern "C" fn krnl_MMessageLoop() {
-        core_app::message_loop(false);
+        guard_void(|| core_app::message_loop(false));
     }
 
     #[no_mangle]
     pub extern "C" fn _krnl_MMessageLoop() {
-        core_app::message_loop(false);
+        guard_void(|| core_app::message_loop(false));
     }
 
     #[no_mangle]
     pub extern "C" fn krnl_MExitProcess(exit_code: i32) -> ! {
-        core_app::exit_process(exit_code)
+        guard_or_else(
+            || std::process::exit(exit_code),
+            || core_app::exit_process(exit_code),
+        )
     }
 
     #[no_mangle]
     pub extern "C" fn _krnl_MExitProcess(exit_code: i32) -> ! {
-        core_app::exit_process(exit_code)
+        guard_or_else(
+            || std::process::exit(exit_code),
+            || core_app::exit_process(exit_code),
+        )
     }
 
     #[no_mangle]
     pub extern "C" fn krnl_MReportError(err_idx: i32, method_id: u32, offset: u32) {
-        core_app::report_error_index(err_idx, method_id, offset);
+        guard_void(|| core_app::report_error_index(err_idx, method_id, offset));
     }
 
     #[no_mangle]
     pub extern "C" fn _krnl_MReportError(err_idx: i32, method_id: u32, offset: u32) {
-        core_app::report_error_index(err_idx, method_id, offset);
+        guard_void(|| core_app::report_error_index(err_idx, method_id, offset));
     }
 
     #[no_mangle]
@@ -480,7 +512,7 @@ mod static_exports {
         prop_index: i32,
         arg: i32,
     ) -> i64 {
-        core_app::read_property(form_id, unit_id, prop_index, arg)
+        guard_or(0, || core_app::read_property(form_id, unit_id, prop_index, arg))
     }
 
     #[no_mangle]
@@ -490,7 +522,7 @@ mod static_exports {
         prop_index: i32,
         arg: i32,
     ) -> i64 {
-        core_app::read_property(form_id, unit_id, prop_index, arg)
+        guard_or(0, || core_app::read_property(form_id, unit_id, prop_index, arg))
     }
 
     #[no_mangle]
@@ -502,13 +534,15 @@ mod static_exports {
         val1: u32,
         val2: u32,
     ) {
-        core_app::write_property(
-            form_id,
-            unit_id,
-            prop_index,
-            arg,
-            split_property_bits(val1, val2),
-        );
+        guard_void(|| {
+            core_app::write_property(
+                form_id,
+                unit_id,
+                prop_index,
+                arg,
+                split_property_bits(val1, val2),
+            );
+        });
     }
 
     #[no_mangle]
@@ -520,13 +554,15 @@ mod static_exports {
         val1: u32,
         val2: u32,
     ) {
-        core_app::write_property(
-            form_id,
-            unit_id,
-            prop_index,
-            arg,
-            split_property_bits(val1, val2),
-        );
+        guard_void(|| {
+            core_app::write_property(
+                form_id,
+                unit_id,
+                prop_index,
+                arg,
+                split_property_bits(val1, val2),
+            );
+        });
     }
 
     #[no_mangle]
@@ -538,23 +574,25 @@ mod static_exports {
         val1: usize,
         val2: usize,
     ) {
-        core_app::write_property(
-            form_id,
-            unit_id,
-            prop_index,
-            arg,
-            native_property_bits(val1, val2),
-        );
+        guard_void(|| {
+            core_app::write_property(
+                form_id,
+                unit_id,
+                prop_index,
+                arg,
+                native_property_bits(val1, val2),
+            );
+        });
     }
 
     #[no_mangle]
     pub extern "C" fn _GetDllCmdAdr(index: u32) -> *mut c_void {
-        core_app::resolve_dll_command(index)
+        guard_or(core::ptr::null_mut(), || core_app::resolve_dll_command(index))
     }
 
     #[no_mangle]
     pub extern "C" fn krnl_ResolveDllCommand(index: u32) -> *mut c_void {
-        core_app::resolve_dll_command(index)
+        guard_or(core::ptr::null_mut(), || core_app::resolve_dll_command(index))
     }
 
     #[no_mangle]
@@ -564,17 +602,19 @@ mod static_exports {
         kind: i32,
         handle_out: *mut *mut c_void,
     ) -> *mut c_char {
-        core_app::krnl_dir(pattern, attr, kind, handle_out)
+        guard_or(core::ptr::null_mut(), || {
+            core_app::krnl_dir(pattern, attr, kind, handle_out)
+        })
     }
 
     #[no_mangle]
     pub extern "C" fn _krnl_MAFindClose(handle: *mut c_void) {
-        core_app::krnl_find_close(handle);
+        guard_void(|| core_app::krnl_find_close(handle));
     }
 
     #[no_mangle]
     pub extern "C" fn _krnl_MACopyConstAry(elem_size: i32, pp_ary: *mut *mut c_void) {
-        core_app::copy_const_ary(elem_size, pp_ary);
+        guard_void(|| core_app::copy_const_ary(elem_size, pp_ary));
     }
 
     #[no_mangle]
@@ -608,7 +648,7 @@ mod static_exports {
 
     #[no_mangle]
     pub extern "C" fn krnl_EpkShutdownAll() {
-        fn_load_epk_file::unload_all();
+        guard_void(fn_load_epk_file::unload_all);
     }
 
     #[no_mangle]
@@ -655,7 +695,7 @@ mod tests {
 
         let vtable: u32 = 0x55AA_1234;
         let desc = edk::abi::ServiceDesc::new(
-            b"ert.c_export.smoke\0".as_ptr().cast(),
+            b"ert.c_export.basic_test\0".as_ptr().cast(),
             3,
             edk::abi::SERVICE_FLAG_NONE,
             (&vtable as *const u32).cast(),
@@ -663,10 +703,10 @@ mod tests {
             core::ptr::null_mut(),
         );
         assert_eq!(unsafe { ert_register_service(&desc) }, 1);
-        let mut q2 = edk::abi::ServiceQuery::new(b"ert.c_export.smoke\0".as_ptr().cast(), 2);
+        let mut q2 = edk::abi::ServiceQuery::new(b"ert.c_export.basic_test\0".as_ptr().cast(), 2);
         assert_eq!(unsafe { ert_query_service(&mut q2) }, (&vtable as *const u32).cast());
         assert_eq!(q2.out_version, 3);
-        assert_eq!(unsafe { ert_unregister_service(b"ert.c_export.smoke\0".as_ptr().cast()) }, 1);
+        assert_eq!(unsafe { ert_unregister_service(b"ert.c_export.basic_test\0".as_ptr().cast()) }, 1);
         assert!(unsafe { ert_query_service(&mut q2) }.is_null());
     }
 }

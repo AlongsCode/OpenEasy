@@ -6,11 +6,11 @@
 
 ## Beta 0.4.0 (2026-12-31)
 
-> **新增量基准**：本版本包含全新移动端原生工具链、统一目录化 `e26` 示例工程及多项运行时与 IDE 底层升级。旧版 `0.3.x` 用户请直接下载运行 `OpenEasySetup-0.4.0.exe` 覆盖安装（保留个人工程、配置与 `ecom` 模块），后续即可在线增量升级至 `0.4.x`。
+> **新增量基准**：本版本包含全新移动端原生工具链、统一目录化 Easy 示例工程及多项运行时与 IDE 底层升级。旧版 `0.3.x` 用户请直接下载运行 `OpenEasySetup-0.4.0.exe` 覆盖安装（保留个人工程、配置与 `ecom` 模块），后续即可在线增量升级至 `0.4.x`。
 
 1. **移动端原生运行时与手机可视化设计器（实验性）**（`mobile_rt` / `EasyLens` / `edk/easy`）：
-   - 新增 Android Jetpack Compose 与 HarmonyOS ArkTS 原生编译链（`openeasy-mobilec` / `openeasy-bindgen` / Rust `MiniERT`），使用统一 `*.ui.ez` 界面语法生成双端原生工程，支持 `.aar`/`.har` 外部库直接绑定与纯 `e26` 移动端支持库（`edk/easy`）；
-   - 易镜 IDE 集成手机画布可视化设计器、液态玻璃控件箱及 5 个移动端示例工程（`易镜体态实验室`、`体态打卡助手`、`液态玻璃起步演示`、`外部库直调演示`、`底座能力综合测试`）。
+   - 新增 Android Jetpack Compose 与 HarmonyOS ArkTS 原生编译链（`openeasy-mobilec` / `openeasy-bindgen` / Rust `MiniERT`），使用统一 `*.ui.ez` 界面语法生成双端原生工程，支持 `.aar`/`.har` 外部库直接绑定与纯 Easy 移动端支持库（`edk/easy`）；
+   - 易镜 IDE 集成手机画布可视化设计器、毛玻璃控件箱及 5 个移动端示例工程（`易镜体态实验室`、`体态打卡助手`、`毛玻璃起步演示`、`外部库直调演示`、`移动运行时综合测试`）。
 2. **启动页、新建工程向导与控制台模板完善**（`EasyLens`）：
    - 新增独立启动页、新建工程向导与平滑缓动启动闪屏，优化小窗口下的欢迎页与模板卡片自适应布局；
    - 修复新建控制台程序（Windows/Linux 控制台及 `_启动子程序` 入口模式）未默认生成 `返回 (0)` 导致直接编译报错的问题。
@@ -22,7 +22,7 @@
 5. **Win32 窗口组件创建顺序与 Z-order 通用对齐原版**（`ert` / `win32`）：
    - 窗口创建按原版 `krnln.fne` 语义调整为同级逆序创建、`CreateUnit` 后立即写回组件句柄、派发 `0x806F` 前用 `SetWindowPos` 还原 Win32 Z-order 并逆序派发 `0x806F`/`0x8076` 通知，通用修复 Exui 等第三方界面库运行时控件错位、标题栏异常及拖动绘制问题。
 6. **开源前仓库卫生与示例工程统一升级**：
-   - 将全部旧 `.e` 示例统一转换为一例一目录的现代 `e26` 工程格式；
+   - 将全部旧 `.e` 示例统一转换为一例一目录的现代 Easy 工程格式（`"standard": "easy"`）；
    - 精简分支仅保留 `main` 与 `develop`，清理文档失效链接、本机路径与冗余表述。
 
 ## Beta 0.3.9 (2026-12-31)
@@ -104,7 +104,7 @@
 ## Beta 0.3.2 (2026-12-30)
 
 1. **支持库随带 AI 避坑技能机制与首批 10 套现代支持库 `SKILL.md`**（`EasyLens` / `thirdrt` / `easy_pkg`）：
-   - 建立「一库一技能」标准布局（`libs/<库名>/SKILL.md`），随支持库组件包与 `easy_pkg` 一并分发，打破仅靠 `lib.meta.json` 签名元数据看不到生命周期与坑点的瓶颈；
+   - 建立支持库配套技能标准布局（`libs/<库名>/SKILL.md`），随支持库组件包与 `easy_pkg` 一并分发，打破仅靠 `lib.meta.json` 签名元数据看不到生命周期与坑点的瓶颈；
    - **零上下文膨胀的按需激活**：易镜内置 AI 的 System Prompt 仅自动注入当前工程已启用支持库的 `lib-<库名>` 技能；调用 `ensure_support_library` 启用新库或 `search_sdk` 命中带技能库时自动返回 `hasSkill` / `relatedSkills` 提示，`list_skills` 支持按 `only_enabled` / `library` 过滤，`read_skill` 支持传技能名或支持库短名；
    - 完成首批 10 套源码级核验 + 实编译通过的避坑技能：**`eobs`、`es3`、`emq`、`esql`、`internet`、`Exmlrpc`、`redis`、`eproto`、`sqlite3`、`EDataStructure`**。
 2. **新增原生 `easycl mcp` 标准 stdio MCP 服务端**（`easycl`）：

@@ -567,6 +567,250 @@ void test_attr_schema_hook_slot_roundtrip() {
         R"({"schema_version": 2, "attr_schemas": [{"name": "x", "hook_flags": -1}]})", bad, &err));
 }
 
+// 畸形 JSON、缺失字段、未知平台掩码、循环架构继承与 schema v2 边界往返测试
+void test_malformed_and_boundary_inputs() {
+    lm::LibraryMeta bad;
+    std::string err;
+
+    // 1. 畸形 JSON / JSONC 与非对象根节点拒绝
+    const std::vector<std::string> malformed_inputs = {
+        "",
+        "   \t\r\n  ",
+        "{",
+        R"({"schema_version": 2)",
+        "null",
+        "true",
+        "12345",
+        R"("just a string")",
+        "[]",
+        "/* unterminated block comment {\"schema_version\": 2}",
+        R"({"schema_version": 2} trailing_garbage)",
+        R"({"schema_version": 2, "name": "\uZZZZ"})",
+        std::string("{\"schema_version\": 2, \"name\": \"a\0b\"}", 36),
+        R"({"schema_version": "2"})",
+        R"({"schema_version": 0})",
+        R"({"schema_version": 3})",
+        R"({"schema_version": 2, "commands": {}})",
+        R"({"schema_version": 2, "types": "bad"})",
+        R"({"schema_version": 2, "constants": 42})",
+        R"({"schema_version": 2, "categories": [123]})",
+        R"({"schema_version": 2, "platform_table": []})",
+        R"({"schema_version": 2, "attr_schemas": "bad"})",
+        R"({"schema_version": 2, "arch_overrides": []})",
+        R"({"schema_version": 2, "ideContributes": 123})",
+        R"({"schema_version": 2, "state": -1})",
+    };
+    for (const auto& sample : malformed_inputs) {
+        err.clear();
+        CHECK(!lm::parse_library_meta_json(sample, bad, &err));
+        CHECK(!err.empty());
+    }
+
+    // 2. 缺失必填字段、非法枚举与稠密下标越界拒绝
+    const std::vector<std::string> missing_or_invalid_fields = {
+        // platform_table 非法 ABI 版本与缺失/非法 override 字段
+        R"({"schema_version": 2, "platform_table": {"abi_version": 99}})",
+        R"({"schema_version": 2, "platform_table": {"overrides": [{"index": 0, "mode": "exclude"}]}})",
+        R"({"schema_version": 2, "platform_table": {"overrides": [{"kind": "command", "mode": "exclude"}]}})",
+        R"({"schema_version": 2, "platform_table": {"overrides": [{"kind": "command", "index": 0}]}})",
+        R"({"schema_version": 2, "platform_table": {"overrides": [{"kind": "unknown_kind", "index": 0, "mode": "exclude"}]}})",
+        R"({"schema_version": 2, "platform_table": {"overrides": [{"kind": 9, "index": 0, "mode": "exclude"}]}})",
+        R"({"schema_version": 2, "platform_table": {"overrides": [{"kind": "command", "index": 0, "mode": "bogus"}]}})",
+        R"({"schema_version": 2, "platform_table": {"overrides": [{"kind": "command", "index": 0, "mode": 9}]}})",
+        // arch_overrides 缺失 index / type
+        R"({"schema_version": 2, "arch_overrides": {"x64": {"types": [{"elements": []}]}}})",
+        R"({"schema_version": 2, "arch_overrides": {"x64": {"types": [{"index": 0, "elements": [{"index": 0}]}]}}})",
+        R"({"schema_version": 2, "arch_overrides": {"x64": {"commands": [{"args": []}]}}})",
+        R"({"schema_version": 2, "arch_overrides": {"x64": {"commands": [{"index": 0, "args": [{"type": 1}]}]}}})",
+        // 稠密 0-based 下标破坏与非法 event_version（commands / types / constants / elements / properties / events）
+        R"({"schema_version": 2, "commands": [{"index": 1}]})",
+        R"({"schema_version": 2, "types": [{"index": 0}, {"index": 3}]})",
+        R"({"schema_version": 2, "constants": [{"index": -1}]})",
+        R"({"schema_version": 2, "types": [{"index": 0, "elements": [{"index": 2}]}]})",
+        R"({"schema_version": 2, "types": [{"index": 0, "properties": [{"index": 1}]}]})",
+        R"({"schema_version": 2, "types": [{"index": 0, "events": [{"index": 1}]}]})",
+        R"({"schema_version": 2, "types": [{"index": 0, "event_version": 3}]})",
+        // 非法 TypedDefault
+        R"({"schema_version": 2, "commands": [{"index": 0, "args": [{"default": {"kind": "bogus", "value": 1}}]}]})",
+        R"({"schema_version": 2, "commands": [{"index": 0, "args": [{"default": {"kind": "int", "value": "str"}}]}]})",
+        R"({"schema_version": 2, "commands": [{"index": 0, "args": [{"default": {"kind": "bool", "value": 1}}]}]})",
+        R"({"schema_version": 2, "commands": [{"index": 0, "args": [{"default": {"kind": "text", "value": false}}]}]})",
+        // 非法 num_bits_hex（仅前缀、超 16 位、非十六进制）与非数字 ConstType::Num 值
+        R"({"schema_version": 2, "constants": [{"index": 0, "kind": 1, "value": "not_a_number"}]})",
+        R"({"schema_version": 2, "constants": [{"index": 0, "kind": 1, "num_bits_hex": "0x"}]})",
+        R"({"schema_version": 2, "constants": [{"index": 0, "kind": 1, "num_bits_hex": "0x12345678901234567"}]})",
+        // 整数范围越界
+        R"({"schema_version": 2, "attr_schemas": [{"name": "x", "hook_cmd_slot": 999999999999}]})",
+        R"({"schema_version": 2, "attr_schemas": [{"name": "x", "target_mask": -5}]})",
+    };
+    for (const auto& sample : missing_or_invalid_fields) {
+        err.clear();
+        CHECK(!lm::parse_library_meta_json(sample, bad, &err));
+        CHECK(!err.empty());
+    }
+
+    // 3. 未知/未来平台位掩码（高 32 位保留位与未定义 ExtOs 位）必须前向兼容并无损往返
+    {
+        const std::uint64_t kFutureOsBit = 1ull << 40;
+        const std::uint64_t kCombinedMask = plat::Raw(plat::ExtOs::HarmonyOS) | kFutureOsBit;
+        const std::string future_json = R"json({
+          "schema_version": 2,
+          "format_version": 20260101,
+          "guid": "11223344556677889900aabbccddeeff",
+          "name": "未来平台支持库",
+          "file_stem": "future_os",
+          "state": 4294967295,
+          "platform_table": {
+            "abi_version": 1,
+            "lib_os": 1099511627792,
+            "default_cmd_os": 1099511627792,
+            "default_type_os": 1099511627776,
+            "table_flags": 0,
+            "overrides": [
+              {"kind": "command", "index": 0, "mode": "replace", "os_mask": 1099511627776},
+              {"kind": "type", "index": 0, "mode": "include", "os_mask": 16}
+            ]
+          },
+          "commands": [
+            {"index": 0, "name": "仅未来OS", "return_type": 2147484417, "args": []},
+            {"index": 1, "name": "含鸿蒙与未来OS", "return_type": 2147484417, "args": []}
+          ],
+          "types": [
+            {"index": 0, "name": "未来类型", "elements": []}
+          ],
+          "constants": []
+        })json";
+
+        lm::LibraryMeta m1;
+        CHECK(lm::parse_library_meta_json(future_json, m1, &err));
+        CHECK(m1.platform_table.has_value());
+        CHECK(m1.platform_table->lib_os == kCombinedMask);
+        CHECK(m1.platform_table->default_cmd_os == kCombinedMask);
+        CHECK(m1.platform_table->default_type_os == kFutureOsBit);
+        CHECK(m1.platform_table->overrides.size() == 2u);
+        CHECK(m1.platform_table->overrides[0].os_mask == kFutureOsBit);
+
+        // 写回再解析，未知高位掩码 100% 保留
+        const std::string rt_json = lm::write_library_meta_json(m1, false);
+        lm::LibraryMeta m2;
+        CHECK(lm::parse_library_meta_json(rt_json, m2, &err));
+        CHECK(m2.platform_table.has_value() && m2.platform_table->lib_os == kCombinedMask);
+        CHECK(m2.platform_table->overrides[0].os_mask == kFutureOsBit);
+
+        // 平台查询：未知 bit(1<<40) 与 HarmonyOS 精准区分；越界下标安全返回 false
+        lm::LibraryMetaCatalog cat;
+        CHECK(cat.add_library(m2));
+        CHECK(cat.is_library_supported("future_os", plat::ExtOs::HarmonyOS));
+        CHECK(cat.is_library_supported("future_os", static_cast<plat::ExtOs>(kFutureOsBit)));
+        CHECK(!cat.is_library_supported("future_os", static_cast<plat::ExtOs>(1ull << 41)));
+        CHECK(!cat.is_command_supported("future_os", 0, plat::ExtOs::HarmonyOS));
+        CHECK(cat.is_command_supported("future_os", 0, static_cast<plat::ExtOs>(kFutureOsBit)));
+        CHECK(cat.is_command_supported("future_os", 1, plat::ExtOs::HarmonyOS));
+        CHECK(cat.is_type_supported("future_os", 0, plat::ExtOs::HarmonyOS));
+        CHECK(!cat.is_command_supported("future_os", -1, plat::ExtOs::HarmonyOS));
+        CHECK(!cat.is_command_supported("future_os", 999, plat::ExtOs::HarmonyOS));
+        CHECK(!cat.is_type_supported("future_os", 999, plat::ExtOs::HarmonyOS));
+        CHECK(!cat.is_property_supported("future_os", 0, 999, plat::ExtOs::HarmonyOS));
+        CHECK(!cat.is_event_supported("future_os", 0, 999, plat::ExtOs::HarmonyOS));
+        CHECK(!cat.resolved_command_signature("future_os", 999, "x64").has_value());
+    }
+
+    // 4. Schema v2 最小空清单与极端数值/IEEE-754/循环架构继承边界往返
+    {
+        lm::LibraryMeta minimal;
+        CHECK(lm::parse_library_meta_json(R"({"schema_version": 2})", minimal, &err));
+        CHECK(minimal.schema_version == 2u && minimal.commands.empty() && minimal.types.empty());
+        for (bool pretty : {true, false}) {
+            const std::string out = lm::write_library_meta_json(minimal, pretty);
+            lm::LibraryMeta back;
+            CHECK(lm::parse_library_meta_json(out, back, &err));
+            CHECK(back.schema_version == 2u && back.commands.empty() && back.types.empty() && back.constants.empty());
+        }
+
+        // IEEE-754 极值（+0.0, -0.0, +Inf, -Inf, subnormal, max double）与 INT64_MIN/MAX 默认值
+        const std::string boundary_v2 = R"json({
+          "schema_version": 2,
+          "guid": "00112233445566778899aabbccddeeff",
+          "name": "数值边界库",
+          "file_stem": "num_bounds",
+          "arch_overrides": {
+            "cycA": { "inherits": "cycB" },
+            "cycB": { "inherits": "cycA" }
+          },
+          "commands": [
+            {
+              "index": 0,
+              "name": "边界命令",
+              "return_type": 2147484417,
+              "args": [
+                {"index": 0, "name": "i_min", "type": 2147484673, "default": {"kind": "int", "value": -9223372036854775808}},
+                {"index": 1, "name": "i_max", "type": 2147484673, "default": {"kind": "int", "value": 9223372036854775807}},
+                {"index": 2, "name": "empty_txt", "type": 2147484676, "default": {"kind": "text", "value": ""}},
+                {"index": 3, "name": "esc_txt", "type": 2147484676, "default": {"kind": "text", "value": "line1\n\"q\"\t\\end"}}
+              ]
+            }
+          ],
+          "types": [],
+          "constants": [
+            {"index": 0, "name": "POS_ZERO", "kind": 1, "num_bits_hex": "0x0000000000000000"},
+            {"index": 1, "name": "NEG_ZERO", "kind": 1, "num_bits_hex": "0x8000000000000000"},
+            {"index": 2, "name": "POS_INF",  "kind": 1, "num_bits_hex": "0x7ff0000000000000"},
+            {"index": 3, "name": "NEG_INF",  "kind": 1, "num_bits_hex": "0xfff0000000000000"},
+            {"index": 4, "name": "SUBNORM",  "kind": 1, "num_bits_hex": "0x0000000000000001"},
+            {"index": 5, "name": "MAX_DBL",  "kind": 1, "num_bits_hex": "0x7fefffffffffffff"}
+          ]
+        })json";
+
+        lm::LibraryMeta bm1, bm2;
+        CHECK(lm::parse_library_meta_json(boundary_v2, bm1, &err));
+        const std::string bm_written = lm::write_library_meta_json(bm1, true);
+        CHECK(lm::parse_library_meta_json(bm_written, bm2, &err));
+        CHECK(bm2.commands[0].args[0].default_value == lm::TypedDefault::make_int((std::numeric_limits<std::int64_t>::min)()));
+        CHECK(bm2.commands[0].args[1].default_value == lm::TypedDefault::make_int((std::numeric_limits<std::int64_t>::max)()));
+        CHECK(bm2.commands[0].args[2].default_value == lm::TypedDefault::make_text(""));
+        CHECK(bm2.commands[0].args[3].default_value == lm::TypedDefault::make_text("line1\n\"q\"\t\\end"));
+        CHECK(bm2.constants.size() == 6u);
+        CHECK(bm2.constants[0].num_bits() == 0x0000000000000000ull && !std::signbit(bm2.constants[0].num_value));
+        CHECK(bm2.constants[1].num_bits() == 0x8000000000000000ull && std::signbit(bm2.constants[1].num_value));
+        CHECK(bm2.constants[2].num_bits() == 0x7ff0000000000000ull && std::isinf(bm2.constants[2].num_value) && bm2.constants[2].num_value > 0);
+        CHECK(bm2.constants[3].num_bits() == 0xfff0000000000000ull && std::isinf(bm2.constants[3].num_value) && bm2.constants[3].num_value < 0);
+        CHECK(bm2.constants[4].num_bits() == 0x0000000000000001ull);
+        CHECK(bm2.constants[5].num_bits() == 0x7fefffffffffffffull);
+
+        // 循环 arch_overrides 继承（cycA <-> cycB）不得死循环
+        lm::LibraryMetaCatalog cyc_cat;
+        CHECK(cyc_cat.add_library(bm2));
+        const auto cyc_sig = cyc_cat.resolved_command_signature("num_bounds", 0, "cycA");
+        CHECK(cyc_sig.has_value() && cyc_sig->arg_types.size() == 4u);
+    }
+
+    // 5. 畸形模板与损坏目录扫描边界（不得崩溃或死循环）
+    {
+        lm::IdeInsertItem broken_tpl{};
+        broken_tpl.template_lines = {
+            "{{#if unclosed}}keep",
+            "{{else}}stray_else",
+            "{{/if}}stray_end",
+            "{{missing_var}} {{ unclosed_var",
+        };
+        const std::string rendered = lm::render_insert_template(broken_tpl, {});
+        CHECK(!rendered.empty());
+
+        const fs::path bad_dir = fs::temp_directory_path() / "easy_libmeta_boundary_bad_dir";
+        std::error_code ec;
+        fs::remove_all(bad_dir, ec);
+        fs::create_directories(bad_dir, ec);
+        std::ofstream(bad_dir / "broken.meta.json", std::ios::binary) << "{ not valid json";
+        lm::LibraryMetaCatalog scan_cat;
+        const auto scan_bad = scan_cat.scan_directory(bad_dir, true);
+        CHECK(scan_bad.loaded == 0u && scan_bad.errors.size() == 1u);
+        fs::remove_all(bad_dir, ec);
+
+        const auto scan_missing = scan_cat.scan_directory(bad_dir / "does_not_exist", true);
+        CHECK(scan_missing.loaded == 0u);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -598,6 +842,7 @@ int main(int argc, char** argv) {
     test_catalog_scan_and_shared_guid();
     test_template_conditionals();
     test_attr_schema_hook_slot_roundtrip();
+    test_malformed_and_boundary_inputs();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "[easy_libmeta_tests] FAIL (%d/%d)\n", g_failures, g_checks);

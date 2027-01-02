@@ -28,7 +28,7 @@ using core::kHintRoleText;
 using core::kHintRoleType;
 using core::kHintRoleVar;
 
-// 将纯文本提示（UTF-8）解析为表格文档（无结构化文档时的兜底）；任何不认识的文本行都会作为整行正文保留。
+// 将纯文本提示（UTF-8）解析为表格文档（无结构化文档时的默认回退）；任何不认识的文本行都会作为整行正文保留。
 HintTableDoc build_hint_table_doc(const std::string& hint_utf8);
 
 inline constexpr uint32_t kHintTableMagic = 0x48545442u; // 'HTTB'

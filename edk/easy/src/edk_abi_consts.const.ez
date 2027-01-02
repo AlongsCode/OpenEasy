@@ -1,8 +1,8 @@
 .版本 2
 
 ' ============================================================================
-' OpenEasy 纯易语言 (e26) EDK —— ABI 常量表
-' 与 edk/include/edk/abi.hpp 及 mobile_rt/miniert/src/abi.rs 逐值对齐
+' OpenEasy 易语言（Easy）EDK —— ABI 常量表
+' 与 edk/include/edk/abi.hpp 及 mobile_rt/miniert/src/abi.rs 数值一致
 ' ============================================================================
 
 ' ---- 1. 库格式版本与语言编码（LIB_INFO::m_dwLibFormatVer / m_nLanguage）----

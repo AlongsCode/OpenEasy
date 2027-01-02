@@ -1,9 +1,9 @@
-# Run in an x86 or x64 Native Tools shell.
+﻿# Run in an x86 or x64 Native Tools shell.
 param(
     [ValidateSet('win32', 'win64')][string]$Platform = $(if ($env:VSCMD_ARG_TGT_ARCH -eq 'x86') { 'win32' } else { 'win64' }),
     [string]$LegacyFne = '',
     [switch]$Extensions,
-    [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) 'easy-ert-smoke')
+    [string]$Work = (Join-Path ([IO.Path]::GetTempPath()) 'easy-ert-test')
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -12,7 +12,7 @@ $win = Join-Path $root "thirdrt\win32\out\$Platform"
 $null = New-Item -ItemType Directory -Force -Path $Work
 $program = Join-Path $Work "probe-$Platform"
 $flags = @('/nologo', '/std:c++20', '/utf-8', '/MT', '/EHsc', "/I$root\edk\include",
-    "$PSScriptRoot\ert_smoke.cpp", "/Fo$program.obj", 'user32.lib')
+    "$PSScriptRoot\ert_basic_test.cpp", "/Fo$program.obj", 'user32.lib')
 $extraFne = @()
 $extraLibs = @()
 if ($Extensions) {
@@ -28,7 +28,7 @@ if ($Extensions) {
 if ($LASTEXITCODE) { throw '编译动态探针失败' }
 if ($LegacyFne) {
     & "$program.exe" (Resolve-Path -LiteralPath $LegacyFne).Path
-    if ($LASTEXITCODE) { throw '旧核心基线不符' }
+    if ($LASTEXITCODE) { throw '旧核心参照结果不符' }
 }
 & "$program.exe" "$ert\ert.fne" "$win\win32.fne" @extraFne
 if ($LASTEXITCODE) { throw '动态服务验证失败' }

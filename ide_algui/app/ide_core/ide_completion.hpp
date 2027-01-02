@@ -225,7 +225,7 @@ struct HoverTipResult {
     std::string    signature;      // 参数签名或常量值（如 "(提示信息, [按钮])" / "= \"EasyCore IDE\""）
     std::string    meta_line;      // 次级元信息（英文名、所属支持库/分类、修饰符、库文件/导出函数）
     std::string    description;    // 详细说明 / 备注 / 成员摘要 / 表头指南
-    std::string    expr_matched;   // 语句行中实际提取命中的表达式（供测试与定位核验）
+    std::string    expr_matched;   // 语句行中实际提取命中的表达式（供测试与定位校验）
     int32_t        diag_severity = -1; // -1 = 无诊断, 0 = 编译错误, 1 = 编译警告
     std::string    diag_banner;        // 置顶编译诊断条文本（可多行）
     HintTableDoc   table_doc;          // 真实结构生成的提示表格文档（空则回退文本解析）

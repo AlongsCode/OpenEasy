@@ -62,7 +62,7 @@ $TempDir      = Join-Path ([System.IO.Path]::GetTempPath()) ("openeasy_adb_test_
 
 # Pure-ASCII Unicode codepoint construction for Chinese UI text assertions
 # (identical parsing under Windows PowerShell 5.1 and PowerShell 7+).
-$TextDemoTitle       = -join [char[]]@(0x0041, 0x006E, 0x0064, 0x0072, 0x006F, 0x0069, 0x0064, 0x0020, 0x539F, 0x751F, 0x8FD0, 0x884C, 0x5E95, 0x5EA7, 0x0020, 0x0028, 0x5B9E, 0x9A8C, 0x6027, 0x0029)
+$TextDemoTitle       = -join [char[]]@(0x0041, 0x006E, 0x0064, 0x0072, 0x006F, 0x0069, 0x0064, 0x0020, 0x539F, 0x751F, 0x8FD0, 0x884C, 0x65F6, 0x0020, 0x0028, 0x5B9E, 0x9A8C, 0x6027, 0x0029)
 $TextRustConnected   = -join [char[]]@(0x0052, 0x0075, 0x0073, 0x0074, 0x0020, 0x002E, 0x0073, 0x006F, 0x0020, 0x5DF2, 0x8FDE, 0x63A5)
 $TextJvmFallbackZh   = -join [char[]]@(0x004A, 0x0056, 0x004D, 0x0020, 0x56DE, 0x9000)
 $TextSelfCheckBtn    = -join [char[]]@(0x4E00, 0x952E, 0x8FD0, 0x884C, 0x5168, 0x5957, 0x6838, 0x5FC3, 0x81EA, 0x68C0)
@@ -667,7 +667,7 @@ try {
                 }
                 $bannerStatus = "openeasy-miniert"
                 $uiStatus     = "UI + Record tab OK"
-                $detailNote   = "e26 4-tab UI + MiniERT native banner verified"
+                $detailNote   = "Easy 4-tab UI + MiniERT native banner verified"
             }
 
             # Verify process is still alive after UI interactions

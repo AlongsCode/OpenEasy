@@ -320,7 +320,7 @@ fun GeneratedMobileApp() {
                                     操作文字 = "去训练",
                                     onClick = { state.前往训练页() },
                                 )
-                                E液态玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
+                                E毛玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
                                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         E横向布局(modifier = Modifier.fillMaxWidth(), 间距 = 12.dp, 横向排列 = Arrangement.SpaceBetween) {
                                             E纵向布局(modifier = Modifier.weight(1f), 间距 = 4.dp) {
@@ -340,7 +340,7 @@ fun GeneratedMobileApp() {
                                     onClick = { state.前往训练页() },
                                     modifier = Modifier.fillMaxWidth(),
                                     副标题 = "首推：" + state.首推训练名 + "（已完成 " + (state.已完成组数).toString() + " / " + (state.目标组数).toString() + " 组）",
-                                    眉标 = "OPENEASY POSTURELAB · E26",
+                                    眉标 = "OPENEASY POSTURELAB · EASY",
                                 )
                             }
                             if (state.当前页签 == 1) {
@@ -364,7 +364,7 @@ fun GeneratedMobileApp() {
                                         onClick = { state.场景_骨盆前倾() },
                                     )
                                 }
-                                E液态玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
+                                E毛玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
                                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text(text = "五维生物力学临床阈值", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = E当前主题.TextPrimary)
                                         Text(text = "头部倾斜角 " + (state.头倾角).toString() + "°（正常 ≤ 3°）", fontSize = 12.sp, lineHeight = 18.sp, color = E当前主题.TextSecondary)
@@ -453,7 +453,7 @@ fun GeneratedMobileApp() {
                                     操作文字 = "完成 1 组",
                                     onClick = { state.完成一组训练() },
                                 )
-                                E液态玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
+                                E毛玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
                                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         Text(text = "今日纠偏训练打卡", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = E当前主题.TextPrimary)
                                         E进度条(
@@ -481,7 +481,7 @@ fun GeneratedMobileApp() {
                                         }
                                     }
                                 }
-                                E液态玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
+                                E毛玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
                                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         E横向布局(modifier = Modifier.fillMaxWidth(), 间距 = 10.dp, 横向排列 = Arrangement.SpaceBetween) {
                                             E纵向布局(modifier = Modifier.weight(1f), 间距 = 2.dp) {
@@ -499,7 +499,7 @@ fun GeneratedMobileApp() {
                                 }
                             }
                             if (state.当前页签 == 3) {
-                                E液态玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
+                                E毛玻璃卡片(modifier = Modifier.fillMaxWidth(), 圆角 = 24.dp) {
                                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(text = "评估档案与双端运行时自检", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = E当前主题.TextPrimary)
                                         Text(text = "当前评估场景：" + state.当前场景, fontSize = 14.sp, lineHeight = 20.sp, color = E当前主题.TextPrimary)
@@ -511,8 +511,8 @@ fun GeneratedMobileApp() {
                                     }
                                 }
                                 E香槟洞察卡(
-                                    标题 = "100% 纯中文 e26 双端原生编译",
-                                    正文 = "本应用完全由 易镜体态实验室.eproj、src/主页面.win.ez 与 src/主页面.ui.ez 经 openeasy-mobilec 单源编译直出 Android Jetpack Compose 与 HarmonyOS NEXT ArkUI 原生代码，零 WebView、零硬编码色值。",
+                                    标题 = "100% 纯中文 Easy 双端原生编译",
+                                    正文 = "本应用完全由 易镜体态实验室.eproj、src/主页面.win.ez 与 src/主页面.ui.ez 经 openeasy-mobilec 直接编译生成 Android Jetpack Compose 与 HarmonyOS NEXT ArkUI 原生代码，零 WebView、零硬编码色值。",
                                     操作文字 = "重新评估",
                                     onClick = { state.重算评估() },
                                 )

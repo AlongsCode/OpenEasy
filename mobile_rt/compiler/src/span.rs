@@ -136,10 +136,11 @@ impl Severity {
     }
 }
 
-/// Structured compiler diagnostic with optional source span, fix hint, and source file override.
+/// Structured compiler diagnostic with optional error code, source span, fix hint, and file override.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,
+    pub code: Option<String>,
     pub message: String,
     pub span: Option<Span>,
     pub hint: Option<String>,
@@ -150,6 +151,7 @@ impl Diagnostic {
     pub fn error(message: impl Into<String>, span: Option<Span>) -> Self {
         Self {
             severity: Severity::Error,
+            code: None,
             message: message.into(),
             span,
             hint: None,
@@ -160,11 +162,17 @@ impl Diagnostic {
     pub fn warning(message: impl Into<String>, span: Option<Span>) -> Self {
         Self {
             severity: Severity::Warning,
+            code: None,
             message: message.into(),
             span,
             hint: None,
             file: None,
         }
+    }
+
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
+        self
     }
 
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
@@ -181,6 +189,11 @@ impl Diagnostic {
     pub fn render(&self, file_name: &str, source: &str) -> String {
         let mut out = String::new();
         out.push_str(self.severity.label());
+        if let Some(ref code) = self.code {
+            out.push('[');
+            out.push_str(code);
+            out.push(']');
+        }
         out.push_str(": ");
         out.push_str(&self.message);
         out.push('\n');
@@ -260,12 +273,12 @@ mod tests {
     fn renders_formatted_diagnostic_with_caret_and_hint() {
         let src = ".版本 2\n摘要 ＝ 取MD5 (“abc”)\n";
         let diag = Diagnostic::error("命令 '取MD5' 仅支持 Android 平台", Some(Span::new(2, 6, 9)))
-            .with_hint("请使用 #如果 平台 ＝ 安卓 包裹");
-        let rendered = diag.render("主程序.e.txt", src);
+            .with_hint("请使用 .条件判断开始 (安卓) 包裹");
+        let rendered = diag.render("src/主页面.win.ez", src);
         assert!(rendered.contains("error: 命令 '取MD5' 仅支持 Android 平台"));
-        assert!(rendered.contains("--> 主程序.e.txt:2:6"));
+        assert!(rendered.contains("--> src/主页面.win.ez:2:6"));
         assert!(rendered.contains("2 | 摘要 ＝ 取MD5 (“abc”)"));
         assert!(rendered.contains("^^^^"));
-        assert!(rendered.contains("= hint: 请使用 #如果 平台 ＝ 安卓 包裹"));
+        assert!(rendered.contains("= hint: 请使用 .条件判断开始 (安卓) 包裹"));
     }
 }

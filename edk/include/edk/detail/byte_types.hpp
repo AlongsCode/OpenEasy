@@ -2,8 +2,9 @@
 
 #include <cstdint>
 #include <span>
+#include <version>
 
-#if __cplusplus >= 202302L || (defined(_MSVC_LANG) && _MSVC_LANG >= 202302L)
+#if defined(__cpp_lib_expected) && __cpp_lib_expected >= 202202L
 #include "../bytes.hpp"
 #define EDK_HAS_RICH_BYTES 1
 #else

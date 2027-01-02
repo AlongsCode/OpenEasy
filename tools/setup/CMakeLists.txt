@@ -16,7 +16,16 @@ add_custom_command(OUTPUT artwork.res
   DEPENDS artwork.rc background.png ../../branding/mark.png VERBATIM)
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/artwork.res" "${CMAKE_CURRENT_BINARY_DIR}/setup.res"
   PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
-add_executable(EasyMaxCoreSetup WIN32 main.cpp shell.cpp folders.cpp "${CMAKE_CURRENT_BINARY_DIR}/artwork.res" "${CMAKE_CURRENT_BINARY_DIR}/setup.res")
+add_executable(EasyMaxCoreSetup WIN32
+  main.cpp
+  setup_probe.cpp
+  setup_deploy.cpp
+  setup_ui_theme.cpp
+  setup_ui_pages.cpp
+  shell.cpp
+  folders.cpp
+  "${CMAKE_CURRENT_BINARY_DIR}/artwork.res"
+  "${CMAKE_CURRENT_BINARY_DIR}/setup.res")
 target_compile_features(EasyMaxCoreSetup PRIVATE cxx_std_23)
 target_compile_definitions(EasyMaxCoreSetup PRIVATE NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(EasyMaxCoreSetup PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/EHsc>")
@@ -36,13 +45,18 @@ target_compile_features(toolchain_net PUBLIC cxx_std_23)
 target_compile_definitions(toolchain_net PUBLIC NOMINMAX UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(toolchain_net PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/EHsc>")
 target_link_libraries(toolchain_net PUBLIC toolchain_yyjson shell32 ole32 winhttp wintrust crypt32 bcrypt)
-add_executable(easy_toolchain WIN32 folders.cpp "${TC_DIR}/main.cpp" "${TC_DIR}/desktop.cpp"
-  "${TC_DIR}/msvc_sdk.cpp" "${TC_DIR}/android.cpp" "${TC_DIR}/harmony.cpp" "${CMAKE_CURRENT_BINARY_DIR}/setup.res")
+set(TC_SDK_SOURCES
+  "${TC_DIR}/msvc_sdk.cpp"
+  "${TC_DIR}/msvc_sdk_manifest.cpp"
+  "${TC_DIR}/msvc_sdk_extract.cpp")
+add_executable(easy_toolchain WIN32 folders.cpp "${TC_DIR}/main.cpp"
+  "${TC_DIR}/desktop.cpp" ${TC_SDK_SOURCES} "${TC_DIR}/android.cpp" "${TC_DIR}/harmony.cpp"
+  "${CMAKE_CURRENT_BINARY_DIR}/setup.res")
 target_link_options(easy_toolchain PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF)
 target_link_libraries(easy_toolchain PRIVATE toolchain_net AlGUI::algui advapi32 uuid version msi setupapi)
 add_executable(toolchain_download_test EXCLUDE_FROM_ALL "${TC_DIR}/download_test.cpp")
 target_link_libraries(toolchain_download_test PRIVATE toolchain_net)
-add_executable(toolchain_sdk_test EXCLUDE_FROM_ALL "${TC_DIR}/sdk_test.cpp" "${TC_DIR}/msvc_sdk.cpp")
+add_executable(toolchain_sdk_test EXCLUDE_FROM_ALL "${TC_DIR}/sdk_test.cpp" ${TC_SDK_SOURCES})
 target_link_options(toolchain_sdk_test PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF)
 target_link_libraries(toolchain_sdk_test PRIVATE toolchain_net msi setupapi)
 

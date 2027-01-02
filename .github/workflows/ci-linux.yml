@@ -1,0 +1,170 @@
+name: CI Linux
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+      - ntv1
+      - ntv2
+  push:
+    branches:
+      - develop
+      - main
+      - ntv1
+      - ntv2
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Jobs to run"
+        type: choice
+        default: all
+        options:
+          - all
+          - frontend-cpp
+          - rust
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Detect Changed Areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_frontend_cpp: ${{ steps.detect.outputs.run_frontend_cpp }}
+      run_rust: ${{ steps.detect.outputs.run_rust }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect changed areas
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          DISPATCH_TARGET: ${{ inputs.target }}
+        run: |
+          python3 scripts/ci_detect_changes.py \
+            --workflow linux \
+            --event "$EVENT_NAME" \
+            --before "$BEFORE_SHA" \
+            --after "$AFTER_SHA" \
+            --target "${DISPATCH_TARGET:-all}" \
+            --github-output "$GITHUB_OUTPUT"
+
+  frontend-cpp-linux:
+    name: Frontend C++ Unit Tests (Linux)
+    needs: changes
+    if: needs.changes.outputs.run_frontend_cpp == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Ninja and C++ toolchain are available
+        run: |
+          set -euo pipefail
+          if ! command -v ninja >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ninja-build
+          fi
+          cmake --version
+          ninja --version
+          g++ --version
+
+      - name: Build and test edk
+        run: |
+          set -euo pipefail
+          cmake -S edk -B build/edk -G Ninja -DCMAKE_BUILD_TYPE=Release -DEDK_BUILD_TESTS=ON
+          cmake --build build/edk --parallel
+          ctest --test-dir build/edk --output-on-failure
+
+      - name: Build and test eobjparse
+        run: |
+          set -euo pipefail
+          cmake -S eobjparse -B build/eobjparse -G Ninja -DCMAKE_BUILD_TYPE=Release -DEOBJPARSE_BUILD_TESTS=ON
+          cmake --build build/eobjparse --parallel
+          ctest --test-dir build/eobjparse --output-on-failure
+
+      # Runs both easy_lang_tests (including shared/desktop Easy language conformance cases)
+      # and test_call_resolver.
+      - name: Build and test easy_lang
+        run: |
+          set -euo pipefail
+          cmake -S easy_lang -B build/easy_lang -G Ninja -DCMAKE_BUILD_TYPE=Release -DEASY_LANG_BUILD_TESTS=ON
+          cmake --build build/easy_lang --parallel
+          ctest --test-dir build/easy_lang --output-on-failure
+
+      - name: Build and test easy_libmeta
+        run: |
+          set -euo pipefail
+          cmake -S easy_libmeta -B build/easy_libmeta -G Ninja -DCMAKE_BUILD_TYPE=Release -DEASY_LIBMETA_BUILD_TESTS=ON
+          cmake --build build/easy_libmeta --parallel
+          ctest --test-dir build/easy_libmeta --output-on-failure
+
+  rust-linux:
+    name: Rust Suites (Linux)
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust workspaces
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            edk/rust
+            mobile_rt/compiler
+            mobile_rt/miniert
+            mobile_rt/bindgen
+            mobile_rt/edk_bridge
+            ert
+
+      - name: Test edk/rust
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path edk/rust/Cargo.toml --locked
+
+      # All four mobile_rt crates are verified warning-free on Linux under RUSTFLAGS="-D warnings".
+      - name: Test mobile_rt/compiler
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path mobile_rt/compiler/Cargo.toml --locked
+
+      - name: Test mobile_rt/miniert
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path mobile_rt/miniert/Cargo.toml --locked
+
+      - name: Test mobile_rt/bindgen
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path mobile_rt/bindgen/Cargo.toml --locked
+
+      - name: Test mobile_rt/edk_bridge
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path mobile_rt/edk_bridge/Cargo.toml --locked
+
+      # ert supports Linux --lib unit tests natively under default `--features ert`
+      # (ert/build.rs builds yyjson_bridge.c and unix.c via host cc/ar and skips MSVC-only COM/RC).
+      - name: Test ert (Linux default --features ert)
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo test --manifest-path ert/Cargo.toml --locked --lib
